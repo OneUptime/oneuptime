@@ -12,7 +12,7 @@
 
 use crate::js;
 use async_trait::async_trait;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
 use ou_db_pg::{
     CreateBy, DbError, FindBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnFind,
     OnUpdate, PgRow, UpdateBy,
@@ -576,25 +576,33 @@ async fn validate_destination(
             keep_str(raw_config, &mut config, "container");
             keep_str(raw_config, &mut config, "authentication");
             keep_str(raw_config, &mut config, "cloud");
-            let auth = if config.contains_key("authentication") {
+            let auth_raw = if config.contains_key("authentication") {
                 read_text(&config, "authentication")
             } else {
-                config.insert(
-                    "authentication".to_string(),
-                    Value::String("sas-token".to_string()),
-                );
-                "sas-token".to_string()
+                "sas".to_string()
             };
-            if !matches!(auth.as_str(), "sas-token" | "access-key") {
-                return Err(DbError::BadData(
-                    "Configuration authentication must be 'sas-token' or 'access-key'.".to_string(),
-                ));
-            }
-            if let Some(cloud) = config.get("cloud").and_then(Value::as_str) {
-                if !matches!(cloud, "public" | "us-government" | "china") {
+            let auth = match auth_raw.as_str() {
+                "sas" | "sas-token" => {
+                    config.insert("authentication".to_string(), Value::String("sas".to_string()));
+                    "sas"
+                }
+                "access-key" => {
+                    config.insert(
+                        "authentication".to_string(),
+                        Value::String("access-key".to_string()),
+                    );
+                    "access-key"
+                }
+                _ => {
                     return Err(DbError::BadData(
-                        "Configuration cloud must be 'public', 'us-government', or 'china'."
-                            .to_string(),
+                        "Configuration authentication must be 'sas' or 'access-key'.".to_string(),
+                    ));
+                }
+            };
+            if let Some(cloud) = config.get("cloud").and_then(Value::as_str) {
+                if !matches!(cloud, "public" | "usgov" | "china") {
+                    return Err(DbError::BadData(
+                        "Configuration cloud must be 'public', 'usgov', or 'china'.".to_string(),
                     ));
                 }
             }
@@ -612,7 +620,7 @@ async fn validate_destination(
                         .to_string(),
                 ));
             }
-            if auth == "sas-token" {
+            if auth == "sas" {
                 keep_str(raw_secrets, &mut secrets, "sasToken");
                 let token = read_text(&secrets, "sasToken");
                 if token.is_empty() {
@@ -804,19 +812,9 @@ pub fn compute_next_backup_at(
     let (hour, minute) = parse_time_of_day(time_of_day).unwrap_or((2, 0));
 
     match frequency {
-        "every-hour" => {
-            let candidate = Utc
-                .with_ymd_and_hms(now.year(), now.month(), now.day(), now.hour(), minute, 0)
-                .single()
-                .unwrap_or(now);
-            if candidate > now {
-                candidate
-            } else {
-                candidate + ChronoDuration::hours(1)
-            }
-        }
-        "every-6-hours" => next_interval_hour(now, 6, minute),
-        "every-12-hours" => next_interval_hour(now, 12, minute),
+        "every-hour" => next_interval_hour(now, 1, hour, minute),
+        "every-6-hours" => next_interval_hour(now, 6, hour, minute),
+        "every-12-hours" => next_interval_hour(now, 12, hour, minute),
         "weekly" => {
             let target_wd = day_of_week.clamp(0, 6) as u32; // 0 = Sun .. 6 = Sat
             let current_wd = now.weekday().num_days_from_sunday();
@@ -843,17 +841,23 @@ pub fn compute_next_backup_at(
     }
 }
 
-fn next_interval_hour(now: DateTime<Utc>, step_hours: u32, minute: u32) -> DateTime<Utc> {
-    let base_hour = (now.hour() / step_hours) * step_hours;
-    let candidate = Utc
-        .with_ymd_and_hms(now.year(), now.month(), now.day(), base_hour, minute, 0)
+fn next_interval_hour(
+    now: DateTime<Utc>,
+    step_hours: i64,
+    hour: u32,
+    minute: u32,
+) -> DateTime<Utc> {
+    let day_start = Utc
+        .with_ymd_and_hms(now.year(), now.month(), now.day(), 0, 0, 0)
         .single()
         .unwrap_or(now);
-    if candidate > now {
-        candidate
-    } else {
-        candidate + ChronoDuration::hours(i64::from(step_hours))
-    }
+    let anchor = day_start
+        + ChronoDuration::hours(i64::from(hour))
+        + ChronoDuration::minutes(i64::from(minute));
+    let interval_secs = step_hours * 3600;
+    let diff_secs = (now - anchor).num_seconds();
+    let steps = diff_secs.div_euclid(interval_secs) + 1;
+    anchor + ChronoDuration::seconds(steps * interval_secs)
 }
 
 #[async_trait]

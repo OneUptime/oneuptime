@@ -1311,6 +1311,11 @@ impl AppDatabase {
         self.billing_provider.set(provider);
     }
 
+    /// Returns the live [`BillingProvider`] once installed during Enterprise boot, if any.
+    pub fn billing_provider(&self) -> Option<Arc<dyn BillingProvider>> {
+        self.billing_provider.inner.read().clone()
+    }
+
     /// Hands the project's AI service to the model hooks: a new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
@@ -1380,6 +1385,33 @@ impl AppDatabase {
     pub fn form_follow_up_state_changes(&self) -> FormFollowUpStateChangeRelay {
         self.relays.form_follow_up_state_changes.clone()
     }
+
+    /// Snapshot of whether each late-bound model-hook relay on `AppDatabase` has been filled.
+    pub fn model_hook_relay_status(&self) -> ModelHookRelayStatus {
+        ModelHookRelayStatus {
+            form_follow_up_state_changes: !format!(
+                "{:?}",
+                self.relays.form_follow_up_state_changes
+            )
+            .contains("<uninit>"),
+            status_page_subscriber_messages: self.status_page_subscriber_messages.get().is_some(),
+            schedule_change_teller: self.relays.schedule_change_teller.get().is_some(),
+            private_user_invitations: self.private_user_invitations.get().is_some(),
+            keypad_answers: self.relays.keypad_answers.get().is_some(),
+            call_transcripts: self.relays.call_transcripts.get().is_some(),
+        }
+    }
+}
+
+/// Population status of the 6 late-bound `AppDatabase` model-hook relays (`A5-T8-01`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelHookRelayStatus {
+    pub form_follow_up_state_changes: bool,
+    pub status_page_subscriber_messages: bool,
+    pub schedule_change_teller: bool,
+    pub private_user_invitations: bool,
+    pub keypad_answers: bool,
+    pub call_transcripts: bool,
 }
 
 #[cfg(test)]

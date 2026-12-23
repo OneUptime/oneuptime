@@ -113,11 +113,21 @@ async fn plan_checks_enforced_on_test_sends_and_on_call_calendar_feeds() -> Test
             None,
         ),
     ] {
-        let free_resp = send(&router, method.clone(), path, &free_owner, body.clone()).await?;
+        let mut free_hdrs = free_owner.clone();
+        let mut unpaid_hdrs = unpaid_owner.clone();
+        let mut unknown_hdrs = unknown_owner.clone();
+        let mut growth_hdrs = growth_owner.clone();
+        if method == Method::POST {
+            free_hdrs.push(("content-type", "application/json"));
+            unpaid_hdrs.push(("content-type", "application/json"));
+            unknown_hdrs.push(("content-type", "application/json"));
+            growth_hdrs.push(("content-type", "application/json"));
+        }
+        let free_resp = send(&router, method.clone(), path, &free_hdrs, body.clone()).await?;
         assert_eq!(free_resp.status, StatusCode::PAYMENT_REQUIRED, "{path}");
         assert_eq!(free_resp.json()?[body_field], expected_growth_msg, "{path}");
 
-        let unpaid_resp = send(&router, method.clone(), path, &unpaid_owner, body.clone()).await?;
+        let unpaid_resp = send(&router, method.clone(), path, &unpaid_hdrs, body.clone()).await?;
         assert_eq!(unpaid_resp.status, StatusCode::PAYMENT_REQUIRED, "{path}");
         assert_eq!(
             unpaid_resp.json()?[body_field],
@@ -125,8 +135,7 @@ async fn plan_checks_enforced_on_test_sends_and_on_call_calendar_feeds() -> Test
             "{path}"
         );
 
-        let unknown_resp =
-            send(&router, method.clone(), path, &unknown_owner, body.clone()).await?;
+        let unknown_resp = send(&router, method.clone(), path, &unknown_hdrs, body.clone()).await?;
         assert_eq!(
             unknown_resp.status,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -138,7 +147,7 @@ async fn plan_checks_enforced_on_test_sends_and_on_call_calendar_feeds() -> Test
             "{path}"
         );
 
-        let growth_resp = send(&router, method.clone(), path, &growth_owner, body).await?;
+        let growth_resp = send(&router, method.clone(), path, &growth_hdrs, body).await?;
         assert_ne!(growth_resp.status, StatusCode::PAYMENT_REQUIRED, "{path}");
         assert_ne!(
             growth_resp.status,

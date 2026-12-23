@@ -423,6 +423,26 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     let calls: CapturedCalls = Arc::new(Mutex::new(Vec::new()));
     let router = Router::new()
         .route(
+            "/api/conversations.list",
+            post(|AxumState(log): AxumState<CapturedCalls>| async move {
+                log.lock()
+                    .push(("slack_list".to_owned(), json!({ "method": "conversations.list" })));
+                AxumJson(json!({
+                    "ok": true,
+                    "channels": [{ "id": "C12345", "name": "ops", "is_private": false }]
+                }))
+            }),
+        )
+        .route(
+            "/api/conversations.join",
+            post(
+                |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
+                    log.lock().push(("slack_join".to_owned(), body));
+                    AxumJson(json!({ "ok": true }))
+                },
+            ),
+        )
+        .route(
             "/api/chat.postMessage",
             post(
                 |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
@@ -528,7 +548,11 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         .find(|(kind, _)| kind == "slack")
         .map(|(_, body)| body)
         .ok_or("Slack approval card must be delivered")?;
-    assert_eq!(slack_body["channel"], json!("ops"));
+    assert!(recorded_http.iter().any(|(kind, _)| kind == "slack_list"));
+    assert!(recorded_http
+        .iter()
+        .any(|(kind, body)| kind == "slack_join" && body["channel"] == json!("C12345")));
+    assert_eq!(slack_body["channel"], json!("C12345"));
     let slack_actions = slack_body["blocks"]
         .as_array()
         .and_then(|blocks| blocks.iter().find(|b| b["type"] == json!("actions")))

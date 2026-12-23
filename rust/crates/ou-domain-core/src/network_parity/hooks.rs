@@ -920,19 +920,95 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         Ok(())
     }
 
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let policy_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| {
+                r.get("_id")
+                    .and_then(ou_db_pg::relation_id::read)
+                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
+            })
+            .collect();
+        if policy_ids.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let owned: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+            r#"SELECT "networkAlertPolicyId", "_id", "projectId"
+               FROM "Monitor"
+               WHERE "networkAlertPolicyId" = ANY($1::uuid[])
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&policy_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        if owned.is_empty() {
+            Ok(OnDelete::new(delete_by))
+        } else {
+            Ok(OnDelete::with_carry_forward(
+                delete_by,
+                CarryForward::new(NetworkAlertPolicyDeleteCarry(owned)),
+            ))
+        }
+    }
+
     async fn on_delete_success(
         &self,
         ctx: HookContext<'_>,
-        _on_delete: &mut OnDelete,
+        on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
         let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
-        for &pid in deleted_ids {
-            engine.delete_monitors_of_policy(pid).await;
+        if let Some(NetworkAlertPolicyDeleteCarry(owned)) = on_delete
+            .carry_forward
+            .take::<NetworkAlertPolicyDeleteCarry>()
+        {
+            let deleted_set: std::collections::HashSet<Uuid> =
+                deleted_ids.iter().copied().collect();
+            let mut by_policy: std::collections::HashMap<Uuid, Vec<(Uuid, Uuid)>> =
+                std::collections::HashMap::new();
+            for (policy_id, monitor_id, project_id) in owned {
+                if deleted_set.is_empty() || deleted_set.contains(&policy_id) {
+                    by_policy
+                        .entry(policy_id)
+                        .or_default()
+                        .push((monitor_id, project_id));
+                }
+            }
+            for (pid, monitors) in by_policy {
+                engine.delete_monitors_by_ids(pid, &monitors).await;
+            }
+        } else {
+            for &pid in deleted_ids {
+                engine.delete_monitors_of_policy(pid).await;
+            }
         }
         Ok(())
     }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
+    }
 }
+
+struct NetworkAlertPolicyDeleteCarry(Vec<(Uuid, Uuid, Uuid)>);

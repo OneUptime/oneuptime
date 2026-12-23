@@ -545,6 +545,12 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(rk["apiKey"].is_string());
+    store
+        .set_global_config(GlobalConfigState {
+            telegram_bot_username: Some("@OneUptimeTestBot".into()),
+            ..GlobalConfigState::default()
+        })
+        .await?;
     let (st, _) = send_req(
         &app,
         Method::POST,

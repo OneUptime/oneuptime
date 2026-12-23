@@ -46,8 +46,9 @@ use async_trait::async_trait;
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_js_step_sandbox::exit;
 use ou_sandbox::{
-    HttpBridge, HttpBridgeRequest, HttpBridgeResponse, PinnedHttpBridge, SandboxError,
-    SandboxOptions, SandboxRunner,
+    AgentTlsOptions, HttpBridge, HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker,
+    HttpCallSize, PinnedHttpBridge, SandboxError, SandboxOptions, SandboxRunner,
+    MAX_HTTP_RESPONSE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,6 +64,8 @@ use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
 };
 use tokio::sync::{mpsc, oneshot, Mutex, OnceCell};
+use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 /// The argument that starts the Runner's binary in its one-step mode.
 pub const RUN_JAVASCRIPT_STEP_FLAG: &str = "--run-javascript-step";
@@ -598,7 +601,11 @@ async fn run_process(
     });
     let log = tokio::spawn(read_bounded(stderr, SANDBOX_LOG_BYTES));
 
-    let channel = read_channel(stdout, bridge, answers_tx);
+    let step_deadline = Instant::now() + deadline;
+    let max_http_timeout_ms = request.timeout_ms.max(1);
+    let http_channel =
+        ParentHttpChannel::new(bridge, answers_tx, max_http_timeout_ms, step_deadline);
+    let channel = read_channel(stdout, &http_channel);
     let mut end = ProcessEnd::default();
     match tokio::time::timeout(deadline, channel).await {
         Ok(read) => {
@@ -608,6 +615,8 @@ async fn run_process(
         }
         Err(_) => end.timed_out = true,
     }
+    // Abort every in-flight HTTP task immediately on exit, timeout, or channel misuse (`A5-T6-02`).
+    http_channel.close();
     if end.result.is_none() || end.timed_out || end.reply_too_large || end.channel_misused {
         kill_group();
         let _ = child.start_kill();
@@ -639,12 +648,310 @@ struct ChannelRead {
     misused: bool,
 }
 
-/// Reads the step's channel until its result, answering each HTTP call it makes through
-/// `bridge`, one at a time in turn of arrival, each in its own task.
-async fn read_channel(
-    stdout: impl AsyncRead + Unpin,
+#[derive(Default)]
+struct InFlightTasks {
+    closed: bool,
+    handles: HashMap<u64, Option<AbortHandle>>,
+}
+
+/// RAII cleanup that removes `id` from `InFlightTasks` when a spawned HTTP task finishes
+/// or is aborted.
+struct InFlightTaskGuard {
+    id: u64,
+    in_flight: Arc<std::sync::Mutex<InFlightTasks>>,
+}
+
+impl Drop for InFlightTaskGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.in_flight.lock() {
+            state.handles.remove(&self.id);
+        }
+    }
+}
+
+/// Parent-side HTTP channel controller enforcing `HttpBudgetTracker` limits,
+/// `MAX_PENDING_HTTP_REQUESTS` concurrency cap, duplicate-`id` misuse detection,
+/// timeout/response-size clamping, and cancellation of all in-flight tasks on drop/close
+/// (`SandboxHttpChannel`, `A5-T6-02`).
+struct ParentHttpChannel {
     bridge: Arc<dyn HttpBridge>,
     answers: mpsc::UnboundedSender<Vec<u8>>,
+    budget: Arc<HttpBudgetTracker>,
+    in_flight: Arc<std::sync::Mutex<InFlightTasks>>,
+    max_http_timeout_ms: u64,
+    step_deadline: Instant,
+}
+
+impl ParentHttpChannel {
+    fn new(
+        bridge: Arc<dyn HttpBridge>,
+        answers: mpsc::UnboundedSender<Vec<u8>>,
+        max_http_timeout_ms: u64,
+        step_deadline: Instant,
+    ) -> Self {
+        Self::with_budget(
+            bridge,
+            answers,
+            Arc::new(HttpBudgetTracker::default()),
+            max_http_timeout_ms,
+            step_deadline,
+        )
+    }
+
+    fn with_budget(
+        bridge: Arc<dyn HttpBridge>,
+        answers: mpsc::UnboundedSender<Vec<u8>>,
+        budget: Arc<HttpBudgetTracker>,
+        max_http_timeout_ms: u64,
+        step_deadline: Instant,
+    ) -> Self {
+        Self {
+            bridge,
+            answers,
+            budget,
+            in_flight: Arc::new(std::sync::Mutex::new(InFlightTasks::default())),
+            max_http_timeout_ms: max_http_timeout_ms.max(1),
+            step_deadline,
+        }
+    }
+
+    fn send_answer(&self, answer: &HttpAnswer) {
+        let is_closed = self.in_flight.lock().map_or(true, |state| state.closed);
+        if is_closed {
+            return;
+        }
+        if let Ok(mut line) = serde_json::to_vec(answer) {
+            line.push(b'\n');
+            let _ = self.answers.send(line);
+        }
+    }
+
+    /// Handles one `StepMessage::Http`. Returns `false` when the child misused the channel
+    /// (duplicate in-flight `id`), signalling the caller to stop and kill the child.
+    fn dispatch(&self, id: u64, mut request: Box<HttpBridgeRequest>) -> bool {
+        {
+            let Ok(mut state) = self.in_flight.lock() else {
+                return false;
+            };
+            if state.closed {
+                return true;
+            }
+            if state.handles.contains_key(&id) {
+                return false;
+            }
+            // Reserve the ID slot atomically before spawning so another frame with the same ID
+            // arriving immediately is detected as duplicate-id channel misuse.
+            state.handles.insert(id, None);
+        }
+
+        let call_size = HttpCallSize::WithBody {
+            url: request.url.len(),
+            data: request.body.as_ref().map_or(0, Vec::len),
+            config: request_config_bytes(&request),
+        };
+        let budget_guard = match self.budget.reserve_request(call_size) {
+            Ok(guard) => guard,
+            Err(error) => {
+                if let Ok(mut state) = self.in_flight.lock() {
+                    state.handles.remove(&id);
+                }
+                self.send_answer(&HttpAnswer {
+                    id,
+                    response: None,
+                    error: Some(error.to_string()),
+                });
+                return true;
+            }
+        };
+
+        let remaining_response_bytes = self.budget.remaining_response_bytes();
+        if remaining_response_bytes == 0 {
+            drop(budget_guard);
+            if let Ok(mut state) = self.in_flight.lock() {
+                state.handles.remove(&id);
+            }
+            self.send_answer(&HttpAnswer {
+                id,
+                response: None,
+                error: Some("Remote response exceeded the allowed cumulative size.".to_string()),
+            });
+            return true;
+        }
+
+        let remaining_deadline_ms = self
+            .step_deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        if remaining_deadline_ms == 0 {
+            drop(budget_guard);
+            if let Ok(mut state) = self.in_flight.lock() {
+                state.handles.remove(&id);
+            }
+            self.send_answer(&HttpAnswer {
+                id,
+                response: None,
+                error: Some(STEP_RAN_OUT_OF_TIME_MESSAGE.to_string()),
+            });
+            return true;
+        }
+
+        let remaining_deadline_u64 = u64::try_from(remaining_deadline_ms).unwrap_or(u64::MAX);
+        let max_timeout_ms = self.max_http_timeout_ms.min(remaining_deadline_u64).max(1);
+        let clamped_timeout_ms = request.timeout_ms.clamp(1, max_timeout_ms);
+        let clamped_max_response_bytes = request
+            .max_response_bytes
+            .min(remaining_response_bytes)
+            .min(MAX_HTTP_RESPONSE_BYTES);
+        request.timeout_ms = clamped_timeout_ms;
+        request.max_response_bytes = clamped_max_response_bytes;
+
+        let bridge = Arc::clone(&self.bridge);
+        let answers = self.answers.clone();
+        let budget = Arc::clone(&self.budget);
+        let in_flight = Arc::clone(&self.in_flight);
+
+        let task_handle = tokio::spawn(async move {
+            let _budget_guard = budget_guard;
+            let _slot_guard = InFlightTaskGuard {
+                id,
+                in_flight: Arc::clone(&in_flight),
+            };
+            let exec = tokio::time::timeout(
+                Duration::from_millis(clamped_timeout_ms),
+                bridge.execute(*request),
+            )
+            .await;
+            let answer = match exec {
+                Ok(Ok(mut response)) => {
+                    let refusal = budget.charge_response(
+                        response.body.len(),
+                        response.body_failure.clone(),
+                        clamped_max_response_bytes,
+                    );
+                    if response.body_failure.is_some() {
+                        // Never transmit partial/oversized body bytes alongside a body failure.
+                        response.body.clear();
+                        HttpAnswer {
+                            id,
+                            response: Some(response),
+                            error: None,
+                        }
+                    } else if let Some(refusal) = refusal {
+                        response.body.clear();
+                        HttpAnswer {
+                            id,
+                            response: None,
+                            error: Some(refusal.into_owned()),
+                        }
+                    } else {
+                        HttpAnswer {
+                            id,
+                            response: Some(response),
+                            error: None,
+                        }
+                    }
+                }
+                Ok(Err(error)) => HttpAnswer {
+                    id,
+                    response: None,
+                    error: Some(error.to_string()),
+                },
+                Err(_) => HttpAnswer {
+                    id,
+                    response: None,
+                    error: Some(format!("timeout of {clamped_timeout_ms}ms exceeded")),
+                },
+            };
+
+            let closed = in_flight.lock().map_or(true, |state| state.closed);
+            if !closed {
+                if let Ok(mut line) = serde_json::to_vec(&answer) {
+                    line.push(b'\n');
+                    let _ = answers.send(line);
+                }
+            }
+        });
+
+        let abort_handle = task_handle.abort_handle();
+        if let Ok(mut state) = self.in_flight.lock() {
+            if state.closed {
+                abort_handle.abort();
+            } else if let Some(slot) = state.handles.get_mut(&id) {
+                *slot = Some(abort_handle);
+            }
+        } else {
+            abort_handle.abort();
+        }
+        true
+    }
+
+    /// Aborts every in-flight HTTP task and stops further answers (`SandboxHttpChannel.close`).
+    fn close(&self) {
+        if let Ok(mut state) = self.in_flight.lock() {
+            state.closed = true;
+            for (_, maybe_handle) in state.handles.drain() {
+                if let Some(handle) = maybe_handle {
+                    handle.abort();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ParentHttpChannel {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Computes parent-side header + TLS config bytes for `HttpBudgetTracker::reserve_request`.
+fn request_config_bytes(request: &HttpBridgeRequest) -> usize {
+    let header_bytes = request.headers.iter().fold(0usize, |acc, (k, v)| {
+        acc.saturating_add(k.len()).saturating_add(v.len())
+    });
+    header_bytes.saturating_add(tls_options_bytes(&request.tls_options))
+}
+
+fn tls_options_bytes(tls: &AgentTlsOptions) -> usize {
+    let mut total = 0usize;
+    if let Some(ref cas) = tls.ca {
+        for pem in cas {
+            total = total.saturating_add(pem.len());
+        }
+    }
+    for pem in &tls.cert {
+        total = total.saturating_add(pem.len());
+    }
+    for pem in &tls.key {
+        total = total.saturating_add(pem.len());
+    }
+    if let Some(ref pfx) = tls.pfx {
+        total = total.saturating_add(pfx.len());
+    }
+    for s in [
+        tls.passphrase.as_deref(),
+        tls.ciphers.as_deref(),
+        tls.min_version.as_deref(),
+        tls.max_version.as_deref(),
+        tls.secure_protocol.as_deref(),
+        tls.servername.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        total = total.saturating_add(s.len());
+    }
+    for proto in &tls.alpn_protocols {
+        total = total.saturating_add(proto.len());
+    }
+    total
+}
+
+/// Reads the step's channel until its result, answering each HTTP call it makes through
+/// `http_channel` under parent-side budget, concurrency, duplicate-id, and cancellation controls.
+async fn read_channel(
+    stdout: impl AsyncRead + Unpin,
+    http_channel: &ParentHttpChannel,
 ) -> ChannelRead {
     let mut lines = BufReader::new(stdout);
     let mut read = ChannelRead::default();
@@ -654,11 +961,15 @@ async fn read_channel(
         line.clear();
         let mut limited = (&mut lines).take((MAX_SANDBOX_HTTP_CALL_BYTES + 1) as u64);
         match limited.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => return read,
+            Ok(0) | Err(_) => {
+                http_channel.close();
+                return read;
+            }
             Ok(_) => {}
         }
         if line.last() != Some(&b'\n') {
             read.misused = true;
+            http_channel.close();
             return read;
         }
         channel_bytes = channel_bytes.saturating_add(line.len());
@@ -670,45 +981,30 @@ async fn read_channel(
             }) => {
                 if line.len() > MAX_SANDBOX_REPLY_BYTES {
                     read.reply_too_large = true;
-                    return read;
+                } else {
+                    read.result = Some(RunnerJobResult {
+                        success,
+                        output,
+                        structured_output: None,
+                        exit_code: None,
+                        error_message,
+                    });
                 }
-                read.result = Some(RunnerJobResult {
-                    success,
-                    output,
-                    structured_output: None,
-                    exit_code: None,
-                    error_message,
-                });
+                http_channel.close();
                 return read;
             }
             Ok(StepMessage::Http { id, request }) => {
-                if channel_bytes > MAX_SANDBOX_HTTP_CHANNEL_BYTES {
+                if channel_bytes > MAX_SANDBOX_HTTP_CHANNEL_BYTES
+                    || !http_channel.dispatch(id, request)
+                {
                     read.misused = true;
+                    http_channel.close();
                     return read;
                 }
-                let bridge = Arc::clone(&bridge);
-                let answers = answers.clone();
-                tokio::spawn(async move {
-                    let answer = match bridge.execute(*request).await {
-                        Ok(response) => HttpAnswer {
-                            id,
-                            response: Some(response),
-                            error: None,
-                        },
-                        Err(error) => HttpAnswer {
-                            id,
-                            response: None,
-                            error: Some(error.to_string()),
-                        },
-                    };
-                    if let Ok(mut line) = serde_json::to_vec(&answer) {
-                        line.push(b'\n');
-                        let _ = answers.send(line);
-                    }
-                });
             }
             Err(_) => {
                 read.misused = true;
+                http_channel.close();
                 return read;
             }
         }
@@ -929,584 +1225,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::js_step_sandbox::{
-        call_check, decide, CheckAnswer, SandboxDecision, StepNetwork, StepNetworkReason, StepUser,
-        StepUserReason,
-    };
-    use crate::runner_runtime::JsStepEvaluator as _;
-    use ou_sandbox::AgentTlsOptions;
-    use serde_json::json;
-    use std::os::unix::fs::PermissionsExt as _;
-    use tempfile::TempDir;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    #[derive(Debug)]
-    struct ScriptedBridge {
-        fail: bool,
-    }
-
-    #[async_trait]
-    impl HttpBridge for ScriptedBridge {
-        async fn execute(
-            &self,
-            request: HttpBridgeRequest,
-        ) -> Result<HttpBridgeResponse, SandboxError> {
-            if self.fail {
-                return Err(SandboxError::HttpError("blocked by policy".to_string()));
-            }
-            Ok(HttpBridgeResponse {
-                status: 200,
-                status_text: "OK".to_string(),
-                headers: vec![("content-type".to_string(), "application/json".to_string())],
-                body: format!(r#"{{"url":"{}"}}"#, request.url).into_bytes(),
-                body_failure: None,
-            })
-        }
-    }
-
-    #[test]
-    fn sandbox_environment_signal_names_and_step_outcomes_cover_every_branch() {
-        let base = BTreeMap::from([
-            ("TZ".to_string(), "UTC".to_string()),
-            ("NODE_ENV".to_string(), "production".to_string()),
-            ("SSL_CERT_FILE".to_string(), String::new()),
-            ("ONEUPTIME_RUNNER_KEY".to_string(), "secret-key".to_string()),
-        ]);
-        let env = sandbox_environment(&base);
-        assert_eq!(env.get("TZ").map(String::as_str), Some("UTC"));
-        assert_eq!(env.get("NODE_ENV").map(String::as_str), Some("production"));
-        assert!(!env.contains_key("SSL_CERT_FILE"));
-        assert!(!env.contains_key("ONEUPTIME_RUNNER_KEY"));
-        assert_eq!(
-            env.get("PATH").map(String::as_str),
-            Some(DEFAULT_SANDBOX_PATH)
-        );
-        assert_eq!(env.get("LANG").map(String::as_str), Some("C.UTF-8"));
-
-        for (sig, expected) in [
-            (1, "signal SIGHUP"),
-            (2, "signal SIGINT"),
-            (3, "signal SIGQUIT"),
-            (4, "signal SIGILL"),
-            (6, "signal SIGABRT"),
-            (7, "signal SIGBUS"),
-            (8, "signal SIGFPE"),
-            (9, "signal SIGKILL"),
-            (11, "signal SIGSEGV"),
-            (13, "signal SIGPIPE"),
-            (15, "signal SIGTERM"),
-            (25, "signal SIGXFSZ"),
-            (31, "signal SIGSYS"),
-            (99, "signal 99"),
-        ] {
-            assert_eq!(signal_name(sig), expected);
-        }
-
-        assert_eq!(
-            step_outcome(ProcessEnd {
-                timed_out: true,
-                ..ProcessEnd::default()
-            })
-            .error_message
-            .as_deref(),
-            Some(STEP_RAN_OUT_OF_TIME_MESSAGE)
-        );
-        assert_eq!(
-            step_outcome(ProcessEnd {
-                reply_too_large: true,
-                ..ProcessEnd::default()
-            })
-            .error_message
-            .as_deref(),
-            Some(STEP_REPLY_TOO_LARGE_MESSAGE)
-        );
-        assert_eq!(
-            step_outcome(ProcessEnd {
-                channel_misused: true,
-                ..ProcessEnd::default()
-            })
-            .error_message
-            .as_deref(),
-            Some(STEP_HTTP_CHANNEL_MISUSED_MESSAGE)
-        );
-        assert!(
-            step_outcome(ProcessEnd {
-                result: Some(RunnerJobResult {
-                    success: true,
-                    output: "ok".to_string(),
-                    structured_output: None,
-                    exit_code: None,
-                    error_message: None,
-                }),
-                ..ProcessEnd::default()
-            })
-            .success
-        );
-        assert_eq!(
-            step_outcome(ProcessEnd {
-                exit: Some(std::process::ExitStatus::from_raw(
-                    i32::from(exit::NO_PRIVILEGE) << 8
-                )),
-                ..ProcessEnd::default()
-            })
-            .error_message
-            .as_deref(),
-            Some(STEP_NO_PRIVILEGE_MESSAGE)
-        );
-        assert_eq!(
-            step_outcome(ProcessEnd {
-                exit: Some(std::process::ExitStatus::from_raw(
-                    i32::from(exit::NO_FILTER) << 8
-                )),
-                ..ProcessEnd::default()
-            })
-            .error_message
-            .as_deref(),
-            Some(STEP_NO_NETWORK_FILTER_MESSAGE)
-        );
-        assert!(step_outcome(ProcessEnd {
-            exit: Some(std::process::ExitStatus::from_raw(42 << 8)),
-            ..ProcessEnd::default()
-        })
-        .error_message
-        .is_some_and(|m| m.contains("exit code 42")));
-        assert!(step_outcome(ProcessEnd {
-            exit: Some(std::process::ExitStatus::from_raw(9)),
-            ..ProcessEnd::default()
-        })
-        .error_message
-        .is_some_and(|m| m.contains("signal SIGKILL")));
-        assert!(step_outcome(ProcessEnd::default())
-            .error_message
-            .is_some_and(|m| m.contains("exit code none")));
-
-        let cmd = StepProcessCommand {
-            program: PathBuf::from("/usr/bin/runner"),
-            args: vec![RUN_JAVASCRIPT_STEP_FLAG.to_string()],
-            sandbox: StepSandboxPrograms {
-                launcher: Some(PathBuf::from("/usr/bin/launcher")),
-                no_network: Some(PathBuf::from("/usr/bin/no-net")),
-                identities: 60000..=60010,
-            },
-        };
-        let dec_none = SandboxDecision {
-            user: StepUser::RunnerUser {
-                reason: StepUserReason::NotInstalled,
-                detail: "none".to_string(),
-            },
-            network: StepNetwork::Shared {
-                reason: StepNetworkReason::NotInstalled,
-                detail: "none".to_string(),
-            },
-            inherited_descriptors: Vec::new(),
-        };
-        assert_eq!(cmd.step_program(&dec_none).len(), 2);
-        let dec_no_net = SandboxDecision {
-            user: StepUser::OwnUser,
-            network: StepNetwork::None,
-            inherited_descriptors: Vec::new(),
-        };
-        assert_eq!(cmd.step_program(&dec_no_net).len(), 3);
-        assert!(StepProcessCommand::of_this_binary().is_ok());
-    }
-
-    #[tokio::test]
-    async fn read_channel_read_bounded_and_step_process_io_roundtrip_http_and_errors() -> TestResult
-    {
-        // read_bounded truncation
-        let bounded = read_bounded(std::io::Cursor::new(b"abcdefghij".to_vec()), 4).await;
-        assert_eq!(bounded, "abcd");
-
-        // read_channel: HTTP ok + HTTP err + Result
-        let http_req = HttpBridgeRequest {
-            method: "GET".to_string(),
-            url: "https://example.test/data".to_string(),
-            headers: BTreeMap::new(),
-            body: None,
-            timeout_ms: 5_000,
-            max_response_bytes: 1024 * 1024,
-            reject_unauthorized: true,
-            tls_options: AgentTlsOptions::default(),
-        };
-        let mut wire = Vec::new();
-        wire.extend(serde_json::to_vec(&StepMessage::Http {
-            id: 7,
-            request: Box::new(http_req.clone()),
-        })?);
-        wire.push(b'\n');
-        wire.extend(serde_json::to_vec(&StepMessage::Result {
-            success: true,
-            output: "done".to_string(),
-            error_message: None,
-        })?);
-        wire.push(b'\n');
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let read = read_channel(
-            std::io::Cursor::new(wire.clone()),
-            Arc::new(ScriptedBridge { fail: false }),
-            tx,
-        )
-        .await;
-        assert!(read.result.is_some_and(|r| r.success && r.output == "done"));
-        let ans_bytes = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await?
-            .ok_or("missing http answer")?;
-        let ans: HttpAnswer = serde_json::from_slice(&ans_bytes)?;
-        assert_eq!(ans.id, 7);
-        assert!(ans.response.is_some());
-
-        // Failing bridge answer
-        let (tx_err, mut rx_err) = mpsc::unbounded_channel();
-        let _ = read_channel(
-            std::io::Cursor::new(wire),
-            Arc::new(ScriptedBridge { fail: true }),
-            tx_err,
-        )
-        .await;
-        let err_bytes = tokio::time::timeout(Duration::from_secs(2), rx_err.recv())
-            .await?
-            .ok_or("missing err answer")?;
-        let err_ans: HttpAnswer = serde_json::from_slice(&err_bytes)?;
-        assert!(err_ans.error.is_some());
-
-        // Misused channel: invalid JSON, missing newline, reply too large
-        let (tx_m, _) = mpsc::unbounded_channel();
-        assert!(
-            read_channel(
-                std::io::Cursor::new(b"not-json\n".to_vec()),
-                Arc::new(ScriptedBridge { fail: false }),
-                tx_m.clone(),
-            )
-            .await
-            .misused
-        );
-        assert!(
-            read_channel(
-                std::io::Cursor::new(b"no-newline".to_vec()),
-                Arc::new(ScriptedBridge { fail: false }),
-                tx_m.clone(),
-            )
-            .await
-            .misused
-        );
-        let huge_reply = serde_json::to_vec(&StepMessage::Result {
-            success: true,
-            output: "x".repeat(MAX_SANDBOX_REPLY_BYTES + 128),
-            error_message: None,
-        })?;
-        let mut huge_wire = huge_reply;
-        huge_wire.push(b'\n');
-        assert!(
-            read_channel(
-                std::io::Cursor::new(huge_wire),
-                Arc::new(ScriptedBridge { fail: false }),
-                tx_m,
-            )
-            .await
-            .reply_too_large
-        );
-
-        // Full in-process `run_step_process_io` + `read_channel` over tokio::io::duplex!
-        // 1. Invalid inputs to run_step_process_io -> exit code 2
-        assert_eq!(
-            run_step_process_io(std::io::Cursor::new(Vec::new()), Vec::new()).await,
-            2
-        );
-        assert_eq!(
-            run_step_process_io(std::io::Cursor::new(b"not-json\n".to_vec()), Vec::new()).await,
-            2
-        );
-
-        // 2. Live script executing JS + making an HTTP call over ChannelHttpBridge!
-        let (mut runner_to_step_w, step_stdin) = tokio::io::duplex(64 * 1024);
-        let (step_stdout, runner_from_step_r) = tokio::io::duplex(64 * 1024);
-        let req = StepRequest {
-            script: r#"
-                const res = await axios.get("https://example.test/ping");
-                console.log("got:" + res.status);
-                return res.data;
-            "#
-            .to_string(),
-            args: json!({ "k": 1 }),
-            timeout_ms: 5_000,
-            memory_limit_bytes: 32 * 1024 * 1024,
-            private_network_hint: "private".to_string(),
-        };
-        let mut req_bytes = serde_json::to_vec(&req)?;
-        req_bytes.push(b'\n');
-        runner_to_step_w.write_all(&req_bytes).await?;
-
-        let (ans_tx, mut ans_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let fwd = tokio::spawn(async move {
-            while let Some(line) = ans_rx.recv().await {
-                if runner_to_step_w.write_all(&line).await.is_err() {
-                    break;
-                }
-            }
-        });
-        let step_task = tokio::spawn(run_step_process_io(step_stdin, step_stdout));
-        let channel_res = read_channel(
-            runner_from_step_r,
-            Arc::new(ScriptedBridge { fail: false }),
-            ans_tx,
-        )
-        .await;
-        fwd.abort();
-        let exit_code = step_task.await?;
-        assert_eq!(exit_code, 0);
-        assert!(channel_res
-            .result
-            .as_ref()
-            .is_some_and(|r| r.success && r.output.contains("got:200")));
-
-        // 3. Direct ChannelHttpBridge error path when runner drops answer channel
-        let (dummy_w, _dummy_r) = tokio::io::duplex(4096);
-        let bridge_drop = ChannelHttpBridge {
-            next_id: AtomicU64::new(0),
-            out: Arc::new(Mutex::new(dummy_w)),
-            waiting: Arc::new(std::sync::Mutex::new(HashMap::new())),
-        };
-        assert!(!bridge_drop.opens_sockets());
-        // Spawn a task that clears `waiting` so rx returns RecvError
-        let w_ref = Arc::clone(&bridge_drop.waiting);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            if let Ok(mut g) = w_ref.lock() {
-                g.clear();
-            }
-        });
-        assert!(bridge_drop.execute(http_req).await.is_err());
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn run_process_and_evaluator_cover_spawn_ok_timeout_stderr_and_release_identity(
-    ) -> TestResult {
-        let base_env = BTreeMap::new();
-        let bridge: Arc<dyn HttpBridge> = Arc::new(ScriptedBridge { fail: false });
-        let sample_req = StepRequest {
-            script: "return 1;".to_string(),
-            args: json!({}),
-            timeout_ms: 2_000,
-            memory_limit_bytes: 16 * 1024 * 1024,
-            private_network_hint: String::new(),
-        };
-
-        // 1. Non-existent binary -> spawn error
-        let missing = run_process(
-            Launch {
-                program: OsString::from("/nonexistent-ou-step-bin-xyz"),
-                args: Vec::new(),
-                identity: None,
-            },
-            sample_req.clone(),
-            Arc::clone(&bridge),
-            &base_env,
-            Duration::from_secs(2),
-        )
-        .await;
-        assert!(missing.log.contains("Could not start"));
-
-        // 2. Shell script reading request, writing stderr + Result JSON
-        let ok_end = run_process(
-            Launch {
-                program: OsString::from("/bin/sh"),
-                args: vec![
-                    OsString::from("-c"),
-                    OsString::from(
-                        r#"read _req; echo "step-stderr" >&2; printf '{"kind":"result","success":true,"output":"shell-ok","errorMessage":null}\n'"#,
-                    ),
-                ],
-                identity: None,
-            },
-            sample_req.clone(),
-            Arc::clone(&bridge),
-            &base_env,
-            Duration::from_secs(5),
-        )
-        .await;
-        assert!(ok_end
-            .result
-            .is_some_and(|r| r.success && r.output == "shell-ok"));
-        assert!(ok_end.log.contains("step-stderr"));
-
-        // 3. Process exiting without result (code 7)
-        let early_end = run_process(
-            Launch {
-                program: OsString::from("/bin/sh"),
-                args: vec![OsString::from("-c"), OsString::from("exit 7")],
-                identity: None,
-            },
-            sample_req.clone(),
-            Arc::clone(&bridge),
-            &base_env,
-            Duration::from_secs(5),
-        )
-        .await;
-        assert!(early_end.result.is_none());
-        assert_eq!(early_end.exit.and_then(|s| s.code()), Some(7));
-
-        // 4. Process exceeding deadline -> timed_out + process group killed
-        let slow_end = run_process(
-            Launch {
-                program: OsString::from("/bin/sh"),
-                args: vec![OsString::from("-c"), OsString::from("sleep 10")],
-                identity: None,
-            },
-            sample_req.clone(),
-            Arc::clone(&bridge),
-            &base_env,
-            Duration::from_millis(60),
-        )
-        .await;
-        assert!(slow_end.timed_out);
-
-        // 5. ProcessJsStepEvaluator builders, decision(), sandbox_report(), and release_identity
-        let eval = ProcessJsStepEvaluator::trusting_this_process(StepProcessCommand {
-            program: PathBuf::from("/bin/sh"),
-            args: vec![
-                "-c".to_string(),
-                r#"read _req; printf '{"kind":"result","success":true,"output":"eval-ok","errorMessage":null}\n'"#.to_string(),
-            ],
-            sandbox: StepSandboxPrograms {
-                launcher: None,
-                no_network: None,
-                identities: 65000..=65001,
-            },
-        })
-        .with_deadline_grace(Duration::from_millis(500));
-        let report = eval.sandbox_report().await;
-        assert!(report.is_some());
-        let _ = eval
-            .evaluate("return 1;", &json!({}), true, Duration::from_secs(2))
-            .await;
-        let _ = eval
-            .evaluate_from_environment("return 1;", &json!({}), Duration::from_secs(2), &base_env)
-            .await;
-
-        // 6. IdentityLease drop + release_identity (missing launcher, failing launcher, ok launcher)
-        let sandbox = Arc::new(StepSandbox {
-            decision: OnceCell::new(),
-            identities: SandboxIdentityPool::new(65432..=65436),
-        });
-        let id1 = sandbox.identities.acquire()?;
-        release_identity(id1, Arc::clone(&sandbox), Some(PathBuf::from("/bin/true"))).await;
-        let id2 = sandbox.identities.acquire()?;
-        release_identity(id2, Arc::clone(&sandbox), Some(PathBuf::from("/bin/false"))).await;
-        let id3 = sandbox.identities.acquire()?;
-        release_identity(
-            id3,
-            Arc::clone(&sandbox),
-            Some(PathBuf::from("/nonexistent-launcher-xyz")),
-        )
-        .await;
-        let id4 = sandbox.identities.acquire()?;
-        let lease = IdentityLease {
-            identity: id4,
-            sandbox: Arc::clone(&sandbox),
-            launcher: Some(PathBuf::from("/bin/true")),
-            released: false,
-        };
-        drop(lease);
-        tokio::time::sleep(Duration::from_millis(25)).await;
-
-        // 7. ProcessJsStepEvaluator with mock executable launcher (check/run/reap) + call_check/decide
-        let tmp = TempDir::new()?;
-        let launcher_path = tmp.path().join("mock-launcher.sh");
-        std::fs::write(
-            &launcher_path,
-            "#!/bin/sh\nif [ \"$1\" = \"check\" ] || [ \"$1\" = \"reap\" ]; then exit 0; fi\nread _req\necho 'launcher-log' >&2\nprintf '{\"kind\":\"result\",\"success\":true,\"output\":\"launched-ok\",\"errorMessage\":null}\\n'\n",
-        )?;
-        std::fs::set_permissions(&launcher_path, std::fs::Permissions::from_mode(0o755))?;
-        let non_exec = tmp.path().join("not-exec.sh");
-        std::fs::write(&non_exec, "#!/bin/sh\nexit 0\n")?;
-        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644))?;
-        let fail_check = tmp.path().join("fail-check.sh");
-        std::fs::write(&fail_check, "#!/bin/sh\nexit 9\n")?;
-        std::fs::set_permissions(&fail_check, std::fs::Permissions::from_mode(0o755))?;
-
-        assert_eq!(call_check(&launcher_path).await, CheckAnswer::Exited(0));
-        assert_eq!(call_check(&non_exec).await, CheckAnswer::NotRunnable);
-        assert_eq!(call_check(&fail_check).await, CheckAnswer::Exited(9));
-        assert_eq!(
-            call_check(&tmp.path().join("missing-bin")).await,
-            CheckAnswer::NotFound
-        );
-        let dec = decide(&StepSandboxPrograms {
-            launcher: Some(launcher_path.clone()),
-            no_network: Some(fail_check.clone()),
-            identities: 65100..=65101,
-        })
-        .await;
-        assert!(dec.own_user());
-
-        let eval_launched = ProcessJsStepEvaluator::trusting_this_process(StepProcessCommand {
-            program: PathBuf::from("/bin/true"),
-            args: Vec::new(),
-            sandbox: StepSandboxPrograms {
-                launcher: Some(launcher_path.clone()),
-                no_network: None,
-                identities: 65100..=65100,
-            },
-        });
-        let launched_res = eval_launched
-            .evaluate("return 1;", &json!({}), false, Duration::from_secs(3))
-            .await;
-        assert!(launched_res.success);
-        assert_eq!(launched_res.output, "launched-ok");
-
-        // 8. run_step_process_io error paths: missing newline, invalid JSON, HTTP bridge error answer
-        let (in_r1, mut in_w1) = tokio::io::duplex(128);
-        let (out_r1, out_w1) = tokio::io::duplex(128);
-        drop(in_w1.shutdown().await);
-        assert_eq!(run_step_process_io(in_r1, out_w1).await, 2);
-        drop(out_r1);
-
-        let (in_r2, mut in_w2) = tokio::io::duplex(128);
-        let (out_r2, out_w2) = tokio::io::duplex(128);
-        in_w2.write_all(b"not-valid-json\n").await?;
-        drop(in_w2);
-        assert_eq!(run_step_process_io(in_r2, out_w2).await, 2);
-        drop(out_r2);
-
-        // HTTP bridge error answer path in run_step_process_io
-        let (in_r3, mut in_w3) = tokio::io::duplex(64 * 1024);
-        let (out_r3, out_w3) = tokio::io::duplex(64 * 1024);
-        let err_req = StepRequest {
-            script: r#"try { await axios.get("https://example.com"); return "unexpected"; } catch (e) { return "caught:" + e.message; }"#.to_string(),
-            args: json!({}),
-            timeout_ms: 5_000,
-            memory_limit_bytes: 16 * 1024 * 1024,
-            private_network_hint: String::new(),
-        };
-        let mut err_req_bytes = serde_json::to_vec(&err_req)?;
-        err_req_bytes.push(b'\n');
-        in_w3.write_all(&err_req_bytes).await?;
-        let worker3 = tokio::spawn(run_step_process_io(in_r3, out_w3));
-        let mut reader3 = BufReader::new(out_r3);
-        let mut line3 = String::new();
-        reader3.read_line(&mut line3).await?;
-        let msg3: StepMessage = serde_json::from_str(&line3)?;
-        if let StepMessage::Http { id, .. } = msg3 {
-            let mut ans = serde_json::to_vec(&HttpAnswer {
-                id,
-                response: None,
-                error: Some("egress blocked".to_string()),
-            })?;
-            ans.push(b'\n');
-            in_w3.write_all(&ans).await?;
-        }
-        let mut res_line3 = String::new();
-        reader3.read_line(&mut res_line3).await?;
-        let final3: StepMessage = serde_json::from_str(&res_line3)?;
-        assert!(matches!(final3, StepMessage::Result { success: true, .. }));
-        assert_eq!(worker3.await?, 0);
-
-        Ok(())
-    }
-}
+mod tests;

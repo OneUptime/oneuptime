@@ -906,10 +906,9 @@ pub(super) fn delivery_status(status: &str) -> Response {
 
 /// `IncomingEmailWorkflowTrigger.deliverEmail`, at `INCOMING_EMAIL_TRIGGER_DELIVERY_PATH`:
 /// an address that cannot be a workflow's is no workflow, before the email is asked for.
-///
-/// Not ported: the run's values are the email as it came, where Node's are
-/// `IncomingEmailTrigger.getReturnValues` (its fields, normalized) with
-/// MonitorPayloadRedaction's redactions; here only the address's key is masked.
+/// Normalizes the trigger return values (`IncomingEmailTrigger.getReturnValues`), masks the
+/// receiving workflow's own secret key, and redacts all other generated `monitor-<uuid>` and
+/// `workflow-<uuid>` inbound address keys before enqueueing (`A5-T6-04`).
 pub(super) async fn deliver_email(
     state: &WorkflowState,
     raw_query: Option<&str>,
@@ -926,7 +925,7 @@ pub(super) async fn deliver_email(
     if !is_uuid(&secret_key) {
         return Ok(delivery_status("NoWorkflow"));
     }
-    let Some(email) = body.get("email").filter(|email| email.is_object()) else {
+    let Some(email) = body.get("email").and_then(Value::as_object) else {
         return Err(bad_request("The email to deliver is missing."));
     };
     let workflow = state
@@ -947,8 +946,15 @@ pub(super) async fn deliver_email(
         return Ok(delivery_status("WorkflowDisabled"));
     }
 
-    // The address's key is masked everywhere in what the run is handed.
-    let masked = crate::redaction::redact_secrets_from_json(email, &[secret_key]);
+    // Normalize fields to IncomingEmailTrigger's contract, mask this workflow's secret key,
+    // and redact every other generated monitor-<uuid> / workflow-<uuid> address key.
+    let normalized =
+        Value::Object(crate::incoming_email::normalize_incoming_email_trigger_values(email));
+    let masked_self = crate::redaction::redact_secrets_from_json(&normalized, &[secret_key]);
+    let masked = crate::incoming_email::redact_generated_inbound_address_keys(
+        &masked_self,
+        crate::incoming_email::GENERATED_INBOUND_ADDRESS_PREFIXES,
+    );
     enqueue_run(state, run_request(wf.id, masked)).await?;
     Ok(delivery_status("Scheduled"))
 }

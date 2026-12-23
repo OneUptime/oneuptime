@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{any, delete, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -1178,7 +1178,20 @@ async fn phone_numbers_validation_fallbacks_rollback_and_legacy_release() -> Tes
         )
         .route(
             "/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{pn_sid}",
-            delete({
+            post(
+                |axum::extract::Path((_sid, pn_sid)): axum::extract::Path<(String, String)>| async move {
+                    let clean_sid = pn_sid.trim_end_matches(".json").to_owned();
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "sid": clean_sid,
+                            "phone_number": "+15554443333",
+                            "friendly_name": "Existing Test"
+                        })),
+                    )
+                },
+            )
+            .delete({
                 let fail_del = Arc::clone(&twilio_fail_delete);
                 let deleted_sids = Arc::clone(&deleted_sids);
                 move |axum::extract::Path((_sid, pn_sid)): axum::extract::Path<(String, String)>| {
@@ -1508,19 +1521,32 @@ async fn phone_numbers_validation_fallbacks_rollback_and_legacy_release() -> Tes
     .await?;
     assert!(cleared.is_none());
 
-    // Internal release without Twilio client configured -> 400
-    let r_int_no_tw = post_json(
+    // Internal release without projectCallSMSConfigId -> 400 (A5-T3-04: never falls back to global Twilio)
+    let r_int_no_cfg = post_json(
         &app,
         "/phone-number/internal/release",
-        &json!({ "phoneNumberId": "PN_INT_1" }),
+        &json!({ "callProviderPhoneNumberId": "PN_INT_1" }),
     )
     .await?;
-    assert_eq!(r_int_no_tw.status, StatusCode::BAD_REQUEST);
-    assert!(r_int_no_tw
+    assert_eq!(r_int_no_cfg.status, StatusCode::BAD_REQUEST);
+    assert!(r_int_no_cfg
         .error()?
-        .contains("Twilio client not configured"));
+        .contains("projectCallSMSConfigId and callProviderPhoneNumberId are required"));
 
-    // Internal release when Twilio DELETE fails -> unexplained 500; also assign-existing without data_store
+    // Internal release for a missing/deleted config -> idempotent 200 `{ success: true }`
+    let r_int_missing_cfg = post_json(
+        &app,
+        "/phone-number/internal/release",
+        &json!({
+            "callProviderPhoneNumberId": "PN_INT_1",
+            "projectCallSMSConfigId": Uuid::new_v4().to_string()
+        }),
+    )
+    .await?;
+    assert_eq!(r_int_missing_cfg.status, StatusCode::OK);
+
+    // Internal release with valid project config when Twilio DELETE fails -> unexplained 500;
+    // also assign-existing without data_store -> 400.
     let no_store_state = NotificationRouterState {
         auth_resolver: Some(Arc::clone(&auth_dyn)),
         twilio_client: Some(Arc::new(TwilioClient::new(
@@ -1545,9 +1571,12 @@ async fn phone_numbers_validation_fallbacks_rollback_and_legacy_release() -> Tes
     );
     twilio_fail_delete.store(true, Ordering::SeqCst);
     let r_int_fail = post_json(
-        &no_store_app,
+        &app,
         "/phone-number/internal/release",
-        &json!({ "phoneNumberId": "PN_INT_FAIL" }),
+        &json!({
+            "callProviderPhoneNumberId": "PN_INT_FAIL",
+            "projectCallSMSConfigId": ok_cfg_id.to_string()
+        }),
     )
     .await?;
     assert_unexplained(&r_int_fail)?;

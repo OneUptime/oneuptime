@@ -23,8 +23,9 @@
 pub mod types;
 
 use self::types::{
-    extra_check_on, find_disk_metric, interface_matches_scope, is_metric_backed_monitor_type,
-    monitor_type, normalize_snmp_oid, snmp_table_row_matches, to_agent_disk_path,
+    extra_check_on, extract_anomaly_options, find_disk_metric, interface_matches_scope,
+    is_anomaly_filter_type, is_metric_backed_monitor_type, monitor_type, normalize_snmp_oid,
+    snmp_table_row_matches, to_agent_disk_path,
 };
 use crate::active_hours::is_criteria_active;
 use crate::evaluation_summary::{
@@ -33,14 +34,17 @@ use crate::evaluation_summary::{
 };
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::history::{
-    describe_recovered, describe_recovery_held, evaluate_over_time_filter_detailed,
+    describe_recovered, describe_recovery_held, evaluate_over_time_filter_with_context,
     has_match_history, judge_match_history_window, match_history_filter_key,
     metric_name_for_filter, to_recovery_criteria, CriteriaInEffect, MonitorSeriesReader,
-    MonitorStepSeriesScope, OverTimeOutcome,
+    MonitorStepSeriesScope, OverTimeEvalContext, OverTimeFilterRequest, OverTimeOutcome,
 };
+use crate::infra_scoping::{metric_baseline_to_json, MAX_ANOMALY_WINDOW_DAYS};
 use crate::js_expression::evaluate_javascript_expression;
+use crate::metric_eval::{build_baseline_from_samples, iso_hour_of_week};
+use crate::monitor_metrics::{dns_answer_fingerprint, names as metric_names};
 use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -760,6 +764,17 @@ pub fn judge_filter(
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Result<Option<String>, NotJudged> {
+    judge_filter_with_in_effect(monitor, response, filter, false)
+}
+
+/// Same as [`judge_filter`] while propagating whether the enclosing criteria is already
+/// in effect for the evaluated monitor/series (`MetricWindowCoverage` hold).
+pub(crate) fn judge_filter_with_in_effect(
+    monitor: JudgedMonitor<'_>,
+    response: &Value,
+    filter: &Map<String, Value>,
+    criteria_already_in_effect: bool,
+) -> Result<Option<String>, NotJudged> {
     if REQUEST_MONITOR_TYPES.contains(&monitor.monitor_type) {
         return judge_request_filter(response, filter);
     }
@@ -769,7 +784,12 @@ pub fn judge_filter(
     if monitor.monitor_type == INCOMING_REQUEST {
         return judge_incoming_request_filter(response, filter, monitor.now);
     }
-    self::types::judge_extended_filter(monitor, response, filter)
+    self::types::judge_extended_filter_with_in_effect(
+        monitor,
+        response,
+        filter,
+        criteria_already_in_effect,
+    )
 }
 
 /// A criteria's filters on a check (`isMonitorInstanceCriteriaFiltersMet`):

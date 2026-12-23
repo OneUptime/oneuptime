@@ -83,6 +83,22 @@ fn extract_restricted_column(error: &DbError) -> Option<String> {
         DbError::NotAuthorized(m) | DbError::Forbidden(m) | DbError::BadData(m) => m.as_str(),
         _ => return None,
     };
+    // Match `ou-db-pg`'s `column_select_refusal`:
+    // "You do not have permissions to select on - <column>. ..."
+    // (mirrors `SELECT_PERMISSION_ERROR_REGEX` in Node `OneUptimeApiService.ts`).
+    const SELECT_REFUSAL_MARKER: &str = "permissions to select on";
+    if let Some(at) = msg.find(SELECT_REFUSAL_MARKER) {
+        let rest = msg[at + SELECT_REFUSAL_MARKER.len()..].trim_start();
+        if let Some(after_dash) = rest.strip_prefix('-') {
+            let after_dash = after_dash.trim_start();
+            let end = after_dash
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after_dash.len());
+            if end > 0 {
+                return Some(after_dash[..end].to_owned());
+            }
+        }
+    }
     for marker in ["read column '", "Column '"] {
         if let Some(rest) = msg.split_once(marker).map(|(_, tail)| tail) {
             if let Some((col, _)) = rest.split_once('\'') {
@@ -477,6 +493,36 @@ impl PgMcpBackend {
             .filter(|c| !c.read_permissions().is_empty())
             .map(|c| c.name.to_owned())
             .collect()
+    }
+
+    /// Pre-filters the tool's candidate select columns through `RbacEngine::without_unreadable_columns`
+    /// (matching Node `OneUptimeApiService.ts` `readableColumnsOnly: true`) so least-privilege
+    /// callers do not hit 403 select refusals on models with restricted columns (e.g. `Project`,
+    /// `Monitor`, `Probe`, `CodeRepository`).
+    fn readable_select_columns(
+        &self,
+        table: &ou_schema_ir::PgTableDescriptor,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Vec<String> {
+        let raw_cols = Self::default_select_columns(table, tool, arguments);
+        let Some(sel) = select_map(&raw_cols) else {
+            return raw_cols;
+        };
+        let filtered = self
+            .service
+            .rbac()
+            .without_unreadable_columns(table, &sel, props);
+        let kept: Vec<String> = raw_cols
+            .into_iter()
+            .filter(|col| filtered.contains_key(col))
+            .collect();
+        if kept.is_empty() {
+            vec!["_id".to_owned()]
+        } else {
+            kept
+        }
     }
 }
 
@@ -1021,7 +1067,7 @@ impl PgMcpBackend {
             .ok_or_else(|| "id is required".to_owned())?;
         let id = Uuid::parse_str(id_str)
             .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
-        let initial_select = Self::default_select_columns(table, tool, arguments);
+        let initial_select = self.readable_select_columns(table, tool, arguments, props);
         let service = Arc::clone(&self.service);
         let props_cloned = props.clone();
         let table_name_owned = table_name.to_owned();
@@ -1078,7 +1124,7 @@ impl PgMcpBackend {
             .cloned()
             .unwrap_or_default();
         let sort = arguments.get("sort").and_then(Value::as_object).cloned();
-        let initial_select = Self::default_select_columns(table, tool, arguments);
+        let initial_select = self.readable_select_columns(table, tool, arguments, props);
         let service = Arc::clone(&self.service);
         let props_cloned = props.clone();
         let (result_val, stripped) =
@@ -1171,7 +1217,7 @@ impl PgMcpBackend {
                 "{table_name} '{id}' not found"
             ))));
         }
-        let sel = select_map(&Self::default_select_columns(table, tool, arguments));
+        let sel = select_map(&self.readable_select_columns(table, tool, arguments, props));
         if let Ok(Some(row)) = self
             .service
             .find_one_by_id(table, id, sel.as_ref(), props)
@@ -1607,6 +1653,12 @@ mod tests {
 
     #[tokio::test]
     async fn pg_store_helpers_api_key_verifier_and_event_guard_cover_edge_cases() {
+        assert_eq!(
+            extract_restricted_column(&DbError::NotAuthorized(
+                "You do not have permissions to select on - paymentProviderCustomerId. You need one of these permissions: Project Owner.".to_string()
+            )),
+            Some("paymentProviderCustomerId".to_string())
+        );
         assert_eq!(
             extract_restricted_column(&DbError::Forbidden(
                 "not allowed to read column 'secretKey' on Monitor".to_string()

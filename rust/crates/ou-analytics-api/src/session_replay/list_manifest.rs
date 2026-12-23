@@ -55,7 +55,17 @@ pub(crate) async fn rum_replay_list(
         }
     };
 
-    let include_identity = caller_holds_any_unblocked(&caller, SESSION_REPLAY_IDENTITY_PERMISSIONS);
+    let identity_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_IDENTITY_PERMISSIONS,
+    )
+    .await?;
+    let can_filter_identity = match &requested_apps {
+        Some(apps) if !apps.is_empty() => apps.iter().any(|app| identity_scope.allows_app(app)),
+        _ => identity_scope.has_any_allowed_app(),
+    };
     let filters = body
         .get("filters")
         .and_then(Value::as_object)
@@ -63,9 +73,17 @@ pub(crate) async fn rum_replay_list(
         .unwrap_or_default();
 
     let (user_keys, ignored_filters) =
-        extract_list_identity_filters(&state, &project_id, &filters, include_identity)?;
+        extract_list_identity_filters(&state, &project_id, &filters, can_filter_identity)?;
     let search_query = parse_list_search_query(&filters, start, end)?;
     let cursor = parse_replay_list_cursor(&body, sort_by)?;
+
+    // When filtering by end-user identity, restrict the query to applications where the
+    // caller actually holds identity permission so label-scoped callers cannot probe other apps.
+    let effective_app_filter = if !user_keys.is_empty() {
+        identity_scope.narrow_service_filter(&app_filter)
+    } else {
+        app_filter
+    };
 
     let sort_expr = match sort_by {
         "durationMs" => "toFloat64(sDurationMs)",
@@ -76,7 +94,7 @@ pub(crate) async fn rum_replay_list(
         _ => "toFloat64(toUnixTimestamp64Milli(sStartTime))",
     };
 
-    let mut stmt = Statement::from_sql(build_session_header_projection_sql(include_identity));
+    let mut stmt = build_session_header_projection_stmt(&identity_scope);
     stmt.push_sql(&format!(", {sort_expr} AS sSortValue FROM "));
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".RumSessionV1 WHERE projectId = ");
@@ -86,7 +104,7 @@ pub(crate) async fn rum_replay_list(
     stmt.push_sql(" AND startTime <= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
     stmt.push_sql(" AND retentionDate >= now()");
-    app_filter.append_to_statement(&mut stmt, "primaryEntityId");
+    effective_app_filter.append_to_statement(&mut stmt, "primaryEntityId");
     if let Some(ref apps) = requested_apps {
         if apps.len() == 1 {
             stmt.push_sql(" AND rumApplicationId = ");
@@ -103,7 +121,7 @@ pub(crate) async fn rum_replay_list(
         &filters,
         &user_keys,
         search_query.as_deref(),
-        include_identity,
+        identity_scope.has_any_allowed_app(),
         cursor.as_ref(),
     );
 
@@ -131,7 +149,9 @@ pub(crate) async fn rum_replay_list(
         let Some(obj) = row.as_object() else {
             continue;
         };
-        let (item, pair) = serialize_replay_list_item(obj, &ended_map, include_identity);
+        let row_app_id = json_str(obj, "sRumApplicationId");
+        let row_include_identity = identity_scope.allows_app(&row_app_id);
+        let (item, pair) = serialize_replay_list_item(obj, &ended_map, row_include_identity);
         last_sort_pair = Some(pair);
         sessions.push(item);
     }
@@ -680,7 +700,14 @@ pub(crate) async fn rum_replay_manifest(
     )
     .await?;
 
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_PAYLOAD_PERMISSIONS) {
+    let payload_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+    )
+    .await?;
+    if payload_scope.is_denied() {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to view session replay recordings.".into(),
         ));
@@ -690,12 +717,26 @@ pub(crate) async fn rum_replay_manifest(
     let body = safe.as_object().cloned().unwrap_or_default();
     let session_id = read_session_id_required(&body)?;
     let requested_app_id = read_optional_uuid(&body, "rumApplicationId")?;
-    let include_identity = caller_holds_any_unblocked(&caller, SESSION_REPLAY_IDENTITY_PERMISSIONS);
+    if let Some(ref app_id) = requested_app_id {
+        if !payload_scope.allows_app(app_id) {
+            return Err(AnalyticsApiError::NotAuthorized(
+                "You do not have permission to view session replay recordings for this application.".into(),
+            ));
+        }
+    }
+    let identity_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_IDENTITY_PERMISSIONS,
+    )
+    .await?;
 
     let requested_apps = requested_app_id.as_ref().map(|id| vec![id.clone()]);
-    let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
+    let base_app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
+    let app_filter = payload_scope.narrow_service_filter(&base_app_filter);
 
-    let mut hdr_stmt = Statement::from_sql(build_session_header_projection_sql(include_identity));
+    let mut hdr_stmt = build_session_header_projection_stmt(&identity_scope);
     hdr_stmt.push_sql(" FROM ");
     hdr_stmt.push_identifier(state.client.database());
     hdr_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
@@ -722,7 +763,7 @@ pub(crate) async fn rum_replay_manifest(
     }
 
     let Some(hdr_val) = hdr_rows.into_iter().next() else {
-        return Err(check_expired_or_not_found(&state, &project_id, &session_id).await);
+        return Err(check_expired_or_not_found(&state, &project_id, &session_id, &app_filter).await);
     };
 
     let Some(hdr_obj) = hdr_val.as_object() else {
@@ -739,6 +780,13 @@ pub(crate) async fn rum_replay_manifest(
             requested_app_id.clone().unwrap_or_default()
         }
     };
+    if !payload_scope.allows_app(&resolved_app_id) {
+        return Err(AnalyticsApiError::NotAuthorized(
+            "You do not have permission to view session replay recordings for this application."
+                .into(),
+        ));
+    }
+    let include_identity = identity_scope.allows_app(&resolved_app_id);
 
     // Write or reuse RumSessionReplayView audit row in PostgreSQL BEFORE reading chunk rows.
     let view_id = record_or_reuse_replay_view_audit(
@@ -817,6 +865,7 @@ async fn check_expired_or_not_found(
     state: &AnalyticsApiState,
     project_id: &str,
     session_id: &str,
+    app_filter: &TelemetryServiceFilter,
 ) -> AnalyticsApiError {
     let mut exp_stmt = Statement::from_sql("SELECT 1 AS found FROM ");
     exp_stmt.push_identifier(state.client.database());
@@ -824,7 +873,9 @@ async fn check_expired_or_not_found(
     exp_stmt.push_param(ChParamType::String, project_id.to_string());
     exp_stmt.push_sql(" AND sessionId = ");
     exp_stmt.push_text_param(session_id, ParamOptions::plain());
-    exp_stmt.push_sql(" AND retentionDate < now() LIMIT 1");
+    exp_stmt.push_sql(" AND retentionDate < now()");
+    app_filter.append_to_statement(&mut exp_stmt, "primaryEntityId");
+    exp_stmt.push_sql(" LIMIT 1");
     let expired_exists = state
         .client
         .query_statement_json_values(&exp_stmt, &QuerySettings::interactive())

@@ -384,29 +384,54 @@ pub(crate) async fn pg_store_one_submission_file(
     entry: &Value,
 ) -> Result<Option<(Value, Uuid)>, PlatformError> {
     let Some(obj) = entry.as_object() else {
-        return Ok(None);
+        return Err(PlatformError::BadData(
+            "Uploaded file entry must be a JSON object.".to_string(),
+        ));
     };
-    if obj.get("fileId").and_then(Value::as_str).is_some() {
-        return Ok(None);
+    if obj.get("fileId").is_some_and(|v| !v.is_null()) {
+        return Err(PlatformError::BadData(
+            "Uploaded files cannot reference an existing fileId.".to_string(),
+        ));
     }
     let Some(data_b64) = obj.get("data").and_then(Value::as_str) else {
-        return Ok(None);
+        return Err(PlatformError::BadData(
+            "Uploaded file data is required.".to_string(),
+        ));
     };
-    let name = obj
+    let Some(name) = obj
         .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("attachment");
+    else {
+        return Err(PlatformError::BadData(
+            "Uploaded file name is required.".to_string(),
+        ));
+    };
     let file_type = obj
         .get("fileType")
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .unwrap_or("application/octet-stream");
+        .ok_or_else(|| PlatformError::BadData("Uploaded fileType is required.".to_string()))?;
+    if !CUSTOM_FIELD_FILE_MIME_TYPES.contains(&file_type.as_str()) {
+        return Err(PlatformError::BadData(
+            "Uploaded fileType is not an allowed attachment MIME type.".to_string(),
+        ));
+    }
     let decoded = BASE64_STANDARD.decode(data_b64).map_err(|_| {
         PlatformError::BadData("Uploaded file data could not be decoded.".to_string())
     })?;
+    if decoded.is_empty() {
+        return Err(PlatformError::BadData(
+            "Uploaded file cannot be empty.".to_string(),
+        ));
+    }
+    if decoded.len() > FORM_FILE_MAX_SIZE_IN_BYTES {
+        return Err(PlatformError::BadData(
+            "Each uploaded file can be at most 10 MB.".to_string(),
+        ));
+    }
     let file_uuid = Uuid::new_v4();
     let slug = slug_of(name, "file");
     sqlx::query(
@@ -419,7 +444,7 @@ pub(crate) async fn pg_store_one_submission_file(
     .bind(file_uuid)
     .bind(project_uuid)
     .bind(name)
-    .bind(file_type)
+    .bind(&file_type)
     .bind(&decoded)
     .bind(slug)
     .bind(SYSTEM_ACTOR)

@@ -355,6 +355,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             value: None,
             secret_value: Some("sec-val-42".to_string()),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         })
         .await?;
@@ -368,6 +369,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             value: Some("staging".to_string()),
             secret_value: None,
             is_available_to_global_runners: true,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         })
         .await?;

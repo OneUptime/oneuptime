@@ -4,12 +4,17 @@
 
 use async_trait::async_trait;
 use ou_ai::cloud_live_read::{CloudLiveReadOutcome, CloudLiveReadRequest, CloudLiveReader};
+use ou_config::EnvSource;
 use ou_domain_core::cloud_live_reads::{
     run, LiveReadDeps, LiveReadRequest, CLOUD_LIVE_READ_MAX_DURATION, CLOUD_LIVE_READ_MAX_REQUESTS,
 };
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::CoreDomainState;
 use sqlx::PgPool;
 use std::sync::Arc;
+
+use crate::datastores::Datastores;
+use crate::keys;
 
 /// The live reads, read through the domain's cloud clients.
 #[derive(Debug)]
@@ -21,13 +26,29 @@ impl DomainCloudLiveReader {
     /// The reader of `core`'s clouds, or `None` when the server has no cloud clients.
     pub fn of(core: &CoreDomainState, pool: PgPool) -> Option<Self> {
         let clouds = core.clouds.clone()?;
-        Some(Self {
+        Some(Self::from_parts(
+            pool,
+            clouds,
+            core.atomic_cache.clone(),
+            core.config.encryption_secret.clone(),
+            core.config.previous_encryption_secret.clone(),
+        ))
+    }
+
+    fn from_parts(
+        pool: PgPool,
+        clouds: Clouds,
+        cache: Option<Arc<dyn ou_cache::AtomicCacheBackend>>,
+        encryption_secret: String,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        Self {
             deps: LiveReadDeps {
                 pool,
                 clouds,
-                cache: core.atomic_cache.clone(),
-                encryption_secret: core.config.encryption_secret.clone(),
-                previous_encryption_secret: core.config.previous_encryption_secret.clone(),
+                cache,
+                encryption_secret,
+                previous_encryption_secret,
                 // What the model is shown goes through the rules every tool's text goes through.
                 redact_generic: Arc::new(|text: &str| {
                     let redacted = ou_ai::ToolResultSerializer::redact(text);
@@ -36,7 +57,7 @@ impl DomainCloudLiveReader {
                 max_requests: CLOUD_LIVE_READ_MAX_REQUESTS,
                 max_duration: CLOUD_LIVE_READ_MAX_DURATION,
             },
-        })
+        }
     }
 }
 
@@ -71,4 +92,24 @@ pub fn install(core: &CoreDomainState, pool: PgPool) -> bool {
         Some(reader) => ou_ai::cloud_live_read::install_cloud_live_reader(Arc::new(reader)),
         None => false,
     }
+}
+
+/// Installs the live cloud reader directly from `env` and `datastores` for role-split worker
+/// pods that do not mount `BaseApi`'s `CoreDomainState`.
+pub(crate) fn install_from_env(env: &EnvSource, datastores: &Datastores) -> bool {
+    let clouds = match Clouds::new(Arc::new(env.clone())) {
+        Ok(clouds) => clouds,
+        Err(error) => {
+            tracing::warn!(%error, "AI cloud live reader unavailable");
+            return false;
+        }
+    };
+    let reader = DomainCloudLiveReader::from_parts(
+        datastores.postgres.clone(),
+        clouds,
+        Some(datastores.atomic_cache()),
+        keys::encryption_secret(env),
+        env.previous_encryption_secret(),
+    );
+    ou_ai::cloud_live_read::install_cloud_live_reader(Arc::new(reader))
 }

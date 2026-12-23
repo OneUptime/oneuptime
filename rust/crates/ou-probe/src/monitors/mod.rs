@@ -892,8 +892,13 @@ enum ServerLookupFailure {
 
 impl ServerLookupFailure {
     /// The failure cause reported for the server `host` (`role` says what it is).
-    fn cause(self, role: &str, host: &str) -> String {
+    /// Under `opaque_errors`, unresolved and timed-out lookups collapse to the same
+    /// opaque error as post-DNS SSRF blocks so tenants cannot enumerate internal names.
+    fn cause(self, role: &str, host: &str, opaque_errors: bool) -> String {
         match self {
+            Self::Unresolved | Self::TimedOut if opaque_errors => {
+                "Target could not be reached.".to_string()
+            }
             Self::Unresolved => format!("Could not resolve {role} '{host}'"),
             Self::TimedOut => format!("Timed out resolving {role} '{host}'"),
             Self::Refused(reason) => reason,
@@ -1028,7 +1033,8 @@ impl MonitorExecutor {
                         let timed_out = failure.is_timeout();
                         let check_probe_online =
                             !matches!(failure, ServerLookupFailure::Refused(_));
-                        let failure_cause = failure.cause("DNSSEC resolver", entry);
+                        let failure_cause =
+                            failure.cause("DNSSEC resolver", entry, self.ssrf_policy.opaque_errors);
                         ResolverFailure {
                             failure_cause,
                             is_timeout: timed_out.then_some(true),
@@ -1511,7 +1517,7 @@ mod tests {
     use crate::monitors::probe_egress::ReferenceSitesVerdict;
     use crate::test_support::{
         dns_reply, fake_ping, joined, loopback_ssrf_policy, serve, write_script, FakeDns,
-        FakeResolver, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
+        FakeResolver, TestCa, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
     };
     use crate::wire::PingFallbackCause;
     use async_trait::async_trait;
@@ -2432,9 +2438,9 @@ mod tests {
             );
         }
 
-        // Website, API, and Domain (RDAP) checks tunnel to the address they approved (pinning
-        // DNS against rebinding); SSL Certificate tunnels to the name; Custom Code checks go
-        // directly, as on the Node probe.
+        // Website, API, SSL Certificate, and Domain (RDAP) checks all tunnel to the SSRF-approved
+        // pinned address (preventing DNS-rebinding SSRF via outbound proxies); Custom Code checks
+        // go directly, as on the Node probe.
         let address = tokio::net::lookup_host(("localhost", port))
             .await?
             .next()
@@ -2449,7 +2455,7 @@ mod tests {
             [
                 format!("CONNECT {address} HTTP/1.1"),
                 format!("CONNECT {address} HTTP/1.1"),
-                format!("CONNECT localhost:{port} HTTP/1.1"),
+                format!("CONNECT {address} HTTP/1.1"),
                 format!("CONNECT {address} HTTP/1.1"),
             ]
         );
@@ -4201,6 +4207,8 @@ mod tests {
         }
 
         // 10. Hostname resolving to RFC1918 via DNS is also refused under strict policy.
+        //     Under `opaque_errors: true`, post-DNS private-IP refusals return the opaque
+        //     error string (no private-network hint) so tenants cannot enumerate internal DNS.
         let rebind_exec = strict_exec
             .clone()
             .with_host_resolver(FakeResolver::answering(&[[10, 0, 0, 5].into()]));
@@ -4215,10 +4223,13 @@ mod tests {
         )
         .await?;
         assert_eq!(rebind_port.is_online, Some(false));
+        assert_eq!(
+            rebind_port.failure_cause, "Target could not be reached.",
+            "post-DNS RFC1918 refusal under opaque_errors must stay opaque without private-network hint"
+        );
         assert!(
-            rebind_port.failure_cause.contains(expected_hint),
-            "rebind refusal should carry private-network hint: {}",
-            rebind_port.failure_cause
+            !rebind_port.failure_cause.contains(expected_hint),
+            "post-DNS RFC1918 refusal under opaque_errors must not leak private-network hint"
         );
 
         // Verify ZERO packets or connections reached local TCP/UDP sentinels under strict policy.
@@ -4490,6 +4501,254 @@ mod tests {
             assert!(
                 !line.contains("169.254.169.254") && !line.contains("rebind-trace.invalid"),
                 "traceroute must never receive rebound IP or raw hostname: {line}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ssl_step_through_proxy_pins_connect_to_approved_ip_against_dns_rebinding() -> TestResult
+    {
+        #[derive(Debug)]
+        struct RebindingResolver {
+            calls: Arc<AtomicUsize>,
+            first: IpAddr,
+            second: IpAddr,
+        }
+        #[async_trait]
+        impl HostResolver for RebindingResolver {
+            async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let ip = if n == 0 { self.first } else { self.second };
+                Ok(vec![SocketAddr::new(ip, port)])
+            }
+        }
+
+        let ca = TestCa::new()?;
+        let (cert, key) = ca.issue(
+            "rebind-ssl",
+            "/CN=rebind-ssl.invalid/O=OneUptime Test",
+            "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n\
+             extendedKeyUsage=serverAuth\nsubjectAltName=DNS:rebind-ssl.invalid\n",
+        )?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tls_port = listener.local_addr()?.port();
+        let tls_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![rustls::pki_types::CertificateDer::from(cert)], key)?;
+        let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
+        let tls_srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let _ = acceptor.accept(stream).await;
+            Ok::<(), std::io::Error>(())
+        });
+
+        let proxy = crate::proxy_tunnel::tests::FakeProxy::start(
+            SocketAddr::from(([127, 0, 0, 1], tls_port)),
+            crate::proxy_tunnel::tests::ProxyAnswer::Opens,
+            None,
+        )
+        .await?;
+        let ca_dir = tempfile::tempdir()?;
+        let ca_path = ca_dir.path().join("ca.pem");
+        std::fs::write(&ca_path, ca.pem())?;
+        let strict_policy = SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: true,
+            allowlist: AllowlistEntry::parse("127.0.0.2/32").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let exec = executor_with(&[
+            ("HTTPS_PROXY_URL", proxy.url.as_str()),
+            ("NODE_EXTRA_CA_CERTS", &ca_path.display().to_string()),
+        ])?
+        .with_ssrf_policy(strict_policy)
+        .with_host_resolver(RebindingResolver {
+            calls: Arc::clone(&calls),
+            first: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+            second: IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        });
+
+        let res = run_step(
+            &exec,
+            "SSL Certificate",
+            json!({ "monitorDestination": format!("https://rebind-ssl.invalid:{tls_port}") }),
+        )
+        .await?;
+
+        let _ = tls_srv.await;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        assert_eq!(
+            res.ssl_response
+                .as_ref()
+                .and_then(|s| s.is_valid_certificate),
+            Some(true)
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "SSL step must resolve once during SSRF validation and reuse pinned IP through proxy"
+        );
+        let connects: Vec<String> = proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            connects,
+            [format!("CONNECT 127.0.0.2:{tls_port} HTTP/1.1")],
+            "SSL proxy tunnel must CONNECT to approved IP, not rebind-ssl.invalid"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn opaque_errors_closes_post_dns_enumeration_oracle_for_non_http_and_dns_resolvers(
+    ) -> TestResult {
+        let strict_opaque = SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+        let strict_verbose = SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: false,
+            ..SsrfPolicy::default()
+        };
+        let hint = " Private networks require a private probe.";
+
+        // 1. Direct `validate_target_host` check: private IP vs forbidden IP vs syntactic private host.
+        let rfc1918 = FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))]);
+        let metadata = FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))]);
+        let r_rfc1918 = website_api::validate_target_host(
+            "secret-db.corp.example",
+            443,
+            &strict_opaque,
+            Some(hint),
+            MONITOR_TARGET_LABEL,
+            &rfc1918,
+            Duration::from_secs(1),
+        )
+        .await;
+        let r_metadata = website_api::validate_target_host(
+            "meta.corp.example",
+            443,
+            &strict_opaque,
+            Some(hint),
+            MONITOR_TARGET_LABEL,
+            &metadata,
+            Duration::from_secs(1),
+        )
+        .await;
+        assert_eq!(
+            r_rfc1918,
+            website_api::TargetHostCheck::Refused("Target could not be reached.".to_string()),
+            "opaque_errors must not append private_network_hint on post-DNS RFC1918 blocks"
+        );
+        assert_eq!(r_rfc1918, r_metadata);
+
+        // Syntactic private hostname (no DNS lookup) may still show hint; verbose mode shows hint too.
+        let r_verbose = website_api::validate_target_host(
+            "secret-db.corp.example",
+            443,
+            &strict_verbose,
+            Some(hint),
+            MONITOR_TARGET_LABEL,
+            &rfc1918,
+            Duration::from_secs(1),
+        )
+        .await;
+        match r_verbose {
+            website_api::TargetHostCheck::Refused(msg) => assert!(msg.contains(hint), "{msg}"),
+            other => return Err(format!("expected Refused, got {other:?}").into()),
+        }
+
+        // 2. End-to-end Port, SSL, DNS, and DNSSEC monitors under `opaque_errors: true` must
+        //    return the exact same error for RFC1918 resolution, metadata resolution, NXDOMAIN,
+        //    and DNS timeout.
+        let resolvers: [(&str, FakeResolver); 4] = [
+            (
+                "rfc1918",
+                FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))]),
+            ),
+            (
+                "metadata",
+                FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))]),
+            ),
+            ("nxdomain", FakeResolver::failing("no such host")),
+            ("timeout", FakeResolver::hanging()),
+        ];
+
+        for (label, resolver) in resolvers {
+            let exec = executor_with(&[("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "200")])?
+                .with_ssrf_policy(strict_opaque.clone())
+                .with_host_resolver(resolver);
+
+            let port_res = run_step(
+                &exec,
+                "Port",
+                json!({
+                    "monitorDestination": "internal-svc.corp.example",
+                    "monitorDestinationPort": 443,
+                    "requestTimeoutInMs": 150
+                }),
+            )
+            .await?;
+            assert_eq!(
+                port_res.failure_cause, "Target could not be reached.",
+                "Port ({label})"
+            );
+
+            let ssl_res = run_step(
+                &exec,
+                "SSL Certificate",
+                json!({
+                    "monitorDestination": "https://internal-svc.corp.example:443",
+                    "requestTimeoutInMs": 150
+                }),
+            )
+            .await?;
+            assert_eq!(
+                ssl_res.failure_cause, "Target could not be reached.",
+                "SSL ({label})"
+            );
+
+            let dns_res = run_step(
+                &exec,
+                "DNS",
+                json!({
+                    "dnsMonitor": {
+                        "queryName": "example.com",
+                        "hostname": "internal-ns.corp.example",
+                        "timeout": 150
+                    }
+                }),
+            )
+            .await?;
+            assert_eq!(
+                dns_res.failure_cause, "Target could not be reached.",
+                "DNS ({label})"
+            );
+
+            let dnssec_res = run_step(
+                &exec,
+                "DNSSEC",
+                json!({
+                    "dnssecMonitor": {
+                        "domainName": "example.com",
+                        "resolvers": ["internal-ns.corp.example"],
+                        "timeout": 150
+                    }
+                }),
+            )
+            .await?;
+            assert_eq!(
+                dnssec_res.failure_cause, "Target could not be reached.",
+                "DNSSEC ({label})"
             );
         }
         Ok(())

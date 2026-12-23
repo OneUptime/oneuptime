@@ -21,6 +21,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
+use crate::code_webhooks::ProductNameSource;
 use crate::governance::ProjectBillingState;
 use crate::llm::{LLMProviderConfig, LlmType};
 use crate::pipelines::{
@@ -896,7 +897,8 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["status"], "Dismissed");
 
-    // 4. PG try-again on incident and alert
+    // 4. PG try-again on incident and alert (first call evaluates; immediate second call hits
+    //    30s TooSoon cooldown guard -> 400 BadData with Node's exact refusal sentence, A5-T8-07).
     let (st, body, _) = post_json(
         &app,
         "/api/auto-remediation/try-again",
@@ -906,6 +908,19 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["result"], "Evaluated");
+
+    let (st, body, _) = post_json(
+        &app,
+        "/api/auto-remediation/try-again",
+        json!({ "projectId": project_id, "incidentId": inc_id }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        "OneUptime AI has just checked this incident. Try again in a moment."
+    );
 
     let (st, body, _) = post_json(
         &app,
@@ -1300,7 +1315,16 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // With WorkspaceMessagingRelay attached -> exercises refresh_kept_messages on both approve & dismiss!
+    // With WorkspaceMessaging + configured dashboard_url + Enterprise product_name attached ->
+    // exercises configured DashboardUrl and branded refresh_kept_messages on both approve & dismiss (A5-T8-10)!
+    #[derive(Debug)]
+    struct CustomEnterpriseBrand;
+    #[async_trait]
+    impl ProductNameSource for CustomEnterpriseBrand {
+        async fn product_name(&self) -> Option<String> {
+            Some("Acme Status".to_string())
+        }
+    }
     let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(WorkspaceMessagingRelay::default());
     let dyn_store: Arc<dyn AiPipelineStore> = pipeline_store.clone();
     let dyn_auth: Arc<dyn ou_base_api::AuthResolver> = auth.clone();
@@ -1308,6 +1332,8 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
         AiState::new(test_provider())
             .with_store(Arc::clone(&dyn_store))
             .with_auth_resolver(Arc::clone(&dyn_auth))
+            .with_dashboard_url("https://ops.acme.example/dashboard")
+            .with_product_name(Arc::new(CustomEnterpriseBrand))
             .with_workspace_messaging(messaging),
     );
     state_msg

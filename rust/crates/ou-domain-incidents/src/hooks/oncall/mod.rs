@@ -31,8 +31,8 @@ use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UpdateBy,
+    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
 use ou_i18n::{to_supported_language, ServerTranslator};
 use ou_model_hooks::js;
@@ -1440,6 +1440,63 @@ impl ModelHooks for EscalationRuleHooks {
             .unwrap_or_default();
         if let Some(tenant) = on_delete.delete_by.props.tenant_id.as_deref() {
             projects.push(tenant.to_string());
+        }
+        invalidate_on_duty_policies_projects(self.cache.as_ref(), &projects).await;
+        Ok(())
+    }
+
+    /// Invalidates `OnDutyPoliciesCache` for affected projects whenever an escalation rule is
+    /// updated (name, order, etc.), matching `OnCallDutyPolicyEscalationRuleService.onUpdateSuccess`
+    /// (`A5-T2-21`).
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+        let mut projects: Vec<String> = Vec::new();
+        if let Some(tenant) = on_update.update_by.props.tenant_id.as_deref() {
+            projects.push(tenant.to_string());
+        } else if let Some(pool) = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            if let Ok(pids) = sqlx::query_scalar::<_, Uuid>(
+                r#"SELECT DISTINCT "projectId"
+                   FROM "OnCallDutyPolicyEscalationRule"
+                   WHERE "_id" = ANY($1)"#,
+            )
+            .bind(updated_ids)
+            .fetch_all(pool)
+            .await
+            {
+                projects.extend(pids.into_iter().map(|id| id.to_string()));
+            }
+        }
+        invalidate_on_duty_policies_projects(self.cache.as_ref(), &projects).await;
+        Ok(())
+    }
+
+    /// Invalidates `OnDutyPoliciesCache` for the moved rule's project whenever escalation rules
+    /// are reordered via `POST /:id/move`, matching `OnCallDutyPolicyEscalationRuleService.moveInList`
+    /// (`A5-T2-21`).
+    async fn on_move_in_list_success(
+        &self,
+        _ctx: HookContext<'_>,
+        row: &PgRow,
+        changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if changed_rows.is_empty() {
+            return Ok(());
+        }
+        let mut projects: Vec<String> = Vec::new();
+        if let Some(pid) = project_of(row, props.tenant_id.as_deref()) {
+            projects.push(pid);
         }
         invalidate_on_duty_policies_projects(self.cache.as_ref(), &projects).await;
         Ok(())

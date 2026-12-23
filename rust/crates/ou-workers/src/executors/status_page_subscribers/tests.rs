@@ -4657,3 +4657,175 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
 
     Ok(())
 }
+
+/// Regression test for A5-T3-09:
+/// When `ALLOW_PRIVATE_NETWORK_WEBHOOKS=false` and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST=127.0.0.1`,
+/// team-added status page webhook subscribers (`isAddedByTeam = true`) targeting 127.0.0.1 MUST
+/// succeed, while visitor-added subscribers (`isAddedByTeam = false`) targeting 127.0.0.1 MUST
+/// remain blocked.
+#[tokio::test]
+async fn live_audit5_subscriber_webhook_honors_private_network_allowlist_for_team_only(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_pg_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    // Local loopback HTTP sink capturing which paths received webhook deliveries.
+    let hits: Arc<TokioMutex<Vec<String>>> = Arc::new(TokioMutex::new(Vec::new()));
+    let sink_app = Router::new()
+        .route(
+            "/{kind}",
+            post(
+                |AxumPath(kind): AxumPath<String>,
+                 AxumState(hits): AxumState<Arc<TokioMutex<Vec<String>>>>,
+                 _body: Bytes| async move {
+                    hits.lock().await.push(kind);
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state(Arc::clone(&hits));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let sink_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, sink_app).await;
+    });
+
+    let env = Arc::new(EnvSource::from_pairs([
+        ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "false"),
+        ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
+    ]));
+    let deps = test_deps(pool.clone()).with_env(env);
+
+    let project_id = Uuid::new_v4();
+    let project_str = project_id.to_string();
+    let monitor_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+    let state_id = Uuid::new_v4();
+    let sev_id = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+
+    let mon_status_id = Uuid::new_v4();
+    seed_row(&pool, &project_str, "Project", json!({ "_id": project_id, "name": "A5-WH" })).await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "MonitorStatus",
+        json!({
+            "_id": mon_status_id,
+            "name": "Operational",
+            "color": "#00ff00",
+            "isOperationalState": true,
+            "priority": 1
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "Monitor",
+        json!({
+            "_id": monitor_id,
+            "name": "API",
+            "monitorType": "Website",
+            "currentMonitorStatusId": mon_status_id
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "StatusPage",
+        json!({
+            "_id": page_id,
+            "name": "Acme Status",
+            "pageTitle": "Acme Status",
+            "enableWebhookSubscribers": true,
+            "showIncidentsOnStatusPage": true,
+            "sendNextIncidentNotificationAfterInMinutes": 60
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "StatusPageResource",
+        json!({
+            "statusPageId": page_id,
+            "monitorId": monitor_id,
+            "displayName": "API",
+            "order": 1
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "StatusPageSubscriber",
+        json!({
+            "statusPageId": page_id,
+            "subscriberWebhook": format!("http://{addr}/team-hook"),
+            "isAddedByTeam": true,
+            "isSubscriptionConfirmed": true,
+            "isUnsubscribed": false,
+            "isSubscribedToAllResources": true,
+            "isSubscribedToAllEventTypes": true
+        }),
+    )
+    .await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "StatusPageSubscriber",
+        json!({
+            "statusPageId": page_id,
+            "subscriberWebhook": format!("http://{addr}/visitor-hook"),
+            "isAddedByTeam": false,
+            "isSubscriptionConfirmed": true,
+            "isUnsubscribed": false,
+            "isSubscribedToAllResources": true,
+            "isSubscribedToAllEventTypes": true
+        }),
+    )
+    .await?;
+    seed_row(&pool, &project_str, "IncidentState", json!({ "_id": state_id, "name": "Investigating", "color": "#ff0000", "order": 1, "isCreatedState": true })).await?;
+    seed_row(&pool, &project_str, "IncidentSeverity", json!({ "_id": sev_id, "name": "Sev1", "color": "#ff0000", "order": 1 })).await?;
+    seed_row(
+        &pool,
+        &project_str,
+        "Incident",
+        json!({
+            "_id": inc_id,
+            "title": "Allowlist Webhook Test",
+            "description": "Testing PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
+            "incidentNumber": 1,
+            "incidentNumberWithPrefix": "INC-1",
+            "currentIncidentStateId": state_id,
+            "incidentSeverityId": sev_id,
+            "isVisibleOnStatusPage": true,
+            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true,
+            "subscriberNotificationStatusOnIncidentCreated": "Pending"
+        }),
+    )
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+        .bind(inc_id)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+
+    let processed = run_subscriber_notification_job(
+        &deps,
+        &JobDeadline::none(),
+        SubscriberNotificationJobKind::IncidentCreated,
+    )
+    .await?;
+    assert_eq!(processed, 1);
+
+    let received = hits.lock().await.clone();
+    assert_eq!(
+        received,
+        vec!["team-hook".to_string()],
+        "team-added allowlisted webhook must deliver while visitor-added loopback webhook stays blocked"
+    );
+    sink_task.abort();
+    Ok(())
+}

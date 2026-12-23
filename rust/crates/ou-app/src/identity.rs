@@ -262,6 +262,49 @@ where
     Ok(Arc::new(state))
 }
 
+/// Fills `database.private_user_invitations()` from composition parts so role-split worker pods
+/// (which do not mount `FeatureSet::Identity`) still send private-user invitation emails when
+/// worker or workflow hooks create private users.
+pub(crate) fn fill_private_user_invitations(
+    config: &AppConfig,
+    env: &EnvSource,
+    datastores: &crate::datastores::Datastores,
+    database: &crate::database::AppDatabase,
+    edition: &crate::edition::Edition,
+    signing_key: &TokenSigningKey,
+    resolver: &Arc<ou_base_api::PgAuthResolver>,
+) {
+    let auth = auth_config(config, env, signing_key);
+    let cache = datastores.app_cache();
+    let mailer =
+        crate::mail::account_mailer(config, env, database, Some(datastores.cache_backend()));
+    let mut store = PgIdentityStore::new(datastores.postgres.clone(), &auth)
+        .with_first_account_setup_token(first_account_setup_token(env, &auth))
+        .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
+        .with_access_changes(resolver.clone())
+        .with_account_created_observer(Arc::new(SaasAccountCreatedObserver {
+            pool: datastores.postgres.clone(),
+            analytics: database.saas_analytics(),
+        }))
+        .with_milestones(database.milestones());
+    if let Some(recorder) = enterprise::audit_log_recorder(edition.module(), datastores) {
+        store = store.with_audit_log(recorder);
+    }
+    let message_limits = Arc::new(MessageLimits::new(
+        Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+        MessageLimitConfig::from_env(env),
+        ClientIpResolver::from_env(env),
+    ));
+    database
+        .private_user_invitations()
+        .fill(Arc::new(IdentityPrivateUserInvitations::new(
+            Arc::new(store),
+            Arc::new(CacheChallengeStore::new(cache)),
+            mailer,
+            message_limits,
+        )));
+}
+
 /// Bridges [`OperatorSlackWebhooks`] into `ou-auth`'s [`UserCreatedObserver`] so
 /// `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER` hears of every sign-up and SSO account (#14691).
 #[derive(Debug, Clone)]

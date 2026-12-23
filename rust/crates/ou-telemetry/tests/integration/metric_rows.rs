@@ -3,12 +3,17 @@
 //! (its tests, `InsertJsonRowsSettings.test.ts`), and rows written to a real
 //! ClickHouse as Node's builders make them.
 
+use chrono::{TimeZone, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_telemetry::metric_rows::{
     insert_json_rows, insert_json_rows_settings, insert_metric_rows, should_wait_for_async_insert,
     InsertJsonRowsOptions, METRIC_TABLE,
 };
+use ou_telemetry::otlp_codec::{
+    decode_metrics_json, metric_to_rows, OtlpMetric, OtlpMetricData, RowMaterializeContext,
+};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -309,5 +314,111 @@ async fn an_insert_that_fails_is_logged_and_returned() -> TestResult {
         matches!(failed, Err(ClickHouseError::Http(_))),
         "{failed:?}"
     );
+    Ok(())
+}
+
+/// Regression tests for A5-T4-10 (preserve deduplicated summaryQuantiles on OTLP/JSON stale
+/// markers even when quantile value is "NaN", while dropping non-finite values on non-stale
+/// points) and A5-T4-15 (fall back timeUnixNano to ctx.now across all 5 metric point kinds when
+/// datapoint timeUnixNano is 0).
+#[test]
+fn otlp_json_summary_stale_quantiles_and_zero_timestamp_fallback() -> TestResult {
+    let now = Utc
+        .with_ymd_and_hms(2026, 5, 14, 10, 30, 0)
+        .single()
+        .ok_or("invalid timestamp")?;
+    let expected_now_nano = now.timestamp_nanos_opt().ok_or("no nanos")? as u64;
+    let ctx = RowMaterializeContext {
+        project_id: "proj-1".to_string(),
+        primary_entity_id: "svc-1".to_string(),
+        primary_entity_type: "Service".to_string(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: Default::default(),
+        resource_stamps: BTreeMap::new(),
+        retention_days: 30,
+        now,
+    };
+
+    // 1. A5-T4-10: OTLP/JSON stale Summary datapoint with NaN values & duplicate quantiles.
+    let summary_json = json!({
+        "resourceMetrics": [{
+            "scopeMetrics": [{
+                "metrics": [{
+                    "name": "rpc.duration",
+                    "summary": {
+                        "dataPoints": [
+                            {
+                                "timeUnixNano": "0",
+                                "count": "0",
+                                "sum": "NaN",
+                                "flags": 1,
+                                "quantileValues": [
+                                    { "quantile": 0.5, "value": "NaN" },
+                                    { "quantile": 0.99, "value": "NaN" },
+                                    { "quantile": 0.99, "value": "NaN" }
+                                ]
+                            },
+                            {
+                                "timeUnixNano": "1700000000000000000",
+                                "count": "10",
+                                "sum": 5.5,
+                                "flags": 0,
+                                "quantileValues": [
+                                    { "quantile": 0.5, "value": 0.2 },
+                                    { "quantile": 0.99, "value": "NaN" }
+                                ]
+                            }
+                        ]
+                    }
+                }]
+            }]
+        }]
+    });
+    let req = decode_metrics_json(&serde_json::to_vec(&summary_json)?)?;
+    let metric = &req.resource_metrics[0].scope_metrics[0].metrics[0];
+    let rows = metric_to_rows(metric, None, None, &ctx);
+    assert_eq!(rows.len(), 2);
+    // Stale marker: preserves deduplicated finite quantiles, empty summary_values, timeUnixNano fallback!
+    assert_eq!(rows[0].summary_quantiles, vec![0.5, 0.99]);
+    assert!(rows[0].summary_values.is_empty());
+    assert!(rows[0].value.is_none());
+    assert!(rows[0].count.is_none());
+    assert_eq!(rows[0].time_unix_nano, expected_now_nano);
+    // Live datapoint: drops NaN quantile entry, keeps finite 0.5 and explicit timestamp.
+    assert_eq!(rows[1].summary_quantiles, vec![0.5]);
+    assert_eq!(rows[1].summary_values, vec![0.2]);
+    assert_eq!(rows[1].time_unix_nano, 1_700_000_000_000_000_000);
+
+    // 2. A5-T4-15: Zero timeUnixNano falls back to ctx.now across Gauge, Sum, Histogram, ExpHistogram.
+    let all_zero_json = json!({
+        "resourceMetrics": [{
+            "scopeMetrics": [{
+                "metrics": [
+                    { "name": "m.gauge", "gauge": { "dataPoints": [{ "timeUnixNano": "0", "asDouble": 1.0 }] } },
+                    { "name": "m.sum", "sum": { "dataPoints": [{ "timeUnixNano": "0", "asInt": "2" }], "isMonotonic": true } },
+                    { "name": "m.hist", "histogram": { "dataPoints": [{ "timeUnixNano": "0", "count": "1", "sum": 3.0 }] } },
+                    { "name": "m.exphist", "exponentialHistogram": { "dataPoints": [{ "timeUnixNano": "0", "count": "1", "sum": 4.0 }] } }
+                ]
+            }]
+        }]
+    });
+    let req2 = decode_metrics_json(&serde_json::to_vec(&all_zero_json)?)?;
+    for m in &req2.resource_metrics[0].scope_metrics[0].metrics {
+        let m_rows = metric_to_rows(m, None, None, &ctx);
+        assert_eq!(m_rows.len(), 1, "metric {}", m.name);
+        assert_eq!(
+            m_rows[0].time_unix_nano, expected_now_nano,
+            "metric {} must fall back timeUnixNano to ctx.now",
+            m.name
+        );
+    }
+    // Sanity check unused import avoidance
+    let empty_metric = OtlpMetric {
+        name: "m.empty".to_string(),
+        description: String::new(),
+        unit: String::new(),
+        data: OtlpMetricData::Empty,
+    };
+    assert!(metric_to_rows(&empty_metric, None, None, &ctx).is_empty());
     Ok(())
 }

@@ -7,7 +7,7 @@ use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_protected_addresses::ProtectedAddressGroup;
 use crate::state::{DataSourceQueryRequest, DataSourceRecord, PlatformDomainState};
 use crate::telemetry_reads::service_filter_of;
-use crate::{assert_authenticated_project_member, PlatformError, RequestHeaders};
+use crate::{assert_authenticated_project_principal, PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -128,7 +128,7 @@ pub(super) async fn data_source_test(
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state.assert_product_is_on(ProductKey::Dashboards).await?;
     let source =
         accessible_data_source(&state, &headers, &project_id, body.get("dataSourceId")).await?;
@@ -150,7 +150,7 @@ pub(super) async fn data_source_query(
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
 
     let query = body.get("query").and_then(Value::as_str).unwrap_or("");
     if query.trim().is_empty() {

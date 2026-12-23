@@ -20,10 +20,11 @@ use crate::router::auth::{
     PHONE_NUMBER_LOOKUP_REFUSAL_MESSAGE, PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS,
 };
 use crate::router::stores::{
-    AttachPolicyPhoneNumber, NotificationDataStore, ProjectCallSmsConfigRecord,
+    AttachPolicyPhoneNumber, NotificationDataStore, PolicyPhoneNumberRow,
+    ProjectCallSmsConfigRecord,
 };
 use crate::router::NotificationRouterState;
-use crate::voice_sms::TwilioClient;
+use crate::voice_sms::{TelephonyError, TwilioClient};
 
 use super::*;
 
@@ -124,6 +125,16 @@ fn twilio_client_from_project_config(
     cfg: &ProjectCallSmsConfigRecord,
     base_url_override: Option<String>,
 ) -> Option<TwilioClient> {
+    if let Some(provider_type) = cfg
+        .provider_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !provider_type.eq_ignore_ascii_case("twilio") {
+            return None;
+        }
+    }
     let sid = cfg.twilio_account_sid.as_deref()?.trim();
     let token = cfg.twilio_auth_token.as_deref()?.trim();
     if sid.is_empty() || token.is_empty() {
@@ -139,72 +150,53 @@ fn twilio_client_from_project_config(
 async fn resolve_twilio_for_config(
     state: &NotificationRouterState,
     project_id: &str,
-    config_id: Option<&str>,
+    config_id: &str,
     request_id: &str,
 ) -> Result<Arc<TwilioClient>, Response> {
-    if let (Some(store), Some(cfg_id)) = (&state.data_store, config_id) {
-        if Uuid::try_parse(cfg_id).is_err() {
-            return Err(answers::exception_answer(
-                ExceptionCode::BadDataException,
-                "Project Call/SMS Config not found for this project",
-                request_id,
-            ));
-        }
-        let cfg = match store.find_call_sms_config(cfg_id).await {
-            Ok(Some(c)) => c,
-            Ok(None) => {
-                return Err(answers::exception_answer(
-                    ExceptionCode::BadDataException,
-                    "Project Call/SMS Config not found for this project",
-                    request_id,
-                ));
-            }
-            Err(e) => {
-                tracing::error!("Failed to read ProjectCallSMSConfig {cfg_id}: {e}");
-                return Err(answers::unexplained_answer(request_id));
-            }
-        };
-        if !cfg.project_id.eq_ignore_ascii_case(project_id) {
-            return Err(answers::exception_answer(
-                ExceptionCode::BadDataException,
-                "Project Call/SMS Config not found for this project",
-                request_id,
-            ));
-        }
-        if let Some(client) =
-            twilio_client_from_project_config(&cfg, state.twilio_api_base_url_override.clone())
-        {
-            return Ok(Arc::new(client));
-        }
-        if let Some(fallback) = &state.twilio_client {
-            return Ok(Arc::clone(fallback));
-        }
+    let Some(store) = &state.data_store else {
         return Err(answers::exception_answer(
             ExceptionCode::BadDataException,
-            "Project Call/SMS Config does not have valid Twilio credentials",
+            "Project Call/SMS Config not found",
+            request_id,
+        ));
+    };
+    let cfg_id = config_id.trim();
+    if Uuid::try_parse(cfg_id).is_err() {
+        return Err(answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Project Call/SMS Config not found for this project",
             request_id,
         ));
     }
-
-    if let Some(client) = &state.twilio_client {
-        return Ok(Arc::clone(client));
-    }
-    if let Some(store) = &state.data_store {
-        if let Ok(server_cfg) = store.load_server_telephony_config().await {
-            if let Some((sid, tok, from)) = server_cfg.twilio_credentials(true) {
-                return Ok(Arc::new(TwilioClient::new(
-                    sid,
-                    tok,
-                    from,
-                    state.twilio_api_base_url_override.clone(),
-                )));
-            }
+    let cfg = match store.find_call_sms_config(cfg_id).await {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            return Err(answers::exception_answer(
+                ExceptionCode::BadDataException,
+                "Project Call/SMS Config not found for this project",
+                request_id,
+            ));
         }
+        Err(e) => {
+            tracing::error!("Failed to read ProjectCallSMSConfig {cfg_id}: {e}");
+            return Err(answers::unexplained_answer(request_id));
+        }
+    };
+    if !cfg.project_id.eq_ignore_ascii_case(project_id) {
+        return Err(answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Project Call/SMS Config not found for this project",
+            request_id,
+        ));
     }
-
+    if let Some(client) =
+        twilio_client_from_project_config(&cfg, state.twilio_api_base_url_override.clone())
+    {
+        return Ok(Arc::new(client));
+    }
     Err(answers::exception_answer(
         ExceptionCode::BadDataException,
-        "Project Call/SMS Config not found",
+        "Project Call/SMS Config does not have valid Twilio credentials",
         request_id,
     ))
 }
@@ -248,18 +240,16 @@ pub(crate) async fn handle_phone_number_search(
         );
     };
     let area_code = read_str_field(&body, &["areaCode", "area_code"]);
-    let config_id = read_str_field(
+    let Some(config_id) = read_str_field(
         &body,
         &["projectCallSMSConfigId", "project_call_sms_config_id"],
-    );
-
-    if state.data_store.is_some() && config_id.is_none() {
+    ) else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "projectCallSMSConfigId is required. Please configure a project-level Twilio configuration.",
             &request_id,
         );
-    }
+    };
 
     let twilio =
         match resolve_twilio_for_config(&state, &caller.project_id, config_id, &request_id).await {
@@ -330,17 +320,16 @@ pub(crate) async fn handle_phone_number_list_owned(
         Err(refusal) => return refusal,
     };
 
-    let config_id = read_str_field(
+    let Some(config_id) = read_str_field(
         &body,
         &["projectCallSMSConfigId", "project_call_sms_config_id"],
-    );
-    if state.data_store.is_some() && config_id.is_none() {
+    ) else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "projectCallSMSConfigId is required. Please configure a project-level Twilio configuration.",
             &request_id,
         );
-    }
+    };
 
     let twilio =
         match resolve_twilio_for_config(&state, &caller.project_id, config_id, &request_id).await {
@@ -412,7 +401,30 @@ pub(crate) async fn handle_phone_number_purchase(
             &request_id,
         );
     };
-    let policy_id = read_str_field(&body, &["incomingCallPolicyId", "incoming_call_policy_id"]);
+    let Some(policy_id) =
+        read_str_field(&body, &["incomingCallPolicyId", "incoming_call_policy_id"])
+    else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "incomingCallPolicyId is required",
+            &request_id,
+        );
+    };
+    if Uuid::try_parse(policy_id).is_err() {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "incomingCallPolicyId is not valid",
+            &request_id,
+        );
+    }
+    let Some(store) = &state.data_store else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Incoming call policy store not configured",
+            &request_id,
+        );
+    };
+
     // Always construct the voice webhook URL from the server's own public base URL
     // (Node `PhoneNumber.ts:749,932`) — never trust a caller-supplied `voiceUrl`.
     let voice_url = format!(
@@ -420,77 +432,54 @@ pub(crate) async fn handle_phone_number_purchase(
         state.twilio_public_base_url.trim_end_matches('/')
     );
 
-    let mut config_id_for_persist: Option<String> = None;
-    let mut validated_policy_id: Option<String> = None;
-
-    if let Some(store) = &state.data_store {
-        let Some(pid) = policy_id else {
+    let policy = match store.find_incoming_call_policy(policy_id).await {
+        Ok(Some(p)) if p.project_id.eq_ignore_ascii_case(&caller.project_id) => p,
+        Ok(_) => {
             return answers::exception_answer(
                 ExceptionCode::BadDataException,
-                "incomingCallPolicyId is required",
-                &request_id,
-            );
-        };
-        if Uuid::try_parse(pid).is_err() {
-            return answers::exception_answer(
-                ExceptionCode::BadDataException,
-                "incomingCallPolicyId is not valid",
+                "Incoming call policy not found",
                 &request_id,
             );
         }
-        let policy = match store.find_incoming_call_policy(pid).await {
-            Ok(Some(p)) if p.project_id.eq_ignore_ascii_case(&caller.project_id) => p,
-            Ok(_) => {
-                return answers::exception_answer(
-                    ExceptionCode::BadDataException,
-                    "Incoming call policy not found",
-                    &request_id,
-                );
-            }
-            Err(e) => {
-                tracing::error!("Failed to load IncomingCallPolicy {pid}: {e}");
-                return answers::unexplained_answer(&request_id);
-            }
-        };
-        if let Err(refusal) =
-            assert_can_edit_incoming_call_policy(store.as_ref(), &caller, &policy.id, &request_id)
-                .await
-        {
-            return refusal;
+        Err(e) => {
+            tracing::error!("Failed to load IncomingCallPolicy {policy_id}: {e}");
+            return answers::unexplained_answer(&request_id);
         }
-        if store
-            .is_phone_number_attached(phone_number)
-            .await
-            .unwrap_or(false)
-        {
-            return answers::exception_answer(
-                ExceptionCode::BadDataException,
-                "This phone number is already attached to an incoming call policy. Release it before attaching it again.",
-                &request_id,
-            );
-        }
-        config_id_for_persist = policy.project_call_sms_config_id;
-        validated_policy_id = Some(policy.id);
-    } else if let Err(refusal) = assert_holds_unlabelled_permission(
-        &caller,
-        INCOMING_CALL_POLICY_UPDATE_PERMISSIONS,
-        PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
-        &request_id,
-    ) {
+    };
+    if let Err(refusal) =
+        assert_can_edit_incoming_call_policy(store.as_ref(), &caller, &policy.id, &request_id).await
+    {
         return refusal;
     }
-
-    let twilio = match resolve_twilio_for_config(
-        &state,
-        &caller.project_id,
-        config_id_for_persist.as_deref(),
-        &request_id,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(resp) => return resp,
+    let Some(config_id) = policy
+        .project_call_sms_config_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "This policy does not have a project Twilio configuration. Please configure one first.",
+            &request_id,
+        );
     };
+    if store
+        .is_phone_number_attached(phone_number)
+        .await
+        .unwrap_or(false)
+    {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "This phone number is already attached to an incoming call policy. Release it before attaching it again.",
+            &request_id,
+        );
+    }
+
+    let twilio =
+        match resolve_twilio_for_config(&state, &caller.project_id, config_id, &request_id).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
 
     let purchased = match twilio.purchase_number(phone_number, Some(&voice_url)).await {
         Ok(p) => p,
@@ -500,47 +489,55 @@ pub(crate) async fn handle_phone_number_purchase(
         }
     };
 
-    let mut attached_row_id: Option<String> = None;
-    if let (Some(store), Some(pid), Some(cid)) = (
-        &state.data_store,
-        validated_policy_id.as_deref(),
-        config_id_for_persist.as_deref(),
-    ) {
-        match store
-            .attach_policy_phone_number(&AttachPolicyPhoneNumber {
-                project_id: &caller.project_id,
-                policy_id: pid,
-                config_id: cid,
-                phone_number: &purchased.phone_number,
-                provider_phone_number_id: &purchased.sid,
-                country_code: read_str_field(&body, &["countryCode", "country_code"]),
-                area_code: read_str_field(&body, &["areaCode", "area_code"]),
-                actor_user_id: Some(&caller.user_id),
-            })
+    if !purchased.phone_number.eq_ignore_ascii_case(phone_number)
+        && store
+            .is_phone_number_attached(&purchased.phone_number)
             .await
-        {
-            Ok(row_id) => attached_row_id = Some(row_id),
-            Err(err) => {
-                tracing::error!(
-                    "Failed to persist purchased number {} ({}), rolling back: {err}",
-                    purchased.phone_number,
-                    purchased.sid
-                );
-                let _ = twilio.release_number(&purchased.sid).await;
-                return answers::unexplained_answer(&request_id);
-            }
-        }
+            .unwrap_or(false)
+    {
+        let _ = twilio.release_number(&purchased.sid).await;
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "This phone number is already attached to an incoming call policy. Release it before attaching it again.",
+            &request_id,
+        );
     }
 
-    let mut out = json!({
-        "success": true,
-        "phoneNumberId": purchased.sid,
-        "phoneNumber": purchased.phone_number,
-    });
-    if let Some(row_id) = attached_row_id {
-        out["incomingCallPolicyPhoneNumberId"] = json!(row_id);
-    }
-    (StatusCode::OK, Json(out)).into_response()
+    let row_id = match store
+        .attach_policy_phone_number(&AttachPolicyPhoneNumber {
+            project_id: &caller.project_id,
+            policy_id: &policy.id,
+            config_id,
+            phone_number: &purchased.phone_number,
+            provider_phone_number_id: &purchased.sid,
+            country_code: read_str_field(&body, &["countryCode", "country_code"]),
+            area_code: read_str_field(&body, &["areaCode", "area_code"]),
+            actor_user_id: Some(&caller.user_id),
+        })
+        .await
+    {
+        Ok(row_id) => row_id,
+        Err(err) => {
+            tracing::error!(
+                "Failed to persist purchased number {} ({}), rolling back: {err}",
+                purchased.phone_number,
+                purchased.sid
+            );
+            let _ = twilio.release_number(&purchased.sid).await;
+            return answers::unexplained_answer(&request_id);
+        }
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "success": true,
+            "phoneNumberId": purchased.sid,
+            "phoneNumber": purchased.phone_number,
+            "incomingCallPolicyPhoneNumberId": row_id,
+        })),
+    )
+        .into_response()
 }
 
 /// `POST /phone-number/assign-existing`: attaches an already-owned Twilio phone number to an
@@ -636,7 +633,12 @@ pub(crate) async fn handle_phone_number_assign_existing(
     {
         return refusal;
     }
-    let Some(config_id) = policy.project_call_sms_config_id.as_deref() else {
+    let Some(config_id) = policy
+        .project_call_sms_config_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Project Call/SMS Config not found",
@@ -655,13 +657,58 @@ pub(crate) async fn handle_phone_number_assign_existing(
         );
     }
 
+    let twilio =
+        match resolve_twilio_for_config(&state, &caller.project_id, config_id, &request_id).await {
+            Ok(c) => c,
+            Err(resp) => return resp,
+        };
+    let voice_url = format!(
+        "{}/notification/incoming-call/voice",
+        state.twilio_public_base_url.trim_end_matches('/')
+    );
+    let assigned = match twilio
+        .assign_existing_number(phone_number_id, &voice_url)
+        .await
+    {
+        Ok(a) => a,
+        Err(TelephonyError::Provider {
+            status_code: 400 | 404,
+            ..
+        }) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                "Phone number could not be found in this project's Twilio account",
+                &request_id,
+            );
+        }
+        Err(err) => {
+            tracing::error!("Twilio assign_existing_number failed for {phone_number_id}: {err}");
+            return answers::unexplained_answer(&request_id);
+        }
+    };
+
+    // The provider response is authoritative and may differ from the caller-supplied input
+    // (`PhoneNumber.ts:756-760`).
+    if !assigned.phone_number.eq_ignore_ascii_case(phone_number)
+        && store
+            .is_phone_number_attached(&assigned.phone_number)
+            .await
+            .unwrap_or(false)
+    {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "This phone number is already attached to an incoming call policy. Release it before attaching it again.",
+            &request_id,
+        );
+    }
+
     match store
         .attach_policy_phone_number(&AttachPolicyPhoneNumber {
             project_id: &caller.project_id,
             policy_id: &policy.id,
             config_id,
-            phone_number,
-            provider_phone_number_id: phone_number_id,
+            phone_number: &assigned.phone_number,
+            provider_phone_number_id: &assigned.sid,
             country_code: None,
             area_code: None,
             actor_user_id: Some(&caller.user_id),
@@ -672,8 +719,8 @@ pub(crate) async fn handle_phone_number_assign_existing(
             StatusCode::OK,
             Json(json!({
                 "success": true,
-                "phoneNumberId": phone_number_id,
-                "phoneNumber": phone_number,
+                "phoneNumberId": assigned.sid,
+                "phoneNumber": assigned.phone_number,
                 "incomingCallPolicyPhoneNumberId": row_id,
             })),
         )
@@ -784,47 +831,97 @@ async fn release_policy_numbers(
             return answers::unexplained_answer(&request_id);
         }
     };
-    let targets: Vec<_> = match phone_number_row_id {
-        Some(target_id) => rows
+
+    // Match Node `PhoneNumber.ts:1080-1185`: release a single explicitly requested child row,
+    // or (when only `incomingCallPolicyId` is supplied) ONLY the single mirrored child row /
+    // legacy scalar / oldest child row — never all child rows at once.
+    let legacy_sid = policy
+        .call_provider_phone_number_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|sid| !sid.is_empty());
+
+    let selected_child: Option<PolicyPhoneNumberRow> = if let Some(target_id) = phone_number_row_id
+    {
+        let Some(found) = rows
             .into_iter()
-            .filter(|r| r.id.eq_ignore_ascii_case(target_id))
-            .collect(),
-        None => rows,
+            .find(|r| r.id.eq_ignore_ascii_case(target_id))
+        else {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                "Incoming Call Policy phone number not found for this policy",
+                &request_id,
+            );
+        };
+        Some(found)
+    } else if let Some(mirrored_sid) = legacy_sid {
+        // Prefer the child represented by the policy's scalar mirror. If the scalar is a
+        // legacy attachment that matches no child row, leave `selected_child = None` so the
+        // legacy scalar itself is released without deleting an unrelated child row.
+        rows.into_iter().find(|r| {
+            let sid_matches =
+                r.call_provider_phone_number_id.as_deref().map(str::trim) == Some(mirrored_sid);
+            let cfg_matches = match policy.project_call_sms_config_id.as_deref() {
+                Some(policy_cfg) => r
+                    .project_call_sms_config_id
+                    .as_deref()
+                    .is_some_and(|rc| rc.eq_ignore_ascii_case(policy_cfg)),
+                None => true,
+            };
+            sid_matches && cfg_matches
+        })
+    } else {
+        rows.into_iter().next()
     };
 
-    for row in &targets {
-        if let Some(provider_sid) = row
+    if let Some(row) = selected_child {
+        let Some(provider_sid) = row
             .call_provider_phone_number_id
             .as_deref()
-            .filter(|sid| !sid.trim().is_empty())
-        {
-            let cfg_id = row
-                .project_call_sms_config_id
-                .as_deref()
-                .or(policy.project_call_sms_config_id.as_deref());
-            let twilio = match resolve_twilio_for_config(
-                &state,
-                &caller.project_id,
-                cfg_id,
+            .map(str::trim)
+            .filter(|sid| !sid.is_empty())
+        else {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                "This policy does not have a phone number",
                 &request_id,
-            )
-            .await
-            {
-                Ok(client) => client,
-                Err(resp) => {
-                    tracing::error!(
-                        policy_id = %policy.id,
-                        phone_number_row_id = %row.id,
-                        provider_sid,
-                        "Cannot release provider number because Twilio config could not be resolved"
-                    );
-                    return resp;
-                }
-            };
-            if let Err(err) = twilio.release_number(provider_sid).await {
-                tracing::error!("Failed to release provider number {provider_sid}: {err}");
-                return answers::unexplained_answer(&request_id);
+            );
+        };
+        let Some(cfg_id) = row
+            .project_call_sms_config_id
+            .as_deref()
+            .or(policy.project_call_sms_config_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                "This phone number does not have a project Twilio configuration.",
+                &request_id,
+            );
+        };
+        let twilio = match resolve_twilio_for_config(
+            &state,
+            &caller.project_id,
+            cfg_id,
+            &request_id,
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(resp) => {
+                tracing::error!(
+                    policy_id = %policy.id,
+                    phone_number_row_id = %row.id,
+                    provider_sid,
+                    "Cannot release provider number because Twilio config could not be resolved"
+                );
+                return resp;
             }
+        };
+        if let Err(err) = twilio.release_number(provider_sid).await {
+            tracing::error!("Failed to release provider number {provider_sid}: {err}");
+            return answers::unexplained_answer(&request_id);
         }
         if let Err(err) = store.delete_policy_phone_number(&row.id).await {
             tracing::error!(
@@ -835,51 +932,66 @@ async fn release_policy_numbers(
             );
             return answers::unexplained_answer(&request_id);
         }
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "success": true,
+                "incomingCallPolicyPhoneNumberId": row.id,
+            })),
+        )
+            .into_response();
     }
 
-    if targets.is_empty() && phone_number_row_id.is_none() {
-        if let Some(provider_sid) = policy
-            .call_provider_phone_number_id
-            .as_deref()
-            .filter(|sid| !sid.trim().is_empty())
-        {
-            let twilio = match resolve_twilio_for_config(
-                &state,
-                &caller.project_id,
-                policy.project_call_sms_config_id.as_deref(),
-                &request_id,
-            )
-            .await
-            {
-                Ok(client) => client,
-                Err(resp) => {
-                    tracing::error!(
-                        policy_id = %policy.id,
-                        provider_sid,
-                        "Cannot release legacy provider number because Twilio config could not be resolved"
-                    );
-                    return resp;
-                }
-            };
-            if let Err(err) = twilio.release_number(provider_sid).await {
-                tracing::error!("Failed to release legacy number {provider_sid}: {err}");
-                return answers::unexplained_answer(&request_id);
-            }
-        }
-        if let Err(err) = store.clear_legacy_policy_phone_number(&policy.id).await {
+    let Some(provider_sid) = legacy_sid else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "This policy does not have a phone number",
+            &request_id,
+        );
+    };
+    let Some(cfg_id) = policy
+        .project_call_sms_config_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "This phone number does not have a project Twilio configuration.",
+            &request_id,
+        );
+    };
+    let twilio = match resolve_twilio_for_config(&state, &caller.project_id, cfg_id, &request_id)
+        .await
+    {
+        Ok(client) => client,
+        Err(resp) => {
             tracing::error!(
-                error = %err,
                 policy_id = %policy.id,
-                "Failed to clear legacy IncomingCallPolicy phone number after releasing Twilio number"
+                provider_sid,
+                "Cannot release legacy provider number because Twilio config could not be resolved"
             );
-            return answers::unexplained_answer(&request_id);
+            return resp;
         }
+    };
+    if let Err(err) = twilio.release_number(provider_sid).await {
+        tracing::error!("Failed to release legacy number {provider_sid}: {err}");
+        return answers::unexplained_answer(&request_id);
+    }
+    if let Err(err) = store.clear_legacy_policy_phone_number(&policy.id).await {
+        tracing::error!(
+            error = %err,
+            policy_id = %policy.id,
+            "Failed to clear legacy IncomingCallPolicy phone number after releasing Twilio number"
+        );
+        return answers::unexplained_answer(&request_id);
     }
 
     (StatusCode::OK, Json(json!({ "success": true }))).into_response()
 }
 
 /// `POST /phone-number/release` — body-based release for authenticated project members.
+/// Strictly requires `incomingCallPolicyId` (never accepts unowned raw Twilio SIDs).
 pub(crate) async fn handle_phone_number_release_post(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -897,7 +1009,7 @@ pub(crate) async fn handle_phone_number_release_post(
         require_human_user: true,
         permission_refusal: PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
     };
-    let caller = match require_authenticated_project_member(
+    if let Err(refusal) = require_authenticated_project_member(
         &state,
         &headers,
         body.as_object(),
@@ -906,66 +1018,34 @@ pub(crate) async fn handle_phone_number_release_post(
     )
     .await
     {
-        Ok(c) => c,
-        Err(refusal) => return refusal,
-    };
+        return refusal;
+    }
     if let Err(refusal) = refuse_while_product_off(&state, ProductKey::OnCall, &request_id).await {
         return refusal;
     }
 
-    if let Some(policy_id) =
+    let Some(policy_id) =
         read_str_field(&body, &["incomingCallPolicyId", "incoming_call_policy_id"])
-    {
-        let row_id = read_str_field(
-            &body,
-            &[
-                "incomingCallPolicyPhoneNumberId",
-                "incoming_call_policy_phone_number_id",
-            ],
-        );
-        return release_policy_numbers(state, headers, policy_id, row_id).await;
-    }
-
-    // Releasing by raw provider SID without a target policy requires an unlabelled update grant.
-    if let Err(refusal) = assert_holds_unlabelled_permission(
-        &caller,
-        INCOMING_CALL_POLICY_UPDATE_PERMISSIONS,
-        PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
-        &request_id,
-    ) {
-        return refusal;
-    }
-
-    let Some(sid) = read_str_field(&body, &["phoneNumberId", "incoming_number_sid"]) else {
+    else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
-            "incomingCallPolicyId or phoneNumberId is required",
+            "incomingCallPolicyId is required",
             &request_id,
         );
     };
-    let config_id = read_str_field(
+    let row_id = read_str_field(
         &body,
-        &["projectCallSMSConfigId", "project_call_sms_config_id"],
+        &[
+            "incomingCallPolicyPhoneNumberId",
+            "incoming_call_policy_phone_number_id",
+        ],
     );
-    let twilio =
-        match resolve_twilio_for_config(&state, &caller.project_id, config_id, &request_id).await {
-            Ok(c) => c,
-            Err(resp) => return resp,
-        };
-    match twilio.release_number(sid).await {
-        Ok(released) => (
-            StatusCode::OK,
-            Json(json!({ "success": released, "released": released })),
-        )
-            .into_response(),
-        Err(err) => {
-            tracing::error!("Twilio release_number failed: {err}");
-            answers::unexplained_answer(&request_id)
-        }
-    }
+    release_policy_numbers(state, headers, policy_id, row_id).await
 }
 
-/// `POST /phone-number/internal/release` — cluster-key-only internal number release route.
+/// `POST /phone-number/internal/release` — cluster-key-only internal number release route
+/// (`PhoneNumber.ts:1270-1315`). Resolves the project's `ProjectCallSMSConfig` Twilio client
+/// and never falls back to global server credentials.
 pub(crate) async fn handle_phone_number_internal_release(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -976,22 +1056,61 @@ pub(crate) async fn handle_phone_number_internal_release(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let Some(sid) = read_str_field(&body, &["phoneNumberId", "incoming_number_sid"]) else {
+    let config_id = read_str_field(
+        &body,
+        &["projectCallSMSConfigId", "project_call_sms_config_id"],
+    );
+    let sid = read_str_field(
+        &body,
+        &[
+            "callProviderPhoneNumberId",
+            "call_provider_phone_number_id",
+            "phoneNumberId",
+            "incoming_number_sid",
+        ],
+    );
+    let (Some(config_id), Some(sid)) = (config_id, sid) else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
-            "phoneNumberId is required",
+            "projectCallSMSConfigId and callProviderPhoneNumberId are required",
             &request_id,
         );
     };
-    let Some(twilio) = &state.twilio_client else {
+    if Uuid::try_parse(config_id).is_err() {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
-            "Twilio client not configured",
+            "projectCallSMSConfigId is not valid",
             &request_id,
         );
+    }
+    let Some(store) = &state.data_store else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Project Call/SMS Config not found",
+            &request_id,
+        );
+    };
+    let cfg = match store.find_call_sms_config(config_id).await {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            // Config is already deleted; matching Node `PhoneNumber.ts:1296-1302`, treat as success.
+            return (StatusCode::OK, Json(json!({ "success": true }))).into_response();
+        }
+        Err(err) => {
+            tracing::error!(
+                "Failed to load ProjectCallSMSConfig {config_id} for internal release: {err}"
+            );
+            return answers::unexplained_answer(&request_id);
+        }
+    };
+    let Some(twilio) =
+        twilio_client_from_project_config(&cfg, state.twilio_api_base_url_override.clone())
+    else {
+        // Non-Twilio or credential-less config cannot release through Twilio; never fall back to global.
+        return (StatusCode::OK, Json(json!({ "success": true }))).into_response();
     };
     match twilio.release_number(sid).await {
-        Ok(released) => (StatusCode::OK, Json(json!({ "success": released }))).into_response(),
+        Ok(_) => (StatusCode::OK, Json(json!({ "success": true }))).into_response(),
         Err(err) => {
             tracing::error!("Internal phone number release failed: {err}");
             answers::unexplained_answer(&request_id)

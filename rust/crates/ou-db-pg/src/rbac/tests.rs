@@ -3773,3 +3773,293 @@ fn audit4_rbac_regressions_depth2_workflow_current_user_readonly_and_user_dates(
 
     Ok(())
 }
+
+/// Audit Round 5 regressions (`A5-T1-01`, `A5-T1-02`, `A5-T1-03`, `A5-T1-07`):
+/// - `A5-T1-01`: Owner-pinned reads keep `@OwnerOnlyColumn` intact when `select` omits `userId`,
+///   while unpinned top-level selects of `@OwnerOnlyColumn` fail with `403 NotAuthorized`.
+/// - `A5-T1-02`: `LinkedTo` checks table relation column ACLs (allowing `IncidentViewer` on
+///   `Incident.monitors` and blocking non-owners on `AIAgent.createdByUser` / `lastModifiedByUser`),
+///   enforces link-table column rules on `Team.members`, and checks `@OwnerOnlyColumn` on `LinkedTo`.
+/// - `A5-T1-03`: Boolean nested relations inside a relation select (`{ rel1: { rel2: true } }`) are
+///   refused with `400 BadData` and stripped by `without_unreadable_columns`.
+/// - `A5-T1-07`: `without_unreadable_columns` preserves select columns on multi-tenant requests.
+#[test]
+fn audit5_owner_only_linked_to_depth2_and_multi_tenant_regressions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let user_sms = find_table("UserSMS").ok_or("UserSMS")?;
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let alert = find_table("Alert").ok_or("Alert")?;
+    let ai_agent = find_table("AIAgent").ok_or("AIAgent")?;
+    let team = find_table("Team").ok_or("Team")?;
+    let sms_log = find_table("SmsLog").ok_or("SmsLog")?;
+    let code_repo = find_table("CodeRepository").ok_or("CodeRepository")?;
+
+    let member = user_with_perms(P1, vec![UserPermission::allow("ProjectMember")]);
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let incident_viewer = user_with_perms(P1, vec![UserPermission::allow("IncidentViewer")]);
+    let alert_viewer = user_with_perms(P1, vec![UserPermission::allow("AlertViewer")]);
+    let admin = user_with_perms(P1, vec![UserPermission::allow("ProjectAdmin")]);
+
+    // --- A5-T1-01: @OwnerOnlyColumn pinned read without userId vs unpinned top-level refusal ---
+    let phone_only = object(json!({ "phone": true }));
+    let pinned_res = rbac.check_query_permissions(
+        user_sms,
+        &object(json!({ "projectId": P1, "userId": U1 })),
+        Some(&phone_only),
+        None,
+        &member,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    assert!(
+        pinned_res.withholding.owner_only_columns.is_empty(),
+        "owner-pinned read must not withhold @OwnerOnlyColumn when select omits userId"
+    );
+    let mut row = object(json!({ "_id": T1, "phone": "+15551234567" }));
+    pinned_res.withholding.apply_to_row(&mut row, &[], &[], &[]);
+    assert_eq!(row.get("phone"), Some(&json!("+15551234567")));
+
+    // CurrentUser-only caller without explicit userId in query gets auto-pinned to self.
+    let auto_pinned = rbac.check_query_permissions(
+        user_sms,
+        &object(json!({ "projectId": P1 })),
+        Some(&phone_only),
+        None,
+        &member,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    assert!(auto_pinned.withholding.owner_only_columns.is_empty());
+
+    // ProjectOwner pinned to own userId succeeds and preserves phone even when userId not selected.
+    let owner_pinned = rbac.check_query_permissions(
+        user_sms,
+        &object(json!({ "projectId": P1, "userId": U1 })),
+        Some(&phone_only),
+        None,
+        &owner,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    assert!(owner_pinned.withholding.owner_only_columns.is_empty());
+
+    // Unpinned top-level select of @OwnerOnlyColumn is refused (`OwnerOnlyColumnPermission`).
+    let unpinned_direct = check_owner_only_columns(
+        user_sms,
+        &object(json!({ "projectId": P1 })),
+        Some(&phone_only),
+        None,
+        &owner,
+    )
+    .err()
+    .ok_or("unpinned top-level @OwnerOnlyColumn select must fail")?;
+    assert!(matches!(unpinned_direct, DbError::NotAuthorized(_)));
+    assert!(
+        unpinned_direct.to_string().contains("read phone on"),
+        "unexpected error: {unpinned_direct}"
+    );
+    // Querying another user's UserSMS row or unpinned UserNotificationRule -> userSms.phone fails.
+    let other_user_err = rbac
+        .check_query_permissions(
+            user_sms,
+            &object(json!({ "projectId": P1, "userId": U2 })),
+            Some(&phone_only),
+            None,
+            &owner,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("cross-user @OwnerOnlyColumn select must fail")?;
+    assert!(matches!(other_user_err, DbError::NotAuthorized(_)));
+    let notif_rule = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+    let unpinned_rel_err = rbac
+        .check_query_permissions(
+            notif_rule,
+            &object(json!({ "projectId": P1 })),
+            Some(&object(json!({ "userSms": { "phone": true } }))),
+            None,
+            &owner,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("unpinned relation @OwnerOnlyColumn select must fail")?;
+    assert!(matches!(unpinned_rel_err, DbError::NotAuthorized(_)));
+
+    // --- A5-T1-02: LinkedTo RBAC against relation ACLs, link-table rules, and @OwnerOnlyColumn ---
+    // IncidentViewer can filter Incident by LinkedTo { monitors } despite lacking Monitor table read.
+    rbac.check_query_permissions(
+        incident,
+        &object(json!({
+            "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "monitors": [T1] } }
+        })),
+        Some(&object(json!({ "title": true }))),
+        None,
+        &incident_viewer,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    // AlertViewer can filter Alert by LinkedTo { monitor } despite lacking Monitor table read.
+    rbac.check_query_permissions(
+        alert,
+        &object(json!({
+            "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "monitor": [T1] } }
+        })),
+        Some(&object(json!({ "title": true }))),
+        None,
+        &alert_viewer,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    // Non-owner cannot probe AIAgent.createdByUser via LinkedTo despite User having CurrentUser read.
+    let ai_probe_err = rbac
+        .check_query_permissions(
+            ai_agent,
+            &object(json!({
+                "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "createdByUser": [U2] } }
+            })),
+            Some(&object(json!({ "name": true }))),
+            None,
+            &admin,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("non-owner LinkedTo AIAgent.createdByUser must be refused")?;
+    assert!(matches!(ai_probe_err, DbError::NotAuthorized(_)));
+    // AIAgentTaskPullRequest.createdByUser (`[ProjectOwner, ProjectAdmin, CodeAdmin]`) refuses
+    // ProjectMember despite User having CurrentUser read, while CodeAdmin is allowed.
+    let pr_table = find_table("AIAgentTaskPullRequest").ok_or("AIAgentTaskPullRequest")?;
+    let pr_linked = object(json!({
+        "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "createdByUser": [U2] } }
+    }));
+    let pr_probe_err = rbac
+        .check_query_permissions(
+            pr_table,
+            &pr_linked,
+            Some(&object(json!({ "_id": true }))),
+            None,
+            &member,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("ProjectMember LinkedTo AIAgentTaskPullRequest.createdByUser must be refused")?;
+    assert!(matches!(pr_probe_err, DbError::NotAuthorized(_)));
+    let code_admin = user_with_perms(P1, vec![UserPermission::allow("CodeAdmin")]);
+    rbac.check_query_permissions(
+        pr_table,
+        &pr_linked,
+        Some(&object(json!({ "_id": true }))),
+        None,
+        &code_admin,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    // Team.members link-table relation refuses caller holding only CurrentUser (no TeamMember role).
+    let no_team_role = user_with_perms(P1, Vec::new());
+    let no_team_held = RbacEngine::held_permissions_for(&no_team_role, Some(P1));
+    let members_err = rbac
+        .check_query_columns_permission(
+            team,
+            &object(json!({
+                "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "members": [U2] } }
+            })),
+            &no_team_role,
+            &no_team_held,
+        )
+        .err()
+        .ok_or("CurrentUser-only caller must not probe Team.members via LinkedTo")?;
+    assert!(matches!(members_err, DbError::NotAuthorized(_)));
+    // Unpinned LinkedTo naming an @OwnerOnlyColumn is refused.
+    let owner_only_linked = check_owner_only_columns(
+        user_sms,
+        &object(json!({
+            "projectId": P1,
+            "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "phone": [U2] } }
+        })),
+        None,
+        None,
+        &owner,
+    )
+    .err()
+    .ok_or("unpinned LinkedTo on @OwnerOnlyColumn must fail")?;
+    assert!(matches!(owner_only_linked, DbError::NotAuthorized(_)));
+
+    // --- A5-T1-03: Boolean nested relations refused with 400 BadData & stripped ---
+    let depth2_bool = object(json!({
+        "userOnCallLogTimeline": {
+            "triggeredByIncident": true,
+            "userSms": true
+        }
+    }));
+    let depth2_err = rbac
+        .check_query_permissions(
+            sms_log,
+            &object(json!({ "projectId": P1 })),
+            Some(&depth2_bool),
+            None,
+            &member,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("boolean depth-2 nested relation select must be refused")?;
+    assert_eq!(depth2_err.http_status(), 400);
+    assert!(
+        depth2_err
+            .to_string()
+            .contains("does not support read on relation query"),
+        "unexpected error: {depth2_err}"
+    );
+    // Direct check_select_permission also refuses boolean nested relations with 400.
+    let member_held = RbacEngine::held_permissions_for(&member, Some(P1));
+    let direct_depth2_err = rbac
+        .check_select_permission(sms_log, &depth2_bool, &member, &member_held)
+        .err()
+        .ok_or("direct check_select_permission must refuse nested relation")?;
+    assert_eq!(direct_depth2_err.http_status(), 400);
+    // without_unreadable_columns strips nested relations from relation selects.
+    let pruned_sms = rbac.without_unreadable_columns(
+        sms_log,
+        &object(json!({
+            "_id": true,
+            "userOnCallLogTimeline": { "_id": true, "triggeredByIncident": true, "userSms": true }
+        })),
+        &member,
+    );
+    let nested_uoc = pruned_sms
+        .get("userOnCallLogTimeline")
+        .and_then(Value::as_object)
+        .ok_or("userOnCallLogTimeline select")?;
+    assert!(nested_uoc.contains_key("_id"));
+    assert!(!nested_uoc.contains_key("triggeredByIncident"));
+    assert!(!nested_uoc.contains_key("userSms"));
+
+    // --- A5-T1-07: without_unreadable_columns preserves select on multi-tenant requests ---
+    let mut mt_props = member.clone();
+    mt_props.is_multi_tenant_request = true;
+    mt_props.tenant_id = None;
+    let inc_select = object(json!({
+        "_id": true,
+        "projectId": true,
+        "title": true,
+        "postmortemNote": true
+    }));
+    let mt_kept = rbac.without_unreadable_columns(incident, &inc_select, &mt_props);
+    assert_eq!(mt_kept, inc_select);
+
+    // Single-tenant without_unreadable_columns continues stripping unreadable columns.
+    let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
+    let st_kept = rbac.without_unreadable_columns(
+        code_repo,
+        &object(json!({ "_id": true, "name": true, "secretToken": true })),
+        &viewer,
+    );
+    assert!(st_kept.contains_key("name"));
+    assert!(!st_kept.contains_key("secretToken"));
+
+    Ok(())
+}

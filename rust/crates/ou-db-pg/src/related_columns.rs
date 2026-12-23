@@ -91,29 +91,36 @@ pub(crate) fn check_select_depth(
     table: &PgTableDescriptor,
     select: &Map<String, Value>,
 ) -> Result<(), DbError> {
-    let is_deep = select
-        .iter()
-        .filter(|(name, _)| find_relation(table, name).is_some())
-        .filter_map(|(_, related)| related.as_object())
-        .any(|related| {
-            related
-                .values()
-                .any(|column| column.is_object() || column.is_array())
-        });
-    if is_deep {
-        return Err(DbError::BadData(
-            "You cannot query deep relations. Querying deep relations is not supported."
-                .to_string(),
-        ));
+    for (name, related_val) in select {
+        let Some(target) = find_relation(table, name).and_then(target_table_of) else {
+            continue;
+        };
+        let Some(related) = related_val.as_object() else {
+            continue;
+        };
+        for (inner_key, column) in related {
+            if column.is_object() || column.is_array() {
+                return Err(DbError::BadData(
+                    "You cannot query deep relations. Querying deep relations is not supported."
+                        .to_string(),
+                ));
+            }
+            let is_read = !column.is_null() && *column != Value::Bool(false);
+            if is_read && find_relation(target, inner_key).is_some() {
+                return Err(DbError::BadData(format!(
+                    "Column {inner_key} on {} does not support read on relation query.",
+                    target.singular_name
+                )));
+            }
+        }
     }
     Ok(())
 }
 
-/// Refuses a read of `table` by `props` that shows a person's own contact details through a
-/// relation, or finds or sorts rows by them, unless `query` holds it to the caller's own rows
-/// (Node's `OwnerOnlyColumnPermission`, `SortValidator.checkOwnerOnlySort`): a match, or a place
-/// in an order, says what they are as a select does. The table's own are left out of the rows
-/// that are somebody else's (`ColumnWithholdingPlan`).
+/// Refuses a read of `table` by `props` that shows a person's own contact details directly or
+/// through a relation, or finds or sorts rows by them, unless `query` holds it to the caller's own
+/// rows (Node's `OwnerOnlyColumnPermission`, `SortValidator.checkOwnerOnlySort`): a match, or a
+/// place in an order, says what they are as a select does.
 pub(crate) fn check_owner_only_columns(
     table: &PgTableDescriptor,
     query: &Map<String, Value>,
@@ -125,6 +132,13 @@ pub(crate) fn check_owner_only_columns(
         return Ok(());
     }
     for (name, columns) in select.into_iter().flatten() {
+        let is_read = !columns.is_null() && *columns != Value::Bool(false);
+        if is_read && is_owner_only_column(table.table_name, name) {
+            return Err(DbError::NotAuthorized(format!(
+                "You do not have permissions to read {name} on {}. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.",
+                table.singular_name
+            )));
+        }
         let related = find_relation(table, name).and_then(target_table_of);
         let (Some(related), Some(columns)) = (related, columns.as_object()) else {
             continue;
@@ -205,6 +219,12 @@ fn check_owner_only_filter(
                 let groups = value.get("groups").and_then(Value::as_array);
                 for group in groups.into_iter().flatten().filter_map(Value::as_object) {
                     check_owner_only_filter(table, group)?;
+                }
+            }
+            Some("LinkedTo") => {
+                let relations = value.get("relations").and_then(Value::as_object);
+                for rel_name in relations.into_iter().flatten().map(|(k, _)| k.as_str()) {
+                    own(rel_name)?;
                 }
             }
             Some(_) => {}

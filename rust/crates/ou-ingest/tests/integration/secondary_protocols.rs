@@ -2343,22 +2343,23 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
 
     // 7. Vercel edge cases: malformed array, valid NDJSON, malformed NDJSON
     let bad_arr = b"[{broken";
+    let (bad_arr_status, _, bad_arr_body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/vercel/v1/logs")
+            .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
+            .header(
+                "x-vercel-signature",
+                hmac_sha1_hex(b"e0e0e0e0-0000-4000-8000-000000000001", bad_arr),
+            )
+            .body(Body::from(bad_arr.as_slice()))?,
+    )
+    .await?;
+    assert_eq!(bad_arr_status, StatusCode::OK);
     assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/vercel/v1/logs")
-                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
-                .header(
-                    "x-vercel-signature",
-                    hmac_sha1_hex(b"e0e0e0e0-0000-4000-8000-000000000001", bad_arr)
-                )
-                .body(Body::from(bad_arr.as_slice()))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
+        serde_json::from_slice::<Value>(&bad_arr_body)?["ingested"],
+        0
     );
     let ndjson_ok = b"{\"message\":\"v1\"}\n{\"message\":\"v2\"}\n";
     assert_eq!(
@@ -2379,22 +2380,23 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         StatusCode::OK
     );
     let ndjson_bad = b"{\"message\":\"v1\"}\nnot-json\n";
+    let (ndjson_partial_status, _, ndjson_partial_body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/vercel/v1/logs")
+            .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
+            .header(
+                "x-vercel-signature",
+                hmac_sha1_hex(b"e0e0e0e0-0000-4000-8000-000000000001", ndjson_bad),
+            )
+            .body(Body::from(ndjson_bad.as_slice()))?,
+    )
+    .await?;
+    assert_eq!(ndjson_partial_status, StatusCode::OK);
     assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/vercel/v1/logs")
-                .header("x-oneuptime-token", "e0e0e0e0-0000-4000-8000-000000000001")
-                .header(
-                    "x-vercel-signature",
-                    hmac_sha1_hex(b"e0e0e0e0-0000-4000-8000-000000000001", ndjson_bad)
-                )
-                .body(Body::from(ndjson_bad.as_slice()))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
+        serde_json::from_slice::<Value>(&ndjson_partial_body)?["ingested"],
+        1
     );
 
     Ok(())

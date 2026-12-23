@@ -28,12 +28,14 @@ pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
 mod added_metrics;
+mod connection_cleanup;
 mod connection_hooks;
 mod notification_hooks;
 #[cfg(test)]
 mod tests;
 
 pub use added_metrics::*;
+pub use connection_cleanup::*;
 pub use connection_hooks::*;
 pub use notification_hooks::*;
 

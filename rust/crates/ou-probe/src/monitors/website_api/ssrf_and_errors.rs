@@ -319,7 +319,8 @@ pub(crate) async fn validate_target_host(
             } else {
                 detail
             };
-            if is_private_only_ssrf_block(policy, bare_host, &ips) {
+            let allow_hostname_hint = is_private_hostname(bare_host) || !policy.opaque_errors;
+            if allow_hostname_hint && is_private_only_ssrf_block(policy, bare_host, &ips) {
                 if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
                     msg.push_str(hint);
                 }

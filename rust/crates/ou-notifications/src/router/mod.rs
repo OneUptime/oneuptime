@@ -103,9 +103,9 @@ pub use stores::{
     AttachPolicyPhoneNumber, CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind,
     GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog,
     NotificationDataStore, PgNotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord,
-    PreviewIncidentRecord, PreviewStatusPageRecord, PreviewStatusPagesResult,
-    ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
-    WorkspaceAuthTokenRecord,
+    PreviewCustomFieldDef, PreviewDraftMetadata, PreviewIncidentRecord, PreviewStatusPageRecord,
+    PreviewStatusPagesResult, ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord,
+    UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
 pub use twilio_callbacks::{
     TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,

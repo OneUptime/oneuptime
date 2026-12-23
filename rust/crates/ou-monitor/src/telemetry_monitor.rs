@@ -799,6 +799,110 @@ mod incoming_email_and_lookback_tests {
     }
 
     #[test]
+    fn build_workflow_trigger_email_normalizes_fields_and_redacts_cross_resource_keys() {
+        let own_wf_key = "11111111-2222-3333-4444-555555555555";
+        let other_wf_key = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let monitor_key = "99999999-8888-7777-6666-555555555555";
+        let now = DateTime::parse_from_rfc3339("2026-06-15T12:00:00Z")
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        let big_body = "x".repeat(1024 * 1024 + 50);
+        let big_html = "h".repeat(1024 * 1024 + 25);
+        let payload = json!({
+            "emailFrom": "\"Alerts, Ops\" <ALERTS@Vendor.Example>",
+            "emailToAddresses": [
+                format!("workflow-{own_wf_key}@inbound.example"),
+                format!("monitor-{monitor_key}@inbound.example"),
+                "ops@example.com"
+            ],
+            "emailCcAddresses": [
+                format!("Workflow <workflow-{other_wf_key}@inbound.example>"),
+                "team@example.com"
+            ],
+            "emailSubject": format!("Incident for monitor-{monitor_key} and workflow-{other_wf_key}"),
+            "emailBody": big_body,
+            "emailBodyHtml": big_html,
+            "emailHeaders": format!(
+                "Message-ID: <msg-1@example.com>\r\n\
+                 X-Custom-Multi: part1\r\n\
+                 \tpart2\r\n\
+                 Delivered-To: workflow-{own_wf_key}@inbound.example\r\n\
+                 X-Other: monitor-{monitor_key}@inbound.example"
+            ),
+            "attachments": [
+                { "filename": format!("report-workflow-{other_wf_key}.txt"), "contentType": "text/plain", "size": 128 }
+            ],
+            "emailReceivedAt": "2026-06-15T11:59:00Z"
+        });
+
+        let out = build_workflow_trigger_email(&payload, own_wf_key, now);
+
+        // Canonical kebab-case keys present; legacy camelCase keys absent.
+        assert!(out.get("htmlBody").is_none());
+        assert!(out.get("receivedAt").is_none());
+        assert!(out.get("html-body").is_some());
+        assert_eq!(out["received-at"], "2026-06-15T11:59:00+00:00");
+
+        // `from`, `to`, `cc` are normalized comma-space strings (not JSON arrays).
+        assert_eq!(out["from"], "alerts@vendor.example");
+        assert_eq!(
+            out["to"],
+            "workflow-[REDACTED]@inbound.example, monitor-[REDACTED]@inbound.example, ops@example.com"
+        );
+        assert_eq!(
+            out["cc"],
+            "workflow-[REDACTED]@inbound.example, team@example.com"
+        );
+
+        // Raw RFC 5322 multi-line headers parsed into lowercase JSON object with unfolding.
+        let headers = out["headers"].as_object();
+        assert!(headers.is_some());
+        assert_eq!(out["headers"]["message-id"], "<msg-1@example.com>");
+        assert_eq!(out["headers"]["x-custom-multi"], "part1 part2");
+        assert_eq!(
+            out["headers"]["delivered-to"],
+            "workflow-[REDACTED]@inbound.example"
+        );
+        assert_eq!(
+            out["headers"]["x-other"],
+            "monitor-[REDACTED]@inbound.example"
+        );
+
+        // 1 MiB truncation caps on both `body` and `html-body`.
+        let out_body = out["body"].as_str().unwrap_or_default();
+        assert!(out_body.ends_with("… [truncated]"));
+        assert_eq!(out_body.len(), 1024 * 1024 + "… [truncated]".len());
+        let out_html = out["html-body"].as_str().unwrap_or_default();
+        assert!(out_html.ends_with("… [truncated]"));
+        assert_eq!(out_html.len(), 1024 * 1024 + "… [truncated]".len());
+
+        // Attachments normalized and cross-resource key redacted everywhere.
+        assert_eq!(
+            out["attachments"],
+            json!([{
+                "filename": "report-workflow-[REDACTED].txt",
+                "contentType": "text/plain",
+                "size": 128
+            }])
+        );
+        let serialized = out.to_string().to_ascii_lowercase();
+        assert!(!serialized.contains(own_wf_key));
+        assert!(!serialized.contains(other_wf_key));
+        assert!(!serialized.contains(monitor_key));
+
+        // Missing optional fields still normalize to empty defaults (`""`, `{}`, `[]`, `now`).
+        let minimal = build_workflow_trigger_email(&json!({}), own_wf_key, now);
+        assert_eq!(minimal["from"], "");
+        assert_eq!(minimal["to"], "");
+        assert_eq!(minimal["cc"], "");
+        assert_eq!(minimal["html-body"], "");
+        assert_eq!(minimal["headers"], json!({}));
+        assert_eq!(minimal["attachments"], json!([]));
+        assert_eq!(minimal["received-at"], now.to_rfc3339());
+    }
+
+    #[test]
     fn telemetry_helper_branches_cover_zero_counts_attributes_and_timestamps() {
         for (ft, val, expected) in [
             ("Less Than", json!(5), true),

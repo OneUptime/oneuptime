@@ -239,6 +239,9 @@ impl Access<'_> {
 
     /// `canAskInRepository`: whether the reader may ask AI to work in the repository.
     pub(crate) async fn can_ask(&self, repository_id: Uuid) -> Result<bool, DbError> {
+        if !self.props.is_root && self.props.is_read_only_credential {
+            return Ok(false);
+        }
         if self.props.is_root || self.props.is_master_admin {
             return Ok(true);
         }
@@ -783,6 +786,71 @@ mod tests {
         assert!(!is_azure_devops_repository(
             "https://dev.azure.com/acme/web/more/_git/web"
         ));
+    }
+
+    #[tokio::test]
+    async fn can_ask_blocks_master_admin_with_read_only_credential(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let db = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let project_id = Uuid::new_v4();
+        let repo_id = Uuid::new_v4();
+
+        let ro_admin = InteractionProps {
+            is_master_admin: true,
+            is_read_only_credential: true,
+            is_root: false,
+            tenant_id: Some(project_id.to_string()),
+            ..InteractionProps::default()
+        };
+        assert!(
+            !(Access {
+                db: &db,
+                project_id,
+                props: &ro_admin,
+            })
+            .can_ask(repo_id)
+            .await?
+        );
+
+        let writable_admin = InteractionProps {
+            is_master_admin: true,
+            is_read_only_credential: false,
+            is_root: false,
+            tenant_id: Some(project_id.to_string()),
+            ..InteractionProps::default()
+        };
+        assert!(
+            (Access {
+                db: &db,
+                project_id,
+                props: &writable_admin,
+            })
+            .can_ask(repo_id)
+            .await?
+        );
+
+        let root_props = InteractionProps {
+            is_root: true,
+            is_read_only_credential: true,
+            tenant_id: Some(project_id.to_string()),
+            ..InteractionProps::default()
+        };
+        assert!(
+            (Access {
+                db: &db,
+                project_id,
+                props: &root_props,
+            })
+            .can_ask(repo_id)
+            .await?
+        );
+        Ok(())
     }
 }
 

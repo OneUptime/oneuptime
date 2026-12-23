@@ -10,6 +10,7 @@
 //! (root): each table's hooks, column checks and emitters run as Node's `DatabaseService`
 //! runs them.
 
+use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -32,6 +33,10 @@ use crate::sending_health::{
     ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
 };
 use chrono::Utc;
+
+/// White-label branding entitlement feature name checked on [`EnterpriseFeatures`]
+/// when no explicit white-label license gate callback is attached (`A5-T5-03`).
+pub const WHITE_LABEL_FEATURE: &str = "white-label";
 
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
 pub const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -93,6 +98,13 @@ pub trait EmailStore: NotificationRecords {
     /// (`#14825`): used by `MailService` to avoid serving a cached custom support address
     /// after an Enterprise license lapses (or withholding one after it renews).
     fn is_help_and_support_active(&self) -> bool {
+        false
+    }
+
+    /// Whether Enterprise White-Label branding is currently active for this server
+    /// (`A5-T5-03`): used by `MailService` to invalidate cached product branding when a
+    /// white-label license expires or renews, and always `false` on Community Edition.
+    fn is_white_label_active(&self) -> bool {
         false
     }
 
@@ -221,29 +233,64 @@ pub fn parse_own_support_email(help_and_support: &Value) -> Option<String> {
     Some(address.to_lowercase())
 }
 
-#[derive(Debug, Clone)]
+/// Callback checking whether Enterprise White-Label branding is currently allowed
+/// (e.g., `LicenseProvider::is_white_label_allowed` when wired by `ou-app`/`ou-ee`).
+pub type WhiteLabelGate = Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Clone)]
 pub struct PgEmailStore {
     service: Arc<PgService>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
+    white_label_gate: Option<WhiteLabelGate>,
+}
+
+impl fmt::Debug for PgEmailStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgEmailStore")
+            .field("enterprise_features", &self.enterprise_features)
+            .field("has_white_label_gate", &self.white_label_gate.is_some())
+            .finish()
+    }
 }
 
 impl PgEmailStore {
     /// The store reading and writing through `service`: the server's one `PgService`,
     /// which holds the encryption secret and runs every model's hooks. Defaults to
-    /// [`CommunityEditionFeatures`] so `GlobalConfig.helpAndSupport` never applies unless
-    /// an Enterprise server attaches its live [`EnterpriseFeatures`] (`#14825`).
+    /// [`CommunityEditionFeatures`] so `GlobalConfig.helpAndSupport` and white-label
+    /// branding never apply unless an Enterprise server attaches its live
+    /// [`EnterpriseFeatures`] (`#14825`, `A5-T5-03`).
     pub fn new(service: Arc<PgService>) -> Self {
         Self {
             service,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            white_label_gate: None,
         }
     }
 
     /// Attaches the server's live [`EnterpriseFeatures`] so `GlobalConfig.helpAndSupport`
-    /// is read only while `EnterpriseFeature.HelpAndSupport` is active (`#14825`).
+    /// and white-label branding are read only while entitled (`#14825`, `A5-T5-03`).
     pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
         self.enterprise_features = features;
         self
+    }
+
+    /// Attaches an explicit live White-Label entitlement predicate (e.g. checking
+    /// `canBeWhiteLabelled` on a verified Enterprise license in self-hosted mode, `A5-T5-03`).
+    pub fn with_white_label_gate(mut self, gate: WhiteLabelGate) -> Self {
+        self.white_label_gate = Some(gate);
+        self
+    }
+
+    /// Returns whether White-Label product branding and logo are currently licensed.
+    /// Always `false` on Community Edition.
+    fn white_label_is_active(&self) -> bool {
+        if let Some(gate) = &self.white_label_gate {
+            return gate();
+        }
+        self.enterprise_features.is_enterprise_edition()
+            && self
+                .enterprise_features
+                .is_feature_active(WHITE_LABEL_FEATURE)
     }
 }
 
@@ -395,6 +442,11 @@ impl EmailStore for PgEmailStore {
     async fn saved_email_branding(
         &self,
     ) -> Result<Option<(EmailBranding, Option<String>)>, DbError> {
+        let white_label_active = self.white_label_is_active();
+        let help_active = help_and_support_is_active(self.enterprise_features.as_ref());
+        if !white_label_active && !help_active {
+            return Ok(None);
+        }
         let mut query = Map::new();
         query.insert(
             "_id".to_string(),
@@ -429,16 +481,21 @@ impl EmailStore for PgEmailStore {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         };
-        let product_name = str_col("brandingProductName");
-        let website_url = str_col("brandingWebsiteUrl");
-        let logo_url = str_col("brandingLogo").filter(|u| {
-            u.starts_with("https://")
-                || u.starts_with("http://")
-                || u.starts_with("data:image/png;base64,")
-                || u.starts_with("data:image/jpeg;base64,")
-                || u.starts_with("data:image/gif;base64,")
-        });
-        let support_email = if help_and_support_is_active(self.enterprise_features.as_ref()) {
+        let (product_name, website_url, logo_url) = if white_label_active {
+            let product_name = str_col("brandingProductName");
+            let website_url = str_col("brandingWebsiteUrl");
+            let logo_url = str_col("brandingLogo").filter(|u| {
+                u.starts_with("https://")
+                    || u.starts_with("http://")
+                    || u.starts_with("data:image/png;base64,")
+                    || u.starts_with("data:image/jpeg;base64,")
+                    || u.starts_with("data:image/gif;base64,")
+            });
+            (product_name, website_url, logo_url)
+        } else {
+            (None, None, None)
+        };
+        let support_email = if help_active {
             row.get("helpAndSupport").and_then(parse_own_support_email)
         } else {
             None
@@ -462,6 +519,10 @@ impl EmailStore for PgEmailStore {
 
     fn is_help_and_support_active(&self) -> bool {
         help_and_support_is_active(self.enterprise_features.as_ref())
+    }
+
+    fn is_white_label_active(&self) -> bool {
+        self.white_label_is_active()
     }
 
     async fn status_page_logo_bytes(
@@ -496,6 +557,9 @@ impl EmailStore for PgEmailStore {
     }
 
     async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
+        if !self.white_label_is_active() {
+            return Ok(None);
+        }
         let Some(pool) = self.service.primary_pool() else {
             return Ok(None);
         };

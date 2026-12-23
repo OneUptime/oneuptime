@@ -677,6 +677,9 @@ pub struct PlatformDomainState {
     /// (`ou_domain_core::cloud_savings::clouds::Clouds`): real clouds on a server,
     /// or a local test double; `None` where none is wired.
     pub clouds: Option<Arc<ou_domain_core::cloud_savings::clouds::Clouds>>,
+    /// Optional injectable cohort telemetry reader for `/api/canary-gate/*` (`A5-T8-06`).
+    /// When `None`, live ClickHouse (`store.clickhouse_client()`) is queried.
+    pub canary_telemetry_reader: Option<Arc<dyn crate::canary_gate::CanaryTelemetryReader>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -793,6 +796,7 @@ impl PlatformDomainState {
             watched_table_billing: Default::default(),
             own_load_balancer_dns: None,
             clouds: None,
+            canary_telemetry_reader: None,
         }
     }
 
@@ -1148,6 +1152,15 @@ impl PlatformDomainState {
         clouds: Arc<ou_domain_core::cloud_savings::clouds::Clouds>,
     ) -> Self {
         self.clouds = Some(clouds);
+        self
+    }
+
+    /// Attaches a custom [`crate::canary_gate::CanaryTelemetryReader`] for `/api/canary-gate/*`.
+    pub fn with_canary_telemetry_reader(
+        mut self,
+        reader: Arc<dyn crate::canary_gate::CanaryTelemetryReader>,
+    ) -> Self {
+        self.canary_telemetry_reader = Some(reader);
         self
     }
 

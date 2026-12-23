@@ -203,7 +203,7 @@ fn sanitize_custom_attributes(raw: Option<&Value>) -> BTreeMap<String, String> {
     out
 }
 
-fn dns_answer_fingerprint(dns: &Value) -> Option<(f64, String)> {
+pub(crate) fn dns_answer_fingerprint(dns: &Value) -> Option<(f64, String)> {
     if dns.get("isOnline") == Some(&Value::Bool(false)) {
         return None;
     }

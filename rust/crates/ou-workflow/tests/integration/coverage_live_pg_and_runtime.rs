@@ -197,7 +197,7 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
 
     let (mock_url, mock_state) = start_mock_http(
         StatusCode::OK,
-        r#"{"ok":true,"ts":"1700.1","channel":"C123","id":"m-1","result":{"message_id":9}}"#,
+        r#"{"ok":true,"ts":"1700.1","channel":"C123","channels":[{"id":"C123","name":"ops","is_private":false}],"id":"m-1","result":{"message_id":9}}"#,
     )
     .await?;
 
@@ -452,7 +452,7 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .execute_integration(
             "mattermost-send-message-to-channel",
             &project_id,
-            &map_of(json!({ "webhook-url": format!("{mock_url}/mm"), "text": "Hi MM", "channel": "ops" })),
+            &map_of(json!({ "webhook-url": format!("{mock_url}/hooks/abcdefghijklmnopqrstuvwxyz"), "text": "Hi MM", "channel": "ops" })),
         )
         .await?;
     assert_eq!(mm_ok.get("delivered"), Some(&json!(true)));

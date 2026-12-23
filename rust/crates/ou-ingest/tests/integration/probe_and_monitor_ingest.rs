@@ -2442,16 +2442,15 @@ async fn inbound_email_recipients_are_read_as_node_reads_them() -> TestResult {
             ))
     };
 
-    // Node's parseRecipient: the address in the first <...> holding no other
-    // bracket, else the whole text; a well-formed name or a workflow's
-    // before the last "@"; the inbound domain in any case. parseRecipients
-    // keeps each recipient once.
+    // Node's SendGridInboundProvider + EmailAddressList.parse + parseRecipients:
+    // RFC 5322 mailboxes (quoted display names with commas, angle brackets, comments),
+    // deduplicated in order, keeping only valid monitor/workflow local parts on the
+    // inbound domain.
     let workflow = "workflow-0f8fad5b-d9cb-469f-a165-70867728950e";
     let to = format!(
-        "Bob <bob@other.example>, Carl <carl@in.example, @in.example, -x@in.example, \
-         a..b@in.example, {long}@in.example, A <<a@in.example>, a@IN.example, \
-         mon-1@in.example.evil, mon-1@in.example, {workflow} @in.example, {workflow}@in.example, \
-         workflow-0f8fad5b @in.example",
+        "Bob <bob@other.example>, @in.example, -x@in.example, \
+         a..b@in.example, {long}@in.example, \"Doe, Jane\" <a@IN.example>, a@in.example, \
+         mon-1@in.example.evil, mon-1@in.example, {workflow}@in.example, {workflow}@IN.example",
         long = "a".repeat(65)
     );
     let (status, _, _) = send(&app, email(&to)?).await?;
@@ -2474,18 +2473,29 @@ async fn inbound_email_recipients_are_read_as_node_reads_them() -> TestResult {
             (json!("a@in.example"), json!("a")),
             (json!("mon-1@in.example"), json!("mon-1")),
             (
-                json!(format!("{workflow} @in.example")),
-                json!(format!("{workflow} "))
+                json!(format!("{workflow}@in.example")),
+                json!(workflow)
             ),
         ]
     );
 
-    let (status, _, answer) = send(&app, email("@in.example, x@other.example")?).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&answer)?["message"],
-        INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE
-    );
+    // Double-angle single mailbox `A <<a@in.example>` falls back to extract_email_address as in Node.
+    let (status, _, _) = send(&app, email("A <<a@in.example>")?).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // Unclosed angle-bracket mailbox or non-inbound addresses are refused.
+    for rejected in [
+        "Carl <carl@in.example",
+        "@in.example, x@other.example",
+        "workflow-0f8fad5b @in.example",
+    ] {
+        let (status, _, answer) = send(&app, email(rejected)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?["message"],
+            INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE
+        );
+    }
     Ok(())
 }
 

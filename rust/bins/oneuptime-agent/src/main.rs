@@ -450,6 +450,7 @@ pub(crate) fn handle_configure(
         proxy_username: args.proxy_username.trim().to_string(),
         proxy_password: args.proxy_password.trim().to_string(),
     };
+    cfg.effective_proxy_url().map_err(|e| e.to_string())?;
     let path = HostConfigFile::resolve_path(env);
     cfg.save_to_path(&path).map_err(|e| e.to_string())?;
     let exec_path = std::env::current_exe()

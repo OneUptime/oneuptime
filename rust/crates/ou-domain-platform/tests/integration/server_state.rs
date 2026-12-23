@@ -779,12 +779,12 @@ async fn a_servers_calendar_feeds_are_rendered_once_for_every_replica() -> TestR
         ),
     );
     let uid = format!("oncall-{schedule}-{}@oneuptime", starts.timestamp());
-    let minted = send(
+    let minted = send_json(
         &replicas[0],
         Method::POST,
         "/api/on-call-calendar/feed/rotate",
         &user_headers(user_id, &project_id),
-        None,
+        &json!({}),
     )
     .await?;
     let token = minted.json()?["urls"]["https"]

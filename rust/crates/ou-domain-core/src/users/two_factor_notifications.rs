@@ -227,6 +227,7 @@ pub(super) async fn reduce_routine_emails(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_credential_can_write(&props)?;
     let project_id = assert_tenant_scoped(&props)?;
     let uid = assert_authenticated_project_member(&props, &project_id)?;
     let count = state

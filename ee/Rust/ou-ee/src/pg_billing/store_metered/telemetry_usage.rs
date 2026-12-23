@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// Node's `MeteredReportVisits.NO_PAYMENT_METHOD_RECHECK_IN_DAYS`: a Free project's cached
+/// "no payment method" answer lets its monitors be passed over for a week.
+const NO_PAYMENT_METHOD_RECHECK_DAYS: i64 = 7;
+
+/// ClickHouse telemetry tables checked by [`PgBillingStore::projects_to_visit_for_metered_report`]
+/// (matching Node's `TelemetryUsageBillingService.getBilledTelemetryTableReads`).
+const METERED_VISIT_TELEMETRY_TABLES: [UsageTable; 8] = [
+    LOG_TABLE,
+    SPAN_TABLE,
+    METRIC_TABLE,
+    EXCEPTION_TABLE,
+    SECURITY_EVENT_TABLE,
+    RUM_SESSION_TABLE,
+    PROFILE_TABLE,
+    PROFILE_SAMPLE_TABLE,
+];
+
 struct MeteredReportPassContext<'a> {
     billing_service: &'a BillingService,
     provider: &'a dyn BillingProvider,
@@ -224,18 +241,43 @@ impl PgBillingStore {
                 break;
             }
 
+            let candidate_ids: Vec<Uuid> = page
+                .iter()
+                .filter_map(|(pid, metered_sub_id, marketplace)| {
+                    (marketplace.is_none()
+                        && metered_sub_id.as_deref().is_some_and(|s| !s.is_empty()))
+                    .then_some(*pid)
+                })
+                .collect();
+            let to_visit = self
+                .projects_to_visit_for_metered_report(&candidate_ids, &payg.paid_plan_ids(), now)
+                .await?;
+
             for chunk in page.chunks(concurrency) {
                 let results = join_all(chunk.iter().map(|(pid, metered_sub_id, marketplace)| {
                     let payment_check = &payment_check;
                     let pacer = &pacer;
+                    let should_visit = to_visit.contains(pid);
                     async move {
                         let mut project_rows = 0u64;
-                        if marketplace.is_none() {
+                        if should_visit && marketplace.is_none() {
                             if let Some(sub_id) =
                                 metered_sub_id.as_deref().filter(|s| !s.is_empty())
                             {
+                                let auth = match payg
+                                    .authorize_usage_now(*pid, true, Some(provider), now)
+                                    .await
+                                {
+                                    Ok(auth) => auth,
+                                    Err(err) => {
+                                        log_billing_error(&format!(
+                                            "ReportTelemetryMeteredPlan project={pid}: payment authorization failed ({err}); continuing"
+                                        ));
+                                        return (*pid, 0);
+                                    }
+                                };
                                 match self
-                                    .report_project_telemetry_usage(
+                                    .report_project_telemetry_usage_with_auth(
                                         &ProjectTelemetryReportContext {
                                             project_id: *pid,
                                             metered_sub_id: sub_id,
@@ -246,6 +288,7 @@ impl PgBillingStore {
                                             now,
                                         },
                                         payg,
+                                        auth.as_ref(),
                                     )
                                     .await
                                 {
@@ -262,6 +305,7 @@ impl PgBillingStore {
                                         billing_service,
                                         payg,
                                         Some(pacer),
+                                        Some(auth.as_ref()),
                                         now,
                                     )
                                     .await
@@ -377,10 +421,143 @@ impl PgBillingStore {
         Ok(id)
     }
 
-    async fn report_project_telemetry_usage(
+    /// Node's `MeteredReportVisits.readProjectsToVisit`: narrows a page of candidate projects
+    /// to those with held active monitors, active billable monitors, unset billing start while
+    /// authorized, staged/unreported usage rows, or recent ClickHouse telemetry rows.
+    async fn projects_to_visit_for_metered_report(
+        &self,
+        candidate_ids: &[Uuid],
+        paid_plan_ids: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<HashSet<Uuid>, String> {
+        if candidate_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let days = staging_window_days(now);
+        let window_start = start_of_day(days[0]);
+        let window_end = start_of_day(now.date_naive());
+        let recheck_before = now - ChronoDuration::days(NO_PAYMENT_METHOD_RECHECK_DAYS);
+
+        let pg_found: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT p."_id"
+               FROM "Project" p
+               WHERE p."_id" = ANY($1::uuid[])
+                 AND (
+                   p."paymentProviderActiveMonitorsCount" > 0
+                   OR (
+                     p."meteredBillingStartsAt" IS NULL
+                     AND p."paymentProviderCustomerId" IS NOT NULL
+                     AND (
+                       p."paymentProviderPlanId" = ANY($5::text[])
+                       OR p."paymentProviderHasPaymentMethod" IS DISTINCT FROM false
+                     )
+                   )
+                   OR (
+                     (
+                       p."paymentProviderPlanId" = ANY($5::text[])
+                       OR p."billingMarketplace" IS NOT NULL
+                       OR (p."resellerId" IS NOT NULL AND p."resellerPlanId" IS NOT NULL)
+                       OR (
+                         p."paymentProviderCustomerId" IS NOT NULL
+                         AND (
+                           p."paymentProviderHasPaymentMethod" IS DISTINCT FROM false
+                           OR p."paymentProviderPaymentMethodReadAt" IS NULL
+                           OR p."paymentProviderPaymentMethodReadAt" < $6
+                         )
+                       )
+                     )
+                     AND (
+                       p."currentActiveMonitorsCount" > 0
+                       OR EXISTS (
+                         SELECT 1 FROM "Monitor" m
+                         WHERE m."projectId" = p."_id"
+                           AND m."monitorType" <> $4
+                           AND m."deletedAt" IS NULL
+                       )
+                     )
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM "TelemetryUsageBilling" u
+                     WHERE u."projectId" = p."_id"
+                       AND u."createdAt" >= $2
+                       AND u."createdAt" <= $3
+                       AND u."deletedAt" IS NULL
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM "TelemetryUsageBilling" u
+                     WHERE u."projectId" = p."_id"
+                       AND u."isReportedToBillingProvider" = false
+                       AND u."totalCostInUSD" > 0
+                       AND u."deletedAt" IS NULL
+                   )
+                 )"#,
+        )
+        .bind(candidate_ids)
+        .bind(window_start)
+        .bind(window_end)
+        .bind("Manual")
+        .bind(paid_plan_ids)
+        .bind(recheck_before)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(billing_err_str)?;
+
+        let mut to_visit: HashSet<Uuid> = pg_found.into_iter().collect();
+        let mut left: Vec<Uuid> = candidate_ids
+            .iter()
+            .copied()
+            .filter(|id| !to_visit.contains(id))
+            .collect();
+        if left.is_empty() {
+            return Ok(to_visit);
+        }
+        let Some(ch) = self.clickhouse.as_ref() else {
+            return Ok(to_visit);
+        };
+        let start_str = window_start.format("%Y-%m-%d %H:%M:%S").to_string();
+        let end_str = window_end.format("%Y-%m-%d %H:%M:%S").to_string();
+        let db = ch.database();
+        for table in METERED_VISIT_TELEMETRY_TABLES {
+            if left.is_empty() {
+                break;
+            }
+            let in_list = left
+                .iter()
+                .map(|id| format!("'{id}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT DISTINCT toString(projectId) AS projectId FROM {db}.{} \
+                 WHERE projectId IN ({in_list}) AND {} >= '{start_str}' AND {} < '{end_str}'",
+                table.table, table.timestamp_column, table.timestamp_column
+            );
+            match ch.query_json_rows::<Value>(&sql).await {
+                Ok(rows) => {
+                    for row in rows {
+                        if let Some(pid) = row
+                            .get("projectId")
+                            .and_then(Value::as_str)
+                            .and_then(|s| Uuid::parse_str(s).ok())
+                        {
+                            to_visit.insert(pid);
+                        }
+                    }
+                    left.retain(|id| !to_visit.contains(id));
+                }
+                Err(_) => {
+                    to_visit.extend(left);
+                    break;
+                }
+            }
+        }
+        Ok(to_visit)
+    }
+
+    async fn report_project_telemetry_usage_with_auth(
         &self,
         ctx: &ProjectTelemetryReportContext<'_>,
         payg: &PgPayAsYouGoService,
+        auth: Option<&LiveUsageAuthorization>,
     ) -> Result<u64, String> {
         let ProjectTelemetryReportContext {
             project_id,
@@ -388,10 +565,7 @@ impl PgBillingStore {
             now,
             ..
         } = *ctx;
-        let Some(auth) = payg
-            .authorize_usage_now(project_id, true, Some(provider), now)
-            .await?
-        else {
+        let Some(auth) = auth else {
             self.waive_unreported_telemetry_usage(project_id, None, None)
                 .await
                 .map_err(billing_err_str)?;
@@ -415,7 +589,7 @@ impl PgBillingStore {
         // and nothing is charged until a later report reads it and waives what is before it.
         billing_start?;
 
-        let reported = self.report_unreported_telemetry_usage(ctx, &auth).await;
+        let reported = self.report_unreported_telemetry_usage(ctx, auth).await;
         // A day that failed to stage kept none of the others from being billed.
         match staged {
             Ok(()) => reported,
@@ -501,9 +675,8 @@ impl PgBillingStore {
             if total_usd < 1.0 || !billing_service.has_metered_plan_price_id(product) {
                 continue;
             }
-            let total_cents = (total_usd * 100.0).round() as u64;
             let report_id = Uuid::new_v4();
-            let claimed: Vec<Uuid> = sqlx::query_scalar(
+            let claimed: Vec<(Uuid, f64)> = sqlx::query_as(
                 r#"UPDATE "TelemetryUsageBilling"
                    SET "isReportedToBillingProvider" = true,
                        "reportedToBillingProviderAt" = $2,
@@ -513,7 +686,7 @@ impl PgBillingStore {
                      AND _id = ANY($4::uuid[])
                      AND "isReportedToBillingProvider" = false
                      AND "deletedAt" IS NULL
-                   RETURNING _id"#,
+                   RETURNING _id, COALESCE("totalCostInUSD"::float8, 0.0)"#,
             )
             .bind(project_id)
             .bind(now)
@@ -523,6 +696,19 @@ impl PgBillingStore {
             .await
             .map_err(billing_err_str)?;
             if claimed.is_empty() {
+                continue;
+            }
+            let claimed_ids: Vec<Uuid> = claimed.iter().map(|(id, _)| *id).collect();
+            let claimed_usd: f64 = claimed
+                .iter()
+                .map(|(_, cost)| *cost)
+                .filter(|cost| cost.is_finite() && *cost > 0.0)
+                .sum();
+            let total_cents = (claimed_usd * 100.0).ceil() as u64;
+            if claimed_usd < 1.0 || total_cents < 100 {
+                let _ = self
+                    .release_claimed_telemetry_usage(project_id, &claimed_ids, report_id)
+                    .await;
                 continue;
             }
 
@@ -538,28 +724,16 @@ impl PgBillingStore {
             count_billing_metered_report(product.as_str(), write_result.is_ok());
             match write_result {
                 Ok(()) => {
-                    total_rows_reported += claimed.len() as u64;
+                    total_rows_reported += claimed_ids.len() as u64;
                 }
                 Err(BillingError::UsageWriteOutcomeUnknown(msg)) => {
                     tracing::error!("Telemetry usage outcome unknown for {project_id}/{report_id}; keeping claimed: {msg}");
                     return Err(msg);
                 }
                 Err(err) => {
-                    let release_res = sqlx::query(
-                        r#"UPDATE "TelemetryUsageBilling"
-                           SET "isReportedToBillingProvider" = false,
-                               "reportedToBillingProviderAt" = NULL,
-                               "billingReportId" = NULL,
-                               "updatedAt" = NOW()
-                           WHERE "projectId" = $1
-                             AND _id = ANY($2::uuid[])
-                             AND "billingReportId" = $3"#,
-                    )
-                    .bind(project_id)
-                    .bind(&claimed)
-                    .bind(report_id)
-                    .execute(&self.pool)
-                    .await;
+                    let release_res = self
+                        .release_claimed_telemetry_usage(project_id, &claimed_ids, report_id)
+                        .await;
                     return Err(format_claim_release_outcome(
                         &err.to_string(),
                         release_res.err(),
@@ -570,6 +744,30 @@ impl PgBillingStore {
             }
         }
         Ok(total_rows_reported)
+    }
+
+    async fn release_claimed_telemetry_usage(
+        &self,
+        project_id: Uuid,
+        claimed_ids: &[Uuid],
+        report_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "TelemetryUsageBilling"
+               SET "isReportedToBillingProvider" = false,
+                   "reportedToBillingProviderAt" = NULL,
+                   "billingReportId" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND _id = ANY($2::uuid[])
+                 AND "billingReportId" = $3"#,
+        )
+        .bind(project_id)
+        .bind(claimed_ids)
+        .bind(report_id)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
     }
 
     async fn save_metered_pass(

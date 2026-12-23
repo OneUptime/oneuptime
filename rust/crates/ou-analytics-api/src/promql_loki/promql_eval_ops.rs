@@ -3,6 +3,7 @@
 use super::*;
 use regex_automata::util::captures::Captures;
 use regex_automata::PatternID;
+use std::collections::HashMap;
 
 pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap {
     let mut labels = BTreeMap::new();
@@ -325,28 +326,38 @@ pub(super) fn eval_aggregation(
                     .push((s.labels.clone(), pt.value));
             }
         }
-        let mut out_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
+        let mut out_series: Vec<EvalSeries> = Vec::new();
+        let mut out_index: HashMap<String, usize> = HashMap::new();
         for ((_, ts_ms), mut items) in by_group_ts {
-            items.sort_by(|a, b| {
-                if is_top {
-                    b.1.total_cmp(&a.1)
-                } else {
-                    a.1.total_cmp(&b.1)
+            items.sort_by(|a, b| match (a.1.is_nan(), b.1.is_nan()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => {
+                    if is_top {
+                        b.1.total_cmp(&a.1)
+                    } else {
+                        a.1.total_cmp(&b.1)
+                    }
                 }
             });
             for (labels, value) in items.into_iter().take(k) {
                 let sig = labels_signature(&labels);
-                out_map
-                    .entry(sig)
-                    .or_insert_with(|| EvalSeries {
+                let idx = if let Some(&existing) = out_index.get(&sig) {
+                    existing
+                } else {
+                    let next = out_series.len();
+                    out_index.insert(sig, next);
+                    out_series.push(EvalSeries {
                         labels,
                         samples: Vec::new(),
-                    })
-                    .samples
-                    .push(SamplePoint { ts_ms, value });
+                    });
+                    next
+                };
+                out_series[idx].samples.push(SamplePoint { ts_ms, value });
             }
         }
-        return out_map.into_values().collect();
+        return out_series;
     }
 
     if op == PromAggOp::CountValues {

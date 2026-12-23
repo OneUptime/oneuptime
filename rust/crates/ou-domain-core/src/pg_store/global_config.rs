@@ -674,6 +674,7 @@ impl GlobalConfigStore for PgCoreStore {
                "serverSendingHealth", "serverSetupChoices",
                "serverAlertDestinations", "serverProducts",
                "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken",
+               "telegramBotUsername",
                "slackAppHealth", "microsoftTeamsAppHealth", "backupScriptLastRun"
                FROM "GlobalConfig" WHERE "_id" = $1"#,
         )
@@ -779,6 +780,7 @@ impl GlobalConfigStore for PgCoreStore {
             config.whatsapp_set_up =
                 has_text("metaWhatsAppAccessToken")? && has_text("metaWhatsAppPhoneNumberId")?;
             config.telegram_set_up = has_text("telegramBotToken")?;
+            config.telegram_bot_username = row.try_get("telegramBotUsername")?;
 
             let setup_choices_raw: Option<Value> = row.try_get("serverSetupChoices")?;
             let (choices_map, hidden) = parse_setup_choices_json(setup_choices_raw.as_ref());
@@ -836,10 +838,10 @@ impl GlobalConfigStore for PgCoreStore {
                "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
                "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
                "serverSendingHealth", "serverSetupChoices",
-               "serverAlertDestinations", "serverProducts",
+               "serverAlertDestinations", "serverProducts", "telegramBotUsername",
                "version", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                       $17, $18, $19, $20, $21, $22, 1, now(), now())
+                       $17, $18, $19, $20, $21, $22, $23, 1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "masterApiKey" = EXCLUDED."masterApiKey",
                "masterApiKeyHint" = EXCLUDED."masterApiKeyHint",
                "isMasterApiKeyEnabled" = EXCLUDED."isMasterApiKeyEnabled",
@@ -863,6 +865,7 @@ impl GlobalConfigStore for PgCoreStore {
                "serverSetupChoices" = EXCLUDED."serverSetupChoices",
                "serverAlertDestinations" = EXCLUDED."serverAlertDestinations",
                "serverProducts" = EXCLUDED."serverProducts",
+               "telegramBotUsername" = COALESCE(EXCLUDED."telegramBotUsername", g."telegramBotUsername"),
                "version" = g."version" + 1, "updatedAt" = now()"#,
         )
         .bind(Uuid::nil())
@@ -887,6 +890,7 @@ impl GlobalConfigStore for PgCoreStore {
         .bind(&setup_choices_json)
         .bind(&encrypted_destinations)
         .bind(&server_products_json)
+        .bind(&cfg.telegram_bot_username)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;

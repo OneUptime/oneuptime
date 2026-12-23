@@ -731,6 +731,45 @@ impl TwilioClient {
         })
     }
 
+    /// Updates an existing owned Twilio phone number's voice webhook URL (`VoiceUrl` /
+    /// `VoiceMethod=POST`) and returns Twilio's authoritative SID and E.164 phone number
+    /// (`TwilioCallProvider.assignExistingNumber`).
+    pub async fn assign_existing_number(
+        &self,
+        incoming_number_sid: &str,
+        voice_url: &str,
+    ) -> Result<PurchasedPhoneNumber, TelephonyError> {
+        let url = self.account_url(&format!(
+            "IncomingPhoneNumbers/{}.json",
+            path_segment(incoming_number_sid)
+        ));
+        let form = vec![
+            ("VoiceUrl", voice_url.to_owned()),
+            ("VoiceMethod", "POST".to_owned()),
+        ];
+        let body = twilio_json(self.send(&|client| client.post(&url).form(&form)).await?).await?;
+        let sid = body
+            .get("sid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(incoming_number_sid)
+            .to_owned();
+        let phone_number = body
+            .get("phone_number")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                TelephonyError::Validation(
+                    "Twilio did not return a phone_number for the assigned phone number."
+                        .to_owned(),
+                )
+            })?
+            .to_owned();
+        Ok(PurchasedPhoneNumber { sid, phone_number })
+    }
+
     /// Lists phone numbers already owned in the Twilio account (`IncomingPhoneNumbers.json`).
     pub async fn list_owned_numbers(&self) -> Result<Vec<OwnedPhoneNumber>, TelephonyError> {
         let url = self.account_url("IncomingPhoneNumbers.json");

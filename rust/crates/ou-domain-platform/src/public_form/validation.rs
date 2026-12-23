@@ -411,6 +411,12 @@ pub(super) fn validate_file_answer(
             ));
             return None;
         };
+        if obj.get("fileId").is_some_and(|v| !v.is_null()) {
+            errors.push(format!(
+                "{label} cannot reference an existing fileId; upload the file contents directly."
+            ));
+            return None;
+        }
         let Some(name) = obj
             .get("name")
             .and_then(Value::as_str)
@@ -469,6 +475,58 @@ pub(super) fn validate_file_answer(
     } else {
         kept.into_iter().next()
     }
+}
+
+/// Validates public follow-up reply file attachments (`FormFollowUp.readReply`, `A5-T3-03`),
+/// enforcing `CUSTOM_FIELD_FILE_MIME_TYPES`, non-empty decoded base64, `<= 10 MB` per file,
+/// `<= 20 MB` total, and strictly forbidding caller-supplied `fileId`.
+pub fn validate_follow_up_reply_files(
+    raw_files: &[&Value],
+    max_files: usize,
+) -> Result<Vec<Value>, String> {
+    if raw_files.is_empty() {
+        return Ok(Vec::new());
+    }
+    if raw_files.len() > max_files {
+        return Err(format!("Attach at most {max_files} files per message."));
+    }
+    let synthetic_field = PublicFormField {
+        id: "files".to_string(),
+        label: "Attachments".to_string(),
+        field_type: "MultipleFiles".to_string(),
+        is_required: false,
+        help_text: None,
+        options: None,
+        max_length: None,
+        is_file_field: true,
+        default_value: None,
+        is_hidden: false,
+        visible_when: None,
+    };
+    let raw_arr = Value::Array(raw_files.iter().map(|v| (*v).clone()).collect());
+    let mut errors = Vec::new();
+    let validated = validate_file_answer(&synthetic_field, &raw_arr, &mut errors);
+    if !errors.is_empty() {
+        return Err(errors.join(" "));
+    }
+    let Some(Value::Array(files)) = validated else {
+        return Err(
+            "Attachments must be uploaded files with a name, allowed fileType, and base64 data."
+                .to_string(),
+        );
+    };
+    let mut total_bytes: usize = 0;
+    for file in &files {
+        if let Some(data_str) = file.get("data").and_then(Value::as_str) {
+            if let Ok(decoded) = BASE64_STANDARD.decode(data_str) {
+                total_bytes = total_bytes.saturating_add(decoded.len());
+            }
+        }
+    }
+    if total_bytes > FORM_SUBMISSION_FILES_MAX_TOTAL_SIZE_IN_BYTES {
+        return Err("The files of a reply can be at most 20 MB together.".to_string());
+    }
+    Ok(files)
 }
 
 /// Validates a submission's `data` object against `fields` (`validateFormSubmission`).

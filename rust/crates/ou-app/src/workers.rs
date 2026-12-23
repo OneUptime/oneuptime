@@ -215,7 +215,7 @@ pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> 
 /// local `ServerAlerts:Standby` timer, the boot gate, and the driver.
 /// The Profiler's reads the insight scan finds slow code with (`ou_analytics_api::reads`), over
 /// the server's ClickHouse, telling callers apart as the API does: the scan reads as OneUptime.
-fn insight_scan_telemetry(
+pub(crate) fn insight_scan_telemetry(
     composition: &Composition,
     resolver: Arc<dyn AuthResolver>,
 ) -> Arc<dyn ou_ai::code_task::telemetry::TelemetryReads> {

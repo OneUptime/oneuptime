@@ -103,8 +103,8 @@ pub(in super::super) fn build_feed_status_json(
         return absent;
     };
 
-    let token = ou_crypto::decrypt_strict(&f.encrypted_token, &state.config.encryption_secret)
-        .filter(|tok| {
+    let decrypt_valid_token = |secret: &str| {
+        ou_crypto::decrypt_strict(&f.encrypted_token, secret).filter(|tok| {
             is_valid_calendar_token_shape(tok)
                 && !f.token_hash.is_empty()
                 && bool::from(
@@ -112,7 +112,16 @@ pub(in super::super) fn build_feed_status_json(
                         .as_bytes()
                         .ct_eq(f.token_hash.to_ascii_lowercase().as_bytes()),
                 )
-        });
+        })
+    };
+    let token = decrypt_valid_token(&state.config.encryption_secret).or_else(|| {
+        state
+            .config
+            .previous_encryption_secret
+            .as_deref()
+            .filter(|prev| !prev.is_empty())
+            .and_then(decrypt_valid_token)
+    });
     let needs_regeneration = token.is_none();
     let urls = token.map(|tok| {
         calendar_feed_urls::build_feed_urls(
@@ -352,6 +361,7 @@ pub(in super::super) async fn on_call_user_feed_rotate(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state.assert_product_is_on(ProductKey::OnCall).await?;
+    super::super::calendar_feeds_rbac::reject_non_json_content_type(&headers)?;
     assert_can_write(&principal)?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let feed = rotate_or_mint_feed(

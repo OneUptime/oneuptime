@@ -4,18 +4,23 @@
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use futures::{SinkExt as _, StreamExt as _};
-use ou_cache::{CacheError, PubSubBackend};
+use ou_cache::{CacheBackend, CacheError, PubSubBackend, ValkeyCacheBackend};
+use ou_db_pg::{
+    DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
 use ou_realtime::collaborative_document::node_type;
 use ou_realtime::*;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use uuid::Uuid;
@@ -1067,6 +1072,749 @@ async fn postmortem_awareness_prevents_impersonation_emits_left_and_settle_emits
         model_room_id(TENANT, "IncidentFeed", ModelEventType::Create)
     );
     assert_eq!(args[0]["modelId"], json!(expected_feed_id));
+
+    handle.abort();
+    Ok(())
+}
+
+/// Audit Round 5 (`A5-T3-08`): Yjs awareness ownership is stored in shared Valkey across
+/// replicas so a socket on Replica B cannot spoof or delete a client ID owned by a socket
+/// on Replica A, live claims refresh cleanly, and disconnecting on Replica A frees the key.
+#[tokio::test]
+async fn audit5_t3_08_cross_replica_valkey_awareness_ownership() -> TestResult {
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let prefix = format!("test:a5-t3-08:{}", Uuid::new_v4().simple());
+    let pubsub = Arc::new(LocalPubSub::default());
+    let store = Arc::new(InMemoryPostmortemDocumentStore::default());
+    let incident = Uuid::new_v4().to_string();
+    store.set_incident(&incident, Some("Initial note."));
+
+    let bus_a = RealtimeBus::with_pubsub(pubsub.clone());
+    let bus_b = RealtimeBus::with_pubsub(pubsub);
+    let server_a = RealtimeServerBuilder::new(Arc::new(TokenAuthProvider), store.clone(), bus_a)
+        .awareness_cache(valkey.clone())
+        .awareness_key_prefix(prefix.clone())
+        .awareness_ttl(Duration::from_secs(30))
+        .start()
+        .await?;
+    let server_b = RealtimeServerBuilder::new(Arc::new(TokenAuthProvider), store, bus_b)
+        .awareness_cache(valkey.clone())
+        .awareness_key_prefix(prefix.clone())
+        .awareness_ttl(Duration::from_secs(30))
+        .start()
+        .await?;
+
+    let (port_a, handle_a) = spawn_server(server_a.clone()).await?;
+    let (port_b, handle_b) = spawn_server(server_b.clone()).await?;
+
+    let mut alice_ws = connect_and_handshake(port_a, ALICE).await?;
+    let mut bob_ws = connect_and_handshake(port_b, BOB).await?;
+    let _ = join_postmortem(&mut alice_ws, 1, TENANT, &incident, &[]).await?;
+    let _ = join_postmortem(&mut bob_ws, 1, TENANT, &incident, &[]).await?;
+
+    let room = postmortem_document_room_id(TENANT, &incident);
+    let claim_key = server_a.awareness_ownership().claim_key(&room, 777);
+
+    // 1. Alice on Replica A claims awareness client 777 -> stored in Valkey & delivered to Bob on Replica B.
+    let alice_claim = write_awareness_update(&[AwarenessEntry {
+        client_id: 777,
+        clock: 1,
+        state: Some(Map::new()),
+    }]);
+    send_event(
+        &mut alice_ws,
+        None,
+        client_events::POSTMORTEM_DOCUMENT_AWARENESS,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "update": STANDARD.encode(&alice_claim),
+        }),
+    )
+    .await?;
+
+    let bob_recv = recv_socket_packet(&mut bob_ws).await?;
+    let SocketPacket::Event { args, .. } = bob_recv else {
+        return Err(format!("expected awareness broadcast on replica B, got {bob_recv:?}").into());
+    };
+    let evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+    assert_eq!(evt.kind, PostmortemDocumentEventKind::Awareness);
+
+    let valkey_owner = valkey.get(&claim_key).await?;
+    assert!(
+        valkey_owner.is_some(),
+        "Valkey must hold awareness ownership claim key {claim_key}"
+    );
+    let alice_sid = valkey_owner.ok_or("missing valkey owner")?;
+
+    // 2. Bob on Replica B tries to spoof move AND spoof leave for client 777 -> BOTH rejected via Valkey!
+    for spoof_state in [Some(Map::new()), None] {
+        let spoof = write_awareness_update(&[AwarenessEntry {
+            client_id: 777,
+            clock: 2,
+            state: spoof_state,
+        }]);
+        send_event(
+            &mut bob_ws,
+            None,
+            client_events::POSTMORTEM_DOCUMENT_AWARENESS,
+            json!({
+                "tenantId": TENANT,
+                "incidentId": incident,
+                "update": STANDARD.encode(&spoof),
+            }),
+        )
+        .await?;
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), alice_ws.next())
+            .await
+            .is_err(),
+        "Replica B must reject spoofed awareness updates for client owned on Replica A"
+    );
+    assert_eq!(
+        valkey.get(&claim_key).await?.as_deref(),
+        Some(alice_sid.as_str())
+    );
+
+    // 3. Periodic refresh preserves Alice's ownership in Valkey.
+    server_a.awareness_ownership().refresh_live_claims().await;
+    assert_eq!(
+        valkey.get(&claim_key).await?.as_deref(),
+        Some(alice_sid.as_str())
+    );
+
+    // 4. Alice disconnects from Replica A -> Bob receives leave AND Valkey claim is released.
+    let _ = alice_ws.close(None).await;
+    drop(alice_ws);
+    let left_pkt = recv_socket_packet(&mut bob_ws).await?;
+    let SocketPacket::Event { args, .. } = left_pkt else {
+        return Err(format!("expected awareness-left on replica B, got {left_pkt:?}").into());
+    };
+    let left_evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+    let left_entries = read_awareness_update(&STANDARD.decode(&left_evt.update)?)
+        .ok_or("decoded awareness-left")?;
+    assert_eq!(left_entries[0].client_id, 777);
+    assert!(left_entries[0].state.is_none());
+
+    // Wait briefly for the spawned disconnect cleanup task to delete the Valkey key.
+    let mut cleared = false;
+    for _ in 0..20 {
+        if valkey.get(&claim_key).await?.is_none() {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        cleared,
+        "Valkey claim key must be deleted when Replica A socket disconnects"
+    );
+
+    // 5. Bob on Replica B can now claim client 777 cleanly.
+    let bob_claim = write_awareness_update(&[AwarenessEntry {
+        client_id: 777,
+        clock: 1,
+        state: Some(Map::new()),
+    }]);
+    send_event(
+        &mut bob_ws,
+        None,
+        client_events::POSTMORTEM_DOCUMENT_AWARENESS,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "update": STANDARD.encode(&bob_claim),
+        }),
+    )
+    .await?;
+    let mut bob_owns = false;
+    for _ in 0..20 {
+        if let Some(owner) = valkey.get(&claim_key).await? {
+            if owner != alice_sid {
+                bob_owns = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        bob_owns,
+        "Bob on Replica B should acquire client 777 after Alice disconnected"
+    );
+
+    // Clean up test key in shared Valkey.
+    let _ = valkey.delete(&claim_key).await;
+    handle_a.abort();
+    handle_b.abort();
+    Ok(())
+}
+
+/// Wrapper around `InMemoryPostmortemDocumentStore` that pauses inside `open_document_for_page`
+/// so tests can deterministically verify room membership and concurrent broadcasts during open.
+#[derive(Debug)]
+struct GatedPostmortemStore {
+    inner: InMemoryPostmortemDocumentStore,
+    gate_enabled: AtomicBool,
+    fail_open: AtomicBool,
+    open_started: Notify,
+    release_open: Notify,
+}
+
+impl GatedPostmortemStore {
+    fn new() -> Self {
+        Self {
+            inner: InMemoryPostmortemDocumentStore::default(),
+            gate_enabled: AtomicBool::new(false),
+            fail_open: AtomicBool::new(false),
+            open_started: Notify::new(),
+            release_open: Notify::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl PostmortemDocumentStore for GatedPostmortemStore {
+    async fn open_document(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        state_vector: &[u8],
+    ) -> Result<(String, String), PostmortemDocumentRefusal> {
+        let opening = self
+            .open_document_for_page(tenant_id, incident_id, state_vector)
+            .await?;
+        Ok((opening.update, opening.state_vector))
+    }
+
+    async fn open_document_for_page(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        state_vector: &[u8],
+    ) -> Result<PostmortemDocumentOpening, PostmortemDocumentRefusal> {
+        if self.gate_enabled.load(Ordering::SeqCst) {
+            self.open_started.notify_one();
+            self.release_open.notified().await;
+        }
+        if self.fail_open.load(Ordering::SeqCst) {
+            return Err(PostmortemDocumentRefusal::Failed);
+        }
+        self.inner
+            .open_document_for_page(tenant_id, incident_id, state_vector)
+            .await
+    }
+
+    async fn apply_update(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        update: &[u8],
+        editor_user_id: Option<&str>,
+    ) -> Result<bool, PostmortemDocumentRefusal> {
+        self.inner
+            .apply_update(tenant_id, incident_id, update, editor_user_id)
+            .await
+    }
+
+    async fn apply_update_with_known(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        update: &[u8],
+        editor_user_id: Option<&str>,
+        known: Option<&PostmortemDocumentKnownState>,
+    ) -> Result<bool, PostmortemDocumentRefusal> {
+        self.inner
+            .apply_update_with_known(tenant_id, incident_id, update, editor_user_id, known)
+            .await
+    }
+
+    async fn write_back(
+        &self,
+        incident_id: &str,
+    ) -> Result<PostmortemWriteBack, PostmortemDocumentRefusal> {
+        self.inner.write_back(incident_id).await
+    }
+
+    async fn settle(
+        &self,
+        incident_id: &str,
+        idle_before: DateTime<Utc>,
+    ) -> Result<PostmortemSettleResult, PostmortemDocumentRefusal> {
+        self.inner.settle(incident_id, idle_before).await
+    }
+
+    async fn settle_due_documents(
+        &self,
+        write_back_before: DateTime<Utc>,
+        idle_before: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<Vec<(String, PostmortemSettleResult)>, PostmortemDocumentRefusal> {
+        self.inner
+            .settle_due_documents(write_back_before, idle_before, limit)
+            .await
+    }
+
+    async fn merge_note_written_elsewhere(
+        &self,
+        incident_id: &str,
+        note: &str,
+    ) -> Result<Option<String>, PostmortemDocumentRefusal> {
+        self.inner
+            .merge_note_written_elsewhere(incident_id, note)
+            .await
+    }
+}
+
+/// Audit Round 5 (`A5-T3-14`): `handle_join_postmortem` joins the Socket.IO room BEFORE
+/// reading the document snapshot so concurrent edits during `open_document_for_page` are not
+/// missed, and leaves the room on `open_document_for_page` failure or session termination.
+#[tokio::test]
+async fn audit5_t3_14_join_postmortem_joins_room_before_reading_snapshot() -> TestResult {
+    let store = Arc::new(GatedPostmortemStore::new());
+    let incident = Uuid::new_v4().to_string();
+    store
+        .inner
+        .set_incident(&incident, Some("## Starting Note"));
+    let server = RealtimeServerBuilder::new(
+        Arc::new(TokenAuthProvider),
+        store.clone(),
+        RealtimeBus::in_memory(),
+    )
+    .start()
+    .await?;
+    let (port, handle) = spawn_server(server.clone()).await?;
+    let room = postmortem_document_room_id(TENANT, &incident);
+
+    // 1. Bob joins normally first.
+    let mut bob_ws = connect_and_handshake(port, BOB).await?;
+    let (bob_doc, _) = join_postmortem(&mut bob_ws, 1, TENANT, &incident, &[]).await?;
+
+    // 2. Enable gate so Alice pauses inside `open_document_for_page`.
+    store.gate_enabled.store(true, Ordering::SeqCst);
+    let mut alice_ws = connect_and_handshake(port, ALICE).await?;
+    send_event(
+        &mut alice_ws,
+        Some(2),
+        client_events::JOIN_POSTMORTEM_DOCUMENT,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "stateVector": STANDARD.encode([]),
+        }),
+    )
+    .await?;
+    store.open_started.notified().await;
+
+    // While Alice is still inside `open_document_for_page`, she must ALREADY be in the room!
+    assert_eq!(
+        server.rooms().sockets_in_room(&room).len(),
+        2,
+        "joining socket must already be in the room before open_document_for_page returns"
+    );
+
+    // Bob broadcasts a concurrent Yjs edit while Alice is mid-open -> Alice receives it!
+    let before = bob_doc.transact().state_vector();
+    apply_markdown_to_ydoc(&bob_doc, "## Starting Note\n\nConcurrent edit mid-join.");
+    let diff = bob_doc.transact().encode_state_as_update_v1(&before);
+    let _ = send_update(&mut bob_ws, 3, TENANT, &incident, &diff).await?;
+
+    // Release Alice's `open_document_for_page` and verify Alice received BOTH the concurrent
+    // update event AND the `Joined` ack!
+    store.release_open.notify_one();
+    let mut saw_concurrent_update = false;
+    let mut saw_joined_ack = false;
+    for _ in 0..2 {
+        match recv_socket_packet(&mut alice_ws).await? {
+            SocketPacket::Event { args, .. } => {
+                let evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+                assert_eq!(evt.kind, PostmortemDocumentEventKind::Update);
+                saw_concurrent_update = true;
+            }
+            SocketPacket::Ack {
+                ack_id: Some(2),
+                args,
+                ..
+            } => {
+                let ans: PostmortemDocumentJoinAnswer = serde_json::from_value(args[0].clone())?;
+                assert!(matches!(ans, PostmortemDocumentJoinAnswer::Joined { .. }));
+                saw_joined_ack = true;
+            }
+            other => return Err(format!("unexpected packet for Alice: {other:?}").into()),
+        }
+    }
+    assert!(
+        saw_concurrent_update && saw_joined_ack,
+        "Alice must receive concurrent update ({saw_concurrent_update}) and Joined ack ({saw_joined_ack})"
+    );
+
+    // 3. When `open_document_for_page` fails, the joining socket must be removed from the room!
+    store.fail_open.store(true, Ordering::SeqCst);
+    store.gate_enabled.store(false, Ordering::SeqCst);
+    let mut carol_ws = connect_and_handshake(port, CAROL).await?;
+    send_event(
+        &mut carol_ws,
+        Some(4),
+        client_events::JOIN_POSTMORTEM_DOCUMENT,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "stateVector": STANDARD.encode([]),
+        }),
+    )
+    .await?;
+    let failed_pkt = recv_socket_packet(&mut carol_ws).await?;
+    let SocketPacket::Ack {
+        ack_id: Some(4),
+        args,
+        ..
+    } = failed_pkt
+    else {
+        return Err(format!("expected ack 4 for Carol, got {failed_pkt:?}").into());
+    };
+    let failed_join: PostmortemDocumentJoinAnswer = serde_json::from_value(args[0].clone())?;
+    assert!(matches!(
+        failed_join,
+        PostmortemDocumentJoinAnswer::Refused {
+            refusal: PostmortemDocumentRefusal::Failed,
+            ..
+        }
+    ));
+    assert_eq!(
+        server.rooms().sockets_in_room(&room).len(),
+        2,
+        "failed open_document_for_page must remove Carol from the room"
+    );
+
+    // 4. When the session ends while `open_document_for_page` is in flight, Carol is removed from
+    // the room and receives AuthenticationRequired.
+    store.fail_open.store(false, Ordering::SeqCst);
+    store.gate_enabled.store(true, Ordering::SeqCst);
+    send_event(
+        &mut carol_ws,
+        Some(5),
+        client_events::JOIN_POSTMORTEM_DOCUMENT,
+        json!({
+            "tenantId": TENANT,
+            "incidentId": incident,
+            "stateVector": STANDARD.encode([]),
+        }),
+    )
+    .await?;
+    store.open_started.notified().await;
+    let carol_sids: Vec<String> = server
+        .rooms()
+        .sockets_in_room(&room)
+        .into_iter()
+        .filter(|sid| {
+            server
+                .sessions()
+                .get_active_session(sid)
+                .is_some_and(|s| s.user_id == CAROL)
+        })
+        .collect();
+    assert_eq!(carol_sids.len(), 1);
+    server.sessions().end_socket(&carol_sids[0]);
+    store.release_open.notify_one();
+
+    let ended_pkt = recv_socket_packet(&mut carol_ws).await?;
+    let SocketPacket::Ack {
+        ack_id: Some(5),
+        args,
+        ..
+    } = ended_pkt
+    else {
+        return Err(format!("expected ack 5 for Carol, got {ended_pkt:?}").into());
+    };
+    let ended_ans: PostmortemDocumentJoinAnswer = serde_json::from_value(args[0].clone())?;
+    assert!(matches!(
+        ended_ans,
+        PostmortemDocumentJoinAnswer::Refused {
+            refusal: PostmortemDocumentRefusal::AuthenticationRequired,
+            ..
+        }
+    ));
+    assert!(
+        !server.rooms().is_in_room(&carol_sids[0], &room),
+        "session ended mid-open must remove Carol from the room"
+    );
+
+    handle.abort();
+    Ok(())
+}
+
+#[derive(Debug)]
+struct RecordedIncidentUpdate {
+    ids: Vec<Uuid>,
+    note: Option<String>,
+    is_editor: bool,
+}
+
+#[derive(Debug, Default)]
+struct RecordingIncidentHook {
+    updates: Mutex<Vec<RecordedIncidentUpdate>>,
+}
+
+#[async_trait]
+impl ModelHooks for RecordingIncidentHook {
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let note = on_update
+            .update_by
+            .data
+            .get("postmortemNote")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let is_editor = is_postmortem_editor_write_source(&on_update.update_by.misc_data_props);
+        self.updates.lock().push(RecordedIncidentUpdate {
+            ids: updated_ids.to_vec(),
+            note,
+            is_editor,
+        });
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct CaptureFeeds {
+    events: Mutex<Vec<PostmortemFeedCreated>>,
+}
+
+#[async_trait]
+impl PostmortemFeedNotifier for CaptureFeeds {
+    async fn on_feed_created(&self, event: &PostmortemFeedCreated) -> Result<(), String> {
+        self.events.lock().push(event.clone());
+        Ok(())
+    }
+}
+
+/// Audit Round 5 (`A5-T3-06` & `A5-T3-07`):
+/// - `PgPostmortemDocumentStore::with_pg_service` routes `Incident.postmortemNote` write-backs
+///   through `PgService::update_by` tagged with `writeSource = "PostmortemEditor"` so Incident
+///   update hooks execute without echoing back.
+/// - `publish_external_postmortem_change` merges an external edit and broadcasts the incremental
+///   Yjs update over the cluster bus to open editor sessions.
+/// - `PgPostmortemDocumentStore::with_feed_notifier` + `publish_postmortem_settle_effects` notify
+///   feed listeners and broadcast settled `Incident`, `IncidentPostmortemVersion`, and
+///   `IncidentFeed` events across pods.
+#[tokio::test]
+async fn audit5_t3_06_t3_07_hooked_pg_write_back_external_merge_and_worker_settle_live(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let author_id = Uuid::new_v4();
+    let project_str = project_id.to_string();
+    let incident_str = incident_id.to_string();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'A5 RT', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("a5-rt-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug") VALUES ($1, 1, $2, 'Author', $3)"#,
+    )
+    .bind(author_id)
+    .bind(format!("author-{}@example.com", author_id.simple()))
+    .bind(format!("author-{}", author_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Open', 'open', '#ff0000', 1)"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "postmortemNote")
+           VALUES ($1, 1, $2, 'A5 Incident', $3, $4, $5, 42, 'Initial line.')"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("a5-inc-{}", incident_id.simple()))
+    .bind(state_id)
+    .bind(severity_id)
+    .execute(&pool)
+    .await?;
+
+    let hook = Arc::new(RecordingIncidentHook::default());
+    let mut registry = PgHookRegistry::new();
+    registry.register("Incident", hook.clone())?;
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let feeds = Arc::new(CaptureFeeds::default());
+    let store = Arc::new(
+        PgPostmortemDocumentStore::new(pool.clone())
+            .with_pg_service(pg_service)
+            .with_feed_notifier(feeds.clone()),
+    );
+
+    let pubsub = Arc::new(LocalPubSub::default());
+    let server_bus = RealtimeBus::with_pubsub(pubsub.clone());
+    let worker_bus = RealtimeBus::with_pubsub(pubsub);
+    let server = RealtimeServerBuilder::new(Arc::new(TokenAuthProvider), store.clone(), server_bus)
+        .start()
+        .await?;
+    let (port, handle) = spawn_server(server.clone()).await?;
+
+    // Connect Bob to the server, join the postmortem room, and subscribe to settled model rooms.
+    let mut bob_ws = connect_and_handshake(port, BOB).await?;
+    let (bob_doc, _) = join_postmortem(&mut bob_ws, 1, &project_str, &incident_str, &[]).await?;
+
+    for (ack_id, model_name, event_type) in [
+        (2, "Incident", "Update"),
+        (3, "IncidentPostmortemVersion", "Create"),
+        (4, "IncidentFeed", "Create"),
+    ] {
+        send_event(
+            &mut bob_ws,
+            Some(ack_id),
+            client_events::LISTEN_TO_MODEL_EVENT,
+            json!({
+                "modelName": model_name,
+                "modelType": "Database",
+                "eventType": event_type,
+                "tenantId": project_str,
+            }),
+        )
+        .await?;
+        let _ = recv_socket_packet(&mut bob_ws).await?; // ack
+    }
+
+    // 1. Collaborative edit + write_back -> runs Incident PgHooks tagged WriteSource::PostmortemEditor!
+    let before = bob_doc.transact().state_vector();
+    apply_markdown_to_ydoc(&bob_doc, "Initial line.\n\nCollaborative edit.");
+    let diff = bob_doc.transact().encode_state_as_update_v1(&before);
+    assert!(
+        store
+            .apply_update(
+                &project_str,
+                &incident_str,
+                &diff,
+                Some(&author_id.to_string())
+            )
+            .await?
+    );
+    let wb = store.write_back(&incident_str).await?;
+    assert!(wb.is_note_written);
+    {
+        let recorded = hook.updates.lock();
+        assert_eq!(
+            recorded.len(),
+            1,
+            "Incident update hook must run on write_back"
+        );
+        assert_eq!(recorded[0].ids, vec![incident_id]);
+        assert!(
+            recorded[0]
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("Collaborative edit.")),
+            "hook must receive updated postmortemNote: {:?}",
+            recorded[0].note
+        );
+        assert!(
+            recorded[0].is_editor,
+            "write_back must tag misc_data_props with writeSource = PostmortemEditor"
+        );
+    }
+
+    // 2. External edit merged via `publish_external_postmortem_change` -> Bob's open editor receives Yjs update!
+    let merged = publish_external_postmortem_change(
+        store.as_ref(),
+        &worker_bus,
+        &project_str,
+        &incident_str,
+        "Initial line.\n\nCollaborative edit.\n\nExternal API addition.",
+    )
+    .await?;
+    assert!(merged);
+    let ext_pkt = recv_socket_packet(&mut bob_ws).await?;
+    let SocketPacket::Event { args, .. } = ext_pkt else {
+        return Err(format!("expected external merge update event, got {ext_pkt:?}").into());
+    };
+    let ext_evt: PostmortemDocumentEvent = serde_json::from_value(args[0].clone())?;
+    assert_eq!(ext_evt.kind, PostmortemDocumentEventKind::Update);
+    let update_bytes = STANDARD.decode(&ext_evt.update)?;
+    {
+        let mut txn = bob_doc.transact_mut();
+        txn.apply_update(Update::decode_v1(&update_bytes)?)?;
+    }
+    assert!(
+        ydoc_to_markdown(&bob_doc).contains("External API addition."),
+        "Bob's live Yjs document must contain merged external edit"
+    );
+
+    // 3. Worker settles document + broadcasts via `publish_postmortem_settle_effects`:
+    //    feed notifier runs AND Bob receives IncidentPostmortemVersion + IncidentFeed Create!
+    let settled = store
+        .settle(&incident_str, Utc::now() + chrono::Duration::seconds(5))
+        .await?;
+    let expected_version_id = settled
+        .version_id
+        .clone()
+        .ok_or("expected EditingSession version_id")?;
+    let expected_feed_id = settled.feed_id.clone().ok_or("expected settled feed_id")?;
+    assert_eq!(
+        feeds.events.lock().len(),
+        1,
+        "with_feed_notifier must receive PostmortemFeedCreated on settle"
+    );
+
+    publish_postmortem_settle_effects(&worker_bus, &incident_str, &settled).await;
+
+    let mut seen_events = HashMap::new();
+    for _ in 0..2 {
+        let pkt = recv_socket_packet(&mut bob_ws).await?;
+        let SocketPacket::Event { event, args, .. } = pkt else {
+            return Err(format!("expected model event from worker settle, got {pkt:?}").into());
+        };
+        if let Some(model_id) = args[0]["modelId"].as_str() {
+            seen_events.insert(event, model_id.to_string());
+        }
+    }
+    assert_eq!(
+        seen_events.get(&model_room_id(
+            &project_str,
+            "IncidentPostmortemVersion",
+            ModelEventType::Create
+        )),
+        Some(&expected_version_id)
+    );
+    assert_eq!(
+        seen_events.get(&model_room_id(
+            &project_str,
+            "IncidentFeed",
+            ModelEventType::Create
+        )),
+        Some(&expected_feed_id)
+    );
 
     handle.abort();
     Ok(())

@@ -74,7 +74,7 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
             shared_report_of: None,
         },
     )
-    .with_record_writer(Arc::clone(&service), props);
+    .with_record_writer(Arc::clone(&service), props.clone());
 
     let ghost = Uuid::new_v4().to_string();
 
@@ -207,8 +207,28 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
         .await
         .is_err());
 
-    // 8. tool_respond_on_data_store & tool_decide_data_security_proposal: missing args & missing rows
+    // 8. tool_respond_on_data_store & tool_decide_data_security_proposal: missing args,
+    //    unsupported legacy actions, caller user_id propagation (A5-T8-09), & missing rows
     assert!(exec.tool_respond_on_data_store(&json!({})).await.is_err());
+    for unsupported in [
+        "enable-encryption",
+        "enable-access-logging",
+        "restrict-network-access",
+        "enable-audit-logging",
+    ] {
+        let err = exec
+            .tool_respond_on_data_store(&json!({
+                "dataStoreId": ghost,
+                "action": unsupported
+            }))
+            .await
+            .err()
+            .ok_or("expected unsupported action error")?;
+        assert!(
+            err.contains("Unsupported Data Security response action"),
+            "{unsupported}: {err}"
+        );
+    }
     assert!(exec
         .tool_respond_on_data_store(&json!({
             "dataStoreId": ghost,
@@ -216,6 +236,78 @@ async fn data_security_writes_cover_validation_not_found_and_permission_refusals
         }))
         .await
         .is_err());
+
+    // Seed a DataStore with a cloudAccountId and verify `tool_respond_on_data_store` passes
+    // caller `user_id` into `DataStoreResponseRequest` (A5-T8-09).
+    let cloud_account_id = Uuid::new_v4();
+    let store_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId")
+           VALUES ($1, 1, $2, 'Prod AWS', 'AWS', '123456789012')"#,
+    )
+    .bind(cloud_account_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "cloudAccountId")
+           VALUES ($1, 1, $2, 'orders-bucket', 's3://orders-bucket', 'S3Bucket', $3)"#,
+    )
+    .bind(store_id)
+    .bind(project_id)
+    .bind(cloud_account_id)
+    .execute(&pool)
+    .await?;
+
+    #[derive(Debug, Default)]
+    struct CapturingResponder {
+        seen: parking_lot::Mutex<Vec<DataStoreResponseRequest>>,
+    }
+    #[async_trait::async_trait]
+    impl DataStoreResponseBackend for CapturingResponder {
+        async fn execute_response(
+            &self,
+            request: DataStoreResponseRequest,
+        ) -> Result<DataStoreResponseResult, String> {
+            self.seen.lock().push(request.clone());
+            Ok(DataStoreResponseResult {
+                action: request.action,
+                summary: "Public access blocked.".to_string(),
+                undo_instructions: None,
+            })
+        }
+    }
+    let responder = Arc::new(CapturingResponder::default());
+    let exec_with_responder = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: true,
+            shared_report_of: None,
+        },
+    )
+    .with_record_writer(Arc::clone(&service), props.clone())
+    .with_data_store_responder(Arc::clone(&responder) as Arc<dyn DataStoreResponseBackend>);
+    let outcome = exec_with_responder
+        .tool_respond_on_data_store(&json!({
+            "dataStoreId": store_id,
+            "action": "Block public access"
+        }))
+        .await?;
+    assert!(outcome.success);
+    {
+        let captured = responder.seen.lock();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].action, "block-public-access");
+        assert_eq!(
+            captured[0].user_id.as_deref(),
+            Some(user_id.to_string().as_str())
+        );
+    }
+
     assert!(exec
         .tool_decide_data_security_proposal(&json!({}))
         .await

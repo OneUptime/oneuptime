@@ -1293,7 +1293,15 @@ async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> 
         .json(prefs.clone())
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "updated": true, "preferences": prefs }));
+    assert_eq!(
+        reply.json,
+        json!({
+            "success": true,
+            "criticalAlertSound": "siren",
+            "criticalAlertVolume": 80,
+            "devicesUpdated": 2,
+        })
+    );
 
     // Invalid sound and out-of-range volume are rejected.
     fx.post("/api/user-push/critical-alert-preferences")

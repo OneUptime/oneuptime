@@ -126,11 +126,13 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
-      # Cap parallel rustc/linker jobs and link with mold (installed below) so
-      # the full instrumented workspace build fits comfortably inside a 16 GB
-      # ubuntu-latest runner instead of triggering OOM kills (exit 143) when
-      # four large crates compile and link with GNU ld concurrently (#14398).
+      # Cap parallel rustc/linker jobs, cap dev codegen units, and link with
+      # mold (installed below) so the full instrumented workspace build fits
+      # comfortably inside a 16 GB ubuntu-latest runner instead of triggering
+      # OOM kills (exit 143) when large crates (`ou-app`, `oneuptime`) compile
+      # and link concurrently (#14398).
       CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "16"
       RUSTFLAGS: "-D warnings -C link-arg=-fuse-ld=mold"
       # No line tables in the workspace's crates either (rust/Cargo.toml keeps
       # them for backtraces): the instrumented build of every test binary is
@@ -162,6 +164,20 @@ jobs:
         with:
           min-free-gb: "110"
           aggressive: "true"
+
+      # Add 8 GB swap headroom on the freed NVMe root volume so transient
+      # rustc/mold memory spikes during instrumented `oneuptime` / `ou-app`
+      # compilation cannot OOM-kill the GitHub Actions runner process (exit 143).
+      - name: Add swap headroom for instrumented workspace build
+        run: |
+          free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
+          if [ "${free_gb:-0}" -ge 60 ] && [ ! -f /swapfile-ci ]; then
+            sudo fallocate -l 8G /swapfile-ci
+            sudo chmod 600 /swapfile-ci
+            sudo mkswap /swapfile-ci
+            sudo swapon /swapfile-ci
+          fi
+          free -h
 
       # The datastores every install runs (docker-compose.base.yml): PostgreSQL
       # 15, and ClickHouse with its one-node "oneuptime" cluster and embedded

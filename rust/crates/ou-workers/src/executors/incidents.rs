@@ -16,19 +16,24 @@ use crate::user_notifications::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
+use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::{
     build_whatsapp_template_message, clean_whatsapp_record_number, WhatsAppTemplateId,
 };
+use ou_realtime::bus::{ClusterMessage, REALTIME_CLUSTER_CHANNEL};
 use ou_realtime::postmortem::{
-    PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemMentionDispatch,
-    PostmortemMentionNotifier, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemFeedCreated,
+    PostmortemFeedNotifier, PostmortemMentionDispatch, PostmortemMentionNotifier,
+    PostmortemSettleResult, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
     POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
 };
+use ou_realtime::rooms::{ModelEventType, PostmortemDocumentEvent, PostmortemDocumentEventKind};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
@@ -1544,12 +1549,160 @@ async fn deliver_postmortem_mention_notifications(
     Ok(())
 }
 
+/// Bridges `ou-realtime`'s [`PostmortemFeedNotifier`] hook into `ou-workers`'s
+/// `workspace_messaging` so idle postmortem sessions settled by workers post
+/// `PostmortemNote` `IncidentFeed` updates to incident workspace channels (A5-T3-07).
+#[derive(Debug, Clone)]
+pub struct WorkerPostmortemFeedNotifier {
+    deps: ExecutorDeps,
+}
+
+impl WorkerPostmortemFeedNotifier {
+    /// Creates a postmortem feed notifier backed by `deps`.
+    pub fn new(deps: ExecutorDeps) -> Self {
+        Self { deps }
+    }
+}
+
+#[async_trait]
+impl PostmortemFeedNotifier for WorkerPostmortemFeedNotifier {
+    async fn on_feed_created(&self, event: &PostmortemFeedCreated) -> Result<(), String> {
+        let record = WorkspaceRecord::new(
+            event.project_id.clone(),
+            WorkspaceEventType::Incident,
+            event.incident_id.clone(),
+        );
+        let author = EntryAuthor {
+            user_id: event.user_id.clone(),
+            api_key_name: None,
+        };
+        let message = entry_message(
+            record,
+            "PostmortemNote",
+            event.feed_markdown.clone(),
+            author,
+        );
+        self.deps.workspace_messaging.post_message(&message).await;
+        Ok(())
+    }
+}
+
+async fn publish_realtime_cluster_message(deps: &ExecutorDeps, msg: &ClusterMessage) {
+    let payload = json!(msg).to_string();
+    if let Some(ref pubsub) = deps.pubsub {
+        if let Err(err) = pubsub.publish(REALTIME_CLUSTER_CHANNEL, payload).await {
+            tracing::warn!("PostmortemDocument:Settle failed to publish realtime event: {err}");
+        }
+        return;
+    }
+    if let Some(client) = deps
+        .valkey
+        .as_ref()
+        .map(|valkey| valkey.client())
+        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
+    {
+        let res: Result<i64, _> = fred::interfaces::ClientLike::custom(
+            client,
+            fred::types::CustomCommand::new_static(
+                "PUBLISH",
+                fred::types::ClusterHash::FirstKey,
+                false,
+            ),
+            vec![REALTIME_CLUSTER_CHANNEL.to_string(), payload],
+        )
+        .await;
+        if let Err(err) = res {
+            tracing::warn!(
+                "PostmortemDocument:Settle failed to publish realtime event on Valkey: {err}"
+            );
+        }
+    }
+}
+
+/// Publishes Yjs merge diffs and model events produced by `settle_due_documents` onto
+/// `REALTIME_CLUSTER_CHANNEL` so active collaborative sessions on every `ou-realtime` pod
+/// receive the settled state (`A5-T3-07`).
+async fn broadcast_postmortem_settle_effects(
+    deps: &ExecutorDeps,
+    settled: &[(String, PostmortemSettleResult)],
+) {
+    let origin = format!("worker-postmortem-settle-{}", Uuid::new_v4());
+    for (incident_id, result) in settled {
+        if let Some(ref tenant_id) = result.write_back.project_id {
+            if let Some(ref merged_update) = result.write_back.merged_update {
+                publish_realtime_cluster_message(
+                    deps,
+                    &ClusterMessage::PostmortemEvent {
+                        origin: origin.clone(),
+                        tenant_id: tenant_id.clone(),
+                        incident_id: incident_id.clone(),
+                        event: PostmortemDocumentEvent {
+                            kind: PostmortemDocumentEventKind::Update,
+                            update: merged_update.clone(),
+                        },
+                        exclude_socket_id: None,
+                    },
+                )
+                .await;
+            }
+            if result.write_back.is_note_written {
+                publish_realtime_cluster_message(
+                    deps,
+                    &ClusterMessage::ModelEvents {
+                        origin: origin.clone(),
+                        tenant_id: tenant_id.clone(),
+                        model_name: "Incident".to_string(),
+                        event_type: ModelEventType::Update,
+                        model_ids: vec![incident_id.clone()],
+                        owner_ids: HashMap::new(),
+                        readers_before: None,
+                    },
+                )
+                .await;
+            }
+        }
+        if let (Some(ref version_id), Some(ref closed)) =
+            (&result.version_id, &result.closed_session)
+        {
+            publish_realtime_cluster_message(
+                deps,
+                &ClusterMessage::ModelEvents {
+                    origin: origin.clone(),
+                    tenant_id: closed.project_id.clone(),
+                    model_name: "IncidentPostmortemVersion".to_string(),
+                    event_type: ModelEventType::Create,
+                    model_ids: vec![version_id.clone()],
+                    owner_ids: HashMap::new(),
+                    readers_before: None,
+                },
+            )
+            .await;
+        }
+        if let (Some(ref feed_id), Some(ref closed)) = (&result.feed_id, &result.closed_session) {
+            publish_realtime_cluster_message(
+                deps,
+                &ClusterMessage::ModelEvents {
+                    origin: origin.clone(),
+                    tenant_id: closed.project_id.clone(),
+                    model_name: "IncidentFeed".to_string(),
+                    event_type: ModelEventType::Create,
+                    model_ids: vec![feed_id.clone()],
+                    owner_ids: HashMap::new(),
+                    readers_before: None,
+                },
+            )
+            .await;
+        }
+    }
+}
+
 /// Settles collaborative `IncidentPostmortemDocument` records via `ou-realtime`'s
 /// Yjs CRDT engine (`PgPostmortemDocumentStore::settle_due_documents`): folds
 /// pending edits into compacted Yjs state, writes Markdown back to
 /// `Incident.postmortemNote`, closes idle editing sessions (2m idle), records
-/// `IncidentPostmortemVersion` + `IncidentFeed`, and dispatches author-attributed
-/// mention notifications (#14085, #14118, #14089).
+/// `IncidentPostmortemVersion` + `IncidentFeed`, dispatches author-attributed
+/// mention notifications, and broadcasts settled diffs & model events to
+/// `ou-realtime` replicas (#14085, #14118, #14089, A5-T3-07).
 async fn settle_postmortem_documents(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1569,7 +1722,8 @@ async fn settle_postmortem_documents(
     let dashboard_url = format!("{}/dashboard", deps.public_base_url());
     let store = PgPostmortemDocumentStore::new(deps.pool.clone())
         .with_dashboard_url(dashboard_url)
-        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps.clone())));
+        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps.clone())))
+        .with_feed_notifier(Arc::new(WorkerPostmortemFeedNotifier::new(deps.clone())));
 
     let settled = store
         .settle_due_documents(
@@ -1579,6 +1733,8 @@ async fn settle_postmortem_documents(
         )
         .await
         .map_err(|err| HandlerError::Failed(format!("PostmortemDocument:Settle failed: {err}")))?;
+
+    broadcast_postmortem_settle_effects(deps, &settled).await;
 
     Ok(u64::try_from(settled.len()).unwrap_or(0))
 }
@@ -1682,10 +1838,12 @@ mod tests {
     use crate::execution::DeadlineReason;
     use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
     use chrono::Duration as ChronoDuration;
-    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend};
     use ou_db_pg::{
         DbError, HookContext, ModelHooks, OnDelete, PgHookRegistry, PgServiceConfig, SqlxPgExecutor,
     };
+    use ou_realtime::collaborative_document::{create_ydoc_from_markdown, encode_ydoc_state};
+    use ou_realtime::postmortem::{ClosedPostmortemEditingSession, PostmortemWriteBack};
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
     use std::time::Duration;
@@ -2770,6 +2928,192 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert!(b_inc_exists);
+
+        Ok(())
+    }
+
+    /// Regression test for A5-T3-07 (`ou-workers` part):
+    /// `settle_postmortem_documents` broadcasts settled Yjs updates & model events
+    /// (`Incident`, `IncidentPostmortemVersion`, `IncidentFeed`) on `REALTIME_CLUSTER_CHANNEL`
+    /// via `deps.pubsub`, and wires `WorkerPostmortemFeedNotifier` so `IncidentFeed` recording
+    /// & post-create notification work cleanly.
+    #[tokio::test]
+    async fn live_audit5_postmortem_settle_broadcasts_realtime_cluster_events_and_records_feed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let pubsub = Arc::new(LocalCacheBackend::new(1024));
+        let mut cluster_rx = pubsub.subscribe(REALTIME_CLUSTER_CHANNEL).await?;
+        let deps = test_deps(pool.clone()).with_pubsub(Arc::clone(&pubsub) as Arc<dyn PubSubBackend>);
+
+        let proj_id = Uuid::new_v4();
+        let pid_str = proj_id.to_string();
+        let user_id = Uuid::new_v4();
+        let inc_id = Uuid::new_v4();
+        let state_id = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+
+        seed_row(&pool, &pid_str, "Project", json!({ "_id": proj_id, "name": "PM-A5" })).await?;
+        seed_row(&pool, &pid_str, "User", json!({ "_id": user_id, "email": "pm@a5.test", "name": "PM Author" })).await?;
+        seed_row(&pool, &pid_str, "IncidentState", json!({ "_id": state_id, "name": "Investigating", "color": "#ff0000", "order": 1, "isCreatedState": true })).await?;
+        seed_row(&pool, &pid_str, "IncidentSeverity", json!({ "_id": sev_id, "name": "Sev1", "color": "#ff0000", "order": 1 })).await?;
+        seed_row(
+            &pool,
+            &pid_str,
+            "Incident",
+            json!({
+                "_id": inc_id,
+                "title": "Postmortem Settle Test",
+                "incidentNumber": 99,
+                "incidentNumberWithPrefix": "INC-99",
+                "currentIncidentStateId": state_id,
+                "incidentSeverityId": sev_id,
+                "postmortemNote": "Initial draft"
+            }),
+        )
+        .await?;
+
+        // Open collaborative postmortem document and append a real Yjs edit, then backdate
+        // timestamps so `settle_postmortem_documents` folds write-back AND closes the idle session.
+        let store = PgPostmortemDocumentStore::new(pool.clone());
+        let _opened = store
+            .open_document(&pid_str, &inc_id.to_string(), &[])
+            .await
+            .map_err(|e| format!("open failed: {e:?}"))?;
+        let new_doc = create_ydoc_from_markdown("Final root cause analysis for INC-99.");
+        let update_bytes = encode_ydoc_state(&new_doc);
+        let changed = store
+            .apply_update(
+                &pid_str,
+                &inc_id.to_string(),
+                &update_bytes,
+                Some(&user_id.to_string()),
+            )
+            .await
+            .map_err(|e| format!("apply_update failed: {e:?}"))?;
+        assert!(changed, "Yjs update must record a change");
+        let stale_at = Utc::now() - ChronoDuration::minutes(10);
+        sqlx::query(
+            r#"UPDATE "IncidentPostmortemDocument"
+               SET "lastEditedAt" = $2, "editingStartedAt" = $2, "updatedAt" = $2
+               WHERE "incidentId" = $1"#,
+        )
+        .bind(inc_id)
+        .bind(stale_at)
+        .execute(&pool)
+        .await?;
+
+        let settled_count = settle_postmortem_documents(&deps, &JobDeadline::none()).await?;
+        assert_eq!(settled_count, 1);
+
+        // Verify PostgreSQL state: Incident.postmortemNote updated + IncidentFeed row recorded.
+        let note: Option<String> =
+            sqlx::query_scalar(r#"SELECT "postmortemNote" FROM "Incident" WHERE "_id" = $1"#)
+                .bind(inc_id)
+                .fetch_one(&pool)
+                .await?;
+        assert!(
+            note.as_deref()
+                .unwrap_or("")
+                .contains("Final root cause analysis"),
+            "unexpected postmortemNote: {note:?}"
+        );
+        let feed_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'PostmortemNote'"#,
+        )
+        .bind(inc_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(feed_count, 1, "IncidentFeed entry must be recorded on settle");
+
+        // Drain the 3 ClusterMessage events emitted onto REALTIME_CLUSTER_CHANNEL.
+        let mut received: Vec<ClusterMessage> = Vec::new();
+        for _ in 0..3 {
+            let raw = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                cluster_rx.recv(),
+            )
+            .await
+            .map_err(|_| "timed out waiting for settle realtime cluster event")?
+            .ok_or("realtime cluster pubsub channel closed")?;
+            received.push(serde_json::from_str::<ClusterMessage>(&raw)?);
+        }
+        assert!(
+            received.iter().any(|m| matches!(
+                m,
+                ClusterMessage::ModelEvents { model_name, event_type: ModelEventType::Update, model_ids, .. }
+                    if model_name == "Incident" && model_ids.contains(&inc_id.to_string())
+            )),
+            "expected Incident Update broadcast, got {received:?}"
+        );
+        assert!(
+            received.iter().any(|m| matches!(
+                m,
+                ClusterMessage::ModelEvents { model_name, event_type: ModelEventType::Create, .. }
+                    if model_name == "IncidentPostmortemVersion"
+            )),
+            "expected IncidentPostmortemVersion Create broadcast, got {received:?}"
+        );
+        assert!(
+            received.iter().any(|m| matches!(
+                m,
+                ClusterMessage::ModelEvents { model_name, event_type: ModelEventType::Create, .. }
+                    if model_name == "IncidentFeed"
+            )),
+            "expected IncidentFeed Create broadcast, got {received:?}"
+        );
+
+        // Also verify merged_update emits ClusterMessage::PostmortemEvent (Update) on REALTIME_CLUSTER_CHANNEL.
+        broadcast_postmortem_settle_effects(
+            &deps,
+            &[(
+                inc_id.to_string(),
+                PostmortemSettleResult {
+                    write_back: PostmortemWriteBack {
+                        project_id: Some(pid_str.clone()),
+                        is_note_written: false,
+                        merged_update: Some("AQID".to_string()),
+                        markdown: Some("merged".to_string()),
+                    },
+                    closed_session: Some(ClosedPostmortemEditingSession {
+                        project_id: pid_str,
+                        incident_id: inc_id.to_string(),
+                        markdown: "merged".to_string(),
+                        markdown_before: String::new(),
+                        editor_user_ids: Vec::new(),
+                        last_edited_by_user_id: None,
+                        started_at: None,
+                        ended_at: None,
+                        state: Vec::new(),
+                        mentioned_user_ids_before: Vec::new(),
+                        mentioned_user_ids: Vec::new(),
+                        mentioned_by_user_ids: HashMap::new(),
+                    }),
+                    version_id: None,
+                    feed_id: None,
+                    mention_groups: Vec::new(),
+                },
+            )],
+        )
+        .await;
+        let raw_merge = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cluster_rx.recv(),
+        )
+        .await
+        .map_err(|_| "timed out waiting for PostmortemEvent broadcast for merged_update")?
+        .ok_or("realtime cluster pubsub channel closed before merged_update")?;
+        let parsed_merge: ClusterMessage = serde_json::from_str(&raw_merge)?;
+        assert!(matches!(
+            parsed_merge,
+            ClusterMessage::PostmortemEvent {
+                incident_id,
+                event: PostmortemDocumentEvent {
+                    kind: PostmortemDocumentEventKind::Update,
+                    update,
+                },
+                ..
+            } if incident_id == inc_id.to_string() && update == "AQID"
+        ));
 
         Ok(())
     }

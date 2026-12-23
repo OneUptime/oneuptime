@@ -23,8 +23,9 @@ const MAX_ACCEPTANCE_IN_DAYS: i64 = 365;
 const DEFAULT_ACCEPTANCE_IN_DAYS: i64 = 90;
 
 /// Supported Data Security cloud response actions (`ALL_DATA_SECURITY_RESPONSE_ACTIONS`)
-/// normalized to lowercase kebab-case, plus legacy kebab aliases.
-const VALID_RESPONSE_ACTIONS: &[&str] = &[
+/// normalized to lowercase kebab-case, plus backwards-compatible aliases supported by
+/// `ResponseAction`.
+pub const VALID_RESPONSE_ACTIONS: &[&str] = &[
     // Canonical Node DataSecurityResponseAction names (normalized to kebab-case).
     "block-public-access",
     "revoke-sharing",
@@ -34,15 +35,11 @@ const VALID_RESPONSE_ACTIONS: &[&str] = &[
     "turn-on-uniform-access",
     "require-secure-transfer",
     "turn-on-point-in-time-recovery",
-    // Backwards-compatible aliases.
-    "enable-encryption",
+    // Backwards-compatible aliases supported by `parse_response_action`.
     "enable-versioning",
-    "enable-access-logging",
-    "restrict-network-access",
     "enable-backup",
     "disable-public-snapshot",
     "enforce-tls",
-    "enable-audit-logging",
 ];
 
 /// Request passed to [`DataStoreResponseBackend::execute_response`].
@@ -53,6 +50,7 @@ pub struct DataStoreResponseRequest {
     pub data_store_name: String,
     pub data_store_kind: String,
     pub action: String,
+    pub user_id: Option<String>,
     pub data_security_issue_id: Option<Uuid>,
     pub cloud_connection_id: Option<Uuid>,
     pub cloud_account_id: Option<Uuid>,
@@ -1553,6 +1551,10 @@ impl PgClickHouseToolExecutor {
                     "Cannot execute '{action_norm}' on \"{store_name}\": no cloud response backend is wired on this server."
                 )
             })?;
+        let acting_user_id = props
+            .user_id
+            .clone()
+            .or_else(|| self.caller.user_id.map(|uid| uid.to_string()));
         let res = backend
             .execute_response(DataStoreResponseRequest {
                 project_id: self.caller.project_id,
@@ -1560,6 +1562,7 @@ impl PgClickHouseToolExecutor {
                 data_store_name: store_name.clone(),
                 data_store_kind: row_str(&store, "kind").unwrap_or("").to_string(),
                 action: action_norm,
+                user_id: acting_user_id,
                 data_security_issue_id: issue_id,
                 cloud_connection_id: cloud_conn,
                 cloud_account_id: cloud_acct,

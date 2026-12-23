@@ -778,7 +778,8 @@ pub fn decode_metrics_json(bytes: &[u8]) -> Result<OtlpMetricsRequest, CodecErro
                                                             )?;
                                                             let value = json_proto3_f64_opt(
                                                                 qo.get("value"),
-                                                            )?;
+                                                            )
+                                                            .unwrap_or(f64::NAN);
                                                             Some(QuantileValue { quantile, value })
                                                         })
                                                         .collect()

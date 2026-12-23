@@ -147,7 +147,7 @@ impl RealtimeServer {
                 self.postmortem_known
                     .lock()
                     .remove(&(sid.clone(), room.clone()));
-                let released = self.postmortem_awareness.lock().release_room(&sid, &room);
+                let released = self.postmortem_awareness.release_room(&sid, &room).await;
                 if let Some(released) = released {
                     self.broadcast_released_awareness(&sid, vec![released])
                         .await;
@@ -178,7 +178,7 @@ impl RealtimeServer {
                     Ok(HandshakeAuthResult::SsoRequired) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
                         self.forget_postmortem_known_for_project(&sid, &pid);
-                        let released = self.postmortem_awareness.lock().release_project(&sid, &pid);
+                        let released = self.postmortem_awareness.release_project(&sid, &pid).await;
                         self.broadcast_released_awareness(&sid, released).await;
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
@@ -198,7 +198,7 @@ impl RealtimeServer {
                     Ok(HandshakeAuthResult::NotAuthorized) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
                         self.forget_postmortem_known_for_project(&sid, &pid);
-                        let released = self.postmortem_awareness.lock().release_project(&sid, &pid);
+                        let released = self.postmortem_awareness.release_project(&sid, &pid).await;
                         self.broadcast_released_awareness(&sid, released).await;
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
@@ -472,7 +472,7 @@ impl RealtimeServer {
     pub(super) fn evict_socket_session(&self, socket_id: &str, newly_ended: bool) {
         self.rooms.leave_all(socket_id);
         self.forget_postmortem_known_for_socket(socket_id);
-        let released = self.postmortem_awareness.lock().release_socket(socket_id);
+        let released = self.postmortem_awareness.release_socket_sync(socket_id);
         self.broadcast_released_awareness_sync(socket_id, released);
         if let (true, Some(sock)) = (newly_ended, self.get_socket(socket_id)) {
             sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!({}));
@@ -571,7 +571,7 @@ impl RealtimeServer {
         }
         self.rooms.leave_all(socket_id);
         self.forget_postmortem_known_for_socket(socket_id);
-        let released = self.postmortem_awareness.lock().release_socket(socket_id);
+        let released = self.postmortem_awareness.release_socket_sync(socket_id);
         self.broadcast_released_awareness_sync(socket_id, released);
         self.sessions.forget_socket(socket_id);
     }
@@ -800,8 +800,8 @@ impl RealtimeServer {
                             .remove(&(sock.socket_id.clone(), room.clone()));
                         let released = self
                             .postmortem_awareness
-                            .lock()
-                            .release_room(&sock.socket_id, &room);
+                            .release_room(&sock.socket_id, &room)
+                            .await;
                         if let Some(released) = released {
                             self.broadcast_released_awareness(&sock.socket_id, vec![released])
                                 .await;
@@ -854,11 +854,26 @@ impl RealtimeServer {
         }
 
         let room = postmortem_document_room_id(&tenant_id, &incident_id);
+        // Join the room BEFORE reading the document snapshot (#12169, `Realtime.ts:1919-1979`)
+        // so concurrent Yjs edits broadcast during the DB read reach the joining client rather
+        // than being silently dropped in the window between snapshot read and room join.
+        let was_in_room = self.rooms.is_in_room(&sock.socket_id, &room);
         if !self
             .rooms
-            .can_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
+            .try_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
         {
             return join_refused(PostmortemDocumentRefusal::Failed);
+        }
+
+        let leave_unless_kept = || {
+            if !was_in_room || self.sessions.has_ended(&sock.socket_id) {
+                self.rooms.leave(&sock.socket_id, &room);
+            }
+        };
+
+        if self.sessions.has_ended(&sock.socket_id) {
+            leave_unless_kept();
+            return join_refused(PostmortemDocumentRefusal::AuthenticationRequired);
         }
 
         match self
@@ -866,16 +881,15 @@ impl RealtimeServer {
             .open_document_for_page(&tenant_id, &incident_id, &state_vec)
             .await
         {
-            // Ended while the document was read: never kept, and not handed the document.
+            // Ended while the document was read: leave the room and never hand back the document.
             Ok(_) if self.sessions.has_ended(&sock.socket_id) => {
+                leave_unless_kept();
                 join_refused(PostmortemDocumentRefusal::AuthenticationRequired)
             }
             Ok(opening) => {
-                if !self
-                    .rooms
-                    .try_join(&sock.socket_id, &room, self.limits.max_rooms_per_socket)
-                {
-                    return join_refused(PostmortemDocumentRefusal::Failed);
+                if self.get_socket(&sock.socket_id).is_none() {
+                    self.rooms.leave(&sock.socket_id, &room);
+                    return join_refused(PostmortemDocumentRefusal::AuthenticationRequired);
                 }
                 if let Some(known) = opening.known {
                     self.postmortem_known
@@ -903,7 +917,10 @@ impl RealtimeServer {
                     state_vector: opening.state_vector,
                 }
             }
-            Err(refusal) => join_refused(refusal),
+            Err(refusal) => {
+                leave_unless_kept();
+                join_refused(refusal)
+            }
         }
     }
 
@@ -1019,8 +1036,8 @@ impl RealtimeServer {
                 .remove(&(sock.socket_id.clone(), room.clone()));
             let released = self
                 .postmortem_awareness
-                .lock()
-                .release_room(&sock.socket_id, &room);
+                .release_room(&sock.socket_id, &room)
+                .await;
             if let Some(released) = released {
                 self.broadcast_released_awareness(&sock.socket_id, vec![released])
                     .await;
@@ -1033,15 +1050,25 @@ impl RealtimeServer {
         if decoded.is_empty() {
             return;
         }
-        // Only the awareness client IDs this socket owns: drop any client ID claimed by another page.
-        let kept = self.postmortem_awareness.lock().claim(
-            &room,
-            &tenant_id,
-            &incident_id,
-            &sock.socket_id,
-            &decoded,
-        );
+        // Only the awareness client IDs this socket owns across all replicas: drop any client ID
+        // claimed by another page locally or in Valkey.
+        let kept = self
+            .postmortem_awareness
+            .claim(&room, &tenant_id, &incident_id, &sock.socket_id, &decoded)
+            .await;
         if kept.is_empty() {
+            return;
+        }
+        // If the socket left the room or disconnected while awaiting Valkey, release immediately.
+        if !self.rooms.is_in_room(&sock.socket_id, &room) {
+            let released = self
+                .postmortem_awareness
+                .release_room(&sock.socket_id, &room)
+                .await;
+            if let Some(released) = released {
+                self.broadcast_released_awareness(&sock.socket_id, vec![released])
+                    .await;
+            }
             return;
         }
         // Stamp the authenticated person server-side so no client can spoof another user's cursor.

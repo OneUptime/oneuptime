@@ -455,7 +455,11 @@ fn build_ai_pipeline_state(
     )
     // Each person's reads of an AI fix's round and presses of Try again, counted in Valkey
     // with Code's Try again.
-    .with_remediation_round_counters(context.datastores.atomic_cache());
+    .with_remediation_round_counters(context.datastores.atomic_cache())
+    .with_enterprise_features(context.database.enterprise_features())
+    .with_remediation_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        context.datastores.cache.as_deref(),
+    ));
     if let Some(ch_client) = ai_clickhouse_query_client(context.env, &context.datastores.clickhouse)
     {
         state_builder = state_builder.with_clickhouse_client(ch_client);
@@ -491,6 +495,9 @@ fn build_ai_pipeline_state(
             Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(module)))
                 as Arc<dyn ou_ai::code_webhooks::ProductNameSource>
         });
+    if let Some(name) = product_name.as_ref() {
+        state_builder = state_builder.with_product_name(Arc::clone(name));
+    }
     state_builder = state_builder
         .with_pull_request_opened(Arc::new(
             ou_ai::auto_remediation::pull_request_notes::FixPullRequestNotes::new(
@@ -731,6 +738,10 @@ fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::Approva
         products,
         workspace_messaging: Arc::new(context.database.workspace_messaging()),
         dashboard_url: Some(context.config.base_url().to_owned()),
+        product_name: context.edition.module().map(|module| {
+            Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(module)))
+                as Arc<dyn ou_ai::code_webhooks::ProductNameSource>
+        }),
     }
 }
 

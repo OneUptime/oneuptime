@@ -19,7 +19,10 @@ use ou_analytics_api::scope::ScopeError;
 use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -591,25 +594,25 @@ async fn da03_product_analytics_enforces_rbac_range_plan_sessions_and_user_label
         "11110000-0000-4000-8000-000000000101",
         vec![perm("ReadRumSessionReplay", &[LABEL_A], false)],
     )?;
-    // User 2: ReadRumSessionReplay project-wide, ReadRumSessionReplayIdentity scoped to LABEL_A ONLY.
+    // User 2: ReadRumSessionReplay project-wide, ReadRumSessionReplayPayload scoped to LABEL_A ONLY.
     let u_id_label_a = add_user(
         &resolver,
         TEST_TENANT_ID,
         "11110000-0000-4000-8000-000000000102",
         vec![
             perm("ReadRumSessionReplay", &[], false),
-            perm("ReadRumSessionReplayIdentity", &[LABEL_A], false),
+            perm("ReadRumSessionReplayPayload", &[LABEL_A], false),
         ],
     )?;
-    // User 3: ReadRumSessionReplay + ReadRumSessionReplayIdentity project-wide, but Identity BLOCKED on LABEL_A.
+    // User 3: ReadRumSessionReplay + ReadRumSessionReplayPayload project-wide, but Payload BLOCKED on LABEL_A.
     let u_id_blocked_a = add_user(
         &resolver,
         TEST_TENANT_ID,
         "11110000-0000-4000-8000-000000000103",
         vec![
             perm("ReadRumSessionReplay", &[], false),
-            perm("ReadRumSessionReplayIdentity", &[], false),
-            perm("ReadRumSessionReplayIdentity", &[LABEL_A], true),
+            perm("ReadRumSessionReplayPayload", &[], false),
+            perm("ReadRumSessionReplayPayload", &[LABEL_A], true),
         ],
     )?;
 
@@ -1406,7 +1409,7 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
         owned_uid,
         vec![
             perm("ReadRumSessionReplay", &[], false),
-            UserPermission::allow("ReadRumSessionReplayIdentity")
+            UserPermission::allow("ReadRumSessionReplayPayload")
                 .with_scope(ou_db_pg::PermissionScope::Owned),
         ],
     )?;
@@ -2121,8 +2124,9 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     .await?;
     assert_eq!(st_meta, StatusCode::OK, "pg metadata: {body_meta}");
     let meta_json: Value = serde_json::from_str(&body_meta)?;
-    assert!(meta_json["data"].get("pg.only.counter").is_some());
-    assert!(meta_json["data"].get("pg.only.gauge").is_some());
+    assert!(meta_json["data"].get("http_server_duration").is_some());
+    assert!(meta_json["data"].get("pg_only_counter_total").is_some());
+    assert!(meta_json["data"].get("pg_only_gauge").is_some());
 
     // 5. cloud_cost live PG load_facts (OwnerTeam, Label, Environment, App) + read_breakdown (Environment & App with EB)
     let rules = vec![ou_analytics_api::cloud_cost::rules::Rule {
@@ -2875,6 +2879,408 @@ async fn r3_t6_11_session_replay_chunks_bounded_inside_clickhouse() -> TestResul
     let body_bytes = axum::body::to_bytes(resp.into_body(), 10 * 1024 * 1024).await?;
     // Two served frames: 2 * (8-byte header + 3 MiB payload)
     assert_eq!(body_bytes.len(), 2 * (8 + 3 * 1024 * 1024));
+
+    Ok(())
+}
+
+/// Regression test for A5-T4-01 (#16845) & A5-T4-04 (#16848):
+/// - Enforces per-application label, label-block, and `Owned` scope on
+///   `ReadRumSessionReplayPayload` across `/list`, `/manifest`, `/chunks`,
+///   `/views`, `/heartbeat`, `/users`, and `/user-flow`.
+/// - Confirms non-admin callers with the real `ReadRumSessionReplayPayload`
+///   permission (not the phantom `ReadRumSessionReplayIdentity`) receive
+///   identified user labels/traits only on apps within their payload scope.
+#[tokio::test]
+async fn a5_t4_01_and_04_session_replay_per_app_payload_and_identity_scope() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+
+    let owner_uid = "dd440000-0000-4000-8000-000000000003";
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "email")
+           VALUES ($1::uuid, NOW(), NOW(), 1, 'Owner User', 'owner-a5-user', 'owner-a5@example.com')
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(owner_uid)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RumApplicationOwnerUser" ("_id", "createdAt", "updatedAt", "version", "projectId", "rumApplicationId", "userId")
+           VALUES ($1::uuid, NOW(), NOW(), 1, $2::uuid, $3::uuid, $4::uuid)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(TEST_TENANT_ID)
+    .bind(APP_A)
+    .bind(owner_uid)
+    .execute(&mut *conn)
+    .await?;
+    for (app_id, sess_id) in [(APP_A, "a5-sess-app-a"), (APP_B, "a5-sess-app-b")] {
+        sqlx::query(
+            r#"INSERT INTO "RumSessionReplayView" ("_id", "createdAt", "updatedAt", "version", "projectId", "rumApplicationId", "sessionId", "viewedByUserId", "viewedAt", "secondsWatched", "accessReason")
+               VALUES ($1::uuid, NOW(), NOW(), 1, $2::uuid, $3::uuid, $4, $5::uuid, NOW(), 42, 'Audit check')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(TEST_TENANT_ID)
+        .bind(app_id)
+        .bind(sess_id)
+        .bind(owner_uid)
+        .execute(&mut *conn)
+        .await?;
+    }
+    sqlx::query("RESET session_replication_role")
+        .execute(&mut *conn)
+        .await?;
+
+    let now = Utc::now();
+    let ts = (now - Duration::minutes(5))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let keep = (now + Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let shared_user_key = "shared-a5-user-key";
+
+    for (app_id, sess_id, label, traits) in [
+        (
+            APP_A,
+            "a5-sess-app-a",
+            "alice-app-a@example.com",
+            json!({"plan": "enterprise-a"}),
+        ),
+        (
+            APP_B,
+            "a5-sess-app-b",
+            "bob-secret-app-b@example.com",
+            json!({"plan": "secret-b"}),
+        ),
+    ] {
+        let hdr = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts,
+            "projectId": TEST_TENANT_ID,
+            "rumApplicationId": app_id,
+            "primaryEntityId": app_id,
+            "primaryEntityType": "RumApplication",
+            "sessionId": sess_id,
+            "identifiedUserKey": shared_user_key,
+            "identifiedUserLabel": label,
+            "identifiedUserTraits": traits,
+            "startTime": ts,
+            "endTime": ts,
+            "isFinalized": 1,
+            "isPinnedCopy": 0,
+            "deviceType": "desktop",
+            "countryCode": "US",
+            "version": 1,
+            "retentionDate": keep,
+        });
+        ch_client
+            .insert_json_each_row_bytes("RumSessionV1Local", format!("{hdr}\n").as_bytes())
+            .await?;
+        let chunk = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts,
+            "projectId": TEST_TENANT_ID,
+            "rumApplicationId": app_id,
+            "primaryEntityId": app_id,
+            "primaryEntityType": "RumApplication",
+            "sessionId": sess_id,
+            "tabId": "tab-1",
+            "chunkIndex": 0,
+            "version": 1,
+            "sessionStartTime": ts,
+            "chunkStartTime": ts,
+            "chunkEndTime": ts,
+            "payloadEncoding": "raw",
+            "payload": r#"[{"type":4}]"#,
+            "payloadBytes": 12,
+            "retentionDate": keep,
+        });
+        ch_client
+            .insert_json_each_row_bytes("RumSessionChunkV1Local", format!("{chunk}\n").as_bytes())
+            .await?;
+    }
+
+    let resolver = Arc::new(InMemoryAuthResolver::new("a5-t4-01-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: TEST_TENANT_ID.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+
+    // 1. Project-wide ReadRumSessionReplay + Label-A-only ReadRumSessionReplayPayload.
+    let tok_label_a = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        "dd440000-0000-4000-8000-000000000001",
+        vec![
+            perm("ReadRumSessionReplay", &[], false),
+            perm("ReadRumSessionReplayPayload", &[LABEL_A], false),
+        ],
+    )?;
+    // 2. Project-wide ReadRumSessionReplay + Project-wide Payload BLOCKED on LABEL_B.
+    let tok_blocked_b = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        "dd440000-0000-4000-8000-000000000002",
+        vec![
+            perm("ReadRumSessionReplay", &[], false),
+            perm("ReadRumSessionReplayPayload", &[], false),
+            perm("ReadRumSessionReplayPayload", &[LABEL_B], true),
+        ],
+    )?;
+    // 3. Project-wide ReadRumSessionReplay + Owned ReadRumSessionReplayPayload (owns APP_A only).
+    let tok_owned_a = add_user(
+        &resolver,
+        TEST_TENANT_ID,
+        owner_uid,
+        vec![
+            perm("ReadRumSessionReplay", &[], false),
+            UserPermission {
+                permission: "ReadRumSessionReplayPayload".to_string(),
+                label_ids: Vec::new(),
+                is_block_permission: false,
+                scope: Some(PermissionScope::Owned),
+                team_id: None,
+                team_name: None,
+            },
+        ],
+    )?;
+
+    let router = build_live_router(ch_client, resolver, pool, true);
+    let h_label_a = [
+        ("authorization", tok_label_a.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let h_blocked_b = [
+        ("authorization", tok_blocked_b.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let h_owned_a = [
+        ("authorization", tok_owned_a.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+
+    // All three scoped callers MUST succeed on APP_A and be refused (403/404) on APP_B across
+    // /manifest, /chunks, /views, and /heartbeat (even when rumApplicationId is omitted!).
+    for (tag, hdrs) in [
+        ("label_a", h_label_a),
+        ("blocked_b", h_blocked_b),
+        ("owned_a", h_owned_a),
+    ] {
+        // /manifest
+        let (st_a, body_a) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/manifest",
+            &hdrs,
+            Some(json!({"sessionId": "a5-sess-app-a"})),
+        )
+        .await?;
+        assert_eq!(st_a, StatusCode::OK, "{tag} manifest APP_A: {body_a}");
+        let man_a: Value = serde_json::from_str(&body_a)?;
+        assert_eq!(
+            man_a["session"]["identifiedUserLabel"], "alice-app-a@example.com",
+            "{tag} A5-T4-04 real ReadRumSessionReplayPayload must expose identity on APP_A: {man_a}"
+        );
+        let (st_b, body_b) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/manifest",
+            &hdrs,
+            Some(json!({"sessionId": "a5-sess-app-b"})),
+        )
+        .await?;
+        assert!(
+            matches!(st_b, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{tag} manifest APP_B must be refused, got {st_b}: {body_b}"
+        );
+
+        // /chunks
+        let (st_ca, _) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/chunks",
+            &hdrs,
+            Some(json!({
+                "rumApplicationId": APP_A,
+                "sessionId": "a5-sess-app-a",
+                "tabId": "tab-1",
+                "chunkIndexes": [0],
+            })),
+        )
+        .await?;
+        assert_eq!(st_ca, StatusCode::OK, "{tag} chunks APP_A");
+        let (st_cb, body_cb) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/chunks",
+            &hdrs,
+            Some(json!({
+                "rumApplicationId": APP_B,
+                "sessionId": "a5-sess-app-b",
+                "tabId": "tab-1",
+                "chunkIndexes": [0],
+            })),
+        )
+        .await?;
+        assert!(
+            matches!(st_cb, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{tag} chunks APP_B must be refused, got {st_cb}: {body_cb}"
+        );
+
+        // /views
+        let (st_va, body_va) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/views",
+            &hdrs,
+            Some(json!({"sessionId": "a5-sess-app-a"})),
+        )
+        .await?;
+        assert_eq!(st_va, StatusCode::OK, "{tag} views APP_A: {body_va}");
+        let (st_vb, body_vb) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/views",
+            &hdrs,
+            Some(json!({"sessionId": "a5-sess-app-b"})),
+        )
+        .await?;
+        assert!(
+            matches!(st_vb, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{tag} views APP_B must be refused, got {st_vb}: {body_vb}"
+        );
+
+        // /heartbeat
+        let (st_ha, body_ha) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/heartbeat",
+            &hdrs,
+            Some(json!({
+                "rumApplicationId": APP_A,
+                "sessionId": "a5-sess-app-a",
+                "secondsWatchedDelta": 5,
+            })),
+        )
+        .await?;
+        assert_eq!(st_ha, StatusCode::OK, "{tag} heartbeat APP_A: {body_ha}");
+        let (st_hb, body_hb) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/heartbeat",
+            &hdrs,
+            Some(json!({
+                "rumApplicationId": APP_B,
+                "sessionId": "a5-sess-app-b",
+                "secondsWatchedDelta": 5,
+            })),
+        )
+        .await?;
+        assert!(
+            matches!(st_hb, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{tag} heartbeat APP_B must be refused, got {st_hb}: {body_hb}"
+        );
+
+        // /list (project-wide): returns both sessions, exposes identity on APP_A, strips APP_B!
+        let (st_list, body_list) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/list",
+            &hdrs,
+            Some(json!({"limit": 10})),
+        )
+        .await?;
+        assert_eq!(st_list, StatusCode::OK, "{tag} list: {body_list}");
+        let list_v: Value = serde_json::from_str(&body_list)?;
+        let sessions = list_v["sessions"].as_array().ok_or("sessions array")?;
+        let row_a = sessions
+            .iter()
+            .find(|s| s["sessionId"] == "a5-sess-app-a")
+            .ok_or("missing APP_A session")?;
+        let row_b = sessions
+            .iter()
+            .find(|s| s["sessionId"] == "a5-sess-app-b")
+            .ok_or("missing APP_B session")?;
+        assert_eq!(row_a["identifiedUserLabel"], "alice-app-a@example.com");
+        assert!(
+            row_b.get("identifiedUserLabel").is_none()
+                || row_b["identifiedUserLabel"].is_null()
+                || row_b["identifiedUserLabel"] == "",
+            "{tag} APP_B identity leaked in /list: {row_b}"
+        );
+        assert!(
+            !body_list.contains("bob-secret-app-b@example.com"),
+            "{tag} APP_B secret label appeared in /list: {body_list}"
+        );
+
+        // /list search for APP_B's user label must NOT leak APP_B!
+        let (st_srch, body_srch) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/list",
+            &hdrs,
+            Some(json!({"filters": {"search": "bob-secret-app-b"}})),
+        )
+        .await?;
+        assert_eq!(st_srch, StatusCode::OK, "{tag} search: {body_srch}");
+        let srch_v: Value = serde_json::from_str(&body_srch)?;
+        assert_eq!(
+            srch_v["sessions"].as_array().map(Vec::len),
+            Some(0),
+            "{tag} search leaked APP_B via identity label: {body_srch}"
+        );
+
+        // /users (project-wide): exposes APP_A label, NEVER APP_B label!
+        let (st_usr, body_usr) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/users",
+            &hdrs,
+            Some(json!({"limit": 10})),
+        )
+        .await?;
+        assert_eq!(st_usr, StatusCode::OK, "{tag} users: {body_usr}");
+        assert!(
+            body_usr.contains("alice-app-a@example.com"),
+            "{tag} expected APP_A label in /users: {body_usr}"
+        );
+        assert!(
+            !body_usr.contains("bob-secret-app-b@example.com"),
+            "{tag} APP_B label leaked in /users: {body_usr}"
+        );
+
+        // /user-flow with identifiedUserRef: only APP_A sessions returned (never APP_B)!
+        let user_ref = row_a["identifiedUserRef"]
+            .as_str()
+            .ok_or("missing identifiedUserRef")?;
+        let (st_flow, body_flow) = send_json(
+            &router,
+            Method::POST,
+            "/telemetry/rum/session-replay/user-flow",
+            &hdrs,
+            Some(json!({"identifiedUserRef": user_ref})),
+        )
+        .await?;
+        assert_eq!(st_flow, StatusCode::OK, "{tag} user-flow: {body_flow}");
+        assert!(
+            body_flow.contains("a5-sess-app-a"),
+            "{tag} expected APP_A session in /user-flow: {body_flow}"
+        );
+        assert!(
+            !body_flow.contains("a5-sess-app-b")
+                && !body_flow.contains("bob-secret-app-b@example.com"),
+            "{tag} APP_B leaked in /user-flow by identifiedUserRef: {body_flow}"
+        );
+    }
 
     Ok(())
 }

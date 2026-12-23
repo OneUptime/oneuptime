@@ -3,17 +3,20 @@
 //! Node keeps out of a run's trace.
 
 use async_trait::async_trait;
-use axum::extract::Path;
-use axum::http::{HeaderMap, Method};
-use axum::routing::any;
+use axum::extract::{Path, State as AxumState};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::routing::{any, post};
 use axum::{Json, Router};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::slack::SlackClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
-    ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore,
-    RecordingIntegrationBackend, WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowGraph,
-    WorkflowNode, WorkflowRunAs, WorkflowStatus, WORKFLOW_LOG_REDACTED_VALUE,
+    ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend,
+    LiveIntegrationBackend, RecordingIntegrationBackend, WorkflowDefinition, WorkflowEdge,
+    WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode, WorkflowRunAs, WorkflowStatus,
+    WorkspaceAuthLoader, WORKFLOW_LOG_REDACTED_VALUE,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::future::IntoFuture;
@@ -359,5 +362,439 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
         .map(|(component_id, key, value)| (*component_id, *key, Some(value.clone())))
         .collect();
     assert_eq!(seen, expected);
+    Ok(())
+}
+
+/// Regression for `A5-T6-09`: Mattermost incoming webhook validation (`/hooks/<26 lowercase alnum>`,
+/// no userinfo/query/fragment), channel/username/icon_url validation & normalization, and error
+/// scrubbing so raw HTTP bodies and secret webhook URLs never leak into `WorkflowLog`.
+#[tokio::test]
+async fn mattermost_validates_webhook_fields_and_scrubs_raw_http_bodies_and_urls() -> TestResult {
+    type CapturedBodies = Arc<Mutex<Vec<Value>>>;
+    let captured: CapturedBodies = Arc::new(Mutex::new(Vec::new()));
+    let valid_hook_id = "abcdefghij0123456789abcdef";
+    let html_err_hook_id = "zzzzzzzzzz0123456789zzzzzz";
+    let app_err_hook_id = "yyyyyyyyyy0123456789yyyyyy";
+
+    let router = Router::new()
+        .route(
+            &format!("/hooks/{valid_hook_id}"),
+            post(
+                |AxumState(log): AxumState<CapturedBodies>, Json(body): Json<Value>| async move {
+                    log.lock().push(body);
+                    (StatusCode::OK, "ok")
+                },
+            ),
+        )
+        .route(
+            &format!("/hooks/{html_err_hook_id}"),
+            post(|| async {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "<html>RAW_SECRET_INTERNAL_STACKTRACE_LEAK</html>",
+                )
+            }),
+        )
+        .route(
+            &format!("/hooks/{app_err_hook_id}"),
+            post(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "id": "web.incoming_webhook.channel.app_error",
+                        "message": "Couldn't find the channel",
+                        "status_code": 404
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/discord-err",
+            post(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SENSITIVE_DISCORD_PROXY_BODY",
+                )
+            }),
+        )
+        .with_state(Arc::clone(&captured));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let base = format!("http://{addr}");
+    let srv = tokio::spawn(axum::serve(listener, router).into_future());
+
+    let ssrf = SsrfPolicy {
+        allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+        ..SsrfPolicy::default()
+    };
+    let backend = LiveIntegrationBackend::new()
+        .with_ssrf_policy(ssrf)
+        .with_dns_lookup(Arc::new(Loopback))
+        .with_enforce_provider_hosts(false);
+
+    let map = |v: Value| v.as_object().cloned().unwrap_or_default();
+
+    // 1. Valid Mattermost webhook with normalized channel (`~Town-Square` -> `town-square`), username, icon-url.
+    let ok = backend
+        .execute_integration(
+            "mattermost-send-message-to-channel",
+            "proj-1",
+            &map(json!({
+                "webhook-url": format!("{base}/hooks/{valid_hook_id}"),
+                "text": "Deployment succeeded",
+                "channel": " ~Town-Square ",
+                "username": "Release Bot",
+                "icon-url": "https://cdn.example.com/logo.png"
+            })),
+        )
+        .await?;
+    assert_eq!(ok["delivered"], json!(true));
+    let sent = captured.lock().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["channel"], json!("town-square"));
+    assert_eq!(sent[0]["username"], json!("Release Bot"));
+    assert_eq!(
+        sent[0]["icon_url"],
+        json!("https://cdn.example.com/logo.png")
+    );
+
+    // 2. Reject invalid Mattermost webhook URLs, channels, and icon_url without leaking secret ID.
+    let secret_id = "secretid001122334455667788";
+    for bad_url in [
+        format!("{base}/api/v4/posts"),
+        format!("{base}/hooks/{secret_id}?x=1"),
+        format!("{base}/hooks/{secret_id}#frag"),
+        format!(
+            "http://user:pass@127.0.0.1:{}/hooks/{secret_id}",
+            addr.port()
+        ),
+        format!("{base}/hooks/UPPERCASE0123456789ABCDEFG"),
+        format!("{base}/hooks/short"),
+    ] {
+        let err = backend
+            .execute_integration(
+                "mattermost-send-message-to-channel",
+                "proj-1",
+                &map(json!({ "webhook-url": bad_url, "text": "x" })),
+            )
+            .await
+            .err()
+            .ok_or("expected bad Mattermost URL rejection")?;
+        assert!(
+            !err.to_string().contains(secret_id),
+            "error must not leak secret webhook id: {err}"
+        );
+    }
+    assert!(backend
+        .execute_integration(
+            "mattermost-send-message-to-channel",
+            "proj-1",
+            &map(json!({
+                "webhook-url": format!("{base}/hooks/{valid_hook_id}"),
+                "text": "x",
+                "channel": "#Invalid Channel Name!"
+            })),
+        )
+        .await
+        .is_err());
+    assert!(backend
+        .execute_integration(
+            "mattermost-send-message-to-channel",
+            "proj-1",
+            &map(json!({
+                "webhook-url": format!("{base}/hooks/{valid_hook_id}"),
+                "text": "x",
+                "icon-url": "javascript:alert(1)"
+            })),
+        )
+        .await
+        .is_err());
+
+    // 3. HTTP 502 with raw HTML body MUST scrub both raw HTML body and secret webhook ID.
+    let html_err = backend
+        .execute_integration(
+            "mattermost-send-message-to-channel",
+            "proj-1",
+            &map(json!({
+                "webhook-url": format!("{base}/hooks/{html_err_hook_id}"),
+                "text": "hello"
+            })),
+        )
+        .await
+        .err()
+        .ok_or("expected HTTP 502 error")?;
+    let html_msg = html_err.to_string();
+    assert!(html_msg.contains("HTTP 502"), "got: {html_msg}");
+    assert!(!html_msg.contains("RAW_SECRET_INTERNAL_STACKTRACE_LEAK"));
+    assert!(!html_msg.contains(html_err_hook_id));
+
+    // 4. Structured Mattermost AppError surfaces clean message + channel hint without leaking URL.
+    let app_err = backend
+        .execute_integration(
+            "mattermost-send-message-to-channel",
+            "proj-1",
+            &map(json!({
+                "webhook-url": format!("{base}/hooks/{app_err_hook_id}"),
+                "text": "hello",
+                "channel": "missing-chan"
+            })),
+        )
+        .await
+        .err()
+        .ok_or("expected HTTP 404 AppError")?;
+    let app_msg = app_err.to_string();
+    assert!(app_msg.contains("Couldn't find the channel."));
+    assert!(app_msg.contains("town-square"));
+    assert!(!app_msg.contains(app_err_hook_id));
+
+    // 5. Generic webhook provider (Discord) also strips raw HTTP body from error messages.
+    let disc_err = backend
+        .execute_integration(
+            "discord-send-message-to-channel",
+            "proj-1",
+            &map(json!({
+                "webhook-url": format!("{base}/discord-err"),
+                "text": "hello"
+            })),
+        )
+        .await
+        .err()
+        .ok_or("expected Discord HTTP 500 error")?;
+    let disc_msg = disc_err.to_string();
+    assert!(disc_msg.contains("HTTP 500"));
+    assert!(!disc_msg.contains("SENSITIVE_DISCORD_PROXY_BODY"));
+
+    // 6. Transport failure (connection refused on closed port) must NOT leak secret webhook URL.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let closed_port = closed_listener.local_addr()?.port();
+    drop(closed_listener);
+    let closed_secret = "closedport0123456789abcdef";
+    let transport_err = backend
+        .execute_integration(
+            "mattermost-send-message-to-channel",
+            "proj-1",
+            &map(json!({
+                "webhook-url": format!("http://127.0.0.1:{closed_port}/hooks/{closed_secret}"),
+                "text": "hello"
+            })),
+        )
+        .await
+        .err()
+        .ok_or("expected transport error")?;
+    assert!(
+        !transport_err.to_string().contains(closed_secret),
+        "transport error leaked secret webhook ID: {transport_err}"
+    );
+
+    srv.abort();
+    Ok(())
+}
+
+/// Regression for `A5-T6-10`: Connected Slack sends and `request-approval-notify` (`slack`) must
+/// resolve channel names via paginated `conversations.list`, auto-join public channels via
+/// `conversations.join`, skip join for private channels, and auto-join on `not_in_channel` for
+/// direct channel IDs.
+#[tokio::test]
+async fn slack_and_request_approval_resolve_channel_names_and_auto_join() -> TestResult {
+    #[derive(Debug)]
+    struct StaticSlackAuth;
+
+    #[async_trait]
+    impl WorkspaceAuthLoader for StaticSlackAuth {
+        async fn load_auth_token(
+            &self,
+            _project_id: &str,
+            workspace_type: &str,
+        ) -> Result<Option<String>, WorkflowError> {
+            Ok((workspace_type == "Slack").then(|| "xoxb-test-slack-token".to_owned()))
+        }
+    }
+
+    #[derive(Default)]
+    struct SlackMockState {
+        calls: Vec<(String, String)>,
+        joined: Vec<String>,
+        direct_first_not_in_channel: bool,
+    }
+    type SharedState = Arc<Mutex<SlackMockState>>;
+    let state: SharedState = Arc::new(Mutex::new(SlackMockState {
+        direct_first_not_in_channel: true,
+        ..SlackMockState::default()
+    }));
+
+    let router = Router::new()
+        .route(
+            "/api/conversations.list",
+            post(
+                |AxumState(st): AxumState<SharedState>, body: String| async move {
+                    st.lock()
+                        .calls
+                        .push(("conversations.list".to_owned(), body.clone()));
+                    if body.contains("cursor=page2") {
+                        Json(json!({
+                            "ok": true,
+                            "channels": [
+                                { "id": "C999INC", "name": "incidents", "is_private": false },
+                                { "id": "G777PRIV", "name": "sec-private", "is_private": true },
+                                { "id": "C555APPR", "name": "approvals", "is_private": false }
+                            ]
+                        }))
+                    } else {
+                        Json(json!({
+                            "ok": true,
+                            "channels": [
+                                { "id": "C111GEN", "name": "general", "is_private": false }
+                            ],
+                            "response_metadata": { "next_cursor": "page2" }
+                        }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/conversations.join",
+            post(
+                |AxumState(st): AxumState<SharedState>, Json(body): Json<Value>| async move {
+                    let ch = body["channel"].as_str().unwrap_or_default().to_owned();
+                    st.lock()
+                        .calls
+                        .push(("conversations.join".to_owned(), ch.clone()));
+                    st.lock().joined.push(ch.clone());
+                    if ch == "C555APPR" {
+                        // Simulate already_in_channel benign refusal — must fall back cleanly and post!
+                        Json(json!({ "ok": false, "error": "already_in_channel" }))
+                    } else {
+                        Json(json!({ "ok": true }))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/chat.postMessage",
+            post(
+                |AxumState(st): AxumState<SharedState>, Json(body): Json<Value>| async move {
+                    let ch = body["channel"].as_str().unwrap_or_default().to_owned();
+                    let mut g = st.lock();
+                    g.calls.push(("chat.postMessage".to_owned(), ch.clone()));
+                    if ch == "C888DIRECT" && g.direct_first_not_in_channel {
+                        g.direct_first_not_in_channel = false;
+                        return Json(json!({ "ok": false, "error": "not_in_channel" }));
+                    }
+                    Json(json!({ "ok": true, "ts": "1700000001.0001", "channel": ch }))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&state));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(axum::serve(listener, router).into_future());
+
+    let backend = LiveIntegrationBackend::new()
+        .with_slack_client(Arc::new(SlackClient::new(
+            format!("http://{addr}/api"),
+            false,
+        )))
+        .with_workspace_auth_loader(Arc::new(StaticSlackAuth));
+
+    let map = |v: Value| v.as_object().cloned().unwrap_or_default();
+
+    // 1. Public channel by name (`#incidents`) -> paginated list -> join `C999INC` -> post `C999INC`.
+    let pub_res = backend
+        .execute_integration(
+            "slack-send-message-to-channel",
+            "proj-1",
+            &map(json!({ "channel-name": "#incidents", "text": "SEV-1 outage" })),
+        )
+        .await?;
+    assert_eq!(pub_res["channel"], json!("C999INC"));
+    let calls1 = state.lock().calls.clone();
+    assert_eq!(calls1[0].0, "conversations.list");
+    assert_eq!(calls1[1].0, "conversations.list");
+    assert_eq!(
+        calls1[2],
+        ("conversations.join".to_owned(), "C999INC".to_owned())
+    );
+    assert_eq!(
+        calls1[3],
+        ("chat.postMessage".to_owned(), "C999INC".to_owned())
+    );
+
+    // 2. Private channel by name (`sec-private`) -> resolves `G777PRIV`, skips join, posts directly.
+    state.lock().calls.clear();
+    let priv_res = backend
+        .execute_integration(
+            "slack-send-message-to-channel",
+            "proj-1",
+            &map(json!({ "channel-name": "sec-private", "text": "Private alert" })),
+        )
+        .await?;
+    assert_eq!(priv_res["channel"], json!("G777PRIV"));
+    let calls2 = state.lock().calls.clone();
+    assert!(
+        !calls2.iter().any(|(m, _)| m == "conversations.join"),
+        "private channel must not call conversations.join: {calls2:?}"
+    );
+    assert_eq!(
+        calls2.last(),
+        Some(&("chat.postMessage".to_owned(), "G777PRIV".to_owned()))
+    );
+
+    // 3. Direct channel ID `C888DIRECT` receiving `not_in_channel` -> auto-joins & retries post!
+    state.lock().calls.clear();
+    let direct_res = backend
+        .execute_integration(
+            "slack-send-message-to-channel",
+            "proj-1",
+            &map(json!({ "channel-id": "C888DIRECT", "text": "Direct ID post" })),
+        )
+        .await?;
+    assert_eq!(direct_res["channel"], json!("C888DIRECT"));
+    let calls3 = state.lock().calls.clone();
+    assert_eq!(
+        calls3,
+        vec![
+            ("chat.postMessage".to_owned(), "C888DIRECT".to_owned()),
+            ("conversations.join".to_owned(), "C888DIRECT".to_owned()),
+            ("chat.postMessage".to_owned(), "C888DIRECT".to_owned()),
+        ]
+    );
+
+    // 4. RequestApproval notify (`kind: "slack"`) with `#approvals` resolves -> joins (handling
+    //    `already_in_channel` gracefully) -> posts interactive card to `C555APPR`!
+    state.lock().calls.clear();
+    let appr_res = backend
+        .execute_integration(
+            "request-approval-notify",
+            "proj-1",
+            &map(json!({
+                "kind": "slack",
+                "channel": "#approvals",
+                "approvalId": "appr-1",
+                "title": "Approve deploy",
+                "summary": "Deploy v2"
+            })),
+        )
+        .await?;
+    assert_eq!(appr_res["channel"], json!("C555APPR"));
+    let calls4 = state.lock().calls.clone();
+    assert!(calls4.contains(&("conversations.join".to_owned(), "C555APPR".to_owned())));
+    assert_eq!(
+        calls4.last(),
+        Some(&("chat.postMessage".to_owned(), "C555APPR".to_owned()))
+    );
+
+    // 5. Unknown channel name fails cleanly with descriptive BadData error.
+    let missing = backend
+        .execute_integration(
+            "slack-send-message-to-channel",
+            "proj-1",
+            &map(json!({ "channel-name": "#does-not-exist", "text": "hi" })),
+        )
+        .await;
+    assert!(missing.is_err());
+
+    srv.abort();
     Ok(())
 }

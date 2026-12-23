@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::json_tolerant::parse_tolerant_json;
+use crate::principal::RunPrincipal;
 use crate::types::WorkflowError;
 
 /// Maximum input characters (prompt + serialized context) passed to `ai-generate-text`.
@@ -167,6 +168,18 @@ pub struct OnCallPageResult {
 pub trait OnCallPageBackend: Send + Sync + Debug {
     /// Executes the paging operation and returns who was paged / which policies started.
     async fn page(&self, request: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError>;
+
+    /// Executes the paging operation under the workflow run's [`RunPrincipal`].
+    ///
+    /// Defaults to [`Self::page`] so existing implementations keep compiling while callers pass
+    /// the run's principal for RunAs RBAC, billing plan gating, and private-record exclusion.
+    async fn page_with_principal(
+        &self,
+        request: OnCallPageRequest,
+        _principal: Option<&RunPrincipal>,
+    ) -> Result<OnCallPageResult, WorkflowError> {
+        self.page(request).await
+    }
 }
 
 /// Executes any of the four On-Call Page steps (`page-users`, `page-team`, `page-on-call`,
@@ -210,7 +223,7 @@ pub async fn run_on_call_page_step(
     }
 
     let result = match backend {
-        Some(live) => live.page(request).await,
+        Some(live) => live.page_with_principal(request, Some(ctx.principal)).await,
         None => run_page_with_model_store(request, ctx).await,
     };
 
@@ -225,9 +238,9 @@ pub async fn run_on_call_page_step(
                     .iter()
                     .map(|p| {
                         json!({
-                            "userId": p.user_id,
+                            "id": p.user_id,
                             "name": p.name,
-                            "email": p.email,
+                            "email": p.email.clone().unwrap_or_default(),
                         })
                     })
                     .collect();
@@ -523,12 +536,78 @@ fn is_plausible_email(s: &str) -> bool {
         && !s.chars().any(char::is_whitespace)
 }
 
+/// Resolved targets collected before creating any new Alert so invalid/empty target sets
+/// never leave orphan Alert records behind (`A5-T6-03`).
+enum ResolvedPageTargets {
+    Users(Vec<PagedPerson>),
+    TeamMembers(Vec<PagedPerson>),
+    ScheduleResponders(Vec<PagedPerson>),
+    Policies {
+        policy_ids: Vec<String>,
+        lookup_errors: Vec<String>,
+    },
+}
+
+/// Resolved subject metadata passed to policy execution (`page_on_call_policies`).
+struct PageSubject<'a> {
+    alert_id: Option<String>,
+    incident_id: Option<String>,
+    observer_suffix: &'a str,
+    record_label: &'a str,
+}
+
 /// Fallback implementation using `ctx.model_store` so paging steps work in unit tests and
 /// non-escalation-engine deployments.
 async fn run_page_with_model_store(
     request: OnCallPageRequest,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<OnCallPageResult, WorkflowError> {
+    let about_label = match &request.about {
+        OnCallPageAbout::NewAlert { title, .. } => format!("alert \"{title}\""),
+        OnCallPageAbout::Incident { incident_id } => format!("incident {incident_id}"),
+        OnCallPageAbout::Alert { alert_id } => format!("alert {alert_id}"),
+    };
+
+    // 1. Validate/resolve targets FIRST before creating a new Alert (prevents stray Alerts).
+    let resolved = resolve_page_targets_with_model_store(&request, ctx).await?;
+    let empty_reason = match &resolved {
+        ResolvedPageTargets::Users(users) if users.is_empty() => {
+            Some(format!("Nobody was paged about {about_label}."))
+        }
+        ResolvedPageTargets::TeamMembers(users) if users.is_empty() => Some(format!(
+            "Nobody was paged about {about_label}: team(s) had no members."
+        )),
+        ResolvedPageTargets::ScheduleResponders(users) if users.is_empty() => {
+            Some(format!("Nobody is on call right now for {about_label}."))
+        }
+        ResolvedPageTargets::Policies {
+            policy_ids,
+            lookup_errors,
+        } if policy_ids.is_empty() => {
+            if !lookup_errors.is_empty() {
+                Some(lookup_errors.join("; "))
+            } else {
+                Some(format!(
+                    "No on-call policy could be started for {about_label}."
+                ))
+            }
+        }
+        _ => None,
+    };
+    if let Some(reason) = empty_reason {
+        return Ok(OnCallPageResult {
+            succeeded: false,
+            error: Some(reason.clone()),
+            summary: reason,
+            paged_users: Vec::new(),
+            started_policy_ids: Vec::new(),
+            alert_id: None,
+            incident_id: None,
+        });
+    }
+
+    // 2. Resolve existing Incident/Alert (enforcing RunAs RBAC & private-record exclusion) or
+    // create a new Alert only now that targets are validated.
     let (alert_id, incident_id, record_label) = match &request.about {
         OnCallPageAbout::NewAlert {
             title,
@@ -615,6 +694,77 @@ async fn run_page_with_model_store(
         ""
     };
 
+    match resolved {
+        ResolvedPageTargets::Users(paged_users) => {
+            let summary = format!(
+                "Paged {} user(s){observer_suffix} about {record_label}.",
+                paged_users.len()
+            );
+            Ok(OnCallPageResult {
+                succeeded: true,
+                error: None,
+                summary,
+                paged_users,
+                started_policy_ids: Vec::new(),
+                alert_id,
+                incident_id,
+            })
+        }
+        ResolvedPageTargets::TeamMembers(paged_users) => {
+            let summary = format!(
+                "Paged {} team member(s){observer_suffix} about {record_label}.",
+                paged_users.len()
+            );
+            Ok(OnCallPageResult {
+                succeeded: true,
+                error: None,
+                summary,
+                paged_users,
+                started_policy_ids: Vec::new(),
+                alert_id,
+                incident_id,
+            })
+        }
+        ResolvedPageTargets::ScheduleResponders(paged_users) => {
+            let summary = format!(
+                "Paged {} on-call responder(s){observer_suffix} about {record_label}.",
+                paged_users.len()
+            );
+            Ok(OnCallPageResult {
+                succeeded: true,
+                error: None,
+                summary,
+                paged_users,
+                started_policy_ids: Vec::new(),
+                alert_id,
+                incident_id,
+            })
+        }
+        ResolvedPageTargets::Policies {
+            policy_ids,
+            lookup_errors,
+        } => {
+            page_on_call_policies(
+                &request,
+                &policy_ids,
+                lookup_errors,
+                ctx,
+                PageSubject {
+                    alert_id,
+                    incident_id,
+                    observer_suffix,
+                    record_label: &record_label,
+                },
+            )
+            .await
+        }
+    }
+}
+
+async fn resolve_page_targets_with_model_store(
+    request: &OnCallPageRequest,
+    ctx: &mut ComponentRunContext<'_>,
+) -> Result<ResolvedPageTargets, WorkflowError> {
     match request.target_kind {
         PageTargetKind::Users => {
             let resolved_ids = ctx
@@ -625,7 +775,7 @@ async fn run_page_with_model_store(
                     &request.target_emails,
                 )
                 .await?;
-            let paged_users: Vec<PagedPerson> = resolved_ids
+            let paged_users = resolved_ids
                 .into_iter()
                 .map(|uid| PagedPerson {
                     name: uid.clone(),
@@ -633,24 +783,7 @@ async fn run_page_with_model_store(
                     email: None,
                 })
                 .collect();
-            let succeeded = !paged_users.is_empty();
-            let summary = if succeeded {
-                format!(
-                    "Paged {} user(s){observer_suffix} about {record_label}.",
-                    paged_users.len()
-                )
-            } else {
-                format!("Nobody was paged about {record_label}.")
-            };
-            Ok(OnCallPageResult {
-                succeeded,
-                error: (!succeeded).then(|| summary.clone()),
-                summary,
-                paged_users,
-                started_policy_ids: Vec::new(),
-                alert_id,
-                incident_id,
-            })
+            Ok(ResolvedPageTargets::Users(paged_users))
         }
         PageTargetKind::Teams => {
             let mut user_ids = Vec::new();
@@ -671,7 +804,7 @@ async fn run_page_with_model_store(
                     }
                 }
             }
-            let paged_users: Vec<PagedPerson> = user_ids
+            let paged_users = user_ids
                 .into_iter()
                 .map(|uid| PagedPerson {
                     name: uid.clone(),
@@ -679,24 +812,7 @@ async fn run_page_with_model_store(
                     email: None,
                 })
                 .collect();
-            let succeeded = !paged_users.is_empty();
-            let summary = if succeeded {
-                format!(
-                    "Paged {} team member(s){observer_suffix} about {record_label}.",
-                    paged_users.len()
-                )
-            } else {
-                format!("Nobody was paged about {record_label}: team(s) had no members.")
-            };
-            Ok(OnCallPageResult {
-                succeeded,
-                error: (!succeeded).then(|| summary.clone()),
-                summary,
-                paged_users,
-                started_policy_ids: Vec::new(),
-                alert_id,
-                incident_id,
-            })
+            Ok(ResolvedPageTargets::TeamMembers(paged_users))
         }
         PageTargetKind::OnCallSchedules => {
             let mut user_ids = Vec::new();
@@ -726,7 +842,7 @@ async fn run_page_with_model_store(
                     }
                 }
             }
-            let paged_users: Vec<PagedPerson> = user_ids
+            let paged_users = user_ids
                 .into_iter()
                 .map(|uid| PagedPerson {
                     name: uid.clone(),
@@ -734,68 +850,51 @@ async fn run_page_with_model_store(
                     email: None,
                 })
                 .collect();
-            let succeeded = !paged_users.is_empty();
-            let summary = if succeeded {
-                format!(
-                    "Paged {} on-call responder(s){observer_suffix} about {record_label}.",
-                    paged_users.len()
-                )
-            } else {
-                format!("Nobody is on call right now for {record_label}.")
-            };
-            Ok(OnCallPageResult {
-                succeeded,
-                error: (!succeeded).then(|| summary.clone()),
-                summary,
-                paged_users,
-                started_policy_ids: Vec::new(),
-                alert_id,
-                incident_id,
-            })
+            Ok(ResolvedPageTargets::ScheduleResponders(paged_users))
         }
         PageTargetKind::OnCallPolicies => {
-            page_on_call_policies(
-                &request,
-                ctx,
-                alert_id,
-                incident_id,
-                observer_suffix,
-                &record_label,
-            )
-            .await
+            let mut policy_ids = Vec::new();
+            let mut lookup_errors = Vec::new();
+            for policy_id in &request.target_ids {
+                let mut q = Map::new();
+                q.insert("_id".to_string(), Value::String(policy_id.clone()));
+                match ctx
+                    .model_store
+                    .find_many("OnCallDutyPolicy", ctx.principal, &q, None, 1)
+                    .await
+                {
+                    Ok(rows) if !rows.is_empty() => policy_ids.push(policy_id.clone()),
+                    Ok(_) => {}
+                    Err(err) => {
+                        let msg = format!("Failed to look up on-call policy {policy_id}: {err}");
+                        ctx.logs.push(msg.clone());
+                        lookup_errors.push(msg);
+                    }
+                }
+            }
+            Ok(ResolvedPageTargets::Policies {
+                policy_ids,
+                lookup_errors,
+            })
         }
     }
 }
 
 async fn page_on_call_policies(
     request: &OnCallPageRequest,
+    policy_ids: &[String],
+    mut errors: Vec<String>,
     ctx: &mut ComponentRunContext<'_>,
-    alert_id: Option<String>,
-    incident_id: Option<String>,
-    observer_suffix: &str,
-    record_label: &str,
+    subject: PageSubject<'_>,
 ) -> Result<OnCallPageResult, WorkflowError> {
+    let PageSubject {
+        alert_id,
+        incident_id,
+        observer_suffix,
+        record_label,
+    } = subject;
     let mut started_ids = Vec::new();
-    let mut errors = Vec::new();
-    for policy_id in &request.target_ids {
-        let mut q = Map::new();
-        q.insert("_id".to_string(), Value::String(policy_id.clone()));
-        let found = match ctx
-            .model_store
-            .find_many("OnCallDutyPolicy", ctx.principal, &q, None, 1)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(err) => {
-                let msg = format!("Failed to look up on-call policy {policy_id}: {err}");
-                ctx.logs.push(msg.clone());
-                errors.push(msg);
-                continue;
-            }
-        };
-        if found.is_empty() {
-            continue;
-        }
+    for policy_id in policy_ids {
         let mut log_data = Map::new();
         log_data.insert(
             "projectId".to_string(),
@@ -1322,6 +1421,18 @@ pub trait AiTextBackend: Send + Sync + Debug {
         &self,
         request: AiGenerateTextRequest,
     ) -> Result<AiGenerateTextResult, WorkflowError>;
+
+    /// Runs AI generation for `request` under the workflow run's [`RunPrincipal`].
+    ///
+    /// Defaults to [`Self::generate`] so existing implementations keep compiling while callers
+    /// pass the run's principal for RunAs RBAC and plan gating.
+    async fn generate_with_principal(
+        &self,
+        request: AiGenerateTextRequest,
+        _principal: Option<&RunPrincipal>,
+    ) -> Result<AiGenerateTextResult, WorkflowError> {
+        self.generate(request).await
+    }
 }
 
 /// Runs `ai-generate-text`.
@@ -1500,7 +1611,10 @@ pub async fn run_ai_generate_text(
         timeout_ms: ctx.remaining_workflow_ms.saturating_sub(2_000).max(5_000),
     };
 
-    match ai_backend.generate(req).await {
+    match ai_backend
+        .generate_with_principal(req, Some(ctx.principal))
+        .await
+    {
         Ok(res) => {
             let structured = if let Some(ref schema) = output_schema {
                 let parsed = match res.structured_output {
@@ -1674,327 +1788,4 @@ fn validate_basic_json_schema(value: &Value, schema: &Value) -> Result<(), Strin
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::components::BaseModelStore;
-    use crate::principal::RunPrincipal;
-    use crate::test_step_context::StepHarness;
-    use std::sync::Arc;
-
-    #[derive(Debug)]
-    struct MockAi;
-
-    #[async_trait]
-    impl AiTextBackend for MockAi {
-        async fn generate(
-            &self,
-            _request: AiGenerateTextRequest,
-        ) -> Result<AiGenerateTextResult, WorkflowError> {
-            Ok(AiGenerateTextResult {
-                content: "```json\n{\"action\":\"escalate\"}\n```".to_string(),
-                structured_output: None,
-                provider_name: "OpenAI".to_string(),
-                model_name: "gpt-4o-mini".to_string(),
-                total_tokens: 120,
-                completion_tokens: 20,
-                tool_calls: 0,
-                steps_used: 1,
-                llm_log_id: "log-1".to_string(),
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn page_users_and_policy_steps_work_with_fallback_store() {
-        let mut harness = StepHarness::new();
-        let user_id = Uuid::new_v4().to_string();
-        let policy_id = Uuid::new_v4().to_string();
-        harness.models.seed_record(
-            "OnCallDutyPolicy",
-            "proj-1",
-            &policy_id,
-            json!({ "_id": policy_id, "projectId": "proj-1", "name": "Primary" })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            false,
-        );
-
-        let user_args = json!({
-            "users": [user_id],
-            "about": "new-alert",
-            "title": "High latency"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let u_out = run_on_call_page_step("page-users", &user_args, None, &mut harness.context())
-            .await
-            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-        assert_eq!(u_out.execute_port, "success");
-        assert!(u_out.return_values["alert-id"].is_string());
-
-        let policy_args = json!({
-            "on-call-policies": [policy_id],
-            "about": "new-alert",
-            "title": "DB down"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let p_out = run_on_call_page_step(
-            "page-on-call-policy",
-            &policy_args,
-            None,
-            &mut harness.context(),
-        )
-        .await
-        .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-        assert_eq!(p_out.execute_port, "success");
-        assert!(p_out.return_values["summary"]
-            .as_str()
-            .is_some_and(|s| s.contains("Started 1 on-call policy")));
-    }
-
-    #[tokio::test]
-    async fn page_observers_rejected_for_new_alert() {
-        let mut harness = StepHarness::new();
-        let user_id = Uuid::new_v4().to_string();
-        let args = json!({
-            "users": [user_id],
-            "about": "new-alert",
-            "title": "Test",
-            "page-as": "Observers"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let res = run_on_call_page_step("page-users", &args, None, &mut harness.context()).await;
-        assert!(res.is_err());
-    }
-
-    #[tokio::test]
-    async fn runbook_run_queues_execution_on_out_port() {
-        let mut harness = StepHarness::new();
-        let rb_id = Uuid::new_v4().to_string();
-        let empty_rb_id = Uuid::new_v4().to_string();
-        harness.models.seed_record(
-            "Runbook",
-            "proj-1",
-            &rb_id,
-            json!({
-                "_id": rb_id,
-                "projectId": "proj-1",
-                "name": "Restart API",
-                "isEnabled": true,
-                "steps": [
-                    { "id": "s1", "type": "Manual", "title": "Confirm restart", "order": 1 }
-                ]
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-            false,
-        );
-        harness.models.seed_record(
-            "Runbook",
-            "proj-1",
-            &empty_rb_id,
-            json!({ "_id": empty_rb_id, "projectId": "proj-1", "isEnabled": true, "steps": [] })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            false,
-        );
-        let args = json!({
-            "runbookId": rb_id,
-            "inputs": "{ env: 'prod', }"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let out = run_runbook_step(&args, None, &mut harness.context())
-            .await
-            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-        assert_eq!(out.execute_port, "out");
-        assert_eq!(out.return_values["status"], json!("Scheduled"));
-
-        let exec_id = out.return_values["runbookExecutionId"]
-            .as_str()
-            .unwrap_or_default();
-        let models = Arc::clone(&harness.models);
-        let exec_rows = models
-            .find_many(
-                "RunbookExecution",
-                harness.context().principal,
-                &json!({ "_id": exec_id })
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-                None,
-                1,
-            )
-            .await
-            .unwrap_or_default();
-        let exec = exec_rows.first();
-        assert!(exec
-            .as_ref()
-            .and_then(|r| r.get("stepExecutions"))
-            .and_then(Value::as_array)
-            .is_some_and(|steps| steps.len() == 1 && steps[0]["status"] == json!("Pending")));
-        assert_eq!(
-            exec.as_ref().and_then(|r| r.get("requeueCount")),
-            Some(&json!(0))
-        );
-
-        let empty_args = json!({ "runbookId": empty_rb_id })
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        let empty_out = run_runbook_step(&empty_args, None, &mut harness.context())
-            .await
-            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-        assert_eq!(empty_out.execute_port, "error");
-    }
-
-    #[tokio::test]
-    async fn ai_generate_text_strips_base64_and_parses_structured_output() {
-        let mut harness = StepHarness::new();
-        let args = json!({
-            "prompt": "Decide action for ![](data:image/png;base64,AAAAABBBBBCCCCC)",
-            "output-schema": {
-                "type": "object",
-                "required": ["action"]
-            }
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let out = run_ai_generate_text(&args, Some(&MockAi), &mut harness.context())
-            .await
-            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-        assert_eq!(out.execute_port, "success");
-        assert_eq!(
-            out.return_values["structured-output"],
-            json!({ "action": "escalate" })
-        );
-        assert_eq!(out.return_values["provider"], json!("OpenAI"));
-    }
-
-    /// Regression for A4-T8-13 [ou-workflow]: `run_page_with_model_store` (`OnCallPolicies`)
-    /// must NOT swallow `create_one("OnCallDutyPolicyExecutionLog")` errors or claim the policy
-    /// was started when creation fails.
-    #[tokio::test]
-    async fn page_on_call_policy_surfaces_create_one_error_without_pushing_started_id() {
-        #[derive(Debug)]
-        struct FailingCreatePolicyStore {
-            policy_id: String,
-            project_id: String,
-        }
-
-        #[async_trait]
-        impl BaseModelStore for FailingCreatePolicyStore {
-            async fn is_private_record(&self, _table_name: &str, _record_id: &str) -> bool {
-                false
-            }
-            async fn create_one(
-                &self,
-                table_name: &str,
-                _principal: &RunPrincipal,
-                _data: Map<String, Value>,
-            ) -> Result<Value, WorkflowError> {
-                if table_name == "OnCallDutyPolicyExecutionLog" {
-                    return Err(WorkflowError::NotAuthorized(
-                        "Missing CreateOnCallDutyPolicyExecutionLog permission".to_string(),
-                    ));
-                }
-                Ok(json!({ "_id": Uuid::new_v4().to_string() }))
-            }
-            async fn find_many(
-                &self,
-                table_name: &str,
-                _principal: &RunPrincipal,
-                _query: &Map<String, Value>,
-                _select: Option<&Map<String, Value>>,
-                _limit: usize,
-            ) -> Result<Vec<Value>, WorkflowError> {
-                if table_name == "OnCallDutyPolicy" {
-                    return Ok(vec![json!({
-                        "_id": self.policy_id,
-                        "projectId": self.project_id,
-                        "name": "Primary On-Call"
-                    })]);
-                }
-                Ok(Vec::new())
-            }
-            async fn update_many(
-                &self,
-                _table_name: &str,
-                _principal: &RunPrincipal,
-                _query: &Map<String, Value>,
-                _data: &Map<String, Value>,
-                _limit: usize,
-            ) -> Result<Vec<Value>, WorkflowError> {
-                Ok(Vec::new())
-            }
-            async fn delete_many(
-                &self,
-                _table_name: &str,
-                _principal: &RunPrincipal,
-                _query: &Map<String, Value>,
-                _limit: usize,
-            ) -> Result<usize, WorkflowError> {
-                Ok(0)
-            }
-        }
-
-        let mut harness = StepHarness::new();
-        let policy_id = Uuid::new_v4().to_string();
-        let failing_store: Arc<dyn BaseModelStore> = Arc::new(FailingCreatePolicyStore {
-            policy_id: policy_id.clone(),
-            project_id: harness.principal.project_id.clone(),
-        });
-        let args = json!({
-            "on-call-policies": [policy_id],
-            "about": "new-alert",
-            "title": "SEV-1",
-            "message": "Wake primary"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let mut ctx = harness.context();
-        ctx.model_store = failing_store;
-        let out = run_on_call_page_step("page-on-call-policy", &args, None, &mut ctx)
-            .await
-            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "error": e.to_string() })));
-        assert_eq!(out.execute_port, "error");
-        let err_text = out.return_values["error"].as_str().unwrap_or_default();
-        assert!(
-            err_text.contains("Missing CreateOnCallDutyPolicyExecutionLog permission"),
-            "expected surfaced create_one error, got: {err_text}"
-        );
-
-        let direct_req = OnCallPageRequest {
-            project_id: ctx.project_id.to_string(),
-            workflow_id: "wf-1".to_string(),
-            target_kind: PageTargetKind::OnCallPolicies,
-            target_ids: vec![policy_id],
-            target_emails: Vec::new(),
-            unreadable_targets: Vec::new(),
-            about: OnCallPageAbout::NewAlert {
-                title: "SEV-1".to_string(),
-                message: Some("Wake primary".to_string()),
-                alert_severity: None,
-            },
-            page_as: OnCallPageAs::Responders,
-        };
-        let direct = run_page_with_model_store(direct_req, &mut ctx).await;
-        assert!(matches!(
-            direct,
-            Ok(ref r) if !r.succeeded
-                && r.started_policy_ids.is_empty()
-                && r.error.as_deref().is_some_and(|e| e.contains("Missing CreateOnCallDutyPolicyExecutionLog permission"))
-        ));
-    }
-}
+mod tests;

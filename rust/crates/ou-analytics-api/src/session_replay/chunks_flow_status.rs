@@ -17,7 +17,14 @@ pub(crate) async fn rum_replay_chunks(
     )
     .await?;
 
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_PAYLOAD_PERMISSIONS) {
+    let payload_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+    )
+    .await?;
+    if payload_scope.is_denied() {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to view session replay recordings.".into(),
         ));
@@ -60,8 +67,17 @@ pub(crate) async fn rum_replay_chunks(
     chunk_indexes.sort_unstable();
 
     let requested_app_id = read_optional_uuid(&body, "rumApplicationId")?;
+    if let Some(ref app_id) = requested_app_id {
+        if !payload_scope.allows_app(app_id) {
+            return Err(AnalyticsApiError::NotAuthorized(
+                "You do not have permission to view session replay recordings for this application."
+                    .into(),
+            ));
+        }
+    }
     let requested_apps = requested_app_id.as_ref().map(|id| vec![id.clone()]);
-    let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
+    let base_app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
+    let app_filter = payload_scope.narrow_service_filter(&base_app_filter);
 
     // Resolve authorized application from RumSessionV1.
     let mut hdr_stmt = Statement::from_sql("SELECT rumApplicationId FROM ");
@@ -99,6 +115,12 @@ pub(crate) async fn rum_replay_chunks(
         .map(ToString::to_string)
         .or(requested_app_id)
         .unwrap_or_default();
+    if !payload_scope.allows_app(&resolved_app_id) {
+        return Err(AnalyticsApiError::NotAuthorized(
+            "You do not have permission to view session replay recordings for this application."
+                .into(),
+        ));
+    }
 
     let stmt = build_replay_chunks_statement(
         state.client.database(),
@@ -264,7 +286,14 @@ pub(crate) async fn rum_replay_heartbeat(
     )
     .await?;
 
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_PAYLOAD_PERMISSIONS) {
+    let payload_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+    )
+    .await?;
+    if payload_scope.is_denied() {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to update session replay playback audit logs.".into(),
         ));
@@ -290,6 +319,30 @@ pub(crate) async fn rum_replay_heartbeat(
         .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
     let view_uuid = Uuid::parse_str(&view_id_str)
         .map_err(|_| AnalyticsApiError::BadData("viewId must be a valid UUID".into()))?;
+
+    let view_app_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rumApplicationId"::text
+           FROM "RumSessionReplayView"
+           WHERE _id = $1
+             AND "projectId" = $2
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(view_uuid)
+    .bind(project_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AnalyticsApiError::Internal(format!("RumSessionReplayView lookup failed: {e}")))?;
+
+    let Some(view_app_id) = view_app_id else {
+        return Err(AnalyticsApiError::NotFound(
+            "Session replay view not found.".into(),
+        ));
+    };
+    if !payload_scope.allows_app(&view_app_id) {
+        return Err(AnalyticsApiError::NotAuthorized(
+            "You do not have permission to update session replay playback audit logs for this application.".into(),
+        ));
+    }
 
     let caller_user_uuid = caller
         .user_id
@@ -401,8 +454,22 @@ pub(crate) async fn rum_replay_user_flow(
         .map(|v| (v as usize).clamp(1, USER_FLOW_MAX_SESSIONS))
         .unwrap_or(USER_FLOW_DEFAULT_MAX_SESSIONS);
 
-    let include_identity = caller_holds_any_unblocked(&caller, SESSION_REPLAY_IDENTITY_PERMISSIONS);
-    let scope_filter = parse_flow_scope(&state, &project_id, &body, include_identity)?;
+    let identity_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_IDENTITY_PERMISSIONS,
+    )
+    .await?;
+    let can_filter_identity = match &requested_apps {
+        Some(apps) if !apps.is_empty() => apps.iter().any(|app| identity_scope.allows_app(app)),
+        _ => identity_scope.has_any_allowed_app(),
+    };
+    let scope_filter = parse_flow_scope(&state, &project_id, &body, can_filter_identity)?;
+    let effective_app_filter = match &scope_filter {
+        FlowScope::User(_) => identity_scope.narrow_service_filter(&app_filter),
+        _ => app_filter,
+    };
 
     let append_window_and_apps = |stmt: &mut Statement| {
         stmt.push_sql(".RumSessionV1 WHERE projectId = ");
@@ -412,7 +479,7 @@ pub(crate) async fn rum_replay_user_flow(
         stmt.push_sql(" AND startTime <= ");
         stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
         stmt.push_sql(" AND retentionDate >= now()");
-        app_filter.append_to_statement(stmt, "primaryEntityId");
+        effective_app_filter.append_to_statement(stmt, "primaryEntityId");
         if let Some(ref apps) = requested_apps {
             if apps.len() == 1 {
                 stmt.push_sql(" AND rumApplicationId = ");
@@ -463,6 +530,7 @@ pub(crate) async fn rum_replay_user_flow(
     let mut hdr_stmt = Statement::from_sql(
         "SELECT \
          sessionId AS flowSessionId, \
+         argMax(rumApplicationId, version) AS flowRumApplicationId, \
          toFloat64(toUnixTimestamp64Milli(argMax(startTime, version))) AS flowStartUnixMs, \
          argMax(durationMs, version) AS flowDurationMs, \
          argMax(deviceType, version) AS flowDeviceType, \
@@ -478,7 +546,7 @@ pub(crate) async fn rum_replay_user_flow(
          argMax(chunkCount, version) AS flowChunkCount, \
          argMax(sealedReason, version) AS flowSealedReason",
     );
-    if include_identity {
+    if identity_scope.has_any_allowed_app() {
         hdr_stmt.push_sql(", argMax(identifiedUserLabel, version) AS flowIdentifiedUserLabel");
     }
     hdr_stmt.push_sql(" FROM ");
@@ -509,8 +577,12 @@ pub(crate) async fn rum_replay_user_flow(
         fetch_user_flow_chunks(&state, &project_id, requested_apps.as_deref(), &session_ids)
             .await?;
 
-    let (page_dict, sessions_out, scope_dto) =
-        assemble_user_flow_journeys(&hdr_rows, chunks_by_session, scope_filter, include_identity);
+    let (page_dict, sessions_out, scope_dto) = assemble_user_flow_journeys(
+        &hdr_rows,
+        chunks_by_session,
+        scope_filter,
+        &identity_scope,
+    );
 
     let effective_window_count = sessions_in_window.max(sessions_out.len());
     let is_sampled = effective_window_count > sessions_out.len();
@@ -660,7 +732,7 @@ fn assemble_user_flow_journeys(
     hdr_rows: &[Value],
     mut chunks_by_session: HashMap<String, Vec<FlowChunk>>,
     scope_filter: FlowScope,
-    include_identity: bool,
+    identity_scope: &RumPermissionScope,
 ) -> (Vec<String>, Vec<Value>, Value) {
     let mut page_dict: Vec<String> = Vec::new();
     let mut page_index_map: HashMap<String, usize> = HashMap::new();
@@ -679,6 +751,7 @@ fn assemble_user_flow_journeys(
     let mut scope_user_key = String::new();
     let mut scope_visitor_id = String::new();
     let mut scope_label = String::new();
+    let mut scope_has_identity = identity_scope.allows_any_project_wide();
 
     for hrow in hdr_rows {
         let Some(obj) = hrow.as_object() else {
@@ -688,13 +761,18 @@ fn assemble_user_flow_journeys(
         if sid.is_empty() {
             continue;
         }
+        let row_app_id = json_str(obj, "flowRumApplicationId");
+        let row_has_identity = identity_scope.allows_app(&row_app_id);
+        if row_has_identity {
+            scope_has_identity = true;
+        }
         if scope_user_key.is_empty() {
             scope_user_key = json_str(obj, "flowIdentifiedUserKey");
         }
         if scope_visitor_id.is_empty() {
             scope_visitor_id = json_str(obj, "flowVisitorId");
         }
-        if include_identity && scope_label.is_empty() {
+        if row_has_identity && scope_label.is_empty() {
             scope_label = json_str(obj, "flowIdentifiedUserLabel");
         }
 
@@ -814,6 +892,7 @@ fn assemble_user_flow_journeys(
         sessions_out.push(sess_json);
     }
 
+    let include_identity = scope_has_identity;
     let scope_dto = match scope_filter {
         FlowScope::All => Value::Null,
         FlowScope::Session(sid) => {
@@ -1585,7 +1664,15 @@ pub(crate) async fn rum_replay_users(
         .unwrap_or(50)
         .clamp(1, 200);
 
-    let include_identity = caller_holds_any_unblocked(&caller, SESSION_REPLAY_IDENTITY_PERMISSIONS);
+    let identity_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_IDENTITY_PERMISSIONS,
+    )
+    .await?;
+    let project_wide_identity = identity_scope.allows_any_project_wide();
+    let scoped_identity = !project_wide_identity && identity_scope.has_any_allowed_app();
 
     let cursor: Option<(i64, String)> = match body.get("cursor") {
         None | Some(Value::Null) => None,
@@ -1618,15 +1705,13 @@ pub(crate) async fn rum_replay_users(
         }
     };
 
-    let identity_inner = if include_identity {
-        ", argMax(identifiedUserLabel, version) AS sIdentifiedUserLabel, \
-         argMax(identifiedUserTraits, version) AS sIdentifiedUserTraits"
-    } else {
-        ""
-    };
-    let identity_outer = if include_identity {
+    let identity_outer = if project_wide_identity {
         ", argMax(sIdentifiedUserLabel, sStartTime) AS uLabel, \
          argMax(sIdentifiedUserTraits, sStartTime) AS uTraits"
+    } else if scoped_identity {
+        ", argMaxIf(sIdentifiedUserLabel, sStartTime, sHasIdentityAccess = 1) AS uLabel, \
+         argMaxIf(sIdentifiedUserTraits, sStartTime, sHasIdentityAccess = 1) AS uTraits, \
+         max(sHasIdentityAccess) AS uHasIdentityAccess"
     } else {
         ""
     };
@@ -1676,10 +1761,25 @@ pub(crate) async fn rum_replay_users(
              argMax(deviceType, version) AS sDeviceType, \
              argMax(countryCode, version) AS sCountryCode, \
              argMax(identifiedUserKey, version) AS sIdentifiedUserKey, \
-             argMax(visitorId, version) AS sVisitorId \
-             {identity_inner} \
-           FROM "
+             argMax(visitorId, version) AS sVisitorId"
     ));
+    if project_wide_identity {
+        stmt.push_sql(
+            ", argMax(identifiedUserLabel, version) AS sIdentifiedUserLabel, \
+             argMax(identifiedUserTraits, version) AS sIdentifiedUserTraits",
+        );
+    } else if scoped_identity {
+        stmt.push_sql(", argMax(if(");
+        identity_scope.append_app_allowed_sql_expr(&mut stmt);
+        stmt.push_sql(", identifiedUserLabel, ''), version) AS sIdentifiedUserLabel, argMax(if(");
+        identity_scope.append_app_allowed_sql_expr(&mut stmt);
+        stmt.push_sql(
+            ", identifiedUserTraits, CAST(map(), 'Map(String, String)')), version) AS sIdentifiedUserTraits, max(toUInt8(",
+        );
+        identity_scope.append_app_allowed_sql_expr(&mut stmt);
+        stmt.push_sql(")) AS sHasIdentityAccess");
+    }
+    stmt.push_sql(" FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".RumSessionV1 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
@@ -1755,7 +1855,9 @@ pub(crate) async fn rum_replay_users(
             "deviceType": json_str(obj, "uDeviceType"),
             "countryCode": json_str(obj, "uCountryCode"),
         });
-        if include_identity {
+        let row_include_identity = project_wide_identity
+            || (scoped_identity && json_i64(obj, "uHasIdentityAccess") > 0);
+        if row_include_identity {
             if let Some(m) = u.as_object_mut() {
                 m.insert(
                     "identifiedUserLabel".to_string(),

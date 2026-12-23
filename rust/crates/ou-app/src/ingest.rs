@@ -156,9 +156,32 @@ impl ReplayValkey for CacheReplayValkey {
             .map_err(|err| ValkeyError(err.to_string()))
     }
 
-    /// The only set asked about is a project's erased sessions, and an erasure waits for a Valkey
-    /// to mark them in: without one, none is erased.
-    async fn is_member(&self, _key: &str, _member: &str) -> Result<bool, ValkeyError> {
+    /// Checks zero-Valkey erasure tombstones stored in [`AppCache`] by
+    /// `write_erasure_tombstones_with_cache`: first the per-member key
+    /// `{key}:{member}`, then the JSON-array fallback at `key`.
+    async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError> {
+        let member_key = format!("{key}:{member}");
+        if self
+            .cache
+            .get(&member_key)
+            .await
+            .map_err(|err| ValkeyError(err.to_string()))?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        if let Some(raw) = self
+            .cache
+            .get(key)
+            .await
+            .map_err(|err| ValkeyError(err.to_string()))?
+        {
+            if let Ok(members) = serde_json::from_str::<Vec<String>>(&raw) {
+                if members.iter().any(|m| m == member) {
+                    return Ok(true);
+                }
+            }
+        }
         Ok(false)
     }
 
@@ -2037,6 +2060,56 @@ mod tests {
                 )
                 .await;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cache_replay_valkey_is_member_checks_per_member_and_json_array_erasure_tombstones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let local = Arc::new(LocalCacheBackend::new(128));
+        let app_cache = Arc::new(AppCache::Local(local));
+        let replay = CacheReplayValkey {
+            cache: Arc::clone(&app_cache),
+            charging: tokio::sync::Mutex::new(()),
+        };
+        let key = "rum:erased:project-1";
+
+        // 1. Empty cache -> not a member.
+        assert!(!replay.is_member(key, "sess-1").await?);
+
+        // 2. Per-member key `{key}:{member}` (matching `add_members` and
+        //    `write_erasure_tombstones_with_cache`).
+        let added = replay
+            .add_members(key, &["sess-1".to_string(), "sess-2".to_string()], 300)
+            .await?;
+        assert_eq!(added, vec![true, true]);
+        assert!(replay.is_member(key, "sess-1").await?);
+        assert!(replay.is_member(key, "sess-2").await?);
+        assert!(!replay.is_member(key, "sess-3").await?);
+
+        // 3. JSON-array fallback at `key` (when only the set JSON key is populated).
+        let json_key = "rum:erased:project-2";
+        app_cache
+            .set(
+                json_key,
+                serde_json::to_string(&vec!["sess-a", "sess-b"])?,
+                Duration::from_secs(300),
+            )
+            .await?;
+        assert!(replay.is_member(json_key, "sess-a").await?);
+        assert!(replay.is_member(json_key, "sess-b").await?);
+        assert!(!replay.is_member(json_key, "sess-c").await?);
+
+        // 4. Malformed JSON at `key` fails safely to `false`.
+        let bad_key = "rum:erased:project-3";
+        app_cache
+            .set(
+                bad_key,
+                "{not-an-array".to_string(),
+                Duration::from_secs(300),
+            )
+            .await?;
+        assert!(!replay.is_member(bad_key, "sess-x").await?);
         Ok(())
     }
 }

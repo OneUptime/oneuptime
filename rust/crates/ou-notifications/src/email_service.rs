@@ -73,6 +73,7 @@ use crate::email_settings::{js_text, js_truthy, posted_email_server, posts_email
 use crate::email_store::EmailStore;
 use crate::email_templates::{
     record_link, render_email, EmailBranding, EmailEnvelope, EmailRenderError, EmailRenderSettings,
+    RenderedEmail,
 };
 use crate::handlebars::is_js_space;
 use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
@@ -81,8 +82,8 @@ use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SER
 /// nodemailer pool `maxConnections = 100`, `#14452` Finding 6).
 const MAX_SMTP_CONCURRENT_CONNECTIONS: usize = 100;
 
-/// How long Enterprise branding loaded from `GlobalConfig` is cached in memory.
-const BRANDING_CACHE_TTL: Duration = Duration::from_secs(60);
+/// How long Enterprise branding loaded from `GlobalConfig` is cached in memory (matches Node 30s TTL).
+const BRANDING_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Concurrency-pooled wrapper around [`SmtpTransport`] enforcing bounded parallel
 /// SMTP sessions per `(host, port, username)` config key (`#14452` Finding 6).
@@ -682,6 +683,7 @@ struct CachedBranding {
     branding: Option<EmailBranding>,
     support_email: Option<String>,
     help_and_support_active: bool,
+    white_label_active: bool,
 }
 
 /// The template the server's test email is rendered with (`SMTPTest.hbs`).
@@ -801,9 +803,11 @@ impl MailService {
             return self.render_settings.clone();
         }
         let help_active = self.store.is_help_and_support_active();
+        let white_label_active = self.store.is_white_label_active();
         if let Some(cached) = self.branding_cache.lock().clone() {
             if cached.fetched_at.elapsed() < BRANDING_CACHE_TTL
                 && cached.help_and_support_active == help_active
+                && cached.white_label_active == white_label_active
             {
                 return EmailRenderSettings {
                     branding: cached.branding,
@@ -826,6 +830,7 @@ impl MailService {
             branding: branding.clone(),
             support_email: support_email.clone(),
             help_and_support_active: help_active,
+            white_label_active,
         });
         EmailRenderSettings {
             branding,
@@ -836,6 +841,16 @@ impl MailService {
                 .or(support_email),
             ..self.render_settings.clone()
         }
+    }
+
+    /// Renders `envelope` using this mailer's effective Enterprise branding and support
+    /// settings (Node's `MailService.render`), without sending an email (`A5-T3-10`).
+    pub async fn render(
+        &self,
+        envelope: &EmailEnvelope,
+    ) -> Result<RenderedEmail, EmailRenderError> {
+        let render_settings = self.effective_render_settings().await;
+        render_email(envelope, &render_settings, true)
     }
 
     /// The server's own email settings, read as a send reads them: the `GLOBAL_EMAIL_`

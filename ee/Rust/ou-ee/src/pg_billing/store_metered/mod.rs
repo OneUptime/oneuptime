@@ -20,10 +20,15 @@ use ou_runtime::app_metrics::access::{
     count_billing_metered_report, count_billing_metered_report_pass_started,
     record_billing_metered_report_pass_finished, set_billing_metered_report_pass_projects_left,
 };
-use ou_telemetry_jobs::telemetry_usage::billed::UsageProduct;
-use ou_telemetry_jobs::telemetry_usage::staging::{UsageCost, UsageStaging};
+use ou_telemetry_jobs::telemetry_usage::billed::{
+    UsageProduct, UsageTable, EXCEPTION_TABLE, LOG_TABLE, METRIC_TABLE, PROFILE_SAMPLE_TABLE,
+    PROFILE_TABLE, RUM_SESSION_TABLE, SECURITY_EVENT_TABLE, SPAN_TABLE,
+};
+use ou_telemetry_jobs::telemetry_usage::staging::{
+    staging_window_days, start_of_day, UsageCost, UsageStaging,
+};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -663,6 +668,7 @@ impl PgBillingStore {
             billing_service,
             payg,
             None,
+            None,
             now,
         )
         .await
@@ -674,6 +680,7 @@ impl PgBillingStore {
         billing_service: &BillingService,
         payg: &PgPayAsYouGoService,
         pacer: Option<&PaymentProviderWritePacer>,
+        preauthorized: Option<Option<&LiveUsageAuthorization>>,
         now: DateTime<Utc>,
     ) -> Result<u64, String> {
         let Some(provider) = billing_service.provider_if_enabled() else {
@@ -713,41 +720,65 @@ impl PgBillingStore {
             .await
             .map_err(billing_err_str)?;
 
-            let metered_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                r#"SELECT "paymentProviderMeteredSubscriptionId", "billingMarketplace"
-                   FROM "Project"
-                   WHERE _id = $1 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(pid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(billing_err_str)?;
+            let metered_row: Option<(Option<String>, Option<String>, Option<i32>)> =
+                sqlx::query_as(
+                    r#"SELECT "paymentProviderMeteredSubscriptionId", "billingMarketplace",
+                              "paymentProviderActiveMonitorsCount"
+                       FROM "Project"
+                       WHERE _id = $1 AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(pid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(billing_err_str)?;
 
-            let metered_sub = metered_row
-                .and_then(|(sub_id, marketplace)| marketplace.is_none().then_some(sub_id).flatten())
-                .filter(|s| !s.is_empty());
-            if let Some(metered_sub_id) = metered_sub {
-                let auth = payg
-                    .authorize_usage_now(pid, true, Some(provider.as_ref()), now)
-                    .await?;
-                let (reported_qty, live_auth) = match auth {
-                    Some(a) => (count_u64, Some(a)),
-                    None => (0, None),
-                };
-                let mut opts = MeteredUsageWriteOptions::new(&payment_check);
-                opts.live_authorization = live_auth.as_ref();
-                if let Some(write_pacer) = pacer {
-                    write_pacer.before_write().await;
+            let (metered_sub, held_count) = match metered_row {
+                Some((sub_id, marketplace, held)) => (
+                    marketplace
+                        .is_none()
+                        .then_some(sub_id)
+                        .flatten()
+                        .filter(|s| !s.is_empty()),
+                    held.unwrap_or(0),
+                ),
+                None => (None, 0),
+            };
+            let owned_auth = match preauthorized {
+                Some(_) => None,
+                None if metered_sub.is_some() => {
+                    payg.authorize_usage_now(pid, true, Some(provider.as_ref()), now)
+                        .await?
                 }
-                let report_result = provider
-                    .add_or_update_metered_pricing(&metered_sub_id, &plan, reported_qty, opts)
-                    .await;
-                count_billing_metered_report(
-                    ProductType::ActiveMonitoring.as_str(),
-                    report_result.is_ok(),
-                );
-                report_result.map_err(billing_err_str)?;
+                None => None,
+            };
+            let live_auth = match preauthorized {
+                Some(pre) => pre,
+                None => owned_auth.as_ref(),
+            };
+
+            let write_qty: Option<(Option<&str>, u64, Option<&LiveUsageAuthorization>)> =
+                match (metered_sub.as_deref(), live_auth) {
+                    (Some(sub_id), Some(auth)) => Some((Some(sub_id), count_u64, Some(auth))),
+                    (sub_opt, _) if held_count > 0 => Some((sub_opt, 0, None)),
+                    _ => None,
+                };
+            if let Some((sub_opt, reported_qty, auth_opt)) = write_qty {
+                if let Some(metered_sub_id) = sub_opt {
+                    let mut opts = MeteredUsageWriteOptions::new(&payment_check);
+                    opts.live_authorization = auth_opt;
+                    if let Some(write_pacer) = pacer {
+                        write_pacer.before_write().await;
+                    }
+                    let report_result = provider
+                        .add_or_update_metered_pricing(metered_sub_id, &plan, reported_qty, opts)
+                        .await;
+                    count_billing_metered_report(
+                        ProductType::ActiveMonitoring.as_str(),
+                        report_result.is_ok(),
+                    );
+                    report_result.map_err(billing_err_str)?;
+                }
                 sqlx::query(
                     r#"UPDATE "Project"
                        SET "paymentProviderActiveMonitorsCount" = $2, "updatedAt" = NOW()

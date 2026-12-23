@@ -1980,8 +1980,8 @@ fn hook_runtime(cloud: &Cloud, vercel_at: &str) -> Arc<BillingHookRuntimeCell> {
         cache: None,
         semaphore: Arc::clone(&cloud.semaphore),
         plans: subscription_plans_from_env(&env),
-        marketplace_adapters: Arc::default(),
         vercel: Some(Arc::new(access)),
+        ..BillingHookRuntime::default()
     }))
 }
 

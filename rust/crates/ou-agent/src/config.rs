@@ -4,10 +4,16 @@
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use thiserror::Error;
+use url::Url;
+use uuid::Uuid;
 
 /// All 10 supported modular collector names (ADR-003).
 pub const SUPPORTED_COLLECTORS: &[&str] = &[
@@ -218,17 +224,113 @@ impl HostConfigFile {
         Ok(parsed)
     }
 
-    /// Saves `HostConfigFile` to `path` with pretty-printed JSON, creating
-    /// parent directories if needed.
+    /// Saves `HostConfigFile` atomically to `path` with pretty-printed JSON and
+    /// owner-only (`0600`) permissions on Unix, creating parent directories if needed.
+    ///
+    /// Writes into a newly created sibling file (`0600`) and atomically renames it
+    /// into place so `secret_key` and `proxy_password` are never world-readable and
+    /// partial writes never corrupt an existing configuration. Symlinks are followed
+    /// so writes land on the link's target.
     pub fn save_to_path(&self, path: &Path) -> Result<(), ConfigError> {
-        if let Some(parent) = path.parent() {
+        let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if target.is_dir() {
+            return Err(ConfigError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "config path is a directory",
+            )));
+        }
+        if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
         }
-        let body = serde_json::to_string_pretty(self)?;
-        fs::write(path, format!("{body}\n"))?;
+        let name = target.file_name().ok_or_else(|| {
+            ConfigError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "config path names no file",
+            ))
+        })?;
+        let mut staged_name = OsString::from(".");
+        staged_name.push(name);
+        staged_name.push(format!(".{}.tmp", Uuid::new_v4().simple()));
+        let staged = target.with_file_name(staged_name);
+
+        let body = format!("{}\n", serde_json::to_string_pretty(self)?);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+
+        let mut file = options.open(&staged)?;
+        let written = file.write_all(body.as_bytes()).and_then(|()| file.flush());
+        drop(file);
+        let replaced = written.and_then(|()| fs::rename(&staged, &target));
+        if let Err(err) = replaced {
+            let _ = fs::remove_file(&staged);
+            return Err(ConfigError::Io(err));
+        }
         Ok(())
+    }
+
+    /// Composes the effective outbound proxy URL from `proxy_url`, `proxy_port`,
+    /// `proxy_username`, and `proxy_password`.
+    ///
+    /// Returns `Ok(None)` when `proxy_url` is blank. When `proxy_port` or credentials
+    /// are configured, they are merged into the parsed `Url` (percent-encoding special
+    /// characters in username/password). Never log the returned string.
+    pub fn effective_proxy_url(&self) -> Result<Option<String>, ConfigError> {
+        let raw = self.proxy_url.trim();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let with_scheme = if raw.contains("://") {
+            raw.to_string()
+        } else {
+            format!("http://{raw}")
+        };
+        let mut url = Url::parse(&with_scheme).map_err(|err| ConfigError::InvalidValue {
+            key: "proxy_url".to_string(),
+            reason: err.to_string(),
+        })?;
+        if url.host_str().is_none() {
+            return Err(ConfigError::InvalidValue {
+                key: "proxy_url".to_string(),
+                reason: "proxy URL must include a host".to_string(),
+            });
+        }
+        let port_raw = self.proxy_port.trim();
+        if !port_raw.is_empty() {
+            let port: u16 = port_raw.parse().map_err(|_| ConfigError::InvalidValue {
+                key: "proxy_port".to_string(),
+                reason: format!("invalid port '{port_raw}'"),
+            })?;
+            if port == 0 {
+                return Err(ConfigError::InvalidValue {
+                    key: "proxy_port".to_string(),
+                    reason: "port must be between 1 and 65535".to_string(),
+                });
+            }
+            url.set_port(Some(port))
+                .map_err(|()| ConfigError::InvalidValue {
+                    key: "proxy_port".to_string(),
+                    reason: format!("cannot set port {port} on proxy URL"),
+                })?;
+        }
+        if !self.proxy_username.is_empty() || !self.proxy_password.is_empty() {
+            url.set_username(&self.proxy_username)
+                .map_err(|()| ConfigError::InvalidValue {
+                    key: "proxy_username".to_string(),
+                    reason: "cannot set username on proxy URL".to_string(),
+                })?;
+            let password =
+                (!self.proxy_password.is_empty()).then_some(self.proxy_password.as_str());
+            url.set_password(password)
+                .map_err(|()| ConfigError::InvalidValue {
+                    key: "proxy_password".to_string(),
+                    reason: "cannot set password on proxy URL".to_string(),
+                })?;
+        }
+        Ok(Some(url.to_string()))
     }
 
     /// Removes the configuration file at `path`.
@@ -530,6 +632,8 @@ impl AgentRuntimeConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     use tempfile::tempdir;
 
     #[test]
@@ -698,6 +802,105 @@ mod tests {
             cfg.save_to_path(Path::new("/")),
             Err(ConfigError::Io(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_to_path_writes_owner_only_0600_and_tightens_existing_permissions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let path = tmp.path().join("nested").join("config.json");
+        let cfg = HostConfigFile {
+            secret_key: "super-secret-key".to_string(),
+            oneuptime_url: "https://oneuptime.example".to_string(),
+            proxy_password: "secret-proxy-password".to_string(),
+            ..HostConfigFile::default()
+        };
+        cfg.save_to_path(&path)?;
+
+        let mode = fs::metadata(&path)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "newly written config.json must be 0600");
+
+        // Pre-existing world-readable 0644 file must be atomically replaced with 0600.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o644);
+        cfg.save_to_path(&path)?;
+        let tightened = fs::metadata(&path)?.permissions().mode() & 0o777;
+        assert_eq!(
+            tightened, 0o600,
+            "rewriting an existing 0644 config.json must tighten permissions to 0600"
+        );
+
+        // No staged temp files should remain beside config.json.
+        let entries: Vec<String> = fs::read_dir(tmp.path().join("nested"))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["config.json".to_string()]);
+        assert_eq!(HostConfigFile::load_from_path(&path)?, cfg);
+        Ok(())
+    }
+
+    #[test]
+    fn effective_proxy_url_composes_port_and_encoded_credentials(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(HostConfigFile::default().effective_proxy_url()?, None);
+
+        let full = HostConfigFile {
+            proxy_url: "http://proxy.example.com".to_string(),
+            proxy_port: "3128".to_string(),
+            proxy_username: "ops@corp".to_string(),
+            proxy_password: "p:ss/word#1".to_string(),
+            ..HostConfigFile::default()
+        };
+        assert_eq!(
+            full.effective_proxy_url()?.as_deref(),
+            Some("http://ops%40corp:p%3Ass%2Fword%231@proxy.example.com:3128/")
+        );
+
+        let bare_host = HostConfigFile {
+            proxy_url: "proxy.example.com".to_string(),
+            proxy_port: "8080".to_string(),
+            ..HostConfigFile::default()
+        };
+        assert_eq!(
+            bare_host.effective_proxy_url()?.as_deref(),
+            Some("http://proxy.example.com:8080/")
+        );
+
+        let embedded = HostConfigFile {
+            proxy_url: "http://alice:secret@proxy.local:9000".to_string(),
+            ..HostConfigFile::default()
+        };
+        assert_eq!(
+            embedded.effective_proxy_url()?.as_deref(),
+            Some("http://alice:secret@proxy.local:9000/")
+        );
+
+        for bad_port in ["0", "abc", "70000"] {
+            let bad = HostConfigFile {
+                proxy_url: "http://proxy.local".to_string(),
+                proxy_port: bad_port.to_string(),
+                ..HostConfigFile::default()
+            };
+            assert!(
+                matches!(
+                    bad.effective_proxy_url(),
+                    Err(ConfigError::InvalidValue { ref key, .. }) if key == "proxy_port"
+                ),
+                "expected invalid proxy_port for {bad_port}"
+            );
+        }
+
+        let bad_url = HostConfigFile {
+            proxy_url: "://bad proxy".to_string(),
+            ..HostConfigFile::default()
+        };
+        assert!(matches!(
+            bad_url.effective_proxy_url(),
+            Err(ConfigError::InvalidValue { ref key, .. }) if key == "proxy_url"
+        ));
+        Ok(())
     }
 
     #[test]

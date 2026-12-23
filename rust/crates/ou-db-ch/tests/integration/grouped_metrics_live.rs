@@ -6,10 +6,12 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
-    AggregateRequest, AggregationInterval, AggregationType, ClickHouseClient, ClickHouseError,
-    LogProjectionRouter, MetricRollupRouter, MetricRoutingHints, TopKConfig, TopKRankBy,
+    insert_mutable_metric_points, AggregateRequest, AggregationInterval, AggregationType,
+    ClickHouseClient, ClickHouseError, LogProjectionRouter, MetricRollupRouter, MetricRouteTarget,
+    MetricRoutingHints, MutableMetricPoint, QuerySettings, TopKConfig, TopKRankBy,
 };
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -443,6 +445,148 @@ async fn column_group_by_executes_safely_and_rejects_sqli_on_live_clickhouse() -
             .route_aggregate(&sqli_req, &MetricRoutingHints::default()),
         Err(ClickHouseError::BadQuery(_))
     ));
+
+    Ok(())
+}
+
+/// Regression test for A5-T4-03: MutableMetricItem aggregates must qualify outer WHERE predicates
+/// (`time`, `value`, `isDeleted`, `retentionDate`) with `mutable_metric_latest.` so:
+/// 1. `AggregationInterval::Total` (`min(time) as time`) with a `time` filter does not fail with
+///    ClickHouse `Code: 184 ILLEGAL_AGGREGATION`.
+/// 2. Filtering on `value` (`GreaterThan` / `LessThan`) does not fail with `ILLEGAL_AGGREGATION`.
+/// 3. Bucketed intervals (`OneHour`) filter `mutable_metric_latest.time` rather than the bucket
+///    timestamp alias, accurately excluding points outside a sub-hour `[start, end]` window.
+#[tokio::test]
+async fn live_mutable_metric_outer_where_qualified_total_value_and_bucket_bounds() -> TestResult {
+    let (_db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = "11111111-1111-4000-8000-0000000000a3";
+    let metric_name = "oneuptime.incident.time_to_acknowledge";
+    // Anchor at a whole-hour boundary in the near past so points inside the same hour test
+    // bucketed boundary filtering against `toStartOfHour(time) as time`.
+    let now = Utc::now();
+    let hour_start = now
+        - Duration::minutes(i64::from(now.format("%M").to_string().parse::<u32>()?))
+        - Duration::seconds(i64::from(now.format("%S").to_string().parse::<u32>()?))
+        - Duration::hours(1);
+    let t_early = hour_start + Duration::minutes(10);
+    let t_mid = hour_start + Duration::minutes(30);
+    let t_late = hour_start + Duration::minutes(50);
+
+    let pts = vec![
+        MutableMetricPoint {
+            name: metric_name.to_string(),
+            metric_point_id: "p-early".to_string(),
+            metric_point_type: "Gauge".to_string(),
+            time: t_early,
+            value: 10.0,
+            attributes: BTreeMap::new(),
+        },
+        MutableMetricPoint {
+            name: metric_name.to_string(),
+            metric_point_id: "p-mid".to_string(),
+            metric_point_type: "Gauge".to_string(),
+            time: t_mid,
+            value: 50.0,
+            attributes: BTreeMap::new(),
+        },
+        MutableMetricPoint {
+            name: metric_name.to_string(),
+            metric_point_id: "p-late".to_string(),
+            metric_point_type: "Gauge".to_string(),
+            time: t_late,
+            value: 200.0,
+            attributes: BTreeMap::new(),
+        },
+    ];
+    insert_mutable_metric_points(&client, project_id, "Incident", "inc-a3", &pts, 365).await?;
+
+    let router = MetricRollupRouter::new(client.database());
+
+    let iso = |dt: DateTime<Utc>| dt.to_rfc3339();
+    // 1. Total interval + time InBetween + value GreaterThan (previously threw ILLEGAL_AGGREGATION).
+    let win_start = hour_start + Duration::minutes(20);
+    let win_end = hour_start + Duration::minutes(55);
+    let total_req = AggregateRequest {
+        query: json!({
+            "projectId": project_id,
+            "name": metric_name,
+            "time": { "_type": "InBetween", "startValue": iso(win_start), "endValue": iso(win_end) },
+            "value": { "_type": "GreaterThan", "value": 100.0 },
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        start_timestamp: win_start,
+        end_timestamp: win_end,
+        aggregation_type: AggregationType::Sum,
+        aggregate_column_name: "value".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: Some(AggregationInterval::Total),
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    };
+    let total_plan = router.route_aggregate(&total_req, &MetricRoutingHints::default())?;
+    assert_eq!(total_plan.target, MetricRouteTarget::MutableMetric);
+    let sql = &total_plan.compiled.statement.sql;
+    assert!(
+        sql.contains("mutable_metric_latest.isDeleted = false")
+            && sql.contains("mutable_metric_latest.retentionDate >= now()")
+            && total_plan
+                .compiled
+                .statement
+                .params
+                .values()
+                .any(|v| v == "mutable_metric_latest"),
+        "expected qualified mutable_metric_latest outer WHERE, got: {sql}"
+    );
+    let total_rows = client
+        .query_statement_json_values(&total_plan.compiled.statement, &QuerySettings::interactive())
+        .await?;
+    assert_eq!(total_rows.len(), 1);
+    assert_eq!(total_rows[0].get("value").and_then(figure), Some(200.0));
+
+    // 2. Bucketed OneHour interval with sub-hour window [hour_start+20m, hour_start+40m]:
+    // With unqualified `time`, ClickHouse compared `toStartOfHour(time)` (== hour_start) against
+    // `>= hour_start+20m` and dropped every point! With `mutable_metric_latest.time`, only p-mid (50.0) matches.
+    let sub_start = hour_start + Duration::minutes(20);
+    let sub_end = hour_start + Duration::minutes(40);
+    let bucket_req = AggregateRequest {
+        query: json!({
+            "projectId": project_id,
+            "name": metric_name,
+            "time": { "_type": "InBetween", "startValue": iso(sub_start), "endValue": iso(sub_end) },
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        start_timestamp: sub_start,
+        end_timestamp: sub_end,
+        aggregation_type: AggregationType::Sum,
+        aggregate_column_name: "value".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: Some(AggregationInterval::Hour),
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    };
+    let bucket_plan = router.route_aggregate(&bucket_req, &MetricRoutingHints::default())?;
+    assert_eq!(bucket_plan.target, MetricRouteTarget::MutableMetric);
+    let bucket_rows = client
+        .query_statement_json_values(&bucket_plan.compiled.statement, &QuerySettings::interactive())
+        .await?;
+    assert_eq!(bucket_rows.len(), 1, "sub-hour window must match p-mid");
+    assert_eq!(bucket_rows[0].get("value").and_then(figure), Some(50.0));
 
     Ok(())
 }

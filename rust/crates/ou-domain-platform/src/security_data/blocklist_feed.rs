@@ -13,8 +13,8 @@ use crate::state::{
     BlocklistFeedEntry, CallerPrincipal, PlatformDomainState, SecurityBlocklistFeedRecord,
 };
 use crate::{
-    assert_authenticated_project_member, assert_can_write, assert_table_permission, PlatformError,
-    RequestHeaders,
+    assert_authenticated_project_principal, assert_can_write, assert_table_permission,
+    PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -916,7 +916,7 @@ pub(super) async fn blocklist_feed_rotate_secret(
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
@@ -1038,7 +1038,7 @@ pub(super) async fn blocklist_feed_revoke_secret(
     headers: RequestHeaders,
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;

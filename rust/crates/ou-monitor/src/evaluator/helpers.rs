@@ -462,8 +462,9 @@ pub(super) fn extract_telemetry_query(step: &Map<String, Value>) -> Option<Value
     None
 }
 
-/// Returns `true` when any enabled criteria on `step` configures recovery filters,
-/// so we only query `CriteriaInEffect` when needed.
+/// Returns `true` when any enabled criteria on `step` configures recovery filters
+/// or metric window coverage (`All Values` / `Average` on `Metric Value`), so
+/// `CriteriaInEffect` is loaded to hold already-firing incidents across brief gaps.
 pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
     step.get("monitorCriteria")
         .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
@@ -471,7 +472,34 @@ pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
         .into_iter()
         .flatten()
         .filter_map(|inst| inst.get("value").and_then(Value::as_object))
-        .any(|c| c.get("isEnabled") != Some(&Value::Bool(false)) && has_recovery_condition(c))
+        .any(|c| {
+            if c.get("isEnabled") == Some(&Value::Bool(false)) {
+                return false;
+            }
+            if has_recovery_condition(c) {
+                return true;
+            }
+            c.get("filters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .any(|f| {
+                    if f.get("checkOn").and_then(Value::as_str) != Some("Metric Value") {
+                        return false;
+                    }
+                    let agg = f
+                        .get("evaluateOverTimeOptions")
+                        .and_then(|o| o.get("evaluateOverTimeType"))
+                        .or_else(|| {
+                            f.get("metricMonitorOptions")
+                                .and_then(|o| o.get("metricAggregationType"))
+                        })
+                        .and_then(Value::as_str)
+                        .unwrap_or("Any Value");
+                    matches!(agg, "All Values" | "Average")
+                })
+        })
 }
 
 /// Records structured outcome events and duration onto [`MonitorEvaluationSummary`].

@@ -14,9 +14,11 @@ use crate::criteria::{
 };
 use crate::json::truthy;
 use crate::metric_eval::{
-    check_metric_window_coverage, convert_metric_unit, evaluate_anomaly_value,
-    evaluate_count_anomaly, evaluate_metric_forecast, parse_learned_baseline,
-    unit_conversion_factor,
+    check_metric_window_coverage_with_cadence, convert_metric_unit,
+    evaluate_anomaly_value_with_options, evaluate_count_anomaly_with_options,
+    evaluate_metric_forecast, monitor_interval_ms_from_series, newest_data_point_ms_from_series,
+    parse_learned_baseline, unit_conversion_factor, AnomalyEvalOptions, MetricWindowCoverageInput,
+    MonitorCadence,
 };
 use crate::server_process_watch::{
     find_process, normalize as normalize_process_value, reported_processes, ProcessFilterKind,
@@ -264,6 +266,18 @@ pub fn judge_extended_filter(
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Result<Option<String>, NotJudged> {
+    judge_extended_filter_with_in_effect(monitor, response, filter, false)
+}
+
+/// Same as [`judge_extended_filter`] while propagating whether the enclosing criteria is
+/// already in effect for the evaluated monitor/series (used by `MetricWindowCoverage` to
+/// hold already-firing incidents across brief metric gaps).
+pub(crate) fn judge_extended_filter_with_in_effect(
+    monitor: JudgedMonitor<'_>,
+    response: &Value,
+    filter: &Map<String, Value>,
+    criteria_already_in_effect: bool,
+) -> Result<Option<String>, NotJudged> {
     judged_on_the_check(filter)?;
 
     match monitor.monitor_type {
@@ -290,7 +304,12 @@ pub fn judge_extended_filter(
         monitor_type::PROFILES => Ok(judge_profile_filter(response, filter)),
         monitor_type::SECURITY_EVENTS => Ok(judge_security_events_filter(response, filter)),
         monitor_type::LLM => Ok(judge_llm_filter(response, filter)),
-        mt if is_metric_backed_monitor_type(mt) => Ok(judge_metric_filter(response, filter)),
+        mt if is_metric_backed_monitor_type(mt) => Ok(judge_metric_filter(
+            mt,
+            response,
+            filter,
+            criteria_already_in_effect,
+        )),
         other => Err(NotJudged(format!(
             "checks of {other} monitors are judged by criteria not ported yet"
         ))),
@@ -1203,6 +1222,7 @@ pub use infra_and_network::{
 };
 pub(crate) use infra_and_network::{interface_matches_scope, snmp_table_row_matches};
 use telemetry::*;
+pub(crate) use telemetry::{extract_anomaly_options, is_anomaly_filter_type};
 
 #[cfg(test)]
 mod tests {

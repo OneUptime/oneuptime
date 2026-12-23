@@ -24,7 +24,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::support::{
-    composition, master_admin_cookie, post_json, signing_key, Deaf, Services, TestResult,
+    composition, get, master_admin_cookie, post_json, request, send, signing_key, Deaf, Services,
+    TestResult,
 };
 
 #[tokio::test]
@@ -332,6 +333,76 @@ async fn analytics_realtime_access_and_exception_item_creates_deliver_over_valke
             .get(&api_exc_id.to_ascii_lowercase())
             .map(String::as_str),
         Some(svc_b_str.to_ascii_lowercase().as_str())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_replica_http_long_polling_survives_new_replica_via_valkey_session_cache(
+) -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let comp_a = composition(&services, &[]).await?;
+    if comp_a.datastores.cache.is_none() {
+        return Ok(());
+    }
+    let key = signing_key();
+    let auth_a = Arc::new(PgAuthResolver::with_signing_key(
+        comp_a.datastores.postgres.clone(),
+        PgAuthSettings::default(),
+        key.active_key().to_string(),
+    ));
+    let bus_a = comp_a
+        .database
+        .realtime_bus()
+        .ok_or("expected realtime bus on replica A")?;
+    let router_a = realtime::router(&comp_a, &key, &auth_a, bus_a).await?;
+
+    // 1. Open an Engine.IO v4 HTTP long-polling session on Replica A and extract its `sid`.
+    let open = get(&router_a, "/realtime/socket/?EIO=4&transport=polling", &[]).await?;
+    assert_eq!(open.status, StatusCode::OK, "handshake: {}", open.body);
+    let json_payload = open
+        .body
+        .strip_prefix('0')
+        .ok_or("expected Engine.IO open packet prefix '0'")?;
+    let parsed: serde_json::Value = serde_json::from_str(json_payload)?;
+    let sid = parsed["sid"]
+        .as_str()
+        .ok_or("expected sid in Engine.IO handshake")?
+        .to_string();
+
+    // 2. Boot Replica B AFTER Replica A opened `sid` (so Replica B missed Replica A's
+    //    `PollingSessionOpened` pub/sub announcement and MUST find `sid` via Valkey
+    //    `session_cache` attached in `ou-app/src/realtime.rs`, A5-T3-15).
+    let comp_b = composition(&services, &[]).await?;
+    let auth_b = Arc::new(PgAuthResolver::with_signing_key(
+        comp_b.datastores.postgres.clone(),
+        PgAuthSettings::default(),
+        key.active_key().to_string(),
+    ));
+    let bus_b = comp_b
+        .database
+        .realtime_bus()
+        .ok_or("expected realtime bus on replica B")?;
+    let router_b = realtime::router(&comp_b, &key, &auth_b, bus_b).await?;
+
+    // 3. Send an Engine.IO polling POST for Replica A's `sid` to Replica B: Replica B must
+    //    recognize the active session via Valkey session_cache, relay it to Replica A, and
+    //    answer 200 OK ("ok") rather than 400 "Session ID unknown".
+    let poll_path = format!("/realtime/socket/?EIO=4&transport=polling&sid={sid}");
+    let mut req = request(
+        axum::http::Method::POST,
+        &poll_path,
+        &[("content-type", "text/plain;charset=UTF-8")],
+    )?;
+    *req.body_mut() = axum::body::Body::from("2");
+    let relayed = send(&router_b, req).await?;
+    assert_eq!(
+        relayed.status,
+        StatusCode::OK,
+        "Replica B rejected valid session on Replica A (session_cache missing?): {}",
+        relayed.body
     );
     Ok(())
 }

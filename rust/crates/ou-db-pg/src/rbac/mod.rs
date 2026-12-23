@@ -15,7 +15,8 @@ use crate::metadata::{
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_replaced_on_create,
     is_retired_column, is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
+    BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry, OwnerTableRegistry,
+    ParentAccessRule, ParentListRule,
 };
 use crate::owned_scope::{has_owners, narrows_records, owned_records_condition, owned_through};
 use crate::pending_invitee_profiles;

@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-model-hooks` (#15509).
 
 mod a4_w2_hooks;
+mod a5_w2_hooks;
 mod account_writes;
 mod alert_episode_feed;
 mod alert_feed;

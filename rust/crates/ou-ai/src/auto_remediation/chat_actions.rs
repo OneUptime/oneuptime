@@ -14,8 +14,6 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceType};
 use ou_db_pg::{DbError, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::DashboardUrl;
 use ou_notifications::remediation_approval::{
     RemediationApprovalDialog, RemediationApprovalPresses, RemediationPress,
     RemediationPressOutcome, BUTTON_APPROVE, BUTTON_APPROVE_AND_RUN, BUTTON_CANCEL, DIALOG_TITLE,
@@ -28,7 +26,8 @@ use uuid::Uuid;
 
 use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_approval_step, determine_approvals_needed,
-    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, PLAN_CHANGED_MESSAGE,
+    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, record_feeds_for_remediation,
+    PLAN_CHANGED_MESSAGE,
 };
 
 use super::approval::{Approver, Decision, Person};
@@ -664,8 +663,10 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                             WorkspaceType::Mattermost => " from Mattermost",
                             WorkspaceType::Matrix => " from Matrix",
                         };
-                        let feeds =
-                            RecordFeeds::new(DashboardUrl::default(), Arc::clone(&self.messaging));
+                        let feeds = record_feeds_for_remediation(
+                            self.dashboard_url.as_deref(),
+                            Some(&self.messaging),
+                        );
                         let _ = post_remediation_feed_with_feeds(
                             &self.pool,
                             &feeds,

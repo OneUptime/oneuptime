@@ -12,11 +12,19 @@ use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
-use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    DbError, InteractionProps, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::router::{notification_router, NotificationRouterState};
+use ou_notifications::router::{
+    notification_router, AttachPolicyPhoneNumber, CallLogCallbackRecord, NewCallLog, NewSmsLog,
+    NewWorkspaceLog, NotificationDataStore, NotificationRouterState, PolicyPhoneNumberRow,
+    PolicyPhoneOwnerRecord, PreviewIncidentRecord, PreviewStatusPagesResult,
+    ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
+};
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::sync::Arc;
@@ -522,4 +530,198 @@ pub fn failed_projects(read: &LedgerRead, channel: DeliveryChannel, config: Deli
         .iter()
         .find(|projects| projects.channel == channel && projects.config == config)
         .map_or(0, |projects| projects.last_day)
+}
+
+/// Minimal in-memory `NotificationDataStore` for unit tests of project-owned `/phone-number/*`
+/// routes (`A5-T3-01`, `A5-T3-04`) without requiring a live Postgres connection.
+#[derive(Debug)]
+pub struct InMemoryPhoneNumberDataStore {
+    pub config: ProjectCallSmsConfigRecord,
+    pub policy: PolicyPhoneOwnerRecord,
+    pub rows: Mutex<Vec<PolicyPhoneNumberRow>>,
+}
+
+impl InMemoryPhoneNumberDataStore {
+    pub fn new(
+        project_id: &str,
+        account_sid: &str,
+        auth_token: &str,
+        initial_rows: Vec<PolicyPhoneNumberRow>,
+    ) -> Self {
+        let config_id = Uuid::new_v4().to_string();
+        let policy_id = Uuid::new_v4().to_string();
+        let config = ProjectCallSmsConfigRecord {
+            id: config_id.clone(),
+            project_id: project_id.to_owned(),
+            provider_type: Some("Twilio".to_owned()),
+            twilio_account_sid: Some(account_sid.to_owned()),
+            twilio_auth_token: Some(auth_token.to_owned()),
+            twilio_primary_phone_number: Some("+15550000001".to_owned()),
+            twilio_call_voice: None,
+            provider_config: None,
+            provider_secrets: None,
+        };
+        let policy = PolicyPhoneOwnerRecord {
+            id: policy_id,
+            project_id: project_id.to_owned(),
+            project_call_sms_config_id: Some(config_id),
+            routing_phone_number: None,
+            call_provider_phone_number_id: None,
+        };
+        Self {
+            config,
+            policy,
+            rows: Mutex::new(initial_rows),
+        }
+    }
+}
+
+#[async_trait]
+impl NotificationDataStore for InMemoryPhoneNumberDataStore {
+    async fn find_call_sms_config(
+        &self,
+        config_id: &str,
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+        Ok((config_id == self.config.id).then(|| self.config.clone()))
+    }
+
+    async fn list_project_twilio_auth_tokens(
+        &self,
+        _project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn create_sms_log(&self, _record: &NewSmsLog) -> Result<String, DbError> {
+        Ok(Uuid::new_v4().to_string())
+    }
+
+    async fn find_sms_log_for_callback(
+        &self,
+        _sms_log_id: &str,
+    ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+        Ok(None)
+    }
+
+    async fn update_sms_log_status(
+        &self,
+        _sms_log_id: &str,
+        _status: &str,
+        _status_message: Option<&str>,
+        _error_code: Option<&str>,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn create_call_log(&self, _record: &NewCallLog) -> Result<String, DbError> {
+        Ok(Uuid::new_v4().to_string())
+    }
+
+    async fn find_call_log_for_callback(
+        &self,
+        _call_log_id: &str,
+    ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+        Ok(None)
+    }
+
+    async fn update_call_log_status(
+        &self,
+        _call_log_id: &str,
+        _status: &str,
+        _status_message: Option<&str>,
+        _error_code: Option<&str>,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn create_workspace_log(&self, _record: &NewWorkspaceLog) -> Result<String, DbError> {
+        Ok(Uuid::new_v4().to_string())
+    }
+
+    async fn find_user_contact(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<UserContactRecord>, DbError> {
+        Ok(None)
+    }
+
+    async fn list_user_push_devices(
+        &self,
+        _user_id: &str,
+    ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn find_incoming_call_policy(
+        &self,
+        policy_id: &str,
+    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
+        Ok((policy_id == self.policy.id).then(|| self.policy.clone()))
+    }
+
+    async fn is_phone_number_attached(&self, phone_number: &str) -> Result<bool, DbError> {
+        Ok(self
+            .rows
+            .lock()
+            .iter()
+            .any(|row| row.phone_number == phone_number))
+    }
+
+    async fn attach_policy_phone_number(
+        &self,
+        params: &AttachPolicyPhoneNumber<'_>,
+    ) -> Result<String, DbError> {
+        let id = Uuid::new_v4().to_string();
+        self.rows.lock().push(PolicyPhoneNumberRow {
+            id: id.clone(),
+            project_id: params.project_id.to_owned(),
+            incoming_call_policy_id: params.policy_id.to_owned(),
+            project_call_sms_config_id: Some(params.config_id.to_owned()),
+            phone_number: params.phone_number.to_owned(),
+            call_provider_phone_number_id: Some(params.provider_phone_number_id.to_owned()),
+        });
+        Ok(id)
+    }
+
+    async fn list_policy_phone_numbers(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
+        Ok(self
+            .rows
+            .lock()
+            .iter()
+            .filter(|r| r.incoming_call_policy_id == policy_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_policy_phone_number(&self, row_id: &str) -> Result<(), DbError> {
+        self.rows.lock().retain(|r| r.id != row_id);
+        Ok(())
+    }
+
+    async fn clear_legacy_policy_phone_number(&self, _policy_id: &str) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn find_preview_incident(
+        &self,
+        _project_id: &str,
+        _incident_id: &str,
+        _caller_props: &InteractionProps,
+    ) -> Result<Option<PreviewIncidentRecord>, DbError> {
+        Ok(None)
+    }
+
+    async fn list_preview_status_pages(
+        &self,
+        _project_id: &str,
+        _monitor_ids: &[String],
+        _status_page_ids: &[String],
+        _event_type: &str,
+        _caller_props: &InteractionProps,
+    ) -> Result<PreviewStatusPagesResult, DbError> {
+        Ok(PreviewStatusPagesResult::default())
+    }
 }

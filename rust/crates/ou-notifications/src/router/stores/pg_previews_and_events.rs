@@ -178,9 +178,16 @@ impl PgNotificationDataStore {
 
         let row = sqlx::query(
             r#"
-            SELECT "_id", "projectId", "title", "description", "isPrivate", "isVisibleOnStatusPage"
-            FROM "Incident"
-            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+            SELECT i."_id", i."projectId", i."title", i."description",
+                   i."isPrivate", i."isVisibleOnStatusPage", i."customFields",
+                   sev."name" AS "sevName", sev."color" AS "sevColor",
+                   st."name" AS "stateName", st."color" AS "stateColor"
+            FROM "Incident" i
+            LEFT JOIN "IncidentSeverity" sev
+              ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
+            LEFT JOIN "IncidentState" st
+              ON st."_id" = i."currentIncidentStateId" AND st."deletedAt" IS NULL
+            WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL
             "#,
         )
         .bind(inc_uuid)
@@ -193,7 +200,7 @@ impl PgNotificationDataStore {
             return Ok(None);
         };
 
-        // Read incident's monitors and explicit status pages from join tables.
+        // Read incident's monitors, explicit status pages, and labels from join tables.
         let monitor_rows = sqlx::query(
             r#"
             SELECT "monitorId"
@@ -234,6 +241,23 @@ impl PgNotificationDataStore {
             })
             .collect();
 
+        let label_names: Vec<String> = sqlx::query_scalar(
+            r#"
+            SELECT l."name"
+            FROM "IncidentLabel" il
+            JOIN "Label" l ON l."_id" = il."labelId"
+            WHERE il."incidentId" = $1
+              AND l."projectId" = $2
+              AND l."deletedAt" IS NULL
+            ORDER BY l."name" ASC
+            "#,
+        )
+        .bind(inc_uuid)
+        .bind(proj_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
         Ok(Some(PreviewIncidentRecord {
             id: r.get::<Uuid, _>("_id").to_string(),
             project_id: r.get::<Uuid, _>("projectId").to_string(),
@@ -247,7 +271,118 @@ impl PgNotificationDataStore {
                 .unwrap_or(true),
             monitor_ids,
             status_page_ids,
+            severity_name: r.try_get::<Option<String>, _>("sevName").ok().flatten(),
+            severity_color: r.try_get::<Option<String>, _>("sevColor").ok().flatten(),
+            state_name: r.try_get::<Option<String>, _>("stateName").ok().flatten(),
+            state_color: r.try_get::<Option<String>, _>("stateColor").ok().flatten(),
+            label_names,
+            custom_fields: r.try_get::<Option<Value>, _>("customFields").ok().flatten(),
         }))
+    }
+
+    pub(super) async fn load_preview_draft_metadata_impl(
+        &self,
+        project_id: &str,
+        severity_id: Option<&str>,
+        label_ids: &[String],
+    ) -> Result<PreviewDraftMetadata, DbError> {
+        let Ok(proj_uuid) = parse_uuid(project_id) else {
+            return Ok(PreviewDraftMetadata::default());
+        };
+
+        let (severity_name, severity_color) =
+            if let Some(sev_uuid) = severity_id.and_then(|raw| parse_uuid(raw).ok()) {
+                let row = sqlx::query(
+                    r#"
+                SELECT "name", "color"
+                FROM "IncidentSeverity"
+                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                LIMIT 1
+                "#,
+                )
+                .bind(sev_uuid)
+                .bind(proj_uuid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                match row {
+                    Some(r) => (
+                        r.try_get::<Option<String>, _>("name").ok().flatten(),
+                        r.try_get::<Option<String>, _>("color").ok().flatten(),
+                    ),
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
+
+        let label_uuids: Vec<Uuid> = label_ids
+            .iter()
+            .filter_map(|id| parse_uuid(id).ok())
+            .collect();
+        let label_names: Vec<String> = if label_uuids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_scalar(
+                r#"
+                SELECT "name"
+                FROM "Label"
+                WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
+                ORDER BY "name" ASC
+                "#,
+            )
+            .bind(&label_uuids)
+            .bind(proj_uuid)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default()
+        };
+
+        let cf_rows = sqlx::query(
+            r#"
+            SELECT "name", "variableKey", "customFieldType",
+                   COALESCE("includeInSubscriberNotifications", FALSE) AS "includeInSub"
+            FROM "IncidentCustomField"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL
+            ORDER BY "sortOrder" ASC NULLS LAST, "createdAt" ASC, "_id" ASC
+            "#,
+        )
+        .bind(proj_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+
+        let custom_field_defs = cf_rows
+            .into_iter()
+            .filter_map(|r| {
+                let name = r.try_get::<String, _>("name").ok()?;
+                let variable_key = r
+                    .try_get::<Option<String>, _>("variableKey")
+                    .ok()
+                    .flatten()
+                    .map(|k| k.trim().to_owned())
+                    .filter(|k| !k.is_empty());
+                let field_type = r
+                    .try_get::<Option<String>, _>("customFieldType")
+                    .ok()
+                    .flatten();
+                let include_in_subscriber_notifications =
+                    r.try_get::<bool, _>("includeInSub").unwrap_or(false);
+                Some(PreviewCustomFieldDef {
+                    name,
+                    variable_key,
+                    field_type,
+                    include_in_subscriber_notifications,
+                })
+            })
+            .collect();
+
+        Ok(PreviewDraftMetadata {
+            severity_name,
+            severity_color,
+            label_names,
+            custom_field_defs,
+        })
     }
 
     pub(super) async fn list_preview_status_pages_impl(
@@ -269,30 +404,28 @@ impl PgNotificationDataStore {
             }
         }
 
-        if !monitor_ids.is_empty() {
-            let mon_uuids: Vec<Uuid> = monitor_ids
-                .iter()
-                .filter_map(|m| parse_uuid(m).ok())
-                .collect();
-            if !mon_uuids.is_empty() {
-                let res_rows = sqlx::query(
-                    r#"
-                    SELECT DISTINCT "statusPageId"
-                    FROM "StatusPageResource"
-                    WHERE "projectId" = $1
-                      AND "monitorId" = ANY($2)
-                      AND "deletedAt" IS NULL
-                    "#,
-                )
-                .bind(proj_uuid)
-                .bind(&mon_uuids)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-                for row in res_rows {
-                    if let Some(sp_id) = row.get::<Option<Uuid>, _>("statusPageId") {
-                        candidate_page_ids.insert(sp_id);
-                    }
+        let mon_uuids: Vec<Uuid> = monitor_ids
+            .iter()
+            .filter_map(|m| parse_uuid(m).ok())
+            .collect();
+        if !mon_uuids.is_empty() {
+            let res_rows = sqlx::query(
+                r#"
+                SELECT DISTINCT "statusPageId"
+                FROM "StatusPageResource"
+                WHERE "projectId" = $1
+                  AND "monitorId" = ANY($2)
+                  AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(proj_uuid)
+            .bind(&mon_uuids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            for row in res_rows {
+                if let Some(sp_id) = row.get::<Option<Uuid>, _>("statusPageId") {
+                    candidate_page_ids.insert(sp_id);
                 }
             }
         }
@@ -304,8 +437,13 @@ impl PgNotificationDataStore {
         let sp_uuids: Vec<Uuid> = candidate_page_ids.into_iter().collect();
         let page_rows = sqlx::query(
             r#"
-            SELECT "_id", "name", "sendSubscriberNotifications", "showIncidentsOnStatusPage",
-                   "smtpConfigId", "logoFileId", "subscriberEmailNotificationFooterText"
+            SELECT "_id", "name", "pageTitle",
+                   COALESCE("isPublicStatusPage", TRUE) AS "isPublicStatusPage",
+                   "defaultLanguage",
+                   "sendSubscriberNotifications", "showIncidentsOnStatusPage",
+                   "smtpConfigId", "logoFileId",
+                   COALESCE("enableCustomSubscriberEmailNotificationFooterText", FALSE) AS "customFooterOn",
+                   "subscriberEmailNotificationFooterText"
             FROM "StatusPage"
             WHERE "projectId" = $1
               AND "_id" = ANY($2)
@@ -367,6 +505,49 @@ impl PgNotificationDataStore {
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
 
+            let custom_domain: Option<String> = sqlx::query_scalar(
+                r#"
+                SELECT "fullDomain"
+                FROM "StatusPageDomain"
+                WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+                  AND (COALESCE("isSslProvisioned", FALSE) = TRUE
+                       OR COALESCE("isCustomCertificate", FALSE) = TRUE
+                       OR COALESCE("isCnameVerified", FALSE) = TRUE)
+                ORDER BY (COALESCE("isSslProvisioned", FALSE) OR COALESCE("isCustomCertificate", FALSE)) DESC,
+                         "createdAt" ASC
+                LIMIT 1
+                "#,
+            )
+            .bind(sp_id)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+            .map(|d: String| d.trim().trim_end_matches('/').to_owned())
+            .filter(|d| !d.is_empty());
+
+            let affected_resources: Vec<String> = if mon_uuids.is_empty() {
+                Vec::new()
+            } else {
+                sqlx::query_scalar(
+                    r#"
+                    SELECT COALESCE(NULLIF(TRIM("displayName"), ''), 'Resource')
+                    FROM "StatusPageResource"
+                    WHERE "statusPageId" = $1
+                      AND "projectId" = $2
+                      AND "monitorId" = ANY($3)
+                      AND "deletedAt" IS NULL
+                    ORDER BY "order" ASC NULLS LAST, "createdAt" ASC, "_id" ASC
+                    "#,
+                )
+                .bind(sp_id)
+                .bind(proj_uuid)
+                .bind(&mon_uuids)
+                .fetch_all(&self.pool)
+                .await
+                .unwrap_or_default()
+            };
+
             let custom_template = self
                 .find_custom_email_template(proj_uuid, sp_id, event_type)
                 .await?;
@@ -379,9 +560,36 @@ impl PgNotificationDataStore {
                     None => (None, None, None),
                 };
 
+            let custom_footer_on = row.try_get::<bool, _>("customFooterOn").unwrap_or(false);
+            let raw_footer = row
+                .try_get::<Option<String>, _>("subscriberEmailNotificationFooterText")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty());
+            let footer_text = if custom_footer_on {
+                raw_footer
+            } else {
+                // Keep custom footer text if explicitly saved without toggle on legacy rows,
+                // or None so the default template uses its standard footer.
+                raw_footer
+            };
+
             readable_pages.push(PreviewStatusPageRecord {
                 status_page_id: sp_id.to_string(),
                 name: row.get::<Option<String>, _>("name").unwrap_or_default(),
+                page_title: row
+                    .try_get::<Option<String>, _>("pageTitle")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty()),
+                is_public_status_page: row.try_get::<bool, _>("isPublicStatusPage").unwrap_or(true),
+                default_language: row
+                    .try_get::<Option<String>, _>("defaultLanguage")
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty()),
+                custom_domain,
+                affected_resources,
                 send_subscriber_notifications,
                 show_incidents_on_status_page,
                 smtp_config_id: row
@@ -390,7 +598,7 @@ impl PgNotificationDataStore {
                 logo_file_id: row
                     .get::<Option<Uuid>, _>("logoFileId")
                     .map(|u| u.to_string()),
-                footer_text: row.get::<Option<String>, _>("subscriberEmailNotificationFooterText"),
+                footer_text,
                 email_subscribers: counts.get::<i64, _>("email_count").max(0) as u64,
                 sms_subscribers: counts.get::<i64, _>("sms_count").max(0) as u64,
                 webhook_subscribers: counts.get::<i64, _>("webhook_count").max(0) as u64,

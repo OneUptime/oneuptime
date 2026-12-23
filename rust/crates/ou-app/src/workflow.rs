@@ -14,21 +14,23 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_ai::billing::{AiBilling, RechargeGuard};
-use ou_ai::daily_usage::AiDailyUsageCounter;
-use ou_ai::llm::{LLMClient, LLMMessage};
-use ou_ai::service::{AiLogRequest, AiService, ProjectLlm};
-use ou_ai::store::pg::PgAiStore;
-use ou_ai::usage::AiUsage;
-use ou_ai::LlmCompletionBackend;
+use ou_ai::agentic::{
+    AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
+};
+use ou_ai::llm::LLMMessage;
+use ou_ai::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
+use ou_ai::run_limits::PgAiRunLimitsReader;
+use ou_ai::service::ProjectLlm;
+use ou_ai::toolbox::{ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
+use ou_ai::WORKFLOW_AI_FEATURE;
 use ou_base_api::AuthResolver;
-use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::redis_semaphore::{PermitRequest, Semaphore};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_db_pg::{find_table, InteractionProps, PgService, ReadAudience};
 use ou_domain_incidents::escalation::{
     DirectPageAbout, DirectPageRequest, DirectPageTargets, DirectPageWorkflow, EscalationEngine,
 };
@@ -66,6 +68,7 @@ use uuid::Uuid;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
+use crate::enterprise::EnterpriseContext;
 use crate::features::{Context, WiredParts};
 
 /// Production workflow engine and backing PostgreSQL stores.
@@ -143,6 +146,7 @@ fn build_parts(
     env: &EnvSource,
     edition: &Edition,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
+    enterprise: Option<&EnterpriseContext<'_>>,
 ) -> WorkflowParts {
     let pool = datastores.postgres.clone();
     let db_config = database.config();
@@ -176,10 +180,7 @@ fn build_parts(
     };
 
     let ai_backend = Arc::new(PgWorkflowAiBackend::new(
-        pool.clone(),
-        database.service(),
-        datastores,
-        env,
+        datastores, database, config, env, edition, enterprise,
     ));
     let mail = Arc::new(crate::mail::mail_service(
         config,
@@ -309,7 +310,7 @@ pub fn engine_with_env(
     env: &EnvSource,
     edition: &Edition,
 ) -> Arc<WorkflowEngine> {
-    build_parts(datastores, database, config, env, edition, None).engine
+    build_parts(datastores, database, config, env, edition, None, None).engine
 }
 
 /// Builds the `/workflow/*` and `/api/huntress/webhook/{secretkey}` router backed
@@ -383,6 +384,7 @@ impl ou_mcp::McpWorkflowRuns for McpWorkflowRunsOnTheQueue {
 
 pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
+    let enterprise = EnterpriseContext::of(context);
     let parts = build_parts(
         context.datastores,
         context.database,
@@ -390,6 +392,7 @@ pub fn router(context: &Context<'_>) -> (Router, WiredParts) {
         context.env,
         context.edition,
         Some(Arc::clone(&resolver)),
+        Some(&enterprise),
     );
     let app_cache = context.datastores.app_cache();
     let limits = Arc::new(CacheRateLimitStore::new(Arc::clone(&app_cache)));
@@ -1329,51 +1332,188 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
     }
 }
 
-/// Live `ou-ai` [`AiService`] backend for `ai-generate-text`.
+/// Maximum concurrent `ai-generate-text` executions per project
+/// (`MAX_CONCURRENT_WORKFLOW_AI_CALLS_PER_PROJECT`).
+const MAX_CONCURRENT_WORKFLOW_AI_CALLS_PER_PROJECT: u32 = 3;
+/// Valkey semaphore namespace matching Node's `GenerateText.ts`.
+const WORKFLOW_AI_SEMAPHORE_NAMESPACE: &str = "workflow-ai";
+/// Maximum observability tool calls per `ai-generate-text` execution (`MAX_WORKFLOW_AI_TOOL_CALLS`).
+const WORKFLOW_AI_MAX_TOOL_CALLS: u64 = 25;
+/// Maximum total tokens per `ai-generate-text` execution (`MAX_WORKFLOW_AI_TOTAL_TOKENS`).
+const WORKFLOW_AI_MAX_TOTAL_TOKENS: u64 = 100_000;
+/// Maximum agentic turns allowed for `ai-generate-text` (`MAX_WORKFLOW_AI_MAX_STEPS`).
+const MAX_WORKFLOW_AI_STEPS: u32 = 15;
+/// Refusal returned when a project already holds all concurrency permits (`GenerateText.ts`).
+const WORKFLOW_AI_CONCURRENCY_ERROR: &str =
+    "Too many AI workflow requests are already running for this project. Please try again shortly.";
+
+/// Live `ou-ai` [`AgenticStepRunner`] + [`ou_ai::AiService`] backend for `ai-generate-text`:
+/// wires AI credit auto-recharge, owner notifications, operator Slack webhook, dashboard URL,
+/// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, non-private scoped Observability Toolbox, multi-step
+/// loop, structured JSON `outputSchema` validation + repair turn, wall-clock timeout, and the
+/// per-project Valkey concurrency semaphore (`workflow-ai`, cap 3).
 struct PgWorkflowAiBackend {
-    ai_service: Arc<AiService>,
+    pool: PgPool,
+    service: Arc<PgService>,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    llm: Arc<dyn ProjectLlm>,
+    semaphore: Semaphore,
+    dashboard_url: String,
+    #[cfg(test)]
+    observability_override: Option<Arc<dyn ObservabilityToolExecutor>>,
 }
 
 impl fmt::Debug for PgWorkflowAiBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PgWorkflowAiBackend")
+            .field("dashboard_url", &self.dashboard_url)
+            .field("has_clickhouse", &self.clickhouse.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl PgWorkflowAiBackend {
     fn new(
-        pool: PgPool,
-        service: Arc<PgService>,
         datastores: &Datastores,
+        database: &AppDatabase,
+        config: &AppConfig,
         env: &EnvSource,
+        edition: &Edition,
+        enterprise: Option<&EnterpriseContext<'_>>,
     ) -> Self {
-        let store = Arc::new(PgAiStore::new(pool, service));
-        let counter = match datastores.cache.clone() {
-            Some(valkey) => AiDailyUsageCounter::on_valkey(valkey.client().clone()),
-            None => AiDailyUsageCounter::without_valkey(),
-        };
-        let guard = RechargeGuard::new(datastores.cache_backend(), datastores.distributed_lock());
-        let billing_enabled = crate::billing_enabled(env);
-        let usage = AiUsage::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            counter,
-            billing_enabled,
+        let pool = datastores.postgres.clone();
+        let service = database.service();
+        let charger = crate::features::ai_credit_charger_for(edition, enterprise, database);
+        let ai_service = crate::features::build_ai_service_from_components(
+            datastores, database, config, env, charger,
         );
-        let billing = AiBilling::new(store.clone(), guard, billing_enabled, None)
-            .with_atomic_cache(datastores.atomic_cache());
-        let llm: Arc<dyn LlmCompletionBackend> = Arc::new(LLMClient::new());
-        let ai_service = Arc::new(AiService::new(
-            store.clone(),
-            store.clone(),
-            store,
-            usage,
-            billing,
-            llm,
+        let clickhouse = crate::features::ai_clickhouse_query_client(env, &datastores.clickhouse);
+        Self {
+            pool,
+            service,
+            clickhouse,
+            llm: ai_service as Arc<dyn ProjectLlm>,
+            semaphore: Semaphore::from_backend(datastores.cache.as_deref()),
+            dashboard_url: format!("{}/dashboard", config.base_url()),
+            #[cfg(test)]
+            observability_override: None,
+        }
+    }
+
+    fn build_observability_executor(
+        &self,
+        project_uuid: Uuid,
+    ) -> Arc<dyn ObservabilityToolExecutor> {
+        #[cfg(test)]
+        if let Some(override_exec) = &self.observability_override {
+            return Arc::clone(override_exec);
+        }
+        // Scope the workflow observability toolbox to the project's non-private `ReadAudience`
+        // (`shared_report_of: Some(Uuid::nil())` + `ReadAudience::of_project(project_uuid)`) so
+        // private incidents, private alerts, internal notes, and restricted resources never leak
+        // into workflow outputs.
+        let audience_props = ReadAudience::of_project(project_uuid).read_props();
+        Arc::new(
+            PgClickHouseToolExecutor::new(
+                self.pool.clone(),
+                self.clickhouse.clone(),
+                ToolCallerContext {
+                    project_id: project_uuid,
+                    user_id: None,
+                    ai_run_id: None,
+                    allow_mutations: false,
+                    shared_report_of: Some(Uuid::nil()),
+                },
+            )
+            .with_viewer_resource_access(Arc::clone(&self.service), audience_props),
+        )
+    }
+
+    async fn run_agentic(
+        &self,
+        project_uuid: Uuid,
+        request: AiGenerateTextRequest,
+    ) -> Result<AiGenerateTextResult, WorkflowError> {
+        let mut call_ctx = ProjectLlmCallContext::new(project_uuid, WORKFLOW_AI_FEATURE);
+        // Workflow prompts may contain data with narrower ACLs than LlmLog.
+        call_ctx.store_content_previews = false;
+        let llm_backend = Arc::new(ProjectLlmBackend::new(Arc::clone(&self.llm), call_ctx));
+        let observability = self.build_observability_executor(project_uuid);
+        let runner = AgenticStepRunner::new(
+            Arc::clone(&llm_backend) as Arc<dyn LlmCompletionBackend>,
+            observability,
+        )
+        .with_run_limits_source(Arc::new(
+            PgAiRunLimitsReader::new(self.pool.clone())
+                .with_dashboard_url(Some(self.dashboard_url.clone())),
         ));
-        Self { ai_service }
+
+        let has_schema = request.output_schema.is_some();
+        let is_multi_turn_or_structured = request.enable_observability_toolbox || has_schema;
+        let mut req = AgenticStepRunRequest::new(
+            project_uuid.to_string(),
+            WORKFLOW_AI_FEATURE,
+            vec![
+                LLMMessage::system(request.system_prompt),
+                LLMMessage::user(request.user_prompt),
+            ],
+            ProjectLlmBackend::request_provider_config(),
+        );
+        req.temperature = Some(request.temperature);
+        req.max_tokens = request.max_output_tokens;
+        req.request_timeout_in_ms = Some(request.timeout_ms);
+        // Single attempt so ambiguous network failures never duplicate billed completions.
+        req.request_retries = Some(0);
+        req.protect_request_parameters = true;
+        req.enable_observability_toolbox = request.enable_observability_toolbox;
+        if request.enable_observability_toolbox {
+            req.max_steps = Some(request.max_steps.clamp(1, MAX_WORKFLOW_AI_STEPS));
+            req.max_tool_calls = Some(WORKFLOW_AI_MAX_TOOL_CALLS);
+            req.max_total_tokens = Some(WORKFLOW_AI_MAX_TOTAL_TOKENS);
+        }
+        if let Some(schema) = request.output_schema {
+            req.output_schema = Some(schema);
+            req.max_schema_repair_attempts = Some(1);
+        }
+        if is_multi_turn_or_structured {
+            req.max_wall_clock_ms = Some(request.timeout_ms);
+        }
+        req.step_kind_label = Some("workflow AI step".to_string());
+
+        let run_result = runner
+            .run(&req)
+            .await
+            .map_err(|e| WorkflowError::BadData(e.to_string()))?;
+        if !run_result.success {
+            return Err(WorkflowError::BadData(
+                run_result
+                    .error_message
+                    .unwrap_or_else(|| "AI generation failed.".to_string()),
+            ));
+        }
+
+        let model_name = if run_result.model_name.trim().is_empty() {
+            "unknown".to_string()
+        } else {
+            run_result.model_name
+        };
+
+        Ok(AiGenerateTextResult {
+            content: run_result.content,
+            structured_output: run_result.structured_output,
+            provider_name: llm_backend
+                .last_provider_name()
+                .unwrap_or_else(|| "unknown".to_string()),
+            model_name,
+            total_tokens: run_result.total_tokens,
+            completion_tokens: run_result.completion_tokens,
+            tool_calls: run_result.tool_call_count,
+            steps_used: run_result.llm_call_count,
+            llm_log_id: llm_backend
+                .last_llm_log_id()
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        })
     }
 }
 
@@ -1387,47 +1527,39 @@ impl AiTextBackend for PgWorkflowAiBackend {
             WorkflowError::BadData(format!("Invalid projectId: {}", request.project_id))
         })?;
 
-        let mut ai_req = AiLogRequest::new(
-            project_uuid,
-            "Workflow AI",
-            vec![
-                LLMMessage::system(request.system_prompt),
-                LLMMessage::user(request.user_prompt),
-            ],
-        );
-        ai_req.temperature = Some(request.temperature);
-        ai_req.max_tokens = Some(request.max_output_tokens);
-        ai_req.request_timeout_in_ms = Some(request.timeout_ms);
-        ai_req.request_retries = Some(0);
-        ai_req.protect_request_parameters = true;
-        ai_req.store_content_previews = false;
-        ai_req.store_error_details = false;
-
-        let resp = self
-            .ai_service
-            .execute_with_logging(ai_req)
+        self.llm
+            .assert_project_ai_enabled(project_uuid)
             .await
             .map_err(|e| WorkflowError::BadData(e.to_string()))?;
 
-        let tool_calls = resp.tool_calls.as_ref().map(Vec::len).unwrap_or(0) as u64;
-        Ok(AiGenerateTextResult {
-            content: resp.content,
-            structured_output: None,
-            provider_name: resp
-                .llm_log
-                .llm_provider_name
-                .or(resp.llm_log.llm_type)
-                .unwrap_or_else(|| "unknown".to_string()),
-            model_name: resp
-                .llm_log
-                .model_name
-                .unwrap_or_else(|| "unknown".to_string()),
-            total_tokens: u64::try_from(resp.llm_log.total_tokens.max(0)).unwrap_or(0),
-            completion_tokens: u64::try_from(resp.llm_log.completion_tokens.max(0)).unwrap_or(0),
-            tool_calls,
-            steps_used: 1,
-            llm_log_id: resp.llm_log_id.to_string(),
-        })
+        let permit = self
+            .semaphore
+            .acquire_permit(PermitRequest {
+                namespace: WORKFLOW_AI_SEMAPHORE_NAMESPACE.to_string(),
+                key: project_uuid.to_string(),
+                limit: MAX_CONCURRENT_WORKFLOW_AI_CALLS_PER_PROJECT,
+                lock_timeout: Some(Duration::from_millis(
+                    request.timeout_ms.saturating_add(5_000),
+                )),
+                acquire_timeout: Some(Duration::from_millis(250)),
+                acquire_attempts_limit: Some(1),
+                retry_interval: Some(Duration::from_millis(50)),
+                on_lock_lost: None,
+            })
+            .await
+            .map_err(|_| WorkflowError::BadData(WORKFLOW_AI_CONCURRENCY_ERROR.to_string()))?;
+
+        let result = self.run_agentic(project_uuid, request).await;
+
+        if let Err(err) = self.semaphore.release_permit(&permit).await {
+            tracing::warn!(
+                %project_uuid,
+                %err,
+                "Workflow AI: failed to release concurrency permit"
+            );
+        }
+
+        result
     }
 }
 
@@ -1682,12 +1814,19 @@ mod tests {
     use super::{
         build_irc_tls_connector, build_smtp_ssrf_policy, build_webhook_ssrf_policy,
         PgClickHouseHealthReader, PgWorkflowAiBackend, PgWorkflowOnCallPageBackend,
-        PgWorkflowRunbookBackend,
+        PgWorkflowRunbookBackend, MAX_CONCURRENT_WORKFLOW_AI_CALLS_PER_PROJECT,
+        WORKFLOW_AI_CONCURRENCY_ERROR, WORKFLOW_AI_SEMAPHORE_NAMESPACE,
     };
     use crate::datastores::Datastores;
+    use async_trait::async_trait;
+    use ou_ai::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
+    use ou_ai::llm::{LLMToolCall, StopReason};
+    use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+    use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+    use ou_cache::redis_semaphore::{PermitRequest, Semaphore};
     use ou_config::EnvSource;
     use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_domain_incidents::escalation::EscalationEngine;
     use ou_domain_incidents::pg::PgOnCallStore;
     use ou_domain_incidents::state::{
@@ -1698,8 +1837,10 @@ mod tests {
         OnCallPageRequest, PageTargetKind, ProductionHealthQuery, ProductionHealthReader,
         RunbookStartBackend, RunbookStartRequest, WorkflowError,
     };
+    use parking_lot::Mutex;
     use serde_json::{json, Map, Value};
     use sqlx::PgPool;
+    use std::collections::VecDeque;
     use std::sync::Arc;
     use std::time::Duration;
     use uuid::Uuid;
@@ -2521,7 +2662,10 @@ mod tests {
             ("BLOB_STORE_BACKEND", "memory"),
         ]);
         let ds = Datastores::connect(&env, Duration::from_secs(5)).await?;
-        let ai_backend = PgWorkflowAiBackend::new(pool.clone(), service, &ds, &env);
+        let app_cfg = ou_config::AppConfig::from_env(&env, None, None)?;
+        let edition = crate::edition::decide(&env, None)?;
+        let database = crate::database::AppDatabase::new(&env, &ds)?;
+        let ai_backend = PgWorkflowAiBackend::new(&ds, &database, &app_cfg, &env, &edition, None);
         assert!(format!("{ai_backend:?}").contains("PgWorkflowAiBackend"));
         assert!(matches!(
             ai_backend
@@ -2597,6 +2741,258 @@ mod tests {
             .await?;
         assert!(!missing_rb.started);
         ds.postgres.close().await;
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct ScriptedWorkflowLlm {
+        responses: Mutex<VecDeque<AiLogResponse>>,
+        seen: Mutex<Vec<AiLogRequest>>,
+    }
+
+    impl ScriptedWorkflowLlm {
+        fn new(responses: Vec<AiLogResponse>) -> Self {
+            Self {
+                responses: Mutex::new(responses.into()),
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ProjectLlm for ScriptedWorkflowLlm {
+        async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn execute_with_logging(
+            &self,
+            request: AiLogRequest,
+        ) -> Result<AiLogResponse, DbError> {
+            self.seen.lock().push(request);
+            self.responses
+                .lock()
+                .pop_front()
+                .ok_or_else(|| DbError::BadData("no scripted LLM response left".to_string()))
+        }
+    }
+
+    #[derive(Debug)]
+    struct RecordingWorkflowObs {
+        calls: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl ObservabilityToolExecutor for RecordingWorkflowObs {
+        async fn execute_observability_tool(
+            &self,
+            project_id: &str,
+            tool_name: &str,
+            _arguments: &Map<String, Value>,
+        ) -> Result<ToolExecutionOutcome, String> {
+            self.calls
+                .lock()
+                .push((project_id.to_string(), tool_name.to_string()));
+            Ok(ToolExecutionOutcome {
+                success: true,
+                text: json!({ "incidents": [{ "id": "inc-1", "title": "API 500 spike" }] })
+                    .to_string(),
+                row_count: Some(1),
+                error_message: None,
+            })
+        }
+    }
+
+    fn scripted_answer(
+        project_id: Uuid,
+        content: &str,
+        tool_calls: Option<Vec<LLMToolCall>>,
+        tokens: i64,
+    ) -> AiLogResponse {
+        let mut log = LlmLogRecord::new(project_id, LlmLogStatus::Success);
+        log.total_tokens = tokens;
+        log.completion_tokens = tokens / 4;
+        log.model_name = Some("gpt-workflow-test".to_string());
+        log.llm_provider_name = Some("OpenAI".to_string());
+        AiLogResponse {
+            content: content.to_string(),
+            tool_calls,
+            stop_reason: Some(StopReason::Stop),
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: log,
+        }
+    }
+
+    #[tokio::test]
+    async fn workflow_ai_backend_runs_agentic_toolbox_schema_repair_and_concurrency_cap(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let project_id = Uuid::new_v4();
+
+        // 1. Multi-step Observability Toolbox loop: tool call on turn 1, final summary on turn 2.
+        let tool_call = LLMToolCall {
+            id: "call_1".to_string(),
+            name: "query_incidents".to_string(),
+            arguments: Map::from_iter([("limit".to_string(), json!(5))]),
+            arguments_parse_error: None,
+        };
+        let final_log = scripted_answer(project_id, "Found API 500 spike.", None, 200);
+        let expected_log_id = final_log.llm_log_id.to_string();
+        let llm = Arc::new(ScriptedWorkflowLlm::new(vec![
+            scripted_answer(project_id, "", Some(vec![tool_call]), 120),
+            final_log,
+        ]));
+        let obs = Arc::new(RecordingWorkflowObs {
+            calls: Mutex::new(Vec::new()),
+        });
+        let sem = Semaphore::in_process();
+        let backend = PgWorkflowAiBackend {
+            pool: pool.clone(),
+            service: Arc::clone(&service),
+            clickhouse: None,
+            llm: Arc::clone(&llm) as Arc<dyn ProjectLlm>,
+            semaphore: sem.clone(),
+            dashboard_url: "https://app.example.com/dashboard".to_string(),
+            observability_override: Some(Arc::clone(&obs) as Arc<dyn ObservabilityToolExecutor>),
+        };
+        let res = backend
+            .generate(AiGenerateTextRequest {
+                project_id: project_id.to_string(),
+                system_prompt: "You are a workflow helper.".into(),
+                user_prompt: "Check active incidents.".into(),
+                temperature: 0.2,
+                max_output_tokens: 500,
+                enable_observability_toolbox: true,
+                max_steps: 5,
+                output_schema: None,
+                timeout_ms: 15_000,
+            })
+            .await?;
+        assert_eq!(res.content, "Found API 500 spike.");
+        assert_eq!(res.steps_used, 2);
+        assert_eq!(res.tool_calls, 1);
+        assert_eq!(res.total_tokens, 320);
+        assert_eq!(res.provider_name, "OpenAI");
+        assert_eq!(res.model_name, "gpt-workflow-test");
+        assert_eq!(res.llm_log_id, expected_log_id);
+        assert_eq!(
+            obs.calls.lock().as_slice(),
+            &[(project_id.to_string(), "query_incidents".to_string())]
+        );
+        {
+            let seen = llm.seen.lock();
+            assert_eq!(seen.len(), 2);
+            assert!(!seen[0].store_content_previews);
+            assert_eq!(seen[0].request_retries, Some(0));
+            assert!(seen[0].tools.as_ref().is_some_and(|t| !t.is_empty()));
+        }
+
+        // 2. Structured output_schema + repair turn: invalid JSON turn 1 -> valid JSON turn 2.
+        let llm_schema = Arc::new(ScriptedWorkflowLlm::new(vec![
+            scripted_answer(project_id, "not valid json at all", None, 80),
+            scripted_answer(project_id, r#"{"severity":"high"}"#, None, 80),
+        ]));
+        let schema_backend = PgWorkflowAiBackend {
+            pool: pool.clone(),
+            service: Arc::clone(&service),
+            clickhouse: None,
+            llm: llm_schema as Arc<dyn ProjectLlm>,
+            semaphore: sem.clone(),
+            dashboard_url: "https://app.example.com/dashboard".to_string(),
+            observability_override: Some(Arc::clone(&obs) as Arc<dyn ObservabilityToolExecutor>),
+        };
+        let schema_res = schema_backend
+            .generate(AiGenerateTextRequest {
+                project_id: project_id.to_string(),
+                system_prompt: "Classify severity.".into(),
+                user_prompt: "DB is down.".into(),
+                temperature: 0.0,
+                max_output_tokens: 256,
+                enable_observability_toolbox: false,
+                max_steps: 1,
+                output_schema: Some(json!({
+                    "type": "object",
+                    "required": ["severity"],
+                    "properties": { "severity": { "type": "string" } }
+                })),
+                timeout_ms: 15_000,
+            })
+            .await?;
+        assert_eq!(
+            schema_res.structured_output,
+            Some(json!({ "severity": "high" }))
+        );
+        assert_eq!(schema_res.steps_used, 2);
+
+        // 3. Per-project concurrency semaphore cap (`workflow-ai`, cap 3): holding 3 permits blocks
+        //    a 4th call with `WORKFLOW_AI_CONCURRENCY_ERROR`, and releasing one unblocks it.
+        let mut held_permits = Vec::new();
+        for _ in 0..MAX_CONCURRENT_WORKFLOW_AI_CALLS_PER_PROJECT {
+            let p = sem
+                .acquire_permit(PermitRequest::new(
+                    WORKFLOW_AI_SEMAPHORE_NAMESPACE,
+                    project_id.to_string(),
+                    MAX_CONCURRENT_WORKFLOW_AI_CALLS_PER_PROJECT,
+                ))
+                .await?;
+            held_permits.push(p);
+        }
+        let llm_cap = Arc::new(ScriptedWorkflowLlm::new(vec![scripted_answer(
+            project_id, "ok", None, 40,
+        )]));
+        let cap_backend = PgWorkflowAiBackend {
+            pool,
+            service,
+            clickhouse: None,
+            llm: llm_cap as Arc<dyn ProjectLlm>,
+            semaphore: sem.clone(),
+            dashboard_url: "https://app.example.com/dashboard".to_string(),
+            observability_override: Some(obs as Arc<dyn ObservabilityToolExecutor>),
+        };
+        let blocked = cap_backend
+            .generate(AiGenerateTextRequest {
+                project_id: project_id.to_string(),
+                system_prompt: "sys".into(),
+                user_prompt: "hi".into(),
+                temperature: 0.2,
+                max_output_tokens: 64,
+                enable_observability_toolbox: false,
+                max_steps: 1,
+                output_schema: None,
+                timeout_ms: 5_000,
+            })
+            .await;
+        match blocked {
+            Err(WorkflowError::BadData(msg)) => assert_eq!(msg, WORKFLOW_AI_CONCURRENCY_ERROR),
+            other => return Err(format!("expected concurrency refusal, got {other:?}").into()),
+        }
+        if let Some(first) = held_permits.pop() {
+            sem.release_permit(&first).await?;
+        }
+        let unblocked = cap_backend
+            .generate(AiGenerateTextRequest {
+                project_id: project_id.to_string(),
+                system_prompt: "sys".into(),
+                user_prompt: "hi".into(),
+                temperature: 0.2,
+                max_output_tokens: 64,
+                enable_observability_toolbox: false,
+                max_steps: 1,
+                output_schema: None,
+                timeout_ms: 5_000,
+            })
+            .await?;
+        assert_eq!(unblocked.content, "ok");
+        for p in held_permits {
+            sem.release_permit(&p).await?;
+        }
         Ok(())
     }
 }

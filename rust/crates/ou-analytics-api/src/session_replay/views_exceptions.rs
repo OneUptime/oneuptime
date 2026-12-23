@@ -22,7 +22,14 @@ pub(crate) async fn rum_replay_views(
     )
     .await?;
 
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_PAYLOAD_PERMISSIONS) {
+    let payload_scope = resolve_rum_permission_scope(
+        &state,
+        &caller,
+        &project_id,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+    )
+    .await?;
+    if payload_scope.is_denied() {
         return Err(AnalyticsApiError::NotAuthorized(
             "You do not have permission to view session replay playback audit logs.".into(),
         ));
@@ -40,15 +47,23 @@ pub(crate) async fn rum_replay_views(
         .to_string();
 
     let requested_app_id = read_optional_uuid(&body, "rumApplicationId")?;
+    if let Some(ref app_id) = requested_app_id {
+        if !payload_scope.allows_app(app_id) {
+            return Err(AnalyticsApiError::NotAuthorized(
+                "You do not have permission to view session replay playback audit logs for this application.".into(),
+            ));
+        }
+    }
     let limit = body
         .get("limit")
         .and_then(Value::as_i64)
         .unwrap_or(MAX_VIEWS_LIMIT)
         .clamp(1, MAX_VIEWS_LIMIT);
 
-    // Resolve authorized session header from RumSessionV1 within caller's scope.
+    // Resolve authorized session header from RumSessionV1 within caller's payload scope.
     let requested_ids = requested_app_id.as_ref().map(|id| vec![id.clone()]);
-    let filter = read_scope.to_service_filter(requested_ids.as_deref(), None);
+    let base_filter = read_scope.to_service_filter(requested_ids.as_deref(), None);
+    let filter = payload_scope.narrow_service_filter(&base_filter);
 
     let mut hdr_stmt = Statement::from_sql("SELECT rumApplicationId, sessionId FROM ");
     hdr_stmt.push_identifier(state.client.database());
@@ -81,6 +96,11 @@ pub(crate) async fn rum_replay_views(
         .or(requested_app_id.as_deref())
         .ok_or_else(|| AnalyticsApiError::NotFound("Session replay not found.".into()))?
         .to_string();
+    if !payload_scope.allows_app(&resolved_app_id) {
+        return Err(AnalyticsApiError::NotAuthorized(
+            "You do not have permission to view session replay playback audit logs for this application.".into(),
+        ));
+    }
 
     let project_uuid = Uuid::parse_str(&project_id)
         .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;

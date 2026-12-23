@@ -311,12 +311,8 @@ impl Collector for HostCollector {
             oneuptime_url = %host_cfg.oneuptime_url,
             "starting native host collector"
         );
-        let proxy = if host_cfg.proxy_url.trim().is_empty() {
-            None
-        } else {
-            Some(host_cfg.proxy_url.as_str())
-        };
-        let client = build_http_client(proxy, Duration::from_secs(20), true)?;
+        let proxy = host_cfg.effective_proxy_url().map_err(AgentError::Config)?;
+        let client = build_http_client(proxy.as_deref(), Duration::from_secs(20), true)?;
 
         // Verify secret key with doubling backoff 5s -> 5m until accepted, refused, or shutdown.
         let mut retry_wait: Option<Duration> = None;

@@ -1178,7 +1178,10 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
             "/prometheus/api/v1/query?query=sum%20by%20(job)%20(rate(http_requests_total%5B5m%5D))",
             json!([{"metric": {"job": "api"}}]),
         ),
-        ("/prometheus/api/v1/labels", json!(["__name__", "job"])),
+        (
+            "/prometheus/api/v1/labels",
+            json!(["__name__", "instance", "job", "le", "quantile"]),
+        ),
         ("/prometheus/api/v1/label/job/values", json!(["api"])),
         (
             "/prometheus/api/v1/series?match[]=http_requests_total",
@@ -1527,7 +1530,10 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
 
     // Label and metadata rows that name nothing are skipped.
     let (_, labels) = get_json(&router, "/prometheus/api/v1/labels").await?;
-    assert_eq!(labels["data"], json!(["__name__", "job"]));
+    assert_eq!(
+        labels["data"],
+        json!(["__name__", "instance", "job", "le", "quantile"])
+    );
     let (_, metadata) = get_json(&router, "/prometheus/api/v1/metadata").await?;
     assert_eq!(
         metadata["data"],
@@ -1686,8 +1692,8 @@ async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn st
         t1,
     );
     assert!(
-        sel_sql.sql.contains("replaceRegexpAll(name"),
-        "expected OTel normalized name clause: {}",
+        sel_sql.sql.contains("replaceRegexpAll(lower(name)"),
+        "expected lowercased OTel normalized name clause: {}",
         sel_sql.sql
     );
     let has_anchored_regex = sel_sql.params.values().any(|p| p == "^(?:api)$");
@@ -3914,6 +3920,418 @@ async fn a4_t4_12_and_a4_t4_13_promql_mixed_attr_keys_summary_quantiles_and_shor
         v_hq["data"]["result"].as_array().map(Vec::len),
         Some(1),
         "histogram_quantile must succeed with synthesized +Inf: {body_hq}"
+    );
+
+    Ok(())
+}
+
+/// Regression test for Audit 5 PromQL & LogQL findings against live PG + ClickHouse:
+/// - A5-T4-06 (#16850): lowercase metric names, regex `__name__` resolution via PG `MetricType`
+///   catalog + canonical suffixes + `MutableMetricItem`, never pushing `le` to ClickHouse.
+/// - A5-T4-07 (#16851): `/api/v1/metadata` keyed by Prometheus family names; `/api/v1/labels`
+///   and `/api/v1/label/{name}/values` support `MutableMetricItem` and `match[]` synthesized
+///   `le`/`quantile` labels.
+/// - A5-T4-08 (#16852): `topk` and `bottomk` sort `NaN` values last.
+/// - A5-T4-09 (#16853): LogQL `level`/`detected_level` matchers never coerce unrecognized values
+///   to `"unknown"`.
+#[tokio::test]
+async fn a5_t4_06_07_08_09_promql_and_logql_live_parity() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = uuid::Uuid::new_v4().to_string();
+
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1::uuid, NOW(), NOW(), 1, 'A5 PromQL Parity', $2)"#,
+    )
+    .bind(&project_id)
+    .bind(format!("a5-prom-{}", &project_id[..8]))
+    .execute(&mut *conn)
+    .await?;
+    for (name, desc, unit, is_mono) in [
+        ("http.server.request.duration", "Request duration", "s", false),
+        ("http.requests", "HTTP request count", "", true),
+        ("jvm_gc_memoryallocatedbytes", "GC memory", "By", true),
+        ("rpc.summary", "RPC latency summary", "s", false),
+        ("oneuptime.incident.mtta", "Incident MTTA", "s", false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MetricType" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "description", "unit", "isMonotonic")
+               VALUES ($1::uuid, NOW(), NOW(), 1, $2::uuid, $3, $4, $5, $6)"#,
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(&project_id)
+        .bind(name)
+        .bind(desc)
+        .bind(unit)
+        .bind(is_mono)
+        .execute(&mut *conn)
+        .await?;
+    }
+    sqlx::query("RESET session_replication_role")
+        .execute(&mut *conn)
+        .await?;
+
+    let keep_ret = (Utc::now() + chrono::Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let base_secs = (Utc::now().timestamp() / 60) * 60 - 600;
+    let t0 = Utc
+        .timestamp_opt(base_secs, 0)
+        .single()
+        .ok_or("t0")?
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    // Seed MetricItemV3 rows:
+    // - native OTLP Histogram (`http.server.request.duration`) with bounds [0.1, 0.5]
+    // - counter (`http.requests`) and lowercased mixed-case metric (`jvm_gc_memoryallocatedbytes`)
+    // - OTLP Summary (`rpc.summary`) with quantiles [0.5, 0.99]
+    // - 3 gauge series (`nan_rank_metric`) where s_nan has value 0 (we'll evaluate `0 / val` -> NaN for 0!)
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.MetricItemV3 \
+             (projectId, primaryEntityId, name, time, timeUnixNano, metricPointType, isMonotonic, value, count, sum, explicitBounds, bucketCounts, summaryQuantiles, summaryValues, attributes, attributeKeys, retentionDate) VALUES \
+             ('{project_id}', 'svc-1', 'http.server.request.duration', '{t0}', {base_secs}000000000, 'Histogram', false, NULL, 10, 4.5, [0.1, 0.5], [2, 5, 3], [], [], {{'resource.service.name': 'api'}}, ['resource.service.name'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'http.requests', '{t0}', {base_secs}000000000, 'Sum', true, 123.0, NULL, NULL, [], [], [], [], {{'resource.service.name': 'api'}}, ['resource.service.name'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'jvm_gc_memoryallocatedbytes', '{t0}', {base_secs}000000000, 'Sum', true, 512.0, NULL, NULL, [], [], [], [], {{'resource.service.name': 'jvm'}}, ['resource.service.name'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'rpc.summary', '{t0}', {base_secs}000000000, 'Summary', false, NULL, 20, 12.0, [], [], [0.5, 0.99], [0.2, 0.9], {{'resource.service.name': 'rpc'}}, ['resource.service.name'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'nan_rank_num', '{t0}', {base_secs}000000000, 'Gauge', false, 0.0, NULL, NULL, [], [], [], [], {{'slot': 'nan_slot'}}, ['slot'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'nan_rank_num', '{t0}', {base_secs}000000000, 'Gauge', false, 10.0, NULL, NULL, [], [], [], [], {{'slot': 'low_slot'}}, ['slot'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'nan_rank_num', '{t0}', {base_secs}000000000, 'Gauge', false, 50.0, NULL, NULL, [], [], [], [], {{'slot': 'high_slot'}}, ['slot'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'nan_rank_den', '{t0}', {base_secs}000000000, 'Gauge', false, 0.0, NULL, NULL, [], [], [], [], {{'slot': 'nan_slot'}}, ['slot'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'nan_rank_den', '{t0}', {base_secs}000000000, 'Gauge', false, 1.0, NULL, NULL, [], [], [], [], {{'slot': 'low_slot'}}, ['slot'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'nan_rank_den', '{t0}', {base_secs}000000000, 'Gauge', false, 1.0, NULL, NULL, [], [], [], [], {{'slot': 'high_slot'}}, ['slot'], '{keep_ret}')",
+            ch_client.database(),
+        ))
+        .await?;
+
+    // Seed MutableMetricItem row (`oneuptime.incident.mtta`).
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.MutableMetricItem \
+             (projectId, primaryEntityId, primaryEntityType, metricPointId, name, time, timeUnixNano, value, attributes, attributeKeys, version, isDeleted, retentionDate) VALUES \
+             ('{project_id}', 'inc-1', 'Incident', 'pt-1', 'oneuptime.incident.mtta', '{t0}', {base_secs}000000000, 180.0, {{'incident_severity': 'sev1'}}, ['incident_severity'], 1, false, '{keep_ret}')",
+            ch_client.database(),
+        ))
+        .await?;
+
+    // Seed LogItemV3 rows for A5-T4-09:
+    // - one log with empty severityText / severityNumber=0 (`detected_level = 'unknown'`)
+    // - one log with severityText='Info' and attributes['level'] = 'custom'
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.LogItemV3 \
+             (projectId, primaryEntityId, primaryEntityType, time, timeUnixNano, severityText, severityNumber, body, attributes, attributeKeys, retentionDate) VALUES \
+             ('{project_id}', 'svc-1', 'Service', '{t0}', {base_secs}000000000, '', 0, 'unknown severity log', {{'resource.service.name': 'api'}}, ['resource.service.name'], '{keep_ret}'), \
+             ('{project_id}', 'svc-1', 'Service', '{t0}', {}000000000, 'Info', 9, 'custom level log', {{'resource.service.name': 'api', 'level': 'custom'}}, ['resource.service.name', 'level'], '{keep_ret}')",
+            ch_client.database(),
+            base_secs + 1,
+        ))
+        .await?;
+
+    let state = Arc::new(
+        ou_analytics_api::AnalyticsApiState::new(ch_client, Arc::new(common::HeaderCallers))
+            .with_pg_pool(pool),
+    );
+    let router = ou_analytics_api::analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "33333333-3333-4000-8000-333333333333"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // --- A5-T4-06a: Uppercase / mixed-case metric names match lowercased ClickHouse rows ---
+    let (st_uc, body_uc) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({ "query": "jvm_gc_MemoryAllocatedBytes", "time": base_secs.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_uc, StatusCode::OK, "mixed-case metric: {body_uc}");
+    let v_uc: Value = serde_json::from_str(&body_uc)?;
+    assert_eq!(v_uc["data"]["result"][0]["value"][1], json!("512"));
+
+    // --- A5-T4-06b: Regex `__name__=~".*_bucket"` + `le="0.5"` hits Histogram via catalog without pushing `le` to CH ---
+    let (st_rb, body_rb) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"{__name__=~".*_bucket", le="0.5"}"#,
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_rb, StatusCode::OK, "regex _bucket + le: {body_rb}");
+    let v_rb: Value = serde_json::from_str(&body_rb)?;
+    let rb_res = v_rb["data"]["result"].as_array().ok_or("rb_res")?;
+    assert_eq!(rb_res.len(), 1, "expected 1 le=0.5 bucket series: {body_rb}");
+    assert_eq!(
+        rb_res[0]["metric"]["__name__"],
+        "http_server_request_duration_seconds_bucket"
+    );
+    assert_eq!(rb_res[0]["metric"]["le"], "0.5");
+    assert_eq!(rb_res[0]["value"][1], json!("7")); // cumulative 2 + 5
+
+    // --- A5-T4-06c: Regex `__name__=~"oneuptime_incident_.*"` queries MutableMetricItem ---
+    let (st_rm, body_rm) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"{__name__=~"oneuptime_incident_.*"}"#,
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_rm, StatusCode::OK, "regex mutable metric: {body_rm}");
+    let v_rm: Value = serde_json::from_str(&body_rm)?;
+    let rm_res = v_rm["data"]["result"].as_array().ok_or("rm_res")?;
+    assert_eq!(rm_res.len(), 1, "expected 1 mutable series: {body_rm}");
+    assert_eq!(rm_res[0]["value"][1], json!("180"));
+    assert_eq!(rm_res[0]["metric"]["incident_severity"], "sev1");
+
+    // --- A5-T4-07a: /api/v1/metadata keyed by Prometheus family names (not dotted names) ---
+    let (st_md, body_md) = send_json(
+        &router,
+        Method::GET,
+        "/prometheus/api/v1/metadata",
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_md, StatusCode::OK, "metadata: {body_md}");
+    let v_md: Value = serde_json::from_str(&body_md)?;
+    assert!(
+        v_md["data"].get("http_server_request_duration_seconds").is_some(),
+        "expected Prometheus family key `http_server_request_duration_seconds`: {body_md}"
+    );
+    assert_eq!(
+        v_md["data"]["http_server_request_duration_seconds"][0]["unit"],
+        "seconds"
+    );
+    assert!(
+        v_md["data"].get("http.server.request.duration").is_none(),
+        "dotted raw key must NOT be returned: {body_md}"
+    );
+    assert!(
+        v_md["data"].get("http_requests_total").is_some(),
+        "expected `_total` family key for monotonic counter: {body_md}"
+    );
+    assert!(
+        v_md["data"].get("oneuptime_incident_mtta_seconds").is_some(),
+        "expected mutable metric family key: {body_md}"
+    );
+
+    // --- A5-T4-07b: /api/v1/labels (with & without match[]) + /api/v1/label/{name}/values ---
+    let (st_l0, body_l0) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/labels?start={}&end={}",
+            base_secs - 60,
+            base_secs + 60
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_l0, StatusCode::OK, "labels no match: {body_l0}");
+    let l0_vals: Vec<String> = serde_json::from_str::<Value>(&body_l0)?["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    for expected in ["__name__", "instance", "job", "le", "quantile", "incident_severity"] {
+        assert!(
+            l0_vals.contains(&expected.to_string()),
+            "missing `{expected}` in /api/v1/labels: {l0_vals:?}"
+        );
+    }
+
+    let (st_le, body_le) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/label/le/values?match[]=http_server_request_duration_seconds_bucket&start={}&end={}",
+            base_secs - 60,
+            base_secs + 60
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_le, StatusCode::OK, "label/le/values match[]: {body_le}");
+    let v_le: Value = serde_json::from_str(&body_le)?;
+    assert_eq!(v_le["data"], json!(["+Inf", "0.1", "0.5"]));
+
+    let (st_q, body_q) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/label/quantile/values?match[]=rpc_summary_seconds&start={}&end={}",
+            base_secs - 60,
+            base_secs + 60
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_q, StatusCode::OK, "label/quantile/values match[]: {body_q}");
+    let v_q: Value = serde_json::from_str(&body_q)?;
+    assert_eq!(v_q["data"], json!(["0.5", "0.99"]));
+
+    let (st_nm, body_nm) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/label/__name__/values?start={}&end={}",
+            base_secs - 60,
+            base_secs + 60
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_nm, StatusCode::OK, "label/__name__/values: {body_nm}");
+    assert!(
+        body_nm.contains("oneuptime_incident_mtta_seconds"),
+        "expected MutableMetricItem name in __name__ values: {body_nm}"
+    );
+
+    // --- A5-T4-08: topk / bottomk sort NaN values LAST ---
+    // `nan_rank_num / nan_rank_den` yields: nan_slot=NaN (0/0), low_slot=10, high_slot=50.
+    let (st_tk, body_tk) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": "topk(2, nan_rank_num / nan_rank_den)",
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_tk, StatusCode::OK, "topk with NaN: {body_tk}");
+    let tk_res = serde_json::from_str::<Value>(&body_tk)?["data"]["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(tk_res.len(), 2, "topk(2): {body_tk}");
+    assert_eq!(tk_res[0]["metric"]["slot"], "high_slot");
+    assert_eq!(tk_res[1]["metric"]["slot"], "low_slot");
+
+    let (st_bk, body_bk) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": "bottomk(2, nan_rank_num / nan_rank_den)",
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_bk, StatusCode::OK, "bottomk with NaN: {body_bk}");
+    let bk_res = serde_json::from_str::<Value>(&body_bk)?["data"]["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(bk_res.len(), 2, "bottomk(2): {body_bk}");
+    assert_eq!(bk_res[0]["metric"]["slot"], "low_slot");
+    assert_eq!(bk_res[1]["metric"]["slot"], "high_slot");
+
+    let (st_tk3, body_tk3) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": "topk(3, nan_rank_num / nan_rank_den)",
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_tk3, StatusCode::OK, "topk(3) with NaN: {body_tk3}");
+    let tk3_res = serde_json::from_str::<Value>(&body_tk3)?["data"]["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(tk3_res.len(), 3);
+    assert_eq!(tk3_res[2]["metric"]["slot"], "nan_slot");
+    assert_eq!(tk3_res[2]["value"][1], "NaN");
+
+    // --- A5-T4-09: LogQL unrecognized level / detected_level never coerce to "unknown" ---
+    let log_start = format!("{}000000000", base_secs - 60);
+    let log_end = format!("{}000000000", base_secs + 60);
+
+    // `{detected_level="audit"}` must return 0 logs (NOT the "unknown" severity log!).
+    let (st_la, body_la) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query_range?query=%7Bdetected_level%3D%22audit%22%7D&start={log_start}&end={log_end}"
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_la, StatusCode::OK, "loki detected_level=audit: {body_la}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_la)?["data"]["result"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "unrecognized detected_level must NOT match unknown logs: {body_la}"
+    );
+
+    // `{level="custom"}` must match ONLY the log with `attributes['level'] = 'custom'`.
+    let (st_lc, body_lc) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query_range?query=%7Blevel%3D%22custom%22%7D&start={log_start}&end={log_end}"
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lc, StatusCode::OK, "loki level=custom: {body_lc}");
+    assert!(
+        body_lc.contains("custom level log") && !body_lc.contains("unknown severity log"),
+        "expected only custom-level log: {body_lc}"
+    );
+
+    // `{detected_level!="nonexistent"}` must retain the "unknown" log!
+    let (st_ln, body_ln) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/loki/loki/api/v1/query_range?query=%7Bdetected_level!%3D%22nonexistent%22%7D&start={log_start}&end={log_end}"
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st_ln,
+        StatusCode::OK,
+        "loki detected_level!=nonexistent: {body_ln}"
+    );
+    assert!(
+        body_ln.contains("unknown severity log"),
+        "detected_level!=nonexistent must keep unknown logs: {body_ln}"
     );
 
     Ok(())

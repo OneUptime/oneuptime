@@ -10,9 +10,23 @@
 //!   calendar feed caches on create, update, and delete of both tables.
 
 use super::*;
+use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
+use crate::deps::ScheduleRosterRefresherRelay;
 use chrono::{Timelike, Weekday};
+use ou_db_pg::MovedRow;
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Generation cache namespace for `OnDutyPoliciesCache` (matches `ou-domain-incidents`).
+pub const ON_DUTY_POLICIES_CACHE_NAMESPACE: &str = "on-duty-policies-generation";
+
+/// Calendar feed cache key for a whole project (`on-call-calendar-feed-project-<pid>`).
+pub fn oncall_project_calendar_cache_key(project_id: &str) -> String {
+    format!(
+        "on-call-calendar-feed-project-{}",
+        project_id.trim().to_ascii_lowercase()
+    )
+}
 
 const ROTATION_INTERVALS: &[&str] = &["Hour", "Day", "Week", "Month", "Year"];
 const RESTRICTION_TYPES: &[&str] = &["None", "Daily", "Weekly"];
@@ -749,10 +763,18 @@ fn is_active_under_restriction(restriction: Option<&Value>, tz: Tz, at: DateTime
                 };
                 let s_loc = s_dt.with_timezone(&tz);
                 let e_loc = e_dt.with_timezone(&tz);
-                let s_sec = s_loc.weekday().num_days_from_monday() * 86_400
-                    + s_loc.num_seconds_from_midnight();
-                let e_sec = e_loc.weekday().num_days_from_monday() * 86_400
-                    + e_loc.num_seconds_from_midnight();
+                let s_wd = obj
+                    .get("startDay")
+                    .and_then(parse_day_name)
+                    .unwrap_or_else(|| s_loc.weekday());
+                let e_wd = obj
+                    .get("endDay")
+                    .and_then(parse_day_name)
+                    .unwrap_or_else(|| e_loc.weekday());
+                let s_sec =
+                    s_wd.num_days_from_monday() * 86_400 + s_loc.num_seconds_from_midnight();
+                let e_sec =
+                    e_wd.num_days_from_monday() * 86_400 + e_loc.num_seconds_from_midnight();
                 let inside = if s_sec < e_sec {
                     cur_sec >= s_sec && cur_sec < e_sec
                 } else {
@@ -824,13 +846,35 @@ fn next_active_shift_for_layer(
 }
 
 /// Refreshes `OnCallDutyPolicySchedule` cached roster fields, increments `shiftConfigVersion`,
-/// and purges calendar feed caches (`A4-T2-07`). Best-effort: logs errors without failing the write.
-pub async fn refresh_schedule_roster_and_propagate(
+/// invalidates `OnDutyPoliciesCache`, and purges calendar feed caches (`A4-T2-07`, `A5-T2-06`).
+///
+/// When `refresher` is filled (wired by `ou-app` to `ScheduleChangeTeller::tell`), delegates
+/// directly to the canonical `ScheduleChangeTeller` without overwriting `currentUserIdOnRoster`
+/// ahead of it (preventing hand-off notification suppression).
+pub async fn refresh_schedule_roster_via_refresher_or_fallback(
     pool: &PgPool,
     cache: Option<&dyn HookCache>,
+    refresher: Option<&ScheduleRosterRefresherRelay>,
     schedule_id: Uuid,
     extra_user_ids: &[Uuid],
 ) {
+    if let Some(teller) = refresher.and_then(ScheduleRosterRefresherRelay::get) {
+        if let Ok(Some(project_id)) = sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "projectId" FROM "OnCallDutyPolicySchedule"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(schedule_id)
+        .fetch_optional(pool)
+        .await
+        {
+            teller
+                .refresh_schedule(project_id, schedule_id, extra_user_ids)
+                .await;
+            purge_schedule_and_user_caches(pool, cache, project_id, schedule_id, extra_user_ids)
+                .await;
+            return;
+        }
+    }
     if let Err(err) = refresh_schedule_roster_inner(pool, cache, schedule_id, extra_user_ids).await
     {
         tracing::error!(
@@ -838,6 +882,59 @@ pub async fn refresh_schedule_roster_and_propagate(
             error = %err,
             "Failed to refresh on-call schedule roster and propagate shiftConfigVersion"
         );
+    }
+}
+
+/// Refreshes `OnCallDutyPolicySchedule` cached roster fields, increments `shiftConfigVersion`,
+/// and purges calendar feed caches (`A4-T2-07`). Best-effort: logs errors without failing the write.
+pub async fn refresh_schedule_roster_and_propagate(
+    pool: &PgPool,
+    cache: Option<&dyn HookCache>,
+    schedule_id: Uuid,
+    extra_user_ids: &[Uuid],
+) {
+    refresh_schedule_roster_via_refresher_or_fallback(pool, cache, None, schedule_id, extra_user_ids)
+        .await;
+}
+
+async fn purge_schedule_and_user_caches(
+    pool: &PgPool,
+    cache: Option<&dyn HookCache>,
+    project_id: Uuid,
+    schedule_id: Uuid,
+    extra_user_ids: &[Uuid],
+) {
+    let Some(cache) = cache else {
+        return;
+    };
+    let pid_str = project_id.to_string();
+    bump_cache_generations(
+        cache,
+        ON_DUTY_POLICIES_CACHE_NAMESPACE,
+        [pid_str.as_str()],
+        DEFAULT_GENERATION_TTL,
+    )
+    .await;
+    let sched_key = oncall_schedule_calendar_cache_key(&schedule_id.to_string());
+    let _ = cache.delete(&sched_key).await;
+    let proj_key = oncall_project_calendar_cache_key(&pid_str);
+    let _ = cache.delete(&proj_key).await;
+
+    let mut all_user_ids: BTreeSet<Uuid> = extra_user_ids.iter().copied().collect();
+    if let Ok(layer_users) = sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT DISTINCT "userId"
+           FROM "OnCallDutyPolicyScheduleLayerUser"
+           WHERE "onCallDutyPolicyScheduleId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(schedule_id)
+    .fetch_all(pool)
+    .await
+    {
+        all_user_ids.extend(layer_users);
+    }
+    for uid in all_user_ids {
+        let user_key = oncall_user_calendar_cache_key(&pid_str, &uid.to_string());
+        let _ = cache.delete(&user_key).await;
     }
 }
 
@@ -871,7 +968,8 @@ async fn refresh_schedule_roster_inner(
         .unwrap_or(ou_tz::UTC);
 
     let layer_rows = sqlx::query(
-        r#"SELECT "_id", "startsAt", "handOffTime", "rotation", "restrictionTimes", "order"
+        r#"SELECT "_id", "startsAt", "handOffTime", "rotation", "restrictionTimes",
+                  "holidayCalendarId", "order"
            FROM "OnCallDutyPolicyScheduleLayer"
            WHERE "onCallDutyPolicyScheduleId" = $1 AND "deletedAt" IS NULL
            ORDER BY "order" ASC NULLS LAST, "_id" ASC"#,
@@ -885,6 +983,29 @@ async fn refresh_schedule_roster_inner(
         .iter()
         .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
         .collect();
+
+    let holiday_cal_ids: Vec<Uuid> = layer_rows
+        .iter()
+        .filter_map(|r| r.try_get::<Option<Uuid>, _>("holidayCalendarId").ok().flatten())
+        .collect();
+    let mut holiday_ranges_by_cal: BTreeMap<Uuid, Vec<(String, String)>> = BTreeMap::new();
+    if !holiday_cal_ids.is_empty() {
+        let holiday_rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+            r#"SELECT "holidayCalendarId", "startsOn", "endsOn"
+               FROM "Holiday"
+               WHERE "holidayCalendarId" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&holiday_cal_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        for (cid, start_on, end_on) in holiday_rows {
+            holiday_ranges_by_cal
+                .entry(cid)
+                .or_default()
+                .push((start_on, end_on));
+        }
+    }
 
     let mut users_by_layer: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
     let mut all_user_ids: BTreeSet<Uuid> = extra_user_ids.iter().copied().collect();
@@ -909,6 +1030,7 @@ async fn refresh_schedule_roster_inner(
     }
 
     let now = Utc::now();
+    let local_date_str = now.with_timezone(&tz).format("%Y-%m-%d").to_string();
     let mut current: Option<ShiftCandidate> = None;
     let mut next: Option<ShiftCandidate> = None;
 
@@ -931,9 +1053,18 @@ async fn refresh_schedule_roster_inner(
             .unwrap_or(starts_at);
         let rotation: Option<Value> = row.try_get("rotation").ok().flatten();
         let restriction: Option<Value> = row.try_get("restrictionTimes").ok().flatten();
+        let holiday_cal_id: Option<Uuid> = row.try_get("holidayCalendarId").ok().flatten();
+        let is_on_holiday = holiday_cal_id.is_some_and(|cid| {
+            holiday_ranges_by_cal.get(&cid).is_some_and(|ranges| {
+                ranges.iter().any(|(start_on, end_on)| {
+                    local_date_str.as_str() >= start_on.as_str()
+                        && local_date_str.as_str() <= end_on.as_str()
+                })
+            })
+        });
         let rot = parse_stored_rotation(rotation.as_ref());
 
-        let (layer_cur, layer_next) = next_active_shift_for_layer(
+        let (mut layer_cur, layer_next) = next_active_shift_for_layer(
             users,
             starts_at,
             hand_off_time,
@@ -942,6 +1073,9 @@ async fn refresh_schedule_roster_inner(
             tz,
             now,
         );
+        if is_on_holiday {
+            layer_cur = None;
+        }
         if current.is_none() {
             current = layer_cur;
         }
@@ -956,20 +1090,40 @@ async fn refresh_schedule_roster_inner(
         }
     }
 
-    // Apply project-wide active user overrides if any cover `now`.
+    // Apply project-wide active user overrides (and policy-scoped overrides when this schedule is
+    // attached to exactly one policy, matching `single_attached_policy_id`).
+    let attached_policies: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "onCallDutyPolicyId"
+           FROM "OnCallDutyPolicyEscalationRuleSchedule"
+           WHERE "onCallDutyPolicyScheduleId" = $1
+             AND "deletedAt" IS NULL
+             AND "onCallDutyPolicyId" IS NOT NULL
+           LIMIT 2"#,
+    )
+    .bind(schedule_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let single_policy_id: Option<Uuid> = if attached_policies.len() == 1 {
+        Some(attached_policies[0])
+    } else {
+        None
+    };
+
     type OverrideRow = (Option<Uuid>, Uuid, DateTime<Utc>, DateTime<Utc>);
     let overrides: Vec<OverrideRow> = sqlx::query_as(
         r#"SELECT "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt"
            FROM "OnCallDutyPolicyUserOverride"
            WHERE "projectId" = $1
-             AND "onCallDutyPolicyId" IS NULL
+             AND ("onCallDutyPolicyId" IS NULL OR "onCallDutyPolicyId" = $3)
              AND "deletedAt" IS NULL
              AND "startsAt" <= $2
              AND "endsAt" > $2
-           ORDER BY "createdAt" DESC"#,
+           ORDER BY ("onCallDutyPolicyId" IS NOT NULL) DESC, "createdAt" DESC"#,
     )
     .bind(project_id)
     .bind(now)
+    .bind(single_policy_id)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
@@ -999,6 +1153,7 @@ async fn refresh_schedule_roster_inner(
                "rosterHandoffAt" = $5,
                "rosterNextStartAt" = $6,
                "rosterNextHandoffAt" = $7,
+               "rosterRefreshDueAt" = NOW(),
                "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
                "version" = "version" + 1,
                "updatedAt" = NOW()
@@ -1015,15 +1170,8 @@ async fn refresh_schedule_roster_inner(
     .await
     .map_err(|e| DbError::Database(e.to_string()))?;
 
-    if let Some(cache) = cache {
-        let sched_key = oncall_schedule_calendar_cache_key(&schedule_id.to_string());
-        let _ = cache.delete(&sched_key).await;
-        let pid_str = project_id.to_string();
-        for uid in all_user_ids {
-            let user_key = oncall_user_calendar_cache_key(&pid_str, &uid.to_string());
-            let _ = cache.delete(&user_key).await;
-        }
-    }
+    let extra_vec: Vec<Uuid> = all_user_ids.into_iter().collect();
+    purge_schedule_and_user_caches(pool, cache, project_id, schedule_id, &extra_vec).await;
 
     Ok(())
 }
@@ -1039,16 +1187,18 @@ struct DeletedLayerSnapshot {
     user_ids: Vec<Uuid>,
 }
 
-/// `OnCallDutyPolicyScheduleLayer` hooks (`OnCallDutyPolicyScheduleLayerService.ts`, `A4-T2-07`).
+/// `OnCallDutyPolicyScheduleLayer` hooks (`OnCallDutyPolicyScheduleLayerService.ts`, `A4-T2-07`, `A5-T2-06`).
 #[derive(Clone, Default)]
 pub struct OnCallDutyPolicyScheduleLayerHooks {
     cache: Option<Arc<dyn HookCache>>,
+    schedule_roster_refresher: ScheduleRosterRefresherRelay,
 }
 
 impl std::fmt::Debug for OnCallDutyPolicyScheduleLayerHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OnCallDutyPolicyScheduleLayerHooks")
             .field("has_cache", &self.cache.is_some())
+            .field("refresher", &self.schedule_roster_refresher)
             .finish()
     }
 }
@@ -1056,7 +1206,30 @@ impl std::fmt::Debug for OnCallDutyPolicyScheduleLayerHooks {
 impl OnCallDutyPolicyScheduleLayerHooks {
     /// Creates hooks with an optional cache for calendar feed invalidation.
     pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
-        Self { cache }
+        Self {
+            cache,
+            schedule_roster_refresher: ScheduleRosterRefresherRelay::new(),
+        }
+    }
+
+    /// Delegates schedule roster refreshes to the canonical `ScheduleChangeTeller` relay.
+    pub fn with_schedule_roster_refresher(
+        mut self,
+        refresher: ScheduleRosterRefresherRelay,
+    ) -> Self {
+        self.schedule_roster_refresher = refresher;
+        self
+    }
+
+    async fn refresh_schedule(&self, pool: &PgPool, schedule_id: Uuid, extra_user_ids: &[Uuid]) {
+        refresh_schedule_roster_via_refresher_or_fallback(
+            pool,
+            self.cache.as_deref(),
+            Some(&self.schedule_roster_refresher),
+            schedule_id,
+            extra_user_ids,
+        )
+        .await;
     }
 }
 
@@ -1148,8 +1321,7 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
                 .and_then(relation_id::read)
                 .and_then(|s| Uuid::parse_str(&s).ok()),
         ) {
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), schedule_id, &[])
-                .await;
+            self.refresh_schedule(pool, schedule_id, &[]).await;
         }
         Ok(created)
     }
@@ -1269,7 +1441,50 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         .unwrap_or_default();
 
         for sid in schedule_ids {
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &[]).await;
+            self.refresh_schedule(pool, sid, &[]).await;
+        }
+        Ok(())
+    }
+
+    async fn on_move_in_list_success(
+        &self,
+        ctx: HookContext<'_>,
+        row: &PgRow,
+        changed_rows: &[MovedRow],
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if changed_rows.is_empty() {
+            return Ok(());
+        }
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(());
+        };
+        let mut schedule_id = row
+            .get("onCallDutyPolicyScheduleId")
+            .and_then(relation_id::read)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        if schedule_id.is_none() {
+            let ids: Vec<Uuid> = changed_rows
+                .iter()
+                .filter_map(|r| Uuid::parse_str(r.id.trim()).ok())
+                .collect();
+            if !ids.is_empty() {
+                schedule_id = sqlx::query_scalar::<_, Option<Uuid>>(
+                    r#"SELECT "onCallDutyPolicyScheduleId"
+                       FROM "OnCallDutyPolicyScheduleLayer"
+                       WHERE "_id" = ANY($1::uuid[]) AND "onCallDutyPolicyScheduleId" IS NOT NULL
+                       LIMIT 1"#,
+                )
+                .bind(&ids)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            }
+        }
+        if let Some(sid) = schedule_id {
+            self.refresh_schedule(pool, sid, &[]).await;
         }
         Ok(())
     }
@@ -1371,9 +1586,18 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         }
         for (sid, users) in users_by_schedule {
             let extra: Vec<Uuid> = users.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
+            self.refresh_schedule(pool, sid, &extra).await;
         }
         Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }
 
@@ -1389,16 +1613,18 @@ struct DeletedLayerUserSnapshot {
 }
 
 /// `OnCallDutyPolicyScheduleLayerUser` hooks
-/// (`OnCallDutyPolicyScheduleLayerUserService.ts`, `A4-T2-07`).
+/// (`OnCallDutyPolicyScheduleLayerUserService.ts`, `A4-T2-07`, `A5-T2-06`).
 #[derive(Clone, Default)]
 pub struct OnCallDutyPolicyScheduleLayerUserHooks {
     cache: Option<Arc<dyn HookCache>>,
+    schedule_roster_refresher: ScheduleRosterRefresherRelay,
 }
 
 impl std::fmt::Debug for OnCallDutyPolicyScheduleLayerUserHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OnCallDutyPolicyScheduleLayerUserHooks")
             .field("has_cache", &self.cache.is_some())
+            .field("refresher", &self.schedule_roster_refresher)
             .finish()
     }
 }
@@ -1406,7 +1632,30 @@ impl std::fmt::Debug for OnCallDutyPolicyScheduleLayerUserHooks {
 impl OnCallDutyPolicyScheduleLayerUserHooks {
     /// Creates hooks with an optional cache for calendar feed invalidation.
     pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
-        Self { cache }
+        Self {
+            cache,
+            schedule_roster_refresher: ScheduleRosterRefresherRelay::new(),
+        }
+    }
+
+    /// Delegates schedule roster refreshes to the canonical `ScheduleChangeTeller` relay.
+    pub fn with_schedule_roster_refresher(
+        mut self,
+        refresher: ScheduleRosterRefresherRelay,
+    ) -> Self {
+        self.schedule_roster_refresher = refresher;
+        self
+    }
+
+    async fn refresh_schedule(&self, pool: &PgPool, schedule_id: Uuid, extra_user_ids: &[Uuid]) {
+        refresh_schedule_roster_via_refresher_or_fallback(
+            pool,
+            self.cache.as_deref(),
+            Some(&self.schedule_roster_refresher),
+            schedule_id,
+            extra_user_ids,
+        )
+        .await;
     }
 }
 
@@ -1492,7 +1741,7 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerUserHooks {
         };
         if let Some(sid) = resolved_sid {
             let extra: Vec<Uuid> = user_id.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
+            self.refresh_schedule(pool, sid, &extra).await;
         }
         Ok(created)
     }
@@ -1530,7 +1779,65 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerUserHooks {
         }
         for (sid, users) in users_by_schedule {
             let extra: Vec<Uuid> = users.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
+            self.refresh_schedule(pool, sid, &extra).await;
+        }
+        Ok(())
+    }
+
+    async fn on_move_in_list_success(
+        &self,
+        ctx: HookContext<'_>,
+        row: &PgRow,
+        changed_rows: &[MovedRow],
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if changed_rows.is_empty() {
+            return Ok(());
+        }
+        let Some(pool) = ctx.service.primary_pool() else {
+            return Ok(());
+        };
+        let ids: Vec<Uuid> = changed_rows
+            .iter()
+            .filter_map(|r| Uuid::parse_str(r.id.trim()).ok())
+            .collect();
+        let rows: Vec<(Option<Uuid>, Option<Uuid>)> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                r#"SELECT COALESCE(lu."onCallDutyPolicyScheduleId", l."onCallDutyPolicyScheduleId"),
+                          lu."userId"
+                   FROM "OnCallDutyPolicyScheduleLayerUser" lu
+                   LEFT JOIN "OnCallDutyPolicyScheduleLayer" l
+                     ON l."_id" = lu."onCallDutyPolicyScheduleLayerId"
+                   WHERE lu."_id" = ANY($1::uuid[])"#,
+            )
+            .bind(&ids)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+        };
+        let fallback_sid = row
+            .get("onCallDutyPolicyScheduleId")
+            .and_then(relation_id::read)
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let mut users_by_schedule: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
+        for (sid_opt, uid_opt) in rows {
+            if let Some(sid) = sid_opt.or(fallback_sid) {
+                let entry = users_by_schedule.entry(sid).or_default();
+                if let Some(uid) = uid_opt {
+                    entry.insert(uid);
+                }
+            }
+        }
+        if users_by_schedule.is_empty() {
+            if let Some(sid) = fallback_sid {
+                users_by_schedule.entry(sid).or_default();
+            }
+        }
+        for (sid, users) in users_by_schedule {
+            let extra: Vec<Uuid> = users.into_iter().collect();
+            self.refresh_schedule(pool, sid, &extra).await;
         }
         Ok(())
     }
@@ -1626,8 +1933,17 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerUserHooks {
         }
         for (sid, users) in users_by_schedule {
             let extra: Vec<Uuid> = users.into_iter().collect();
-            refresh_schedule_roster_and_propagate(pool, self.cache.as_deref(), sid, &extra).await;
+            self.refresh_schedule(pool, sid, &extra).await;
         }
         Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }

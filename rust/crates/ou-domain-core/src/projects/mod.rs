@@ -345,7 +345,12 @@ pub(super) fn pg_service_for_team_member(state: &CoreDomainState, pool: &PgPool)
         return Arc::clone(svc);
     }
     let mut registry = PgHookRegistry::new();
-    let hooks = TeamMemberHooks::default().with_permissions(state.permissions.clone());
+    let mut hooks = TeamMemberHooks::default()
+        .with_permissions(state.permissions.clone())
+        .with_enterprise_features(Arc::clone(&state.enterprise_features));
+    if let Some(cache) = state.cache.as_ref() {
+        hooks = hooks.with_cache(Arc::clone(cache));
+    }
     if let Err(err) = registry.register("TeamMember", Arc::new(hooks)) {
         tracing::warn!(error = %err, "failed to register fallback TeamMemberHooks");
     }
@@ -544,14 +549,18 @@ pub(super) async fn assert_may_leave_team(
     let Ok(project) = Uuid::parse_str(member.project_id.trim()) else {
         return Ok(());
     };
-    let push_groups: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS (SELECT 1 FROM "ProjectSCIM" WHERE "projectId" = $1
-           AND "enablePushGroups" = true AND "deletedAt" IS NULL)"#,
-    )
-    .bind(project)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| DomainError::Internal(err.to_string()))?;
+    let push_groups: bool = if state.enterprise_features.is_feature_active("scim") {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "ProjectSCIM" WHERE "projectId" = $1
+               AND "enablePushGroups" = true AND "deletedAt" IS NULL)"#,
+        )
+        .bind(project)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| DomainError::Internal(err.to_string()))?
+    } else {
+        false
+    };
     if push_groups {
         return Err(DomainError::BadData(
             LEAVE_MANAGED_BY_SCIM_MESSAGE.to_string(),

@@ -619,7 +619,7 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         (
             Method::POST,
             "/api/user-push/critical-alert-preferences".to_string(),
-            Some(json!({ "enabled": true })),
+            Some(json!({ "sound": "klaxon", "volume": 80 })),
         ),
     ];
     for (method, path, body) in user_routes {

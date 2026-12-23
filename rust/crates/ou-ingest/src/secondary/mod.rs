@@ -7,6 +7,7 @@ mod cloud_streams;
 mod fluent_syslog;
 mod mqtt;
 mod pyroscope_feeds;
+mod vercel_log_drain;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +15,7 @@ pub use cloud_streams::*;
 pub use fluent_syslog::*;
 pub use mqtt::*;
 use pyroscope_feeds::*;
+use vercel_log_drain::{parse_vercel_log_body, vercel_log_drain_to_otlp};
 
 pub(super) use crate::auth::{
     authenticate_http, bearer_as_sent, check_project_signal_shed_429, check_telemetry_token,
@@ -45,8 +47,9 @@ pub(super) use crate::pushed_alerts::{
 pub(super) use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_log_event_to_otlp,
     decode_pyroscope_payload_to_otlp_bounded, decompress_pyroscope_if_needed,
-    kubernetes_cost_retention, mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
-    wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput,
+    is_legacy_pyroscope_app_name, kubernetes_cost_retention, mqtt_payload_to_otlp_metrics,
+    parse_pyroscope_app_name, parse_pyroscope_time_param, resolve_kubernetes_cluster_id,
+    wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput, JFR_UNSUPPORTED_MESSAGE,
     MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
     PYROSCOPE_TOO_LARGE_MESSAGE,
 };

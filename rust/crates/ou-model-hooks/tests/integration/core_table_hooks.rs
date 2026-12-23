@@ -3459,7 +3459,11 @@ async fn a_notification_rule_is_for_a_member_of_the_project_and_reaches_only_the
         )
         .await;
     assert!(
-        matches!(&others_method, Err(DbError::BadData(m)) if m == "Notification method does not belong to this user."),
+        matches!(
+            &others_method,
+            Err(DbError::BadData(m))
+                if m == "The Email notification method referenced by this rule belongs to a different user. A notification rule can only use notification methods owned by the user the rule belongs to. The offending value was sent in userEmailId."
+        ),
         "{others_method:?}"
     );
 

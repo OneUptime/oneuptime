@@ -40,6 +40,7 @@ use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::{
     build_pg_cloud_marketplace_api_router, CloudMarketplaceKind, PgCloudMarketplaceState,
     PgMarketplaceStore, ResolvedMarketplacePurchase, MARKETPLACE_CLAIM_COOKIE,
+    MARKETPLACE_PURCHASE_PENDING_COOKIE,
 };
 use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
@@ -1285,6 +1286,173 @@ async fn a_completion_that_cannot_be_locked_does_nothing() -> TestResult {
     assert_eq!(
         (purchase.status.as_str(), purchase.project_id),
         ("Pending", None)
+    );
+    Ok(())
+}
+
+/// A5-T5-01 (#16860): arrival redirects emit the HttpOnly `/api/marketplace` claim cookie AND
+/// the `/dashboard` pending-purchase marker cookie with `Max-Age=86400` and conditional `Secure`,
+/// and both `/complete` and `/dismiss` clear both cookies on their matching paths.
+#[tokio::test]
+async fn a5_t5_01_claim_and_pending_cookies_are_scoped_and_cleared_with_conditional_secure(
+) -> TestResult {
+    assert_eq!(MARKETPLACE_CLAIM_COOKIE, "oneuptime-marketplace-purchase");
+    assert_eq!(
+        MARKETPLACE_PURCHASE_PENDING_COOKIE,
+        "oneuptime-marketplace-purchase-pending"
+    );
+
+    let set_cookies_of = |headers: &HeaderMap| -> Vec<String> {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect()
+    };
+
+    // 1. HTTPS origin + unsigned-in Azure buyer with Microsoft Sign-In configured:
+    //    redirects to /identity/microsoft/sign-in and sets BOTH Secure cookies.
+    let Some((_db_https, world_https)) = spawn_with(|state| {
+        state.public_origin = "https://oneuptime.test".to_string();
+        state.microsoft_sign_in_configured = true;
+    })
+    .await?
+    else {
+        return Ok(());
+    };
+    world_https
+        .fakes
+        .entra
+        .answer_json(200, json!({ "access_token": "tok-https" }));
+    world_https
+        .fakes
+        .azure
+        .answer_json(200, resolved("PendingFulfillmentStart"));
+    let (status, headers, _) = world_https
+        .send(
+            "GET",
+            "/marketplace/azure/landing?token=az-https",
+            &[],
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/identity/microsoft/sign-in")
+    );
+    let cookies = set_cookies_of(&headers);
+    assert_eq!(
+        cookies.len(),
+        2,
+        "expected both claim and pending cookies: {cookies:?}"
+    );
+    assert!(cookies[0].starts_with("oneuptime-marketplace-purchase="));
+    assert!(cookies[0].contains("Path=/api/marketplace"));
+    assert!(cookies[0].contains("Max-Age=86400"));
+    assert!(cookies[0].contains("HttpOnly"));
+    assert!(cookies[0].contains("SameSite=Lax"));
+    assert!(cookies[0].contains("; Secure"));
+    assert_eq!(
+        cookies[1],
+        "oneuptime-marketplace-purchase-pending=1; Path=/dashboard; Max-Age=86400; SameSite=Lax; Secure"
+    );
+
+    // Dismiss clears BOTH cookies on their respective paths with Secure.
+    let claim_hdr = cookie_of(&headers).ok_or("missing claim cookie")?;
+    let (dismiss_status, dismiss_headers, _) = world_https
+        .send("POST", "/marketplace/purchase/dismiss", &[claim_hdr], None)
+        .await?;
+    assert_eq!(dismiss_status, StatusCode::OK);
+    let cleared = set_cookies_of(&dismiss_headers);
+    assert_eq!(
+        cleared,
+        vec![
+            "oneuptime-marketplace-purchase=; Path=/api/marketplace; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
+            "oneuptime-marketplace-purchase-pending=; Path=/dashboard; Max-Age=0; SameSite=Lax; Secure",
+        ]
+    );
+
+    // 2. Plain HTTP origin (no TLS): Secure is omitted unless X-Forwarded-Proto reports https.
+    let Some((_db_http, world_http)) = spawn_with(|state| {
+        state.public_origin = "http://localhost:3000".to_string();
+        state.microsoft_sign_in_configured = false;
+    })
+    .await?
+    else {
+        return Ok(());
+    };
+    world_http
+        .fakes
+        .entra
+        .answer_json(200, json!({ "access_token": "tok-http-1" }));
+    world_http
+        .fakes
+        .azure
+        .answer_json(200, resolved("PendingFulfillmentStart"));
+    let (st_plain, hdrs_plain, _) = world_http
+        .send("GET", "/marketplace/azure/landing?token=az-http", &[], None)
+        .await?;
+    assert_eq!(st_plain, StatusCode::SEE_OTHER);
+    let plain_cookies = set_cookies_of(&hdrs_plain);
+    assert_eq!(plain_cookies.len(), 2);
+    assert!(!plain_cookies[0].contains("Secure"), "{plain_cookies:?}");
+    assert_eq!(
+        plain_cookies[1],
+        "oneuptime-marketplace-purchase-pending=1; Path=/dashboard; Max-Age=86400; SameSite=Lax"
+    );
+
+    // Same HTTP origin behind a TLS-terminating proxy (`X-Forwarded-Proto: https, http`) sets Secure.
+    world_http
+        .fakes
+        .entra
+        .answer_json(200, json!({ "access_token": "tok-http-2" }));
+    world_http
+        .fakes
+        .azure
+        .answer_json(200, resolved("PendingFulfillmentStart"));
+    let (st_fwd, hdrs_fwd, _) = world_http
+        .send(
+            "GET",
+            "/marketplace/azure/landing?token=az-fwd",
+            &[("x-forwarded-proto", "https, http")],
+            None,
+        )
+        .await?;
+    assert_eq!(st_fwd, StatusCode::SEE_OTHER);
+    let fwd_cookies = set_cookies_of(&hdrs_fwd);
+    assert_eq!(fwd_cookies.len(), 2);
+    assert!(fwd_cookies[0].contains("; Secure"), "{fwd_cookies:?}");
+    assert!(fwd_cookies[1].contains("; Secure"), "{fwd_cookies:?}");
+
+    // Completing on plain HTTP clears BOTH cookies without Secure.
+    world_http
+        .fakes
+        .entra
+        .answer_json(200, json!({ "access_token": "tok-http-3" }));
+    let mut waiting = resolved("PendingFulfillmentStart")["subscription"].clone();
+    waiting["planId"] = json!("pay-as-you-go");
+    waiting["offerId"] = json!("oneuptime-cloud");
+    waiting["quantity"] = json!(3);
+    world_http.fakes.azure.answer_json(200, waiting);
+    world_http.fakes.azure.answer_json(200, json!({}));
+    let claim_http = cookie_of(&hdrs_fwd).ok_or("missing http claim cookie")?;
+    let (comp_status, comp_headers, _) = world_http
+        .send(
+            "POST",
+            "/marketplace/purchase/complete",
+            &[world_http.buyer, claim_http],
+            Some(json!({ "projectId": world_http.project_id.to_string() })),
+        )
+        .await?;
+    assert_eq!(comp_status, StatusCode::OK);
+    let comp_cleared = set_cookies_of(&comp_headers);
+    assert_eq!(
+        comp_cleared,
+        vec![
+            "oneuptime-marketplace-purchase=; Path=/api/marketplace; Max-Age=0; HttpOnly; SameSite=Lax",
+            "oneuptime-marketplace-purchase-pending=; Path=/dashboard; Max-Age=0; SameSite=Lax",
+        ]
     );
     Ok(())
 }

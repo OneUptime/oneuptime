@@ -3574,15 +3574,54 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
         .apply(&json!({ "workflowSecretKey": Uuid::new_v4().to_string() }))
         .await?
         .is_none());
-    // Active workflow key -> creates WorkflowLog & enqueues job
+    // Active workflow key -> creates WorkflowLog & enqueues job with normalized fields
+    // and cross-resource monitor/workflow bearer keys redacted.
+    let cross_monitor_uuid = Uuid::new_v4();
+    let cross_workflow_uuid = Uuid::new_v4();
     assert!(email_job
         .apply(&json!({
             "workflowSecretKey": wf_key_uuid.to_string(),
             "emailFrom": "alert@ext.test",
-            "emailSubject": "Trigger me"
+            "emailToAddresses": [
+                format!("workflow-{wf_key_uuid}@inbound.test"),
+                format!("monitor-{cross_monitor_uuid}@inbound.test")
+            ],
+            "emailCcAddresses": [format!("workflow-{cross_workflow_uuid}@inbound.test")],
+            "emailSubject": "Trigger me",
+            "emailBody": format!("See monitor-{cross_monitor_uuid}"),
+            "emailBodyHtml": "<p>Trigger</p>",
+            "emailHeaders": "X-Trace-Id: abc-123\r\nDelivered-To: workflow-ok@inbound.test"
         }))
         .await?
         .is_none());
+    let log_row: Option<(Option<String>,)> = sqlx::query_as(
+        r#"SELECT "triggerValues" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(wf_id)
+    .fetch_optional(&pool)
+    .await?;
+    let stored_trigger_str = log_row
+        .and_then(|(tv,)| tv)
+        .ok_or("expected WorkflowLog.triggerValues")?;
+    let stored_trigger: Value = serde_json::from_str(&stored_trigger_str)?;
+    assert_eq!(stored_trigger["html-body"], "<p>Trigger</p>");
+    assert!(stored_trigger.get("htmlBody").is_none());
+    assert!(stored_trigger
+        .get("received-at")
+        .and_then(Value::as_str)
+        .is_some());
+    assert!(stored_trigger.get("receivedAt").is_none());
+    assert_eq!(
+        stored_trigger["to"],
+        "workflow-[REDACTED]@inbound.test, monitor-[REDACTED]@inbound.test"
+    );
+    assert_eq!(stored_trigger["cc"], "workflow-[REDACTED]@inbound.test");
+    assert_eq!(stored_trigger["headers"]["x-trace-id"], "abc-123");
+    let lower_trigger = stored_trigger_str.to_ascii_lowercase();
+    assert!(!lower_trigger.contains(&wf_key_uuid.to_string()));
+    assert!(!lower_trigger.contains(&cross_monitor_uuid.to_string()));
+    assert!(!lower_trigger.contains(&cross_workflow_uuid.to_string()));
+
     let log_cnt: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "WorkflowLog" WHERE "workflowId" = $1"#)
             .bind(wf_id)

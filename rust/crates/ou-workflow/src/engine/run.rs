@@ -351,8 +351,13 @@ impl<'a> WorkflowRunState<'a> {
             project_id: workflow.project_id.clone(),
             workflow_id: workflow.id.clone(),
             workflow_status: WorkflowStatus::Running,
-            logs: String::new(),
-            step_trace: Vec::new(),
+            // Preserve pre-sleep / pre-approval logs and step traces while the resumed run executes
+            // so intermediate `save_log` calls never wipe them (`A5-T6-06`).
+            logs: existing_log
+                .as_ref()
+                .map(|l| l.logs.clone())
+                .unwrap_or_default(),
+            step_trace: step_trace.clone(),
             trigger_values: existing_log
                 .as_ref()
                 .map_or_else(|| kept_trigger_values(&req), |l| l.trigger_values.clone()),

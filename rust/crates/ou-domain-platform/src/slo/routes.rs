@@ -946,6 +946,62 @@ async fn persist_recommended_burn_rate_rules(
     Ok(ids)
 }
 
+/// Persists recommended error-budget policy tiers through `PgService` (firing audit logs,
+/// `OnCreate` workflows, `createdByUserId` attribution, and immediate SLO re-evaluation hooks)
+/// when backed by PostgreSQL (`A5-T3-13`), or falls back to `PlatformStore` for in-memory
+/// test harnesses.
+async fn persist_recommended_policy_tiers(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    records: Vec<SloErrorBudgetPolicyTierRecord>,
+) -> Result<Vec<String>, PlatformError> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let (Some(pool), Some(table)) = (state.store.pg_pool(), find_table(POLICY_TIER_TABLE)) {
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
+        let props = headers.props()?;
+        let mut created_ids = Vec::with_capacity(records.len());
+        for rec in records {
+            let mut data = Map::new();
+            data.insert("projectId".to_string(), Value::String(rec.project_id));
+            data.insert(
+                "serviceLevelObjectiveId".to_string(),
+                Value::String(rec.slo_id),
+            );
+            data.insert("name".to_string(), Value::String(rec.name));
+            data.insert(
+                "thresholdPercentage".to_string(),
+                json!(rec.threshold_percentage),
+            );
+            data.insert("whatWeDo".to_string(), Value::String(rec.what_we_do));
+            data.insert(
+                "freezesDeployments".to_string(),
+                Value::Bool(rec.freezes_deployments),
+            );
+            data.insert("isEnabled".to_string(), Value::Bool(true));
+            let created = service
+                .create(table, data, props, Vec::new())
+                .await
+                .map_err(map_db_error)?;
+            let created_id = created
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or(rec.id);
+            created_ids.push(created_id);
+        }
+        return Ok(created_ids);
+    }
+    let ids = records.iter().map(|r| r.id.clone()).collect();
+    state.store.add_policy_tiers(records).await?;
+    Ok(ids)
+}
+
 fn severity_name_for_rule<'a>(
     rule: &RecommendedBurnRateRule,
     most_severe: Option<&'a str>,
@@ -1247,24 +1303,28 @@ pub(super) async fn add_recommended_policy_handler(
 
     let existing = state.store.list_policy_tiers(&slo.id).await?;
     let standing = slo_recommended_policy_standing(&existing);
-    let mut created_records = Vec::with_capacity(standing.missing_tiers.len());
-    let mut tiers_json = Vec::with_capacity(standing.missing_tiers.len());
-    for t in standing.missing_tiers {
-        let id = Uuid::new_v4().to_string();
-        tiers_json.push(recommended_policy_tier_to_json(&t, Some(&id)));
-        created_records.push(SloErrorBudgetPolicyTierRecord {
-            id,
+    let missing_tiers = standing.missing_tiers;
+    let created_records: Vec<SloErrorBudgetPolicyTierRecord> = missing_tiers
+        .iter()
+        .map(|t| SloErrorBudgetPolicyTierRecord {
+            id: Uuid::new_v4().to_string(),
             slo_id: slo.id.clone(),
             project_id: project_id.clone(),
-            name: t.name,
+            name: t.name.clone(),
             threshold_percentage: t.threshold_percentage,
-            what_we_do: t.what_we_do,
+            what_we_do: t.what_we_do.clone(),
             freezes_deployments: t.freezes_deployments,
-        });
-    }
-    if !created_records.is_empty() {
-        state.store.add_policy_tiers(created_records).await?;
-    }
+        })
+        .collect();
+    let created_ids = persist_recommended_policy_tiers(&state, &headers, created_records).await?;
+    let tiers_json: Vec<Value> = missing_tiers
+        .iter()
+        .enumerate()
+        .map(|(idx, t)| {
+            let id = created_ids.get(idx).map(String::as_str);
+            recommended_policy_tier_to_json(t, id)
+        })
+        .collect();
 
     Ok(Json(json!({ "tiers": tiers_json })))
 }
@@ -1368,29 +1428,34 @@ pub(super) async fn bulk_add_recommended_policy_handler(
             }));
             continue;
         }
-        let mut created_records = Vec::with_capacity(standing.missing_tiers.len());
-        let mut tiers_json = Vec::with_capacity(standing.missing_tiers.len());
-        for t in standing.missing_tiers {
-            let id = Uuid::new_v4().to_string();
-            tiers_json.push(recommended_policy_tier_to_json(&t, Some(&id)));
-            created_records.push(SloErrorBudgetPolicyTierRecord {
-                id,
+        let missing_tiers = standing.missing_tiers;
+        let created_records: Vec<SloErrorBudgetPolicyTierRecord> = missing_tiers
+            .iter()
+            .map(|t| SloErrorBudgetPolicyTierRecord {
+                id: Uuid::new_v4().to_string(),
                 slo_id: slo.id.clone(),
                 project_id: project_id.clone(),
-                name: t.name,
+                name: t.name.clone(),
                 threshold_percentage: t.threshold_percentage,
-                what_we_do: t.what_we_do,
+                what_we_do: t.what_we_do.clone(),
                 freezes_deployments: t.freezes_deployments,
-            });
-        }
+            })
+            .collect();
         let status = if created_records.is_empty() {
             "NothingMissing"
         } else {
             "Added"
         };
-        if !created_records.is_empty() {
-            state.store.add_policy_tiers(created_records).await?;
-        }
+        let created_ids =
+            persist_recommended_policy_tiers(&state, &headers, created_records).await?;
+        let tiers_json: Vec<Value> = missing_tiers
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| {
+                let id = created_ids.get(idx).map(String::as_str);
+                recommended_policy_tier_to_json(t, id)
+            })
+            .collect();
         results.push(json!({
             "serviceLevelObjectiveId": slo_id,
             "status": status,

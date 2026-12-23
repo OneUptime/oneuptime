@@ -8,14 +8,17 @@ use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::mcp_plan::{change_count, McpCallPlan, McpCallStatus};
 use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
 use crate::auto_remediation::suggestion::Subject;
+use crate::auto_remediation::DEFAULT_PRODUCT_NAME;
+use crate::code_webhooks::ProductNameSource;
 use crate::AiError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::alert_feed::AlertFeedEventType;
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::DashboardUrl;
 use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,10 +35,68 @@ pub fn install_record_feeds(feeds: RecordFeeds) -> bool {
     INSTALLED_RECORD_FEEDS.set(feeds).is_ok()
 }
 
+/// Returns whether a process-wide [`RecordFeeds`] has been installed via [`install_record_feeds`].
+pub fn is_record_feeds_installed() -> bool {
+    INSTALLED_RECORD_FEEDS.get().is_some()
+}
+
 /// Returns the installed process-wide [`RecordFeeds`], or `RecordFeeds::default()` when none
 /// was installed (e.g. in standalone unit tests).
 pub fn installed_record_feeds() -> RecordFeeds {
     INSTALLED_RECORD_FEEDS.get().cloned().unwrap_or_default()
+}
+
+/// Parses a configured dashboard or public base URL string (e.g.
+/// `"https://app.example.com/dashboard"` or `"https://app.example.com"`) into a
+/// [`DashboardUrl`], returning `None` when empty or unparseable.
+pub(crate) fn dashboard_url_from_str(raw: Option<&str>) -> Option<DashboardUrl> {
+    let trimmed = raw?.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme();
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let https = scheme.eq_ignore_ascii_case("https");
+    let host = parsed.host_str()?;
+    let host_with_port = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    Some(DashboardUrl::new(https, &host_with_port))
+}
+
+/// Builds [`RecordFeeds`] for remediation feed posts using `dashboard_url` when configured,
+/// falling back to [`installed_record_feeds`] when `dashboard_url` or `workspace_messaging`
+/// is unset.
+pub(crate) fn record_feeds_for_remediation(
+    dashboard_url: Option<&str>,
+    workspace_messaging: Option<&Arc<dyn WorkspaceMessaging>>,
+) -> RecordFeeds {
+    match (dashboard_url_from_str(dashboard_url), workspace_messaging) {
+        (Some(url), Some(messaging)) => RecordFeeds::new(url, Arc::clone(messaging)),
+        (None, Some(messaging)) => INSTALLED_RECORD_FEEDS
+            .get()
+            .cloned()
+            .unwrap_or_else(|| RecordFeeds::new(DashboardUrl::default(), Arc::clone(messaging))),
+        (_, None) => installed_record_feeds(),
+    }
+}
+
+/// Resolves the active Enterprise product branding name from `source`, defaulting to
+/// [`DEFAULT_PRODUCT_NAME`].
+pub(crate) async fn resolve_product_name(source: Option<&Arc<dyn ProductNameSource>>) -> String {
+    match source {
+        Some(source) => source
+            .product_name()
+            .await
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| DEFAULT_PRODUCT_NAME.to_owned()),
+        None => DEFAULT_PRODUCT_NAME.to_owned(),
+    }
 }
 
 /// Exact hex length of Node's `REMEDIATION_PLAN_FINGERPRINT_LENGTH`.

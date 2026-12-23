@@ -30,14 +30,18 @@ const NO_PROJECT_ON_CALL_FEED_MESSAGE: &str =
 const NO_MAINTENANCE_FEED_MESSAGE: &str =
     "This project has no calendar link for scheduled maintenance yet. Publish one first.";
 
-/// Rejects form-encoded or text POST requests (`Content-Type` present and not `application/json`).
-fn reject_non_json_content_type(headers: &RequestHeaders) -> Result<(), PlatformError> {
-    let Some(raw) = headers.get(header::CONTENT_TYPE) else {
-        return Ok(());
-    };
-    let ct = raw.to_str().unwrap_or("").trim().to_ascii_lowercase();
-    if !ct.is_empty() && !ct.starts_with("application/json") {
-        return Err(PlatformError::BadData(
+/// Enforces strict `Content-Type: application/json` on calendar feed POST mutations
+/// (Node `OnCallCalendarAPI.assertJsonRequest`, `A5-T3-12`): returns HTTP 415 on missing,
+/// empty, or non-JSON `Content-Type` to block cross-site form posts and simple CORS requests.
+pub(super) fn reject_non_json_content_type(headers: &RequestHeaders) -> Result<(), PlatformError> {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|raw| raw.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !ct.starts_with("application/json") {
+        return Err(PlatformError::UnsupportedMediaType(
             "This endpoint expects a JSON request (Content-Type: application/json).".to_string(),
         ));
     }
@@ -280,9 +284,9 @@ pub(super) async fn on_call_schedule_feed_publish(
     headers: RequestHeaders,
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state.assert_product_is_on(ProductKey::OnCall).await?;
+    reject_non_json_content_type(&headers)?;
     assert_can_write(&principal)?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let schedule_id = validate_schedule_uuid(&schedule_id)?;
@@ -346,9 +350,9 @@ pub(super) async fn on_call_schedule_feed_rotate(
     headers: RequestHeaders,
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state.assert_product_is_on(ProductKey::OnCall).await?;
+    reject_non_json_content_type(&headers)?;
     assert_can_write(&principal)?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let schedule_id = validate_schedule_uuid(&schedule_id)?;
@@ -439,9 +443,9 @@ pub(super) async fn on_call_project_feed_publish(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state.assert_product_is_on(ProductKey::OnCall).await?;
+    reject_non_json_content_type(&headers)?;
     assert_can_write(&principal)?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     if !principal.reads_every_record_of(SCHEDULE_TABLE) {
@@ -513,9 +517,9 @@ pub(super) async fn on_call_project_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state.assert_product_is_on(ProductKey::OnCall).await?;
+    reject_non_json_content_type(&headers)?;
     assert_can_write(&principal)?;
     assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     if !principal.reads_every_record_of(SCHEDULE_TABLE) {
@@ -618,11 +622,11 @@ pub(super) async fn maintenance_project_feed_publish(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state
         .assert_product_is_on(ProductKey::ScheduledMaintenance)
         .await?;
+    reject_non_json_content_type(&headers)?;
     assert_can_write(&principal)?;
     if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Err(PlatformError::BadData(
@@ -688,11 +692,11 @@ pub(super) async fn maintenance_project_feed_rotate(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    reject_non_json_content_type(&headers)?;
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state
         .assert_product_is_on(ProductKey::ScheduledMaintenance)
         .await?;
+    reject_non_json_content_type(&headers)?;
     assert_can_write(&principal)?;
     if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Err(PlatformError::BadData(

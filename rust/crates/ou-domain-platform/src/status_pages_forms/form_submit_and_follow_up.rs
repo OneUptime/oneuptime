@@ -5,9 +5,10 @@ use crate::public_form::{
     build_public_form, create_form_target_and_submission_with_service,
     get_form_questions_for_template, insert_form_branding, pg_create_target_internal_note,
     pg_delete_stored_files, pg_load_form_build_inputs, pg_store_one_submission_file,
-    read_form_fields, resolve_hidden_template_answers, sort_form_answers, validate_form_submission,
-    CreatedFormSubmission, FormTargetSubmissionInput, FormTargetType, SortedFormAnswers,
-    TargetInternalNoteInput, FORM_SUBMISSION_BODY_MESSAGE,
+    read_form_fields, resolve_hidden_template_answers, sort_form_answers,
+    validate_follow_up_reply_files, validate_form_submission, CreatedFormSubmission,
+    FormTargetSubmissionInput, FormTargetType, SortedFormAnswers, TargetInternalNoteInput,
+    FORM_SUBMISSION_BODY_MESSAGE,
 };
 use crate::state::{
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
@@ -17,6 +18,8 @@ use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::Json;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use ou_crypto::encrypt;
 use ou_db_pg::{AuditEvent, InteractionProps, WorkflowTriggerEvent};
 use ou_domain_core::message_limits::MessageKind;
@@ -1167,6 +1170,9 @@ pub(super) async fn handle_public_follow_up_reply(
             "Attach at most {FORM_FOLLOW_UP_MAX_REPLY_FILES} files per message."
         )));
     }
+    let validated_files =
+        validate_follow_up_reply_files(&raw_files, FORM_FOLLOW_UP_MAX_REPLY_FILES)
+            .map_err(PlatformError::BadData)?;
 
     // Verify target record still exists before consuming hourly allowance or storing files
     // (`FormFollowUp.reply`: a deleted target cannot take new messages).
@@ -1189,12 +1195,14 @@ pub(super) async fn handle_public_follow_up_reply(
     // (`FormRateLimit.reserveFormSubmission`).
     reserve_per_form_hourly_submission(state, form).await?;
 
-    // Store uploaded reply files into `"File"` on PostgreSQL (or keep metadata in memory).
+    // Store validated reply files into `"File"` on PostgreSQL (or keep metadata in memory).
+    // `stored_file_ids` strictly holds ONLY UUIDs freshly inserted during this request
+    // (`A5-T3-03`), never caller-supplied IDs.
     let mut stored_files: Vec<Value> = Vec::new();
     let mut stored_file_ids: Vec<Uuid> = Vec::new();
     let mut file_names: Vec<String> = Vec::new();
     if let (Some(pool), Some(project_uuid)) = (state.store.pg_pool(), id_of(&form.project_id)) {
-        for item in raw_files {
+        for item in &validated_files {
             match pg_store_one_submission_file(pool, project_uuid, item).await {
                 Ok(Some((val, fid))) => {
                     if let Some(name) = val.get("name").and_then(Value::as_str) {
@@ -1204,17 +1212,10 @@ pub(super) async fn handle_public_follow_up_reply(
                     stored_files.push(normalize_follow_up_file_entry(&val).unwrap_or(val));
                 }
                 Ok(None) => {
-                    if let Some(norm) = normalize_follow_up_file_entry(item) {
-                        if let Some(name) = norm.get("name").and_then(Value::as_str) {
-                            file_names.push(name.to_string());
-                        }
-                        if let Some(fid) =
-                            norm.get("fileId").and_then(Value::as_str).and_then(id_of)
-                        {
-                            stored_file_ids.push(fid);
-                        }
-                        stored_files.push(norm);
-                    }
+                    pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
+                    return Err(PlatformError::BadData(
+                        "Uploaded file entry could not be stored.".to_string(),
+                    ));
                 }
                 Err(err) => {
                     pg_delete_stored_files(pool, project_uuid, &stored_file_ids).await;
@@ -1223,22 +1224,24 @@ pub(super) async fn handle_public_follow_up_reply(
             }
         }
     } else {
-        for item in raw_files {
+        for item in &validated_files {
             if let Some(name) = item
                 .get("name")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
             {
+                let decoded_len = item
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .and_then(|d| BASE64_STANDARD.decode(d).ok())
+                    .map(|b| b.len() as u64)
+                    .unwrap_or(0);
                 file_names.push(name.trim().to_string());
-            }
-            if let Some(norm) = normalize_follow_up_file_entry(item) {
-                stored_files.push(norm);
-            } else if let Some(name) = item.get("name").and_then(Value::as_str) {
                 stored_files.push(json!({
                     "fileId": Uuid::new_v4().to_string(),
-                    "name": name,
+                    "name": name.trim(),
                     "fileType": item.get("fileType").and_then(Value::as_str).unwrap_or("application/octet-stream"),
-                    "size": item.get("size").or_else(|| item.get("sizeInBytes")).and_then(Value::as_u64).unwrap_or(0),
+                    "size": decoded_len,
                 }));
             }
         }
@@ -1718,7 +1721,6 @@ mod tests {
     use axum::routing::get;
     use axum::Router;
     use base64::engine::general_purpose::STANDARD as BASE64_STD;
-    use base64::Engine as _;
     use http_body_util::BodyExt as _;
     use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
     use ou_cache::LocalCacheBackend;

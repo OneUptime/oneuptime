@@ -4,8 +4,61 @@ use super::*;
 use crate::shown_image_access::enrich_props_for_project;
 use ou_db_pg::{find_table, DatabaseRequestType, PgHookRegistry, PlanType, RbacEngine};
 use ou_model_hooks::api_key::{ApiKeyHooks, API_KEY_CACHE_GENERATION_NAMESPACE};
+use ou_notifications::user_notification_rule_defaults::{
+    add_default_notification_rules_for_verified_method_with_options, DefaultLadderSource,
+    VerifiedNotificationMethod,
+};
 use sqlx::PgPool;
 use std::time::Duration;
+
+/// Exact Node refusal when Telegram bot username is not configured (`UserTelegramAPI.ts:124`).
+pub const TELEGRAM_BOT_NOT_CONFIGURED_MESSAGE: &str =
+    "Telegram bot is not configured. Please contact your OneUptime administrator.";
+
+/// Exact Node refusal when neither sound nor volume is given (`UserPushAPI.ts:1120`).
+pub const CRITICAL_ALERT_PREFS_EMPTY_MESSAGE: &str =
+    "Give a critical alert sound, a critical alert volume, or both.";
+
+/// Exact Node refusal when a push device belongs to a project the caller is no longer in
+/// (`UserPushAPI.ts:283`).
+pub const PUSH_NOT_PROJECT_MEMBER_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+async fn seed_default_rules_for_push_device(
+    state: &CoreDomainState,
+    project_id: &str,
+    user_id: &str,
+    device_id: &str,
+) {
+    let Some(pool) = state.store.pg_pool() else {
+        return;
+    };
+    let (Ok(pid), Ok(uid), Ok(did)) = (
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(user_id.trim()),
+        Uuid::parse_str(device_id.trim()),
+    ) else {
+        return;
+    };
+    if let Err(err) = add_default_notification_rules_for_verified_method_with_options(
+        pool,
+        None,
+        pid,
+        uid,
+        VerifiedNotificationMethod::Push(did),
+        DefaultLadderSource::ReadFromProject,
+    )
+    .await
+    {
+        tracing::error!(
+            project_id = %pid,
+            user_id = %uid,
+            device_id = %did,
+            error = %err,
+            "Failed to seed default notification rules for push device"
+        );
+    }
+}
 
 /// Duration for the bumped API key cache generation token in Valkey (matches `DEFAULT_GENERATION_TTL`).
 const API_KEY_GENERATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -273,15 +326,39 @@ pub(super) async fn telegram_verification_info(
             .await;
         server_cfg.telegram.bot_username
     } else {
-        EnvSource::from_process_env()
-            .ok()
-            .and_then(|e| e.get_non_empty("TELEGRAM_BOT_USERNAME"))
+        state
+            .store
+            .get_global_config()
+            .await?
+            .telegram_bot_username
+            .or_else(|| {
+                EnvSource::from_process_env()
+                    .ok()
+                    .and_then(|e| e.get_non_empty("TELEGRAM_BOT_USERNAME"))
+            })
+    };
+    let clean_bot = bot_username
+        .as_deref()
+        .map(|s| s.trim().trim_start_matches('@'))
+        .filter(|s| !s.is_empty());
+    let Some(bot_name) = clean_bot else {
+        return Err(DomainError::BadData(
+            TELEGRAM_BOT_NOT_CONFIGURED_MESSAGE.to_string(),
+        ));
+    };
+
+    // Node `UserTelegramAPI.ts:130`: verified rows never expose the verification code,
+    // deep link, or `/start` command.
+    let effective_code = if rec.is_verified {
+        ""
+    } else {
+        rec.verification_token.as_str()
     };
 
     let info = build_telegram_verification_info(
         &rec.id,
-        &rec.verification_token,
-        bot_username.as_deref(),
+        effective_code,
+        Some(bot_name),
         rec.is_verified,
         (!rec.chat_id.is_empty()).then(|| rec.chat_id.clone()),
     );
@@ -298,6 +375,7 @@ pub(super) async fn telegram_resend_verification_code(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
     let address = client_ip(&state, &headers, peer);
     assert_within_verification_limit(
@@ -365,6 +443,7 @@ pub(super) async fn handle_testable_channel(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
     let item_id = parse_uuid(
         payload
@@ -576,6 +655,7 @@ pub(super) async fn push_register(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
     let project_id = match read_push_project_id(&payload) {
         Some(raw_pid) => parse_uuid(&raw_pid, "Invalid projectId.")?,
         None => assert_tenant_scoped(&props)?,
@@ -715,6 +795,8 @@ pub(super) async fn push_register(
         critical_alert_preferences: Value::Object(prefs),
     };
     state.store.upsert_push_device(device.clone()).await?;
+    seed_default_rules_for_push_device(&state, &device.project_id, &device.user_id, &device.id)
+        .await;
 
     let mut resp = serde_json::Map::new();
     resp.insert("success".to_string(), json!(true));
@@ -739,6 +821,7 @@ pub(super) async fn push_unregister(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
     let device = if let Some(raw_id) = payload.get("deviceId").and_then(Value::as_str) {
         let device_id = parse_uuid(raw_id, "Invalid deviceId.")?;
@@ -782,6 +865,7 @@ pub(super) async fn push_subscription_change(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
     let new_token = payload
         .get("newDeviceToken")
@@ -847,6 +931,7 @@ pub(super) async fn push_test_notification(
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid deviceId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
     let device = state
         .store
@@ -854,6 +939,15 @@ pub(super) async fn push_test_notification(
         .await?
         .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
         .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&device.project_id, &uid)
+        .await?
+    {
+        return Err(DomainError::NotAuthorized(
+            PUSH_NOT_PROJECT_MEMBER_MESSAGE.to_string(),
+        ));
+    }
 
     if state
         .store
@@ -976,6 +1070,7 @@ pub(super) async fn push_critical_alerts(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
     let raw_flag = payload.get("isEnabled").or_else(|| payload.get("enabled"));
     let enabled = match raw_flag {
@@ -1018,29 +1113,47 @@ pub(super) async fn push_critical_alert_preferences(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
-    if let Some(sound) = payload
+    let validated_sound: Option<String> = match payload
         .get("sound")
         .or_else(|| payload.get("criticalAlertSound"))
     {
-        let valid = sound.as_str().is_some_and(is_valid_critical_alert_sound);
-        if !valid {
-            return Err(DomainError::BadData(
-                "Invalid critical alert sound. Choose default, klaxon, siren, digital, smoke_alarm or rising.".to_string(),
-            ));
+        None | Some(Value::Null) => None,
+        Some(sound) => {
+            let trimmed = sound
+                .as_str()
+                .map(str::trim)
+                .filter(|s| is_valid_critical_alert_sound(s));
+            let Some(valid_sound) = trimmed else {
+                return Err(DomainError::BadData(
+                    "Invalid critical alert sound. Choose default, klaxon, siren, digital, smoke_alarm or rising.".to_string(),
+                ));
+            };
+            Some(valid_sound.to_string())
         }
-    }
-    if let Some(vol) = payload
+    };
+    let validated_volume: Option<i64> = match payload
         .get("volume")
         .or_else(|| payload.get("criticalAlertVolume"))
     {
-        let valid = vol.as_i64().is_some_and(|v| (10..=100).contains(&v));
-        if !valid {
-            return Err(DomainError::BadData(
-                "Critical alert volume must be a whole percentage between 10 and 100.".to_string(),
-            ));
+        None | Some(Value::Null) => None,
+        Some(vol) => {
+            let Some(v) = vol.as_i64().filter(|v| (10..=100).contains(v)) else {
+                return Err(DomainError::BadData(
+                    "Critical alert volume must be a whole percentage between 10 and 100."
+                        .to_string(),
+                ));
+            };
+            Some(v)
         }
+    };
+    if validated_sound.is_none() && validated_volume.is_none() {
+        return Err(DomainError::BadData(
+            CRITICAL_ALERT_PREFS_EMPTY_MESSAGE.to_string(),
+        ));
     }
+
     let filter_token = payload
         .get("deviceToken")
         .and_then(Value::as_str)
@@ -1055,7 +1168,7 @@ pub(super) async fn push_critical_alert_preferences(
         .map(str::to_string);
 
     let devices = state.store.list_push_devices_for_user(&uid).await?;
-    let prefs = Value::Object(payload);
+    let mut updated_count = 0usize;
     for mut d in devices {
         if let Some(ref tok) = filter_token {
             if !push_device_token_matches(&d.device_token, tok) {
@@ -1067,10 +1180,32 @@ pub(super) async fn push_critical_alert_preferences(
                 continue;
             }
         }
-        d.critical_alert_preferences = prefs.clone();
+        let mut stored_prefs = d
+            .critical_alert_preferences
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(ref sound) = validated_sound {
+            stored_prefs.insert("sound".to_string(), json!(sound));
+        }
+        if let Some(vol) = validated_volume {
+            stored_prefs.insert("volume".to_string(), json!(vol));
+        }
+        d.critical_alert_preferences = Value::Object(stored_prefs);
         state.store.upsert_push_device(d).await?;
+        updated_count += 1;
     }
-    Ok(Json(json!({ "updated": true, "preferences": prefs })))
+
+    let mut resp = serde_json::Map::new();
+    resp.insert("success".to_string(), json!(true));
+    if let Some(sound) = validated_sound {
+        resp.insert("criticalAlertSound".to_string(), json!(sound));
+    }
+    if let Some(vol) = validated_volume {
+        resp.insert("criticalAlertVolume".to_string(), json!(vol));
+    }
+    resp.insert("devicesUpdated".to_string(), json!(updated_count));
+    Ok(Json(Value::Object(resp)))
 }
 
 pub(super) async fn push_set_verified(
@@ -1082,6 +1217,7 @@ pub(super) async fn push_set_verified(
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid deviceId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_user(&props)?;
     let mut device = state
         .store
@@ -1089,8 +1225,21 @@ pub(super) async fn push_set_verified(
         .await?
         .filter(|d| d.user_id.eq_ignore_ascii_case(&uid))
         .ok_or_else(|| DomainError::NotFound("Push device not found.".to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&device.project_id, &uid)
+        .await?
+    {
+        return Err(DomainError::NotAuthorized(
+            PUSH_NOT_PROJECT_MEMBER_MESSAGE.to_string(),
+        ));
+    }
     device.is_verified = verified;
     state.store.upsert_push_device(device.clone()).await?;
+    if verified {
+        seed_default_rules_for_push_device(&state, &device.project_id, &device.user_id, &device.id)
+            .await;
+    }
     Ok(Json(json!({
         "deviceId": device.id,
         "isVerified": device.is_verified,
@@ -1245,7 +1394,21 @@ mod coverage_push_tests {
         .await
         .is_err());
 
-        // 2. telegram_verification_info + telegram_resend_verification_code
+        // 2. telegram_verification_info (400 when bot unconfigured, 200 when configured) + resend
+        assert!(telegram_verification_info(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({"itemId": tg_id}).to_string()),
+        )
+        .await
+        .is_err());
+        store
+            .set_global_config(GlobalConfigState {
+                telegram_bot_username: Some("@OneUptimeBot".into()),
+                ..GlobalConfigState::default()
+            })
+            .await?;
         let tg_info = telegram_verification_info(
             State(state.clone()),
             h.clone(),
@@ -1254,6 +1417,7 @@ mod coverage_push_tests {
         )
         .await?;
         assert_eq!(tg_info.0["isVerified"], false);
+        assert_eq!(tg_info.0["telegramBotUsername"], "OneUptimeBot");
         assert!(telegram_verification_info(
             State(state.clone()),
             h.clone(),
@@ -1491,19 +1655,27 @@ mod coverage_push_tests {
         )
         .await
         .is_err());
-        assert_eq!(
-            push_critical_alert_preferences(
-                State(state.clone()),
-                h.clone(),
-                Query(HashMap::new()),
-                Bytes::from(
-                    json!({"sound": "klaxon", "volume": 90, "deviceId": dev_id}).to_string()
-                ),
-            )
-            .await?
-            .0["updated"],
-            true
-        );
+        assert!(push_critical_alert_preferences(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(json!({}).to_string()),
+        )
+        .await
+        .is_err());
+        let prefs_res = push_critical_alert_preferences(
+            State(state.clone()),
+            h.clone(),
+            Query(HashMap::new()),
+            Bytes::from(
+                json!({"sound": "klaxon", "volume": 90, "deviceId": dev_id}).to_string(),
+            ),
+        )
+        .await?;
+        assert_eq!(prefs_res.0["success"], true);
+        assert_eq!(prefs_res.0["criticalAlertSound"], "klaxon");
+        assert_eq!(prefs_res.0["criticalAlertVolume"], 90);
+        assert_eq!(prefs_res.0["devicesUpdated"], 1);
 
         assert_eq!(
             push_unverify(

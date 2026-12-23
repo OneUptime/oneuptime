@@ -1,20 +1,23 @@
 //! Alternative telephony provider dispatcher (all 10 alternative providers) and webhook signing/verification.
 
+pub use super::alternative_signing::{
+    build_azure_acs_recognize_payload, build_plivo_voice_xml, build_plivo_voice_xml_with_steps,
+    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_telnyx_texml,
+    build_telnyx_texml_with_gather, resolve_polly_voice_id, sign_sinch_voice_request,
+    sign_sip_voice_gateway_payload, sign_vonage_jwt, strip_leading_plus,
+    verify_sip_voice_gateway_signature,
+};
 use super::gateway_client::fit_gateway_message;
 use super::twilio_client::ca_bundle_contents;
-use super::twiml_speech::{escape_twiml_attribute, escape_twiml_text, to_twiml_text};
 use super::*;
 use crate::email::{sign_aws_sigv4, EmailError};
 use crate::smpp_snpp::{
     send_smpp_sms, send_snpp_page, SmppSendRequest, SmppSettings, SnppSendRequest, SnppSettings,
     DEFAULT_SNPP_PORT, DEFAULT_SNPP_TIMEOUT,
 };
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use chrono::{SecondsFormat, Utc};
 use http::HeaderName;
-use md5::Md5;
 use ou_http_kit::{trusting_only, trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -218,478 +221,68 @@ impl std::fmt::Debug for AlternativeProviderConfig {
     }
 }
 
-/// Strips a leading `+` from an E.164 phone number (`VonageAuth.stripLeadingPlus`).
-pub fn strip_leading_plus(phone: &str) -> String {
-    let trimmed = phone.trim();
-    trimmed.strip_prefix('+').unwrap_or(trimmed).to_owned()
-}
+/// Maximum length of a scrubbed upstream provider error body (`ProviderHttpClient.ts:32`).
+const MAX_PROVIDER_ERROR_BODY_LENGTH: usize = 500;
+/// Maximum raw response bytes read from an upstream telephony provider before truncating.
+const MAX_PROVIDER_RESPONSE_READ_BYTES: usize = 64 * 1024;
 
-fn decode_rsa_private_key_pem(pem_raw: &str) -> Result<RsaKeyPair, TelephonyError> {
-    let normalized = if pem_raw.contains("\\n") {
-        pem_raw.replace("\\n", "\n")
-    } else {
-        pem_raw.to_owned()
-    };
-    let trimmed = normalized.trim();
-    let (label, is_pkcs1) = if trimmed.contains("BEGIN RSA PRIVATE KEY") {
-        ("RSA PRIVATE KEY", true)
-    } else if trimmed.contains("BEGIN PRIVATE KEY") {
-        ("PRIVATE KEY", false)
-    } else {
-        return Err(TelephonyError::Validation(
-            "Vonage: Private Key must be a PKCS#1 or PKCS#8 RSA PEM block.".to_owned(),
-        ));
-    };
-    let begin = format!("-----BEGIN {label}-----");
-    let end = format!("-----END {label}-----");
-    let start_idx = trimmed
-        .find(&begin)
-        .ok_or_else(|| TelephonyError::Validation("Vonage: missing PEM header.".to_owned()))?
-        + begin.len();
-    let end_idx = trimmed[start_idx..]
-        .find(&end)
-        .ok_or_else(|| TelephonyError::Validation("Vonage: missing PEM footer.".to_owned()))?
-        + start_idx;
-    let b64: String = trimmed[start_idx..end_idx]
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let der = STANDARD
-        .decode(&b64)
-        .map_err(|e| TelephonyError::Validation(format!("Vonage: invalid PEM base64: {e}")))?;
-    if is_pkcs1 {
-        RsaKeyPair::from_der(&der)
-    } else {
-        RsaKeyPair::from_pkcs8(&der)
+/// Reads up to `max_bytes` from a `reqwest::Response` so unbounded upstream responses cannot
+/// exhaust memory.
+async fn read_bounded_response_text(mut resp: reqwest::Response, max_bytes: usize) -> String {
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= max_bytes {
+            break;
+        }
     }
-    .map_err(|e| TelephonyError::Validation(format!("Vonage: invalid RSA private key: {e}")))
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// Signs a Vonage Voice API v1 RS256 Application JWT (`VonageAuth.signVonageJwt`).
-pub fn sign_vonage_jwt(
-    application_id: &str,
-    private_key_pem: &str,
-    now_epoch_secs: i64,
-    ttl_secs: i64,
-) -> Result<String, TelephonyError> {
-    let app_id = application_id.trim();
-    if app_id.is_empty() || private_key_pem.trim().is_empty() {
-        return Err(TelephonyError::Validation(
-            "Vonage: Application ID and Private Key are required to sign JWT.".to_owned(),
-        ));
-    }
-    let key_pair = decode_rsa_private_key_pem(private_key_pem)?;
-    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
-    let claims = json!({
-        "application_id": app_id,
-        "iat": now_epoch_secs,
-        "exp": now_epoch_secs + ttl_secs,
-        "jti": Uuid::new_v4().to_string(),
-    });
-    let payload = URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
-    let signing_input = format!("{header}.{payload}");
-    let rng = SystemRandom::new();
-    let mut sig = vec![0u8; key_pair.public_modulus_len()];
-    key_pair
-        .sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
-        .map_err(|e| TelephonyError::Validation(format!("Vonage: failed to sign JWT: {e}")))?;
-    let sig_b64 = URL_SAFE_NO_PAD.encode(&sig);
-    Ok(format!("{signing_input}.{sig_b64}"))
-}
-
-/// Computes Sinch Voice Application HMAC-SHA256 authorization header & `x-timestamp`
-/// (`SinchAuth.signSinchVoiceRequest`).
-pub fn sign_sinch_voice_request(
-    method: &str,
-    path: &str,
-    body: &str,
-    content_type: &str,
-    application_key: &str,
-    application_secret: &str,
-    timestamp_iso: &str,
-) -> Result<(String, String), TelephonyError> {
-    let key = application_key.trim();
-    if key.is_empty() || application_secret.trim().is_empty() {
-        return Err(TelephonyError::Validation(
-            "Sinch Voice: Application Key and Base64 Application Secret are required.".to_owned(),
-        ));
-    }
-    let secret_bytes = STANDARD.decode(application_secret.trim()).map_err(|e| {
-        TelephonyError::Validation(format!(
-            "Sinch Voice: Application Secret must be valid base64: {e}"
-        ))
-    })?;
-    let content_md5 = if body.is_empty() {
-        String::new()
-    } else {
-        STANDARD.encode(Md5::digest(body.as_bytes()))
-    };
-    let canonical = format!(
-        "{}\n{}\n{}\nx-timestamp:{}\n{}",
-        method.to_ascii_uppercase(),
-        content_md5,
-        content_type,
-        timestamp_iso,
-        path
-    );
-    let sig = STANDARD.encode(hmac_sha256(&secret_bytes, canonical.as_bytes()));
-    Ok((format!("Application {key}:{sig}"), timestamp_iso.to_owned()))
-}
-
-/// Signs a SIP Voice Gateway JSON payload (`sha256=<hex>`, `SipVoiceGatewayCallProvider.ts`).
-pub fn sign_sip_voice_gateway_payload(raw_body: &str, secret: &str) -> String {
-    format!(
-        "sha256={}",
-        hex::encode(hmac_sha256(secret.as_bytes(), raw_body.as_bytes()))
-    )
-}
-
-/// Verifies a SIP Voice Gateway `X-OneUptime-Signature` header in constant time.
-pub fn verify_sip_voice_gateway_signature(
-    raw_body: &str,
-    signature_header: &str,
-    secret: &str,
-) -> bool {
-    let received = signature_header.trim();
-    if !received.starts_with("sha256=") || secret.is_empty() {
-        return false;
-    }
-    let expected = sign_sip_voice_gateway_payload(raw_body, secret);
-    bool::from(received.as_bytes().ct_eq(expected.as_bytes()))
-}
-
-fn build_plivo_speak_tag(text: &str, voice: Option<&str>, language: Option<&str>) -> String {
-    let mut speak_open = String::from("<Speak");
-    if let Some(v) = voice.map(str::trim).filter(|s| !s.is_empty()) {
-        speak_open.push_str(&format!(r#" voice="{}""#, escape_twiml_attribute(v)));
-    }
-    if let Some(l) = language.map(str::trim).filter(|s| !s.is_empty()) {
-        speak_open.push_str(&format!(r#" language="{}""#, escape_twiml_attribute(l)));
-    }
-    speak_open.push('>');
-    format!(
-        "{speak_open}{}</Speak>",
-        escape_twiml_text(&to_twiml_text(text))
-    )
-}
-
-/// Builds Plivo Voice XML (`<Response><Speak ...>...</Speak><Hangup/></Response>`).
-pub fn build_plivo_voice_xml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><Response>{}<Hangup/></Response>"#,
-        build_plivo_speak_tag(message, voice, language)
-    )
-}
-
-/// Builds Plivo Voice XML from structured [`TwimlStep`]s with `<GetInput>` DTMF gather
-/// support (`PlivoOutboundCallProvider.buildPlivoVoiceXml`, `A4-T3-16`).
-pub fn build_plivo_voice_xml_with_steps(
-    steps: &[TwimlStep],
-    fallback_message: Option<&str>,
-    voice: Option<&str>,
-    language: Option<&str>,
+/// Normalizes whitespace, scrubs any configured provider secrets, and caps upstream error text
+/// (`ProviderHttpClient.scrub`).
+fn scrub_and_cap_provider_text(
+    raw: &str,
+    cfg: &AlternativeProviderConfig,
+    max_chars: usize,
 ) -> String {
-    let mut parts = vec![
-        r#"<?xml version="1.0" encoding="UTF-8"?>"#.to_owned(),
-        "<Response>".to_owned(),
-    ];
-    let mut pending_says: Vec<&str> = Vec::new();
-    let mut has_gather = false;
-
-    for step in steps {
-        match step {
-            TwimlStep::Say { message } | TwimlStep::SaySpoken { message, .. } => {
-                if !message.trim().is_empty() {
-                    pending_says.push(message.trim());
-                }
-            }
-            TwimlStep::Pause { seconds } => {
-                let len = (*seconds).clamp(1, 60);
-                parts.push(format!(r#"<Wait length="{len}"/>"#));
-            }
-            TwimlStep::Gather {
-                action_url,
-                num_digits,
-                timeout_seconds,
-                intro_message,
-                no_input_message,
-            } if *num_digits > 0 => {
-                has_gather = true;
-                let timeout = if *timeout_seconds == 0 {
-                    CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-                } else {
-                    (*timeout_seconds).min(MAX_PROMPT_TIMEOUT_SECONDS)
-                };
-                let mut attrs = vec![
-                    r#"inputType="dtmf""#.to_owned(),
-                    format!(r#"numDigits="{num_digits}""#),
-                    format!(r#"executionTimeout="{timeout}""#),
-                    r#"method="POST""#.to_owned(),
-                    r#"redirect="true""#.to_owned(),
-                ];
-                let trimmed_action = action_url.trim();
-                if !trimmed_action.is_empty() {
-                    attrs.push(format!(
-                        r#"action="{}""#,
-                        escape_twiml_attribute(trimmed_action)
-                    ));
-                }
-                parts.push(format!("<GetInput {}>", attrs.join(" ")));
-                for msg in &pending_says {
-                    parts.push(build_plivo_speak_tag(msg, voice, language));
-                }
-                if !intro_message.trim().is_empty() {
-                    parts.push(build_plivo_speak_tag(intro_message.trim(), voice, language));
-                }
-                parts.push("</GetInput>".to_owned());
-                if let Some(no_input) = no_input_message
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    parts.push(build_plivo_speak_tag(no_input, voice, language));
-                }
-                pending_says.clear();
-            }
-            _ => {}
+    let mut cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut secrets: Vec<&str> = Vec::new();
+    let api_key = cfg.api_key.trim();
+    if api_key.len() >= 4 {
+        secrets.push(api_key);
+    }
+    if let Some(secret) = cfg.api_secret.as_deref().map(str::trim) {
+        if secret.len() >= 4 {
+            secrets.push(secret);
         }
     }
-
-    for msg in pending_says {
-        parts.push(build_plivo_speak_tag(msg, voice, language));
-    }
-    if !has_gather && steps.is_empty() {
-        if let Some(msg) = fallback_message.map(str::trim).filter(|s| !s.is_empty()) {
-            parts.push(build_plivo_speak_tag(msg, voice, language));
+    if let Some(pw) = cfg
+        .sip_override
+        .as_ref()
+        .and_then(|v| v.get("password"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        if pw.len() >= 4 {
+            secrets.push(pw);
         }
     }
-    parts.push("<Hangup/>".to_owned());
-    parts.push("</Response>".to_owned());
-    parts.join("")
-}
-
-fn build_telnyx_say_tag(text: &str, voice: Option<&str>, language: Option<&str>) -> String {
-    let mut say_open = String::from("<Say");
-    if let Some(v) = voice.map(str::trim).filter(|s| !s.is_empty()) {
-        say_open.push_str(&format!(r#" voice="{}""#, escape_twiml_attribute(v)));
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for secret in secrets {
+        cleaned = cleaned.replace(secret, "[REDACTED]");
     }
-    if let Some(l) = language.map(str::trim).filter(|s| !s.is_empty()) {
-        say_open.push_str(&format!(r#" language="{}""#, escape_twiml_attribute(l)));
+    let char_count = cleaned.chars().count();
+    if char_count <= max_chars {
+        return cleaned;
     }
-    say_open.push('>');
-    format!(
-        "{say_open}{}</Say>",
-        escape_twiml_text(&to_twiml_text(text))
-    )
-}
-
-/// Builds Telnyx TeXML (`<Response><Say ...>...</Say><Hangup/></Response>`).
-pub fn build_telnyx_texml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
-    build_telnyx_texml_with_gather(message, voice, language, None)
-}
-
-/// Builds Telnyx TeXML with optional `<Gather input="dtmf" ...>` prompt
-/// (`TelnyxOutboundCallProvider.ts:63-83`, `A4-T3-16`).
-pub fn build_telnyx_texml_with_gather(
-    message: &str,
-    voice: Option<&str>,
-    language: Option<&str>,
-    gather: Option<&AlternativeCallGather>,
-) -> String {
-    let Some(g) = gather.filter(|g| g.num_digits > 0) else {
-        return format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><Response>{}<Hangup/></Response>"#,
-            build_telnyx_say_tag(message, voice, language)
-        );
-    };
-    let timeout = if g.timeout_seconds == 0 {
-        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-    } else {
-        g.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
-    };
-    let mut attrs = vec![
-        r#"input="dtmf""#.to_owned(),
-        format!(r#"numDigits="{}""#, g.num_digits),
-        format!(r#"timeout="{timeout}""#),
-        r#"method="POST""#.to_owned(),
-        format!(
-            r#"finishOnKey="{}""#,
-            escape_twiml_attribute(CALL_KEYPAD_FINISH_ON_KEY)
-        ),
-    ];
-    if let Some(action) = g
-        .action_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        attrs.push(format!(r#"action="{}""#, escape_twiml_attribute(action)));
-    }
-    let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#);
-    out.push_str(&format!("<Gather {}>", attrs.join(" ")));
-    if !message.trim().is_empty() {
-        out.push_str(&build_telnyx_say_tag(message.trim(), voice, language));
-    }
-    if let Some(intro) = g
-        .intro_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != message.trim())
-    {
-        out.push_str(&build_telnyx_say_tag(intro, voice, language));
-    }
-    out.push_str("</Gather>");
-    if let Some(no_input) = g
-        .no_input_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        out.push_str(&build_telnyx_say_tag(no_input, voice, language));
-    }
-    out.push_str("<Hangup/></Response>");
-    out
-}
-
-/// Builds Sinch SVAML `runMenu` DTMF response for an `ace` (Answered Call Event)
-/// callback (`SinchCallProvider.ts`, `A4-T3-16`).
-pub fn build_sinch_ace_dtmf_svaml(
-    spoken_text: &str,
-    locale: Option<&str>,
-    gather: &AlternativeCallGather,
-) -> Value {
-    let timeout_ms = if gather.timeout_seconds == 0 {
-        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-    } else {
-        gather.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
-    } * 1_000;
-    let prompt = match gather
-        .intro_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != spoken_text.trim())
-    {
-        Some(intro) if !spoken_text.trim().is_empty() => format!("{} {intro}", spoken_text.trim()),
-        Some(intro) => intro.to_owned(),
-        None => spoken_text.trim().to_owned(),
-    };
-    let mut menu = Map::new();
-    menu.insert("id".to_owned(), json!("main"));
-    menu.insert("mainPrompt".to_owned(), json!(format!("#tts[{prompt}]")));
-    menu.insert("maxDigits".to_owned(), json!(gather.num_digits.max(1)));
-    menu.insert("timeoutMills".to_owned(), json!(timeout_ms));
-    if let Some(no_input) = gather
-        .no_input_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        menu.insert(
-            "timeoutPrompt".to_owned(),
-            json!(format!("#tts[{no_input}]")),
-        );
-    }
-    let mut action = Map::new();
-    action.insert("name".to_owned(), json!("runMenu"));
-    action.insert("locale".to_owned(), json!(locale.unwrap_or("en-US")));
-    action.insert("barge".to_owned(), json!(true));
-    action.insert("mainMenu".to_owned(), json!("main"));
-    action.insert("menus".to_owned(), Value::Array(vec![Value::Object(menu)]));
-    json!({
-        "instructions": [],
-        "action": Value::Object(action),
-    })
-}
-
-/// Builds the Azure Communication Services Call Automation `:recognize` DTMF payload
-/// (`AzureAcsCallProvider.triggerAzureAcsConnectedAction`, `A4-T3-16`).
-pub fn build_azure_acs_recognize_payload(
-    target_phone: &str,
-    spoken_text: &str,
-    voice_name: &str,
-    gather: &AlternativeCallGather,
-) -> Value {
-    let timeout = if gather.timeout_seconds == 0 {
-        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
-    } else {
-        gather.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
-    };
-    json!({
-        "recognizeInputType": "dtmf",
-        "playPrompt": {
-            "kind": "text",
-            "text": {
-                "text": spoken_text,
-                "voiceName": voice_name,
-            }
-        },
-        "interruptPrompt": true,
-        "recognizeOptions": {
-            "interruptPrompt": true,
-            "initialSilenceTimeoutInSeconds": timeout,
-            "targetParticipant": {
-                "kind": "phoneNumber",
-                "phoneNumber": { "value": target_phone }
-            },
-            "dtmfOptions": {
-                "interToneTimeoutInSeconds": timeout,
-                "maxTonesToCollect": gather.num_digits.max(1),
-            }
-        }
-    })
-}
-
-/// Resolves an Amazon Polly `VoiceId` for AWS End User Messaging Voice
-/// (`AwsEndUserMessagingCallProvider.resolvePollyVoiceId`).
-pub fn resolve_polly_voice_id(explicit_voice: Option<&str>, language: Option<&str>) -> String {
-    if let Some(v) = explicit_voice.map(str::trim).filter(|s| !s.is_empty()) {
-        return v.to_ascii_uppercase();
-    }
-    let primary = language.unwrap_or("en").trim().to_ascii_lowercase();
-    let code = primary.split(['-', '_']).next().unwrap_or("en");
-    match code {
-        "de" => "VICKI",
-        "fr" => "LEA",
-        "es" => "LUCIA",
-        "pt" => "CAMILA",
-        "it" => "BIANCA",
-        "nl" => "LOTTE",
-        "ja" => "MIZUKI",
-        "zh" => "ZHIYU",
-        "ko" => "SEOYEON",
-        "hi" => "ADITI",
-        "pl" => "EWA",
-        "ru" => "TATYANA",
-        "sv" => "ASTRID",
-        "da" => "NAJA",
-        "nb" | "no" => "LIV",
-        "tr" => "FILIZ",
-        "ar" => "ZEINA",
-        _ => "MATTHEW",
-    }
-    .to_owned()
-}
-
-/// Builds Polly SSML `<speak>...</speak>` for AWS End User Messaging Voice
-/// (`AwsEndUserMessagingCallProvider.buildPollySsml`).
-pub fn build_polly_ssml(message: &str) -> String {
-    let lines: Vec<String> = message
-        .split('\n')
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            escape_twiml_text(&to_twiml_text(l))
-                .replace('"', "&quot;")
-                .replace('\'', "&apos;")
-        })
-        .collect();
-    if lines.is_empty() {
-        return "<speak>OneUptime alert notification.</speak>".to_owned();
-    }
-    format!(
-        r#"<speak>{}</speak>"#,
-        lines.join(r#"<break time="400ms"/>"#)
-    )
+    let truncated: String = cleaned.chars().take(max_chars.saturating_sub(3)).collect();
+    format!("{truncated}...")
 }
 
 /// Result of dispatching an SMS or Voice call via [`AlternativeTelephonyDispatcher`].
@@ -1568,22 +1161,13 @@ impl AlternativeTelephonyDispatcher {
             })?;
         }
 
-        let effective_policy = if cfg.kind == TelephonyProviderKind::SipVoiceGateway {
-            // SIP Voice Gateway runs on-prem / sidecar (e.g. `http://sip-voice-gateway:3500`,
-            // `ProviderHttpClient` `mode: "private"` in Node, `#14454` Finding 2).
-            let mut p = self.ssrf_policy.clone();
-            p.allow_private_networks = true;
-            p
-        } else {
-            self.ssrf_policy.clone()
-        };
         let timeout = if cfg.kind == TelephonyProviderKind::SipVoiceGateway {
             Duration::from_millis(cfg.timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000))
         } else {
             Duration::from_secs(20)
         };
         let client = build_pinned_telephony_client_with_tls(
-            &effective_policy,
+            &self.ssrf_policy,
             &cfg.base_url,
             timeout,
             None,
@@ -1677,12 +1261,28 @@ impl AlternativeTelephonyDispatcher {
 
         let resp = request.send().await.map_err(request_error)?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = read_bounded_response_text(resp, MAX_PROVIDER_RESPONSE_READ_BYTES).await;
         if !status.is_success() {
+            let scrubbed = scrub_and_cap_provider_text(&text, cfg, MAX_PROVIDER_ERROR_BODY_LENGTH);
+            if cfg.kind == TelephonyProviderKind::SipVoiceGateway {
+                tracing::warn!(
+                    status_code = status.as_u16(),
+                    response_preview = %scrubbed,
+                    "SIP Voice Gateway returned a non-success HTTP status"
+                );
+                return Err(TelephonyError::Provider {
+                    provider: "SipVoiceGateway".to_owned(),
+                    status_code: status.as_u16(),
+                    message: format!(
+                        "SIP Voice Gateway request failed with HTTP {} (response body redacted; check gateway logs).",
+                        status.as_u16()
+                    ),
+                });
+            }
             return Err(TelephonyError::Provider {
                 provider: format!("{:?}", cfg.kind),
                 status_code: status.as_u16(),
-                message: text,
+                message: scrubbed,
             });
         }
         let parsed: Value = serde_json::from_str(&text).unwrap_or_default();
@@ -1693,15 +1293,19 @@ impl AlternativeTelephonyDispatcher {
                 .map(|s| s.trim().to_ascii_lowercase())
             {
                 if outcome == "failed" {
-                    let msg = parsed
+                    let raw_msg = parsed
                         .get("statusMessage")
                         .and_then(Value::as_str)
-                        .unwrap_or("SIP Voice Gateway reported call failed.")
-                        .to_owned();
+                        .unwrap_or("SIP Voice Gateway reported call failed.");
+                    let msg = scrub_and_cap_provider_text(raw_msg, cfg, 256);
                     return Err(TelephonyError::Provider {
                         provider: "SipVoiceGateway".to_owned(),
                         status_code: status.as_u16(),
-                        message: msg,
+                        message: if msg.is_empty() {
+                            "SIP Voice Gateway reported call failed.".to_owned()
+                        } else {
+                            msg
+                        },
                     });
                 }
             }
@@ -1725,11 +1329,9 @@ impl AlternativeTelephonyDispatcher {
         cfg: &AlternativeProviderConfig,
     ) -> Result<Value, TelephonyError> {
         let base = cfg.base_url.trim_end_matches('/');
-        let mut policy = self.ssrf_policy.clone();
-        policy.allow_private_networks = true;
         let timeout = Duration::from_millis(cfg.timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000));
         let client = build_pinned_telephony_client_with_tls(
-            &policy,
+            &self.ssrf_policy,
             &cfg.base_url,
             timeout,
             None,
@@ -1752,12 +1354,21 @@ impl AlternativeTelephonyDispatcher {
         }
         let resp = req.send().await.map_err(request_error)?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = read_bounded_response_text(resp, MAX_PROVIDER_RESPONSE_READ_BYTES).await;
         if !status.is_success() {
+            let scrubbed = scrub_and_cap_provider_text(&text, cfg, MAX_PROVIDER_ERROR_BODY_LENGTH);
+            tracing::warn!(
+                status_code = status.as_u16(),
+                response_preview = %scrubbed,
+                "SIP Voice Gateway /test returned a non-success HTTP status"
+            );
             return Err(TelephonyError::Provider {
                 provider: "SipVoiceGateway".to_owned(),
                 status_code: status.as_u16(),
-                message: text,
+                message: format!(
+                    "SIP Voice Gateway test failed with HTTP {} (response body redacted; check gateway logs).",
+                    status.as_u16()
+                ),
             });
         }
         Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "ok": true })))
@@ -2209,10 +1820,20 @@ mod alternative_providers_unit_tests {
             base_url: format!("{base}/http-502"),
             ..sip_200_fail.clone()
         };
-        assert!(dispatcher
+        let sip_502_err = dispatcher
             .dispatch(&sip_502, "+15551234567", "alert", true)
-            .await
-            .is_err_and(|e| e.to_string().contains("gateway overloaded")));
+            .await;
+        assert!(
+            matches!(
+                &sip_502_err,
+                Err(TelephonyError::Provider {
+                    status_code: 502,
+                    message,
+                    ..
+                }) if !message.contains("gateway overloaded")
+            ),
+            "SipVoiceGateway 502 must redact raw upstream response body, got: {sip_502_err:?}"
+        );
 
         let bad_ca = build_pinned_telephony_client(
             &SsrfPolicy {

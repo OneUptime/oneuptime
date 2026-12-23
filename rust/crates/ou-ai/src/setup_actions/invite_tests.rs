@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
@@ -71,6 +72,7 @@ fn make_ctx(
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     }
 }
 
@@ -353,6 +355,28 @@ async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycl
     .await?;
     assert_eq!(
         get_invitation_refusal(&owner_ctx, &["new@acme.com".to_string()]).await?,
+        Some(SCIM_PUSH_GROUPS_INVITE_MESSAGE)
+    );
+    // When Enterprise SCIM feature is NOT active (Community Edition or lapsed license past grace),
+    // Push Groups team lock is relaxed so teams are never deadlocked (A5-T5-04).
+    let mut ce_ctx = owner_ctx.clone();
+    ce_ctx.enterprise_features = Some(Arc::new(CommunityEditionFeatures));
+    assert_eq!(
+        get_invitation_refusal(&ce_ctx, &["new@acme.com".to_string()]).await?,
+        None
+    );
+
+    #[derive(Debug)]
+    struct ScimActiveFeatures;
+    impl EnterpriseFeatures for ScimActiveFeatures {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            feature == "scim"
+        }
+    }
+    let mut ee_scim_ctx = owner_ctx.clone();
+    ee_scim_ctx.enterprise_features = Some(Arc::new(ScimActiveFeatures));
+    assert_eq!(
+        get_invitation_refusal(&ee_scim_ctx, &["new@acme.com".to_string()]).await?,
         Some(SCIM_PUSH_GROUPS_INVITE_MESSAGE)
     );
     // InvitePeople.check surfaces SCIM refusal without ToolRefusal::Plan!

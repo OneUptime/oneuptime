@@ -267,6 +267,27 @@ impl LicenseProvider {
             .await
             .is_white_label_allowed(is_billing_enabled)
     }
+
+    /// Synchronous fail-closed custom-branding check from the last loaded license snapshot
+    /// or inputs (re-classifying against `now` when the cached snapshot window has elapsed).
+    pub fn is_white_label_allowed_cached(
+        &self,
+        is_billing_enabled: bool,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let now_ms = now.timestamp_millis();
+        let guard = self.cache.read();
+        if let Some(snap) = guard
+            .snapshot
+            .as_ref()
+            .filter(|s| now_ms < s.valid_until_ms)
+        {
+            return snap.is_white_label_allowed(is_billing_enabled);
+        }
+        guard.inputs.as_ref().is_some_and(|inputs| {
+            classify_license(inputs, &self.key_ring, now).is_white_label_allowed(is_billing_enabled)
+        })
+    }
 }
 
 /// `MarketplaceLicense.pickBetter`: the self-hosted marketplace license

@@ -876,7 +876,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                    "phoneNumber", "callProviderPhoneNumberId"
             FROM "IncomingCallPolicyPhoneNumber"
             WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC
+            ORDER BY "createdAt" ASC, "_id" ASC
             "#,
         )
         .bind(uuid)
@@ -964,6 +964,16 @@ impl NotificationDataStore for PgNotificationDataStore {
             caller_props,
         )
         .await
+    }
+
+    async fn load_preview_draft_metadata(
+        &self,
+        project_id: &str,
+        severity_id: Option<&str>,
+        label_ids: &[String],
+    ) -> Result<PreviewDraftMetadata, DbError> {
+        self.load_preview_draft_metadata_impl(project_id, severity_id, label_ids)
+            .await
     }
 
     async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {

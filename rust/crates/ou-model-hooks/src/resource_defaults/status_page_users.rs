@@ -192,18 +192,8 @@ impl ModelHooks for StatusPageResourceHooks {
             sel.insert("monitorGroupId".to_string(), Value::Bool(true));
             let rows = ctx
                 .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&sel),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+                .await?;
             for row in rows {
                 let row_id = row
                     .get("_id")
@@ -571,18 +561,8 @@ impl ModelHooks for StatusPageGroupHooks {
             sel.insert("statusPageId".to_string(), Value::Bool(true));
             let rows = ctx
                 .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&sel),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+                .await?;
             for row in rows {
                 let row_id = row.get("_id").and_then(ou_db_pg::relation_id::read);
                 let page_id = row

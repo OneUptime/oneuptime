@@ -2454,7 +2454,7 @@ async fn r3_t7_03_incidents_api_enforces_per_record_label_rbac_and_unpaid_lockou
             r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
                  "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
                  "incidentNumberWithPrefix", "postmortemNote", "declaredAt")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, '- [ ] Add pool guard', now())"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, E'## Action Items\n- [ ] Add pool guard', now())"#,
         )
         .bind(iid)
         .bind(project_id)

@@ -63,14 +63,14 @@ impl TestPg {
     }
 }
 
-struct TestClickHouse {
+pub(crate) struct TestClickHouse {
     _clustered: Option<ou_testkit::TestClickHouseDatabase>,
     _standalone_db: Option<(ClickHouseClient, String)>,
-    client: ClickHouseClient,
+    pub(crate) client: ClickHouseClient,
 }
 
 impl TestClickHouse {
-    async fn open() -> Result<Option<Self>, Box<dyn Error + Send + Sync>> {
+    pub(crate) async fn open() -> Result<Option<Self>, Box<dyn Error + Send + Sync>> {
         match fresh_clickhouse().await {
             Ok(Some((guard, client))) => Ok(Some(Self {
                 _clustered: Some(guard),

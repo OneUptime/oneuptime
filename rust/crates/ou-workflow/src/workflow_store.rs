@@ -428,11 +428,9 @@ impl PgWorkflowStore {
     /// whether it can be run again and with what, and what it runs as. A column with no
     /// value is left to its default.
     fn new_log_row(log: &WorkflowLogRecord) -> Result<PgRow, WorkflowError> {
-        let values = match &log.trigger_values {
-            Value::Object(values) => values.clone(),
-            _ => Map::new(),
-        };
-        let kept = run_again_values(&values);
+        // `Value::Null` (single-step test runs and oversized >1 MiB trigger payloads)
+        // must persist `canRunAgain = false` and `triggerValues = NULL` (`A5-T6-07`).
+        let kept = log.trigger_values.as_object().and_then(run_again_values);
         let (run_as, role_name) = match &log.run_as {
             WorkflowRunAs::Default => ("Default", None),
             WorkflowRunAs::ProjectOwner => ("ProjectOwner", None),

@@ -1356,21 +1356,11 @@ impl ModelHooks for WorkflowHooks {
                 ("_id".to_string(), Value::Bool(true)),
                 ("graphRevision".to_string(), Value::Bool(true)),
             ]);
-            let found = ctx
+            let rows = ctx
                 .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&select),
-                    None,
-                    0,
-                    update_by.limit,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
+                .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
                 .await?;
-            let max_rev = found
-                .rows
+            let max_rev = rows
                 .iter()
                 .filter_map(|row| row.get("graphRevision").and_then(Value::as_i64))
                 .max()

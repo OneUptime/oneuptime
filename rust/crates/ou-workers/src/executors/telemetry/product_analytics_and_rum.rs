@@ -478,27 +478,36 @@ pub(super) fn resolve_sealed_reason(
 }
 
 /// The seal reason the ingest gate left for the session
-/// (`replay:seal:<projectId>:<sessionId>`, `readSealHint`). Best effort: no
-/// Valkey, or a failed read, is no hint.
+/// (`replay:seal:<projectId>:<sessionId>`, `readSealHint`). Falls back to
+/// `deps.cache` on zero-Valkey single-node installs (matching `CacheReplayValkey`).
 pub(super) async fn seal_hint(
     deps: &ExecutorDeps,
     project_id: &str,
     session_id: &str,
 ) -> Option<String> {
-    let client = deps
+    let key = format!("replay:seal:{project_id}:{session_id}");
+    if let Some(client) = deps
         .valkey
         .as_ref()
         .map(|valkey| valkey.client())
-        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))?;
-    let hint: Option<String> = fred::interfaces::ClientLike::custom(
-        client,
-        fred::types::CustomCommand::new_static("GET", fred::types::ClusterHash::FirstKey, false),
-        vec![format!("replay:seal:{project_id}:{session_id}")],
-    )
-    .await
-    .ok()
-    .flatten();
-    hint.filter(|hint| !hint.is_empty())
+        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
+    {
+        let hint: Option<String> = fred::interfaces::ClientLike::custom(
+            client,
+            fred::types::CustomCommand::new_static("GET", fred::types::ClusterHash::FirstKey, false),
+            vec![key],
+        )
+        .await
+        .ok()
+        .flatten();
+        return hint.filter(|hint| !hint.is_empty());
+    }
+    deps.cache
+        .get(&key)
+        .await
+        .ok()
+        .flatten()
+        .filter(|hint| !hint.is_empty())
 }
 
 /// `existing` first, then `additional`, each value once, at most `cap`

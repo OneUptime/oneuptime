@@ -35,6 +35,7 @@ use ou_ingest::monitor_ingest::{
 };
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_ingest::secondary_decoders::JFR_UNSUPPORTED_MESSAGE;
 use ou_ingest::secondary::{
     self, AzureEventHubsIngestError, AzureEventHubsProcessor, PUBSUB_OIDC_UNAVAILABLE_MESSAGE,
     PUBSUB_WRONG_KEY_MESSAGE, STREAM_NOT_ALLOWED_MESSAGE, WRONG_STREAM_TOKEN_MESSAGE,
@@ -1425,5 +1426,217 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
         }
     }
 
+    Ok(())
+}
+
+/// Regression tests for Audit 5 ingest fixes:
+/// - A5-T4-11: Pyroscope legacy appName suffixes, `from`/`until` window, JFR rejection, `format=collapsed`.
+/// - A5-T4-12: Vercel log drain OTel/vercel.* attributes, request body synthesis, trace correlation, partial NDJSON.
+/// - A5-T7-07: SendGrid inbound email address extraction, RFC 5322 headers object, to/cc lists, attachments, string envelope.to.
+#[tokio::test]
+async fn audit5_pyroscope_vercel_and_sendgrid_http_parity() -> TestResult {
+    // 1. Pyroscope (A5-T4-11)
+    let (state, store, ch_writer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("pk-a5", "proj-a5", "pyro-key"));
+    let app = secondary::router(state);
+
+    // 1a. format=jfr -> 400 with JFR_UNSUPPORTED_MESSAGE
+    let (st, _, raw) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/ingest?name=orders.cpu&format=jfr")
+            .header("x-oneuptime-token", "pyro-key")
+            .body(Body::from("anything"))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let body_json: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(body_json["error"], JFR_UNSUPPORTED_MESSAGE);
+
+    // 1b. FLR\0 magic bytes without format=jfr -> 400 with JFR_UNSUPPORTED_MESSAGE
+    let (st, _, raw) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/ingest?name=orders.cpu")
+            .header("x-oneuptime-token", "pyro-key")
+            .body(Body::from(b"FLR\x00rest-of-jfr-chunk".as_slice()))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let body_json: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(body_json["error"], JFR_UNSUPPORTED_MESSAGE);
+
+    // 1c. format=collapsed + legacy suffix + from/until (seconds)
+    let now_secs = chrono::Utc::now().timestamp();
+    let from_secs = now_secs - 120;
+    let until_secs = now_secs - 60;
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/pyroscope/ingest?name=checkout.inuse_space%7Benv%3Dprod%7D&format=collapsed&from={from_secs}&until={until_secs}"
+            ))
+            .header("x-oneuptime-token", "pyro-key")
+            .body(Body::from("main;charge 42\n"))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 1d. /pyroscope/push.v1.PusherService/Push strips legacy suffix & `{...}` from app_name
+    let folded_b64 = base64::engine::general_purpose::STANDARD.encode("main;push_fn 7\n");
+    let push_json = json!({
+        "series": [{
+            "labels": [
+                { "name": "app_name", "value": "billing.goroutine{tier=core}" }
+            ],
+            "samples": [{ "rawProfile": folded_b64 }]
+        }]
+    });
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/pyroscope/push.v1.PusherService/Push")
+            .header("x-oneuptime-token", "pyro-key")
+            .header("content-type", "application/json")
+            .body(Body::from(push_json.to_string()))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let profile_rows = ch_writer.rows_for_table("ProfileItemV3");
+    assert_eq!(profile_rows.len(), 2);
+    assert_eq!(profile_rows[0]["attributes"]["resource.service.name"], "checkout");
+    assert_eq!(profile_rows[0]["attributes"]["resource.env"], "prod");
+    assert_eq!(
+        profile_rows[0]["startTimeUnixNano"],
+        json!((from_secs as u64) * 1_000_000_000)
+    );
+    assert_eq!(profile_rows[0]["durationNano"], json!(60_000_000_000u64));
+    assert_eq!(profile_rows[1]["attributes"]["resource.service.name"], "billing");
+    assert_eq!(profile_rows[1]["attributes"]["resource.tier"], "core");
+
+    // 2. Vercel Log Drain (A5-T4-12)
+    let vercel_ndjson = concat!(
+        r#"{"timestamp":1700000001000,"level":"info","projectId":"prj_a5","projectName":"shop-web","environment":"production","deploymentId":"dpl_1","source":"edge","traceId":"0123456789abcdef0123456789abcdef","spanId":"0123456789abcdef","proxy":{"method":"GET","path":"/cart","host":"shop.example.com","statusCode":200,"responseByteSize":512,"wafAction":"allow"}}"#,
+        "\n",
+        "malformed-line-ignored\n"
+    );
+    let sig = hmac_sha1_hex(b"pyro-key", vercel_ndjson.as_bytes());
+    let (st, _, raw) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/vercel/v1/logs")
+            .header("x-oneuptime-token", "pyro-key")
+            .header("x-vercel-signature", sig)
+            .body(Body::from(vercel_ndjson))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&raw)?["ingested"], 1);
+    let log_rows = ch_writer.rows_for_table("LogItemV3");
+    assert_eq!(log_rows.len(), 1);
+    assert_eq!(log_rows[0]["body"], "GET /cart 200");
+    assert_eq!(log_rows[0]["traceId"], "0123456789abcdef0123456789abcdef");
+    assert_eq!(log_rows[0]["spanId"], "0123456789abcdef");
+    assert_eq!(
+        log_rows[0]["attributes"]["resource.cloud.provider"],
+        "vercel"
+    );
+    assert_eq!(log_rows[0]["attributes"]["http.request.method"], "GET");
+    assert_eq!(log_rows[0]["attributes"]["url.path"], "/cart");
+    assert_eq!(log_rows[0]["attributes"]["vercel.waf.action"], "allow");
+
+    // 3. SendGrid Inbound Email (A5-T7-07)
+    let (probe_state, job_enqueuer, _buf) = ProbeIngestState::in_memory();
+    probe_state.set_inbound_email(
+        Some("inbound.example.com".to_string()),
+        Some("super-secret-sendgrid-webhook-token-2026".to_string()),
+    );
+    let probe_app = ou_ingest::probe_ingest::router(probe_state);
+    let boundary = "----ou-a5-boundary";
+    let multipart_body = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"from\"\r\n\r\n\
+         Alerts Bot <ALERTS@Example.COM>\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"to\"\r\n\r\n\
+         \"Ops, Primary\" <monitor-11111111-1111-4111-8111-111111111111@inbound.example.com>, backup@other.com\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"cc\"\r\n\r\n\
+         OnCall <oncall@example.com>; viewer@example.com\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"subject\"\r\n\r\n\
+         DB CPU Alert\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"text\"\r\n\r\n\
+         CPU at 95%\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"headers\"\r\n\r\n\
+         Received: from mx1.example.com\r\n\tby mx2.example.com\r\nX-Priority: 1\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"envelope\"\r\n\r\n\
+         {{\"to\":\"monitor-11111111-1111-4111-8111-111111111111@inbound.example.com\",\"from\":\"alerts@example.com\"}}\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"attachments\"\r\n\r\n\
+         1\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"attachment-info\"\r\n\r\n\
+         {{\"attachment1\":{{\"filename\":\"diag.txt\",\"type\":\"text/plain\",\"content-length\":\"128\"}}}}\r\n\
+         --{boundary}--\r\n"
+    );
+    let (st, _, _) = send(
+        &probe_app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-email/sendgrid/super-secret-sendgrid-webhook-token-2026")
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(multipart_body))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let jobs = job_enqueuer.snapshot();
+    assert_eq!(jobs.len(), 1);
+    let payload = &jobs[0].payload["data"];
+    assert_eq!(payload["emailFrom"], "alerts@example.com");
+    assert_eq!(
+        payload["emailTo"],
+        "monitor-11111111-1111-4111-8111-111111111111@inbound.example.com"
+    );
+    assert_eq!(
+        payload["emailToAddresses"],
+        json!([
+            "monitor-11111111-1111-4111-8111-111111111111@inbound.example.com",
+            "backup@other.com"
+        ])
+    );
+    assert_eq!(
+        payload["emailCcAddresses"],
+        json!(["oncall@example.com", "viewer@example.com"])
+    );
+    assert_eq!(
+        payload["emailHeaders"],
+        json!({
+            "Received": "from mx1.example.com by mx2.example.com",
+            "X-Priority": "1"
+        })
+    );
+    assert_eq!(
+        payload["attachments"],
+        json!([{ "filename": "diag.txt", "contentType": "text/plain", "size": 128 }])
+    );
+    assert_eq!(
+        payload["secretKey"],
+        "11111111-1111-4111-8111-111111111111"
+    );
+    let _ = Arc::strong_count(&ch_writer);
     Ok(())
 }

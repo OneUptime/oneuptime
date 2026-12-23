@@ -29,7 +29,9 @@ impl ModelHooks for TeamHooks {
             .data
             .insert("projectId".to_string(), Value::String(project_id.clone()));
 
-        if !create_by.props.is_root && is_scim_push_groups_enabled(&ctx, &project_id).await? {
+        if !create_by.props.is_root
+            && is_scim_push_groups_enabled(&ctx, &project_id, None).await?
+        {
             return Err(DbError::BadData(
                 SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE.to_string(),
             ));
@@ -86,7 +88,7 @@ impl ModelHooks for TeamHooks {
             for team in &teams {
                 if let Some(pid) = team.get("projectId").and_then(ou_db_pg::relation_id::read) {
                     if checked_projects.insert(pid.to_ascii_lowercase())
-                        && is_scim_push_groups_enabled(&ctx, &pid).await?
+                        && is_scim_push_groups_enabled(&ctx, &pid, None).await?
                     {
                         return Err(DbError::BadData(
                             SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE.to_string(),

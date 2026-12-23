@@ -17,13 +17,14 @@ use super::{
     columns, find_rows, id_of, is_uuid, now_text, object, project_of, refuse, table,
     IncidentsHookDeps, PostmortemMarkdownReader,
 };
+use crate::postmortem_note_action_items::action_item_deleted_markdown;
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, read_into_id_column};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, RbacEngine, UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, GREEN_500};
+use ou_model_hooks::feed::{BLUE_500, GRAY_500, GREEN_500};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -778,6 +779,19 @@ async fn read_monitor_name(ctx: HookContext<'_>, monitor_id: &str) -> String {
         .to_string()
 }
 
+#[derive(Debug)]
+struct DeletedActionItemSnapshot {
+    id: Uuid,
+    project_id: String,
+    incident_id: String,
+    title: String,
+}
+
+#[derive(Debug)]
+struct ActionItemDeleteCarry {
+    rows: Vec<DeletedActionItemSnapshot>,
+}
+
 #[async_trait]
 impl ModelHooks for PostmortemActionItemHooks {
     async fn on_before_create(
@@ -1074,6 +1088,78 @@ impl ModelHooks for PostmortemActionItemHooks {
                     .await;
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(
+                ctx.table,
+                &mut delete_by,
+                &columns(&["_id", "projectId", "incidentId", "title"]),
+            )
+            .await?;
+        let snapshots: Vec<DeletedActionItemSnapshot> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = Uuid::parse_str(&id_of(&row, "_id")).ok()?;
+                Some(DeletedActionItemSnapshot {
+                    id,
+                    project_id: id_of(&row, "projectId"),
+                    incident_id: id_of(&row, "incidentId"),
+                    title: row
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                })
+            })
+            .collect();
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(ActionItemDeleteCarry { rows: snapshots }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carry) = on_delete.carry_forward.take::<ActionItemDeleteCarry>() else {
+            return Ok(());
+        };
+        for row in carry.rows {
+            if !deleted_ids.contains(&row.id)
+                || row.project_id.is_empty()
+                || row.incident_id.is_empty()
+            {
+                continue;
+            }
+            write_feed_entry(
+                ctx.service,
+                FeedEntryWrite {
+                    kind: FeedRecordKind::Incident,
+                    project_id: &row.project_id,
+                    record_id: &row.incident_id,
+                    event_type: "PostmortemNote",
+                    markdown: action_item_deleted_markdown(&row.title),
+                    more_info: None,
+                    display_color: Some(GRAY_500.to_string()),
+                },
+                &on_delete.delete_by.props,
+            )
+            .await;
         }
         Ok(())
     }

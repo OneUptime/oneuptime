@@ -250,7 +250,7 @@ where
     if !pg_stealth_branding_allowed(state).await {
         return stealth_not_found();
     }
-    let Ok(settings) = state.store.load_branding().await else {
+    let Ok(settings) = state.store.get_branding().await else {
         return stealth_not_found();
     };
     let Some(data_url) = selector(&settings) else {

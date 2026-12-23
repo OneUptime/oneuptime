@@ -520,8 +520,49 @@ pub(super) struct HolidayCalendarLinkChangeCarryForward {
     pub(super) link_changed: bool,
 }
 
+#[derive(Debug, Clone)]
+struct HolidayCalendarDeleteCarryForward {
+    schedule_ids: Vec<Uuid>,
+}
+
 pub(super) struct HolidayCalendarHooks {
     pub(super) postgres: Option<PgPool>,
+}
+
+impl HolidayCalendarHooks {
+    async fn refresh_deleted_calendar_schedules(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) {
+        if deleted_ids.is_empty() {
+            return;
+        }
+        let Some(carried) = on_delete
+            .carry_forward
+            .take::<HolidayCalendarDeleteCarryForward>()
+        else {
+            return;
+        };
+        if carried.schedule_ids.is_empty() {
+            return;
+        }
+        if let Some(pool) = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            if let Err(err) =
+                crate::pg::mark_schedules_for_roster_refresh(pool, &carried.schedule_ids).await
+            {
+                tracing::error!(
+                    error = %err,
+                    "Failed marking schedule rosterRefreshDueAt on holiday calendar delete"
+                );
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -706,6 +747,72 @@ impl ModelHooks for HolidayCalendarHooks {
                 }
             }
         }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(
+                ctx.table,
+                &mut delete_by,
+                &columns(&["_id", "projectId"]),
+            )
+            .await?;
+        let calendar_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(read_id))
+            .filter_map(|id| Uuid::parse_str(&id).ok())
+            .collect();
+        let mut schedule_ids = Vec::new();
+        if !calendar_ids.is_empty() {
+            if let Some(pool) = self
+                .postgres
+                .as_ref()
+                .or_else(|| ctx.service.primary_pool())
+            {
+                match crate::pg::get_schedule_ids_off_on_holiday_calendars(pool, &calendar_ids)
+                    .await
+                {
+                    Ok(ids) => schedule_ids = ids,
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err,
+                            "Failed reading schedules attached to deleted holiday calendars"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(HolidayCalendarDeleteCarryForward { schedule_ids }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.refresh_deleted_calendar_schedules(ctx, on_delete, deleted_ids)
+            .await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.refresh_deleted_calendar_schedules(ctx, on_delete, deleted_ids)
+            .await;
         Ok(())
     }
 }

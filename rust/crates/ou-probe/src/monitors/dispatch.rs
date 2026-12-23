@@ -345,7 +345,7 @@ impl MonitorExecutor {
                 return Some(());
             }
         };
-        let out = match approved_ips.filter(|_| host.parse::<IpAddr>().is_err()) {
+        let out = match approved_ips {
             Some(ips) => {
                 let pinned = PinnedHostResolver(ips);
                 check_certificate_with_resolver(
@@ -466,7 +466,11 @@ impl MonitorExecutor {
             Err(failure) => {
                 let timed_out = failure.is_timeout();
                 DnsMonitorResponse {
-                    failure_cause: failure.cause("DNS server", resolver_str),
+                    failure_cause: failure.cause(
+                        "DNS server",
+                        resolver_str,
+                        self.ssrf_policy.opaque_errors,
+                    ),
                     is_timeout: Some(timed_out),
                     ..DnsMonitorResponse::default()
                 }

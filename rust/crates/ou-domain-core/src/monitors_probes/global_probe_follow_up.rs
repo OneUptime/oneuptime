@@ -204,6 +204,7 @@ pub(super) async fn refresh_probe_status(
 /// Re-evaluates automatic network-device ties for every unique monitor in `monitor_ids`
 /// (`MonitorTieOnProbeChange.followProbesOf`).
 async fn follow_probes_of_monitors(state: &CoreDomainState, pool: &PgPool, monitor_ids: &[String]) {
+    let dashboard_url = dashboard_url_of(state);
     let mut seen = HashSet::new();
     for raw_id in monitor_ids {
         let Ok(monitor_id) = Uuid::parse_str(raw_id.trim()) else {
@@ -212,11 +213,43 @@ async fn follow_probes_of_monitors(state: &CoreDomainState, pool: &PgPool, monit
         if !seen.insert(monitor_id) {
             continue;
         }
-        if let Err(err) = follow_probes_of_one_monitor(state, pool, monitor_id).await {
+        if let Err(err) = follow_probes_of_one_monitor_with_deps(
+            Some(Arc::clone(&state.monitor_locks)),
+            &dashboard_url,
+            pool,
+            monitor_id,
+        )
+        .await
+        {
             tracing::error!(
                 monitor_id = %monitor_id,
                 error = %err,
                 "Network device tie: failed to re-evaluate tie after probes changed"
+            );
+        }
+    }
+}
+
+/// Pool-backed entry point for `MonitorProbe` hooks (`MonitorTieOnProbeChange.followProbesOf`,
+/// `A5-T2-10`), using the process's `DashboardUrl` and CAS-guarded updates.
+pub(crate) async fn follow_probes_of_monitors_for_hooks(pool: &PgPool, monitor_ids: &[Uuid]) {
+    if monitor_ids.is_empty() {
+        return;
+    }
+    let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
+    let dashboard_url = DashboardUrl::from_env(&env);
+    let mut seen = HashSet::new();
+    for &monitor_id in monitor_ids {
+        if !seen.insert(monitor_id) {
+            continue;
+        }
+        if let Err(err) =
+            follow_probes_of_one_monitor_with_deps(None, &dashboard_url, pool, monitor_id).await
+        {
+            tracing::error!(
+                monitor_id = %monitor_id,
+                error = %err,
+                "Network device tie: failed to re-evaluate tie after MonitorProbe change"
             );
         }
     }
@@ -517,22 +550,26 @@ async fn probe_reach_multi(
     })
 }
 
-async fn follow_probes_of_one_monitor(
-    state: &CoreDomainState,
+async fn follow_probes_of_one_monitor_with_deps(
+    monitor_locks: Option<Arc<dyn ou_cache::DistributedLock>>,
+    dashboard_url: &DashboardUrl,
     pool: &PgPool,
     monitor_id: Uuid,
 ) -> Result<(), sqlx::Error> {
     let lock_key = format!("NetworkDeviceTie:Monitor:{monitor_id}");
-    let _lock = RenewableLockGuard::acquire_with_retry(
-        Arc::clone(&state.monitor_locks),
-        &lock_key,
-        MONITOR_TIE_LOCK_TTL,
-        MONITOR_TIE_LOCK_WAIT,
-        RenewableLockOptions::default(),
-    )
-    .await
-    .ok()
-    .flatten();
+    let _lock = match monitor_locks {
+        Some(locks) => RenewableLockGuard::acquire_with_retry(
+            locks,
+            &lock_key,
+            MONITOR_TIE_LOCK_TTL,
+            MONITOR_TIE_LOCK_WAIT,
+            RenewableLockOptions::default(),
+        )
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
 
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "monitorType", "monitorSteps",
@@ -618,7 +655,7 @@ async fn follow_probes_of_one_monitor(
     );
 
     record_tie_change_on_feed(
-        state,
+        dashboard_url,
         pool,
         project_id,
         monitor_id,
@@ -711,7 +748,7 @@ async fn see_device_at(
 /// Writes the tie-change line on `MonitorFeed` (best effort, matching Node
 /// `MonitorTieOnProbeChange.recordOnFeed`).
 async fn record_tie_change_on_feed(
-    state: &CoreDomainState,
+    dashboard_url: &DashboardUrl,
     pool: &PgPool,
     project_id: Uuid,
     monitor_id: Uuid,
@@ -755,7 +792,6 @@ async fn record_tie_change_on_feed(
         }
     };
 
-    let dashboard_url = dashboard_url_of(state);
     let device_link = |device_id: Uuid| -> MarkdownText {
         let name = names
             .get(&device_id)

@@ -75,59 +75,69 @@ pub(super) fn reverted_pin_marker_key(project_id: &str, session_id: &str) -> Str
     format!("replay:pin:reverted:{project_id}:{session_id}")
 }
 
-/// Best-effort set of the 24h revert marker (`markSessionReverted`).
+/// Best-effort set of the 24h revert marker (`markSessionReverted`), falling back
+/// to `deps.cache` on zero-Valkey single-node installs.
 async fn mark_session_reverted(deps: &ExecutorDeps, project_id: &str, session_id: &str) {
-    let Some(client) = deps
+    let key = reverted_pin_marker_key(project_id, session_id);
+    if let Some(client) = deps
         .valkey
         .as_ref()
         .map(|valkey| valkey.client())
         .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
-    else {
+    {
+        let res: Result<Option<String>, _> = fred::interfaces::ClientLike::custom(
+            client,
+            fred::types::CustomCommand::new_static("SET", fred::types::ClusterHash::FirstKey, false),
+            vec![
+                key,
+                "1".to_string(),
+                "EX".to_string(),
+                REVERTED_PIN_MARKER_TTL_SECS.to_string(),
+            ],
+        )
+        .await;
+        if let Err(err) = res {
+            tracing::warn!(
+                project_id,
+                session_id,
+                "Rum:ReconcilePinnedCopies: could not record revert marker: {err}"
+            );
+        }
         return;
-    };
-    let key = reverted_pin_marker_key(project_id, session_id);
-    let res: Result<Option<String>, _> = fred::interfaces::ClientLike::custom(
-        client,
-        fred::types::CustomCommand::new_static("SET", fred::types::ClusterHash::FirstKey, false),
-        vec![
-            key,
-            "1".to_string(),
-            "EX".to_string(),
-            REVERTED_PIN_MARKER_TTL_SECS.to_string(),
-        ],
-    )
-    .await;
-    if let Err(err) = res {
+    }
+    let ttl = std::time::Duration::from_secs(u64::try_from(REVERTED_PIN_MARKER_TTL_SECS).unwrap_or(86_400));
+    if let Err(err) = deps.cache.set(&key, "1".to_string(), ttl).await {
         tracing::warn!(
             project_id,
             session_id,
-            "Rum:ReconcilePinnedCopies: could not record revert marker: {err}"
+            "Rum:ReconcilePinnedCopies: could not record revert marker in cache: {err}"
         );
     }
 }
 
-/// Best-effort check of the 24h revert marker (`wasSessionRecentlyReverted`).
+/// Best-effort check of the 24h revert marker (`wasSessionRecentlyReverted`),
+/// falling back to `deps.cache` on zero-Valkey single-node installs.
 async fn was_session_recently_reverted(
     deps: &ExecutorDeps,
     project_id: &str,
     session_id: &str,
 ) -> bool {
-    let Some(client) = deps
+    let key = reverted_pin_marker_key(project_id, session_id);
+    if let Some(client) = deps
         .valkey
         .as_ref()
         .map(|valkey| valkey.client())
         .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
-    else {
-        return false;
-    };
-    let key = reverted_pin_marker_key(project_id, session_id);
-    let exists: Result<i64, _> = fred::interfaces::ClientLike::custom(
-        client,
-        fred::types::CustomCommand::new_static("EXISTS", fred::types::ClusterHash::FirstKey, false),
-        vec![key],
-    )
-    .await;
-    matches!(exists, Ok(n) if n > 0)
+    {
+        let exists: Result<i64, _> = fred::interfaces::ClientLike::custom(
+            client,
+            fred::types::CustomCommand::new_static("EXISTS", fred::types::ClusterHash::FirstKey, false),
+            vec![key],
+        )
+        .await;
+        return matches!(exists, Ok(n) if n > 0);
+    }
+    matches!(deps.cache.get(&key).await, Ok(Some(v)) if !v.is_empty())
 }
 
 async fn delete_pin_row(pool: &sqlx::PgPool, pin_id: Uuid) -> Result<(), String> {
@@ -1166,4 +1176,47 @@ pub(super) async fn cleanup_expired_session_replay_blobs(
     }
 
     Ok(deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executors::telemetry::product_analytics_and_rum::seal_hint;
+    use crate::test_helpers::test_deps;
+    use std::time::Duration;
+
+    /// Regression test for A5-T4-14: on zero-Valkey installs (`deps.valkey == None`),
+    /// `seal_hint`, `mark_session_reverted`, and `was_session_recently_reverted` must fall
+    /// back to `deps.cache`.
+    #[tokio::test]
+    async fn zero_valkey_falls_back_to_deps_cache_for_seal_hint_and_revert_marker(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let deps = test_deps(pool);
+        assert!(deps.valkey.is_none());
+
+        let project_id = "11111111-1111-4000-8000-0000000000a4";
+        let session_id = "sess-a5-t4-14";
+
+        // 1. seal_hint reads replay:seal:{projectId}:{sessionId} from deps.cache
+        assert_eq!(seal_hint(&deps, project_id, session_id).await, None);
+        deps.cache
+            .set(
+                &format!("replay:seal:{project_id}:{session_id}"),
+                "budget".to_string(),
+                Duration::from_secs(60),
+            )
+            .await?;
+        assert_eq!(
+            seal_hint(&deps, project_id, session_id).await.as_deref(),
+            Some("budget")
+        );
+
+        // 2. mark_session_reverted / was_session_recently_reverted use deps.cache
+        assert!(!was_session_recently_reverted(&deps, project_id, session_id).await);
+        mark_session_reverted(&deps, project_id, session_id).await;
+        assert!(was_session_recently_reverted(&deps, project_id, session_id).await);
+
+        Ok(())
+    }
 }

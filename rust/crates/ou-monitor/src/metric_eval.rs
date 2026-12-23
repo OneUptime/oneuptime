@@ -140,6 +140,18 @@ pub fn anomaly_sigma(sensitivity: Option<&str>) -> f64 {
     }
 }
 
+/// Options controlling anomaly evaluation (`metricMonitorOptions.anomalyDetection`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AnomalyEvalOptions<'a> {
+    pub sensitivity: Option<&'a str>,
+    pub method: Option<&'a str>,
+    pub sigma_count: Option<f64>,
+    pub min_samples: Option<u64>,
+    pub minimum_count: Option<f64>,
+    pub allow_low: bool,
+    pub unit_scale_factor: f64,
+}
+
 /// Evaluates an anomaly filter (`Anomalously High`, `Anomalously Low`, `Anomalous`)
 /// against `current_value` and `baseline`.
 #[allow(clippy::too_many_arguments)]
@@ -154,27 +166,64 @@ pub fn evaluate_anomaly_value(
     allow_low: bool,
     unit_scale_factor: f64,
 ) -> Option<String> {
-    if !current_value.is_finite() || baseline.is_learning || baseline.sample_count < 5 {
+    evaluate_anomaly_value_with_options(
+        subject,
+        current_value,
+        baseline,
+        filter_type,
+        AnomalyEvalOptions {
+            sensitivity,
+            method,
+            sigma_count: None,
+            min_samples: None,
+            minimum_count,
+            allow_low,
+            unit_scale_factor,
+        },
+    )
+}
+
+/// Evaluates an anomaly filter with full `metricMonitorOptions.anomalyDetection` options
+/// (including `sigmaCount`, `minSamples`, and `"Median & MAD"`).
+pub fn evaluate_anomaly_value_with_options(
+    subject: &str,
+    current_value: f64,
+    baseline: &LearnedBaseline,
+    filter_type: &str,
+    options: AnomalyEvalOptions<'_>,
+) -> Option<String> {
+    let min_samples = options.min_samples.unwrap_or(5).max(1);
+    if !current_value.is_finite() || baseline.is_learning || baseline.sample_count < min_samples {
         return None;
     }
 
-    let sigma = anomaly_sigma(sensitivity);
-    let use_median_mad = method.map(str::trim).is_some_and(|m| {
-        m.eq_ignore_ascii_case("MedianMad") || m.eq_ignore_ascii_case("Median + MAD")
+    let sigma = options
+        .sigma_count
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or_else(|| anomaly_sigma(options.sensitivity));
+    let use_median_mad = options.method.map(str::trim).is_some_and(|m| {
+        m.eq_ignore_ascii_case("Median & MAD")
+            || m.eq_ignore_ascii_case("MedianMad")
+            || m.eq_ignore_ascii_case("Median + MAD")
     });
 
-    let center = if use_median_mad {
-        baseline.median.unwrap_or(baseline.mean) * unit_scale_factor
+    let scale = if options.unit_scale_factor == 0.0 {
+        1.0
     } else {
-        baseline.mean * unit_scale_factor
+        options.unit_scale_factor
+    };
+    let center = if use_median_mad {
+        baseline.median.unwrap_or(baseline.mean) * scale
+    } else {
+        baseline.mean * scale
     };
     let raw_spread = if use_median_mad {
         baseline.mad.map(|m| m * 1.4826).unwrap_or(baseline.stddev)
     } else {
         baseline.stddev
     };
-    let total_spread = (raw_spread * raw_spread + baseline.level_variance.max(0.0)).sqrt()
-        * unit_scale_factor.abs();
+    let total_spread =
+        (raw_spread * raw_spread + baseline.level_variance.max(0.0)).sqrt() * scale.abs();
 
     // Flat history rule (`leftFlatHistory`): if earlier values were identical (spread == 0),
     // do not alert while staying at that value; alert once current leaves `center ± |center|*1e-9`.
@@ -191,8 +240,11 @@ pub fn evaluate_anomaly_value(
     let upper = center + band;
     let lower = center - band;
 
-    let is_high = current_value > upper && minimum_count.is_none_or(|min_c| current_value >= min_c);
-    let is_low = allow_low && current_value < lower;
+    let is_high = current_value > upper
+        && options
+            .minimum_count
+            .is_none_or(|min_c| current_value >= min_c);
+    let is_low = options.allow_low && current_value < lower;
 
     let matched = match filter_type {
         "Anomalously High" => is_high,
@@ -221,7 +273,34 @@ pub fn evaluate_count_anomaly(
     method: Option<&str>,
     minimum_count: Option<f64>,
 ) -> Option<String> {
-    if baseline.is_learning || baseline.sample_count < 5 {
+    evaluate_count_anomaly_with_options(
+        subject,
+        current_count,
+        baseline,
+        filter_type,
+        AnomalyEvalOptions {
+            sensitivity,
+            method,
+            sigma_count: None,
+            min_samples: None,
+            minimum_count,
+            allow_low: true,
+            unit_scale_factor: 1.0,
+        },
+    )
+}
+
+/// Evaluates count anomaly (`CountAnomaly.ts`) with full `AnomalyEvalOptions`
+/// (`sigmaCount`, `minSamples`, `"Median & MAD"`, `minimumCount`).
+pub fn evaluate_count_anomaly_with_options(
+    subject: &str,
+    current_count: f64,
+    baseline: &LearnedBaseline,
+    filter_type: &str,
+    options: AnomalyEvalOptions<'_>,
+) -> Option<String> {
+    let min_samples = options.min_samples.unwrap_or(5).max(1);
+    if baseline.is_learning || baseline.sample_count < min_samples {
         return None;
     }
     let mut adjusted = baseline.clone();
@@ -234,16 +313,16 @@ pub fn evaluate_count_anomaly(
             adjusted.mad = Some(poisson_floor / 1.4826);
         }
     }
-    evaluate_anomaly_value(
+    evaluate_anomaly_value_with_options(
         subject,
         current_count,
         &adjusted,
         filter_type,
-        sensitivity,
-        method,
-        minimum_count,
-        true,
-        1.0,
+        AnomalyEvalOptions {
+            allow_low: true,
+            unit_scale_factor: 1.0,
+            ..options
+        },
     )
 }
 
@@ -395,15 +474,81 @@ pub fn evaluate_metric_forecast(
 // 5. Metric Window Coverage (`MetricWindowCoverage.ts`)
 // ============================================================================
 
+/// Three-state monitor cadence matching Node `MetricWindowCoverage.judge`'s
+/// `monitorIntervalMs?: number | null | undefined`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorCadence {
+    /// Monitor-wide cadence was not provided (`undefined`); judge series on its own data alone.
+    Unknown,
+    /// Monitor-wide cadence was pooled across all series and none had >= 2 distinct timestamps
+    /// (`null`), enabling the lone-data-point rule (`MetricWindowCoverage.ts:285-305`).
+    NoSeriesHasTwoPoints,
+    /// Monitor-wide lower-median interval across series in milliseconds.
+    Known(i64),
+}
+
+/// Positive gaps between consecutive sorted timestamps (`WindowCoverage.getGapsMs`).
+pub fn gaps_ms(times_ms: &[i64]) -> Vec<i64> {
+    let mut sorted = times_ms.to_vec();
+    sorted.sort_unstable();
+    sorted
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|&g| g > 0)
+        .collect()
+}
+
+/// Lower median of positive gaps in milliseconds (`WindowCoverage.getTypicalGapMs`).
+/// Of two gaps, returns the shorter so a hole cannot pull the cadence upward.
+pub fn typical_gap_ms(gaps: &[i64]) -> Option<i64> {
+    let mut positive: Vec<i64> = gaps.iter().copied().filter(|&g| g > 0).collect();
+    if positive.is_empty() {
+        return None;
+    }
+    positive.sort_unstable();
+    Some(positive[(positive.len() - 1) / 2])
+}
+
+/// Pooled lower-median reporting interval across all series of a monitor
+/// (`MetricWindowCoverage.getMonitorIntervalMs`). Returns `None` when no series
+/// has two distinct timestamps in the window.
+pub fn monitor_interval_ms_from_series(series_times: &[Vec<i64>]) -> Option<i64> {
+    let mut pooled = Vec::new();
+    for times in series_times {
+        pooled.extend(gaps_ms(times));
+    }
+    typical_gap_ms(&pooled)
+}
+
+/// Newest data point timestamp across all series of a monitor
+/// (`MetricWindowCoverage.getNewestDataPointMs`).
+pub fn newest_data_point_ms_from_series(series_times: &[Vec<i64>]) -> Option<i64> {
+    series_times
+        .iter()
+        .flat_map(|times| times.iter().copied())
+        .max()
+}
+
+/// Input parameters for [`check_metric_window_coverage_with_cadence`].
+#[derive(Debug, Clone, Copy)]
+pub struct MetricWindowCoverageInput<'a> {
+    pub agg_type: &'a str,
+    pub sorted_times_ms: &'a [i64],
+    pub window_start_ms: i64,
+    pub window_end_ms: i64,
+    pub data_point_ms: i64,
+    pub monitor_cadence: MonitorCadence,
+    pub freshness_ref_ms: i64,
+    pub already_in_effect: bool,
+}
+
 /// Checks whether a metric series has sufficient coverage across `[window_start_ms, window_end_ms]`
 /// before firing an `All Values` (enforces StartsLate + Hole + Stale) or `Average` (enforces Stale)
 /// filter. Skipped when `already_in_effect` is true.
 ///
 /// Each data point is a time bucket stamped with its start, so it stands for `data_point_ms` from
-/// there (`WindowCoverage.ts`'s `readingSpanMs`): a series is stale once the end of its newest
-/// bucket lies more than the allowed gap before `freshness_ref_ms`, and two data points leave a
-/// hole when more than the allowed gap lies between the end of one bucket and the start of the
-/// next.
+/// there (`WindowCoverage.ts`'s `readingSpanMs`). Passing `monitor_interval_ms: None` indicates
+/// no series of the monitor had two distinct points in the window (matching TS `null`).
 #[allow(clippy::too_many_arguments)]
 pub fn check_metric_window_coverage(
     agg_type: &str,
@@ -415,6 +560,34 @@ pub fn check_metric_window_coverage(
     freshness_ref_ms: i64,
     already_in_effect: bool,
 ) -> bool {
+    let monitor_cadence = match monitor_interval_ms {
+        Some(ms) => MonitorCadence::Known(ms),
+        None => MonitorCadence::NoSeriesHasTwoPoints,
+    };
+    check_metric_window_coverage_with_cadence(&MetricWindowCoverageInput {
+        agg_type,
+        sorted_times_ms,
+        window_start_ms,
+        window_end_ms,
+        data_point_ms,
+        monitor_cadence,
+        freshness_ref_ms,
+        already_in_effect,
+    })
+}
+
+/// Same as [`check_metric_window_coverage`] with explicit three-state [`MonitorCadence`].
+pub fn check_metric_window_coverage_with_cadence(input: &MetricWindowCoverageInput<'_>) -> bool {
+    let MetricWindowCoverageInput {
+        agg_type,
+        sorted_times_ms,
+        window_start_ms,
+        window_end_ms,
+        data_point_ms,
+        monitor_cadence,
+        freshness_ref_ms,
+        already_in_effect,
+    } = *input;
     if already_in_effect {
         return true;
     }
@@ -425,52 +598,67 @@ pub fn check_metric_window_coverage(
         return false;
     }
 
-    let own_typical_gap = if sorted_times_ms.len() >= 3 {
-        let mut gaps: Vec<i64> = sorted_times_ms
-            .windows(2)
-            .map(|w| w[1] - w[0])
-            .filter(|&g| g > 0)
-            .collect();
-        if gaps.len() >= 2 {
-            gaps.sort_unstable();
-            Some(gaps[(gaps.len() - 1) / 2])
-        } else {
-            None
-        }
+    let own_gaps = gaps_ms(sorted_times_ms);
+    let cadence_ms = if own_gaps.len() >= 2 {
+        typical_gap_ms(&own_gaps).unwrap_or(0)
+    } else if let MonitorCadence::Known(mon_iv) = monitor_cadence {
+        mon_iv
     } else {
-        None
+        // 2-point series (1 gap) falls back to its own gap when no monitor cadence is known.
+        typical_gap_ms(&own_gaps).unwrap_or(0)
     };
 
-    let cadence_ms = own_typical_gap
-        .or(monitor_interval_ms)
-        .unwrap_or(data_point_ms)
-        .max(data_point_ms.max(1_000));
-    let allowed_gap_ms = ((cadence_ms as f64) * 1.5).round() as i64;
+    let interval_ms = cadence_ms.max(data_point_ms.max(1_000));
+    let allowed_gap_ms = ((interval_ms as f64) * 1.5).round() as i64;
 
     let first = sorted_times_ms[0];
     let last = sorted_times_ms[sorted_times_ms.len() - 1];
 
-    // Stale check applies to both `All Values` and `Average`.
-    if freshness_ref_ms - (last + data_point_ms) > allowed_gap_ms {
-        return false;
+    // Walk back from newest point inside the window to detect holes (`WindowCoverage.ts:171-191`).
+    let mut run_start_ms = last;
+    let mut has_hole = false;
+    if sorted_times_ms.len() >= 2 {
+        for idx in (0..sorted_times_ms.len() - 1).rev() {
+            if run_start_ms <= window_start_ms {
+                break;
+            }
+            let hole_ms = sorted_times_ms[idx + 1] - (sorted_times_ms[idx] + data_point_ms);
+            if hole_ms > allowed_gap_ms {
+                has_hole = true;
+                break;
+            }
+            run_start_ms = sorted_times_ms[idx];
+        }
+    }
+    let clipped_run_start = run_start_ms.clamp(window_start_ms, window_end_ms);
+
+    let since_newest_reading_ms = (window_end_ms - (last + data_point_ms)).max(0);
+    let fresh_as_of = freshness_ref_ms.min(window_end_ms);
+    let stale_for_ms = (fresh_as_of - (last + data_point_ms)).max(0);
+
+    let is_stale = stale_for_ms > allowed_gap_ms;
+    let starts_late = (first - window_start_ms) > allowed_gap_ms;
+    let has_shortfall = is_stale || has_hole || starts_late;
+
+    // Lone data point rule (`MetricWindowCoverage.ts:285-305`):
+    // When no series of the monitor has two data points in the window, a single point
+    // sitting strictly inside the window (past the newest edge by the clock AND at least
+    // one bucket past window start) is taken to cover the window.
+    let is_stale_by_clock = since_newest_reading_ms > allowed_gap_ms;
+    if monitor_cadence == MonitorCadence::NoSeriesHasTwoPoints
+        && own_gaps.is_empty()
+        && has_shortfall
+        && is_stale_by_clock
+        && clipped_run_start - window_start_ms >= data_point_ms
+    {
+        return true;
     }
 
-    if agg_type == "All Values" {
-        // Lone data point rule: if no cadence across the monitor yet, a single point
-        // inside a window wider than one bucket isn't yet covered unless it spans the window.
-        if sorted_times_ms.len() == 1 && window_end_ms - window_start_ms > allowed_gap_ms {
-            return false;
-        }
-        if first - window_start_ms > allowed_gap_ms {
-            return false;
-        }
-        for pair in sorted_times_ms.windows(2) {
-            if pair[1] - (pair[0] + data_point_ms) > allowed_gap_ms {
-                return false;
-            }
-        }
+    match agg_type {
+        "Average" => !is_stale,
+        "All Values" => !has_shortfall,
+        _ => true,
     }
-    true
 }
 
 /// Parses a `LearnedBaseline` from a JSON value embedded in a monitor response.
@@ -486,18 +674,18 @@ mod tests {
     const MINUTE_MS: i64 = 60_000;
 
     /// Whether `agg_type` may be judged over minute buckets starting at `times_ms`, in a window
-    /// from 0 to `window_end_ms`, by the window's end.
+    /// from 0 to `window_end_ms`, by the window's end (judged alone, without monitor-wide cadence).
     fn covered(agg_type: &str, times_ms: &[i64], window_end_ms: i64) -> bool {
-        check_metric_window_coverage(
+        check_metric_window_coverage_with_cadence(&MetricWindowCoverageInput {
             agg_type,
-            times_ms,
-            0,
+            sorted_times_ms: times_ms,
+            window_start_ms: 0,
             window_end_ms,
-            MINUTE_MS,
-            None,
-            window_end_ms,
-            false,
-        )
+            data_point_ms: MINUTE_MS,
+            monitor_cadence: MonitorCadence::Unknown,
+            freshness_ref_ms: window_end_ms,
+            already_in_effect: false,
+        })
     }
 
     /// A bucket stands for the minute after its start (`WindowCoverage.ts`), so a series is stale
@@ -625,6 +813,186 @@ mod tests {
             "Forecast Above",
             3_600_000,
             end
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn metric_window_coverage_lone_point_two_point_and_late_freshness_match_node() {
+        let end = 15 * MINUTE_MS;
+
+        // 1. Lone data point inside window when no monitor series has 2 points (`None` / `NoSeriesHasTwoPoints`):
+        //    strictly inside (stale by clock AND >= 1 bucket after window start) -> covered!
+        assert!(check_metric_window_coverage(
+            "All Values",
+            &[5 * MINUTE_MS],
+            0,
+            end,
+            MINUTE_MS,
+            None,
+            end,
+            false
+        ));
+        assert!(check_metric_window_coverage(
+            "Average",
+            &[5 * MINUTE_MS],
+            0,
+            end,
+            MINUTE_MS,
+            None,
+            end,
+            false
+        ));
+        // Brand-new lone point at right edge (not stale by clock) -> waits!
+        assert!(!check_metric_window_coverage(
+            "All Values",
+            &[14 * MINUTE_MS],
+            0,
+            end,
+            MINUTE_MS,
+            None,
+            end,
+            false
+        ));
+        // Lone point in first bucket (about to age off left edge) -> waits!
+        assert!(!check_metric_window_coverage(
+            "All Values",
+            &[30_000],
+            0,
+            end,
+            MINUTE_MS,
+            None,
+            end,
+            false
+        ));
+        // Lone point when another series / cadenceMetricAlias reports every minute -> waits!
+        assert!(!check_metric_window_coverage(
+            "All Values",
+            &[5 * MINUTE_MS],
+            0,
+            end,
+            MINUTE_MS,
+            Some(MINUTE_MS),
+            end,
+            false
+        ));
+
+        // 2. Two-point series (5-minute collector over 10-minute window) infers 5m cadence from own_gaps
+        //    when monitor_interval_ms is None.
+        assert!(check_metric_window_coverage(
+            "All Values",
+            &[2 * MINUTE_MS, 7 * MINUTE_MS],
+            0,
+            10 * MINUTE_MS,
+            MINUTE_MS,
+            None,
+            10 * MINUTE_MS,
+            false
+        ));
+
+        // 3. Late-arriving CloudWatch metric (newest point 15m behind wall-clock end=30m):
+        //    comparing against wall-clock rejects it, while freshness_ref = newest + bucket accepts it!
+        let cw_end = 30 * MINUTE_MS;
+        let cw_pts: Vec<i64> = (0..=15).map(|m| m * MINUTE_MS).collect();
+        let cw_newest = 15 * MINUTE_MS;
+        assert!(!check_metric_window_coverage(
+            "All Values",
+            &cw_pts,
+            0,
+            cw_end,
+            MINUTE_MS,
+            Some(MINUTE_MS),
+            cw_end,
+            false
+        ));
+        assert!(check_metric_window_coverage(
+            "All Values",
+            &cw_pts,
+            0,
+            cw_end,
+            MINUTE_MS,
+            Some(MINUTE_MS),
+            cw_newest + MINUTE_MS,
+            false
+        ));
+    }
+
+    #[test]
+    fn anomaly_honors_median_and_mad_ampersand_sigma_count_and_min_samples() {
+        // Skewed baseline: mean=100, stddev=80 (wide mean band), median=10, mad=1 (tight median band).
+        let skewed = LearnedBaseline {
+            sample_count: 8,
+            mean: 100.0,
+            stddev: 80.0,
+            median: Some(10.0),
+            mad: Some(1.0),
+            min: Some(8.0),
+            max: Some(800.0),
+            earlier_weeks: 2,
+            is_learning: false,
+            is_flat_history: false,
+            level_variance: 0.0,
+        };
+        // Under Mean & Std Dev, value 25 is well inside 100 ± 240.
+        assert!(evaluate_anomaly_value_with_options(
+            "Latency",
+            25.0,
+            &skewed,
+            "Anomalously High",
+            AnomalyEvalOptions {
+                sensitivity: Some("Medium"),
+                method: Some("Mean & Std Dev"),
+                allow_low: true,
+                unit_scale_factor: 1.0,
+                ..AnomalyEvalOptions::default()
+            }
+        )
+        .is_none());
+        // Under canonical "Median & MAD" (with ampersand), band is 10 ± 3*1.4826 = [5.55, 14.45] -> 25 fires!
+        assert!(evaluate_anomaly_value_with_options(
+            "Latency",
+            25.0,
+            &skewed,
+            "Anomalously High",
+            AnomalyEvalOptions {
+                sensitivity: Some("Medium"),
+                method: Some("Median & MAD"),
+                allow_low: true,
+                unit_scale_factor: 1.0,
+                ..AnomalyEvalOptions::default()
+            }
+        )
+        .is_some());
+        // Custom `sigma_count = 12.0` widens Median & MAD band to 10 ± 17.79 = 27.79 -> 25 does NOT fire!
+        assert!(evaluate_anomaly_value_with_options(
+            "Latency",
+            25.0,
+            &skewed,
+            "Anomalously High",
+            AnomalyEvalOptions {
+                sensitivity: Some("High"),
+                method: Some("Median & MAD"),
+                sigma_count: Some(12.0),
+                allow_low: true,
+                unit_scale_factor: 1.0,
+                ..AnomalyEvalOptions::default()
+            }
+        )
+        .is_none());
+        // Custom `min_samples = 10` suppresses alert because sample_count is 8 < 10!
+        assert!(evaluate_anomaly_value_with_options(
+            "Latency",
+            25.0,
+            &skewed,
+            "Anomalously High",
+            AnomalyEvalOptions {
+                sensitivity: Some("Medium"),
+                method: Some("Median & MAD"),
+                min_samples: Some(10),
+                allow_low: true,
+                unit_scale_factor: 1.0,
+                ..AnomalyEvalOptions::default()
+            }
         )
         .is_none());
     }

@@ -847,6 +847,35 @@ pub async fn release_devices(pool: &PgPool, devices: &[&StoredDevice]) -> Result
     Ok(())
 }
 
+/// `ManagedDeviceInventory.releaseConnection`: lets go of the hosts of every
+/// device belonging to `connection_id` before cascade delete removes the
+/// `ManagedDevice` rows (`DeviceManagementConnectionService.onBeforeDelete`).
+pub async fn release_connection(
+    pool: &PgPool,
+    project_id: Uuid,
+    connection_id: Uuid,
+) -> Result<usize, sqlx::Error> {
+    let devices = super::sync::load_devices(
+        pool,
+        Owner {
+            project_id,
+            connection_id,
+        },
+    )
+    .await?;
+    let linked: Vec<&StoredDevice> = devices
+        .iter()
+        .filter(|device| device.inventory_item_id.is_some())
+        .collect();
+    if linked.is_empty() {
+        return Ok(0);
+    }
+    for page in linked.chunks(PAGE) {
+        release_devices(pool, page).await?;
+    }
+    Ok(linked.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

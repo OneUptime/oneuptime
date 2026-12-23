@@ -31,6 +31,7 @@ pub mod probe_syslog_budgets;
 pub mod probe_work;
 pub mod product_analytics;
 pub mod pushed_alerts;
+pub(crate) mod pyroscope_compat;
 pub mod replay_artifacts;
 pub mod replay_liveness;
 pub mod replay_policy;

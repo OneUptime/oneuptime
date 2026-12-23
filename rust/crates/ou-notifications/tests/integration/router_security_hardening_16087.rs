@@ -881,7 +881,10 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0]["name"], "A - Branded Page");
     assert_eq!(pages[0]["subject"], "NOTE: Public API Latency");
-    assert_eq!(pages[0]["html"], "<p>Update: Mitigation deployed</p>");
+    assert_eq!(
+        pages[0]["html"],
+        "<p>Update: <p>Mitigation deployed</p>\n</p>"
+    );
     assert_eq!(pages[0]["templateChoice"]["usesCustomTemplate"], true);
     assert_eq!(pages[0]["templateChoice"]["reason"], "CustomTemplate");
     assert_eq!(

@@ -1,8 +1,8 @@
 //! The notification router's voice, SMS, Call & SMS Gateway and phone number
 //! endpoints, with Twilio and the gateway faked on 127.0.0.1.
 use crate::router_support::{
-    assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider, Reply,
-    TestAuthFixture, TestResult,
+    assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider,
+    InMemoryPhoneNumberDataStore, Reply, TestAuthFixture, TestResult,
 };
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use ou_http_kit::sign_oneuptime_webhook;
+use ou_notifications::router::PolicyPhoneNumberRow;
 use ou_notifications::router::{sign_on_call_keypad_token, NotificationRouterState};
 use ou_notifications::voice_sms::{
     compute_twilio_signature, CallAndSmsGatewayClient, TwilioClient,
@@ -757,7 +758,7 @@ async fn gateway_status_callback_is_refused_while_not_configured() -> TestResult
 }
 
 // ----------------------------------------------------------------------------
-// Phone numbers
+// Phone numbers (project-owned ProjectCallSMSConfig only — never global fallback)
 // ----------------------------------------------------------------------------
 
 #[tokio::test]
@@ -768,16 +769,31 @@ async fn phone_number_search_lists_the_numbers_twilio_offers() -> TestResult {
         r#"{"available_phone_numbers":[{"phone_number":"+15551230000","friendly_name":"(555) 123-0000","iso_country":"US"}]}"#,
     )
     .await?;
-    let app = router(
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _),
-    );
+    let store = Arc::new(InMemoryPhoneNumberDataStore::new(
+        &auth.project_id,
+        ACCOUNT_SID,
+        AUTH_TOKEN,
+        Vec::new(),
+    ));
+    let state = NotificationRouterState {
+        twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
+        twilio_api_base_url_override: Some(twilio.base_url.clone()),
+        data_store: Some(Arc::clone(&store) as _),
+        ..NotificationRouterState::default()
+    }
+    .with_auth_resolver(Arc::clone(&auth.resolver) as _);
+    let app = router(state);
     let bearer = format!("Bearer {}", auth.owner_token);
 
     let reply = post_json_with_headers(
         &app,
         "/phone-number/search",
         &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-        &json!({ "countryCode": "us", "areaCode": "555" }),
+        &json!({
+            "projectCallSMSConfigId": store.config.id,
+            "countryCode": "us",
+            "areaCode": "555"
+        }),
     )
     .await?;
 
@@ -808,9 +824,19 @@ async fn phone_number_purchase_buys_the_number_with_its_voice_url() -> TestResul
         r#"{"sid":"PN77","phone_number":"+15551230000"}"#,
     )
     .await?;
-    let mut state =
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _);
-    state.twilio_public_base_url = "https://oneuptime.example.com".to_owned();
+    let store = Arc::new(InMemoryPhoneNumberDataStore::new(
+        &auth.project_id,
+        ACCOUNT_SID,
+        AUTH_TOKEN,
+        Vec::new(),
+    ));
+    let state = NotificationRouterState {
+        twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
+        twilio_api_base_url_override: Some(twilio.base_url.clone()),
+        data_store: Some(Arc::clone(&store) as _),
+        ..NotificationRouterState::default()
+    }
+    .with_auth_resolver(Arc::clone(&auth.resolver) as _);
     let app = router(state);
     let bearer = format!("Bearer {}", auth.owner_token);
 
@@ -818,15 +844,19 @@ async fn phone_number_purchase_buys_the_number_with_its_voice_url() -> TestResul
         &app,
         "/phone-number/purchase",
         &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-        &json!({ "phoneNumber": "+15551230000", "voiceUrl": "https://attacker.example/hijack" }),
+        &json!({
+            "incomingCallPolicyId": store.policy.id,
+            "phoneNumber": "+15551230000",
+            "voiceUrl": "https://attacker.example/hijack"
+        }),
     )
     .await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        reply.json()?,
-        json!({ "success": true, "phoneNumberId": "PN77", "phoneNumber": "+15551230000" })
-    );
+    let body = reply.json()?;
+    assert_eq!(body["success"], true);
+    assert_eq!(body["phoneNumberId"], "PN77");
+    assert_eq!(body["phoneNumber"], "+15551230000");
     let request = twilio.single_request()?;
     assert_eq!(
         request.path,
@@ -847,8 +877,27 @@ async fn phone_number_purchase_buys_the_number_with_its_voice_url() -> TestResul
 async fn phone_number_release_deletes_the_number_at_twilio() -> TestResult {
     let auth = TestAuthFixture::build()?;
     let twilio = twilio_answering(StatusCode::NO_CONTENT, "").await?;
+    let store = Arc::new(InMemoryPhoneNumberDataStore::new(
+        &auth.project_id,
+        ACCOUNT_SID,
+        AUTH_TOKEN,
+        Vec::new(),
+    ));
+    store.rows.lock().push(PolicyPhoneNumberRow {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id: auth.project_id.clone(),
+        incoming_call_policy_id: store.policy.id.clone(),
+        project_call_sms_config_id: Some(store.config.id.clone()),
+        phone_number: "+15551230000".to_owned(),
+        call_provider_phone_number_id: Some("PN77".to_owned()),
+    });
     let app = router(
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _),
+        NotificationRouterState {
+            twilio_api_base_url_override: Some(twilio.base_url.clone()),
+            data_store: Some(Arc::clone(&store) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _),
     );
     let bearer = format!("Bearer {}", auth.owner_token);
 
@@ -856,12 +905,12 @@ async fn phone_number_release_deletes_the_number_at_twilio() -> TestResult {
         &app,
         "/phone-number/release",
         &[("authorization", &bearer), ("tenantid", &auth.project_id)],
-        &json!({ "phoneNumberId": "PN77" }),
+        &json!({ "incomingCallPolicyId": store.policy.id }),
     )
     .await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "success": true, "released": true }));
+    assert_eq!(reply.json()?["success"], true);
     let request = twilio.single_request()?;
     assert_eq!(request.method, "DELETE");
     assert_eq!(
@@ -879,17 +928,42 @@ async fn phone_number_endpoints_answer_500_when_twilio_refuses() -> TestResult {
         r#"{"code":20008,"message":"Resource not accessible with Test Account Credentials"}"#,
     )
     .await?;
+    let store = Arc::new(InMemoryPhoneNumberDataStore::new(
+        &auth.project_id,
+        ACCOUNT_SID,
+        AUTH_TOKEN,
+        Vec::new(),
+    ));
+    store.rows.lock().push(PolicyPhoneNumberRow {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id: auth.project_id.clone(),
+        incoming_call_policy_id: store.policy.id.clone(),
+        project_call_sms_config_id: Some(store.config.id.clone()),
+        phone_number: "+15551239999".to_owned(),
+        call_provider_phone_number_id: Some("PN77".to_owned()),
+    });
     let app = router(
-        state_with_twilio(&twilio.base_url).with_auth_resolver(Arc::clone(&auth.resolver) as _),
+        NotificationRouterState {
+            twilio_api_base_url_override: Some(twilio.base_url.clone()),
+            data_store: Some(Arc::clone(&store) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _),
     );
     let bearer = format!("Bearer {}", auth.owner_token);
     let requests = [
-        ("/phone-number/search", json!({ "countryCode": "US" })),
+        (
+            "/phone-number/search",
+            json!({ "projectCallSMSConfigId": store.config.id, "countryCode": "US" }),
+        ),
         (
             "/phone-number/purchase",
-            json!({ "phoneNumber": "+15551230000" }),
+            json!({ "incomingCallPolicyId": store.policy.id, "phoneNumber": "+15551230000" }),
         ),
-        ("/phone-number/release", json!({ "phoneNumberId": "PN77" })),
+        (
+            "/phone-number/release",
+            json!({ "incomingCallPolicyId": store.policy.id }),
+        ),
     ];
     for (path, body) in requests {
         let reply = post_json_with_headers(

@@ -155,13 +155,29 @@ impl ModelHooks for RecordHooks {
             self.feeds
                 .tell_edited(ctx.service, &record, data, row, props)
                 .await;
-            if let Some(note) = data.get("postmortemNote") {
-                let note = note.as_str().unwrap_or_default().trim();
-                let was = row.get("postmortemNote").and_then(Value::as_str);
-                if self.record == Record::Incident && note != was.unwrap_or_default().trim() {
+            if let Some(note_val) = data.get("postmortemNote") {
+                let raw_note = note_val.as_str().unwrap_or_default();
+                let normalized_new = raw_note.replace("\r\n", "\n");
+                let normalized_old = row
+                    .get("postmortemNote")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .replace("\r\n", "\n");
+                let is_collab_writeback = on_update
+                    .update_by
+                    .misc_data_props
+                    .get(POSTMORTEM_COLLAB_WRITEBACK_KEY)
+                    == Some(&Value::Bool(true));
+                if self.record == Record::Incident
+                    && !is_collab_writeback
+                    && normalized_new.trim() != normalized_old.trim()
+                {
                     self.feeds
-                        .tell_postmortem_note(ctx.service, &record, note, props)
+                        .tell_postmortem_note(ctx.service, &record, raw_note.trim(), props)
                         .await;
+                    if let Some(ref callback) = self.postmortem_external_note_change {
+                        callback(record.project_id.clone(), id.clone(), raw_note.to_string()).await;
+                    }
                 }
             }
             if changes_topic(data) {

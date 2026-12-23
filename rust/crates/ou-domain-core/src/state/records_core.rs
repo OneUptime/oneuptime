@@ -1162,6 +1162,9 @@ pub struct GlobalConfigState {
     /// Whether the server's Telegram has its bot token.
     #[serde(default)]
     pub telegram_set_up: bool,
+    /// Configured Telegram bot username (`GlobalConfig.telegramBotUsername`).
+    #[serde(default)]
+    pub telegram_bot_username: Option<String>,
     /// What takes the server's email (`getEmailSentThrough`): the mail
     /// server's host, or the provider's name; none while nothing is set up.
     #[serde(default)]
@@ -1246,6 +1249,7 @@ impl Default for GlobalConfigState {
             call_set_up_problem: None,
             whatsapp_set_up: false,
             telegram_set_up: false,
+            telegram_bot_username: None,
             email_sent_through: None,
             sms_sent_through: None,
             call_sent_through: None,

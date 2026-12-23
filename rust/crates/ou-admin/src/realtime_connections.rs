@@ -248,6 +248,11 @@ impl RealtimeConnectionCounts {
         }
     }
 
+    /// The Valkey backend backing these connection counts.
+    pub fn valkey(&self) -> Arc<ValkeyCacheBackend> {
+        Arc::clone(&self.valkey)
+    }
+
     /// Under keys of its own: a test's.
     pub fn with_keys(mut self, keys: RealtimeConnectionsKeys) -> Self {
         self.keys = keys;

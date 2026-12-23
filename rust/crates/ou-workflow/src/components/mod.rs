@@ -637,9 +637,13 @@ impl ComponentRegistry {
 
         match component_id {
             // --- 5 Static Triggers ---
-            "webhook" | "manual" | "schedule" | "incoming-email" => {
+            "webhook" | "manual" | "schedule" => {
                 Ok(ComponentRunOutcome::ok("out", Value::Object(args.clone())))
             }
+            "incoming-email" => Ok(ComponentRunOutcome::ok(
+                "out",
+                Value::Object(crate::incoming_email::normalize_incoming_email_trigger_values(args)),
+            )),
             "huntress-incident-report" => crate::huntress::run_huntress_trigger(args, ctx).await,
 
             // --- 8 Control Flow & Orchestration ---

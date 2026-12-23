@@ -769,11 +769,16 @@ pub(crate) struct SslCheckOutcome {
 }
 
 /// How an SSL check reaches the server: directly, its name looked up by the resolver, or
-/// through a tunnel the probe's proxy opens, as the Node probe's `SSLMonitor` went through it.
+/// through a tunnel the probe's proxy opens. When `resolver` is present on `Tunnel`, the
+/// proxy receives `CONNECT <approved_ip>:<port>` so it cannot re-resolve a DNS-rebound
+/// hostname, while TLS SNI and certificate verification still use the original `host`.
 #[derive(Clone, Copy)]
 enum Route<'a> {
     Direct(&'a dyn HostResolver),
-    Tunnel(&'a Url),
+    Tunnel {
+        proxy: &'a Url,
+        resolver: Option<&'a dyn HostResolver>,
+    },
 }
 
 /// Checks the certificate `host:port` serves as the TS probe's `SSLMonitor.ping` does: a
@@ -802,22 +807,27 @@ pub(crate) async fn check_certificate(
     proxy: &ProbeProxy,
     revocation: Option<&RevocationEgress>,
 ) -> SslCheckOutcome {
-    check_certificate_with_resolver(
-        &SystemResolver,
-        SslCheckRequest {
-            host,
-            port,
-            timeout,
-            retries,
-            trusted_cas,
+    let route = match proxy.tunnel_for(host, port) {
+        Some(proxy) => Route::Tunnel {
             proxy,
-            revocation,
+            resolver: None,
         },
+        None => Route::Direct(&SystemResolver),
+    };
+    check_certificate_with(
+        route,
+        host,
+        port,
+        timeout,
+        retries,
+        trusted_cas.certificates(),
+        revocation,
     )
     .await
 }
 
-/// [`check_certificate`] resolving `request.host` through `resolver` when connecting directly.
+/// [`check_certificate`] resolving `request.host` through `resolver` (both for direct
+/// connections and to pin the `CONNECT` target IP when tunneling through a proxy).
 pub(crate) async fn check_certificate_with_resolver(
     resolver: &dyn HostResolver,
     request: SslCheckRequest<'_>,
@@ -832,7 +842,10 @@ pub(crate) async fn check_certificate_with_resolver(
         revocation,
     } = request;
     let route = match proxy.tunnel_for(host, port) {
-        Some(proxy) => Route::Tunnel(proxy),
+        Some(proxy) => Route::Tunnel {
+            proxy,
+            resolver: Some(resolver),
+        },
         None => Route::Direct(resolver),
     };
     check_certificate_with(
@@ -1005,15 +1018,56 @@ async fn open_ssl_transport(
                 .map_err(|error| connect_failure(host, port, timeout, error))?
                 .stream,
         )),
-        Route::Tunnel(proxy) => tokio::time::timeout_at(
-            deadline,
-            open_tunnel(proxy, &authority(host, port), extra_roots),
-        )
-        .await
-        .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?
-        .map_err(|error| {
-            SslCheckFailure::new(format!("TCP connect to {host}:{port} failed: {error}"))
-        }),
+        Route::Tunnel { proxy, resolver } => match resolver {
+            Some(resolver) => {
+                let addrs = tokio::time::timeout_at(deadline, resolver.lookup(host, port))
+                    .await
+                    .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?
+                    .map_err(|err| {
+                        connect_failure(host, port, timeout, HostConnectError::Lookup(err))
+                    })?;
+                if addrs.is_empty() {
+                    return Err(connect_failure(
+                        host,
+                        port,
+                        timeout,
+                        HostConnectError::NoAddresses,
+                    ));
+                }
+                let mut last_error: Option<SslCheckFailure> = None;
+                for addr in addrs {
+                    let target = authority(&addr.ip().to_string(), addr.port());
+                    match tokio::time::timeout_at(
+                        deadline,
+                        open_tunnel(proxy, &target, extra_roots),
+                    )
+                    .await
+                    {
+                        Ok(Ok(stream)) => return Ok(stream),
+                        Ok(Err(error)) => {
+                            last_error = Some(SslCheckFailure::new(format!(
+                                "TCP connect to {host}:{port} failed: {error}"
+                            )));
+                        }
+                        Err(_) => {
+                            return Err(SslCheckFailure::timed_out(ssl_timeout_message(timeout)));
+                        }
+                    }
+                }
+                Err(last_error.unwrap_or_else(|| {
+                    connect_failure(host, port, timeout, HostConnectError::NoAddresses)
+                }))
+            }
+            None => tokio::time::timeout_at(
+                deadline,
+                open_tunnel(proxy, &authority(host, port), extra_roots),
+            )
+            .await
+            .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?
+            .map_err(|error| {
+                SslCheckFailure::new(format!("TCP connect to {host}:{port} failed: {error}"))
+            }),
+        },
     }
 }
 
@@ -1275,6 +1329,7 @@ async fn check_ssl_via_opts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitors::network::PinnedHostResolver;
     use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
     use crate::test_support::{joined, localhost_leaf, FakeResolver, TestCa};
     use rustls::pki_types::PrivateKeyDer;
@@ -2670,6 +2725,122 @@ mod tests {
             .await,
             (None, None)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pinned_resolver_pins_proxy_connect_to_approved_ip_while_keeping_sni() -> TestResult {
+        let ca = TestCa::new()?;
+        let (cert, key) = ca.issue(
+            "rebind",
+            "/CN=rebind.example.test/O=OneUptime Test",
+            "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n\
+             extendedKeyUsage=serverAuth\nsubjectAltName=DNS:rebind.example.test\n",
+        )?;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, (cert.clone(), key)).await?;
+        let proxy = FakeProxy::start(
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            ProxyAnswer::Opens,
+            None,
+        )
+        .await?;
+        let trusted = TrustedCas::from_pem(&ca.pem()).0;
+        let pinned = PinnedHostResolver(vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+
+        let out = check_certificate_with_resolver(
+            &pinned,
+            SslCheckRequest {
+                host: "rebind.example.test",
+                port,
+                timeout: Duration::from_secs(5),
+                retries: 0,
+                trusted_cas: &trusted,
+                proxy: &through(&proxy, "")?,
+                revocation: None,
+            },
+        )
+        .await;
+
+        joined(server).await??;
+        assert!(out.is_online, "{}", out.failure_cause);
+        assert_eq!(out.ssl_response.is_valid_certificate, Some(true));
+        assert_eq!(
+            out.ssl_response.common_name.as_deref(),
+            Some("rebind.example.test")
+        );
+        let connects: Vec<String> = proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            connects,
+            [format!("CONNECT 127.0.0.1:{port} HTTP/1.1")],
+            "proxy CONNECT must pin the SSRF-approved IP, never the raw hostname"
+        );
+
+        // Pass 2 (lenient handshake on untrusted certificate) must ALSO pin the CONNECT IP.
+        let untrusted_leaf = ca.issue(
+            "rebind-untrusted",
+            "/CN=rebind.example.test/O=OneUptime Test",
+            "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n\
+             extendedKeyUsage=serverAuth\nsubjectAltName=DNS:rebind.example.test\n",
+        )?;
+        let (u_port, u_server) = start_tls_server(rustls::DEFAULT_VERSIONS, untrusted_leaf).await?;
+        let u_proxy = FakeProxy::start(
+            SocketAddr::from(([127, 0, 0, 1], u_port)),
+            ProxyAnswer::Opens,
+            None,
+        )
+        .await?;
+        let out_untrusted = check_certificate_with_resolver(
+            &pinned,
+            SslCheckRequest {
+                host: "rebind.example.test",
+                port: u_port,
+                timeout: Duration::from_secs(5),
+                retries: 0,
+                trusted_cas: &TrustedCas::default(),
+                proxy: &through(&u_proxy, "")?,
+                revocation: None,
+            },
+        )
+        .await;
+        joined(u_server).await??;
+        assert!(out_untrusted.is_online);
+        assert_eq!(out_untrusted.ssl_response.is_valid_certificate, Some(false));
+        let u_connects: Vec<String> = u_proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            u_connects,
+            [
+                format!("CONNECT 127.0.0.1:{u_port} HTTP/1.1"),
+                format!("CONNECT 127.0.0.1:{u_port} HTTP/1.1"),
+            ],
+            "both strict and lenient TLS passes must tunnel to the pinned IP"
+        );
+
+        // Fail closed when the pinned resolver yields no addresses (never fall back to raw hostname).
+        let empty_pinned = PinnedHostResolver(Vec::new());
+        let out_empty = check_certificate_with_resolver(
+            &empty_pinned,
+            SslCheckRequest {
+                host: "rebind.example.test",
+                port,
+                timeout: Duration::from_secs(5),
+                retries: 0,
+                trusted_cas: &trusted,
+                proxy: &through(&proxy, "")?,
+                revocation: None,
+            },
+        )
+        .await;
+        assert!(!out_empty.is_online);
+        assert_eq!(proxy.requests().len(), 1);
         Ok(())
     }
 }

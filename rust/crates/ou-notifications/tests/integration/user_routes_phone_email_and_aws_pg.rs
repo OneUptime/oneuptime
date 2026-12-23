@@ -362,13 +362,30 @@ async fn user_routes_smtp_test_server_test_and_phone_numbers_end_to_end() -> Tes
                 )
                     .into_response();
             }
-            if path.contains("IncomingPhoneNumbers") && method == axum::http::Method::POST {
+            if path.ends_with("/IncomingPhoneNumbers.json") && method == axum::http::Method::POST {
                 return (
                     StatusCode::CREATED,
                     Json(json!({
                         "sid": "PN22222222222222222222222222222222",
                         "phone_number": "+15551110001",
                         "friendly_name": "Purchased Line"
+                    })),
+                )
+                    .into_response();
+            }
+            if path.contains("/IncomingPhoneNumbers/") && method == axum::http::Method::POST {
+                let sid = path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("PN11111111111111111111111111111111")
+                    .trim_end_matches(".json")
+                    .to_owned();
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "sid": sid,
+                        "phone_number": "+15551110002",
+                        "friendly_name": "Owned Line"
                     })),
                 )
                     .into_response();
@@ -958,7 +975,8 @@ async fn user_routes_smtp_test_server_test_and_phone_numbers_end_to_end() -> Tes
         StatusCode::BAD_REQUEST
     );
 
-    // Release specific child row, then legacy policy release, then POST raw SID release, then internal release!
+    // Release specific child row, then legacy policy release; raw SID POST release without
+    // incomingCallPolicyId MUST be rejected (A5-T3-01), while internal release resolves project config!
     assert_eq!(
         delete_with_headers(
             &app,
@@ -991,7 +1009,7 @@ async fn user_routes_smtp_test_server_test_and_phone_numbers_end_to_end() -> Tes
         )
         .await?
         .status,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         post_json(
@@ -1000,7 +1018,7 @@ async fn user_routes_smtp_test_server_test_and_phone_numbers_end_to_end() -> Tes
             &json!({
                 "projectId": project_id,
                 "projectCallSMSConfigId": call_cfg_id,
-                "phoneNumberId": "PN_INT_1"
+                "callProviderPhoneNumberId": "PN_INT_1"
             })
         )
         .await?

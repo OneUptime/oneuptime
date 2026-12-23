@@ -3,6 +3,7 @@
 use super::*;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
@@ -13,6 +14,7 @@ use ou_security::email_domain_blocklist::{self, BLOCKED_EMAIL_DOMAIN_SIGN_UP_MES
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 // ============================================================================
@@ -197,116 +199,84 @@ impl ModelHooks for MonitorSecretTotpHooks {
     }
 }
 
-const USER_NOTIFICATION_METHOD_COLUMNS: &[(&str, &str)] = &[
-    ("userEmailId", "UserEmail"),
-    ("userSmsId", "UserSMS"),
-    ("userCallId", "UserCall"),
-    ("userWhatsAppId", "UserWhatsApp"),
-    ("userTelegramId", "UserTelegram"),
-    ("userPushId", "UserPush"),
-];
+/// Event type that permits selecting `minimumSecurityCasePriorityId`
+/// (`NotificationSettingEventType.SEND_SECURITY_CASE_OPENED_NOTIFICATION`).
+const SECURITY_CASE_OPENED_EVENT_TYPE: &str =
+    "Send notification when a security case opens or rises to my chosen priority";
 
-#[derive(Debug, Default)]
-pub(super) struct UserNotificationRuleHooks;
+/// Server-only `misc_data_props` key carrying `User.newUnverifiedTemporaryEmailExpires` from
+/// `on_before_update` to `on_update_permitted` (after column RBAC checks).
+const PENDING_EMAIL_LINK_EXPIRES_KEY: &str = "__ouPendingEmailLinkExpires";
 
-#[async_trait]
-impl ModelHooks for UserNotificationRuleHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_user_notification_rule(&ctx, &create_by.data, &create_by.props).await?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        validate_user_notification_rule(&ctx, &update_by.data, &update_by.props).await?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-async fn validate_user_notification_rule(
-    ctx: &HookContext<'_>,
-    data: &PgRow,
-    props: &InteractionProps,
-) -> Result<(), DbError> {
-    if props.is_root {
-        return Ok(());
-    }
-    let mut active_methods: Vec<(&str, &str, String)> = Vec::new();
-    for &(col, method_table) in USER_NOTIFICATION_METHOD_COLUMNS {
-        if let Some(id) = data.get(col).and_then(relation_id::read) {
-            active_methods.push((col, method_table, id));
-        }
-    }
-    if active_methods.len() > 1 {
-        return Err(DbError::BadData(
-            "A notification rule can target only one notification method at a time.".to_string(),
-        ));
-    }
-
-    if let Some(mins) = data.get("startAfterMinutes").and_then(Value::as_i64) {
-        if mins < 0 {
+fn read_minimum_security_case_priority_id(data: &mut PgRow) -> Result<Option<String>, DbError> {
+    let from_id = data
+        .get("minimumSecurityCasePriorityId")
+        .and_then(relation_id::read);
+    let from_rel = data
+        .get("minimumSecurityCasePriority")
+        .and_then(relation_id::read);
+    if let (Some(ref a), Some(ref b)) = (&from_id, &from_rel) {
+        if !a.eq_ignore_ascii_case(b) {
             return Err(DbError::BadData(
-                "startAfterMinutes cannot be negative.".to_string(),
+                "Minimum Security Case Priority names two different records. Send only one of them."
+                    .to_string(),
             ));
         }
     }
+    let resolved = from_rel.or(from_id);
+    if let Some(ref id) = resolved {
+        data.insert(
+            "minimumSecurityCasePriorityId".to_string(),
+            Value::String(id.clone()),
+        );
+        data.remove("minimumSecurityCasePriority");
+    }
+    Ok(resolved)
+}
 
-    let user_id = data
-        .get("userId")
-        .and_then(relation_id::read)
-        .or_else(|| props.user_id.clone());
-    let project_id = project_id_of(data, props);
-
+async fn check_minimum_security_case_priority(
+    ctx: &HookContext<'_>,
+    priority_id: &str,
+    event_type: Option<&str>,
+    project_ids: &[String],
+) -> Result<(), DbError> {
+    if let Some(evt) = event_type {
+        if evt != SECURITY_CASE_OPENED_EVENT_TYPE {
+            return Err(DbError::BadData(
+                "Only the New Security Case setting has a priority to choose.".to_string(),
+            ));
+        }
+    }
+    if project_ids.is_empty() {
+        return Ok(());
+    }
+    let Some(prio_table) = find_table("SecurityCasePriority") else {
+        return Ok(());
+    };
+    let mut pq = Map::new();
+    pq.insert("_id".to_string(), Value::String(priority_id.to_string()));
+    let mut psel = Map::new();
+    psel.insert("_id".to_string(), Value::Bool(true));
+    psel.insert("projectId".to_string(), Value::Bool(true));
     let mut root = InteractionProps::root();
     root.ignore_hooks = true;
-
-    if let (Some(uid), Some(pid)) = (user_id.as_deref(), project_id.as_deref()) {
-        if let Some(tm_table) = find_table("TeamMember") {
-            let mut q = Map::new();
-            q.insert("projectId".to_string(), Value::String(pid.to_string()));
-            q.insert("userId".to_string(), Value::String(uid.to_string()));
-            let mut sel = Map::new();
-            sel.insert("_id".to_string(), Value::Bool(true));
-            let found = ctx
-                .service
-                .find_by(tm_table, q, Some(&sel), None, 0, 1, &root, false)
-                .await?;
-            if found.rows.is_empty() {
-                return Err(DbError::BadData(
-                    "Notification rule user is not a member of this project.".to_string(),
-                ));
-            }
-        }
-        for (_, method_table, method_id) in active_methods {
-            if let Some(mt) = find_table(method_table) {
-                let mut q = Map::new();
-                q.insert("_id".to_string(), Value::String(method_id));
-                let mut sel = Map::new();
-                sel.insert("_id".to_string(), Value::Bool(true));
-                sel.insert("userId".to_string(), Value::Bool(true));
-                let found = ctx
-                    .service
-                    .find_by(mt, q, Some(&sel), None, 0, 1, &root, false)
-                    .await?;
-                let owner_ok = found
-                    .rows
-                    .first()
-                    .and_then(|r| r.get("userId"))
-                    .and_then(relation_id::read)
-                    .is_some_and(|owner| owner.eq_ignore_ascii_case(uid));
-                if !owner_ok {
-                    return Err(DbError::BadData(
-                        "Notification method does not belong to this user.".to_string(),
-                    ));
-                }
-            }
+    let found = ctx
+        .service
+        .find_by(prio_table, pq, Some(&psel), None, 0, 1, &root, false)
+        .await?;
+    let priority_project_id = found
+        .rows
+        .first()
+        .and_then(|r| r.get("projectId"))
+        .and_then(relation_id::read);
+    for pid in project_ids {
+        let matches = priority_project_id
+            .as_deref()
+            .is_some_and(|owner_pid| owner_pid.eq_ignore_ascii_case(pid));
+        if !matches {
+            return Err(DbError::BadData(
+                "Choose one of this project's security case priorities.".to_string(),
+            ));
         }
     }
     Ok(())
@@ -320,7 +290,7 @@ impl ModelHooks for UserNotificationSettingHooks {
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let project_id = project_id_of(&create_by.data, &create_by.props);
         let user_id = create_by
@@ -329,12 +299,14 @@ impl ModelHooks for UserNotificationSettingHooks {
             .and_then(relation_id::read)
             .or_else(|| create_by.props.user_id.clone());
         let event_type = extract_str(create_by.data.get("eventType"));
-        if let (Some(pid), Some(uid), Some(evt)) = (project_id, user_id, event_type) {
+        if let (Some(pid), Some(uid), Some(evt)) =
+            (project_id.as_deref(), user_id.as_deref(), event_type.as_deref())
+        {
             if !evt.trim().is_empty() {
                 let mut q = Map::new();
-                q.insert("projectId".to_string(), Value::String(pid));
-                q.insert("userId".to_string(), Value::String(uid));
-                q.insert("eventType".to_string(), Value::String(evt.clone()));
+                q.insert("projectId".to_string(), Value::String(pid.to_string()));
+                q.insert("userId".to_string(), Value::String(uid.to_string()));
+                q.insert("eventType".to_string(), Value::String(evt.to_string()));
                 let mut sel = Map::new();
                 sel.insert("_id".to_string(), Value::Bool(true));
                 let mut root = InteractionProps::root();
@@ -350,57 +322,56 @@ impl ModelHooks for UserNotificationSettingHooks {
                 }
             }
         }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-#[derive(Debug, Default)]
-pub(super) struct OnCallRuleHooks;
-
-fn validate_on_call_rule_fields(data: &PgRow) -> Result<(), DbError> {
-    if data.get("useWorkingHours") == Some(&Value::Bool(true)) {
-        if is_missing_str(data.get("workingHoursTimezone")) {
-            return Err(DbError::BadData(
-                "Working hours timezone is required when working hours are enabled.".to_string(),
-            ));
+        if let Some(priority_id) = read_minimum_security_case_priority_id(&mut create_by.data)? {
+            let project_ids: Vec<String> = project_id.into_iter().collect();
+            check_minimum_security_case_priority(
+                &ctx,
+                &priority_id,
+                event_type.as_deref(),
+                &project_ids,
+            )
+            .await?;
         }
-        let has_days = data
-            .get("workingHoursDays")
-            .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty());
-        if data.contains_key("workingHoursDays") && !has_days {
-            return Err(DbError::BadData(
-                "At least one working day is required when working hours are enabled.".to_string(),
-            ));
-        }
-    }
-    if let Some(hold) = data.get("aiAgentHoldTimeInMinutes").and_then(Value::as_i64) {
-        if !(1..=1440).contains(&hold) {
-            return Err(DbError::BadData(
-                "AI hold time must be between 1 and 1440 minutes.".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for OnCallRuleHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_on_call_rule_fields(&create_by.data)?;
         Ok(OnCreate::new(create_by))
     }
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        validate_on_call_rule_fields(&update_by.data)?;
+        let priority_id = read_minimum_security_case_priority_id(&mut update_by.data)?;
+        if let Some(ref prio_id) = priority_id {
+            let mut sel = Map::new();
+            sel.insert("_id".to_string(), Value::Bool(true));
+            sel.insert("eventType".to_string(), Value::Bool(true));
+            sel.insert("projectId".to_string(), Value::Bool(true));
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+                .await?;
+            let mut project_ids = Vec::new();
+            let mut seen_projects = HashSet::new();
+            let sent_event_type = extract_str(update_by.data.get("eventType"));
+            for row in &rows {
+                if let Some(pid) = row.get("projectId").and_then(relation_id::read) {
+                    if seen_projects.insert(pid.to_ascii_lowercase()) {
+                        project_ids.push(pid);
+                    }
+                }
+            }
+            check_minimum_security_case_priority(&ctx, prio_id, None, &project_ids).await?;
+            for row in &rows {
+                let effective_event = sent_event_type
+                    .clone()
+                    .or_else(|| extract_str(row.get("eventType")));
+                if effective_event.as_deref() != Some(SECURITY_CASE_OPENED_EVENT_TYPE) {
+                    return Err(DbError::BadData(
+                        "Only the New Security Case setting has a priority to choose.".to_string(),
+                    ));
+                }
+            }
+        }
         Ok(OnUpdate::new(update_by))
     }
 }
@@ -441,54 +412,6 @@ impl ModelHooks for ReminderIntervalValidationHooks {
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_reminder_interval(&update_by.data)?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-pub(super) struct AutoRemediationRuleHooks;
-
-fn validate_auto_remediation_rule(data: &PgRow) -> Result<(), DbError> {
-    if let Some(wait) = data.get("onlyIfOpenAfterMinutes").and_then(Value::as_i64) {
-        if !(0..=10_080).contains(&wait) {
-            return Err(DbError::BadData(
-                "onlyIfOpenAfterMinutes must be between 0 and 10080 minutes (7 days).".to_string(),
-            ));
-        }
-    }
-    if let Some(ctx_str) = extract_str(data.get("aiContext")) {
-        if ctx_str.len() > 20_000 {
-            return Err(DbError::BadData(
-                "AI context cannot exceed 20,000 characters.".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[async_trait]
-impl ModelHooks for AutoRemediationRuleHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_auto_remediation_rule(&create_by.data)?;
-        if is_missing_str(create_by.data.get("remediationAction")) {
-            create_by.data.insert(
-                "remediationAction".to_string(),
-                Value::String("Investigate".to_string()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        validate_auto_remediation_rule(&update_by.data)?;
         Ok(OnUpdate::new(update_by))
     }
 }
@@ -568,7 +491,17 @@ pub(super) const OWN_EMAIL_ONLY_MESSAGE: &str = "You can only change your own em
 async fn is_scim_push_groups_enabled(
     ctx: &HookContext<'_>,
     project_id: &str,
+    enterprise_features: Option<&dyn EnterpriseFeatures>,
 ) -> Result<bool, DbError> {
+    if let Some(features) = enterprise_features {
+        if !features.is_feature_active("scim") {
+            return Ok(false);
+        }
+    } else if let Some(gate) = ctx.service.rbac().edition_gate.as_deref() {
+        if gate.check_table_write("ProjectSCIM").is_err() {
+            return Ok(false);
+        }
+    }
     let Some(scim_table) = find_table("ProjectSCIM") else {
         return Ok(false);
     };
@@ -590,7 +523,9 @@ async fn is_scim_push_groups_enabled(
 }
 
 #[derive(Debug, Default)]
-pub(super) struct TeamBuiltInProtectionHooks;
+pub(super) struct TeamBuiltInProtectionHooks {
+    pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+}
 
 #[async_trait]
 impl ModelHooks for TeamBuiltInProtectionHooks {
@@ -604,7 +539,14 @@ impl ModelHooks for TeamBuiltInProtectionHooks {
         create_by
             .data
             .insert("projectId".to_string(), Value::String(project_id.clone()));
-        if !create_by.props.is_root && is_scim_push_groups_enabled(&ctx, &project_id).await? {
+        if !create_by.props.is_root
+            && is_scim_push_groups_enabled(
+                &ctx,
+                &project_id,
+                self.enterprise_features.as_deref(),
+            )
+            .await?
+        {
             return Err(DbError::BadData(
                 SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE.to_string(),
             ));
@@ -661,7 +603,12 @@ impl ModelHooks for TeamBuiltInProtectionHooks {
             for team in &teams {
                 if let Some(pid) = team.get("projectId").and_then(relation_id::read) {
                     if checked.insert(pid.to_ascii_lowercase())
-                        && is_scim_push_groups_enabled(&ctx, &pid).await?
+                        && is_scim_push_groups_enabled(
+                            &ctx,
+                            &pid,
+                            self.enterprise_features.as_deref(),
+                        )
+                        .await?
                     {
                         return Err(DbError::BadData(
                             SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE.to_string(),
@@ -739,6 +686,7 @@ impl ModelHooks for TeamOwnerBuiltInGuardHooks {
 struct PendingEmailChangeCarry {
     user_id: String,
     new_email: String,
+    link_expires: String,
 }
 
 fn read_email_field(val: &Value) -> Option<String> {
@@ -806,20 +754,26 @@ impl ModelHooks for UserEmailChangeHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if !update_by.props.is_root {
-            if let Some(pending) = update_by.data.get("newUnverifiedTemporaryEmail") {
-                let is_empty = pending.is_null()
-                    || pending.as_str().is_some_and(|s| s.trim().is_empty())
-                    || pending
-                        .as_object()
-                        .and_then(|o| o.get("value"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.trim().is_empty());
-                if !is_empty {
-                    return Err(DbError::BadData(
-                        PENDING_EMAIL_NOT_WRITABLE_MESSAGE.to_string(),
-                    ));
-                }
+        update_by
+            .misc_data_props
+            .remove(PENDING_EMAIL_LINK_EXPIRES_KEY);
+        if let Some(pending) = update_by.data.get("newUnverifiedTemporaryEmail") {
+            let is_empty = pending.is_null()
+                || pending.as_str().is_some_and(|s| s.trim().is_empty())
+                || pending
+                    .as_object()
+                    .and_then(|o| o.get("value"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.trim().is_empty());
+            if !is_empty && !update_by.props.is_root {
+                return Err(DbError::BadData(
+                    PENDING_EMAIL_NOT_WRITABLE_MESSAGE.to_string(),
+                ));
+            }
+            if is_empty {
+                update_by
+                    .misc_data_props
+                    .insert(PENDING_EMAIL_LINK_EXPIRES_KEY.to_string(), Value::Null);
             }
         }
         // OneUptime Cloud keeps no account at a disposable email service
@@ -881,18 +835,46 @@ impl ModelHooks for UserEmailChangeHooks {
             return Err(DbError::BadData(OWN_EMAIL_ONLY_MESSAGE.to_string()));
         }
         let user_id = changing[0].0.clone();
+        let link_expires = (Utc::now() + ChronoDuration::hours(24)).to_rfc3339();
         update_by.data.remove("email");
         update_by.data.insert(
             "newUnverifiedTemporaryEmail".to_string(),
             Value::String(requested.clone()),
+        );
+        update_by.misc_data_props.insert(
+            PENDING_EMAIL_LINK_EXPIRES_KEY.to_string(),
+            Value::String(link_expires.clone()),
         );
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(PendingEmailChangeCarry {
                 user_id,
                 new_email: requested,
+                link_expires,
             }),
         ))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(expires_val) = update_by
+            .misc_data_props
+            .remove(PENDING_EMAIL_LINK_EXPIRES_KEY)
+        {
+            if !(update_by.props.is_root
+                && update_by
+                    .data
+                    .contains_key("newUnverifiedTemporaryEmailExpires"))
+            {
+                update_by
+                    .data
+                    .insert("newUnverifiedTemporaryEmailExpires".to_string(), expires_val);
+            }
+        }
+        Ok(())
     }
 
     async fn on_update_success(
@@ -944,10 +926,7 @@ impl ModelHooks for UserEmailChangeHooks {
                 "token".to_string(),
                 Value::String(Uuid::new_v4().to_string()),
             );
-            row.insert(
-                "expires".to_string(),
-                Value::String((Utc::now() + ChronoDuration::hours(24)).to_rfc3339()),
-            );
+            row.insert("expires".to_string(), Value::String(pending.link_expires));
             let _ = ctx
                 .service
                 .create(evt_table, row, &InteractionProps::root(), Vec::new())

@@ -797,12 +797,18 @@ fn normalize_static_case(path: &str) -> Option<String> {
 
 /// Normalizes a request path before Axum routing (Express default parity:
 /// neither `strict` nor `caseSensitive`):
-/// - Strips trailing slashes from non-root paths while preserving `"/"`.
+/// - Strips trailing slashes from non-root paths while preserving `"/"` and
+///   `/docs/...` / `/reference/...` (whose static directory handlers rely on
+///   canonical 301 trailing-slash redirects).
 /// - Canonicalizes known static route segments case-insensitively while
 ///   preserving path parameters (secret keys, UUIDs, base64 tokens, slugs,
 ///   and asset filenames) in their exact original case.
 pub fn normalize_path(path: &str) -> Cow<'_, str> {
-    let trimmed = if path.len() > 1 {
+    let preserve_trailing = path == "/docs/"
+        || path.starts_with("/docs/")
+        || path == "/reference/"
+        || path.starts_with("/reference/");
+    let trimmed = if path.len() > 1 && !preserve_trailing {
         let stripped = path.trim_end_matches('/');
         if stripped.is_empty() {
             "/"
@@ -1021,10 +1027,13 @@ mod tests {
     use super::*;
     use axum::body::{Body, Bytes};
     use axum::extract::{Path, Query};
-    use axum::http::header::{CONNECTION, CONTENT_ENCODING};
+    use axum::http::header::{CONNECTION, CONTENT_ENCODING, LOCATION};
     use axum::http::Request as HttpRequest;
     use axum::routing::{get, post, put};
     use http_body_util::BodyExt as _;
+    use ou_frontend_host::docs::{
+        DocsContentStore, DocsEngine, DocsPlaceholderContext, DocsScreenManifest,
+    };
     use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
     use ou_ingest::compatible;
     use ou_security::http_guards::{
@@ -1567,6 +1576,73 @@ mod tests {
         assert_eq!(large_resp.status(), StatusCode::OK);
         let large_body: Value = serde_json::from_slice(&read_body(large_resp).await?)?;
         assert_eq!(large_body, json!({ "bytes": over_one_mib.len() }));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn normalize_path_preserves_docs_and_reference_trailing_slashes_without_redirect_loop(
+    ) -> TestResult {
+        // Unit checks: /docs/... and /reference/... preserve trailing slashes while other paths strip.
+        assert_eq!(normalize_path("/docs/"), "/docs/");
+        assert_eq!(normalize_path("/docs/static/guide/"), "/docs/static/guide/");
+        assert_eq!(normalize_path("/docs/static/guide"), "/docs/static/guide");
+        assert_eq!(normalize_path("/reference/"), "/reference/");
+        assert_eq!(
+            normalize_path("/reference/monitors/"),
+            "/reference/monitors/"
+        );
+
+        // End-to-end against a real wrapped DocsEngine static directory:
+        // GET /docs/static/guide -> 301 /docs/static/guide/
+        // GET /docs/static/guide/ -> 200 index.html (no 301 loop!).
+        let tmp = tempfile::tempdir()?;
+        let static_dir = tmp.path().join("static");
+        std::fs::create_dir_all(static_dir.join("guide"))?;
+        std::fs::write(
+            static_dir.join("guide").join("index.html"),
+            b"<html><body>Guide Index</body></html>",
+        )?;
+        let docs_engine = DocsEngine::new(
+            "https://oneuptime.example",
+            Vec::new(),
+            DocsContentStore {
+                content_root: None,
+                static_root: Some(static_dir),
+                memory_pages: HashMap::new(),
+            },
+            DocsPlaceholderContext::default(),
+            DocsScreenManifest::default(),
+            HashMap::new(),
+        );
+        let app = wrap(Arc::new(docs_engine).into_router(), &default_settings());
+
+        let redirect_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/docs/static/guide")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(redirect_resp.status(), StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(
+            redirect_resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("/docs/static/guide/")
+        );
+
+        let index_resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/docs/static/guide/")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(index_resp.status(), StatusCode::OK);
+        let html = String::from_utf8(read_body(index_resp).await?)?;
+        assert!(html.contains("Guide Index"), "{html}");
         Ok(())
     }
 }

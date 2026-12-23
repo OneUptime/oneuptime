@@ -573,21 +573,12 @@ impl ModelHooks for StatusPageSubscriberHooks {
 
         if update_by.data.contains_key("statusPageResources") {
             let mut sel = Map::new();
+            sel.insert("_id".to_string(), Value::Bool(true));
             sel.insert("statusPageId".to_string(), Value::Bool(true));
             let rows = ctx
                 .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&sel),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+                .await?;
             for row in rows {
                 if let Some(page_id) = row
                     .get("statusPageId")

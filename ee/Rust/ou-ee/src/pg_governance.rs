@@ -41,8 +41,10 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+mod branding_help;
 mod routes;
 mod store_and_export;
+pub use branding_help::{GOVERNANCE_SETTINGS_CACHE_TTL_MS, GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS};
 pub use routes::*;
 pub use store_and_export::*;
 
@@ -527,6 +529,21 @@ struct CachedAuditProjectSettings {
     cached_at: DateTime<Utc>,
 }
 
+/// ClickHouse `AuditLogV2` v3 Workflow Run-As attribution columns (`WorkflowRunAsAuditColumns`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowRunAsAuditColumns {
+    /// Principal the workflow ran as (`Default`, `ProjectOwner`, `CustomRole`).
+    pub workflow_run_as: Option<String>,
+    /// Custom role display name when running as a custom role.
+    pub workflow_run_as_custom_role_name: Option<String>,
+    /// User ID of the person who granted the workflow's permissions, if a user granted them.
+    pub workflow_run_as_giver_user_id: Option<String>,
+    /// API key ID that granted the workflow's permissions, if an API key granted them.
+    pub workflow_run_as_giver_api_key_id: Option<String>,
+    /// Display name of the user or API key that granted the workflow's permissions.
+    pub workflow_run_as_giver_name: Option<String>,
+}
+
 /// ClickHouse/PostgreSQL-backed Enterprise audit log recorder (`ee/Server/AuditLog/AuditLogRecorder.ts`).
 ///
 /// Implements [`ou_db_pg::AuditEmitter`] so every `PgService` write on `@EnableAuditLog`
@@ -719,7 +736,20 @@ impl PgAuditLogRecorder {
         before: Option<&Map<String, Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        self.record_event_with_changes(event, before, None, now)
+        self.record_event_with_changes(event, before, None, None, now)
+            .await
+    }
+
+    /// Like [`Self::record_event_with_before`], also populating the five ClickHouse `AuditLogV2`
+    /// v3 `workflowRunAs*` columns when `event.actor_type == "Workflow"`.
+    pub async fn record_event_with_workflow_run_as(
+        &self,
+        event: &AuditEvent,
+        before: Option<&Map<String, Value>>,
+        workflow_run_as: Option<&WorkflowRunAsAuditColumns>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        self.record_event_with_changes(event, before, None, workflow_run_as, now)
             .await
     }
 
@@ -745,8 +775,14 @@ impl PgAuditLogRecorder {
         if changes.is_empty() {
             return Ok(false);
         }
-        self.record_event_with_changes(&update.event, Some(&update.before), Some(changes), now)
-            .await
+        self.record_event_with_changes(
+            &update.event,
+            Some(&update.before),
+            Some(changes),
+            None,
+            now,
+        )
+        .await
     }
 
     /// Records `event`, its changes the ones given, else those between `before` and the record as
@@ -756,6 +792,7 @@ impl PgAuditLogRecorder {
         event: &AuditEvent,
         before: Option<&Map<String, Value>>,
         given_changes: Option<Vec<Value>>,
+        workflow_run_as: Option<&WorkflowRunAsAuditColumns>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
         if is_audit_table_exempt(&event.table_name) {
@@ -784,18 +821,17 @@ impl PgAuditLogRecorder {
         else {
             return Ok(false);
         };
-        let is_system = event.actor_type.eq_ignore_ascii_case("System");
-        // Switching audit logging OFF on `Project` is always recorded even after the setting flips.
-        let disabling_audit_logs =
-            is_disabling_project_audit_logs(&event.table_name, before, current_row.as_ref());
-        if !disabling_audit_logs && !self.is_eligible(&settings, is_system, now).await {
-            return Ok(false);
-        }
         let changes = given_changes.unwrap_or_else(|| {
             build_redacted_audit_changes(action, table, before, current_row.as_ref())
         });
         // Skip empty no-op updates when a `before` snapshot was provided.
         if action == "Update" && before.is_some() && changes.is_empty() {
+            return Ok(false);
+        }
+        let effective_settings =
+            with_audit_switch_recorded(settings, action, &event.table_name, &changes);
+        let is_system = event.actor_type.eq_ignore_ascii_case("System");
+        if !self.is_eligible(&effective_settings, is_system, now).await {
             return Ok(false);
         }
         let (user_name, user_email) = match event
@@ -815,7 +851,10 @@ impl PgAuditLogRecorder {
                 metadata_row,
             );
         let changes_json = Value::Array(changes).to_string();
-        let retention = now + ChronoDuration::days(settings.retention_days);
+        let retention = now + ChronoDuration::days(effective_settings.retention_days);
+        let ran_as = (event.actor_type == "Workflow")
+            .then_some(workflow_run_as)
+            .flatten();
         let row = serde_json::json!({
             "_id": Uuid::now_v7().to_string(),
             "projectId": project_id.to_string(),
@@ -835,6 +874,11 @@ impl PgAuditLogRecorder {
             "mcpClientName": event.mcp_client_name,
             "workflowId": (event.actor_type == "Workflow").then_some(event.actor_id.as_deref()).flatten(),
             "workflowName": event.workflow_name,
+            "workflowRunAs": ran_as.and_then(|w| w.workflow_run_as.as_deref()),
+            "workflowRunAsCustomRoleName": ran_as.and_then(|w| w.workflow_run_as_custom_role_name.as_deref()),
+            "workflowRunAsGiverUserId": ran_as.and_then(|w| w.workflow_run_as_giver_user_id.as_deref()),
+            "workflowRunAsGiverApiKeyId": ran_as.and_then(|w| w.workflow_run_as_giver_api_key_id.as_deref()),
+            "workflowRunAsGiverName": ran_as.and_then(|w| w.workflow_run_as_giver_name.as_deref()),
             "changes": changes_json,
             "createdAt": format_ch_datetime(now),
             "retentionDate": format_ch_datetime(retention),
@@ -1220,14 +1264,25 @@ fn resolve_event_project_id(
     None
 }
 
-fn is_disabling_project_audit_logs(
+/// Adjusts `settings` so an `Update` on `"Project"` that toggles `"enableAuditLogs"`
+/// (turning it on despite a stale `false` cache, or turning it off as the last entry)
+/// passes `enable_audit_logs` while still enforcing plan, license, and system-event checks
+/// (`AuditLogRecorder.withAuditSwitchRecorded`).
+fn with_audit_switch_recorded(
+    mut settings: CachedAuditProjectSettings,
+    action: &str,
     table_name: &str,
-    before: Option<&Map<String, Value>>,
-    after: Option<&Map<String, Value>>,
-) -> bool {
-    table_name == PROJECT_TABLE
-        && before.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(true))
-        && after.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(false))
+    changes: &[Value],
+) -> CachedAuditProjectSettings {
+    if action == "Update"
+        && table_name == PROJECT_TABLE
+        && changes
+            .iter()
+            .any(|change| change.get("field").and_then(Value::as_str) == Some("enableAuditLogs"))
+    {
+        settings.enable_audit_logs = true;
+    }
+    settings
 }
 
 /// When a session the server's lengths ended ran out (`UserSessionService.getRanOutAt`): its
@@ -1532,20 +1587,30 @@ mod governance_unit_tests {
         assert_eq!(resolve_event_project_id(&proj_ev, None, None), Some(pid));
         assert_eq!(resolve_event_project_id(&ev_no_tenant, None, None), None);
 
-        let before_on: Map<String, Value> =
-            serde_json::from_value(json!({"enableAuditLogs": true})).unwrap_or_default();
-        let after_off: Map<String, Value> =
-            serde_json::from_value(json!({"enableAuditLogs": false})).unwrap_or_default();
-        assert!(is_disabling_project_audit_logs(
-            "Project",
-            Some(&before_on),
-            Some(&after_off)
-        ));
-        assert!(!is_disabling_project_audit_logs(
-            "Monitor",
-            Some(&before_on),
-            Some(&after_off)
-        ));
+        let off_settings = CachedAuditProjectSettings {
+            enable_audit_logs: false,
+            retention_days: 30,
+            store_system_events: false,
+            plan_name: Some("Enterprise".to_string()),
+            cached_at: Utc::now(),
+        };
+        let toggle_change = vec![json!({
+            "field": "enableAuditLogs",
+            "oldValue": false,
+            "newValue": true,
+        })];
+        assert!(
+            with_audit_switch_recorded(off_settings.clone(), "Update", "Project", &toggle_change)
+                .enable_audit_logs
+        );
+        assert!(
+            !with_audit_switch_recorded(off_settings.clone(), "Update", "Monitor", &toggle_change)
+                .enable_audit_logs
+        );
+        assert!(
+            !with_audit_switch_recorded(off_settings, "Create", "Project", &toggle_change)
+                .enable_audit_logs
+        );
 
         assert!(parse_ch_datetime("2026-05-01T10:00:00Z").is_some());
         assert!(parse_ch_datetime("2026-05-01 10:00:00.123").is_some());

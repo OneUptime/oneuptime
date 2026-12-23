@@ -71,9 +71,9 @@ use crate::license_hooks::{
 };
 use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::pg_billing::{
-    build_pg_billing_router, subscription_plans_from_env, BillingMailer, EnterpriseBillingProvider,
-    MarketingEventSink, NotificationBillingMailer, PgBillingApiState, PgBillingStore,
-    SaasBillingMarketingSink,
+    billing_settings_from_env, build_pg_billing_router, subscription_plans_from_env, BillingMailer,
+    EnterpriseBillingProvider, MarketingEventSink, NotificationBillingMailer, PgBillingApiState,
+    PgBillingStore, SaasBillingMarketingSink,
 };
 use crate::pg_governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_custom_channel_router,
@@ -461,8 +461,14 @@ impl OneUptimeEnterprise {
         })
     }
 
-    fn configure_governance_store(&self, governance: &PgGovernanceStore, env: &EnvSource) {
+    fn configure_governance_store(
+        &self,
+        governance: &PgGovernanceStore,
+        license: &Arc<LicenseProvider>,
+        env: &EnvSource,
+    ) {
         let billing = is_billing_enabled(env);
+        governance.set_license_provider(Arc::clone(license));
         governance.set_backup_env(env.clone());
         governance.set_webhook_ssrf_policy(PgGovernanceStore::audit_export_ssrf_policy_from_env(
             env, billing,
@@ -567,6 +573,7 @@ impl OneUptimeEnterprise {
             cache,
             semaphore,
             plans: subscription_plans_from_env(env),
+            billing_settings: billing_settings_from_env(env),
             marketplace_adapters: Arc::new(CloudMarketplaceAdapters::from_settings(
                 &CloudMarketplaceSettings::from_env(env),
             )),
@@ -643,7 +650,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
         let _ = self.audit_recorder_for(context.datastores, Some(context.env));
         let governance = self.governance_store_for(context.datastores);
-        self.configure_governance_store(governance, context.env);
+        self.configure_governance_store(governance, license, context.env);
 
         let areas = ENTERPRISE_AREAS
             .iter()
@@ -683,7 +690,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let (license_store, license_provider) =
             self.license_parts_for(context.datastores, Some(context.env));
         let governance_store = self.governance_store_for(context.datastores);
-        self.configure_governance_store(governance_store, context.env);
+        self.configure_governance_store(governance_store, license_provider, context.env);
 
         let public_url = public_url_from_env(context.env);
         let shared_cache = context
@@ -840,6 +847,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
                         .with_cache(cache)
                         .with_semaphore(semaphore)
                         .with_plans(plans)
+                        .with_billing_settings(billing_settings_from_env(context.env))
                         .with_mailer(Some(mailer))
                         .with_marketing_events(marketing_sink)
                         .with_dashboard_url(dashboard_url)
@@ -877,11 +885,8 @@ impl EnterpriseModule for OneUptimeEnterprise {
         {
             return None;
         }
-        let settings = match store.cached_branding() {
-            Some(cached) => cached,
-            None => store.load_branding().await.ok()?,
-        };
-        let branding = ProductBranding {
+        let settings = store.get_branding().await.unwrap_or_default();
+        Some(ProductBranding {
             product_name: settings.product_name,
             favicon_url: settings
                 .favicon_data_url
@@ -892,16 +897,16 @@ impl EnterpriseModule for OneUptimeEnterprise {
             dark_logo_url: settings
                 .dark_logo_data_url
                 .map(|_| BrandingImageKind::DarkLogo.public_path(settings.updated_at)),
-        };
-        (branding.product_name.is_some()
-            || branding.favicon_url.is_some()
-            || branding.logo_url.is_some()
-            || branding.dark_logo_url.is_some())
-        .then_some(branding)
+        })
     }
 
     fn product_branding_logo(&self) -> Option<Vec<u8>> {
         let store = self.governance_store.get()?;
+        let (_, license) = self.license.get()?;
+        let billing = self.billing_enabled.load(Ordering::Relaxed);
+        if !license.is_white_label_allowed_cached(billing, Utc::now()) {
+            return None;
+        }
         let data_url = store.cached_branding()?.logo_data_url?;
         validate_branding_image_data_url(&data_url, false)
             .ok()
@@ -984,13 +989,24 @@ impl EnterpriseModule for OneUptimeEnterprise {
     ) {
         let billing = is_billing_enabled(env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
-        self.update_billing_hook_runtime(env, datastores, Arc::clone(&deps.service), None);
+        let enterprise_features = Some(Arc::clone(&deps.enterprise_features));
+        self.update_billing_hook_runtime(
+            env,
+            datastores,
+            Arc::clone(&deps.service),
+            enterprise_features.clone(),
+        );
         let (_, license) = self.license_parts_for(datastores, Some(env));
         let session_lengths = self.session_length_provider_for(datastores);
         let audit_recorder = self.audit_recorder_for(datastores, Some(env));
         let governance_store = self.governance_store_for(datastores);
-        self.configure_governance_store(governance_store, env);
-        let billing_provider = self.stripe_for(env, datastores, Arc::clone(&deps.service), None);
+        self.configure_governance_store(governance_store, license, env);
+        let billing_provider = self.stripe_for(
+            env,
+            datastores,
+            Arc::clone(&deps.service),
+            enterprise_features.clone(),
+        );
         let tables_provider = billing_provider.clone();
         let cache = datastores
             .cache
@@ -1008,7 +1024,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             env,
             cache.clone(),
             &dashboard_url,
-            None,
+            enterprise_features,
         ));
 
         let job_ctx = Arc::new(

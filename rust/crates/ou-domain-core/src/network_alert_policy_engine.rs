@@ -1070,8 +1070,15 @@ impl<'a> PolicyEngine<'a> {
         .fetch_all(self.pool)
         .await
         .unwrap_or_default();
+        self.delete_monitors_by_ids(policy_id, &monitors).await
+    }
+
+    /// Deletes the specific `(monitor_id, project_id)` rows captured before `policy_id` was
+    /// deleted (before PostgreSQL `ON DELETE SET NULL` clears `Monitor.networkAlertPolicyId`,
+    /// `A5-T2-03`).
+    pub async fn delete_monitors_by_ids(&self, policy_id: Uuid, monitors: &[(Uuid, Uuid)]) -> u64 {
         let mut deleted = 0;
-        for (monitor_id, project_id) in monitors {
+        for &(monitor_id, project_id) in monitors {
             let mut ctx = PolicyRunContext::with_budget(project_id, usize::MAX);
             if matches!(
                 self.delete_monitor(&mut ctx, monitor_id, policy_id, "its policy was deleted")

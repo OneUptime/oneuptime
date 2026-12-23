@@ -15,11 +15,11 @@ pub(super) use crate::bus::{
 use crate::postmortem::InMemoryPostmortemDocumentStore;
 pub(super) use crate::postmortem::{
     read_awareness_update, with_awareness_person, write_awareness_left, write_awareness_update,
-    AwarenessOwnershipTracker, PostmortemDocumentKnownState, PostmortemDocumentStore,
+    AwarenessOwnershipStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
     PostmortemSettleResult, PostmortemWriteBack, ReleasedRoomAwareness,
-    MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, POSTMORTEM_EDITING_SESSION_IDLE_MS,
-    POSTMORTEM_SESSION_CLOSE_GRACE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
-    POSTMORTEM_WRITE_BACK_QUIET_MS,
+    MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, POSTMORTEM_AWARENESS_CLAIM_REFRESH_INTERVAL_MS,
+    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_SESSION_CLOSE_GRACE_MS,
+    POSTMORTEM_WRITE_BACK_MAX_WAIT_MS, POSTMORTEM_WRITE_BACK_QUIET_MS,
 };
 pub(super) use crate::protocol::{
     EngineOpenPayload, EnginePacket, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
@@ -452,9 +452,12 @@ pub struct RealtimeServer {
     readers_before: Mutex<HashMap<String, ReadersBefore>>,
     /// Per-(socket_id, room_id) known server state from join time, cleared after first edit (#14117).
     postmortem_known: Mutex<HashMap<(String, String), PostmortemDocumentKnownState>>,
-    /// Per-room Yjs awareness client-ID ownership tracker preventing cursor spoofing and enabling
+    /// Per-room Yjs awareness client-ID ownership store backed by shared Valkey when attached
+    /// (with local fallback), preventing cross-replica cursor spoofing and enabling
     /// `write_awareness_left` broadcasts on room leave, eviction, or socket disconnect (#12071, #12109).
-    postmortem_awareness: Mutex<AwarenessOwnershipTracker>,
+    postmortem_awareness: Arc<AwarenessOwnershipStore>,
+    /// Periodic TTL refresh task for live Valkey awareness claims, aborted on drop.
+    awareness_refresh_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Debounced write-back timers keyed by lowercased `incident_id` (#14118).
     write_back_timers: Mutex<HashMap<String, ScheduledWriteBack>>,
     /// Idle editing-session settle timers keyed by lowercased `incident_id` (#14118).
@@ -467,6 +470,9 @@ pub struct RealtimeServer {
 
 impl Drop for RealtimeServer {
     fn drop(&mut self) {
+        if let Some(handle) = self.awareness_refresh_task.get_mut().take() {
+            handle.abort();
+        }
         for (_, timer) in self.write_back_timers.get_mut().drain() {
             timer.handle.abort();
         }
@@ -490,6 +496,10 @@ pub struct RealtimeServerBuilder {
     session_tick: Duration,
     connection_counts: Option<Arc<RealtimeConnectionCounts>>,
     session_cache: Option<SessionCache>,
+    awareness_cache: Option<SessionCache>,
+    awareness_key_prefix: Option<String>,
+    awareness_ttl: Option<Duration>,
+    awareness_refresh_interval: Duration,
 }
 
 impl RealtimeServerBuilder {
@@ -510,14 +520,52 @@ impl RealtimeServerBuilder {
             session_tick: Duration::from_secs(1),
             connection_counts: None,
             session_cache: None,
+            awareness_cache: None,
+            awareness_key_prefix: None,
+            awareness_ttl: None,
+            awareness_refresh_interval: Duration::from_millis(
+                POSTMORTEM_AWARENESS_CLAIM_REFRESH_INTERVAL_MS,
+            ),
         }
     }
 
     /// Attaches a shared cache (such as Valkey) for fast active polling-session checks before
-    /// relaying long-polling requests across replicas.
+    /// relaying long-polling requests across replicas (and for cross-replica Yjs awareness
+    /// ownership unless [`Self::awareness_cache`] overrides it).
     #[must_use]
     pub fn session_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.session_cache = Some(SessionCache(cache));
+        self
+    }
+
+    /// Attaches an explicit shared cache (such as Valkey) backing collaborative postmortem Yjs
+    /// awareness ownership across replicas (#12109).
+    #[must_use]
+    pub fn awareness_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.awareness_cache = Some(SessionCache(cache));
+        self
+    }
+
+    /// Overrides the Valkey key prefix for Yjs awareness ownership claims (for isolated tests).
+    #[must_use]
+    pub fn awareness_key_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.awareness_key_prefix = Some(prefix.into());
+        self
+    }
+
+    /// Overrides the Valkey TTL for Yjs awareness ownership claims.
+    #[must_use]
+    pub fn awareness_ttl(mut self, ttl: Duration) -> Self {
+        self.awareness_ttl = Some(ttl);
+        self
+    }
+
+    /// Overrides the periodic refresh interval for live Valkey Yjs awareness claims.
+    #[must_use]
+    pub fn awareness_refresh_interval(mut self, interval: Duration) -> Self {
+        if !interval.is_zero() {
+            self.awareness_refresh_interval = interval;
+        }
         self
     }
 
@@ -559,6 +607,26 @@ impl RealtimeServerBuilder {
 
     /// The server, not yet listening to its bus.
     pub fn build(self) -> Arc<RealtimeServer> {
+        let resolved_awareness_cache: Option<Arc<dyn CacheBackend>> = self
+            .awareness_cache
+            .as_ref()
+            .map(|c| Arc::clone(&c.0))
+            .or_else(|| self.session_cache.as_ref().map(|c| Arc::clone(&c.0)))
+            .or_else(|| {
+                self.connection_counts
+                    .as_ref()
+                    .map(|counts| counts.valkey() as Arc<dyn CacheBackend>)
+            });
+        let mut awareness_store = match resolved_awareness_cache {
+            Some(cache) => AwarenessOwnershipStore::with_cache(cache),
+            None => AwarenessOwnershipStore::new_local(),
+        };
+        if let Some(prefix) = self.awareness_key_prefix {
+            awareness_store = awareness_store.with_key_prefix(prefix);
+        }
+        if let Some(ttl) = self.awareness_ttl {
+            awareness_store = awareness_store.with_ttl(ttl);
+        }
         let server = RealtimeServer::assemble(
             self.provider,
             self.bus,
@@ -571,6 +639,7 @@ impl RealtimeServerBuilder {
             self.limits,
             self.postmortem_timings,
             self.session_cache,
+            Arc::new(awareness_store),
         );
         *server.connection_counts.lock() = self.connection_counts;
         server
@@ -586,9 +655,14 @@ impl RealtimeServerBuilder {
     pub async fn start(self) -> Result<Arc<RealtimeServer>, ou_cache::CacheError> {
         let session_tick = self.session_tick;
         let settle_sweep = self.postmortem_timings.settle_sweep_interval;
+        let awareness_refresh = self.awareness_refresh_interval;
         let server = self.build();
         server.start_cluster_listeners().await?;
         server.spawn_session_watcher(session_tick);
+        if server.postmortem_awareness.has_shared_cache() {
+            let handle = server.spawn_awareness_refresh_watcher(awareness_refresh);
+            *server.awareness_refresh_task.lock() = Some(handle);
+        }
         if let Some(interval) = settle_sweep {
             server.spawn_postmortem_settle_watcher(interval);
         }
@@ -628,6 +702,7 @@ impl RealtimeServer {
             SocketLimits::default(),
             PostmortemWriteBackTimings::default(),
             None,
+            Arc::new(AwarenessOwnershipStore::new_local()),
         )
     }
 
@@ -641,6 +716,7 @@ impl RealtimeServer {
         limits: SocketLimits,
         postmortem_timings: PostmortemWriteBackTimings,
         session_cache: Option<SessionCache>,
+        postmortem_awareness: Arc<AwarenessOwnershipStore>,
     ) -> Arc<Self> {
         let join_access = Arc::new(RealtimeJoinAccess::new(provider.clone(), sessions.clone()));
         let server = Arc::new(Self {
@@ -666,7 +742,8 @@ impl RealtimeServer {
             session_cache,
             readers_before: Mutex::new(HashMap::new()),
             postmortem_known: Mutex::new(HashMap::new()),
-            postmortem_awareness: Mutex::new(AwarenessOwnershipTracker::default()),
+            postmortem_awareness,
+            awareness_refresh_task: Mutex::new(None),
             write_back_timers: Mutex::new(HashMap::new()),
             session_timers: Mutex::new(HashMap::new()),
             timer_generation: AtomicU64::new(0),
@@ -769,6 +846,31 @@ impl RealtimeServer {
                 srv.tick_sessions();
             }
         })
+    }
+
+    /// Spawns a periodic task refreshing TTLs of live local Valkey awareness claims.
+    pub fn spawn_awareness_refresh_watcher(
+        self: &Arc<Self>,
+        tick_interval: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let weak: Weak<Self> = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tick_interval);
+            // Skip immediate startup tick; refresh on subsequent ticks.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Some(srv) = weak.upgrade() else {
+                    return;
+                };
+                srv.postmortem_awareness.refresh_live_claims().await;
+            }
+        })
+    }
+
+    /// Returns the shared Yjs awareness ownership store (for diagnostics and testing).
+    pub fn awareness_ownership(&self) -> &Arc<AwarenessOwnershipStore> {
+        &self.postmortem_awareness
     }
 
     /// Spawns a periodic sweep settling collaborative postmortem documents left pending by
@@ -878,6 +980,29 @@ impl RealtimeServer {
         self.broadcast_postmortem_update(tenant_id, incident_id, update, None)
             .await;
         Ok(true)
+    }
+
+    /// Alias for [`Self::on_postmortem_note_written_elsewhere`] invoked by external `Incident`
+    /// update hooks when `Incident.postmortemNote` changes outside the collaborative editor.
+    pub async fn on_external_postmortem_change(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        note: &str,
+    ) -> Result<bool, PostmortemDocumentRefusal> {
+        self.on_postmortem_note_written_elsewhere(tenant_id, incident_id, note)
+            .await
+    }
+
+    /// Broadcasts the realtime effects of a settled postmortem document (merged Yjs diff,
+    /// `Incident` Update, `IncidentPostmortemVersion` Create, `IncidentFeed` Create) to local
+    /// sockets and sibling replicas across the cluster bus.
+    pub async fn broadcast_postmortem_settled(
+        &self,
+        incident_id: &str,
+        result: &PostmortemSettleResult,
+    ) {
+        self.broadcast_settle_effects(incident_id, result).await;
     }
 
     async fn broadcast_postmortem_update(
@@ -1474,5 +1599,105 @@ impl RealtimeServer {
                 sock.emit_event(&room, payload.clone());
             }
         }
+    }
+}
+
+/// Merges an external `Incident.postmortemNote` update (API, MCP, Workflows, AI) into `store`
+/// and broadcasts the resulting incremental Yjs update across every `RealtimeServer` replica
+/// subscribed to `bus` (including one in the same process, via [`RealtimeBus::peer`]).
+pub async fn publish_external_postmortem_change(
+    store: &dyn PostmortemDocumentStore,
+    bus: &RealtimeBus,
+    tenant_id: &str,
+    incident_id: &str,
+    note: &str,
+) -> Result<bool, PostmortemDocumentRefusal> {
+    let Some(update) = store
+        .merge_note_written_elsewhere(incident_id, note)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let peer = bus.peer();
+    let _ = peer
+        .publish_cluster(&ClusterMessage::PostmortemEvent {
+            origin: peer.node_id().to_string(),
+            tenant_id: tenant_id.to_string(),
+            incident_id: incident_id.to_string(),
+            event: PostmortemDocumentEvent {
+                kind: PostmortemDocumentEventKind::Update,
+                update,
+            },
+            exclude_socket_id: None,
+        })
+        .await;
+    Ok(true)
+}
+
+/// Publishes the realtime effects of a settled postmortem document (from a background worker
+/// such as `PostmortemDocument:Settle`) onto `bus` so every `RealtimeServer` replica delivers
+/// merged Yjs diffs and `Incident` / `IncidentPostmortemVersion` / `IncidentFeed` model events
+/// to its connected clients.
+pub async fn publish_postmortem_settle_effects(
+    bus: &RealtimeBus,
+    incident_id: &str,
+    result: &PostmortemSettleResult,
+) {
+    let peer = bus.peer();
+    let origin = peer.node_id().to_string();
+    if let Some(ref tenant_id) = result.write_back.project_id {
+        if let Some(ref merged) = result.write_back.merged_update {
+            let _ = peer
+                .publish_cluster(&ClusterMessage::PostmortemEvent {
+                    origin: origin.clone(),
+                    tenant_id: tenant_id.clone(),
+                    incident_id: incident_id.to_string(),
+                    event: PostmortemDocumentEvent {
+                        kind: PostmortemDocumentEventKind::Update,
+                        update: merged.clone(),
+                    },
+                    exclude_socket_id: None,
+                })
+                .await;
+        }
+        if result.write_back.is_note_written {
+            let _ = peer
+                .publish_cluster(&ClusterMessage::ModelEvents {
+                    origin: origin.clone(),
+                    tenant_id: tenant_id.clone(),
+                    model_name: "Incident".to_string(),
+                    event_type: ModelEventType::Update,
+                    model_ids: vec![incident_id.to_string()],
+                    owner_ids: HashMap::new(),
+                    readers_before: None,
+                })
+                .await;
+        }
+    }
+    if let (Some(ref version_id), Some(ref closed)) = (&result.version_id, &result.closed_session) {
+        let _ = peer
+            .publish_cluster(&ClusterMessage::ModelEvents {
+                origin: origin.clone(),
+                tenant_id: closed.project_id.clone(),
+                model_name: "IncidentPostmortemVersion".to_string(),
+                event_type: ModelEventType::Create,
+                model_ids: vec![version_id.clone()],
+                owner_ids: HashMap::new(),
+                readers_before: None,
+            })
+            .await;
+    }
+    if let (Some(ref feed_id), Some(ref closed)) = (&result.feed_id, &result.closed_session) {
+        let _ = peer
+            .publish_cluster(&ClusterMessage::ModelEvents {
+                origin,
+                tenant_id: closed.project_id.clone(),
+                model_name: "IncidentFeed".to_string(),
+                event_type: ModelEventType::Create,
+                model_ids: vec![feed_id.clone()],
+                owner_ids: HashMap::new(),
+                readers_before: None,
+            })
+            .await;
     }
 }

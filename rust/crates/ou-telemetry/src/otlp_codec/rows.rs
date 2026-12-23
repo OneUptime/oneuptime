@@ -915,6 +915,18 @@ pub fn span_to_row(
     }
 }
 
+fn datetime_to_unix_nano(dt: DateTime<Utc>) -> u64 {
+    dt.timestamp_nanos_opt().unwrap_or(0).max(0) as u64
+}
+
+fn datapoint_time_unix_nano(time_unix_nano: u64, now: DateTime<Utc>) -> u64 {
+    if time_unix_nano > 0 {
+        time_unix_nano
+    } else {
+        datetime_to_unix_nano(now)
+    }
+}
+
 /// Converts all datapoints of an `OtlpMetric` into `MetricItemV3` rows, handling
 /// `FLAG_NO_RECORDED_VALUE` stale markers cleanly across all 5 point types.
 pub fn metric_to_rows(
@@ -932,6 +944,7 @@ pub fn metric_to_rows(
         OtlpMetricData::Gauge(pts) => {
             for dp in pts {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let ts_nano = datapoint_time_unix_nano(dp.time_unix_nano, ctx.now);
                 let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
                 merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
@@ -945,10 +958,10 @@ pub fn metric_to_rows(
                     name: metric.name.clone(),
                     aggregation_temporality: None,
                     metric_point_type: Some("Gauge".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    time: format_ch_datetime64(ts_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: ts_nano,
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -989,6 +1002,7 @@ pub fn metric_to_rows(
         } => {
             for dp in data_points {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let ts_nano = datapoint_time_unix_nano(dp.time_unix_nano, ctx.now);
                 let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
                 merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
@@ -1002,10 +1016,10 @@ pub fn metric_to_rows(
                     name: metric.name.clone(),
                     aggregation_temporality: temporality_to_str(*aggregation_temporality),
                     metric_point_type: Some("Sum".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    time: format_ch_datetime64(ts_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: ts_nano,
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -1045,6 +1059,7 @@ pub fn metric_to_rows(
         } => {
             for dp in data_points {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let ts_nano = datapoint_time_unix_nano(dp.time_unix_nano, ctx.now);
                 let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
                 merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
@@ -1058,10 +1073,10 @@ pub fn metric_to_rows(
                     name: metric.name.clone(),
                     aggregation_temporality: temporality_to_str(*aggregation_temporality),
                     metric_point_type: Some("Histogram".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    time: format_ch_datetime64(ts_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: ts_nano,
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -1106,6 +1121,7 @@ pub fn metric_to_rows(
         } => {
             for dp in data_points {
                 let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+                let ts_nano = datapoint_time_unix_nano(dp.time_unix_nano, ctx.now);
                 let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
                 merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
                 let attr_keys = attrs.keys().cloned().collect();
@@ -1119,10 +1135,10 @@ pub fn metric_to_rows(
                     name: metric.name.clone(),
                     aggregation_temporality: temporality_to_str(*aggregation_temporality),
                     metric_point_type: Some("ExponentialHistogram".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+                    time: format_ch_datetime64(ts_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: ts_nano,
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -1190,6 +1206,7 @@ fn append_summary_metric_rows(
 ) {
     for dp in pts {
         let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+        let ts_nano = datapoint_time_unix_nano(dp.time_unix_nano, ctx.now);
         let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
         merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
         let attr_keys = attrs.keys().cloned().collect();
@@ -1200,7 +1217,9 @@ fn append_summary_metric_rows(
                 continue;
             }
             if stale {
-                quantiles.push(qv.quantile);
+                if !quantiles.contains(&qv.quantile) {
+                    quantiles.push(qv.quantile);
+                }
             } else if qv.value.is_finite() {
                 quantiles.push(qv.quantile);
                 values.push(qv.value);
@@ -1215,10 +1234,10 @@ fn append_summary_metric_rows(
             name: metric.name.clone(),
             aggregation_temporality: None,
             metric_point_type: Some("Summary".to_string()),
-            time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+            time: format_ch_datetime64(ts_nano, ctx.now),
             start_time: (dp.start_time_unix_nano > 0)
                 .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-            time_unix_nano: dp.time_unix_nano,
+            time_unix_nano: ts_nano,
             start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
             attributes: attrs,
             attribute_keys: attr_keys,

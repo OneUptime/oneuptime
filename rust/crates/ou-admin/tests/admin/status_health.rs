@@ -6,16 +6,27 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::Request;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_admin::admin_configuration::AdminConfigSnapshot;
+use ou_admin::certificates::EncryptionSecrets;
+use ou_admin::enterprise_license::{EnterpriseLicenseFacts, LicenseSource};
+use ou_admin::health_findings::HealthThresholds;
 use ou_admin::status_health::{
     InstallationHealthFinding, InstallationHealthFindings, InstallationHealthLevel, StatusHealth,
     StatusHealthReader, FINDINGS_NOT_READ_HERE, STATUS_HEALTH_CACHE_MS,
 };
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+use ou_config::EnvSource;
+use ou_security::ClientIpResolver;
 use ou_testkit::trace_everything;
 use parking_lot::Mutex;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::support::{manual_clock, send, Logs, Parts, TestResult};
+use crate::support::{
+    cluster_key_gate, manual_clock, seed_master_admin, send, Logs, Parts, TestResult,
+};
 
 fn finding(level: InstallationHealthLevel) -> InstallationHealthFinding {
     InstallationHealthFinding {
@@ -203,5 +214,129 @@ async fn answers_503_while_something_is_to_fix_with_no_token_and_nothing_but_its
         (503, json!({ "status": "unknown" }))
     );
     assert_eq!(StatusHealth::Unknown.as_str(), "unknown");
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ExpiredLicenseSource;
+
+#[async_trait]
+impl LicenseSource for ExpiredLicenseSource {
+    async fn license(&self) -> Option<EnterpriseLicenseFacts> {
+        Some(EnterpriseLicenseFacts {
+            status: "expired".to_string(),
+            expires_at: Some(Utc::now() - ChronoDuration::days(2)),
+            ..EnterpriseLicenseFacts::default()
+        })
+    }
+}
+
+/// Audit Round 5 (`A5-T1-05`): calling `.with_pg_installation_health(...)` BEFORE attaching
+/// health sources such as `with_license_source` must still surface `Fix`-level findings on
+/// `GET /status/health` (`503 {"status": "degraded"}`).
+#[tokio::test]
+async fn audit5_status_health_reflects_sources_attached_after_with_pg_installation_health(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let state = AdminState::new(
+        pool,
+        AdminSettings {
+            host: "status.oneuptime.test".to_string(),
+            encryption: EncryptionSecrets::new(
+                "a5-t1-05-enc-secret-32-bytes-ok!!".to_string(),
+                None,
+            ),
+        },
+        AdminServices {
+            cluster_key: cluster_key_gate(),
+            rate_limit_store: None,
+            client_ip: ClientIpResolver::default(),
+            installation_health: None,
+        },
+    )
+    // Intentionally mirror `ou-app`'s historical builder order: call
+    // `with_pg_installation_health` BEFORE attaching `with_license_source`.
+    .with_pg_installation_health(HealthThresholds::default())
+    .with_license_source(Arc::new(ExpiredLicenseSource));
+
+    // Both direct `state.status_health` and the built router report degraded (503).
+    assert_eq!(state.status_health.status().await, StatusHealth::Degraded);
+
+    let router = build_admin_router(state);
+    let resp = send(&router, Request::get("/status/health").body(Body::empty())?).await?;
+    assert_eq!(resp.status, 503);
+    assert_eq!(resp.json()?, json!({ "status": "degraded" }));
+    Ok(())
+}
+
+/// Audit Round 5 (`A5-T1-06`): `/api/admin/self-monitoring` reads `DISABLE_TELEMETRY_INGESTION`
+/// (not `DISABLE_TELEMETRY`), so `DISABLE_TELEMETRY=true` yields `isTelemetryIngestionDisabled: false`
+/// while `DISABLE_TELEMETRY_INGESTION=true` yields `isTelemetryIngestionDisabled: true`.
+#[tokio::test]
+async fn audit5_self_monitoring_checks_disable_telemetry_ingestion_not_disable_telemetry(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let admin_id = seed_master_admin(&pool).await?;
+    let resolver = Arc::new(InMemoryAuthResolver::new("a5-t1-06-jwt-secret"));
+    let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: admin_id.to_string(),
+        session_id: None,
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_header = format!("Bearer {jwt}");
+
+    let query_flag = |env_pairs: &[(&str, &str)]| {
+        let pool = pool.clone();
+        let resolver = Arc::clone(&resolver);
+        let auth_header = auth_header.clone();
+        let pairs: Vec<(String, String)> = env_pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        async move {
+            let env = EnvSource::from_pairs(pairs);
+            let snapshot = AdminConfigSnapshot::from_env(&env);
+            let state = AdminState::new(
+                pool,
+                AdminSettings {
+                    host: "admin.oneuptime.test".to_string(),
+                    encryption: EncryptionSecrets::new(
+                        "a5-t1-06-enc-secret-32-bytes-ok!!".to_string(),
+                        None,
+                    ),
+                },
+                AdminServices {
+                    cluster_key: cluster_key_gate(),
+                    rate_limit_store: None,
+                    client_ip: ClientIpResolver::default(),
+                    installation_health: None,
+                },
+            )
+            .with_auth_resolver(resolver)
+            .with_config_snapshot(snapshot);
+            let router = build_admin_router(state);
+            let resp = send(
+                &router,
+                Request::get("/api/admin/self-monitoring")
+                    .header("authorization", auth_header)
+                    .body(Body::empty())?,
+            )
+            .await?;
+            assert_eq!(resp.status, 200, "unexpected body: {}", resp.body);
+            let body = resp.json()?;
+            Ok::<bool, Box<dyn std::error::Error + Send + Sync>>(
+                body["isTelemetryIngestionDisabled"]
+                    .as_bool()
+                    .ok_or("missing isTelemetryIngestionDisabled")?,
+            )
+        }
+    };
+
+    // Docker Compose default: DISABLE_TELEMETRY=true only disables outbound OTLP export, not ingestion.
+    assert!(!query_flag(&[("DISABLE_TELEMETRY", "true")]).await?);
+
+    // Explicitly stopping ingestion sets isTelemetryIngestionDisabled = true.
+    assert!(query_flag(&[("DISABLE_TELEMETRY_INGESTION", "true")]).await?);
     Ok(())
 }

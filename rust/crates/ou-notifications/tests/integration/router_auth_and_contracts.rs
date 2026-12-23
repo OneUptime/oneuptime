@@ -11,7 +11,8 @@
 //!   and `GET /smtp-config/aws-role-setup` trust policy generation.
 use crate::router_support::{
     delete_with_headers, get_with_headers, post_json, post_json_with_headers, router, send,
-    FakeProvider, RecordingMailTransport, TestAuthFixture, TestResult,
+    FakeProvider, InMemoryPhoneNumberDataStore, RecordingMailTransport, TestAuthFixture,
+    TestResult,
 };
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -69,9 +70,17 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
         },
     );
 
+    let phone_store = Arc::new(InMemoryPhoneNumberDataStore::new(
+        &auth.project_id,
+        "AC123",
+        "tok",
+        Vec::new(),
+    ));
     let mut st = state_with_auth_and_key(&auth);
     st.mail_transport = Some(Arc::clone(&mail) as _);
     st.smtp_test_transport = Some(Arc::clone(&mail) as _);
+    st.twilio_api_base_url_override = Some(twilio.base_url.clone());
+    st.data_store = Some(Arc::clone(&phone_store) as _);
     st.twilio_client = Some(Arc::new(TwilioClient::new(
         "AC123",
         "tok",
@@ -254,7 +263,11 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
     // ------------------------------------------------------------------------
     // 3. Phone number routes: lookup (Viewer allowed) vs change (Viewer refused, Owner allowed)
     // ------------------------------------------------------------------------
-    let search_body = json!({ "countryCode": "US", "areaCode": "415" });
+    let search_body = json!({
+        "projectCallSMSConfigId": phone_store.config.id,
+        "countryCode": "US",
+        "areaCode": "415"
+    });
     // Signed-out & cluster-key-only -> 401
     assert_eq!(
         post_json_with_headers(
@@ -320,7 +333,7 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
         &app,
         "/phone-number/list-owned",
         &[("authorization", &viewer_bearer), ("tenantid", pid)],
-        &json!({}),
+        &json!({ "projectCallSMSConfigId": phone_store.config.id }),
     )
     .await?;
     assert_eq!(owned_reply.status, StatusCode::OK);
@@ -330,7 +343,10 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
     );
 
     // `/phone-number/purchase` & `/phone-number/release`: Viewer & read-only MCP -> 403; Owner & MA -> 200
-    let purchase_body = json!({ "phoneNumber": "+14155550123" });
+    let purchase_body = json!({
+        "incomingCallPolicyId": phone_store.policy.id,
+        "phoneNumber": "+14155550123"
+    });
     assert_eq!(
         post_json_with_headers(
             &app,

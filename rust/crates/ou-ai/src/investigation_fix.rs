@@ -47,6 +47,7 @@ use crate::investigation_card::{
 };
 use crate::investigation_report::is_uuid;
 use crate::pipelines::{AiState, INVESTIGATION_FIXES_NOT_WIRED_MESSAGE};
+use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::unified_approval::{
     private_record_refusal, reaches_private_record, ApprovalContext, ApprovalError,
 };
@@ -55,6 +56,15 @@ use crate::AiError;
 /// What opening a fix pull request is called when a private record refuses it
 /// (`OPEN_CODE_FIX_PULL_REQUEST_ACTION`).
 pub const OPEN_CODE_FIX_PULL_REQUEST_ACTION: &str = "open a fix pull request";
+
+fn refuse_read_only_credential(viewer: &Viewer) -> Result<(), CardError> {
+    if viewer.props.is_read_only_credential {
+        return Err(CardError::Ai(AiError::Forbidden(
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
+        )));
+    }
+    Ok(())
+}
 
 /// What the card's fix pull request is read and queued with, on a server that has it.
 fn suggested_fixes(state: &AiState) -> Result<&SuggestedFixes, CardError> {
@@ -140,6 +150,7 @@ pub async fn investigation_create_fix_task(
         products.assert_product_is_on(ProductKey::Code).await?;
     }
     let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    refuse_read_only_credential(&viewer)?;
     let kind = subject_kind(&body)?;
     let subject_id = body
         .get("subjectId")
@@ -279,6 +290,7 @@ pub async fn investigation_create_performance_fix_task(
         products.assert_product_is_on(ProductKey::Code).await?;
     }
     let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    refuse_read_only_credential(&viewer)?;
     let trace_id = trace_id(&body)?;
     let picked_repository_id = picked_repository_id(&body)?;
     let fixes = suggested_fixes(&state)?;
@@ -371,6 +383,7 @@ pub async fn investigation_create_telemetry_improvement_task(
         products.assert_product_is_on(ProductKey::Code).await?;
     }
     let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    refuse_read_only_credential(&viewer)?;
     let picked_repository_id = picked_repository_id(&body)?;
     let fixes = suggested_fixes(&state)?;
     let (service_id, task_type) = improvement_asked(fixes, &body, &viewer).await?;
@@ -512,6 +525,7 @@ pub async fn investigation_create_profile_fix_task(
         products.assert_product_is_on(ProductKey::Code).await?;
     }
     let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    refuse_read_only_credential(&viewer)?;
     let request = read_profile_fix_request(&body, &viewer)?;
     let picked_repository_id = picked_repository_id(&body)?;
     let insight_id = match body.get("insightId") {
@@ -537,6 +551,15 @@ pub async fn investigation_create_profile_fix_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState};
+    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+    use tower::ServiceExt;
+
+    use crate::llm::{LLMProviderConfig, LlmType};
+    use crate::pipelines::build_app_pipelines_router;
 
     fn body(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
@@ -595,5 +618,105 @@ mod tests {
             )),
             "The profile's time range can be at most 7 days long."
         );
+    }
+
+    #[tokio::test]
+    async fn create_fix_routes_reject_master_admin_with_read_only_credential(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let auth = Arc::new(InMemoryAuthResolver::new("a5-t8-02-secret"));
+        let token = "mcp-ro-token";
+        auth.set_mcp_oauth_enabled(true);
+        auth.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.add_mcp_token(
+            token,
+            McpDelegationClaims {
+                grant_id: Uuid::new_v4().to_string(),
+                client_id: "client-1".to_string(),
+                client_name: "RO MCP Client".to_string(),
+                user_id: user_id.to_string(),
+                project_id: project_id.to_string(),
+                can_write: false,
+            },
+        );
+        auth.set_user_tenant_permissions(
+            user_id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+
+        let state = Arc::new(
+            AiState::new(LLMProviderConfig {
+                llm_type: LlmType::OpenAI,
+                api_key: None,
+                base_url: None,
+                model_name: None,
+                is_global_provider: true,
+                request_timeout_in_seconds: None,
+                azure_api_version: None,
+            })
+            .with_auth_resolver(auth),
+        );
+        let app = build_app_pipelines_router(state);
+
+        for (route, payload) in [
+            (
+                "/api/ai-investigation/create-fix-task",
+                json!({
+                    "subjectType": "incident",
+                    "subjectId": Uuid::new_v4(),
+                    "aiRunId": Uuid::new_v4()
+                }),
+            ),
+            (
+                "/api/ai-investigation/create-performance-fix-task",
+                json!({ "traceId": "trace-123" }),
+            ),
+            (
+                "/api/ai-investigation/create-telemetry-improvement-task",
+                json!({
+                    "telemetryServiceId": Uuid::new_v4(),
+                    "taskType": "ImproveLogging"
+                }),
+            ),
+            (
+                "/api/ai-investigation/create-profile-fix-task",
+                json!({
+                    "serviceId": Uuid::new_v4(),
+                    "functionName": "slowFn",
+                    "startTime": "2026-12-10T09:00:00.000Z",
+                    "endTime": "2026-12-10T10:00:00.000Z"
+                }),
+            ),
+        ] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(route)
+                .header("content-type", "application/json")
+                .header("x-oneuptime-mcp-delegation", token)
+                .header("tenantid", project_id.to_string())
+                .body(Body::from(payload.to_string()))?;
+            let resp = app.clone().oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "route={route}");
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let parsed: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(
+                parsed["message"],
+                json!(READ_ONLY_CREDENTIAL_MESSAGE),
+                "route={route}"
+            );
+        }
+        Ok(())
     }
 }

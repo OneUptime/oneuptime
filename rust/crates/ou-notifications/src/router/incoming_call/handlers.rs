@@ -259,17 +259,20 @@ pub fn verify_incoming_call_webhook(
     raw_body: &[u8],
     now_epoch_secs: i64,
 ) -> IncomingCallAuthOutcome {
-    let provider_kind = provider_config
-        .and_then(|c| c.provider_type.as_deref())
-        .and_then(parse_telephony_provider_kind);
+    let provider_kind = provider_config.and_then(|c| {
+        c.provider_type
+            .as_deref()
+            .and_then(parse_telephony_provider_kind)
+            .or_else(|| {
+                c.twilio_auth_token
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|_| TelephonyProviderKind::Twilio)
+            })
+    });
 
-    let mut telnyx_keys: Vec<String> = alt_secrets.telnyx_public_keys.clone();
-    let mut vonage_secrets: Vec<String> = alt_secrets.vonage_signature_secrets.clone();
-    let mut plivo_tokens: Vec<String> = alt_secrets.plivo_auth_tokens.clone();
-    let mut sip_secrets: Vec<String> = alt_secrets.sip_gateway_secrets.clone();
-
-    if let Some(cfg) = provider_config {
-        if let Some(k) = collect_config_secret(
+    let cfg_telnyx_key = provider_config.and_then(|cfg| {
+        collect_config_secret(
             cfg,
             &[
                 "telnyxPublicKey",
@@ -277,10 +280,10 @@ pub fn verify_incoming_call_webhook(
                 "webhookPublicKey",
                 "telnyx_public_key",
             ],
-        ) {
-            telnyx_keys.insert(0, k);
-        }
-        if let Some(s) = collect_config_secret(
+        )
+    });
+    let cfg_vonage_secret = provider_config.and_then(|cfg| {
+        collect_config_secret(
             cfg,
             &[
                 "vonageSignatureSecret",
@@ -288,16 +291,14 @@ pub fn verify_incoming_call_webhook(
                 "webhookSecret",
                 "vonage_signature_secret",
             ],
-        ) {
-            vonage_secrets.insert(0, s);
-        }
-        if let Some(t) = collect_config_secret(cfg, &["plivoAuthToken", "authToken", "auth_token"])
-        {
-            plivo_tokens.insert(0, t);
-        }
-        // `gatewaySecret` first, the key the dashboard saves it under
-        // (Node's extractSipGatewaySettings: gatewaySecret, then sharedSecret).
-        if let Some(s) = collect_config_secret(
+        )
+    });
+    let cfg_plivo_token = provider_config
+        .and_then(|cfg| collect_config_secret(cfg, &["plivoAuthToken", "authToken", "auth_token"]));
+    // `gatewaySecret` first, the key the dashboard saves it under
+    // (Node's extractSipGatewaySettings: gatewaySecret, then sharedSecret).
+    let cfg_sip_secret = provider_config.and_then(|cfg| {
+        collect_config_secret(
             cfg,
             &[
                 "gatewaySecret",
@@ -306,50 +307,135 @@ pub fn verify_incoming_call_webhook(
                 "sharedSecret",
                 "secret",
             ],
-        ) {
-            sip_secrets.insert(0, s);
-        }
-    }
+        )
+    });
 
-    // 1. Check Telnyx Ed25519 signature when Telnyx header or Telnyx provider is active.
+    let telnyx_keys: Vec<String> = match cfg_telnyx_key {
+        Some(k) => vec![k],
+        None => alt_secrets.telnyx_public_keys.clone(),
+    };
+    let vonage_secrets: Vec<String> = match cfg_vonage_secret {
+        Some(s) => vec![s],
+        None => alt_secrets.vonage_signature_secrets.clone(),
+    };
+    let plivo_tokens: Vec<String> = match cfg_plivo_token {
+        Some(t) => vec![t],
+        None => alt_secrets.plivo_auth_tokens.clone(),
+    };
+    let sip_secrets: Vec<String> = match cfg_sip_secret {
+        Some(s) => vec![s],
+        None => alt_secrets.sip_gateway_secrets.clone(),
+    };
+
     let telnyx_sig = header_str(headers, "telnyx-signature-ed25519");
     let telnyx_ts = header_str(headers, "telnyx-timestamp");
-    if (provider_kind == Some(TelephonyProviderKind::Telnyx) || telnyx_sig.is_some())
-        && !telnyx_keys.is_empty()
-    {
-        if telnyx_keys.iter().any(|k| {
-            verify_telnyx_webhook_signature(k, telnyx_ts, telnyx_sig, raw_body, now_epoch_secs)
-        }) {
-            return IncomingCallAuthOutcome::Verified;
-        }
-        if provider_kind == Some(TelephonyProviderKind::Telnyx) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
-    }
-
-    // 2. Check Vonage HS256 Bearer JWT when Authorization header or Vonage provider is active.
     let auth_hdr = header_str(headers, "authorization");
-    if (provider_kind == Some(TelephonyProviderKind::Vonage) || auth_hdr.is_some())
-        && !vonage_secrets.is_empty()
-    {
-        let body_opt = (!raw_body.is_empty()).then_some(raw_body);
-        if vonage_secrets.iter().any(|sec| {
-            verify_vonage_webhook_jwt(auth_hdr, sec, body_opt, now_epoch_secs)
-                || verify_vonage_webhook_jwt(auth_hdr, sec, None, now_epoch_secs)
-        }) {
-            return IncomingCallAuthOutcome::Verified;
-        }
-        if provider_kind == Some(TelephonyProviderKind::Vonage) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
-    }
-
-    // 3. Check Plivo V3 signature when Plivo header or Plivo provider is active.
     let plivo_sig = header_str(headers, "x-plivo-signature-v3");
     let plivo_nonce = header_str(headers, "x-plivo-signature-v3-nonce");
-    if (provider_kind == Some(TelephonyProviderKind::Plivo) || plivo_sig.is_some())
-        && !plivo_tokens.is_empty()
+    let sip_sig = header_str(headers, "x-oneuptime-signature");
+    let body_opt = (!raw_body.is_empty()).then_some(raw_body);
+
+    // When the policy's `provider_config` explicitly binds a provider, authenticate strictly
+    // against that provider only — never accept headers/secrets belonging to another provider
+    // (`A5-T3-05`).
+    if let Some(bound_kind) = provider_kind {
+        return match bound_kind {
+            TelephonyProviderKind::Telnyx => {
+                if telnyx_keys.is_empty() {
+                    IncomingCallAuthOutcome::NotConfigured
+                } else if telnyx_keys.iter().any(|k| {
+                    verify_telnyx_webhook_signature(
+                        k,
+                        telnyx_ts,
+                        telnyx_sig,
+                        raw_body,
+                        now_epoch_secs,
+                    )
+                }) {
+                    IncomingCallAuthOutcome::Verified
+                } else {
+                    IncomingCallAuthOutcome::Forbidden
+                }
+            }
+            TelephonyProviderKind::Vonage => {
+                if vonage_secrets.is_empty() {
+                    IncomingCallAuthOutcome::NotConfigured
+                } else if vonage_secrets
+                    .iter()
+                    .any(|sec| verify_vonage_webhook_jwt(auth_hdr, sec, body_opt, now_epoch_secs))
+                {
+                    IncomingCallAuthOutcome::Verified
+                } else {
+                    IncomingCallAuthOutcome::Forbidden
+                }
+            }
+            TelephonyProviderKind::Plivo => {
+                if plivo_tokens.is_empty() {
+                    IncomingCallAuthOutcome::NotConfigured
+                } else if let (Some(sig), Some(nonce)) = (plivo_sig, plivo_nonce) {
+                    if plivo_tokens.iter().any(|tok| {
+                        urls.iter()
+                            .any(|url| verify_plivo_v3_signature(tok, url, params, nonce, sig))
+                    }) {
+                        IncomingCallAuthOutcome::Verified
+                    } else {
+                        IncomingCallAuthOutcome::Forbidden
+                    }
+                } else {
+                    IncomingCallAuthOutcome::Forbidden
+                }
+            }
+            TelephonyProviderKind::SipVoiceGateway => {
+                if sip_secrets.is_empty() {
+                    IncomingCallAuthOutcome::NotConfigured
+                } else if let (Some(sig), Ok(raw_body_str)) =
+                    (sip_sig, std::str::from_utf8(raw_body))
+                {
+                    if sip_secrets
+                        .iter()
+                        .any(|sec| verify_sip_voice_gateway_signature(raw_body_str, sig, sec))
+                    {
+                        IncomingCallAuthOutcome::Verified
+                    } else {
+                        IncomingCallAuthOutcome::Forbidden
+                    }
+                } else {
+                    IncomingCallAuthOutcome::Forbidden
+                }
+            }
+            TelephonyProviderKind::Twilio => {
+                if twilio_tokens.is_empty() {
+                    IncomingCallAuthOutcome::NotConfigured
+                } else if verify_any_twilio_auth_token(twilio_tokens, headers, urls, params) {
+                    IncomingCallAuthOutcome::Verified
+                } else {
+                    IncomingCallAuthOutcome::Forbidden
+                }
+            }
+            _ => IncomingCallAuthOutcome::Forbidden,
+        };
+    }
+
+    // Unbound legacy policy (no `provider_config` / no `provider_type`): dispatch by header.
+    if telnyx_sig.is_some()
+        && !telnyx_keys.is_empty()
+        && telnyx_keys.iter().any(|k| {
+            verify_telnyx_webhook_signature(k, telnyx_ts, telnyx_sig, raw_body, now_epoch_secs)
+        })
     {
+        return IncomingCallAuthOutcome::Verified;
+    }
+
+    if auth_hdr.is_some()
+        && !vonage_secrets.is_empty()
+        && vonage_secrets
+            .iter()
+            .any(|sec| verify_vonage_webhook_jwt(auth_hdr, sec, body_opt, now_epoch_secs))
+    {
+        return IncomingCallAuthOutcome::Verified;
+    }
+
+    if plivo_sig.is_some() && !plivo_tokens.is_empty() {
         if let (Some(sig), Some(nonce)) = (plivo_sig, plivo_nonce) {
             if plivo_tokens.iter().any(|tok| {
                 urls.iter()
@@ -358,16 +444,9 @@ pub fn verify_incoming_call_webhook(
                 return IncomingCallAuthOutcome::Verified;
             }
         }
-        if provider_kind == Some(TelephonyProviderKind::Plivo) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
     }
 
-    // 4. Check SIP Voice Gateway HMAC signature when header or provider is active.
-    let sip_sig = header_str(headers, "x-oneuptime-signature");
-    if (provider_kind == Some(TelephonyProviderKind::SipVoiceGateway) || sip_sig.is_some())
-        && !sip_secrets.is_empty()
-    {
+    if sip_sig.is_some() && !sip_secrets.is_empty() {
         if let (Some(sig), Ok(raw_body_str)) = (sip_sig, std::str::from_utf8(raw_body)) {
             if sip_secrets
                 .iter()
@@ -376,12 +455,9 @@ pub fn verify_incoming_call_webhook(
                 return IncomingCallAuthOutcome::Verified;
             }
         }
-        if provider_kind == Some(TelephonyProviderKind::SipVoiceGateway) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
     }
 
-    // 5. Default: Twilio HMAC-SHA1 signature.
+    // Default: Twilio HMAC-SHA1 signature.
     if !twilio_tokens.is_empty() {
         if verify_any_twilio_auth_token(twilio_tokens, headers, urls, params) {
             return IncomingCallAuthOutcome::Verified;
@@ -389,8 +465,6 @@ pub fn verify_incoming_call_webhook(
         return IncomingCallAuthOutcome::Forbidden;
     }
 
-    // If any alternative secret was configured for the matched provider but did not verify,
-    // deny rather than claiming misconfiguration.
     if !telnyx_keys.is_empty()
         || !vonage_secrets.is_empty()
         || !plivo_tokens.is_empty()

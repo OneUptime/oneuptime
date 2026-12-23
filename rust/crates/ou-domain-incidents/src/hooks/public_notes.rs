@@ -20,6 +20,11 @@
 //!   team, and refuses deleting the last step of an enabled approval policy.
 
 use super::feeds::extract_relation_ids;
+use super::public_note_approver_changes::{
+    reconcile_waiting_public_note, reconcile_waiting_public_notes_for_step_ids,
+    reconcile_waiting_public_notes_for_steps, PublicNoteApprovalEventType,
+    PublicNoteApproverChange, PublicNoteKind,
+};
 use super::{
     columns, find_rows, id_of, is_set, now_text, object, project_of, refuse, IncidentsHookDeps,
 };
@@ -27,15 +32,16 @@ use async_trait::async_trait;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
-    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::YELLOW_500;
 use ou_model_hooks::note_entries::NoteTable;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use sqlx::PgPool;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -86,11 +92,20 @@ pub(super) fn register(
 ) -> Result<(), HookRegistryError> {
     for spec in PUBLIC_NOTE_SPECS {
         let feeds = deps.feeds();
-        registry.register_additional(spec.table, Arc::new(PublicNoteHooks { spec, feeds }))?;
+        registry.register_additional(
+            spec.table,
+            Arc::new(PublicNoteHooks {
+                spec,
+                feeds,
+                postgres: deps.postgres.clone(),
+            }),
+        )?;
     }
     registry.register_additional(
         "PublicNoteApprovalStep",
-        Arc::new(PublicNoteApprovalStepHooks),
+        Arc::new(PublicNoteApprovalStepHooks {
+            postgres: deps.postgres.clone(),
+        }),
     )?;
     Ok(())
 }
@@ -143,6 +158,7 @@ const PUBLIC_NOTE_SPECS: [PublicNoteSpec; 3] = [
 struct PublicNoteHooks {
     spec: PublicNoteSpec,
     feeds: RecordFeeds,
+    postgres: Option<PgPool>,
 }
 
 #[derive(Debug)]
@@ -437,6 +453,16 @@ impl ModelHooks for PublicNoteHooks {
                 props,
             );
         self.feeds.write(ctx.service, &record, entry).await;
+        if let (Some(pool), Some(kind), Ok(project_id), Ok(note_id)) = (
+            self.postgres
+                .as_ref()
+                .or_else(|| ctx.service.primary_pool()),
+            PublicNoteKind::from_note_table(self.spec.table),
+            Uuid::parse_str(&id_of(&created, "projectId")),
+            Uuid::parse_str(&id_of(&created, "_id")),
+        ) {
+            let _ = reconcile_waiting_public_note(pool, kind, project_id, note_id).await;
+        }
         Ok(created)
     }
 
@@ -713,10 +739,17 @@ impl ModelHooks for PublicNoteHooks {
 }
 
 // ============================================================================
-// PublicNoteApprovalStep Hooks (`PublicNoteApprovalStepService`, `#14406` F1)
+// PublicNoteApprovalStep Hooks (`PublicNoteApprovalStepService`, `#14406` F1, `A5-T2-14`)
 // ============================================================================
 
-struct PublicNoteApprovalStepHooks;
+struct PublicNoteApprovalStepHooks {
+    postgres: Option<PgPool>,
+}
+
+#[derive(Debug, Clone)]
+struct DeletedApprovalStepChanges {
+    changes: Vec<PublicNoteApproverChange>,
+}
 
 fn approval_switch_for_event_type(event_type: &str) -> Option<&'static str> {
     match event_type {
@@ -724,6 +757,24 @@ fn approval_switch_for_event_type(event_type: &str) -> Option<&'static str> {
         "ScheduledMaintenance" => Some("requireApprovalForScheduledMaintenancePublicNotes"),
         _ => None,
     }
+}
+
+fn collect_step_changes(rows: &[PgRow]) -> Vec<PublicNoteApproverChange> {
+    let unique: BTreeSet<PublicNoteApproverChange> = rows
+        .iter()
+        .filter_map(|step| {
+            let project_id = Uuid::parse_str(&id_of(step, "projectId")).ok()?;
+            let event_type = step
+                .get("eventType")
+                .and_then(Value::as_str)
+                .and_then(PublicNoteApprovalEventType::parse)?;
+            Some(PublicNoteApproverChange {
+                project_id,
+                event_type,
+            })
+        })
+        .collect();
+    unique.into_iter().collect()
 }
 
 #[async_trait]
@@ -749,6 +800,44 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
             return refuse(APPROVAL_STEP_NEEDS_APPROVER_MESSAGE);
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(pool) = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            let project_id = project_of(&created, on_create.create_by.props.tenant_id.as_deref())
+                .or_else(|| {
+                    project_of(
+                        &on_create.create_by.data,
+                        on_create.create_by.props.tenant_id.as_deref(),
+                    )
+                })
+                .and_then(|s| Uuid::parse_str(&s).ok());
+            let event_type = created
+                .get("eventType")
+                .or_else(|| on_create.create_by.data.get("eventType"))
+                .and_then(Value::as_str)
+                .and_then(PublicNoteApprovalEventType::parse);
+            if let (Some(project_id), Some(event_type)) = (project_id, event_type) {
+                let _ = reconcile_waiting_public_notes_for_steps(
+                    pool,
+                    &[PublicNoteApproverChange {
+                        project_id,
+                        event_type,
+                    }],
+                )
+                .await;
+            }
+        }
+        Ok(created)
     }
 
     async fn on_before_update(
@@ -784,6 +873,63 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
             }
         }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+        if let Some(pool) = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            let _ = reconcile_waiting_public_notes_for_step_ids(pool, updated_ids).await;
+        }
+        Ok(())
+    }
+
+    async fn on_move_in_list_success(
+        &self,
+        ctx: HookContext<'_>,
+        row: &PgRow,
+        changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if changed_rows.is_empty() {
+            return Ok(());
+        }
+        let Some(pool) = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        else {
+            return Ok(());
+        };
+        let project_id =
+            project_of(row, props.tenant_id.as_deref()).and_then(|s| Uuid::parse_str(&s).ok());
+        let event_type = row
+            .get("eventType")
+            .and_then(Value::as_str)
+            .and_then(PublicNoteApprovalEventType::parse);
+        if let (Some(project_id), Some(event_type)) = (project_id, event_type) {
+            let _ = reconcile_waiting_public_notes_for_steps(
+                pool,
+                &[PublicNoteApproverChange {
+                    project_id,
+                    event_type,
+                }],
+            )
+            .await;
+        } else if let Ok(step_id) = Uuid::parse_str(&id_of(row, "_id")) {
+            let _ = reconcile_waiting_public_notes_for_step_ids(pool, &[step_id]).await;
+        }
+        Ok(())
     }
 
     async fn on_before_delete(
@@ -848,6 +994,35 @@ impl ModelHooks for PublicNoteApprovalStepHooks {
                 return refuse(LAST_APPROVAL_STEP_WHILE_ON_MESSAGE);
             }
         }
-        Ok(OnDelete::new(delete_by))
+        let changes = collect_step_changes(&deleting);
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(DeletedApprovalStepChanges { changes }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carried) = on_delete.carry_forward.take::<DeletedApprovalStepChanges>() else {
+            return Ok(());
+        };
+        if carried.changes.is_empty() {
+            return Ok(());
+        }
+        if let Some(pool) = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            let _ = reconcile_waiting_public_notes_for_steps(pool, &carried.changes).await;
+        }
+        Ok(())
     }
 }

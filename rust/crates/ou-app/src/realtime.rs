@@ -22,7 +22,7 @@ use ou_auth::session_length::{
     SessionLengths as AuthSessionLengths,
 };
 use ou_base_api::PgAuthResolver;
-use ou_cache::CacheError;
+use ou_cache::{CacheBackend, CacheError};
 use ou_db_pg::{InteractionProps, SqlxPgExecutor};
 use ou_realtime::{
     AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, PgPostmortemDocumentStore,
@@ -163,11 +163,15 @@ pub async fn router_with_session_lengths(
         )));
     let mut builder =
         RealtimeServerBuilder::new(Arc::new(provider), Arc::new(postmortem_store), bus);
-    // The connections it refuses and takes, where OneUptime Health reads them (#12776).
+    // The connections it refuses and takes, where OneUptime Health reads them (#12776),
+    // and the shared session cache so HTTP long-polling survives rolling deploys across replicas.
     if let Some(valkey) = &composition.datastores.cache {
         let counts = Arc::new(RealtimeConnectionCounts::new(Arc::clone(valkey)));
         counts.register();
-        builder = builder.connection_counts(counts);
+        let session_cache: Arc<dyn CacheBackend> = Arc::clone(valkey) as Arc<dyn CacheBackend>;
+        builder = builder
+            .connection_counts(counts)
+            .session_cache(session_cache);
     }
     let server = builder.start().await.map_err(unheard)?;
     Ok(server.router())

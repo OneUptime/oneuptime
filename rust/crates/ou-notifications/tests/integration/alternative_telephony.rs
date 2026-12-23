@@ -940,13 +940,19 @@ async fn default_dispatcher_blocks_ssrf_telephony_base_urls() -> TestResult {
             );
         }
     }
-    // SIP Voice Gateway allows RFC1918 private networks (e.g., internal Docker/K8s
-    // `http://sip-voice-gateway:3500`), while STILL blocking loopback, cloud metadata, and file://.
+    // SIP Voice Gateway MUST inherit `self.ssrf_policy` (A5-T3-02): under the default policy
+    // (`allow_private_networks = false`), RFC-1918, CGNAT, ULA, loopback, metadata, and file://
+    // targets are ALL blocked.
     for blocked in [
         server.base.as_str(),
         "http://localhost:8080",
         "http://127.0.0.1:9999",
         "http://[::1]:8080",
+        "http://10.0.0.1:3500",
+        "http://172.16.0.1:3500",
+        "http://192.168.1.1:3500",
+        "http://100.64.0.1:3500",
+        "http://[fd00::1]:3500",
         "http://169.254.169.254/latest/meta-data/",
         "http://metadata.google.internal/computeMetadata/v1/",
         "file:///etc/passwd",

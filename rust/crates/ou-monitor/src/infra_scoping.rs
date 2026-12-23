@@ -34,7 +34,7 @@ const MAX_FINISHED_POD_UIDS: usize = 5_000;
 /// Maximum absent hosts / fleet entities / IoT devices injected per check.
 const MAX_ABSENT_SERIES: usize = 500;
 /// Maximum baseline lookback window in days.
-const MAX_ANOMALY_WINDOW_DAYS: i64 = 90;
+pub(crate) const MAX_ANOMALY_WINDOW_DAYS: i64 = 90;
 
 /// Effective ClickHouse WHERE clauses and metadata resolved for a metric-backed monitor step.
 #[derive(Debug, Clone, Default)]
@@ -1398,11 +1398,14 @@ pub fn step_anomaly_window_days(step: &Map<String, Value>) -> Option<i64> {
                     let ft = f.get("filterType").and_then(Value::as_str).unwrap_or("");
                     if matches!(ft, "Anomalously High" | "Anomalously Low" | "Anomalous") {
                         let days = f
-                            .pointer("/anomalyOptions/windowDays")
+                            .pointer("/metricMonitorOptions/anomalyDetection/windowDays")
+                            .or_else(|| f.pointer("/anomalyOptions/windowDays"))
                             .or_else(|| {
                                 f.pointer("/metricMonitorOptions/anomalyOptions/windowDays")
                             })
-                            .and_then(Value::as_i64)
+                            .and_then(|v| {
+                                v.as_i64().or_else(|| v.as_f64().map(|n| n.round() as i64))
+                            })
                             .unwrap_or(14)
                             .clamp(1, MAX_ANOMALY_WINDOW_DAYS);
                         max_days = Some(max_days.map_or(days, |prev| prev.max(days)));

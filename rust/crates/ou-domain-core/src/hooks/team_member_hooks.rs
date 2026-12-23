@@ -25,12 +25,38 @@ pub(super) fn may_send_invitation_email(create_by: &CreateBy) -> bool {
 /// - Refreshes cached user permissions via [`PermissionRefreshRelay`] on create,
 ///   update, and delete, and seeds all 55 default `UserNotificationSetting` rows
 ///   when a membership is created already accepted or transitions to accepted (#14336).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TeamMemberHooks {
     pub(super) billing_enabled: Option<bool>,
     pub(super) permissions: PermissionRefreshRelay,
     pub(super) mail_service: Option<Arc<MailService>>,
     pub(super) message_limits: Option<Arc<MessageLimits>>,
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) hook_cache: Option<Arc<dyn HookCache>>,
+    pub(super) enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+    pub(super) public_note_approver_reconciler: Option<PublicNoteApproverReconcilerRelay>,
+    pub(super) schedule_roster_refresher: Option<ScheduleRosterRefresherRelay>,
+}
+
+impl std::fmt::Debug for TeamMemberHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TeamMemberHooks")
+            .field("billing_enabled", &self.billing_enabled)
+            .field("has_mail_service", &self.mail_service.is_some())
+            .field("has_message_limits", &self.message_limits.is_some())
+            .field("has_cache", &self.cache.is_some())
+            .field("has_hook_cache", &self.hook_cache.is_some())
+            .field(
+                "has_enterprise_features",
+                &self.enterprise_features.is_some(),
+            )
+            .field(
+                "public_note_approver_reconciler",
+                &self.public_note_approver_reconciler,
+            )
+            .field("schedule_roster_refresher", &self.schedule_roster_refresher)
+            .finish()
+    }
 }
 
 impl TeamMemberHooks {
@@ -38,9 +64,7 @@ impl TeamMemberHooks {
     pub fn with_billing_enabled(billing_enabled: bool) -> Self {
         Self {
             billing_enabled: Some(billing_enabled),
-            permissions: PermissionRefreshRelay::new(),
-            mail_service: None,
-            message_limits: None,
+            ..Self::default()
         }
     }
 
@@ -63,6 +87,54 @@ impl TeamMemberHooks {
     pub fn with_message_limits(mut self, message_limits: Arc<MessageLimits>) -> Self {
         self.message_limits = Some(message_limits);
         self
+    }
+
+    /// Attaches a [`CacheBackend`] for purging calendar feed & on-duty policy caches
+    /// during `leave_project` (`A5-T2-07`).
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Attaches a [`HookCache`] (cache + lock + pubsub) for `leave_project` (`A5-T2-07`).
+    pub fn with_hook_cache(mut self, hook_cache: Arc<dyn HookCache>) -> Self {
+        self.hook_cache = Some(hook_cache);
+        self
+    }
+
+    /// Attaches [`EnterpriseFeatures`] so SCIM Push Groups guards check `is_feature_active("scim")`
+    /// (`A5-T5-04`).
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = Some(features);
+        self
+    }
+
+    /// Attaches a [`PublicNoteApproverReconcilerRelay`] invoked when accepted team memberships
+    /// change (`A5-T2-14`).
+    pub fn with_public_note_approver_reconciler(
+        mut self,
+        reconciler: PublicNoteApproverReconcilerRelay,
+    ) -> Self {
+        self.public_note_approver_reconciler = Some(reconciler);
+        self
+    }
+
+    /// Attaches a [`ScheduleRosterRefresherRelay`] invoked by `leave_project` (`A5-T2-07`).
+    pub fn with_schedule_roster_refresher(
+        mut self,
+        refresher: ScheduleRosterRefresherRelay,
+    ) -> Self {
+        self.schedule_roster_refresher = Some(refresher);
+        self
+    }
+
+    async fn reconcile_public_note_approvers(&self, project_ids: &[Uuid]) {
+        if project_ids.is_empty() {
+            return;
+        }
+        if let Some(reconciler) = &self.public_note_approver_reconciler {
+            reconciler.after_team_members_changed(project_ids).await;
+        }
     }
 }
 
@@ -133,8 +205,11 @@ pub(crate) fn build_hook_mail_service(
 }
 
 pub(super) struct TeamMemberUpdateCarry {
-    pub(super) rows: Vec<(String, String, String)>, // (row_id, project_id, user_id)
+    /// `(row_id, project_id, user_id, was_accepted)`
+    pub(super) rows: Vec<(String, String, String, bool)>,
     pub(super) became_accepted: bool,
+    pub(super) became_unaccepted: bool,
+    pub(super) team_changed: bool,
 }
 
 pub(super) struct DeletedTeamMemberSnapshot {
@@ -329,7 +404,9 @@ impl ModelHooks for TeamMemberHooks {
         // manages team membership for the project.
         if !create_by.props.is_root {
             if let Some(ref project) = project_id {
-                if is_scim_push_groups_enabled(&ctx, project).await? {
+                if is_scim_push_groups_enabled(&ctx, project, self.enterprise_features.as_deref())
+                    .await?
+                {
                     return Err(DbError::BadData(
                         SCIM_PUSH_GROUPS_INVITE_MESSAGE.to_string(),
                     ));
@@ -630,6 +707,9 @@ impl ModelHooks for TeamMemberHooks {
                     );
                 }
                 open_on_call_time_logs_of_member(&ctx, project_id, user_id).await;
+                if let Ok(pid) = Uuid::parse_str(project_id.trim()) {
+                    self.reconcile_public_note_approvers(&[pid]).await;
+                }
             }
         }
 
@@ -830,25 +910,32 @@ impl ModelHooks for TeamMemberHooks {
             check_acceptance_change(ctx, &mut update_by, accepts).await?;
         }
         let became_accepted = accepts == Some(true);
-        let affects_permissions = update_by.data.contains_key("hasAcceptedInvitation")
-            || update_by.data.contains_key("teamId")
-            || update_by.data.contains_key("team");
+        let became_unaccepted = accepts == Some(false);
+        let team_changed =
+            update_by.data.contains_key("teamId") || update_by.data.contains_key("team");
+        let affects_permissions =
+            update_by.data.contains_key("hasAcceptedInvitation") || team_changed;
         if became_accepted || affects_permissions {
             let mut select = Map::new();
             select.insert("_id".to_string(), Value::Bool(true));
             select.insert("projectId".to_string(), Value::Bool(true));
             select.insert("userId".to_string(), Value::Bool(true));
+            select.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
             let matched = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            let rows: Vec<(String, String, String)> = matched
+            let rows: Vec<(String, String, String, bool)> = matched
                 .iter()
                 .filter_map(|row| {
                     let row_id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
                     let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
                     let user_id = row.get("userId").and_then(ou_db_pg::relation_id::read)?;
-                    Some((row_id, project_id, user_id))
+                    let was_accepted = row
+                        .get("hasAcceptedInvitation")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    Some((row_id, project_id, user_id, was_accepted))
                 })
                 .collect();
             if !rows.is_empty() {
@@ -857,6 +944,8 @@ impl ModelHooks for TeamMemberHooks {
                     CarryForward::new(TeamMemberUpdateCarry {
                         rows,
                         became_accepted,
+                        became_unaccepted,
+                        team_changed,
                     }),
                 ));
             }
@@ -881,9 +970,21 @@ impl ModelHooks for TeamMemberHooks {
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
         let mut seen: HashSet<(String, String)> = HashSet::new();
-        for (row_id, project_id, user_id) in carry.rows {
+        let mut approver_change_projects: Vec<Uuid> = Vec::new();
+        let mut seen_approver_projects: HashSet<Uuid> = HashSet::new();
+        for (row_id, project_id, user_id, was_accepted) in carry.rows {
             if !updated_set.contains(&row_id.to_ascii_lowercase()) {
                 continue;
+            }
+            let eligibility_changed = (carry.became_accepted && !was_accepted)
+                || (carry.became_unaccepted && was_accepted)
+                || (carry.team_changed && (was_accepted || carry.became_accepted));
+            if eligibility_changed {
+                if let Ok(pid) = Uuid::parse_str(project_id.trim()) {
+                    if seen_approver_projects.insert(pid) {
+                        approver_change_projects.push(pid);
+                    }
+                }
             }
             let key = (
                 project_id.to_ascii_lowercase(),
@@ -925,6 +1026,8 @@ impl ModelHooks for TeamMemberHooks {
                 open_on_call_time_logs_of_member(&ctx, &project_id, &user_id).await;
             }
         }
+        self.reconcile_public_note_approvers(&approver_change_projects)
+            .await;
         Ok(())
     }
 
@@ -971,7 +1074,12 @@ impl ModelHooks for TeamMemberHooks {
             for snap in &snapshots {
                 let key = snap.project_id.to_ascii_lowercase();
                 if let Entry::Vacant(entry) = scim_cache.entry(key) {
-                    let enabled = is_scim_push_groups_enabled(&ctx, &snap.project_id).await?;
+                    let enabled = is_scim_push_groups_enabled(
+                        &ctx,
+                        &snap.project_id,
+                        self.enterprise_features.as_deref(),
+                    )
+                    .await?;
                     entry.insert(enabled);
                     project_ids.push(snap.project_id.clone());
                 }
@@ -1074,15 +1182,36 @@ impl ModelHooks for TeamMemberHooks {
                     );
                 }
                 if let Some(pool) = ctx.service.primary_pool() {
-                    crate::project_defaults::leave_project(
+                    crate::project_defaults::leave_project_with_deps(
                         pool,
                         &item.user_id,
                         &item.project_id,
                         accepted_keys.contains(&key),
+                        crate::project_defaults::LeaveProjectDeps {
+                            service: Some(ctx.service),
+                            cache: self.cache.as_deref(),
+                            hook_cache: self.hook_cache.as_deref(),
+                            schedule_roster_refresher: self.schedule_roster_refresher.as_ref(),
+                        },
                     )
                     .await;
                 }
             }
+
+            let mut approver_projects: Vec<Uuid> = Vec::new();
+            let mut seen_approver_projects: HashSet<Uuid> = HashSet::new();
+            for item in &removed {
+                if !item.has_accepted_invitation {
+                    continue;
+                }
+                if let Ok(pid) = Uuid::parse_str(item.project_id.trim()) {
+                    if seen_approver_projects.insert(pid) {
+                        approver_projects.push(pid);
+                    }
+                }
+            }
+            self.reconcile_public_note_approvers(&approver_projects)
+                .await;
         }
         Ok(())
     }
@@ -1354,11 +1483,22 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
     }
 }
 
-/// Returns true when `project_id` has an active `ProjectSCIM` row with `enablePushGroups = true`.
+/// Returns true when SCIM is active and `project_id` has an active `ProjectSCIM` row with
+/// `enablePushGroups = true` (`EditionEnforcement.isScimPushGroupsActive`, `A5-T5-04`).
 pub(super) async fn is_scim_push_groups_enabled(
     ctx: &HookContext<'_>,
     project_id: &str,
+    enterprise_features: Option<&dyn EnterpriseFeatures>,
 ) -> Result<bool, DbError> {
+    if let Some(features) = enterprise_features {
+        if !features.is_feature_active("scim") {
+            return Ok(false);
+        }
+    } else if let Some(gate) = ctx.service.rbac().edition_gate.as_deref() {
+        if gate.check_table_write("ProjectSCIM").is_err() {
+            return Ok(false);
+        }
+    }
     let Some(scim_table) = find_table("ProjectSCIM") else {
         return Ok(false);
     };

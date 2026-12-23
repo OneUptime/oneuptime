@@ -1704,79 +1704,23 @@ pub(super) async fn vercel_log_drain_ingest(
         ));
     }
 
-    let text = String::from_utf8_lossy(&decoded);
-    let trimmed = text.trim();
-    let entries: Vec<Value> = if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<Value>>(trimmed).map_err(|_| {
-            json_refusal(
-                StatusCode::BAD_REQUEST,
-                "Malformed Vercel JSON array payload.",
-            )
-        })?
-    } else {
-        let mut out = Vec::new();
-        for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let v: Value = serde_json::from_str(line).map_err(|_| {
-                json_refusal(
-                    StatusCode::BAD_REQUEST,
-                    "Malformed Vercel NDJSON log entry.",
-                )
-            })?;
-            out.push(v);
-        }
-        out
-    };
+    let entries = parse_vercel_log_body(&decoded);
+    let total = entries.len();
+    if entries.is_empty() {
+        return Ok((StatusCode::OK, Json(json!({ "ingested": 0 }))).into_response());
+    }
 
     let now_ns = datetime_to_unix_nano(Utc::now());
-    let mut grouped: BTreeMap<String, Vec<OtlpLogRecord>> = BTreeMap::new();
-    let total = entries.len();
-    for entry in entries {
-        let project_name = entry
-            .get("projectName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string();
-        let (svc_from_rec, _, mut rec) = fluent_record_to_otlp_log(entry, now_ns);
-        rec.attributes.push(kv_str("vercel.log_drain", "true"));
-        let svc = if !project_name.is_empty() {
-            project_name
-        } else {
-            svc_from_rec
-        };
-        grouped.entry(svc).or_default().push(rec);
-    }
-
-    let resource_logs: Vec<ResourceLogs> = grouped
-        .into_iter()
-        .map(|(svc, log_records)| ResourceLogs {
-            resource: (!svc.is_empty()).then_some(OtlpResource {
-                attributes: vec![kv_str("service.name", svc)],
-                dropped_attributes_count: 0,
-            }),
-            scope_logs: vec![ScopeLogs {
-                scope: Some(InstrumentationScope {
-                    name: "oneuptime-vercel-log-drain".to_string(),
-                    ..InstrumentationScope::default()
-                }),
-                log_records,
-                schema_url: String::new(),
-            }],
-            schema_url: String::new(),
-        })
-        .collect();
-    if !resource_logs.is_empty() {
-        let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(
-            &state,
-            &policy,
-            &headers,
-            &req,
-            decoded.len() as u64,
-            OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
-        )
-        .await?;
-    }
+    let req = vercel_log_drain_to_otlp(&entries, now_ns);
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        &req,
+        decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
+    )
+    .await?;
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }

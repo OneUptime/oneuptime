@@ -198,6 +198,7 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
 
     // Exercise describe_custom_fields through find_workflow_components on incident-create-one

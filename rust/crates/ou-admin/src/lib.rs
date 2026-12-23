@@ -156,6 +156,9 @@ pub struct AdminState {
     pub custom_domain_allowed: CustomDomainAllowedState,
     /// OneUptime Health's answer.
     pub status_health: Arc<StatusHealthReader>,
+    /// Whether `status_health` is backed by [`Self::health_evaluator`] and should stay in sync
+    /// whenever health sources or settings are attached after [`Self::with_pg_installation_health`].
+    use_pg_installation_health: bool,
     /// The cluster key the ingress's route takes.
     pub cluster_key: Arc<ClusterKeyAuthorization>,
     postgres: Option<PgPool>,
@@ -483,6 +486,7 @@ impl AdminState {
                 Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
                 Arc::clone(&clock),
             )),
+            use_pg_installation_health: false,
             cluster_key: services.cluster_key,
             postgres: None,
             read_replica: None,
@@ -536,6 +540,7 @@ impl AdminState {
         let version = version.trim();
         if !version.is_empty() {
             self.app_version = Arc::from(version);
+            self.refresh_pg_status_health();
         }
         self
     }
@@ -549,6 +554,7 @@ impl AdminState {
     /// installed, its edition, and the settings its answer reports (#14399).
     pub fn with_health_settings(mut self, settings: HealthSettings) -> Self {
         self.health_settings = settings;
+        self.refresh_pg_status_health();
         self
     }
 
@@ -591,6 +597,7 @@ impl AdminState {
         jobs: Arc<dyn scheduled_jobs::ScheduledJobsSource>,
     ) -> Self {
         self.scheduled_jobs = Some(jobs);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -603,6 +610,7 @@ impl AdminState {
     /// release is said in the catalogue's words.
     pub fn with_update_source(mut self, updates: Arc<dyn update_available::UpdateSource>) -> Self {
         self.updates = Some(updates);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -614,6 +622,7 @@ impl AdminState {
         license: Arc<dyn enterprise_license::LicenseSource>,
     ) -> Self {
         self.license = Some(license);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -622,6 +631,7 @@ impl AdminState {
     /// the Community Edition.
     pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
         self.enterprise_features = features;
+        self.refresh_pg_status_health();
         self
     }
 
@@ -632,6 +642,7 @@ impl AdminState {
         channels: Arc<dyn extended_channels::ExtendedChannelSource>,
     ) -> Self {
         self.extended_channels = Some(channels);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -642,6 +653,7 @@ impl AdminState {
         apps: Arc<dyn workspace_apps::WorkspaceAppSource>,
     ) -> Self {
         self.workspace_apps = Some(apps);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -653,6 +665,7 @@ impl AdminState {
         setup: Arc<dyn server_setup::ServerSetupSource>,
     ) -> Self {
         self.server_setup = Some(setup);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -664,6 +677,7 @@ impl AdminState {
         source: Arc<dyn global_probes_behind::DevicePollCapacitySource>,
     ) -> Self {
         self.device_poll_capacity = Some(source);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -680,6 +694,7 @@ impl AdminState {
         keys: process_registry::ProcessRegistryKeys,
     ) -> Self {
         self.process_registry_keys = keys;
+        self.refresh_pg_status_health();
         self
     }
 
@@ -694,6 +709,7 @@ impl AdminState {
     /// fix is the migrate Job's, and "Run the migrations again" is refused.
     pub fn with_migrations_runner(mut self, runner: MigrationsRunner) -> Self {
         self.migrations_runner = Some(runner);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -728,6 +744,7 @@ impl AdminState {
     /// Attaches a ClickHouse client for live connectivity and disk-usage health checks.
     pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
         self.clickhouse = Some(clickhouse);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -737,6 +754,7 @@ impl AdminState {
         self.network_check = self.network_check.with_cache(Arc::clone(&cache));
         self.address_check = self.address_check.with_cache(Arc::clone(&cache));
         self.cache = Some(cache);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -747,7 +765,7 @@ impl AdminState {
             .iter()
             .any(|r| r.name == "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT" && r.value.is_some());
         self.telemetry_ingestion_disabled = snapshot.rows.iter().any(|r| {
-            r.name == "DISABLE_TELEMETRY"
+            r.name == "DISABLE_TELEMETRY_INGESTION"
                 && r.value
                     .as_deref()
                     .is_some_and(|v| v.eq_ignore_ascii_case("true"))
@@ -767,6 +785,7 @@ impl AdminState {
         mut self,
         findings: Arc<dyn InstallationHealthFindings>,
     ) -> Self {
+        self.use_pg_installation_health = false;
         self.status_health = Arc::new(StatusHealthReader::new(
             Some(findings),
             Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
@@ -780,6 +799,7 @@ impl AdminState {
     /// can report external heartbeat status safely.
     pub fn with_self_heartbeat_url(mut self, url: Option<&str>) -> Self {
         self.self_heartbeat_host = url.and_then(parse_self_heartbeat_host);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -790,6 +810,7 @@ impl AdminState {
         S: Into<String>,
     {
         self.monitored_queues = queues.into_iter().map(Into::into).collect();
+        self.refresh_pg_status_health();
         self
     }
 
@@ -802,19 +823,30 @@ impl AdminState {
     /// Valkey, and `thresholds`) for BOTH `GET /status/health` and `GET /api/admin/health`.
     pub fn with_pg_installation_health(mut self, thresholds: HealthThresholds) -> Self {
         self.health_thresholds = thresholds;
-        if let Some(evaluator) = self.health_evaluator() {
-            self.status_health = Arc::new(StatusHealthReader::new(
-                Some(Arc::new(evaluator)),
-                Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
-                Arc::clone(&self.clock),
-            ));
-        }
+        self.use_pg_installation_health = true;
+        self.refresh_pg_status_health();
         self
+    }
+
+    /// Rebuilds [`Self::status_health`] from the current [`Self::health_evaluator`] whenever
+    /// PostgreSQL installation health is enabled, ensuring health sources attached in any order
+    /// stay reflected in `GET /status/health`.
+    fn refresh_pg_status_health(&mut self) {
+        if self.use_pg_installation_health {
+            if let Some(evaluator) = self.health_evaluator() {
+                self.status_health = Arc::new(StatusHealthReader::new(
+                    Some(Arc::new(evaluator)),
+                    Duration::from_millis(STATUS_HEALTH_TIMEOUT_MS),
+                    Arc::clone(&self.clock),
+                ));
+            }
+        }
     }
 
     /// Overrides the Valkey key read by `GET /metrics/probe-scheduling` (for isolated tests).
     pub fn with_probe_scheduling_cache_key(mut self, key: impl Into<String>) -> Self {
         self.probe_scheduling_key = Arc::from(key.into());
+        self.refresh_pg_status_health();
         self
     }
 
@@ -844,6 +876,7 @@ impl AdminState {
     /// answers, and where the reads it could serve went.
     pub fn with_read_replica(mut self, replica: Option<ReplicaReads>) -> Self {
         self.read_replica = replica;
+        self.refresh_pg_status_health();
         self
     }
 
@@ -916,6 +949,7 @@ impl AdminState {
     /// Keeps the last Network check under `key`: a test's own.
     pub fn with_network_check_key(mut self, key: &str) -> Self {
         self.network_check = self.network_check.with_key(key);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -942,6 +976,7 @@ impl AdminState {
     /// Keeps the last address check under `key`: a test's own.
     pub fn with_address_check_key(mut self, key: &str) -> Self {
         self.address_check = self.address_check.with_key(key);
+        self.refresh_pg_status_health();
         self
     }
 
@@ -1036,7 +1071,8 @@ impl AdminState {
     pub(crate) fn telemetry_flags(&self) -> (bool, bool) {
         (
             self.telemetry_env_endpoint_set,
-            self.telemetry_ingestion_disabled,
+            self.telemetry_ingestion_disabled
+                || self.health_settings.is_telemetry_ingestion_stopped,
         )
     }
 }
@@ -1055,7 +1091,8 @@ async fn require_cluster_key(
 }
 
 /// The routes, at the paths the Node app serves them.
-pub fn build_admin_router(state: AdminState) -> Router {
+pub fn build_admin_router(mut state: AdminState) -> Router {
+    state.refresh_pg_status_health();
     let cluster_key_only = Router::new()
         .route(
             "/api/ingress/certificates",

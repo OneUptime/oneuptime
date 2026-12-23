@@ -25,8 +25,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Router;
 use ou_ai::AiService;
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
+use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::InteractionProps;
 use ou_domain_core::saas_analytics::SaasAnalytics;
@@ -57,52 +59,86 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::database::AppDatabase;
+use crate::datastores::Datastores;
+use crate::edition::Edition;
 use crate::features::{Context, WiredParts};
 use crate::keys;
+
+/// The Twilio accounts a request to OneUptime's Twilio webhooks may be signed with, built from
+/// explicit parts so both API routes and worker bootstrap share one construction path.
+pub(crate) fn twilio_accounts_from_parts(
+    datastores: &Datastores,
+    env: &EnvSource,
+    env_names: &[String],
+) -> Arc<PgTwilioAccounts> {
+    Arc::new(PgTwilioAccounts::new(
+        datastores.postgres.clone(),
+        keys::encryption_secret(env),
+        env.previous_encryption_secret(),
+        ServerTwilioEnvironment::from_vars(crate::env_vars(env, env_names)),
+    ))
+}
 
 /// The Twilio accounts a request to OneUptime's Twilio webhooks may be signed with: the
 /// projects' Twilio configs and the server's own (`GLOBAL_TWILIO_`, else the saved one), their
 /// auth tokens read with the installation's encryption secret. The on-call keypad and the SMS
 /// and call status callbacks are checked against them.
 pub(crate) fn twilio_accounts(context: &Context<'_>) -> Arc<PgTwilioAccounts> {
-    Arc::new(PgTwilioAccounts::new(
-        context.datastores.postgres.clone(),
-        keys::encryption_secret(context.env),
-        context.env.previous_encryption_secret(),
-        ServerTwilioEnvironment::from_vars(crate::env_vars(context.env, context.env_names)),
-    ))
+    twilio_accounts_from_parts(context.datastores, context.env, context.env_names)
 }
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 const EXPO_PUSH_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
 
-/// The routes on `context`'s PostgreSQL, telling callers apart with `auth`
-/// and signing their links with the installation's key: Twilio's requests
-/// are checked against the projects' Twilio accounts and the server's own
-/// (`GLOBAL_TWILIO_`), at the address the server is reached at. Says too what
-/// the state was built with ([`IncidentsDomainState::wiring`]).
-pub fn router(
-    context: &Context<'_>,
-    auth: Arc<dyn AuthResolver>,
-    ai_service: Arc<AiService>,
-) -> Result<(Router, WiredParts, Arc<dyn McpAiOutcomes>), DomainError> {
-    let pool = context.datastores.postgres.clone();
-    let secret = keys::encryption_secret(context.env);
-    let previous = context.env.previous_encryption_secret();
-    let twilio_accounts = twilio_accounts(context);
+/// Inputs for building [`IncidentsDomainState`] and populating `AppDatabase`'s incident relays
+/// (`schedule_change_teller`, `on_call_run_feed`, `undelivered_levels`, `keypad_answers`,
+/// `call_transcripts`) and `ou_ai::incidents_tool_reads`.
+pub(crate) struct IncidentsStateParts<'a> {
+    pub(crate) config: &'a AppConfig,
+    pub(crate) env: &'a EnvSource,
+    pub(crate) env_names: &'a [String],
+    pub(crate) datastores: &'a Datastores,
+    pub(crate) database: &'a AppDatabase,
+    pub(crate) edition: &'a Edition,
+    pub(crate) signing_key: &'a TokenSigningKey,
+    pub(crate) auth: Arc<dyn AuthResolver>,
+    pub(crate) ai_service: Arc<AiService>,
+}
+
+/// Builds [`IncidentsDomainState`], fills `AppDatabase`'s incident relays, and installs
+/// `ou_ai::incidents_tool_reads` (`get_setup_health`, `who_is_told`).
+pub(crate) fn build_state_from_parts(
+    parts: IncidentsStateParts<'_>,
+) -> Result<Arc<IncidentsDomainState>, DomainError> {
+    let IncidentsStateParts {
+        config,
+        env,
+        env_names,
+        datastores,
+        database,
+        edition,
+        signing_key,
+        auth,
+        ai_service,
+    } = parts;
+    let pool = datastores.postgres.clone();
+    let secret = keys::encryption_secret(env);
+    let previous = env.previous_encryption_secret();
+    let twilio_accounts = twilio_accounts_from_parts(datastores, env, env_names);
     let mail = Arc::new(crate::mail::mail_service(
-        context.config,
-        context.env,
-        context.database,
-        Some(context.datastores.cache_backend()),
+        config,
+        env,
+        database,
+        Some(datastores.cache_backend()),
     ));
     // Which Enterprise features work now: a page or a notification reaches a custom channel only
     // while custom channels are active.
     let enterprise_features = crate::licensing::server_features(
-        context.edition.is_enterprise(),
-        crate::billing_enabled(context.env),
-        context.database.licensing(),
+        edition.is_enterprise(),
+        crate::billing_enabled(env),
+        database.licensing(),
     );
     let setup_health_features = Arc::clone(&enterprise_features);
     // How a save of a schedule's layers and a write of a user override tell the people they
@@ -115,26 +151,26 @@ pub fn router(
                 ChannelDispatcher::new(
                     pool.clone(),
                     Some(Arc::clone(&mail)),
-                    context.env,
-                    crate::billing_enabled(context.env),
-                    context.config.base_url(),
+                    env,
+                    crate::billing_enabled(env),
+                    config.base_url(),
                 )
-                .with_cache(context.datastores.cache_backend())
+                .with_cache(datastores.cache_backend())
                 .with_enterprise_features(Arc::clone(&enterprise_features))
-                .with_milestones(context.database.milestones()),
+                .with_milestones(database.milestones()),
             ),
-            Semaphore::from_backend(context.datastores.cache.as_deref()),
+            Semaphore::from_backend(datastores.cache.as_deref()),
             PolicyChannels {
-                service: context.database.service(),
-                workspaces: Arc::new(context.database.workspace_messaging()),
-                dashboard_url: DashboardUrl::from_env(context.env),
+                service: database.service(),
+                workspaces: Arc::new(database.workspace_messaging()),
+                dashboard_url: DashboardUrl::from_env(env),
             },
         )
-        .with_user_groups(Arc::new(crate::platform::workspace_user_groups(context))),
+        .with_user_groups(Arc::new(crate::platform::workspace_user_groups_from_parts(
+            datastores, database, env, edition,
+        ))),
     );
-    context
-        .database
-        .set_schedule_change_teller(Arc::clone(&schedule_change_teller));
+    database.set_schedule_change_teller(Arc::clone(&schedule_change_teller));
     let mut dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(mail),
@@ -142,12 +178,12 @@ pub fn router(
         secret.clone(),
         previous.clone(),
     )
-    .with_billing_enabled(crate::billing_enabled(context.env))
-    .with_public_base_url(context.config.base_url())
-    .with_signing_key(context.signing_key.active_key())
-    .with_env(context.env.clone())
+    .with_billing_enabled(crate::billing_enabled(env))
+    .with_public_base_url(config.base_url())
+    .with_signing_key(signing_key.active_key())
+    .with_env(env.clone())
     .with_enterprise_features(Arc::clone(&enterprise_features));
-    if let Some(token) = context.env.get_non_empty("EXPO_ACCESS_TOKEN") {
+    if let Some(token) = env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
             EXPO_PUSH_RECEIPTS_URL,
@@ -156,10 +192,10 @@ pub fn router(
     }
     let transcripts_of_calls = crate::call_transcripts::call_transcripts(
         &pool,
-        &context.database.service(),
-        context.env,
+        &database.service(),
+        env,
         Arc::clone(&ai_service),
-        Arc::new(context.database.workspace_messaging()),
+        Arc::new(database.workspace_messaging()),
     );
     // What the pages these routes send tell beyond their own rows: the record's feed, each
     // step's channel list, the run's chat message (`ou_domain_incidents::paging_feed`).
@@ -170,44 +206,41 @@ pub fn router(
     };
     let paging_feed = PagingFeed::new(
         pool.clone(),
-        context.database.service(),
-        DashboardUrl::from_env(context.env),
+        database.service(),
+        DashboardUrl::from_env(env),
     )
     .with_run_messages(run_messages.clone())
-    .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
-    .with_cache(context.datastores.cache_backend());
+    .with_workspace_messaging(Arc::new(database.workspace_messaging()))
+    .with_cache(datastores.cache_backend());
     // Every writer outside `ou-domain-incidents` (phone keypad in `ou-notifications`, monitor
     // take-over in `ou-monitor`, AI toolbox / Page Now in `ou-ai`) reaches the same feed writer.
-    context
-        .database
+    database
         .on_call_run_feed()
         .fill(Arc::new(paging_feed.clone()));
     // The person a page reaches joins the channels of the record it pages for.
     let dispatcher = Arc::new(
         dispatcher
-            .with_cache(context.datastores.cache_backend())
+            .with_cache(datastores.cache_backend())
             .with_paging_feed(paging_feed.clone())
-            .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
-            .with_milestones(context.database.milestones()),
+            .with_workspace_messaging(Arc::new(database.workspace_messaging()))
+            .with_milestones(database.milestones()),
     );
     // Readiness counts a custom channel only while custom channels are active.
     let oncall_store = Arc::new(
         PgOnCallStore::new(pool.clone(), secret.clone(), previous.clone())
             .with_paging_feed(paging_feed)
             .with_enterprise_features(enterprise_features)
-            .with_milestones(context.database.milestones()),
+            .with_milestones(database.milestones()),
     );
     // A provider's report of a page it could not deliver may leave an on-call level nobody
     // can be reached at: its run moves on at once.
-    context
-        .database
-        .set_undelivered_levels(Arc::new(UndeliveredLevels::new(
-            pool.clone(),
-            context.datastores.cache_backend(),
-            Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
-            Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
-            run_messages,
-        )));
+    database.set_undelivered_levels(Arc::new(UndeliveredLevels::new(
+        pool.clone(),
+        datastores.cache_backend(),
+        Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
+        Arc::clone(&dispatcher) as Arc<dyn NotificationDispatcher>,
+        run_messages,
+    )));
     let ai_drafts = Arc::new(
         LiveAiDraftProvider::from_ai_service(ai_service, pool.clone())
             .with_encryption_secret(secret.clone()),
@@ -224,44 +257,40 @@ pub fn router(
         secret,
         Arc::new(SystemClock),
         IncidentsSharedParts {
-            cache: context.datastores.cache_backend(),
-            atomic_cache: context.datastores.atomic_cache(),
-            audit_log: context.database.emitters().audit,
+            cache: datastores.cache_backend(),
+            atomic_cache: datastores.atomic_cache(),
+            audit_log: database.emitters().audit,
         },
     );
-    state.set_token_signing_key(context.signing_key.active_key())?;
+    state.set_token_signing_key(signing_key.active_key())?;
     state.set_twilio_accounts(twilio_accounts);
-    state.set_public_base_url(&context.config.base_url());
+    state.set_public_base_url(&config.base_url());
     state.set_schedule_change_teller(schedule_change_teller);
     state.set_test_page_events(Arc::new(SaasTestPageEventsObserver {
-        pool: context.datastores.postgres.clone(),
-        analytics: context.database.saas_analytics(),
+        pool: datastores.postgres.clone(),
+        analytics: database.saas_analytics(),
     }));
     let mut warnings = Vec::new();
-    let server_products =
-        ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let server_products = ServerProducts::from_env(database.service(), env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     state.set_server_products(server_products);
     // What a record's page offers is asked of the checks the app's own writes run.
-    state.set_record_service(context.database.service());
+    state.set_record_service(database.service());
     // A key pressed on another provider's call is answered as one pressed on Twilio's.
-    context
-        .database
+    database
         .keypad_answers()
         .fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&state))));
     // A deleted call takes back through it what was posted of its transcript.
-    context
-        .database
-        .set_call_transcripts(transcripts_of_calls.clone());
+    database.set_call_transcripts(transcripts_of_calls.clone());
     state.set_call_transcripts(transcripts_of_calls);
     state.setup_health.configure(SetupHealthSettings {
-        is_billing_enabled: crate::billing_enabled(context.env),
-        issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(context.env),
-        app_version: Some(context.env.app_version()),
-        env: context.env.clone(),
-        cache: Some(context.datastores.cache_backend()),
+        is_billing_enabled: crate::billing_enabled(env),
+        issues_free_custom_domain_certificates: issues_free_custom_domain_certificates(env),
+        app_version: Some(env.app_version()),
+        env: env.clone(),
+        cache: Some(datastores.cache_backend()),
         // Who is told names a custom channel only while a page would reach it.
         enterprise_features: Some(setup_health_features),
     });
@@ -270,6 +299,30 @@ pub fn router(
     ou_ai::incidents_tool_reads::install_incidents_tool_reader(Arc::new(
         ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader::new(Arc::clone(&state)),
     ));
+    Ok(state)
+}
+
+/// The routes on `context`'s PostgreSQL, telling callers apart with `auth`
+/// and signing their links with the installation's key: Twilio's requests
+/// are checked against the projects' Twilio accounts and the server's own
+/// (`GLOBAL_TWILIO_`), at the address the server is reached at. Says too what
+/// the state was built with ([`IncidentsDomainState::wiring`]).
+pub fn router(
+    context: &Context<'_>,
+    auth: Arc<dyn AuthResolver>,
+    ai_service: Arc<AiService>,
+) -> Result<(Router, WiredParts, Arc<dyn McpAiOutcomes>), DomainError> {
+    let state = build_state_from_parts(IncidentsStateParts {
+        config: context.config,
+        env: context.env,
+        env_names: context.env_names,
+        datastores: context.datastores,
+        database: context.database,
+        edition: context.edition,
+        signing_key: context.signing_key,
+        auth,
+        ai_service,
+    })?;
     let wiring = state.wiring();
     // The MCP server's get_ai_outcomes reads AI Results through the readers of its routes.
     let ai_outcomes: Arc<dyn McpAiOutcomes> = Arc::new(DomainAiOutcomes(Arc::clone(&state)));

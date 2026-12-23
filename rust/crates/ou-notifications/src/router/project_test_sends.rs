@@ -472,8 +472,76 @@ impl TestSend<'_> {
             (true, false) => "Success",
         };
         self.finish(&log, &sent, taken, dispatch).await;
-        sent.map(|_| Self::sent_from(from))
-            .map_err(|error| self.refuse(&error.to_string()))
+        sent.map(|_| Self::sent_from(from)).map_err(|error| {
+            tracing::warn!(%error, provider = label, "a project's telephony test was not taken");
+            self.refuse(&sanitized_provider_test_error(
+                label, self.calls, provider, &error,
+            ))
+        })
+    }
+}
+
+/// Formats an alternative telephony provider test error for `/call/test` and `/sms/test`
+/// without reflecting raw internal HTTP response bodies to callers (`A5-T3-02`).
+fn sanitized_provider_test_error(
+    label: &str,
+    calls: bool,
+    provider: TelephonyProviderKind,
+    error: &TelephonyError,
+) -> String {
+    const MAX_CALLER_ERROR_CHARS: usize = 240;
+    let kind = if calls { "call" } else { "SMS" };
+    match error {
+        TelephonyError::Validation(msg) => {
+            let clean = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+            if clean.chars().count() <= MAX_CALLER_ERROR_CHARS {
+                clean
+            } else {
+                let prefix: String = clean.chars().take(MAX_CALLER_ERROR_CHARS - 3).collect();
+                format!("{prefix}...")
+            }
+        }
+        TelephonyError::Transport(_) => format!(
+            "Could not reach {label} to send the test {kind}. Check your configuration and network settings."
+        ),
+        TelephonyError::Provider {
+            status_code,
+            message,
+            ..
+        } => {
+            // Never reflect raw upstream response bodies for customer-configured HTTP targets.
+            if matches!(
+                provider,
+                TelephonyProviderKind::SipVoiceGateway
+                    | TelephonyProviderKind::HttpTemplate
+                    | TelephonyProviderKind::Gateway
+            ) {
+                return format!(
+                    "{label} rejected the test {kind} with HTTP {status_code}. Check the provider logs for details."
+                );
+            }
+            // For managed cloud providers, extract only a concise structured JSON message if present.
+            if let Ok(parsed) = serde_json::from_str::<Value>(message) {
+                let structured = parsed
+                    .get("message")
+                    .or_else(|| parsed.get("error"))
+                    .or_else(|| parsed.get("detail"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty());
+                if let Some(detail) = structured {
+                    let capped = if detail.chars().count() <= MAX_CALLER_ERROR_CHARS {
+                        detail
+                    } else {
+                        let prefix: String =
+                            detail.chars().take(MAX_CALLER_ERROR_CHARS - 3).collect();
+                        format!("{prefix}...")
+                    };
+                    return format!("{label} rejected the test {kind} (HTTP {status_code}): {capped}");
+                }
+            }
+            format!("{label} rejected the test {kind} with HTTP {status_code}.")
+        }
     }
 }
 

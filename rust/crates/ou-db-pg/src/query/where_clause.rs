@@ -1290,15 +1290,7 @@ fn compile_jsonb_object_filter(
             "({col_ref} IS NULL OR NOT ({col_ref} ? {key_cast}) OR jsonb_typeof({as_json}) = 'null' OR {as_text} = '')"
         );
 
-        let frag = compile_jsonb_key_predicate(
-            &col_ref,
-            &key_cast,
-            &as_text,
-            &as_json,
-            &missing_or_null,
-            val,
-            binder,
-        )?;
+        let frag = compile_jsonb_key_predicate(&as_text, &as_json, &missing_or_null, val, binder)?;
         parts.push(frag);
     }
 
@@ -1320,6 +1312,21 @@ fn jsonb_scalar_or_array_eq(
     ))
 }
 
+fn parse_jsonb_numeric_value(val: &Value) -> Option<f64> {
+    match val {
+        Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                trimmed.parse::<f64>().ok().filter(|x| x.is_finite())
+            }
+        }
+        _ => None,
+    }
+}
+
 fn compile_jsonb_ordering(
     as_text: &str,
     sql_op: &str,
@@ -1327,11 +1334,11 @@ fn compile_jsonb_ordering(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let unwrapped = unwrap_typed_wire_scalar(val)?;
-    if let Some(num) = unwrapped.as_f64() {
+    if let Some(num) = parse_jsonb_numeric_value(&unwrapped) {
         let p_regex = binder.push(SqlParam::Text(NUMERIC_TEXT_SQL_REGEX.to_string()));
         let p_num = binder.push(SqlParam::F64(num));
         return Ok(format!(
-            "({as_text} ~ {p_regex} AND CAST({as_text} AS NUMERIC) {sql_op} {p_num})"
+            "((CASE WHEN {as_text} ~ {p_regex} THEN CAST({as_text} AS NUMERIC) ELSE NULL END) {sql_op} {p_num})"
         ));
     }
     let s = value_to_plain_string(&unwrapped)?;
@@ -1340,8 +1347,6 @@ fn compile_jsonb_ordering(
 }
 
 fn compile_jsonb_key_predicate(
-    col_ref: &str,
-    key_cast: &str,
     as_text: &str,
     as_json: &str,
     missing_or_null: &str,
@@ -1369,9 +1374,7 @@ fn compile_jsonb_key_predicate(
                     ObjectType::NotEqual | ObjectType::NotEqualOrNull => {
                         let inner = map.get("value").unwrap_or(&Value::Null);
                         let eq = jsonb_scalar_or_array_eq(as_text, as_json, inner, binder)?;
-                        return Ok(format!(
-                            "({col_ref} IS NULL OR NOT ({col_ref} ? {key_cast}) OR NOT {eq})"
-                        ));
+                        return Ok(format!("({eq} IS NOT TRUE)"));
                     }
                     ObjectType::GreaterThan => {
                         let inner = map.get("value").unwrap_or(&Value::Null);
@@ -1478,10 +1481,7 @@ fn compile_jsonb_key_predicate(
                             )));
                         }
                         if arr.is_empty() {
-                            return Ok(match op {
-                                ObjectType::Includes => "FALSE".to_string(),
-                                _ => "TRUE".to_string(),
-                            });
+                            return Ok("TRUE".to_string());
                         }
                         let mut eqs = Vec::with_capacity(arr.len());
                         for elem in arr {

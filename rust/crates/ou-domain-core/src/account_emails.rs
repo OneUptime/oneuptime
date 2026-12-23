@@ -166,9 +166,28 @@ pub fn mask_email_address(address: &str) -> String {
     format!("{name}{MASKED}@{host}{MASKED}{top_level}")
 }
 
+/// `UpdateBy.misc_data_props` key signaling who triggered an email address change
+/// (`EMAIL_ADDRESS_CHANGED_BY_KEY`, `A5-T5-12`).
+pub const EMAIL_ADDRESS_CHANGED_BY_KEY: &str = "emailAddressChangedBy";
+
+/// Value for [`EMAIL_ADDRESS_CHANGED_BY_KEY`] when SCIM / an identity provider changed the email.
+pub const EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER: &str = "identityProvider";
+
 /// Who changed an address, as the templates read it (`getEmailAddressChangerVariables`): the
-/// account's own person, a server admin, or OneUptime itself.
-fn changer_variable(props: &InteractionProps, account: &str) -> &'static str {
+/// identity provider (when signaled on `misc_data_props`), the account's own person, a server
+/// admin, or OneUptime itself.
+fn changer_variable(
+    props: &InteractionProps,
+    misc_data_props: &Map<String, Value>,
+    account: &str,
+) -> &'static str {
+    if misc_data_props
+        .get(EMAIL_ADDRESS_CHANGED_BY_KEY)
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER)
+    {
+        return "changedByIdentityProvider";
+    }
     let is_own = props
         .user_id
         .as_deref()
@@ -449,7 +468,7 @@ impl AccountEmailHooks {
                     .is_some_and(|before| !is_same_address(before, address))
             });
             if let (Some(address), Some(left)) = (moved, &account.email) {
-                let changer = changer_variable(props, &account.id);
+                let changer = changer_variable(props, &update_by.misc_data_props, &account.id);
                 if !is_proven {
                     self.verify_written_address(ctx, &sender, account, (address, changer))
                         .await?;
@@ -703,12 +722,22 @@ mod tests {
         let account = "5a000000-0000-4000-8000-000000000001";
         let own = InteractionProps::for_user(account.to_uppercase(), None::<String>);
         let admin = InteractionProps::master_admin(Some("5a000000-0000-4000-8000-000000000002"));
+        let empty = Map::new();
         for (props, changer) in [
             (own, "changedByAccountOwner"),
             (admin, "changedByServerAdmin"),
             (InteractionProps::root(), "changedByOneUptime"),
         ] {
-            assert_eq!(changer_variable(&props, account), changer);
+            assert_eq!(changer_variable(&props, &empty, account), changer);
         }
+        let mut scim_misc = Map::new();
+        scim_misc.insert(
+            EMAIL_ADDRESS_CHANGED_BY_KEY.to_string(),
+            json!(EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER),
+        );
+        assert_eq!(
+            changer_variable(&InteractionProps::root(), &scim_misc, account),
+            "changedByIdentityProvider"
+        );
     }
 }

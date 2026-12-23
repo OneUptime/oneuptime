@@ -22,13 +22,19 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::components::{BaseModelStore, CustomFieldMergeUpdate, StoredWorkflowFile};
+use crate::components::{
+    workflow_private_record_refusal, BaseModelStore, CustomFieldMergeUpdate, StoredWorkflowFile,
+};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
-use crate::private_records::{is_about_private_record, private_record_columns};
+use crate::private_records::{
+    is_about_private_record, private_record_columns, PRIVATE_RECORD_KINDS,
+};
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 
 /// The most rows one read takes (`LIMIT_MAX`).
 const PAGE_MAX: usize = 10_000;
+/// Optimistic CAS write attempts before one final unguarded merge (`MAX_GUARDED_MERGE_WRITES`).
+const MAX_GUARDED_MERGE_WRITES: usize = 5;
 
 /// [`BaseModelStore`] on Node's tables (see the module).
 #[derive(Clone)]
@@ -203,13 +209,21 @@ impl PgBaseModelStore {
             .without_unreadable_columns(table, &every, props)
     }
 
-    /// Refuses a new part of a private record: no workflow owns one
-    /// (`checkNamedPrivateRecords`).
+    /// Refuses creating or updating a private record directly or attaching a part to a private
+    /// record: no workflow owns one (`checkNamedPrivateRecords`, `workflow_private_record_refusal`).
     async fn hold_to_private_records(
         &self,
         table: &PgTableDescriptor,
+        write: StepWrite,
         data: &Map<String, Value>,
     ) -> Result<(), WorkflowError> {
+        if PRIVATE_RECORD_KINDS.contains(&table.table_name)
+            && data.get("isPrivate").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(WorkflowError::PrivateRecordRefused(
+                workflow_private_record_refusal(table.singular_name),
+            ));
+        }
         let named_parents = private_record_columns(table)
             .into_iter()
             .filter(|column| !column.is_record)
@@ -217,6 +231,11 @@ impl PgBaseModelStore {
                 let id = data.get(column.column).and_then(Value::as_str)?;
                 Some((column, Uuid::parse_str(id.trim()).ok()?))
             });
+        let verb = match write {
+            StepWrite::Create => "create",
+            StepWrite::Update => "update",
+            StepWrite::Delete => "delete",
+        };
         for (column, named) in named_parents {
             // Every name here is the schema's own, never the caller's.
             let sql = format!(
@@ -232,12 +251,91 @@ impl PgBaseModelStore {
             if is_private {
                 let noun = table_of(column.record_table)?.singular_name.to_lowercase();
                 return Err(WorkflowError::PrivateRecordRefused(format!(
-                    "You do not have permission to create {}. The {noun} it belongs to is private, so it is changed only with the permissions of the teams that own that {noun} and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.",
+                    "You do not have permission to {verb} {}. The {noun} it belongs to is private, so it is changed only with the permissions of the teams that own that {noun} and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.",
                     table.singular_name
                 )));
             }
         }
         Ok(())
+    }
+
+    /// Reads rows eligible for a custom-fields merge (`_id`, `version`, `customFields`),
+    /// enforcing Read RBAC and private-record exclusion without running `find` hooks
+    /// (matching Node's `CustomFieldsArgument.ts:readRecords`).
+    async fn read_merge_records(
+        &self,
+        table: &'static PgTableDescriptor,
+        props: &InteractionProps,
+        query: &Map<String, Value>,
+        limit: usize,
+    ) -> Result<Vec<PgRow>, WorkflowError> {
+        let mut read_props = props.clone();
+        read_props.ignore_hooks = true;
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("version".to_string(), Value::Bool(true));
+        select.insert("customFields".to_string(), Value::Bool(true));
+        self.reachable_rows(table, &read_props, query, &select, limit)
+            .await
+    }
+
+    /// Writes one record with merged `customFields` through `PgService::update_by` so full
+    /// Update RBAC, column/label scopes, billing plan gating, hooks, and `version` increments run.
+    async fn write_one_merged_record(
+        &self,
+        ctx: &CustomFieldMergeCtx<'_>,
+        record: &PgRow,
+        is_guarded: bool,
+    ) -> Result<u64, WorkflowError> {
+        let Some(rec_query) = query_for_merge_record(ctx.base_query, record, is_guarded) else {
+            return Ok(0);
+        };
+        let mut merged_data = ctx.data.clone();
+        merged_data.insert(
+            "customFields".to_string(),
+            merge_custom_field_values(record.get("customFields"), ctx.written_custom_fields),
+        );
+        let mut update = UpdateBy::new(rec_query, merged_data, ctx.props.clone());
+        update.limit = 1;
+        self.service
+            .update_by(ctx.table, update)
+            .await
+            .map_err(stored_db)
+    }
+
+    /// Optimistic `version` CAS merge loop matching Node's `CustomFieldsArgument.ts:writeMerged`.
+    async fn write_merged_record(
+        &self,
+        ctx: &CustomFieldMergeCtx<'_>,
+        initial_record: PgRow,
+    ) -> Result<bool, WorkflowError> {
+        let mut current = initial_record;
+        for _ in 0..MAX_GUARDED_MERGE_WRITES {
+            let updated = self.write_one_merged_record(ctx, &current, true).await?;
+            if updated > 0 {
+                return Ok(true);
+            }
+            let Some(unguarded_query) = query_for_merge_record(ctx.base_query, &current, false)
+            else {
+                return Ok(false);
+            };
+            let latest = self
+                .read_merge_records(ctx.table, ctx.props, &unguarded_query, 1)
+                .await?
+                .into_iter()
+                .next();
+            let Some(latest) = latest else {
+                return Ok(false);
+            };
+            // Unchanged version means the write was not stopped by a concurrent writer
+            // (for example, label-scoped Update RBAC excluded this row); do not retry unguarded.
+            if latest.get("version") == current.get("version") {
+                return Ok(false);
+            }
+            current = latest;
+        }
+        let updated = self.write_one_merged_record(ctx, &current, false).await?;
+        Ok(updated > 0)
     }
 }
 
@@ -274,7 +372,8 @@ impl BaseModelStore for PgBaseModelStore {
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Create, &grant)?;
         Self::hold_runner_work(table, StepWrite::Create, &grant, &data)?;
-        self.hold_to_private_records(table, &data).await?;
+        self.hold_to_private_records(table, StepWrite::Create, &data)
+            .await?;
         let template_id_to_stamp = misc_data_props
             .get("createdIncidentTemplateId")
             .and_then(Value::as_str)
@@ -329,71 +428,42 @@ impl BaseModelStore for PgBaseModelStore {
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
         Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
-        let fetch_limit = skip.saturating_add(limit);
-        let all_ids = self
-            .reachable_ids(table, &props, query, fetch_limit)
+        self.hold_to_private_records(table, StepWrite::Update, data)
             .await?;
-        let target_ids: Vec<Value> = all_ids.into_iter().skip(skip).take(limit).collect();
-        if target_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let target_uuids: Vec<Uuid> = target_ids
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(|s| Uuid::parse_str(s).ok())
-            .collect();
-        if target_uuids.is_empty() {
+        let fetch_limit = skip.saturating_add(limit);
+        let candidates = self
+            .read_merge_records(table, &props, query, fetch_limit)
+            .await?;
+        let target_records: Vec<PgRow> = candidates.into_iter().skip(skip).take(limit).collect();
+        if target_records.is_empty() {
             return Ok(Vec::new());
         }
 
-        // First apply any non-`customFields` columns via `PgService::update_by` so all
-        // validations, hooks, and workflow triggers run normally.
-        let mut other_data = data.clone();
-        other_data.remove("customFields");
-        let count = u32::try_from(target_ids.len()).unwrap_or(u32::MAX);
-        let id_query = by_ids(target_ids);
-        if !other_data.is_empty() {
-            let mut update = UpdateBy::new(id_query.clone(), other_data, props.clone());
-            update.limit = count;
-            self.service
-                .update_by(table, update)
-                .await
-                .map_err(stored)?;
+        let merge_ctx = CustomFieldMergeCtx {
+            table,
+            props: &props,
+            base_query: query,
+            data,
+            written_custom_fields,
+        };
+        let mut updated_ids = Vec::new();
+        for record in target_records {
+            let Some(record_id) = record.get("_id").cloned() else {
+                continue;
+            };
+            if self.write_merged_record(&merge_ctx, record).await? {
+                updated_ids.push(record_id);
+            }
+        }
+        if updated_ids.is_empty() {
+            return Ok(Vec::new());
         }
 
-        // Atomically merge `customFields` in PostgreSQL in one statement (`#4469`), preserving
-        // every other custom field key on each row even under concurrent writers.
-        let patch_val = Value::Object(written_custom_fields.clone());
-        let sql = format!(
-            "UPDATE \"{table_name}\" \
-             SET \"customFields\" = COALESCE(\"customFields\", '{{}}'::jsonb) || $2::jsonb, \
-                 \"updatedAt\" = CURRENT_TIMESTAMP \
-             WHERE \"_id\" = ANY($1) AND \"deletedAt\" IS NULL",
-            table_name = table.table_name
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(&target_uuids)
-            .bind(sqlx::types::Json(patch_val))
-            .execute(&self.pool)
-            .await
-            .map_err(stored)?;
-
+        let count = updated_ids.len();
         let select = self.readable_columns(table, &props);
         let rows = self
-            .service
-            .find_by(
-                table,
-                id_query,
-                Some(&select),
-                None,
-                0,
-                count,
-                &props,
-                false,
-            )
-            .await
-            .map_err(stored)?
-            .rows;
+            .reachable_rows(table, &props, &by_ids(updated_ids), &select, count)
+            .await?;
         Ok(rows.into_iter().map(Value::Object).collect())
     }
 
@@ -543,6 +613,8 @@ impl BaseModelStore for PgBaseModelStore {
         let (grant, props) = Self::caller(principal)?;
         Self::hold_write(table, StepWrite::Update, &grant)?;
         Self::hold_runner_work(table, StepWrite::Update, &grant, data)?;
+        self.hold_to_private_records(table, StepWrite::Update, data)
+            .await?;
         let ids = self.reachable_ids(table, &props, query, limit).await?;
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -554,15 +626,12 @@ impl BaseModelStore for PgBaseModelStore {
         self.service
             .update_by(table, update)
             .await
-            .map_err(stored)?;
+            .map_err(stored_db)?;
         // What was written, as the caller reads it now.
         let select = self.readable_columns(table, &props);
         let rows = self
-            .service
-            .find_by(table, by_ids, Some(&select), None, 0, count, &props, false)
-            .await
-            .map_err(stored)?
-            .rows;
+            .reachable_rows(table, &props, &by_ids, &select, count as usize)
+            .await?;
         Ok(rows.into_iter().map(Value::Object).collect())
     }
 
@@ -752,4 +821,40 @@ fn row_id(row: &PgRow) -> Option<Uuid> {
     row.get("_id")
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok())
+}
+
+/// Shared context for one `update_many_merging_custom_fields` call.
+struct CustomFieldMergeCtx<'a> {
+    table: &'static PgTableDescriptor,
+    props: &'a InteractionProps,
+    base_query: &'a Map<String, Value>,
+    data: &'a Map<String, Value>,
+    written_custom_fields: &'a Map<String, Value>,
+}
+
+fn merge_custom_field_values(stored: Option<&Value>, written: &Map<String, Value>) -> Value {
+    let mut merged = stored
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (k, v) in written {
+        merged.insert(k.clone(), v.clone());
+    }
+    Value::Object(merged)
+}
+
+fn query_for_merge_record(
+    base_query: &Map<String, Value>,
+    record: &PgRow,
+    is_guarded: bool,
+) -> Option<Map<String, Value>> {
+    let record_id = record.get("_id").and_then(Value::as_str)?;
+    let mut query = base_query.clone();
+    query.insert("_id".to_string(), Value::String(record_id.to_string()));
+    if is_guarded {
+        if let Some(version) = record.get("version").filter(|v| !v.is_null()) {
+            query.insert("version".to_string(), version.clone());
+        }
+    }
+    Some(query)
 }

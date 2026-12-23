@@ -16,13 +16,16 @@ use crate::state_order::{self, StateListDefinition};
 use crate::state_order_guard::{self, Placement};
 use crate::unique_name::{self, UniqueNameRules};
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow,
+    UpdateBy,
 };
 use ou_schema_ir::find_pg_table;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -34,6 +37,9 @@ pub const MAX_SECURITY_CASE_TARGET_IN_MINUTES: i64 = 365 * 24 * 60;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExtraCheck {
     None,
+    /// `MonitorStatus`: repoint soft-deleted monitors before delete and mark `NetworkSite`
+    /// rollups due on create, relevant update, move, and delete (`MonitorStatusService.ts`).
+    MonitorStatus,
     /// `SecurityCaseStatus`: refuse non-root delete while any `SecurityCase` references the status.
     SecurityCaseStatus,
     /// `SecurityCasePriority`: validate response targets on create/update and refuse non-root
@@ -58,7 +64,7 @@ const STATE_LIST_SERVICES: [StateListService; 4] = [
         values: &archivable_values::MONITOR_STATUS,
         delete_names_no_row: "_id should be present when deleting Monitor Status. Please try the delete with objectId",
         keeps_order: false,
-        extra: ExtraCheck::None,
+        extra: ExtraCheck::MonitorStatus,
     },
     StateListService {
         table_name: "ScheduledMaintenanceState",
@@ -224,6 +230,171 @@ async fn count_referencing(
         .count)
 }
 
+struct MonitorStatusBeforeWriteCarry {
+    statuses: Vec<PgRow>,
+}
+
+const MONITOR_STATUS_ROLLUP_COLUMNS: [&str; 3] =
+    ["priority", "isOperationalState", "isOfflineState"];
+
+fn read_uuid_field(row: &PgRow, col: &str) -> Option<Uuid> {
+    row.get(col)
+        .and_then(relation_id::read)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+}
+
+fn value_as_f64(val: Option<&Value>) -> Option<f64> {
+    match val? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn value_as_bool(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+        Some(Value::Number(n)) => n.as_i64().is_some_and(|v| v != 0),
+        _ => false,
+    }
+}
+
+fn changes_what_site_rollups_read(status: &PgRow, data: &PgRow) -> bool {
+    for col in MONITOR_STATUS_ROLLUP_COLUMNS {
+        let Some(incoming) = data.get(col) else {
+            continue;
+        };
+        let changed = if col == "priority" {
+            value_as_f64(Some(incoming)) != value_as_f64(status.get(col))
+        } else {
+            value_as_bool(Some(incoming)) != value_as_bool(status.get(col))
+        };
+        if changed {
+            return true;
+        }
+    }
+    false
+}
+
+async fn mark_network_sites_due(pool: Option<&PgPool>, project_ids: &[Uuid]) {
+    let Some(pool) = pool else {
+        return;
+    };
+    let mut deduped: Vec<Uuid> = Vec::new();
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    for &pid in project_ids {
+        if seen.insert(pid) {
+            deduped.push(pid);
+        }
+    }
+    if deduped.is_empty() {
+        return;
+    }
+    let now = Utc::now();
+    if let Err(err) = sqlx::query(
+        r#"UPDATE "NetworkSite"
+           SET "nextRollupDueAt" = $2
+           WHERE "projectId" = ANY($1::uuid[])
+             AND "deletedAt" IS NULL
+             AND "nextRollupDueAt" > $2"#,
+    )
+    .bind(&deduped)
+    .bind(now)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            error = %err,
+            "StateListHooks: failed to mark NetworkSite rollups due after MonitorStatus change"
+        );
+    }
+}
+
+async fn repoint_soft_deleted_monitors_for_deleted_statuses(
+    ctx: HookContext<'_>,
+    pool: Option<&PgPool>,
+    statuses: &[PgRow],
+) -> Result<(), DbError> {
+    let Some(pool) = pool else {
+        return Ok(());
+    };
+    let mut by_project: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for status in statuses {
+        let (Some(id), Some(pid)) = (
+            read_uuid_field(status, "_id"),
+            read_uuid_field(status, "projectId"),
+        ) else {
+            continue;
+        };
+        by_project.entry(pid).or_default().push(id);
+    }
+    for (project_id, deleting_ids) in by_project {
+        if deleting_ids.is_empty() {
+            continue;
+        }
+        let deleting_set: HashSet<Uuid> = deleting_ids.iter().copied().collect();
+        let mut q = Map::new();
+        q.insert("projectId".to_string(), Value::String(project_id.to_string()));
+        let sel = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("isOperationalState".to_string(), Value::Bool(true)),
+            ("priority".to_string(), Value::Bool(true)),
+            ("createdAt".to_string(), Value::Bool(true)),
+        ]);
+        let sort = Map::from_iter([
+            ("priority".to_string(), Value::String("ASC".to_string())),
+            ("createdAt".to_string(), Value::String("ASC".to_string())),
+        ]);
+        let found = ctx
+            .service
+            .find_by(
+                ctx.table,
+                q,
+                Some(&sel),
+                Some(&sort),
+                0,
+                ou_wire::LIMIT_MAX,
+                &InteractionProps::root_no_hooks(),
+                false,
+            )
+            .await?;
+        let mut fallback_op: Option<Uuid> = None;
+        let mut fallback_any: Option<Uuid> = None;
+        for row in &found.rows {
+            let Some(sid) = read_uuid_field(row, "_id") else {
+                continue;
+            };
+            if deleting_set.contains(&sid) {
+                continue;
+            }
+            if fallback_any.is_none() {
+                fallback_any = Some(sid);
+            }
+            if fallback_op.is_none() && value_as_bool(row.get("isOperationalState")) {
+                fallback_op = Some(sid);
+            }
+        }
+        let Some(fallback_id) = fallback_op.or(fallback_any) else {
+            continue;
+        };
+        sqlx::query(
+            r#"UPDATE "Monitor"
+               SET "currentMonitorStatusId" = $1
+               WHERE "projectId" = $2
+                 AND "deletedAt" IS NOT NULL
+                 AND "currentMonitorStatusId" = ANY($3::uuid[])"#,
+        )
+        .bind(fallback_id)
+        .bind(project_id)
+        .bind(&deleting_ids)
+        .execute(pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl ModelHooks for StateListHooks {
     async fn on_before_create(
@@ -251,9 +422,14 @@ impl ModelHooks for StateListHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
+        let pool = self.postgres.as_ref().or_else(|| ctx.service.primary_pool());
         if let Some(placement) = on_create.carry_forward.get::<Placement>() {
-            state_order_guard::make_room(self.postgres.as_ref(), ctx.table.table_name, placement)
-                .await;
+            state_order_guard::make_room(pool, ctx.table.table_name, placement).await;
+        }
+        if self.service.extra == ExtraCheck::MonitorStatus {
+            if let Some(pid) = read_uuid_field(&created, "projectId") {
+                mark_network_sites_due(pool, &[pid]).await;
+            }
         }
         Ok(created)
     }
@@ -270,7 +446,60 @@ impl ModelHooks for StateListHooks {
             check_priority_response_targets(&mut update_by.data)?;
         }
         archivable_value_guard::before_update(ctx, self.service.values, &mut update_by).await?;
+        if self.service.extra == ExtraCheck::MonitorStatus
+            && MONITOR_STATUS_ROLLUP_COLUMNS
+                .iter()
+                .any(|c| update_by.data.contains_key(*c))
+        {
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("projectId".to_string(), Value::Bool(true)),
+                ("priority".to_string(), Value::Bool(true)),
+                ("isOperationalState".to_string(), Value::Bool(true)),
+                ("isOfflineState".to_string(), Value::Bool(true)),
+            ]);
+            let statuses = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(MonitorStatusBeforeWriteCarry { statuses }),
+            ));
+        }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if self.service.extra != ExtraCheck::MonitorStatus || updated_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carry) = on_update
+            .carry_forward
+            .take::<MonitorStatusBeforeWriteCarry>()
+        else {
+            return Ok(());
+        };
+        let written: HashSet<Uuid> = updated_ids.iter().copied().collect();
+        let projects: Vec<Uuid> = carry
+            .statuses
+            .iter()
+            .filter(|status| {
+                read_uuid_field(status, "_id").is_some_and(|id| written.contains(&id))
+                    && changes_what_site_rollups_read(status, &on_update.update_by.data)
+            })
+            .filter_map(|status| read_uuid_field(status, "projectId"))
+            .collect();
+        if !projects.is_empty() {
+            let pool = self.postgres.as_ref().or_else(|| ctx.service.primary_pool());
+            mark_network_sites_due(pool, &projects).await;
+        }
+        Ok(())
     }
 
     async fn on_before_move_in_list(
@@ -282,6 +511,50 @@ impl ModelHooks for StateListHooks {
     ) -> Result<(), DbError> {
         if self.service.keeps_order {
             state_order_guard::before_move(ctx, self.service.list, changed_rows, props).await?;
+        }
+        Ok(())
+    }
+
+    async fn on_move_in_list_success(
+        &self,
+        ctx: HookContext<'_>,
+        row: &PgRow,
+        changed_rows: &[MovedRow],
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if self.service.extra != ExtraCheck::MonitorStatus {
+            return Ok(());
+        }
+        let mut project_id = read_uuid_field(row, "projectId");
+        if project_id.is_none() {
+            if let Some(first) = changed_rows.first() {
+                let mut q = Map::new();
+                q.insert("_id".to_string(), Value::String(first.id.clone()));
+                let sel = Map::from_iter([("projectId".to_string(), Value::Bool(true))]);
+                if let Ok(found) = ctx
+                    .service
+                    .find_by(
+                        ctx.table,
+                        q,
+                        Some(&sel),
+                        None,
+                        0,
+                        1,
+                        &InteractionProps::root_no_hooks(),
+                        false,
+                    )
+                    .await
+                {
+                    project_id = found
+                        .rows
+                        .first()
+                        .and_then(|r| read_uuid_field(r, "projectId"));
+                }
+            }
+        }
+        if let Some(pid) = project_id {
+            let pool = self.postgres.as_ref().or_else(|| ctx.service.primary_pool());
+            mark_network_sites_due(pool, &[pid]).await;
         }
         Ok(())
     }
@@ -300,6 +573,23 @@ impl ModelHooks for StateListHooks {
         // Run state_order_guard::before_delete on all four tables (including MonitorStatus,
         // which protects built-in operational/offline rows even though keeps_order is false).
         state_order_guard::before_delete(ctx, self.service.list, &mut delete_by).await?;
+
+        if self.service.extra == ExtraCheck::MonitorStatus {
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("projectId".to_string(), Value::Bool(true)),
+            ]);
+            let statuses = ctx
+                .service
+                .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+                .await?;
+            let pool = self.postgres.as_ref().or_else(|| ctx.service.primary_pool());
+            repoint_soft_deleted_monitors_for_deleted_statuses(ctx, pool, &statuses).await?;
+            return Ok(OnDelete::with_carry_forward(
+                delete_by,
+                CarryForward::new(MonitorStatusBeforeWriteCarry { statuses }),
+            ));
+        }
 
         if !delete_by.props.is_root && self.service.extra != ExtraCheck::None {
             // A status cases are in, or a priority cases are at or playbooks run from, is never
@@ -347,6 +637,44 @@ impl ModelHooks for StateListHooks {
         }
 
         Ok(OnDelete::new(delete_by))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if self.service.extra != ExtraCheck::MonitorStatus || deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carry) = on_delete
+            .carry_forward
+            .take::<MonitorStatusBeforeWriteCarry>()
+        else {
+            return Ok(());
+        };
+        let removed: HashSet<Uuid> = deleted_ids.iter().copied().collect();
+        let projects: Vec<Uuid> = carry
+            .statuses
+            .iter()
+            .filter(|status| read_uuid_field(status, "_id").is_some_and(|id| removed.contains(&id)))
+            .filter_map(|status| read_uuid_field(status, "projectId"))
+            .collect();
+        if !projects.is_empty() {
+            let pool = self.postgres.as_ref().or_else(|| ctx.service.primary_pool());
+            mark_network_sites_due(pool, &projects).await;
+        }
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }
 

@@ -1,6 +1,7 @@
 //! First-responder paging, AI insights, and auto-remediation pipeline handlers.
 
 use super::*;
+use crate::ai_rules::RuleEntity;
 use crate::auto_remediation::approval::{Approver, Decision, Person};
 use crate::auto_remediation::cloud_dry_run;
 use crate::auto_remediation::command_plan::CommandPlan;
@@ -10,14 +11,14 @@ use crate::auto_remediation::round::{
     is_terminal_run_status, to_lifecycle_events_json, to_round_run_json, RoundTryAgainRefusal,
 };
 use crate::auto_remediation::suggestion::Subject;
-use crate::fix_rules::{evaluate_rules_for_alert, evaluate_rules_for_incident};
+use crate::fix_rules::{try_again_for_subject, RemediationTryAgainOutcome};
 use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
 use crate::investigation::release_first_responder_holds_in_pg_with_feed;
 use crate::investigation_report::did_not_finish;
 use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
-    installed_record_feeds, is_valid_plan_fingerprint, post_remediation_feed_with_feeds,
-    PLAN_CHANGED_MESSAGE,
+    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, record_feeds_for_remediation,
+    resolve_product_name, PLAN_CHANGED_MESSAGE,
 };
 use crate::store::{
     AiInsightAction, AiRunRecord, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
@@ -33,8 +34,6 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::InteractionProps;
-use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -506,11 +505,12 @@ pub(super) async fn auto_remediation_approve(
             _ => AiError::Internal(msg),
         })?;
         if let Some(messaging) = state.workspace_messaging.as_deref() {
+            let product_name = resolve_product_name(state.product_name.as_ref()).await;
             crate::auto_remediation::chat_message::refresh_kept_messages(
                 pool,
                 messaging,
                 state.dashboard_url.as_deref(),
-                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                &product_name,
                 project_uuid,
                 suggestion_uuid,
             )
@@ -952,12 +952,10 @@ pub(super) async fn auto_remediation_dismiss(
             updated.runbook_name_snapshot.as_deref(),
             opt_str(&body, "from"),
         );
-        let feeds = state
-            .workspace_messaging
-            .as_ref()
-            .map_or_else(installed_record_feeds, |messaging| {
-                RecordFeeds::new(DashboardUrl::default(), Arc::clone(messaging))
-            });
+        let feeds = record_feeds_for_remediation(
+            state.dashboard_url.as_deref(),
+            state.workspace_messaging.as_ref(),
+        );
         let _ = post_remediation_feed_with_feeds(
             pool,
             &feeds,
@@ -973,11 +971,12 @@ pub(super) async fn auto_remediation_dismiss(
             state.workspace_messaging.as_deref(),
             Uuid::parse_str(suggestion_id),
         ) {
+            let product_name = resolve_product_name(state.product_name.as_ref()).await;
             crate::auto_remediation::chat_message::refresh_kept_messages(
                 pool,
                 messaging,
                 state.dashboard_url.as_deref(),
-                crate::auto_remediation::DEFAULT_PRODUCT_NAME,
+                &product_name,
                 pid,
                 sid,
             )
@@ -1317,20 +1316,26 @@ pub(super) async fn auto_remediation_try_again(
     }
 
     if let (Some(pool), Ok(pid)) = (state.pipeline_store.pg_pool(), Uuid::parse_str(&project_id)) {
-        let outcome = if let Some(inc_str) = inc {
+        let (entity, subject_uuid) = if let Some(inc_str) = inc {
             let inc_uuid = Uuid::parse_str(inc_str)
                 .map_err(|_| AiError::BadData("Invalid incidentId.".to_string()))?;
-            evaluate_rules_for_incident(pool, pid, inc_uuid)
-                .await
-                .map_err(AiError::BadData)?
+            (RuleEntity::Incident, inc_uuid)
         } else {
             let al_str = al.unwrap_or_default();
             let al_uuid = Uuid::parse_str(al_str)
                 .map_err(|_| AiError::BadData("Invalid alertId.".to_string()))?;
-            evaluate_rules_for_alert(pool, pid, al_uuid)
+            (RuleEntity::Alert, al_uuid)
+        };
+        let outcome =
+            match try_again_for_subject(pool, &state.remediation_locks, pid, entity, subject_uuid)
                 .await
                 .map_err(AiError::BadData)?
-        };
+            {
+                RemediationTryAgainOutcome::Refused(refusal) => {
+                    return Err(AiError::BadData(refusal.message(entity).to_string()));
+                }
+                RemediationTryAgainOutcome::Evaluated(outcome) => outcome,
+            };
         return Ok(Json(json!({
             "result": "Evaluated",
             "decisionId": outcome.decision_id.to_string(),

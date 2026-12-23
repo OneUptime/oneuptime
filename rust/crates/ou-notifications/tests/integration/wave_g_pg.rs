@@ -397,8 +397,11 @@ async fn live_pg_branding_chat_members_matrix_room_name_mattermost_not_in_team_a
         },
     ));
 
-    // 1. email_store::PgEmailStore::load_branding with valid & invalid brandingLogo
-    let email_store = PgEmailStore::new(Arc::clone(&service));
+    // 1. email_store::PgEmailStore::load_branding with White-Label license gate (A5-T5-03)
+    //    and valid vs invalid brandingLogo URLs.
+    let community_email_store = PgEmailStore::new(Arc::clone(&service));
+    let licensed_email_store =
+        PgEmailStore::new(Arc::clone(&service)).with_white_label_gate(Arc::new(|| true));
     for (logo, expect_some) in [
         ("https://cdn.example.test/logo.png", true),
         ("data:image/png;base64,AAAA", true),
@@ -413,7 +416,14 @@ async fn live_pg_branding_chat_members_matrix_room_name_mattermost_not_in_team_a
         .bind(logo)
         .execute(&pool)
         .await?;
-        let branding = email_store.saved_email_branding().await?;
+        assert!(
+            community_email_store
+                .saved_email_branding()
+                .await?
+                .is_none(),
+            "community edition must never emit white-label email branding (A5-T5-03)"
+        );
+        let branding = licensed_email_store.saved_email_branding().await?;
         assert_eq!(
             branding.and_then(|(b, _)| b.email_logo_url).is_some(),
             expect_some,
@@ -2373,7 +2383,8 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
             ))?,
     )
     .await?;
-    assert_eq!(r_min_pol.status, StatusCode::OK);
+    // A policy with no attached phone numbers now returns 400 (Node PhoneNumber.ts parity, A5-T3-04).
+    assert_eq!(r_min_pol.status, StatusCode::BAD_REQUEST);
 
     //    7b. incoming_call/handlers.rs L394-399: alt_callback_secrets configured (telnyx) without Twilio tokens -> 403 Forbidden
     let ic_pol_id = Uuid::new_v4();

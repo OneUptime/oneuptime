@@ -233,11 +233,21 @@ pub struct PolicyPhoneNumberRow {
 }
 
 /// Summary of a status page and its subscriber counts for `/subscriber-notification-preview/*`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewStatusPageRecord {
     pub status_page_id: String,
     pub name: String,
+    #[serde(default)]
+    pub page_title: Option<String>,
+    #[serde(default)]
+    pub is_public_status_page: bool,
+    #[serde(default)]
+    pub default_language: Option<String>,
+    #[serde(default)]
+    pub custom_domain: Option<String>,
+    #[serde(default)]
+    pub affected_resources: Vec<String>,
     pub send_subscriber_notifications: bool,
     pub show_incidents_on_status_page: bool,
     pub smtp_config_id: Option<String>,
@@ -251,6 +261,25 @@ pub struct PreviewStatusPageRecord {
     pub custom_template_name: Option<String>,
     pub custom_template_subject: Option<String>,
     pub custom_template_body: Option<String>,
+}
+
+/// Project-defined incident custom field metadata used for subscriber preview templates.
+#[derive(Debug, Clone, Default)]
+pub struct PreviewCustomFieldDef {
+    pub name: String,
+    pub variable_key: Option<String>,
+    pub field_type: Option<String>,
+    pub include_in_subscriber_notifications: bool,
+}
+
+/// Resolved draft metadata (severity, labels, and project custom field definitions) for
+/// `/subscriber-notification-preview/*`.
+#[derive(Debug, Clone, Default)]
+pub struct PreviewDraftMetadata {
+    pub severity_name: Option<String>,
+    pub severity_color: Option<String>,
+    pub label_names: Vec<String>,
+    pub custom_field_defs: Vec<PreviewCustomFieldDef>,
 }
 
 /// Caller-scoped result of resolving status pages for `/subscriber-notification-preview/*`.
@@ -268,7 +297,7 @@ pub struct PreviewStatusPagesResult {
 }
 
 /// Incident metadata loaded for `IncidentPublicNoteCreated` subscriber preview.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PreviewIncidentRecord {
     pub id: String,
     pub project_id: String,
@@ -278,6 +307,12 @@ pub struct PreviewIncidentRecord {
     pub is_visible_on_status_page: bool,
     pub monitor_ids: Vec<String>,
     pub status_page_ids: Vec<String>,
+    pub severity_name: Option<String>,
+    pub severity_color: Option<String>,
+    pub state_name: Option<String>,
+    pub state_color: Option<String>,
+    pub label_names: Vec<String>,
+    pub custom_fields: Option<Value>,
 }
 
 /// Saved `WorkspaceProjectAuthToken` record for a project's Slack or Microsoft Teams workspace.
@@ -523,6 +558,17 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         event_type: &str,
         caller_props: &InteractionProps,
     ) -> Result<PreviewStatusPagesResult, DbError>;
+
+    /// Loads severity, label names, and project `IncidentCustomField` definitions for
+    /// `/subscriber-notification-preview/*` (`A5-T3-10`).
+    async fn load_preview_draft_metadata(
+        &self,
+        _project_id: &str,
+        _severity_id: Option<&str>,
+        _label_ids: &[String],
+    ) -> Result<PreviewDraftMetadata, DbError> {
+        Ok(PreviewDraftMetadata::default())
+    }
 
     /// Loads the server-wide decrypted `GlobalConfig.telegramBotToken`, if configured.
     async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {

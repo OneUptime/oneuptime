@@ -164,39 +164,15 @@ pub(in crate::promql_loki) fn label_value_sql(label: &str) -> String {
     format!("if({own} != '', {own}, {res})")
 }
 
-/// Checks whether a label map satisfies a single `LabelMatcher` (using sanitized label names
-/// and supporting legacy `level`/`severity` aliases when `detected_level` is present).
+/// Checks whether a label map satisfies a single `LabelMatcher` using sanitized label names.
+/// Both `detected_level` and custom attributes (`level`, `severity`, etc.) are matched literally
+/// against `matcher.value` without coercing unrecognized values to `"unknown"` (`LogQLClickhouseSource.ts`).
 pub(in crate::promql_loki) fn matches_single_label(
     labels: &LabelMap,
     matcher: &LabelMatcher,
 ) -> bool {
     let norm_name = to_logql_label_name(&matcher.name);
-    let is_level_alias = matches!(norm_name.as_str(), "detected_level" | "level" | "severity");
-    let actual = labels
-        .get(&norm_name)
-        .or_else(|| {
-            if is_level_alias {
-                labels.get(LOGQL_DETECTED_LEVEL_LABEL)
-            } else {
-                None
-            }
-        })
-        .map(String::as_str)
-        .unwrap_or("");
-
-    if is_level_alias && matches!(matcher.op, MatchOp::Eq | MatchOp::Neq) {
-        let wanted_norm = detect_logql_level(None, Some(&matcher.value))
-            .unwrap_or(&matcher.value)
-            .to_ascii_lowercase();
-        let actual_lower = actual.to_ascii_lowercase();
-        let eq = actual_lower == wanted_norm || actual_lower == matcher.value.to_ascii_lowercase();
-        return match matcher.op {
-            MatchOp::Eq => eq,
-            MatchOp::Neq => !eq,
-            _ => false,
-        };
-    }
-
+    let actual = labels.get(&norm_name).map(String::as_str).unwrap_or("");
     match matcher.op {
         MatchOp::Eq => actual == matcher.value,
         MatchOp::Neq => actual != matcher.value,
@@ -214,55 +190,16 @@ pub(in crate::promql_loki) fn matches_all_labels(
 }
 
 /// Appends one LogQL stream label matcher onto a parameterized ClickHouse `Statement`,
-/// matching OTel dotted/`resource.*` attributes via `labelOfKeySql` and normalized levels
-/// via `DETECTED_LEVEL_SQL`.
+/// matching `detected_level` literally against `DETECTED_LEVEL_SQL` and all other labels
+/// (including `level`/`severity`) against `attributes` via `labelOfKeySql` (`LogQLClickhouseSource.ts:199-212`).
 pub(in crate::promql_loki) fn append_logql_matcher_sql(
     stmt: &mut Statement,
     matcher: &LabelMatcher,
 ) {
     let norm_name = to_logql_label_name(&matcher.name);
-    let is_level = matches!(norm_name.as_str(), "detected_level" | "level" | "severity");
-    if is_level {
-        let level_expr = if norm_name == LOGQL_DETECTED_LEVEL_LABEL {
-            DETECTED_LEVEL_SQL.to_string()
-        } else {
-            let own_expr = label_value_sql(&norm_name);
-            format!("if({own_expr} != '', lowerUTF8({own_expr}), {DETECTED_LEVEL_SQL})")
-        };
-        match matcher.op {
-            MatchOp::Eq => {
-                let wanted = detect_logql_level(None, Some(&matcher.value))
-                    .unwrap_or(&matcher.value)
-                    .to_ascii_lowercase();
-                stmt.push_sql(" AND ");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(" = ");
-                stmt.push_text_param(&wanted, ParamOptions::plain());
-            }
-            MatchOp::Neq => {
-                let wanted = detect_logql_level(None, Some(&matcher.value))
-                    .unwrap_or(&matcher.value)
-                    .to_ascii_lowercase();
-                stmt.push_sql(" AND ");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(" != ");
-                stmt.push_text_param(&wanted, ParamOptions::plain());
-            }
-            MatchOp::RegexEq => {
-                stmt.push_sql(" AND match(");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(", ");
-                stmt.push_text_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
-                stmt.push_sql(")");
-            }
-            MatchOp::RegexNeq => {
-                stmt.push_sql(" AND NOT match(");
-                stmt.push_sql(&level_expr);
-                stmt.push_sql(", ");
-                stmt.push_text_param(&anchor_promql_regex(&matcher.value), ParamOptions::plain());
-                stmt.push_sql(")");
-            }
-        }
+    if norm_name == LOGQL_DETECTED_LEVEL_LABEL {
+        stmt.push_sql(" AND ");
+        append_label_op_sql(stmt, DETECTED_LEVEL_SQL, matcher.op, &matcher.value);
         return;
     }
 

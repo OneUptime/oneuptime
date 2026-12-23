@@ -514,12 +514,18 @@ async fn judge_criteria_with_recovery(
     match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
     seen_history_keys: &mut HashSet<String>,
 ) -> Result<(Option<String>, MonitorEvaluationCriteriaResult), NotJudged> {
+    let criteria_already_in_effect = ctx.criteria_in_effect.is_some_and(|cie| {
+        cie.is_in_effect_for_series(input.original_criteria, input.series_fingerprint)
+    });
     let (mut filters_met, mut crit_result) = judge_criteria_async(
         ctx,
-        input.step_id,
-        input.step_scope,
-        input.response,
-        input.eval_criteria,
+        &AsyncCriteriaEvalInput {
+            step_id: input.step_id,
+            step_scope: input.step_scope,
+            response: input.response,
+            criteria: input.eval_criteria,
+            criteria_already_in_effect,
+        },
         match_history_checks,
         seen_history_keys,
     )
@@ -527,17 +533,18 @@ async fn judge_criteria_with_recovery(
 
     if filters_met.is_none()
         && crate::retry_hints::has_recovery_condition(input.original_criteria)
-        && ctx.criteria_in_effect.is_some_and(|cie| {
-            cie.is_in_effect_for_series(input.original_criteria, input.series_fingerprint)
-        })
+        && criteria_already_in_effect
     {
         let recovery_criteria = to_recovery_criteria(input.eval_criteria);
         let (rec_met, rec_result) = judge_criteria_async(
             ctx,
-            input.step_id,
-            input.step_scope,
-            input.response,
-            &recovery_criteria,
+            &AsyncCriteriaEvalInput {
+                step_id: input.step_id,
+                step_scope: input.step_scope,
+                response: input.response,
+                criteria: &recovery_criteria,
+                criteria_already_in_effect: false,
+            },
             match_history_checks,
             seen_history_keys,
         )

@@ -10,7 +10,7 @@ use crate::license::{
 use async_trait::async_trait;
 use aws_lc_rs::{digest, hmac};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
@@ -42,10 +42,24 @@ pub const SELF_HOSTED_USAGE_LOCK_KEY: &str = "EnterpriseMarketplace:enterprise-m
 pub const SELF_HOSTED_USAGE_LOCK_TTL: Duration = Duration::from_secs(600);
 
 /// HttpOnly cookie carrying the buyer marketplace claim token (never placed in URL!).
-pub const MARKETPLACE_CLAIM_COOKIE: &str = "MarketplaceClaimToken";
+/// Scoped to `/api/marketplace` so `/identity/*` cookie cleanup never wipes it (`MarketplaceClaimToken.ts`).
+pub const MARKETPLACE_CLAIM_COOKIE: &str = "oneuptime-marketplace-purchase";
+
+/// Non-HttpOnly marker cookie scoped to `/dashboard` so the dashboard brings a buyer back to
+/// `/accounts/marketplace` after signing in (`MARKETPLACE_PURCHASE_PENDING_COOKIE_NAME`).
+pub const MARKETPLACE_PURCHASE_PENDING_COOKIE: &str = "oneuptime-marketplace-purchase-pending";
+
+/// Path scope for [`MARKETPLACE_CLAIM_COOKIE`].
+pub const MARKETPLACE_CLAIM_COOKIE_PATH: &str = "/api/marketplace";
+
+/// Path scope for [`MARKETPLACE_PURCHASE_PENDING_COOKIE`].
+pub const MARKETPLACE_PENDING_COOKIE_PATH: &str = "/dashboard";
 
 /// How long a buyer's claim on a purchase answers (`MARKETPLACE_PURCHASE_TTL_IN_HOURS`).
 pub const MARKETPLACE_PURCHASE_TTL_HOURS: i64 = 24;
+
+/// Max-Age in seconds for the claim and pending-dashboard cookies (24 hours = 86,400s).
+pub const MARKETPLACE_CLAIM_COOKIE_MAX_AGE_SECONDS: i64 = MARKETPLACE_PURCHASE_TTL_HOURS * 60 * 60;
 
 /// The header the EventBridge API destination sends the AWS events secret in
 /// (`AWS_EVENTS_SECRET_HEADER`; the operator configures it by this name).
@@ -801,19 +815,59 @@ pub(crate) fn refused_arrival(title: &str, message: &str) -> Response {
         .into_response()
 }
 
-/// Sends the buyer's browser on to `location`, holding the claim's cookie.
-pub(crate) fn redirect_with_claim_cookie(claim_id: &str, location: &str) -> Response {
+/// Whether the buyer reached OneUptime over HTTPS: either `X-Forwarded-Proto` reports
+/// `https` or the installation's `public_origin` (`HTTP_PROTOCOL`) uses `https://`.
+pub(crate) fn request_is_https(headers: &HeaderMap, public_origin: &str) -> bool {
+    if headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .is_some_and(|first| first.trim().eq_ignore_ascii_case("https"))
+    {
+        return true;
+    }
+    public_origin
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("https://")
+}
+
+/// Formats both marketplace arrival/clearing `Set-Cookie` header values:
+/// 1. The HttpOnly claim token cookie scoped to `/api/marketplace`.
+/// 2. The client-readable pending-purchase marker cookie scoped to `/dashboard`.
+pub(crate) fn format_marketplace_cookie_pair(
+    claim_value: &str,
+    pending_value: &str,
+    max_age_seconds: i64,
+    secure: bool,
+) -> [String; 2] {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    [
+        format!(
+            "{MARKETPLACE_CLAIM_COOKIE}={claim_value}; Path={MARKETPLACE_CLAIM_COOKIE_PATH}; Max-Age={max_age_seconds}; HttpOnly; SameSite=Lax{secure_attr}"
+        ),
+        format!(
+            "{MARKETPLACE_PURCHASE_PENDING_COOKIE}={pending_value}; Path={MARKETPLACE_PENDING_COOKIE_PATH}; Max-Age={max_age_seconds}; SameSite=Lax{secure_attr}"
+        ),
+    ]
+}
+
+/// Sends the buyer's browser on to `location`, setting both the `/api/marketplace` claim
+/// cookie and the `/dashboard` pending-purchase marker cookie (`MarketplaceClaimToken.setCookies`).
+pub(crate) fn redirect_with_claim_cookie(claim_id: &str, location: &str, secure: bool) -> Response {
+    let [claim_cookie, pending_cookie] = format_marketplace_cookie_pair(
+        claim_id,
+        "1",
+        MARKETPLACE_CLAIM_COOKIE_MAX_AGE_SECONDS,
+        secure,
+    );
     (
         StatusCode::SEE_OTHER,
-        [
-            (
-                header::SET_COOKIE,
-                format!(
-                    "{MARKETPLACE_CLAIM_COOKIE}={claim_id}; Path=/; HttpOnly; SameSite=Lax; Secure"
-                ),
-            ),
+        AppendHeaders([
+            (header::SET_COOKIE, claim_cookie),
+            (header::SET_COOKIE, pending_cookie),
             (header::LOCATION, location.to_string()),
-        ],
+        ]),
     )
         .into_response()
 }

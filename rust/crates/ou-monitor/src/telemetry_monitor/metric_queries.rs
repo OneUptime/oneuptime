@@ -14,6 +14,7 @@ use crate::infra_scoping::{
     DEFAULT_PROFILES_LOOKBACK_SECONDS, DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
     MAX_LLM_LOOKBACK_SECONDS,
 };
+use crate::metric_eval::{monitor_interval_ms_from_series, newest_data_point_ms_from_series};
 use crate::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
     NamedMetricSeries,
@@ -805,6 +806,13 @@ impl TelemetryMonitorEvaluator {
             Vec::new()
         };
 
+        let all_series_times = collect_metric_series_timestamps(&series_breakdown, &named_series);
+        let monitor_interval_ms = monitor_interval_ms_from_series(&all_series_times);
+        let judges_by_newest = mtype == monitor_type::METRICS;
+        let monitor_newest_ms = judges_by_newest
+            .then(|| newest_data_point_ms_from_series(&all_series_times))
+            .flatten();
+
         let mut payload = json!({
             "metricResult": metric_results,
             "startAndEndDate": {
@@ -812,10 +820,18 @@ impl TelemetryMonitorEvaluator {
                 "endValue": now.to_rfc3339(),
             },
             "dataPointIntervalMs": bucket_secs.unwrap_or(lookback).saturating_mul(1000),
+            "monitorIntervalMs": monitor_interval_ms,
+            "judgesFreshnessByNewestData": judges_by_newest,
             "nativeUnitsByMetricName": native_units,
             "evaluatedAt": now.to_rfc3339(),
         });
         if let Some(obj) = payload.as_object_mut() {
+            if let Some(newest_ms) = monitor_newest_ms {
+                obj.insert(
+                    "monitorNewestDataPointMs".to_string(),
+                    Value::from(newest_ms),
+                );
+            }
             if let Some(vc) = view_config {
                 obj.insert("metricViewConfig".to_string(), vc.clone());
             }
@@ -868,6 +884,7 @@ impl TelemetryMonitorEvaluator {
                     "endValue": now.to_rfc3339(),
                 }),
             );
+            obj.insert("judgesFreshnessByNewestData".to_string(), Value::Bool(true));
         }
         Ok(payload)
     }
@@ -1267,6 +1284,59 @@ fn evaluate_metric_formulas(
         }
     }
     Ok(parsed_formulas)
+}
+
+fn collect_metric_series_timestamps(
+    series_breakdown: &[Value],
+    named_series: &[NamedMetricSeries],
+) -> Vec<Vec<i64>> {
+    let mut all_series_times: Vec<Vec<i64>> = Vec::new();
+    if !series_breakdown.is_empty() {
+        for item in series_breakdown {
+            if let Some(results) = item
+                .get("aggregatedResults")
+                .or_else(|| item.get("metricResult"))
+                .and_then(Value::as_array)
+            {
+                for res in results {
+                    let times: Vec<i64> = res
+                        .get("data")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|pt| {
+                            pt.get("timestamp").and_then(|t| {
+                                t.as_i64().or_else(|| {
+                                    t.as_str()
+                                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                                        .map(|dt| dt.timestamp_millis())
+                                })
+                            })
+                        })
+                        .collect();
+                    if !times.is_empty() {
+                        all_series_times.push(times);
+                    }
+                }
+            }
+        }
+    } else {
+        for s in named_series {
+            let times: Vec<i64> = s
+                .points
+                .iter()
+                .filter_map(|p| {
+                    DateTime::parse_from_rfc3339(&p.timestamp)
+                        .ok()
+                        .map(|dt| dt.timestamp_millis())
+                })
+                .collect();
+            if !times.is_empty() {
+                all_series_times.push(times);
+            }
+        }
+    }
+    all_series_times
 }
 
 #[cfg(test)]

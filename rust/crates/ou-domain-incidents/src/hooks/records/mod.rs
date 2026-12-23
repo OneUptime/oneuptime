@@ -40,6 +40,7 @@ use super::{
     is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read, refuse,
     request_network_site_rollups_for_event, table, FormFollowUpStateChangeRelay,
     IncidentAnalyticsMilestone, IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
+    PostmortemExternalNoteChangeCallback, POSTMORTEM_COLLAB_WRITEBACK_KEY,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
@@ -183,6 +184,7 @@ pub(super) fn register(
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
             analytics: Arc::clone(&deps.measurement_and_analytics_sink),
+            postmortem_external_note_change: deps.postmortem_external_note_change.clone(),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -809,6 +811,8 @@ pub(super) struct RecordHooks {
     cache: Option<Arc<dyn CacheBackend>>,
     /// Live measurement recomputation & ClickHouse analytics sink (`A4-T2-04`).
     analytics: Arc<dyn MeasurementAndAnalyticsSink>,
+    /// Optional callback notified on external `Incident.postmortemNote` writes (`A5-T3-06`).
+    postmortem_external_note_change: Option<PostmortemExternalNoteChangeCallback>,
 }
 
 /// Counts an incident or an alert just created, which notifies people, for whoever runs OneUptime

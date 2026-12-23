@@ -3,11 +3,26 @@
 //! (Node's `PostmortemAwareness.ts`, `PostmortemAwarenessOwnership.ts`, and
 //! `DistinctColor.ts`, #12071, #12109).
 
+use crate::rooms::postmortem_document_room_id;
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LockLease, ValkeyCacheBackend};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Maximum awareness clients allowed in a single update (`MAX_AWARENESS_CLIENTS_PER_UPDATE`).
 pub const MAX_AWARENESS_CLIENTS_PER_UPDATE: usize = 16;
+
+/// Default Valkey key prefix matching Node's `POSTMORTEM_AWARENESS_CLAIM_KEY_PREFIX` (#12109).
+pub const POSTMORTEM_AWARENESS_CLAIM_KEY_PREFIX: &str =
+    "oneuptime:realtime:postmortem:awareness-claim";
+
+/// Claim TTL in Valkey without an awareness update or periodic refresh (`60_000 ms`, #12109).
+pub const POSTMORTEM_AWARENESS_CLAIM_TTL_MS: u64 = 60_000;
+
+/// Interval for renewing live local awareness claims in Valkey (`20_000 ms`, #12109).
+pub const POSTMORTEM_AWARENESS_CLAIM_REFRESH_INTERVAL_MS: u64 = 20_000;
 
 /// Curated palette matching Node's `DISTINCT_COLORS` (`Common/Utils/DistinctColor.ts`).
 pub const DISTINCT_COLORS: [&str; 10] = [
@@ -370,6 +385,474 @@ impl AwarenessOwnershipTracker {
             .into_iter()
             .filter_map(|room| self.release_room(socket_id, &room))
             .collect()
+    }
+
+    /// Returns the local socket owning `(room_id, client_id)` on this replica, if any.
+    pub fn local_speaker(&self, room_id: &str, client_id: u64) -> Option<&str> {
+        self.speakers
+            .get(room_id)
+            .and_then(|room| room.get(&client_id))
+            .map(String::as_str)
+    }
+
+    /// Records a verified active claim in the local tracker.
+    fn record_local_claim(
+        &mut self,
+        room_id: &str,
+        tenant_id: &str,
+        incident_id: &str,
+        socket_id: &str,
+        client_id: u64,
+        clock: u64,
+    ) {
+        self.speakers
+            .entry(room_id.to_string())
+            .or_default()
+            .insert(client_id, socket_id.to_string());
+        let socket_entry = self
+            .socket_rooms
+            .entry((socket_id.to_string(), room_id.to_string()))
+            .or_insert_with(|| SocketRoomClaims {
+                tenant_id: tenant_id.to_string(),
+                incident_id: incident_id.to_string(),
+                clients: HashMap::new(),
+            });
+        socket_entry.clients.insert(client_id, clock);
+    }
+
+    /// Removes a local claim only when currently owned by `socket_id`.
+    fn remove_local_claim_if_owned(&mut self, room_id: &str, client_id: u64, socket_id: &str) {
+        if let Some(room_speakers) = self.speakers.get_mut(room_id) {
+            if room_speakers
+                .get(&client_id)
+                .is_some_and(|owner| owner == socket_id)
+            {
+                room_speakers.remove(&client_id);
+            }
+            if room_speakers.is_empty() {
+                self.speakers.remove(room_id);
+            }
+        }
+        let key = (socket_id.to_string(), room_id.to_string());
+        if let Some(socket_entry) = self.socket_rooms.get_mut(&key) {
+            socket_entry.clients.remove(&client_id);
+            if socket_entry.clients.is_empty() {
+                self.socket_rooms.remove(&key);
+            }
+        }
+    }
+
+    /// Snapshots all live local `(room_id, client_id, socket_id)` claims for periodic TTL refresh.
+    fn snapshot_live_claims(&self) -> Vec<(String, u64, String)> {
+        let mut out = Vec::new();
+        for (room_id, room_speakers) in &self.speakers {
+            for (&client_id, socket_id) in room_speakers {
+                out.push((room_id.clone(), client_id, socket_id.clone()));
+            }
+        }
+        out
+    }
+}
+
+/// Cross-replica Yjs awareness ownership store backed by shared Valkey / `CacheBackend`
+/// with automatic local fallback when Valkey is unconfigured or transiently unavailable
+/// (matching Node's `PostmortemAwarenessOwnershipStore`, #12109).
+pub struct AwarenessOwnershipStore {
+    local: Mutex<AwarenessOwnershipTracker>,
+    cache: Option<Arc<dyn CacheBackend>>,
+    key_prefix: String,
+    ttl: Duration,
+}
+
+impl std::fmt::Debug for AwarenessOwnershipStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwarenessOwnershipStore")
+            .field("has_cache", &self.cache.is_some())
+            .field("key_prefix", &self.key_prefix)
+            .field("ttl", &self.ttl)
+            .finish()
+    }
+}
+
+impl Default for AwarenessOwnershipStore {
+    fn default() -> Self {
+        Self::new_local()
+    }
+}
+
+enum RemoteClaimOutcome {
+    Allowed,
+    Denied,
+    Unavailable,
+}
+
+impl AwarenessOwnershipStore {
+    /// Creates an in-process ownership store (single-node without shared Valkey).
+    pub fn new_local() -> Self {
+        Self {
+            local: Mutex::new(AwarenessOwnershipTracker::default()),
+            cache: None,
+            key_prefix: POSTMORTEM_AWARENESS_CLAIM_KEY_PREFIX.to_string(),
+            ttl: Duration::from_millis(POSTMORTEM_AWARENESS_CLAIM_TTL_MS),
+        }
+    }
+
+    /// Creates a cross-replica ownership store backed by `cache` (atomic Lua/Redis commands
+    /// when `cache.as_valkey()` is present, generic `CacheBackend` otherwise).
+    pub fn with_cache(cache: Arc<dyn CacheBackend>) -> Self {
+        Self {
+            local: Mutex::new(AwarenessOwnershipTracker::default()),
+            cache: Some(cache),
+            key_prefix: POSTMORTEM_AWARENESS_CLAIM_KEY_PREFIX.to_string(),
+            ttl: Duration::from_millis(POSTMORTEM_AWARENESS_CLAIM_TTL_MS),
+        }
+    }
+
+    /// Overrides the Valkey key prefix (for isolated multi-replica tests).
+    #[must_use]
+    pub fn with_key_prefix(mut self, prefix: impl Into<String>) -> Self {
+        let prefix = prefix.into();
+        if !prefix.trim().is_empty() {
+            self.key_prefix = prefix;
+        }
+        self
+    }
+
+    /// Overrides the awareness claim TTL in Valkey.
+    #[must_use]
+    pub fn with_ttl(mut self, ttl: Duration) -> Self {
+        if !ttl.is_zero() {
+            self.ttl = ttl;
+        }
+        self
+    }
+
+    /// Returns `true` when backed by a shared cache / Valkey across replicas.
+    pub fn has_shared_cache(&self) -> bool {
+        self.cache.is_some()
+    }
+
+    /// Returns the Valkey key for `(room_id, client_id)` with `{room_id}` cluster hash tag.
+    pub fn claim_key(&self, room_id: &str, client_id: u64) -> String {
+        format!("{}:{{{room_id}}}:{client_id}", self.key_prefix)
+    }
+
+    /// Returns the local socket owning `(room_id, client_id)` on this replica, if any.
+    pub fn local_speaker(&self, room_id: &str, client_id: u64) -> Option<String> {
+        self.local
+            .lock()
+            .local_speaker(room_id, client_id)
+            .map(str::to_string)
+    }
+
+    /// Atomically claims, renews, or releases every entry in `entries` for `socket_id` in
+    /// `room_id`, rejecting any `client_id` owned by another socket on this or any sibling replica.
+    pub async fn claim(
+        &self,
+        room_id: &str,
+        tenant_id: &str,
+        incident_id: &str,
+        socket_id: &str,
+        entries: &[AwarenessEntry],
+    ) -> Vec<AwarenessEntry> {
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let Some(ref cache) = self.cache else {
+            return self
+                .local
+                .lock()
+                .claim(room_id, tenant_id, incident_id, socket_id, entries);
+        };
+
+        // Fast local pre-filter: drop clients already owned by another local socket without
+        // spending a Valkey round-trip.
+        let candidates: Vec<AwarenessEntry> = {
+            let local = self.local.lock();
+            entries
+                .iter()
+                .filter(|entry| {
+                    local
+                        .local_speaker(room_id, entry.client_id)
+                        .is_none_or(|owner| owner == socket_id)
+                })
+                .cloned()
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+
+        let mut kept = Vec::with_capacity(candidates.len());
+        let mut fallback_entries = Vec::new();
+
+        for entry in candidates {
+            let key = self.claim_key(room_id, entry.client_id);
+            let outcome = if let Some(valkey) = cache.as_valkey() {
+                Self::claim_one_valkey(valkey, &key, socket_id, entry.state.is_none(), self.ttl)
+                    .await
+            } else {
+                Self::claim_one_generic(
+                    cache.as_ref(),
+                    &key,
+                    socket_id,
+                    entry.state.is_none(),
+                    self.ttl,
+                )
+                .await
+            };
+            match outcome {
+                RemoteClaimOutcome::Allowed => {
+                    let mut local = self.local.lock();
+                    if entry.state.is_none() {
+                        local.remove_local_claim_if_owned(room_id, entry.client_id, socket_id);
+                    } else {
+                        local.record_local_claim(
+                            room_id,
+                            tenant_id,
+                            incident_id,
+                            socket_id,
+                            entry.client_id,
+                            entry.clock,
+                        );
+                    }
+                    kept.push(entry);
+                }
+                RemoteClaimOutcome::Denied => {
+                    self.local.lock().remove_local_claim_if_owned(
+                        room_id,
+                        entry.client_id,
+                        socket_id,
+                    );
+                }
+                RemoteClaimOutcome::Unavailable => {
+                    fallback_entries.push(entry);
+                }
+            }
+        }
+
+        if !fallback_entries.is_empty() {
+            let local_kept = self.local.lock().claim(
+                room_id,
+                tenant_id,
+                incident_id,
+                socket_id,
+                &fallback_entries,
+            );
+            kept.extend(local_kept);
+        }
+
+        kept
+    }
+
+    async fn claim_one_valkey(
+        valkey: &ValkeyCacheBackend,
+        key: &str,
+        socket_id: &str,
+        is_leaving: bool,
+        ttl: Duration,
+    ) -> RemoteClaimOutcome {
+        if is_leaving {
+            match valkey.delete_if_value(key, socket_id).await {
+                Ok(true) => return RemoteClaimOutcome::Allowed,
+                Ok(false) => match valkey.get(key).await {
+                    Ok(None) => return RemoteClaimOutcome::Allowed,
+                    Ok(Some(owner)) if owner == socket_id => {
+                        let _ = valkey.delete_if_value(key, socket_id).await;
+                        return RemoteClaimOutcome::Allowed;
+                    }
+                    Ok(Some(_other)) => return RemoteClaimOutcome::Denied,
+                    Err(_) => return RemoteClaimOutcome::Unavailable,
+                },
+                Err(_) => return RemoteClaimOutcome::Unavailable,
+            }
+        }
+
+        match valkey.set_if_absent(key, socket_id.to_string(), ttl).await {
+            Ok(true) => RemoteClaimOutcome::Allowed,
+            Ok(false) => {
+                let lease = LockLease {
+                    key: key.to_string(),
+                    token: socket_id.to_string(),
+                };
+                match valkey.extend(&lease, ttl).await {
+                    Ok(true) => RemoteClaimOutcome::Allowed,
+                    Ok(false) => {
+                        // Key may have expired between `set_if_absent` and `extend`; try once more.
+                        match valkey.set_if_absent(key, socket_id.to_string(), ttl).await {
+                            Ok(true) => RemoteClaimOutcome::Allowed,
+                            Ok(false) => RemoteClaimOutcome::Denied,
+                            Err(_) => RemoteClaimOutcome::Unavailable,
+                        }
+                    }
+                    Err(_) => RemoteClaimOutcome::Unavailable,
+                }
+            }
+            Err(_) => RemoteClaimOutcome::Unavailable,
+        }
+    }
+
+    async fn claim_one_generic(
+        cache: &dyn CacheBackend,
+        key: &str,
+        socket_id: &str,
+        is_leaving: bool,
+        ttl: Duration,
+    ) -> RemoteClaimOutcome {
+        match cache.get(key).await {
+            Ok(Some(owner)) if owner != socket_id => RemoteClaimOutcome::Denied,
+            Ok(existing) => {
+                if is_leaving {
+                    if existing.as_deref() == Some(socket_id) && cache.delete(key).await.is_err() {
+                        return RemoteClaimOutcome::Unavailable;
+                    }
+                    RemoteClaimOutcome::Allowed
+                } else if cache.set(key, socket_id.to_string(), ttl).await.is_ok() {
+                    RemoteClaimOutcome::Allowed
+                } else {
+                    RemoteClaimOutcome::Unavailable
+                }
+            }
+            Err(_) => RemoteClaimOutcome::Unavailable,
+        }
+    }
+
+    /// Releases all awareness clients owned by `socket_id` in `room_id`, removing owner-matched
+    /// claims from Valkey / shared cache as well.
+    pub async fn release_room(
+        &self,
+        socket_id: &str,
+        room_id: &str,
+    ) -> Option<ReleasedRoomAwareness> {
+        let released = self.local.lock().release_room(socket_id, room_id)?;
+        if let Some(ref cache) = self.cache {
+            Self::release_remote_room(
+                cache.as_ref(),
+                &self.key_prefix,
+                room_id,
+                socket_id,
+                &released.clients,
+            )
+            .await;
+        }
+        Some(released)
+    }
+
+    /// Releases all awareness clients owned by `socket_id` across every postmortem room.
+    pub async fn release_socket(&self, socket_id: &str) -> Vec<ReleasedRoomAwareness> {
+        let released = self.local.lock().release_socket(socket_id);
+        if let Some(ref cache) = self.cache {
+            Self::release_remote_batch(cache.as_ref(), &self.key_prefix, socket_id, &released)
+                .await;
+        }
+        released
+    }
+
+    /// Synchronously clears local awareness claims for `socket_id` (used from sync disconnect /
+    /// eviction paths) and dispatches owner-checked Valkey deletions on the active Tokio runtime.
+    pub fn release_socket_sync(&self, socket_id: &str) -> Vec<ReleasedRoomAwareness> {
+        let released = self.local.lock().release_socket(socket_id);
+        if let (Some(ref cache), false) = (&self.cache, released.is_empty()) {
+            let cache = Arc::clone(cache);
+            let prefix = self.key_prefix.clone();
+            let sid = socket_id.to_string();
+            let items = released.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    Self::release_remote_batch(cache.as_ref(), &prefix, &sid, &items).await;
+                });
+            }
+        }
+        released
+    }
+
+    /// Releases all awareness clients owned by `socket_id` in rooms belonging to `project_id`.
+    pub async fn release_project(
+        &self,
+        socket_id: &str,
+        project_id: &str,
+    ) -> Vec<ReleasedRoomAwareness> {
+        let released = self.local.lock().release_project(socket_id, project_id);
+        if let Some(ref cache) = self.cache {
+            Self::release_remote_batch(cache.as_ref(), &self.key_prefix, socket_id, &released)
+                .await;
+        }
+        released
+    }
+
+    /// Renews TTLs in Valkey / shared cache for all live local awareness claims on this replica
+    /// and re-establishes claims that expired after a Valkey restart unless another socket now
+    /// owns them (matching `PostmortemAwarenessOwnershipStore.refresh`, #12109).
+    pub async fn refresh_live_claims(&self) {
+        let Some(ref cache) = self.cache else {
+            return;
+        };
+        let claims = self.local.lock().snapshot_live_claims();
+        for (room_id, client_id, socket_id) in claims {
+            let key = self.claim_key(&room_id, client_id);
+            if let Some(valkey) = cache.as_valkey() {
+                let lease = LockLease {
+                    key: key.clone(),
+                    token: socket_id.clone(),
+                };
+                match valkey.extend(&lease, self.ttl).await {
+                    Ok(true) => {}
+                    Ok(false) => match valkey
+                        .set_if_absent(&key, socket_id.clone(), self.ttl)
+                        .await
+                    {
+                        Ok(true) | Err(_) => {}
+                        Ok(false) => {
+                            self.local
+                                .lock()
+                                .remove_local_claim_if_owned(&room_id, client_id, &socket_id);
+                        }
+                    },
+                    Err(_) => {}
+                }
+            } else if let Ok(existing) = cache.get(&key).await {
+                if let Some(owner) = existing {
+                    if owner != socket_id {
+                        self.local
+                            .lock()
+                            .remove_local_claim_if_owned(&room_id, client_id, &socket_id);
+                        continue;
+                    }
+                }
+                let _ = cache.set(&key, socket_id, self.ttl).await;
+            }
+        }
+    }
+
+    async fn release_remote_batch(
+        cache: &dyn CacheBackend,
+        key_prefix: &str,
+        socket_id: &str,
+        released: &[ReleasedRoomAwareness],
+    ) {
+        for item in released {
+            let room_id = postmortem_document_room_id(&item.tenant_id, &item.incident_id);
+            Self::release_remote_room(cache, key_prefix, &room_id, socket_id, &item.clients).await;
+        }
+    }
+
+    async fn release_remote_room(
+        cache: &dyn CacheBackend,
+        key_prefix: &str,
+        room_id: &str,
+        socket_id: &str,
+        clients: &[(u64, u64)],
+    ) {
+        for &(client_id, _) in clients {
+            let key = format!("{key_prefix}:{{{room_id}}}:{client_id}");
+            if let Some(valkey) = cache.as_valkey() {
+                let _ = valkey.delete_if_value(&key, socket_id).await;
+            } else if let Ok(Some(owner)) = cache.get(&key).await {
+                if owner == socket_id {
+                    let _ = cache.delete(&key).await;
+                }
+            }
+        }
     }
 }
 

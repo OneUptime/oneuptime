@@ -314,7 +314,23 @@ pub(super) fn validate_recording_rule_definition(
                 .and_then(Value::as_array)
                 .filter(|arr| !arr.is_empty() && arr.iter().any(Value::is_object))
                 .ok_or_else(|| "recording rule definition has no sources".to_string())?;
-            let _ = sources;
+            if matches!(source, RecordingRuleSource::Metrics) {
+                let has_empty_metric_name = sources
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .any(|obj| {
+                        obj.get("metricName")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .is_empty()
+                    });
+                if has_empty_metric_name {
+                    return Err(
+                        "metric recording rule source requires non-empty metricName".to_string()
+                    );
+                }
+            }
             let expression = normalized
                 .get("expression")
                 .and_then(Value::as_str)
@@ -611,7 +627,13 @@ pub(super) async fn evaluate_log_recording_rule(
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(Value::as_str)
+                .filter_map(|item| {
+                    item.as_str().or_else(|| {
+                        item.as_object()
+                            .and_then(|obj| obj.get("value"))
+                            .and_then(Value::as_str)
+                    })
+                })
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .take(100)
@@ -904,14 +926,15 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .unwrap_or("");
+                if metric_name.is_empty() {
+                    return Ok((Vec::new(), None));
+                }
                 let agg_type = src_obj
                     .get("aggregationType")
                     .and_then(Value::as_str)
                     .unwrap_or("Sum");
                 let mut conditions = rule_window(project_id, "time", window_start, window_end);
-                if !metric_name.is_empty() {
-                    conditions.push(bound_text("name = ", metric_name, ""));
-                }
+                conditions.push(bound_text("name = ", metric_name, ""));
                 if let Some((key, value)) = filter_attribute {
                     conditions.push(attribute_is(key, value));
                 }
@@ -1854,6 +1877,164 @@ mod tests {
             "no rule past #500 may be starved of watermark advancement"
         );
 
+        Ok(())
+    }
+
+    /// Regression test for A5-T4-13:
+    /// 1. `LogRecordingRule` unwraps `{ "_type": "ObjectID", "value": "<uuid>" }` entries in
+    ///    `filter.telemetryServiceIds` instead of dropping them and aggregating all services.
+    /// 2. `MetricRecordingRule` rejects empty/blank `metricName` in validation and never omits
+    ///    the `name = ...` predicate during evaluation.
+    #[tokio::test]
+    async fn live_audit5_recording_rule_object_id_service_filter_and_non_empty_metric_name(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Validation rejects blank metricName on MetricRecordingRule
+        let blank_metric_def = json!({
+            "expression": "A",
+            "sources": [{ "alias": "A", "metricName": "   ", "aggregationType": "Sum" }]
+        });
+        assert!(
+            validate_recording_rule_definition(RecordingRuleSource::Metrics, Some(&blank_metric_def))
+                .is_err(),
+            "empty/blank metricName must be rejected on MetricRecordingRule"
+        );
+
+        let (_pg_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (_ch_guard, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+        let deps = test_deps(pool.clone()).with_clickhouse(ch.clone());
+
+        let project_id = Uuid::new_v4();
+        let pid_str = project_id.to_string();
+        seed_row(&pool, &pid_str, "Project", json!({ "_id": project_id, "name": "A5-RR" })).await?;
+
+        let svc_a = Uuid::new_v4();
+        let svc_b = Uuid::new_v4();
+        let now = Utc::now();
+        let w_end_secs = ((now - ChronoDuration::minutes(2)).timestamp() / 60) * 60;
+        let w_end = DateTime::from_timestamp(w_end_secs, 0).ok_or("invalid w_end")?;
+        let w_start = w_end - ChronoDuration::minutes(1);
+        let ts_dt = w_start + ChronoDuration::seconds(20);
+        let ts_str = ts_dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+        let ts_ns = ts_dt.timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
+        let created = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        let retention = (now + ChronoDuration::days(30))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+
+        // Seed 2 logs for svc_a and 5 logs for svc_b in LogItemV3
+        let mut log_ndjson = Vec::new();
+        for i in 0..2 {
+            let row = json!({
+                "_id": format!("log-a-{i}"),
+                "createdAt": created,
+                "projectId": pid_str,
+                "primaryEntityId": svc_a.to_string(),
+                "primaryEntityType": "Service",
+                "time": ts_str,
+                "timeUnixNano": ts_ns,
+                "severityText": "Error",
+                "severityNumber": 17,
+                "body": "svc_a error",
+                "attributes": {},
+                "attributeKeys": [],
+                "retentionDate": retention,
+            });
+            serde_json::to_writer(&mut log_ndjson, &row)?;
+            log_ndjson.push(b'\n');
+        }
+        for i in 0..5 {
+            let row = json!({
+                "_id": format!("log-b-{i}"),
+                "createdAt": created,
+                "projectId": pid_str,
+                "primaryEntityId": svc_b.to_string(),
+                "primaryEntityType": "Service",
+                "time": ts_str,
+                "timeUnixNano": ts_ns,
+                "severityText": "Error",
+                "severityNumber": 17,
+                "body": "svc_b error",
+                "attributes": {},
+                "attributeKeys": [],
+                "retentionDate": retention,
+            });
+            serde_json::to_writer(&mut log_ndjson, &row)?;
+            log_ndjson.push(b'\n');
+        }
+        ch.insert_json_each_row_bytes("LogItemV3", &log_ndjson).await?;
+
+        // Seed an unrelated metric in MetricItemV3
+        let mut metric_ndjson = Vec::new();
+        let m_row = json!({
+            "_id": "m-unrelated",
+            "createdAt": created,
+            "projectId": pid_str,
+            "primaryEntityId": svc_a.to_string(),
+            "primaryEntityType": "Service",
+            "name": "unrelated.cpu",
+            "metricPointType": "Gauge",
+            "time": ts_str,
+            "timeUnixNano": ts_ns,
+            "attributes": {},
+            "attributeKeys": [],
+            "value": 99.0,
+            "retentionDate": retention,
+        });
+        serde_json::to_writer(&mut metric_ndjson, &m_row)?;
+        metric_ndjson.push(b'\n');
+        ch.insert_json_each_row_bytes("MetricItemV3", &metric_ndjson).await?;
+
+        // 2. LogRecordingRule with ObjectID-wrapped telemetryServiceIds must ONLY count svc_a (2, NOT 7)
+        let log_rule_id = Uuid::new_v4();
+        let log_def = json!({
+            "aggregationType": "Count",
+            "filter": {
+                "telemetryServiceIds": [
+                    { "_type": "ObjectID", "value": svc_a.to_string() }
+                ]
+            }
+        });
+        let eval = RecordingRuleEvalContext {
+            project_id,
+            rule_id: log_rule_id,
+            output_name: "derived.a5.svc_a_errors",
+            def: Some(&log_def),
+            window_start: w_start,
+            window_end: w_end,
+            retention_days: 30,
+        };
+        let (rows, _) = evaluate_log_recording_rule(&ch, &eval).await?;
+        assert_eq!(rows.len(), 1);
+        let val = rows[0]["value"]
+            .as_f64()
+            .or_else(|| rows[0]["value"].as_str().and_then(|s| s.parse().ok()));
+        assert_eq!(
+            val,
+            Some(2.0),
+            "ObjectID telemetryServiceIds must filter to svc_a only (2, not 7)"
+        );
+
+        // 3. Direct evaluation of blank metricName must emit 0 rows (never sum unrelated.cpu)
+        let blank_eval = RecordingRuleEvalContext {
+            project_id,
+            rule_id: Uuid::new_v4(),
+            output_name: "derived.a5.blank_metric",
+            def: Some(&blank_metric_def),
+            window_start: w_start,
+            window_end: w_end,
+            retention_days: 30,
+        };
+        let (blank_rows, _) = evaluate_metric_or_trace_recording_rule(
+            &ch,
+            RecordingRuleSource::Metrics,
+            &blank_eval,
+        )
+        .await?;
+        assert!(
+            blank_rows.is_empty(),
+            "blank metricName must never aggregate unrelated metrics"
+        );
+        let _ = deps;
         Ok(())
     }
 }

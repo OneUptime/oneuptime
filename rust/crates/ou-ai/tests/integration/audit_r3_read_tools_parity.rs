@@ -165,10 +165,11 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .bind(format!("alice-{}", Uuid::new_v4().simple()))
     .fetch_one(&pool)
     .await?;
+    let bob_email = format!("bob-{}@example.com", Uuid::new_v4().simple());
     let bob_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "User" (version, name, email, slug) VALUES (1, 'Bob Backup', $1, $2) RETURNING "_id""#,
     )
-    .bind(format!("bob-{}@example.com", Uuid::new_v4().simple()))
+    .bind(&bob_email)
     .bind(format!("bob-{}", Uuid::new_v4().simple()))
     .fetch_one(&pool)
     .await?;
@@ -729,7 +730,9 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     )
     .await?;
     assert_eq!(oc_sched["rows"][0]["onCallNow"], json!("Alice OnCall"));
-    assert_eq!(oc_sched["rows"][0]["nextUp"], json!("Bob Backup"));
+    // Bob is an unaccepted invitee, so PendingInviteeProfiles (A4-T1-01) redacts his name and
+    // falls back to his email address.
+    assert_eq!(oc_sched["rows"][0]["nextUp"], json!(bob_email));
 
     let oc_fallback = call_json(
         &exec,
@@ -750,7 +753,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert_eq!(oc_policy["policyName"], json!("Tier 1 Pager"));
     let policy_text = oc_policy.to_string();
     assert!(policy_text.contains("Alice OnCall"), "{policy_text}");
-    assert!(policy_text.contains("Bob Backup"), "{policy_text}");
+    assert!(policy_text.contains(&bob_email), "{policy_text}");
     assert!(policy_text.contains("Core SRE"), "{policy_text}");
 
     // query_on_call_policies: ordered escalation chain
@@ -764,7 +767,7 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     assert_eq!(policies["rows"][0]["escalationRuleCount"], json!(1));
     let chain = policies["rows"][0]["escalationChain"].to_string();
     assert!(chain.contains("Primary Weekly"), "{chain}");
-    assert!(chain.contains("Bob Backup"), "{chain}");
+    assert!(chain.contains(&bob_email), "{chain}");
     assert!(chain.contains("Core SRE"), "{chain}");
 
     // query_on_call_pages: excludes Test Page, includes notifiedUsers, and hides private incidents on shared report

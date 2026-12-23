@@ -260,7 +260,7 @@ pub(super) const SESSION_REPLAY_IDENTITY_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "RumAdmin",
-    "ReadRumSessionReplayIdentity",
+    "ReadRumSessionReplayPayload",
 ];
 
 pub(super) fn normalize_retention_months(value: Option<i32>) -> u64 {

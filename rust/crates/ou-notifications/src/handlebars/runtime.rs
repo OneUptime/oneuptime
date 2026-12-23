@@ -238,6 +238,7 @@ pub(super) struct Renderer<'a> {
     /// `null` or `undefined`.
     pub(super) null_context: Rc<Value>,
     pub(super) depth: Cell<usize>,
+    pub(super) no_escape: bool,
 }
 
 /// What kind of call a head makes.
@@ -256,11 +257,22 @@ pub fn render(
     partials: &dyn Partials,
     helpers: &dyn Helpers,
 ) -> Result<String, HandlebarsError> {
+    render_inner(template, context, partials, helpers, false)
+}
+
+fn render_inner(
+    template: &Template,
+    context: &Value,
+    partials: &dyn Partials,
+    helpers: &dyn Helpers,
+    no_escape: bool,
+) -> Result<String, HandlebarsError> {
     let renderer = Renderer {
         partials,
         helpers,
         null_context: Rc::new(Value::Object(serde_json::Map::new())),
         depth: Cell::new(0),
+        no_escape,
     };
     let root = JsValue::Json(context);
     let data = Rc::new(RefCell::new(DataFrame {
@@ -268,6 +280,20 @@ pub fn render(
         parent: None,
     }));
     renderer.run_template(template, root, data, None)
+}
+
+/// `text` rendered as a full Handlebars template without HTML-escaping mustache values
+/// (for plain-text channels such as email subjects, `noEscape: true`).
+pub fn render_plain_text(
+    text: &str,
+    context: &Value,
+    partials: &dyn Partials,
+    helpers: &dyn Helpers,
+) -> Result<String, HandlebarsError> {
+    if !text.contains("{{") {
+        return Ok(text.to_string());
+    }
+    render_inner(&Template::compile(text)?, context, partials, helpers, true)
 }
 
 /// `text` rendered as Node's `HandlebarsText.render` renders a sender's own text: as
@@ -342,7 +368,7 @@ impl<'a> Renderer<'a> {
                 Stmt::Comment(_) => {}
                 Stmt::Mustache(mustache) => {
                     let value = self.eval_call(&mustache.call, frame, CallKind::Mustache)?;
-                    if mustache.escaped {
+                    if mustache.escaped && !self.no_escape {
                         out.push_str(&escape_expression(&value));
                     } else {
                         out.push_str(&append_text(&value));

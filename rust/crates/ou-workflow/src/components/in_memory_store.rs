@@ -171,6 +171,13 @@ impl BaseModelStore for InMemoryBaseModelStore {
         data: &Map<String, Value>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
+        if data.get("isPrivate").and_then(Value::as_bool) == Some(true)
+            && PRIVATE_RECORD_TABLES.contains(&table_name)
+        {
+            return Err(WorkflowError::PrivateRecordRefused(
+                workflow_private_record_refusal(table_name),
+            ));
+        }
         let project_id = principal.project_id.as_str();
         let priv_set = self.private_ids.lock().clone();
         let mut records = self.records.lock();

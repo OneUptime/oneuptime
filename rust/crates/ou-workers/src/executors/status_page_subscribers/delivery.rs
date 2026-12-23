@@ -19,7 +19,7 @@ use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::custom_channel::allows_private_network_webhooks;
+use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
@@ -1044,7 +1044,7 @@ struct PageDeliveryShared<'a> {
     is_reminder: bool,
     use_dedupe: bool,
     concurrency: usize,
-    allow_private_team_webhooks: bool,
+    team_webhook_ssrf_policy: SsrfPolicy,
     affected_status_pages: &'a str,
     dedupe_emails: Arc<TokioMutex<HashSet<String>>>,
     dedupe_phones: Arc<TokioMutex<HashSet<String>>>,
@@ -1117,9 +1117,12 @@ pub(super) async fn deliver_event_to_subscribers(
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_SEND_CONCURRENCY);
 
-    let allow_private_team_webhooks = allows_private_network_webhooks(
+    let team_webhook_ssrf_policy = ssrf_policy_from_webhook_env(
         deps.env
             .get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+            .as_deref(),
+        deps.env
+            .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
             .as_deref(),
     );
 
@@ -1134,7 +1137,7 @@ pub(super) async fn deliver_event_to_subscribers(
         is_reminder,
         use_dedupe,
         concurrency,
-        allow_private_team_webhooks,
+        team_webhook_ssrf_policy,
         affected_status_pages: &affected_status_pages,
         dedupe_emails: Arc::new(TokioMutex::new(HashSet::new())),
         dedupe_phones: Arc::new(TokioMutex::new(HashSet::new())),
@@ -1611,20 +1614,18 @@ async fn deliver_subscriber_webhook(
         details_url,
         unsubscribe_url,
     );
-    let ssrf = if is_added_by_team && shared.allow_private_team_webhooks {
-        SsrfPolicy {
-            allow_private_networks: true,
-            ..SsrfPolicy::default()
-        }
+    let public_only_ssrf = SsrfPolicy::default();
+    let ssrf = if is_added_by_team {
+        &shared.team_webhook_ssrf_policy
     } else {
-        SsrfPolicy::default()
+        &public_only_ssrf
     };
     let dispatch = start_subscriber_post(
         DeliveryChannel::Webhook,
         DeliveryProvider::Webhook,
         DeliveryDestination::StatusPageSubscriber,
     );
-    let delivered = send_unsigned_subscriber_webhook(wh_url, &body, &ssrf).await;
+    let delivered = send_unsigned_subscriber_webhook(wh_url, &body, ssrf).await;
     count_subscriber_post(dispatch, delivered);
     if delivered {
         (1, 0)

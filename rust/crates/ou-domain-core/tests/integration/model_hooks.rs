@@ -304,6 +304,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "LlmObservabilityConnection",
             "Monitor",
             "MonitorGroup",
+            "MonitorProbe",
             "MonitorStatusTimeline",
             "MonitorTemplate",
             "NetworkControllerConnection",
@@ -324,6 +325,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "TeamMember",
             "TeamPermission",
             "User",
+            "UserNotificationRule",
             "VideoCallConnection",
         ]
     );
@@ -2853,7 +2855,12 @@ async fn deleting_last_team_member_runs_leave_project_cleanup() -> TestResult {
     .bind(schedule_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!((cur_roster, next_roster), (None, None));
+    let ada_uuid = Uuid::parse_str(ADA)?;
+    assert_eq!(
+        (cur_roster, next_roster),
+        (Some(ada_uuid), Some(ada_uuid)),
+        "leave_project must re-resolve remaining layer members onto the schedule roster (A5-T2-07)"
+    );
 
     // Escalation rule user deleted.
     let rule_users: i64 = sqlx::query_scalar(

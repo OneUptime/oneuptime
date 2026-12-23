@@ -372,6 +372,45 @@ pub(super) fn assert_may_set_up_security_rules(
     }
 }
 
+/// Refusal when a multi-row `WorkspaceNotificationRule` update omits `updatesToPost` across
+/// on-call policy rules that post different updates (`WorkspaceNotificationRuleService.ts`).
+pub const WORKSPACE_RULE_UPDATES_DISAGREE_MESSAGE: &str = "This edit writes one notificationRule to on-call policy rules that post different updates, and leaves updatesToPost out. Send updatesToPost with it (null for every update), or edit the rules one at a time.";
+
+fn resolve_kept_updates_for_row(
+    row: &PgRow,
+    sent_event_type: Option<&str>,
+) -> (Option<Value>, String) {
+    let stored_event_type = extract_str(row.get("eventType"));
+    let effective_event_type = sent_event_type.or(stored_event_type.as_deref());
+    if effective_event_type != Some("On-Call Duty Policy") {
+        return (None, "every update".to_string());
+    }
+    let kept = if stored_event_type.as_deref() != effective_event_type {
+        Some(json!(DEFAULT_ON_CALL_UPDATES_TO_POST))
+    } else {
+        row.get("notificationRule")
+            .and_then(Value::as_object)
+            .and_then(|obj| obj.get("updatesToPost"))
+            .cloned()
+    };
+    let sig = match &kept {
+        Some(Value::Array(items)) => {
+            let mut sorted: Vec<String> = items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| v.to_string())
+                })
+                .collect();
+            sorted.sort();
+            serde_json::to_string(&sorted).unwrap_or_else(|_| "[]".to_string())
+        }
+        _ => "every update".to_string(),
+    };
+    (kept, sig)
+}
+
 #[async_trait]
 impl ModelHooks for WorkspaceNotificationRuleHooks {
     async fn on_before_create(
@@ -402,14 +441,19 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        let sent_event_type = extract_str(update_by.data.get("eventType"));
         let omits_updates_to_post = update_by
             .data
             .get("notificationRule")
             .and_then(Value::as_object)
-            .is_some_and(|rule| !rule.contains_key("updatesToPost"));
+            .is_some_and(|rule| !rule.contains_key("updatesToPost"))
+            && sent_event_type
+                .as_deref()
+                .is_none_or(|et| et == "On-Call Duty Policy");
         // A rule that posts security data, as sent or as stored, is changed only by those who
         // may set one up (`assertMaySetUpSecurityRules`).
-        let sent_security_type = extract_str(update_by.data.get("eventType"))
+        let sent_security_type = sent_event_type
+            .clone()
             .filter(|event_type| security_rule_refusal(event_type).is_some());
         let reads_stored_type = !update_by.props.is_root && sent_security_type.is_none();
 
@@ -427,13 +471,18 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
                     assert_may_set_up_security_rules(&update_by.props, &event_type)?;
                 }
             }
-            if omits_updates_to_post && matched.len() == 1 {
-                if let Some(stored_updates) = matched[0]
-                    .get("notificationRule")
-                    .and_then(Value::as_object)
-                    .and_then(|obj| obj.get("updatesToPost"))
-                    .cloned()
-                {
+            if omits_updates_to_post && !matched.is_empty() {
+                let resolved: Vec<(Option<Value>, String)> = matched
+                    .iter()
+                    .map(|row| resolve_kept_updates_for_row(row, sent_event_type.as_deref()))
+                    .collect();
+                let first_sig = &resolved[0].1;
+                if resolved.iter().any(|(_, sig)| sig != first_sig) {
+                    return Err(DbError::BadData(
+                        WORKSPACE_RULE_UPDATES_DISAGREE_MESSAGE.to_string(),
+                    ));
+                }
+                if let Some(stored_updates) = resolved[0].0.clone() {
                     if let Some(Value::Object(rule_obj)) =
                         update_by.data.get_mut("notificationRule")
                     {
@@ -1232,6 +1281,10 @@ impl ModelHooks for StatusPageHooks {
         )
         .await?;
 
+        if stored_bool_value(create_by.data.get("enableSmsSubscribers")) == Some(true) {
+            assert_project_sms_notifications_enabled(ctx, &project_id).await?;
+        }
+
         if create_by
             .data
             .get("downtimeMonitorStatuses")
@@ -1479,70 +1532,86 @@ impl ModelHooks for StatusPageHooks {
             }
         }
 
+        let enabling_sms =
+            stored_bool_value(update_by.data.get("enableSmsSubscribers")) == Some(true);
         let report_schedule_touched = update_by.data.contains_key("isReportEnabled")
             || update_by.data.contains_key("reportStartDateTime")
             || update_by.data.contains_key("reportRecurringInterval")
             || update_by.data.contains_key("reportTimezone");
         let caller_wrote_send_next = update_by.data.contains_key("sendNextReportBy");
+        let needs_report_calc = report_schedule_touched && !caller_wrote_send_next;
 
-        if report_schedule_touched && !caller_wrote_send_next {
+        let mut per_page_report_updates: Vec<(Uuid, Value)> = Vec::new();
+
+        if enabling_sms || needs_report_calc {
             let mut select = Map::new();
             select.insert("_id".to_string(), Value::Bool(true));
-            select.insert("isReportEnabled".to_string(), Value::Bool(true));
-            select.insert("reportStartDateTime".to_string(), Value::Bool(true));
-            select.insert("reportRecurringInterval".to_string(), Value::Bool(true));
-            select.insert("reportTimezone".to_string(), Value::Bool(true));
+            select.insert("projectId".to_string(), Value::Bool(true));
+            if needs_report_calc {
+                select.insert("isReportEnabled".to_string(), Value::Bool(true));
+                select.insert("reportStartDateTime".to_string(), Value::Bool(true));
+                select.insert("reportRecurringInterval".to_string(), Value::Bool(true));
+                select.insert("reportTimezone".to_string(), Value::Bool(true));
+            }
 
             let matched = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            let stored = matched.first();
 
-            let effective_enabled = if update_by.data.contains_key("isReportEnabled") {
-                stored_bool_value(update_by.data.get("isReportEnabled")).unwrap_or(false)
-            } else {
-                stored
-                    .and_then(|row| stored_bool_value(row.get("isReportEnabled")))
-                    .unwrap_or(false)
-            };
-
-            if !effective_enabled {
-                if update_by.data.contains_key("isReportEnabled") {
-                    update_by
-                        .misc_data_props
-                        .insert(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(), Value::Null);
+            if enabling_sms {
+                let mut checked_projects = HashSet::new();
+                for row in &matched {
+                    if let Some(pid) = row.get("projectId").and_then(ou_db_pg::relation_id::read) {
+                        if checked_projects.insert(pid.to_ascii_lowercase()) {
+                            assert_project_sms_notifications_enabled(ctx, &pid).await?;
+                        }
+                    }
                 }
-            } else {
-                let effective_start = if update_by.data.contains_key("reportStartDateTime") {
-                    parse_timestamp(update_by.data.get("reportStartDateTime"))
-                } else {
-                    stored.and_then(|row| parse_timestamp(row.get("reportStartDateTime")))
-                };
-                let effective_interval = if update_by.data.contains_key("reportRecurringInterval") {
-                    read_report_interval_field(&update_by.data)
-                } else {
-                    stored.and_then(read_report_interval_field)
-                };
-                let effective_tz = if update_by.data.contains_key("reportTimezone") {
-                    extract_str(update_by.data.get("reportTimezone"))
-                } else {
-                    stored.and_then(|row| extract_str(row.get("reportTimezone")))
-                };
-                let next_report = compute_status_page_send_next_report_by(
-                    effective_start,
-                    effective_interval.as_ref(),
-                    effective_tz.as_deref(),
-                    Utc::now(),
-                );
-                update_by.misc_data_props.insert(
-                    STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(),
-                    Value::String(next_report.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                );
+            }
+
+            if needs_report_calc && !matched.is_empty() {
+                let now = Utc::now();
+                let mut computed: Vec<(Uuid, Option<Value>)> = Vec::with_capacity(matched.len());
+                for stored in &matched {
+                    let Some(row_id) = stored
+                        .get("_id")
+                        .and_then(ou_db_pg::relation_id::read)
+                        .and_then(|s| Uuid::parse_str(&s).ok())
+                    else {
+                        continue;
+                    };
+                    let val = compute_send_next_report_for_row(&update_by.data, stored, now);
+                    computed.push((row_id, val));
+                }
+
+                if let Some((_, first_val)) = computed.first() {
+                    let all_same = computed.iter().all(|(_, v)| v == first_val);
+                    if all_same {
+                        if let Some(val) = first_val.clone() {
+                            update_by
+                                .misc_data_props
+                                .insert(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(), val);
+                        }
+                    } else {
+                        for (id, maybe_val) in computed {
+                            if let Some(val) = maybe_val {
+                                per_page_report_updates.push((id, val));
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        Ok(OnUpdate::new(update_by))
+        if per_page_report_updates.is_empty() {
+            Ok(OnUpdate::new(update_by))
+        } else {
+            Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(StatusPagePerRowReportCarry(per_page_report_updates)),
+            ))
+        }
     }
 
     async fn on_update_permitted(
@@ -1560,4 +1629,117 @@ impl ModelHooks for StatusPageHooks {
         }
         Ok(())
     }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(StatusPagePerRowReportCarry(entries)) = on_update
+            .carry_forward
+            .take::<StatusPagePerRowReportCarry>()
+        else {
+            return Ok(());
+        };
+        let updated_set: HashSet<Uuid> = updated_ids.iter().copied().collect();
+        for (page_id, send_next_val) in entries {
+            if !updated_set.contains(&page_id) {
+                continue;
+            }
+            let mut q = Map::new();
+            q.insert("_id".to_string(), Value::String(page_id.to_string()));
+            let mut data = PgRow::new();
+            data.insert("sendNextReportBy".to_string(), send_next_val);
+            ctx.service
+                .update_by(
+                    ctx.table,
+                    UpdateBy::new(q, data, InteractionProps::root_no_hooks()),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// Refusal when enabling SMS subscribers on a StatusPage while the project has SMS disabled
+/// (`STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE`).
+pub const STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE: &str = "Visitors can't subscribe by SMS while SMS is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
+
+struct StatusPagePerRowReportCarry(Vec<(Uuid, Value)>);
+
+async fn assert_project_sms_notifications_enabled(
+    ctx: HookContext<'_>,
+    project_id: &str,
+) -> Result<(), DbError> {
+    let Some(project_table) = find_table("Project") else {
+        return Ok(());
+    };
+    let mut pq = Map::new();
+    pq.insert("_id".to_string(), Value::String(project_id.to_string()));
+    let mut psel = Map::new();
+    psel.insert("enableSmsNotifications".to_string(), Value::Bool(true));
+    let enabled = ctx
+        .service
+        .find_by(
+            project_table,
+            pq,
+            Some(&psel),
+            None,
+            0,
+            1,
+            &InteractionProps::root_no_hooks(),
+            false,
+        )
+        .await?
+        .rows
+        .first()
+        .and_then(|row| row.get("enableSmsNotifications"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return Err(DbError::BadData(
+            STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn compute_send_next_report_for_row(
+    patch: &PgRow,
+    stored: &PgRow,
+    now: DateTime<Utc>,
+) -> Option<Value> {
+    let effective_enabled = if patch.contains_key("isReportEnabled") {
+        stored_bool_value(patch.get("isReportEnabled")).unwrap_or(false)
+    } else {
+        stored_bool_value(stored.get("isReportEnabled")).unwrap_or(false)
+    };
+    if !effective_enabled {
+        return patch.contains_key("isReportEnabled").then_some(Value::Null);
+    }
+    let effective_start = if patch.contains_key("reportStartDateTime") {
+        parse_timestamp(patch.get("reportStartDateTime"))
+    } else {
+        parse_timestamp(stored.get("reportStartDateTime"))
+    };
+    let effective_interval = if patch.contains_key("reportRecurringInterval") {
+        read_report_interval_field(patch)
+    } else {
+        read_report_interval_field(stored)
+    };
+    let effective_tz = if patch.contains_key("reportTimezone") {
+        extract_str(patch.get("reportTimezone"))
+    } else {
+        extract_str(stored.get("reportTimezone"))
+    };
+    let next_report = compute_status_page_send_next_report_by(
+        effective_start,
+        effective_interval.as_ref(),
+        effective_tz.as_deref(),
+        now,
+    );
+    Some(Value::String(
+        next_report.to_rfc3339_opts(SecondsFormat::Millis, true),
+    ))
 }

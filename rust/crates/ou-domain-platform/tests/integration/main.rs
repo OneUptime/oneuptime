@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod audit5_regressions_pg;
 mod callers;
 mod client_ip;
 mod cloud_audit_security_events_pg_ch;

@@ -22,6 +22,7 @@ mod moved_together;
 mod oncall;
 mod paging;
 mod postmortem_hooks;
+mod public_note_approver_changes;
 mod public_notes;
 mod records;
 mod role_feed_text;
@@ -63,6 +64,12 @@ pub use oncall::{
     ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
 pub use postmortem_hooks::MAX_POSTMORTEM_VERSION_NAME_LENGTH;
+pub use public_note_approver_changes::{
+    reconcile_waiting_public_note, reconcile_waiting_public_notes_for_step_ids,
+    reconcile_waiting_public_notes_for_steps, reconcile_waiting_public_notes_for_team_change,
+    PublicNoteApprovalEventType, PublicNoteApproverChange, PublicNoteApproverChanges,
+    PublicNoteKind, PublicNoteReconcileOutcome, MAX_WAITING_NOTES_PER_PASS,
+};
 pub use public_notes::{
     APPROVAL_STEP_NEEDS_APPROVER_MESSAGE, ATTACHMENTS_OF_PUBLISHED_NOTE_MESSAGE,
     LAST_APPROVAL_STEP_WHILE_ON_MESSAGE, NOTE_CHANGED_MEANWHILE_MESSAGE,
@@ -126,6 +133,11 @@ const NETWORK_SITE_ROLLUP_BURST_SECONDS: i64 = 15;
 /// Worker job name for rolling up network sites (`NetworkSiteRollupDue`).
 const NETWORK_SITE_ROLLUP_JOB: &str = "NetworkSite:RecomputeDueRollups";
 
+/// `UpdateBy.misc_data_props` boolean marker set by collaborative postmortem write-backs
+/// (`ou-realtime` -> `Incident.postmortemNote`) so `RecordHooks::on_update_success` skips
+/// echoing collaborative flushes back into live Yjs documents (`A5-T3-06`).
+pub const POSTMORTEM_COLLAB_WRITEBACK_KEY: &str = "postmortemCollabWriteback";
+
 /// Optional live collaborative postmortem Markdown reader supplied by the app layer
 /// (reading live Yjs state + pending edits from `ou-realtime` before falling back to
 /// `IncidentPostmortemDocument.writtenMarkdown` / `Incident.postmortemNote`).
@@ -134,6 +146,13 @@ pub type PostmortemMarkdownReader = Arc<
         + Send
         + Sync,
 >;
+
+/// Optional callback notified whenever `Incident.postmortemNote` is updated outside a
+/// collaborative postmortem write-back (REST API, MCP, Workflows, AI generation), receiving
+/// `(project_id, incident_id, note)` so `ou-app` can merge external edits into live Yjs
+/// documents via `RealtimeServer::on_postmortem_note_written_elsewhere` (`A5-T3-06`).
+pub type PostmortemExternalNoteChangeCallback =
+    Arc<dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// The most rows Node reads of a project's list in one go (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: u32 = 10_000;
@@ -164,6 +183,9 @@ pub struct IncidentsHookDeps {
     pub undelivered_levels: UndeliveredLevelsRelay,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
+    /// Optional callback notified whenever `Incident.postmortemNote` changes outside a
+    /// collaborative write-back (`A5-T3-06`).
+    pub postmortem_external_note_change: Option<PostmortemExternalNoteChangeCallback>,
     /// What the hooks post in a record's channels, invite people to them and set their topic
     /// through (Node's `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills
     /// it with the workspace engine; until then it does nothing, and says so.
@@ -201,6 +223,10 @@ impl fmt::Debug for IncidentsHookDeps {
                 "has_postmortem_markdown_reader",
                 &self.postmortem_markdown_reader.is_some(),
             )
+            .field(
+                "has_postmortem_external_note_change",
+                &self.postmortem_external_note_change.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -217,6 +243,7 @@ impl IncidentsHookDeps {
             schedule_change_teller: ScheduleChangeTellerRelay::default(),
             undelivered_levels: UndeliveredLevelsRelay::default(),
             postmortem_markdown_reader: None,
+            postmortem_external_note_change: None,
             workspace_messaging: WorkspaceMessagingRelay::new(),
             project_llm: ou_ai::ProjectLlmRelay::new(),
             call_transcripts: CallTranscriptsRelay::default(),
@@ -293,6 +320,17 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_postmortem_markdown_reader(mut self, reader: PostmortemMarkdownReader) -> Self {
         self.postmortem_markdown_reader = Some(reader);
+        self
+    }
+
+    /// These deps, with `callback` notified whenever `Incident.postmortemNote` is updated
+    /// outside a collaborative postmortem write-back (`A5-T3-06`).
+    #[must_use]
+    pub fn with_postmortem_external_note_change(
+        mut self,
+        callback: PostmortemExternalNoteChangeCallback,
+    ) -> Self {
+        self.postmortem_external_note_change = Some(callback);
         self
     }
 

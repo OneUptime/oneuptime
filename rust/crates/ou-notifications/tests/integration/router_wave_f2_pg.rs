@@ -237,7 +237,8 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(r.text().contains("valid Twilio credentials"));
 
-    // /phone-number/release with no config_id falls back to GlobalConfig Twilio credentials!
+    // /phone-number/release MUST reject raw phoneNumberId without incomingCallPolicyId
+    // and NEVER fall back to GlobalConfig Twilio credentials (A5-T3-01).
     let r = post_json_with_headers(
         &app,
         "/phone-number/release",
@@ -245,7 +246,8 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
         &json!({"phoneNumberId": "PN_SRV_FB"}),
     )
     .await?;
-    assert_eq!(r.status, StatusCode::OK, "body={}", r.text());
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "body={}", r.text());
+    assert!(r.text().contains("incomingCallPolicyId is required"));
 
     // 2. /phone-number/assign-existing validation branches:
     //    missing phoneNumber, missing incomingCallPolicyId, bad UUID policy, policy not found, policy missing config_id
@@ -303,7 +305,7 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
     assert!(r.text().contains("Incoming call policy not found"));
 
     // 4. Router with NO data_store -> assign-existing returns "Incoming call policy store not configured",
-    //    plus state.twilio_client fallback on empty ProjectCallSMSConfig!
+    //    and an empty ProjectCallSMSConfig MUST NOT fall back to global state.twilio_client (A5-T3-01).
     let app_no_store = router(NotificationRouterState {
         auth_resolver: Some(Arc::clone(&auth_fix.resolver) as Arc<dyn ou_base_api::AuthResolver>),
         ..NotificationRouterState::default()
@@ -318,7 +320,7 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(r.text().contains("store not configured"));
 
-    let app_with_fallback = router(
+    let app_with_global_twilio = router(
         NotificationRouterState {
             auth_resolver: Some(
                 Arc::clone(&auth_fix.resolver) as Arc<dyn ou_base_api::AuthResolver>
@@ -334,13 +336,14 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
         .with_pg_stores(pool.clone(), Arc::clone(&service), None),
     );
     let r = post_json_with_headers(
-        &app_with_fallback,
+        &app_with_global_twilio,
         "/phone-number/search",
         &owner_refs,
         &json!({"projectCallSMSConfigId": empty_cfg_id, "countryCode": "gb"}),
     )
     .await?;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.text().contains("valid Twilio credentials"));
 
     // 5. /smtp-config/test: nonexistent ID, other project's ID, incomplete SMTP config
     for smtp_id in [Uuid::new_v4(), other_smtp_id, incomplete_smtp_id] {

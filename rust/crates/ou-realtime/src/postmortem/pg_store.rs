@@ -1,4 +1,21 @@
 use super::*;
+use ou_db_pg::{find_table, InteractionProps, PgService, UpdateBy};
+
+/// `misc_data_props` key carrying the write source tag (`WriteSource.ts`).
+pub const POSTMORTEM_WRITE_SOURCE_KEY: &str = "writeSource";
+
+/// Write source tag identifying collaborative postmortem write-backs so `Incident` update hooks
+/// run (`postmortemStatusId`, `makeInlineImagesPublic`, `OnUpdate` workflows) without re-merging
+/// back into the Yjs document or duplicating feed entries (`WriteSource.PostmortemEditor`).
+pub const POSTMORTEM_EDITOR_WRITE_SOURCE: &str = "PostmortemEditor";
+
+/// Returns `true` when `misc_data_props` carries `writeSource = "PostmortemEditor"`.
+pub fn is_postmortem_editor_write_source(misc_data_props: &serde_json::Map<String, Value>) -> bool {
+    misc_data_props
+        .get(POSTMORTEM_WRITE_SOURCE_KEY)
+        .and_then(Value::as_str)
+        == Some(POSTMORTEM_EDITOR_WRITE_SOURCE)
+}
 
 // ============================================================================
 // PostgreSQL
@@ -141,6 +158,7 @@ pub(super) const INSERT_INCIDENT_FEED: &str = r#"INSERT INTO "IncidentFeed" ("pr
 pub struct PgPostmortemDocumentStore {
     pub(super) pool: PgPool,
     pub(super) limits: PostmortemDocumentLimits,
+    pub(super) pg_service: Option<Arc<PgService>>,
     pub(super) mention_notifier: Option<Arc<dyn PostmortemMentionNotifier>>,
     pub(super) feed_notifier: Option<Arc<dyn PostmortemFeedNotifier>>,
     pub(super) dashboard_url: Option<String>,
@@ -201,10 +219,21 @@ impl PgPostmortemDocumentStore {
         Self {
             pool,
             limits: PostmortemDocumentLimits::default(),
+            pg_service: None,
             mention_notifier: None,
             feed_notifier: None,
             dashboard_url: None,
         }
+    }
+
+    /// Routes `Incident.postmortemNote` write-backs through the hooked [`PgService`] tagged with
+    /// [`POSTMORTEM_EDITOR_WRITE_SOURCE`] so `Incident` update hooks (`postmortemStatusId`
+    /// transitions, inline image publication, subscriber notifications, `OnUpdate` workflows) run
+    /// just like Node's `IncidentService.updateOneById({ writeSource: WriteSource.PostmortemEditor })`.
+    #[must_use]
+    pub fn with_pg_service(mut self, service: Arc<PgService>) -> Self {
+        self.pg_service = Some(service);
+        self
     }
 
     /// This store, keeping documents within `limits`.
@@ -724,34 +753,59 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         let is_note_written = markdown != incident_note;
 
         if is_note_written {
-            sqlx::query(UPDATE_INCIDENT_POSTMORTEM_NOTE)
-                .bind(incident_id)
-                .bind(&markdown)
-                .bind(document.last_edited_by_user_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
-
-            // A note written into a postmortem that is switched on but had nothing to show
-            // publishes it: its subscribers are told, as when the API writes it
-            // (`IncidentService.applyPostmortemUpdate`). A notification on its way already is
-            // left to go, unless the run holding it skipped it meanwhile, as not shown yet.
-            if !is_postmortem_published(show_on_status_page, &incident_note)
-                && is_postmortem_published(show_on_status_page, &markdown)
-            {
-                let expected_status = if is_notification_on_its_way(notification_status.as_deref())
-                {
-                    Some("Skipped")
-                } else {
-                    notification_status.as_deref()
-                };
-                sqlx::query(QUEUE_POSTMORTEM_NOTIFICATION)
+            if let Some(ref service) = self.pg_service {
+                let incident_table =
+                    find_table("Incident").ok_or(PostmortemDocumentRefusal::Failed)?;
+                let mut query = serde_json::Map::new();
+                query.insert("_id".to_string(), Value::String(incident_id.to_string()));
+                let mut data = serde_json::Map::new();
+                data.insert(
+                    "postmortemNote".to_string(),
+                    Value::String(markdown.clone()),
+                );
+                let mut props = InteractionProps::root();
+                props.tenant_id = Some(project_id_str.clone());
+                props.user_id = document.last_edited_by_user_id.map(|id| id.to_string());
+                let mut update_by = UpdateBy::new(query, data, props);
+                update_by.limit = 1;
+                update_by.misc_data_props.insert(
+                    POSTMORTEM_WRITE_SOURCE_KEY.to_string(),
+                    Value::String(POSTMORTEM_EDITOR_WRITE_SOURCE.to_string()),
+                );
+                service
+                    .update_by(incident_table, update_by)
+                    .await
+                    .map_err(failed)?;
+            } else {
+                sqlx::query(UPDATE_INCIDENT_POSTMORTEM_NOTE)
                     .bind(incident_id)
-                    .bind(expected_status)
-                    .bind(POSTMORTEM_QUEUED_MESSAGE)
+                    .bind(&markdown)
+                    .bind(document.last_edited_by_user_id)
                     .execute(&mut *tx)
                     .await
                     .map_err(failed)?;
+
+                // A note written into a postmortem that is switched on but had nothing to show
+                // publishes it: its subscribers are told, as when the API writes it
+                // (`IncidentService.applyPostmortemUpdate`). A notification on its way already is
+                // left to go, unless the run holding it skipped it meanwhile, as not shown yet.
+                if !is_postmortem_published(show_on_status_page, &incident_note)
+                    && is_postmortem_published(show_on_status_page, &markdown)
+                {
+                    let expected_status =
+                        if is_notification_on_its_way(notification_status.as_deref()) {
+                            Some("Skipped")
+                        } else {
+                            notification_status.as_deref()
+                        };
+                    sqlx::query(QUEUE_POSTMORTEM_NOTIFICATION)
+                        .bind(incident_id)
+                        .bind(expected_status)
+                        .bind(POSTMORTEM_QUEUED_MESSAGE)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(failed)?;
+                }
             }
         }
 

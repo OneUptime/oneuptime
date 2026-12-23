@@ -799,13 +799,19 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         StatusCode::OK
     );
 
-    // Corrupt stored brandingLogo -> GET /branding/logo stealth-404s.
+    // Corrupt stored brandingLogo: within the 30s TTL cache, GET /branding/logo continues serving
+    // the cached image; once cache is cleared/expired, it reloads and stealth-404s (A5-T5-03).
     sqlx::query(
         r#"UPDATE "GlobalConfig" SET "brandingLogo" = 'corrupt-not-data-url'
            WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
     )
     .execute(&pool)
     .await?;
+    assert_eq!(
+        send(&wl, "GET", "/branding/logo", &[], None).await?.0,
+        StatusCode::OK
+    );
+    store.forget_branding();
     assert_eq!(
         send(&wl, "GET", "/branding/logo", &[], None).await?.0,
         StatusCode::NOT_FOUND
@@ -3733,5 +3739,266 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     assert_eq!(tl_fail_status, "Error");
 
     http_srv.abort();
+    Ok(())
+}
+
+/// A5-T5-03 (#16862) + A5-T5-11 (#16870):
+/// 1. `branding_cache` and `help_cache` enforce 30-second TTL with 5-second failure backoff
+///    retaining last-good settings on transient DB outage, and `LicenseProvider::is_white_label_allowed_cached`
+///    re-classifies expired snapshot windows synchronously.
+/// 2. `PgAuditLogRecorder` enforces license/Enterprise-plan and system-event checks even when
+///    toggling `Project.enableAuditLogs`, while recording both `false -> true` (even with stale
+///    cached `enableAuditLogs=false`) and `true -> false` for eligible projects.
+#[tokio::test]
+async fn a5_t5_03_and_11_cache_ttl_backoff_and_audit_toggle_eligibility() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let store = PgGovernanceStore::new(pool.clone(), ch.clone(), None);
+    let t0 = Utc::now();
+
+    // --- Part 1: 30s TTL + 5s failure backoff on branding_cache and help_cache ---
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = 'InitialBrand',
+               "helpAndSupport" = '{"supportEmail":"v1@acme.test"}'::jsonb
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+
+    let b0 = store.get_branding_at(t0).await?;
+    assert_eq!(b0.product_name.as_deref(), Some("InitialBrand"));
+    let h0 = store.load_help_and_support_at(t0).await?;
+    assert_eq!(h0, Some(json!({ "supportEmail": "v1@acme.test" })));
+
+    // Mutate DB directly (simulating another replica saving a change).
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = 'ReplicaBrand',
+               "helpAndSupport" = '{"supportEmail":"v2@acme.test"}'::jsonb
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+
+    // Within 30s TTL -> serves cached values.
+    let b_cached = store
+        .get_branding_at(t0 + ChronoDuration::seconds(15))
+        .await?;
+    assert_eq!(b_cached.product_name.as_deref(), Some("InitialBrand"));
+    let h_cached = store
+        .load_help_and_support_at(t0 + ChronoDuration::seconds(15))
+        .await?;
+    assert_eq!(h_cached, Some(json!({ "supportEmail": "v1@acme.test" })));
+
+    // After 30s TTL -> reloads fresh values from DB.
+    let t1 = t0 + ChronoDuration::seconds(31);
+    let b_fresh = store.get_branding_at(t1).await?;
+    assert_eq!(b_fresh.product_name.as_deref(), Some("ReplicaBrand"));
+    let h_fresh = store.load_help_and_support_at(t1).await?;
+    assert_eq!(h_fresh, Some(json!({ "supportEmail": "v2@acme.test" })));
+
+    // Transient DB outage on a separate store with closed pool:
+    // - Never loaded -> returns Err.
+    let dead_store = PgGovernanceStore::new(closed_pool().await, ch.clone(), None);
+    assert!(dead_store.get_branding_at(t0).await.is_err());
+    assert!(dead_store.load_help_and_support_at(t0).await.is_err());
+
+    // - Previously loaded -> retains last good value on DB error and backs off for 5s!
+    let (_db2, temp_pool) = ou_db_pg::testing::fresh_pool()
+        .await?
+        .ok_or("expected temp pg pool")?;
+    let resilient = PgGovernanceStore::new(temp_pool.clone(), ch.clone(), None);
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = 'LastGood',
+               "helpAndSupport" = '{"supportEmail":"last@acme.test"}'::jsonb
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&temp_pool)
+    .await?;
+    assert_eq!(
+        resilient.get_branding_at(t0).await?.product_name.as_deref(),
+        Some("LastGood")
+    );
+    assert_eq!(
+        resilient.load_help_and_support_at(t0).await?,
+        Some(json!({ "supportEmail": "last@acme.test" }))
+    );
+    temp_pool.close().await;
+    // Past 30s TTL -> DB query fails, retains LastGood, and sets 5s backoff window.
+    let t_fail = t0 + ChronoDuration::seconds(31);
+    assert_eq!(
+        resilient
+            .get_branding_at(t_fail)
+            .await?
+            .product_name
+            .as_deref(),
+        Some("LastGood")
+    );
+    assert_eq!(
+        resilient.load_help_and_support_at(t_fail).await?,
+        Some(json!({ "supportEmail": "last@acme.test" }))
+    );
+    // Within 5s failure backoff -> served directly from backoff cache without DB query.
+    let t_backoff = t_fail + ChronoDuration::seconds(2);
+    assert_eq!(
+        resilient
+            .get_branding_at(t_backoff)
+            .await?
+            .product_name
+            .as_deref(),
+        Some("LastGood")
+    );
+    assert_eq!(
+        resilient.load_help_and_support_at(t_backoff).await?,
+        Some(json!({ "supportEmail": "last@acme.test" }))
+    );
+
+    // Synchronous white-label cached check: cold (None) -> false; fresh snapshot -> true;
+    // past snapshot valid_until_ms -> re-classifies inputs against `now` (true while valid,
+    // false once expired past grace!).
+    let wl_provider = make_license_provider(true, true)?;
+    assert!(!wl_provider.is_white_label_allowed_cached(false, t0));
+    let _ = wl_provider.get_snapshot(t0).await;
+    assert!(wl_provider.is_white_label_allowed_cached(false, t0));
+    assert!(wl_provider.is_white_label_allowed_cached(false, t0 + ChronoDuration::seconds(10)));
+    assert!(!wl_provider.is_white_label_allowed_cached(false, t0 + ChronoDuration::days(90)));
+    assert!(!wl_provider.is_white_label_allowed_cached(true, t0));
+
+    // --- Part 2: A5-T5-11 audit log enableAuditLogs toggle eligibility & stale cache ---
+    let make_project = |plan: &str, enabled: bool| {
+        let pool = pool.clone();
+        let plan = plan.to_string();
+        async move {
+            let pid = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Project" (_id, version, name, slug, "planName", "enableAuditLogs", "storeSystemEventsInAuditLogs")
+                   VALUES ($1, 1, 'AuditToggle', $2, $3, $4, false)"#,
+            )
+            .bind(pid)
+            .bind(format!("at-{}", pid.simple()))
+            .bind(&plan)
+            .bind(enabled)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(pid)
+        }
+    };
+    let toggle_event = |pid: Uuid, actor_type: &str| AuditEvent {
+        table_name: "Project".to_string(),
+        operation: "update".to_string(),
+        record_id: pid.to_string(),
+        tenant_id: Some(pid.to_string()),
+        user_id: None,
+        actor_type: actor_type.to_string(),
+        actor_id: None,
+        api_key_name: None,
+        mcp_client_name: None,
+        workflow_name: None,
+    };
+
+    // 2a. Cloud mode (billing_enabled=true) Free project turning audit logs OFF -> DENIED!
+    let free_pid = make_project("Free", false).await?;
+    let cloud_recorder = PgAuditLogRecorder::new(
+        pool.clone(),
+        ch.clone(),
+        make_license_provider(true, false)?,
+        true,
+    );
+    let before_true: Map<String, Value> =
+        serde_json::from_value(json!({ "enableAuditLogs": true }))?;
+    assert!(
+        !cloud_recorder
+            .record_event_with_before(&toggle_event(free_pid, "User"), Some(&before_true), t0)
+            .await?,
+        "Free Cloud project must NOT record audit log when toggling enableAuditLogs off"
+    );
+
+    // 2b. Self-hosted mode with expired/unlicensed AuditLogs turning audit logs OFF -> DENIED!
+    let sh_unlicensed_pid = make_project("Enterprise", false).await?;
+    let unlicensed_recorder = PgAuditLogRecorder::new(
+        pool.clone(),
+        ch.clone(),
+        make_license_provider(false, false)?,
+        false,
+    );
+    assert!(
+        !unlicensed_recorder
+            .record_event_with_before(
+                &toggle_event(sh_unlicensed_pid, "User"),
+                Some(&before_true),
+                t0
+            )
+            .await?,
+        "Unlicensed self-hosted instance must NOT record audit log when toggling enableAuditLogs off"
+    );
+
+    // 2c. Eligible Enterprise project with stale cached `enableAuditLogs = false`:
+    //     - System event toggling enableAuditLogs (storeSystemEvents=false) -> DENIED!
+    //     - Human user toggling `false -> true` despite stale `false` cache -> RECORDED!
+    //     - Human user toggling `true -> false` -> RECORDED!
+    let ent_pid = make_project("Enterprise", false).await?;
+    let before_false: Map<String, Value> =
+        serde_json::from_value(json!({ "enableAuditLogs": false }))?;
+    // Warm project_cache with `enable_audit_logs = false`.
+    assert!(
+        !cloud_recorder
+            .record_event_with_before(
+                &AuditEvent {
+                    table_name: "Monitor".to_string(),
+                    operation: "create".to_string(),
+                    record_id: Uuid::new_v4().to_string(),
+                    tenant_id: Some(ent_pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                None,
+                t0
+            )
+            .await?
+    );
+    // Flip DB column to `true` WITHOUT invalidating cache (simulating stale cache).
+    sqlx::query(r#"UPDATE "Project" SET "enableAuditLogs" = true WHERE _id = $1"#)
+        .bind(ent_pid)
+        .execute(&pool)
+        .await?;
+    // System actor still denied because storeSystemEventsInAuditLogs=false.
+    assert!(
+        !cloud_recorder
+            .record_event_with_before(&toggle_event(ent_pid, "System"), Some(&before_false), t0)
+            .await?,
+        "System actor toggling enableAuditLogs must still respect storeSystemEventsInAuditLogs"
+    );
+    // Human actor turning audit logs ON is recorded even with stale `false` cache!
+    assert!(
+        cloud_recorder
+            .record_event_with_before(&toggle_event(ent_pid, "User"), Some(&before_false), t0)
+            .await?,
+        "Enabling enableAuditLogs must be recorded despite stale cached enable_audit_logs=false"
+    );
+    // Flip DB column to `false` and record turning audit logs OFF!
+    sqlx::query(r#"UPDATE "Project" SET "enableAuditLogs" = false WHERE _id = $1"#)
+        .bind(ent_pid)
+        .execute(&pool)
+        .await?;
+    assert!(
+        cloud_recorder
+            .record_event_with_before(&toggle_event(ent_pid, "User"), Some(&before_true), t0)
+            .await?,
+        "Disabling enableAuditLogs on an eligible Enterprise project must be recorded"
+    );
+
     Ok(())
 }

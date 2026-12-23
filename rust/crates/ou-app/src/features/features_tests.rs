@@ -3,6 +3,7 @@ use super::*;
 use axum::body::Body;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
+use ou_ai::ProjectLlm;
 use ou_notifications::smpp_session::active_session_count;
 use ou_notifications::smpp_snpp::{decode_smpp_pdu, SmppCommandId, SMPP_HEADER_LENGTH};
 use ou_notifications::voice_sms::{
@@ -490,4 +491,140 @@ async fn drain_handles_and_routes_handle_worker_and_otlp_success_errors_and_time
     let rep_to = drain_handles(&bg_timeout, Duration::from_millis(40)).await;
     assert!(rep_to.workers_awaited && !rep_to.workers_finished);
     assert!(rep_to.otlp_awaited && !rep_to.otlp_finished);
+}
+
+#[tokio::test]
+async fn shared_ai_service_builder_honors_block_private_addresses_and_wires_billing_parts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let env_allow = EnvSource::from_pairs([
+        ("DATABASE_HOST", "127.0.0.1"),
+        ("DATABASE_PORT", "55433"),
+        ("DATABASE_USERNAME", "postgres"),
+        ("DATABASE_PASSWORD", "postgres"),
+        ("DATABASE_NAME", "postgres"),
+        ("CLICKHOUSE_HOST", "127.0.0.1"),
+        ("CLICKHOUSE_PORT", "58123"),
+        ("CLICKHOUSE_USER", "default"),
+        ("CLICKHOUSE_PASSWORD", "password"),
+        ("BLOB_STORE_BACKEND", "memory"),
+        ("BILLING_ENABLED", "false"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ("HOST", "ops.acme.example"),
+        ("HTTP_PROTOCOL", "https"),
+        (
+            "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
+            "https://hooks.slack.example/services/T0/B0/X",
+        ),
+    ]);
+    let env_block = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "false"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true"),
+    ]);
+    let env_cloud = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "true"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+    ]);
+
+    assert!(!code_hosts_block_private_addresses(
+        &env_allow,
+        &mut Vec::new()
+    ));
+    assert!(code_hosts_block_private_addresses(
+        &env_block,
+        &mut Vec::new()
+    ));
+    assert!(code_hosts_block_private_addresses(
+        &env_cloud,
+        &mut Vec::new()
+    ));
+
+    let ds = Datastores {
+        postgres: pool.clone(),
+        postgres_waiters: ou_db_pg::PgPoolWaiters::new(),
+        postgres_tls: crate::datastores::PostgresTlsInfo::default(),
+        read_replica: None,
+        clickhouse: crate::datastores::clickhouse_client(
+            &ou_config::DatastoreConfig::from_env(&env_allow).clickhouse,
+        )?,
+        cache: None,
+        blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
+        local_cache: Arc::new(ou_cache::LocalCacheBackend::new(64)),
+    };
+    let database = AppDatabase::new(&env_allow, &ds)?;
+    let app_cfg = AppConfig::from_env(&env_allow, None, None)?;
+
+    // Build shared AI parts (used by both worker jobs and PgWorkflowAiBackend, A5-T8-05)
+    // and verify configured dashboard URL & billing wiring.
+    let parts = super::runbook_and_jobs::ai_parts_from_components(
+        &ds, &database, &app_cfg, &env_allow, None,
+    );
+    assert_eq!(parts.dashboard_url, "https://ops.acme.example/dashboard");
+
+    // Seed a project with a private-network (RFC1918) OpenAI-compatible provider URL:
+    // - With `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`, the LLM client refuses SSRF before
+    //   dialing ("Private IP" / "blocked" / "not allowed").
+    // - With `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` & `BILLING_ENABLED=false`, SSRF guard
+    //   allows RFC1918 addresses (A5-T8-04).
+    let project_id = uuid::Uuid::new_v4();
+    let provider_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+           VALUES ($1, 1, 'PrivateLlmProj', $2, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("priv-llm-{project_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (
+               "_id", "version", "projectId", "name", "slug", "llmType", "baseUrl", "modelName",
+               "isDefault", "isGlobalLlm"
+           ) VALUES ($1, 1, $2, 'Local Ollama', $3, 'Ollama', 'http://10.255.255.1:11434', 'llama3', TRUE, FALSE)"#,
+    )
+    .bind(provider_id)
+    .bind(project_id)
+    .bind(format!("ollama-{provider_id}"))
+    .execute(&pool)
+    .await?;
+
+    let mut env_blocked_full = env_allow.clone();
+    env_blocked_full.set("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true");
+    let blocked_svc =
+        build_ai_service_from_components(&ds, &database, &app_cfg, &env_blocked_full, None);
+    let mut req = ou_ai::service::AiLogRequest::new(
+        project_id,
+        "Workflow AI",
+        vec![ou_ai::llm::LLMMessage::user("ping")],
+    );
+    req.request_timeout_in_ms = Some(500);
+    req.request_retries = Some(0);
+    let blocked_err = blocked_svc
+        .execute_with_logging(req.clone())
+        .await
+        .err()
+        .ok_or("expected SSRF block when DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true")?
+        .to_string();
+    assert!(
+        blocked_err.to_ascii_lowercase().contains("private")
+            || blocked_err.to_ascii_lowercase().contains("blocked")
+            || blocked_err.to_ascii_lowercase().contains("not allowed"),
+        "expected SSRF private-address refusal, got: {blocked_err}"
+    );
+
+    let allowed_svc = build_ai_service_from_components(&ds, &database, &app_cfg, &env_allow, None);
+    let allowed_err = allowed_svc
+        .execute_with_logging(req)
+        .await
+        .err()
+        .ok_or("expected network timeout/error on unroutable 10.255.255.1")?
+        .to_string();
+    assert!(
+        !allowed_err.to_ascii_lowercase().contains("private")
+            && !allowed_err.to_ascii_lowercase().contains("blocked"),
+        "private RFC1918 address should bypass SSRF check when DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false, got: {allowed_err}"
+    );
+    Ok(())
 }

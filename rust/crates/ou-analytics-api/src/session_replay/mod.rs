@@ -20,7 +20,10 @@ pub(super) use crate::hashed_address::{
     project_is_hashing_addresses, HashedAddressSignal, MAX_HASHED_ADDRESS_SEARCH_TEXTS,
     MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH,
 };
-pub(super) use crate::scope::{CallerContext, OperationKind, TelemetryReadScope};
+pub(super) use crate::scope::{
+    held_permissions_for_caller, CallerContext, OperationKind, TelemetryReadScope,
+    TelemetryServiceFilter, NO_RESOURCE_ID,
+};
 pub(super) use crate::telemetry_api::{authorize_guarded_caller, authorize_guarded_read};
 pub(super) use crate::{AnalyticsApiError, AnalyticsApiState};
 pub(super) use axum::extract::State;
@@ -34,7 +37,7 @@ pub(super) use ou_db_ch::{
     QuerySettings, Statement,
 };
 pub(super) use ou_db_pg::{
-    DatabaseRequestType, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
+    DatabaseRequestType, PermissionScope, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
 };
 pub(super) use ou_schema_ir::find_pg_table;
 pub(super) use ou_wire::copy_safe_json_value;
@@ -79,7 +82,7 @@ pub(super) const SESSION_REPLAY_IDENTITY_PERMISSIONS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "RumAdmin",
-    "ReadRumSessionReplayIdentity",
+    "ReadRumSessionReplayPayload",
 ];
 
 /// Default per-project daily byte cap (`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
@@ -194,6 +197,301 @@ pub(super) fn caller_holds_any_unblocked(caller: &CallerContext, required: &[&st
         return false;
     }
     required.iter().any(|p| caller.permissions.contains(*p))
+}
+
+/// Per-application RBAC scope resolved for a permission list (`SESSION_REPLAY_PAYLOAD_PERMISSIONS`
+/// or `SESSION_REPLAY_IDENTITY_PERMISSIONS`) against `RumApplication` labels, ownership, and
+/// label-scoped blocks (`TelemetryReadAccess.getScopeForPermissions`, A5-T4-01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RumPermissionScope {
+    /// Caller holds a project-wide grant (optionally minus `excluded_app_ids` from labelled blocks).
+    ProjectWide { excluded_app_ids: BTreeSet<String> },
+    /// Caller holds only label-scoped and/or `Owned` grants resolving to these lowercased app IDs.
+    AllowedApps(BTreeSet<String>),
+    /// Caller has no unblocked grant for the required permission set at all.
+    Denied,
+}
+
+impl RumPermissionScope {
+    pub(super) fn is_denied(&self) -> bool {
+        matches!(self, Self::Denied)
+    }
+
+    pub(super) fn allows_any_project_wide(&self) -> bool {
+        matches!(self, Self::ProjectWide { excluded_app_ids } if excluded_app_ids.is_empty())
+    }
+
+    pub(super) fn has_any_allowed_app(&self) -> bool {
+        match self {
+            Self::ProjectWide { .. } => true,
+            Self::AllowedApps(apps) => !apps.is_empty(),
+            Self::Denied => false,
+        }
+    }
+
+    pub(super) fn allows_app(&self, app_id: &str) -> bool {
+        match self {
+            Self::ProjectWide { excluded_app_ids } => {
+                if excluded_app_ids.is_empty() {
+                    true
+                } else {
+                    let norm = app_id.trim().to_ascii_lowercase();
+                    !norm.is_empty() && !excluded_app_ids.contains(&norm)
+                }
+            }
+            Self::AllowedApps(apps) => {
+                let norm = app_id.trim().to_ascii_lowercase();
+                !norm.is_empty() && apps.contains(&norm)
+            }
+            Self::Denied => false,
+        }
+    }
+
+    /// Intersects `base` (`TelemetryServiceFilter` from list-read scope) with `self`.
+    pub(super) fn narrow_service_filter(
+        &self,
+        base: &TelemetryServiceFilter,
+    ) -> TelemetryServiceFilter {
+        match self {
+            Self::Denied => TelemetryServiceFilter {
+                service_ids: Some(vec![NO_RESOURCE_ID.to_string()]),
+                excluded_service_ids: base.excluded_service_ids.clone(),
+            },
+            Self::ProjectWide { excluded_app_ids } => {
+                if excluded_app_ids.is_empty() {
+                    return base.clone();
+                }
+                let mut merged_excl: BTreeSet<String> = base
+                    .excluded_service_ids
+                    .iter()
+                    .flatten()
+                    .map(|id| id.trim().to_ascii_lowercase())
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                merged_excl.extend(excluded_app_ids.iter().cloned());
+                let service_ids = base.service_ids.as_ref().map(|ids| {
+                    let kept: Vec<String> = ids
+                        .iter()
+                        .filter(|id| !merged_excl.contains(&id.trim().to_ascii_lowercase()))
+                        .cloned()
+                        .collect();
+                    if kept.is_empty() {
+                        vec![NO_RESOURCE_ID.to_string()]
+                    } else {
+                        kept
+                    }
+                });
+                TelemetryServiceFilter {
+                    service_ids,
+                    excluded_service_ids: (!merged_excl.is_empty())
+                        .then(|| merged_excl.into_iter().collect()),
+                }
+            }
+            Self::AllowedApps(allowed) => {
+                let base_excl: BTreeSet<String> = base
+                    .excluded_service_ids
+                    .iter()
+                    .flatten()
+                    .map(|id| id.trim().to_ascii_lowercase())
+                    .collect();
+                let mut kept: Vec<String> = match &base.service_ids {
+                    Some(base_ids) => base_ids
+                        .iter()
+                        .filter(|id| {
+                            let norm = id.trim().to_ascii_lowercase();
+                            allowed.contains(&norm) && !base_excl.contains(&norm)
+                        })
+                        .cloned()
+                        .collect(),
+                    None => allowed
+                        .iter()
+                        .filter(|id| !base_excl.contains(id.as_str()))
+                        .cloned()
+                        .collect(),
+                };
+                if kept.is_empty() {
+                    kept.push(NO_RESOURCE_ID.to_string());
+                }
+                TelemetryServiceFilter {
+                    service_ids: Some(kept),
+                    excluded_service_ids: base.excluded_service_ids.clone(),
+                }
+            }
+        }
+    }
+
+    /// Appends a ClickHouse boolean predicate evaluating whether `rumApplicationId`
+    /// is permitted by `self`.
+    pub(super) fn append_app_allowed_sql_expr(&self, stmt: &mut Statement) {
+        match self {
+            Self::ProjectWide { excluded_app_ids } if excluded_app_ids.is_empty() => {
+                stmt.push_sql("1");
+            }
+            Self::ProjectWide { excluded_app_ids } => {
+                let ids: Vec<String> = excluded_app_ids.iter().cloned().collect();
+                stmt.push_sql("lower(rumApplicationId) NOT IN ");
+                stmt.push_param(ChParamType::ArrayString, to_array_text(&ids));
+            }
+            Self::AllowedApps(allowed) if !allowed.is_empty() => {
+                let ids: Vec<String> = allowed.iter().cloned().collect();
+                stmt.push_sql("lower(rumApplicationId) IN ");
+                stmt.push_param(ChParamType::ArrayString, to_array_text(&ids));
+            }
+            Self::AllowedApps(_) | Self::Denied => {
+                stmt.push_sql("0");
+            }
+        }
+    }
+}
+
+async fn query_rum_app_ids_for_labels(
+    pool: &PgPool,
+    project_id: &str,
+    label_ids: &[String],
+) -> Result<BTreeSet<String>, AnalyticsApiError> {
+    if label_ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let rows = sqlx::query_scalar::<_, String>(
+        r#"SELECT DISTINCT j."rumApplicationId"::text
+           FROM "RumApplicationLabel" j
+           INNER JOIN "Label" l
+             ON l."_id" = j."labelId" AND l."deletedAt" IS NULL
+           INNER JOIN "RumApplication" a
+             ON a."_id" = j."rumApplicationId"
+            AND a."projectId" = $1::uuid
+            AND a."deletedAt" IS NULL
+           WHERE j."labelId" = ANY($2::uuid[])"#,
+    )
+    .bind(project_id)
+    .bind(label_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AnalyticsApiError::Internal(format!("RumApplicationLabel lookup failed: {e}")))?;
+    Ok(rows
+        .into_iter()
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect())
+}
+
+/// Evaluates `required` against `caller`'s full per-project permission rows (unlabelled blocks,
+/// label-scoped blocks, project-wide grants, label-scoped grants, and `Owned` user/team grants)
+/// for `RumApplication` resources in `project_id`.
+pub(super) async fn resolve_rum_permission_scope(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    project_id: &str,
+    required: &[&str],
+) -> Result<RumPermissionScope, AnalyticsApiError> {
+    if caller.is_root || caller.is_master_admin {
+        return Ok(RumPermissionScope::ProjectWide {
+            excluded_app_ids: BTreeSet::new(),
+        });
+    }
+    let held = held_permissions_for_caller(caller, Some(project_id));
+    if required.iter().any(|p| held.blocked.contains(*p)) {
+        return Ok(RumPermissionScope::Denied);
+    }
+    let allow_rows = held.matching_allow_rows(required, None);
+    if allow_rows.is_empty() {
+        return Ok(RumPermissionScope::Denied);
+    }
+    let blocked_label_ids: Vec<String> = held
+        .matching_labelled_block_ids(required, None)
+        .into_iter()
+        .map(|id| id.to_string().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let has_project_wide = allow_rows.iter().any(|row| row.is_project_wide());
+    if has_project_wide && blocked_label_ids.is_empty() {
+        return Ok(RumPermissionScope::ProjectWide {
+            excluded_app_ids: BTreeSet::new(),
+        });
+    }
+    let Some(pool) = state.pg_pool() else {
+        // Fail closed when PG is unavailable to resolve label/owner/block scope.
+        return Ok(RumPermissionScope::AllowedApps(BTreeSet::new()));
+    };
+
+    let excluded_app_ids =
+        query_rum_app_ids_for_labels(pool, project_id, &blocked_label_ids).await?;
+    if has_project_wide {
+        return Ok(RumPermissionScope::ProjectWide { excluded_app_ids });
+    }
+
+    let granted_label_ids: Vec<String> = allow_rows
+        .iter()
+        .filter(|row| row.scope != Some(PermissionScope::Owned))
+        .flat_map(|row| row.label_ids.iter())
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut allowed_apps =
+        query_rum_app_ids_for_labels(pool, project_id, &granted_label_ids).await?;
+
+    let owned_rows: Vec<_> = allow_rows
+        .iter()
+        .filter(|row| row.scope == Some(PermissionScope::Owned))
+        .collect();
+    if !owned_rows.is_empty() {
+        let owned_team_ids: Vec<String> = owned_rows
+            .iter()
+            .filter_map(|row| row.team_id.as_deref())
+            .map(str::trim)
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let caller_user_id = caller
+            .user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| Uuid::parse_str(id).is_ok());
+        let owned_apps: Vec<String> = sqlx::query_scalar(
+            r#"SELECT DISTINCT u."rumApplicationId"::text
+               FROM "RumApplicationOwnerUser" u
+               INNER JOIN "RumApplication" a
+                 ON a."_id" = u."rumApplicationId"
+                AND a."projectId" = $1::uuid
+                AND a."deletedAt" IS NULL
+               WHERE u."projectId" = $1::uuid
+                 AND u."userId" = $2::uuid
+                 AND u."deletedAt" IS NULL
+               UNION
+               SELECT DISTINCT t."rumApplicationId"::text
+               FROM "RumApplicationOwnerTeam" t
+               INNER JOIN "RumApplication" a
+                 ON a."_id" = t."rumApplicationId"
+                AND a."projectId" = $1::uuid
+                AND a."deletedAt" IS NULL
+               WHERE t."projectId" = $1::uuid
+                 AND t."teamId" = ANY($3::uuid[])
+                 AND t."deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(caller_user_id)
+        .bind(&owned_team_ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            AnalyticsApiError::Internal(format!("RumApplication owner lookup failed: {e}"))
+        })?;
+        for app_id in owned_apps {
+            let norm = app_id.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                allowed_apps.insert(norm);
+            }
+        }
+    }
+
+    allowed_apps.retain(|id| !excluded_app_ids.contains(id));
+    Ok(RumPermissionScope::AllowedApps(allowed_apps))
 }
 
 pub(super) fn read_optional_uuid(
@@ -575,8 +873,10 @@ pub(super) fn detect_published_recorder_version() -> Option<String> {
         .clone()
 }
 
-pub(super) fn build_session_header_projection_sql(include_identity: bool) -> String {
-    let mut sql = String::from(
+pub(super) fn build_session_header_projection_stmt(
+    identity_scope: &RumPermissionScope,
+) -> Statement {
+    let mut stmt = Statement::from_sql(
         "SELECT \
          sessionId, \
          argMax(rumApplicationId, version) AS sRumApplicationId, \
@@ -635,13 +935,21 @@ pub(super) fn build_session_header_projection_sql(include_identity: bool) -> Str
          argMax(attributes, version) AS sAttributes, \
          argMax(retentionDate, version) AS sRetentionDate",
     );
-    if include_identity {
-        sql.push_str(
+    if identity_scope.allows_any_project_wide() {
+        stmt.push_sql(
             ", argMax(identifiedUserLabel, version) AS sIdentifiedUserLabel, \
              argMax(identifiedUserTraits, version) AS sIdentifiedUserTraits",
         );
+    } else if identity_scope.has_any_allowed_app() {
+        stmt.push_sql(", argMax(if(");
+        identity_scope.append_app_allowed_sql_expr(&mut stmt);
+        stmt.push_sql(", identifiedUserLabel, ''), version) AS sIdentifiedUserLabel, argMax(if(");
+        identity_scope.append_app_allowed_sql_expr(&mut stmt);
+        stmt.push_sql(
+            ", identifiedUserTraits, CAST(map(), 'Map(String, String)')), version) AS sIdentifiedUserTraits",
+        );
     }
-    sql
+    stmt
 }
 
 #[cfg(test)]
@@ -739,8 +1047,19 @@ mod tests {
         assert_eq!(read_opt_string_array(&arr_obj, "empty"), Some(Vec::new()));
         assert!(read_opt_string_array(&arr_obj, "missing").is_none());
 
-        assert!(build_session_header_projection_sql(true).contains("sIdentifiedUserLabel"));
-        assert!(!build_session_header_projection_sql(false).contains("sIdentifiedUserLabel"));
+        let unrestricted_stmt = build_session_header_projection_stmt(
+            &RumPermissionScope::ProjectWide {
+                excluded_app_ids: BTreeSet::new(),
+            },
+        );
+        assert!(unrestricted_stmt.sql.contains("sIdentifiedUserLabel"));
+        let scoped_stmt = build_session_header_projection_stmt(
+            &RumPermissionScope::AllowedApps(BTreeSet::from(["app-a".to_string()])),
+        );
+        assert!(scoped_stmt.sql.contains("sIdentifiedUserLabel"));
+        assert!(scoped_stmt.sql.contains("lower(rumApplicationId) IN"));
+        let denied_stmt = build_session_header_projection_stmt(&RumPermissionScope::Denied);
+        assert!(!denied_stmt.sql.contains("sIdentifiedUserLabel"));
     }
 
     #[test]

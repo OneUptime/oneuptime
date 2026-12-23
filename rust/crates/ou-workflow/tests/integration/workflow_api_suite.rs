@@ -11,12 +11,14 @@ use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_http_kit::{encode_cluster_key_header_value, sign_oneuptime_webhook, CLUSTER_KEY_HEADER};
 use ou_workflow::{
-    build_router, AuthenticatedMember, InMemoryBaseModelStore, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowLogRecord, WorkflowNode,
-    WorkflowRunAs, WorkflowState, WorkflowStatus, WorkflowStepTraceEntry, WorkflowStore,
+    build_router, AuthenticatedMember, ExecuteWorkflowRequest, InMemoryBaseModelStore,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
+    WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowState, WorkflowStatus,
+    WorkflowStepTraceEntry, WorkflowStore,
 };
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -781,5 +783,165 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     let cf_job = queue.pop_front().ok_or("cf_job")?;
     assert_eq!(cf_job.request.data["what-happened"], json!("updated"));
 
+    Ok(())
+}
+
+/// Regression for `A5-T6-04`: `deliver_email` AND the `"incoming-email"` workflow trigger step
+/// must normalize fields (`html-body`, `received-at`, comma-separated `to`/`cc`, lowercase
+/// `headers` object, `attachments`, 1 MiB body cap) and redact cross-resource `monitor-<uuid>`
+/// and `workflow-<uuid>` bearer keys across every field.
+#[tokio::test]
+async fn incoming_email_delivery_and_trigger_normalize_fields_and_redact_cross_resource_keys(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (state, store, queue, _models) = setup_state();
+    let own_secret_key = "11111111-2222-3333-4444-555555555555";
+    let other_monitor_key = "22222222-3333-4444-5555-666666666666";
+    let other_workflow_key = "33333333-4444-5555-6666-777777777777";
+
+    let mut wf = make_wf("wf-email", "incoming-email");
+    wf.incoming_email_secret_key = Some(own_secret_key.to_string());
+    wf.graph = WorkflowGraph {
+        nodes: vec![
+            WorkflowNode {
+                id: "email-trig".to_string(),
+                component_id: "incoming-email".to_string(),
+                is_trigger: true,
+                arguments: Map::new(),
+                title: None,
+            },
+            WorkflowNode {
+                id: "log-1".to_string(),
+                component_id: "log".to_string(),
+                is_trigger: false,
+                arguments: Map::from_iter([(
+                    "value".to_string(),
+                    json!(
+                        "{{local.components.email-trig.returnValues.html-body}}|{{local.components.email-trig.returnValues.received-at}}|{{local.components.email-trig.returnValues.headers.message-id}}|{{local.components.email-trig.returnValues.cc}}"
+                    ),
+                )]),
+                title: None,
+            },
+        ],
+        edges: vec![WorkflowEdge {
+            source_node_id: "email-trig".to_string(),
+            source_port_id: "out".to_string(),
+            target_node_id: "log-1".to_string(),
+        }],
+    };
+    store.upsert_workflow(wf);
+
+    let app = build_router(state);
+    let payload = json!({
+        "secretKey": own_secret_key,
+        "email": {
+            "from": "Pager <Alerts@Example.COM>",
+            "to": [
+                format!("workflow-{own_secret_key}@inbound.example.com"),
+                format!("monitor-{other_monitor_key}@inbound.example.com")
+            ],
+            "cc": [
+                format!("workflow-{other_workflow_key}@inbound.example.com"),
+                "Ops <ops@example.com>"
+            ],
+            "subject": "Cross-delivered alert",
+            "body": format!("Sent to monitor-{other_monitor_key}@inbound.example.com and workflow-{other_workflow_key}@inbound.example.com"),
+            "htmlBody": "<p>High CPU</p>",
+            "headers": format!(
+                "Message-ID: <msg-42@example.com>\r\nDelivered-To: monitor-{other_monitor_key}@inbound.example.com\r\n"
+            ),
+            "attachments": [
+                { "filename": "trace.log", "contentType": "text/plain", "size": 256 }
+            ],
+            "receivedAt": "2026-05-01T10:30:00Z"
+        }
+    });
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/workflow/incoming-email/deliver")
+                .header(CLUSTER_KEY_HEADER, encoded_ck()?)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(read_json(resp).await?, json!({ "status": "Scheduled" }));
+
+    let job = queue
+        .pop_front()
+        .ok_or("expected queued incoming-email job")?;
+    let data = &job.request.data;
+    let serialized = data.to_string();
+    assert!(
+        !serialized.contains(own_secret_key),
+        "own key leaked: {serialized}"
+    );
+    assert!(
+        !serialized.contains(other_monitor_key),
+        "other monitor key leaked: {serialized}"
+    );
+    assert!(
+        !serialized.contains(other_workflow_key),
+        "other workflow key leaked: {serialized}"
+    );
+    assert_eq!(data["from"], json!("alerts@example.com"));
+    assert_eq!(
+        data["to"],
+        json!("workflow-[REDACTED]@inbound.example.com, monitor-[REDACTED]@inbound.example.com")
+    );
+    assert_eq!(
+        data["cc"],
+        json!("workflow-[REDACTED]@inbound.example.com, ops@example.com")
+    );
+    assert_eq!(data["html-body"], json!("<p>High CPU</p>"));
+    assert_eq!(data["received-at"], json!("2026-05-01T10:30:00.000Z"));
+    assert_eq!(
+        data["headers"],
+        json!({
+            "message-id": "<msg-42@example.com>",
+            "delivered-to": "monitor-[REDACTED]@inbound.example.com"
+        })
+    );
+    assert_eq!(
+        data["attachments"],
+        json!([{ "filename": "trace.log", "contentType": "text/plain", "size": 256 }])
+    );
+    assert!(data.get("htmlBody").is_none());
+    assert!(data.get("receivedAt").is_none());
+
+    // Manual/test run of an incoming-email trigger also normalizes camelCase & missing fields!
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    let run_log = engine
+        .execute(ExecuteWorkflowRequest {
+            workflow_id: "wf-email".to_string(),
+            data: json!({
+                "from": "tester@example.com",
+                "htmlBody": "<b>Manual</b>",
+                "headers": "Message-ID: <manual-1@example.com>",
+                "receivedAt": "2026-05-02T00:00:00Z"
+            }),
+            workflow_log_id: None,
+            is_test_run: true,
+            is_dry_run: false,
+            run_only_component_id: None,
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            call_chain: Vec::new(),
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        })
+        .await?;
+    assert_eq!(run_log.workflow_status, WorkflowStatus::Success);
+    assert!(
+        run_log
+            .logs
+            .contains("<b>Manual</b>|2026-05-02T00:00:00.000Z|<manual-1@example.com>|"),
+        "normalized incoming-email return values must be accessible to downstream steps: {}",
+        run_log.logs
+    );
     Ok(())
 }

@@ -1169,6 +1169,7 @@ impl PgRunbookStore {
                     value,
                     secret_value,
                     is_available_to_global_runners,
+                    allow_all_project_runners: false,
                     runner_ids: Vec::new(),
                 });
             }
@@ -1215,6 +1216,7 @@ impl PgRunbookStore {
                         value,
                         secret_value,
                         is_available_to_global_runners,
+                        allow_all_project_runners: false,
                         runner_ids: Vec::new(),
                     });
                 }
@@ -1257,7 +1259,7 @@ impl PgRunbookStore {
         if !missing_globals.is_empty() {
             if let Ok(wf_rows) = sqlx::query(
                 r#"
-                SELECT "_id", "name", "isSecret", "content"
+                SELECT "_id", "name", "isSecret", "content", "variableType", "oauthAccessToken"
                 FROM "WorkflowVariable"
                 WHERE "projectId" = $1
                   AND "workflowId" IS NULL
@@ -1277,12 +1279,34 @@ impl PgRunbookStore {
                     let Ok(name) = row.try_get::<String, _>("name") else {
                         continue;
                     };
-                    let is_secret = row.try_get::<bool, _>("isSecret").unwrap_or(false);
-                    let raw_content = row.try_get::<Option<String>, _>("content").ok().flatten();
-                    let resolved_content = if is_secret {
-                        self.decrypt_secret_column(raw_content)
+                    let variable_type = row
+                        .try_get::<Option<String>, _>("variableType")
+                        .ok()
+                        .flatten();
+                    let is_oauth2 = variable_type
+                        .as_deref()
+                        .is_some_and(|t| t.trim().eq_ignore_ascii_case("oauth2"));
+                    let is_secret =
+                        row.try_get::<bool, _>("isSecret").unwrap_or(false) || is_oauth2;
+                    let (value, secret_value) = if is_oauth2 {
+                        let raw_oauth_token = row
+                            .try_get::<Option<String>, _>("oauthAccessToken")
+                            .ok()
+                            .flatten();
+                        let decrypted = self.decrypt_secret_column(raw_oauth_token);
+                        (None, decrypted)
                     } else {
-                        raw_content
+                        let raw_content =
+                            row.try_get::<Option<String>, _>("content").ok().flatten();
+                        let resolved = if is_secret {
+                            self.decrypt_secret_column(raw_content)
+                        } else {
+                            raw_content
+                        };
+                        (
+                            (!is_secret).then(|| resolved.clone()).flatten(),
+                            is_secret.then_some(resolved).flatten(),
+                        )
                     };
                     records.push(RunbookVariableRecord {
                         id,
@@ -1290,10 +1314,12 @@ impl PgRunbookStore {
                         runbook_id: None,
                         name,
                         is_secret,
-                        value: (!is_secret).then(|| resolved_content.clone()).flatten(),
-                        secret_value: is_secret.then_some(resolved_content).flatten(),
-                        // WorkflowVariable secrets are never available to shared Global Runners.
+                        value,
+                        secret_value,
+                        // WorkflowVariable secrets are never available to shared Global Runners,
+                        // but are shared across the owning project's own Project Runners (`A5-T6-05`).
                         is_available_to_global_runners: false,
+                        allow_all_project_runners: true,
                         runner_ids: Vec::new(),
                     });
                 }

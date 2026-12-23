@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::DashboardUrl;
@@ -10,6 +12,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::auto_remediation::approval::{Approver, Person};
+use crate::code_webhooks::ProductNameSource;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -538,4 +541,56 @@ async fn approve_and_execute_suggestion_pg_and_feed_helpers_cover_all_branches()
     assert_eq!(err.0, http::StatusCode::BAD_REQUEST);
 
     Ok(())
+}
+
+#[derive(Debug)]
+struct TestProductName(Option<String>);
+
+#[async_trait]
+impl ProductNameSource for TestProductName {
+    async fn product_name(&self) -> Option<String> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn remediation_dashboard_url_record_feeds_and_product_branding_helpers() {
+    assert_eq!(
+        dashboard_url_from_str(Some("https://status.acme.example/dashboard/"))
+            .as_ref()
+            .map(DashboardUrl::as_str),
+        Some("https://status.acme.example/dashboard")
+    );
+    assert_eq!(
+        dashboard_url_from_str(Some("http://127.0.0.1:8080/"))
+            .as_ref()
+            .map(DashboardUrl::as_str),
+        Some("http://127.0.0.1:8080/dashboard")
+    );
+    assert!(dashboard_url_from_str(None).is_none());
+    assert!(dashboard_url_from_str(Some("   ")).is_none());
+    assert!(dashboard_url_from_str(Some("ftp://example.com")).is_none());
+    assert!(dashboard_url_from_str(Some("not-a-url")).is_none());
+
+    let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(RecordedChannels::default());
+    let _ =
+        record_feeds_for_remediation(Some("https://ops.acme.example/dashboard"), Some(&messaging));
+    let _ = record_feeds_for_remediation(None, Some(&messaging));
+    let _ = record_feeds_for_remediation(Some("https://ops.acme.example"), None);
+    let _ = is_record_feeds_installed();
+
+    let custom: Arc<dyn ProductNameSource> =
+        Arc::new(TestProductName(Some("  Acme Ops  ".to_string())));
+    assert_eq!(resolve_product_name(Some(&custom)).await, "Acme Ops");
+    let blank: Arc<dyn ProductNameSource> = Arc::new(TestProductName(Some("   ".to_string())));
+    assert_eq!(
+        resolve_product_name(Some(&blank)).await,
+        DEFAULT_PRODUCT_NAME
+    );
+    let absent: Arc<dyn ProductNameSource> = Arc::new(TestProductName(None));
+    assert_eq!(
+        resolve_product_name(Some(&absent)).await,
+        DEFAULT_PRODUCT_NAME
+    );
+    assert_eq!(resolve_product_name(None).await, DEFAULT_PRODUCT_NAME);
 }

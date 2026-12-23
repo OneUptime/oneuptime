@@ -1,7 +1,7 @@
 //! Wave 2 (`#13740`) — `MonitorAPI`, `MonitorTemplateAPI`, `MonitorTemplateChangeAPI`,
 //! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
 
-mod global_probe_follow_up;
+pub(crate) mod global_probe_follow_up;
 mod groups_probes_captures;
 mod monitors_templates;
 mod service_and_k8s_queries;

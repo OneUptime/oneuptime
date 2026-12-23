@@ -20,6 +20,13 @@
 //! (`AutoRemediationDecision`), and the record's AI card words it.
 
 mod remediation_lanes;
+mod try_again;
+
+pub use try_again::{
+    get_try_again_refusal, remediation_retry_lock_key, try_again_for_subject,
+    RemediationTryAgainOutcome, RemediationTryAgainRefusal, IN_FLIGHT_SUGGESTION_STATUSES,
+    REMEDIATION_RETRY_LOCK_NAMESPACE, REMEDIATION_TRY_AGAIN_COOLDOWN_SECONDS,
+};
 
 use std::collections::HashSet;
 

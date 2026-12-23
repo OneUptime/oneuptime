@@ -44,6 +44,9 @@ const ALLOWED_PEOPLE_IN_FREE_PLAN: usize = 1;
 /// (`SCIM_PUSH_GROUPS_INVITE_MESSAGE`).
 const SCIM_PUSH_GROUPS_INVITE_MESSAGE: &str = "Cannot invite team members while SCIM Push Groups is enabled for this project. Disable Push Groups to manage members from OneUptime.";
 
+/// Enterprise feature identifier for SCIM (`EnterpriseFeature.SCIM`).
+const SCIM_ENTERPRISE_FEATURE: &str = "scim";
+
 /// Refusal when a project reaches its configured `seatLimit` (`Errors.TeamMemberService.LIMIT_REACHED`).
 const TEAM_MEMBER_LIMIT_REACHED_MESSAGE: &str = "You have reached the user limit. You cannot invite any more users to this project. Please contact billing@oneuptime.com to increase your user limit.";
 
@@ -557,7 +560,11 @@ async fn get_invitation_refusal(
     ctx: &SetupActionContext,
     emails: &[String],
 ) -> Result<Option<&'static str>, sqlx::Error> {
-    if !ctx.props.is_root {
+    let scim_locks_enforced = ctx
+        .enterprise_features
+        .as_ref()
+        .is_none_or(|features| features.is_feature_active(SCIM_ENTERPRISE_FEATURE));
+    if !ctx.props.is_root && scim_locks_enforced {
         let scim_push_enabled: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(
                 SELECT 1 FROM "ProjectSCIM"

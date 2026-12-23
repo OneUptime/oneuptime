@@ -10,10 +10,10 @@ pub use selector::{
     to_promql_label_name, to_promql_metric_name, EvalSeries, LabelMap, SamplePoint,
 };
 pub(in crate::promql_loki) use selector::{
-    append_label_op_sql, append_promql_match_selectors_filter, append_promql_metric_name_filter,
-    compile_anchored_prom_regex, fetch_selector_series, fetch_selector_series_window,
-    labels_signature, simple_regex_full_match, AggGroupMap, HistogramGroupMap, LogStreamMap,
-    RawSeries,
+    append_label_op_sql, append_promql_metric_name_filter, compile_anchored_prom_regex,
+    fetch_selector_series, fetch_selector_series_window, labels_signature,
+    simple_regex_full_match, to_prometheus_family_name, AggGroupMap, HistogramGroupMap,
+    LogStreamMap, RawSeries,
 };
 
 use super::*;

@@ -187,17 +187,16 @@ pub async fn replace_entity_mutable_metrics(
         stmt.push_text_array_param(&all_names, ParamOptions::plain());
         stmt.push_sql(" GROUP BY name, metricPointId) WHERE isDeleted = false");
 
-        if let Ok(rows) = client
+        let rows = client
+            .reading_from_primary()
             .query_statement_json_values(&stmt, &QuerySettings::interactive())
-            .await
-        {
-            for r in rows {
-                if let (Some(n), Some(pid)) = (
-                    r.get("name").and_then(Value::as_str),
-                    r.get("metricPointId").and_then(Value::as_str),
-                ) {
-                    existing_live.insert((n.to_string(), pid.to_string()));
-                }
+            .await?;
+        for r in rows {
+            if let (Some(n), Some(pid)) = (
+                r.get("name").and_then(Value::as_str),
+                r.get("metricPointId").and_then(Value::as_str),
+            ) {
+                existing_live.insert((n.to_string(), pid.to_string()));
             }
         }
     }
@@ -294,7 +293,9 @@ pub async fn replace_entity_mutable_metrics(
 mod tests {
     use super::*;
     use crate::client::ClickHouseConfig;
+    use ou_config::ClickHouseReadEndpoint;
     use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -513,6 +514,150 @@ mod tests {
             .any(|r| r["metricPointId"] == "new-1" && r["metricPointType"] == "Gauge"));
 
         handle.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replace_entity_mutable_metrics_reads_primary_and_propagates_read_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Verify read hits primary even when a replica read endpoint is configured.
+        let existing_json =
+            "{\"name\":\"oneuptime.incident.mtta\",\"metricPointId\":\"stale-1\"}\n";
+        let primary_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let primary_addr = primary_listener.local_addr()?;
+        let replica_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let replica_addr = replica_listener.local_addr()?;
+
+        let primary_reads = Arc::new(AtomicUsize::new(0));
+        let replica_hits = Arc::new(AtomicUsize::new(0));
+        let inserts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let pr_count = Arc::clone(&primary_reads);
+        let pr_inserts = Arc::clone(&inserts);
+        let primary_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = primary_listener.accept().await {
+                let mut raw = Vec::new();
+                let mut buf = [0_u8; 4096];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..pos]).to_string();
+                        let len: usize = head
+                            .lines()
+                            .filter_map(|l| l.split_once(':'))
+                            .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, v)| v.trim().parse().ok())
+                            .unwrap_or(0);
+                        let body_start = pos + 4;
+                        while raw.len() < body_start + len {
+                            let Ok(m) = sock.read(&mut buf).await else {
+                                break;
+                            };
+                            if m == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buf[..m]);
+                        }
+                        let req_line = head.lines().next().unwrap_or_default();
+                        let resp_body = if req_line.contains("INSERT") {
+                            let end = (body_start + len).min(raw.len());
+                            pr_inserts
+                                .lock()
+                                .push(String::from_utf8_lossy(&raw[body_start..end]).into_owned());
+                            ""
+                        } else {
+                            pr_count.fetch_add(1, Ordering::SeqCst);
+                            existing_json
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let rep_count = Arc::clone(&replica_hits);
+        let replica_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = replica_listener.accept().await {
+                rep_count.fetch_add(1, Ordering::SeqCst);
+                let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut cfg = ClickHouseConfig::new(format!("http://{primary_addr}"));
+        cfg.read_endpoint = Some(ClickHouseReadEndpoint {
+            url: format!("http://{replica_addr}"),
+            username: "reader".to_string(),
+            password: "secret".to_string(),
+        });
+        let client = ClickHouseClient::new(cfg)?;
+        let written = replace_entity_mutable_metrics(
+            &client,
+            "p1",
+            "Incident",
+            "inc-1",
+            &["oneuptime.incident.mtta".to_string()],
+            &[],
+            30,
+        )
+        .await?;
+        assert_eq!(written, 1, "stale-1 must be tombstoned from primary read");
+        assert_eq!(primary_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(replica_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(inserts.lock().len(), 1);
+        primary_task.abort();
+        replica_task.abort();
+
+        // 2. Verify ClickHouse read error is propagated instead of swallowing & skipping tombstones.
+        let fail_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let fail_addr = fail_listener.local_addr()?;
+        let fail_inserts = Arc::new(AtomicUsize::new(0));
+        let fail_ins_c = Arc::clone(&fail_inserts);
+        let fail_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = fail_listener.accept().await {
+                let mut buf = [0_u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                if head.contains("INSERT") {
+                    fail_ins_c.fetch_add(1, Ordering::SeqCst);
+                }
+                let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 16\r\nConnection: close\r\n\r\nclickhouse error";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let fail_client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{fail_addr}")))?;
+        let err = replace_entity_mutable_metrics(
+            &fail_client,
+            "p1",
+            "Incident",
+            "inc-1",
+            &["oneuptime.incident.mtta".to_string()],
+            &[MutableMetricPoint {
+                name: "oneuptime.incident.mtta".into(),
+                metric_point_id: "new-1".into(),
+                metric_point_type: "Gauge".into(),
+                time: Utc::now(),
+                value: 10.0,
+                attributes: BTreeMap::new(),
+            }],
+            30,
+        )
+        .await;
+        assert!(err.is_err(), "read failure must propagate instead of silently dropping tombstones");
+        assert_eq!(
+            fail_inserts.load(Ordering::SeqCst),
+            0,
+            "must not insert when existing live point query fails"
+        );
+        fail_task.abort();
         Ok(())
     }
 }

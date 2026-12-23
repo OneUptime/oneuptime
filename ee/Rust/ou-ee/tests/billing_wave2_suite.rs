@@ -1556,8 +1556,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         cache: Some(Arc::clone(&cache)),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     assert!(format!("{:?}", runtime_cell.get()).contains("BillingHookRuntime"));
     assert!(format!(
@@ -1873,8 +1872,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: SubscriptionPlans::default(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     assert!(matches!(
         svc.find_by(pm_table, Map::new(), None, None, 0, 10, &read_pm_props, false).await,
@@ -3518,7 +3516,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         None,
     ));
     assert!(format!("{job_ctx:?}").contains("EnterpriseJobContext"));
-    let exec = EnterpriseJobExecutor::new(job_ctx);
+    let exec = EnterpriseJobExecutor::new(Arc::clone(&job_ctx));
     static UNKNOWN_SPEC: JobSpec = JobSpec {
         name: "Enterprise:UnknownJob",
         domain: JobDomain::EnterpriseBilling,
@@ -3536,7 +3534,19 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     );
     assert!(exec.execute(&UNKNOWN_SPEC, &wctx).await.is_err());
 
-    // Run provider=None fallbacks on billing jobs!
+    // Run provider=None fallbacks on billing jobs with BILLING_ENABLED=true AND verify
+    // BILLING_ENABLED=false skips Cloud billing jobs!
+    let cloud_job_ctx = Arc::new(EnterpriseJobContext::new(
+        pool.clone(),
+        None,
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
+        job_ctx.license.clone(),
+        job_ctx.session_lengths.clone(),
+        job_ctx.audit_recorder.clone(),
+        job_ctx.governance_store.clone(),
+        None,
+    ));
+    let cloud_exec = EnterpriseJobExecutor::new(cloud_job_ctx);
     for name in [
         "ActiveMonitoring:ReportUsage",
         "MeteredPlan:ReportTelemetryMeteredPlan",
@@ -3553,6 +3563,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             json!({ "jobName": name, "data": { "projectId": Uuid::new_v4().to_string() } });
         let ctx = WorkerJobContext::new(name, spec.queue, payload, JobDeadline::none());
         let _ = exec.execute(spec, &ctx).await?;
+        let _ = cloud_exec.execute(spec, &ctx).await?;
     }
 
     // 2. Marketplace kinds azure/gcp/vercel + derive_marketing_event fallbacks.
@@ -4204,8 +4215,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             cache: Some(Arc::clone(&local_cache)),
             semaphore: Arc::clone(&semaphore),
             plans: test_plans(),
-            marketplace_adapters: Default::default(),
-            vercel: None,
+            ..BillingHookRuntime::default()
         });
         let (r1, r2) = tokio::join!(
             svc.find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false),
@@ -4262,8 +4272,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         cache: None,
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     assert!(svc
         .find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false)
@@ -4310,8 +4319,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         cache: Some(Arc::clone(&local_cache)),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
-        marketplace_adapters: Default::default(),
-        vercel: None,
+        ..BillingHookRuntime::default()
     });
     // 1st call attempts pin sync (fails, logged!) and sets throttle timestamp; 2nd call skips throttle!
     let _ = svc
@@ -6278,5 +6286,318 @@ async fn reseller_plan_refund_deletes_project_through_pg_service_hooks() -> Test
         ))?;
     let resp3 = failing_router.oneshot(req3).await?;
     assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// A5-T5-07 (#16866): both `PgBillingApiState` (`sync_paid_invoice_state` on `POST /billing/invoice/pay`)
+/// and `BillingInvoiceHooks::on_before_find` pass their real `BillingSettings` (preserving
+/// `is_test_environment` and `watched_table_price_id`) into `refresh_subscription_status_with_plans`
+/// during subscription reactivation.
+#[tokio::test]
+async fn a5_t5_07_reactivation_passes_real_billing_settings_in_routes_and_hooks() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let plans = test_plans();
+    let watched_price = "price_watched_table_a5t507";
+    let real_settings = BillingSettings::new(true, "sk_test_a5t507", watched_price);
+    let expected_logs_test_price = BillingService::new(real_settings.clone(), None)
+        .metered_plan_price_id(ProductType::Logs)?;
+    let live_logs_price = BillingService::new(BillingSettings::default(), None)
+        .metered_plan_price_id(ProductType::Logs)?;
+    assert_ne!(expected_logs_test_price, live_logs_price);
+
+    let mock = MockStripe::default();
+    let sub_ended = |id: &str, cus: &str| {
+        reply(
+            200,
+            json!({
+                "id": id,
+                "customer": cus,
+                "status": "canceled",
+                "items": { "data": [] }
+            }),
+        )
+    };
+    let sub_active = |id: &str, cus: &str| {
+        reply(
+            200,
+            json!({
+                "id": id,
+                "customer": cus,
+                "status": "active",
+                "items": { "data": [] }
+            }),
+        )
+    };
+    let pm_ok = || {
+        list(
+            json!([{ "id": "pm_1", "card": { "brand": "visa", "last4": "4242" } }]),
+            false,
+        )
+    };
+    mock.on(
+        "GET /payment_methods",
+        vec![
+            // pay_invoice_with_options + change_plan_full (route) + change_plan_full (hook):
+            pm_ok(),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            pm_ok(),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            pm_ok(),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /customers/cus_a5t507_route",
+        vec![reply(
+            200,
+            json!({ "id": "cus_a5t507_route", "invoice_settings": { "default_payment_method": "pm_1" } }),
+        )],
+    );
+    mock.on(
+        "GET /customers/cus_a5t507_hook",
+        vec![reply(
+            200,
+            json!({ "id": "cus_a5t507_hook", "invoice_settings": { "default_payment_method": "pm_1" } }),
+        )],
+    );
+    mock.on(
+        "GET /subscriptions",
+        vec![
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_plan_route",
+        vec![
+            sub_ended("sub_plan_route", "cus_a5t507_route"),
+            sub_ended("sub_plan_route", "cus_a5t507_route"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_met_route",
+        vec![
+            sub_ended("sub_met_route", "cus_a5t507_route"),
+            sub_ended("sub_met_route", "cus_a5t507_route"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_plan_hook",
+        vec![
+            sub_ended("sub_plan_hook", "cus_a5t507_hook"),
+            sub_ended("sub_plan_hook", "cus_a5t507_hook"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_met_hook",
+        vec![
+            sub_ended("sub_met_hook", "cus_a5t507_hook"),
+            sub_ended("sub_met_hook", "cus_a5t507_hook"),
+        ],
+    );
+    mock.on(
+        "GET /invoices",
+        vec![
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+        ],
+    );
+    mock.on(
+        "GET /invoices/in_a5t507",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_a5t507",
+                "customer": "cus_a5t507_route",
+                "status": "open",
+                "amount_due": 1000,
+                "amount_paid": 0,
+                "currency": "usd",
+                "subscription": "sub_plan_route"
+            }),
+        )],
+    );
+    mock.on(
+        "POST /invoices/in_a5t507/pay",
+        vec![reply(
+            200,
+            json!({
+                "id": "in_a5t507",
+                "customer": "cus_a5t507_route",
+                "status": "paid",
+                "amount_due": 1000,
+                "amount_paid": 1000,
+                "currency": "usd",
+                "subscription": "sub_plan_route"
+            }),
+        )],
+    );
+    mock.on(
+        "POST /subscriptions",
+        vec![
+            sub_active("sub_new_plan_route", "cus_a5t507_route"),
+            sub_active("sub_new_met_route", "cus_a5t507_route"),
+            sub_active("sub_new_plan_hook", "cus_a5t507_hook"),
+            sub_active("sub_new_met_hook", "cus_a5t507_hook"),
+        ],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_plan_route",
+        vec![sub_active("sub_new_plan_route", "cus_a5t507_route")],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_met_route",
+        vec![sub_active("sub_new_met_route", "cus_a5t507_route")],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_plan_hook",
+        vec![sub_active("sub_new_plan_hook", "cus_a5t507_hook")],
+    );
+    mock.on(
+        "GET /subscriptions/sub_new_met_hook",
+        vec![sub_active("sub_new_met_hook", "cus_a5t507_hook")],
+    );
+
+    let base = mock.serve().await?;
+    let stripe: Arc<dyn BillingProvider> =
+        Arc::new(StripeBillingProvider::new("sk_test_a5t507", Some(base))?.with_retry_scale_ms(1));
+
+    // 1. Route path (`POST /billing/invoice/pay` -> `sync_paid_invoice_state`)
+    let proj_route = insert_project(
+        &pool,
+        "ReactivateRoute",
+        Some("cus_a5t507_route"),
+        Some("price_growth_m"),
+        Some("sub_plan_route"),
+        Some("sub_met_route"),
+        Some("canceled"),
+        Some("canceled"),
+        None,
+    )
+    .await?;
+    let ids = Identities::new();
+    let p_str = ids.known_project(&proj_route.to_string());
+    let owner_hdr = ids.member(p_str, &["ProjectOwner"])?;
+    let api_state = Arc::new(
+        PgBillingApiState::new(
+            true,
+            "whsec",
+            Some(Arc::clone(&stripe)),
+            Arc::new(PgBillingStore::new(pool.clone())),
+        )
+        .with_plans(plans.clone())
+        .with_billing_settings(real_settings.clone()),
+    );
+    let router = build_pg_billing_router(api_state, ids.auth());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/billing-invoices/pay")
+        .header(owner_hdr.0, owner_hdr.1)
+        .header("tenantid", proj_route.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "data": {
+                    "paymentProviderInvoiceId": "in_a5t507",
+                    "paymentProviderCustomerId": "cus_a5t507_route"
+                }
+            })
+            .to_string(),
+        ))?;
+    let resp = router.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let route_sub_posts: Vec<_> = mock
+        .take_calls()
+        .into_iter()
+        .filter(|c| c.route() == "POST /subscriptions")
+        .collect();
+    assert_eq!(
+        route_sub_posts.len(),
+        2,
+        "expected flat + metered subscription creation"
+    );
+    let route_metered_form = route_sub_posts[1].form();
+    assert!(
+        route_metered_form
+            .iter()
+            .any(|(_, v)| v == &expected_logs_test_price),
+        "route reactivation must use TEST metered price IDs: {route_metered_form:?}"
+    );
+    assert!(
+        route_metered_form.iter().any(|(_, v)| v == watched_price),
+        "route reactivation must include watched_table_price_id: {route_metered_form:?}"
+    );
+
+    // 2. Hook path (`BillingInvoiceHooks::on_before_find`)
+    let proj_hook = insert_project(
+        &pool,
+        "ReactivateHook",
+        Some("cus_a5t507_hook"),
+        Some("price_growth_m"),
+        Some("sub_plan_hook"),
+        Some("sub_met_hook"),
+        Some("canceled"),
+        Some("canceled"),
+        None,
+    )
+    .await?;
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        provider: Some(Arc::clone(&stripe)),
+        plans,
+        billing_settings: real_settings,
+        ..BillingHookRuntime::default()
+    }));
+    let mut hooks = PgHookRegistry::new();
+    register_billing_model_hooks(&mut hooks, runtime)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let inv_table = find_table(BILLING_INVOICE_TABLE).ok_or("BillingInvoice table")?;
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(proj_hook.to_string());
+    let _ = svc
+        .find_by(inv_table, Map::new(), None, None, 0, 10, &props, false)
+        .await?;
+
+    let hook_sub_posts: Vec<_> = mock
+        .take_calls()
+        .into_iter()
+        .filter(|c| c.route() == "POST /subscriptions")
+        .collect();
+    assert_eq!(
+        hook_sub_posts.len(),
+        2,
+        "expected flat + metered subscription creation"
+    );
+    let hook_metered_form = hook_sub_posts[1].form();
+    assert!(
+        hook_metered_form
+            .iter()
+            .any(|(_, v)| v == &expected_logs_test_price),
+        "hook reactivation must use TEST metered price IDs: {hook_metered_form:?}"
+    );
+    assert!(
+        hook_metered_form.iter().any(|(_, v)| v == watched_price),
+        "hook reactivation must include watched_table_price_id: {hook_metered_form:?}"
+    );
     Ok(())
 }

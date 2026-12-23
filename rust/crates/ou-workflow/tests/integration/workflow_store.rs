@@ -2,19 +2,26 @@
 //! Node's builder and services wrote is read as Node's runner reads it, and what a run
 //! writes is what Node's dashboard reads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_testkit::TestPgDatabase;
+use ou_workflow::components::{BaseModelStore, IntegrationBackend};
 use ou_workflow::engine::WorkflowStore;
 use ou_workflow::types::{
-    WorkflowLogRecord, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariableType,
+    ExecuteWorkflowRequest, WorkflowError, WorkflowLogRecord, WorkflowRunAs, WorkflowStatus,
+    WorkflowStepTraceEntry, WorkflowVariableType,
 };
 use ou_workflow::workflow_store::{status_text, workflow_graph};
-use ou_workflow::PgWorkflowStore;
+use ou_workflow::{
+    ApprovalStore, InMemoryBaseModelStore, InMemoryWorkflowQueue, NoopOAuth2Refresher,
+    PgWorkflowStore, WorkflowEngine, WorkflowEngineConfig, WorkflowEngineParts,
+};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -730,7 +737,15 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
     let bare = run(&project, &workflow, Value::Null);
     store.store.save_log(bare.clone()).await?;
     let read = store.store.get_log(&bare.id).await?.ok_or("the run")?;
-    assert_eq!(read.trigger_values, json!({}));
+    // A5-T6-07: Value::Null disables canRunAgain and persists triggerValues = NULL.
+    assert_eq!(read.trigger_values, Value::Null);
+    let (bare_can_run_again, bare_kept): (bool, Option<String>) = sqlx::query_as(
+        "SELECT \"canRunAgain\", \"triggerValues\" FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&bare.id)
+    .fetch_one(pool)
+    .await?;
+    assert!(!bare_can_run_again && bare_kept.is_none());
     assert_eq!(read.run_as, WorkflowRunAs::Default);
     // A run first written as it ends: started and done.
     let mut owner = run(&project, &workflow, json!({}));
@@ -1158,5 +1173,341 @@ async fn pg_workspace_auth_loader_allows_empty_graph_token_for_microsoft_teams()
     let misc = record.misc_data.ok_or("miscData must be present")?;
     assert_eq!(misc["teamId"], json!("team-xyz"));
     assert_eq!(misc["tenantId"], json!(tenant_id));
+    Ok(())
+}
+
+/// Regression for `A5-T6-06`: resuming a suspended workflow run MUST preserve existing
+/// `WorkflowLog.logs` and `WorkflowLog.stepTrace` in PostgreSQL while the resumed portion runs
+/// (including during `initialize` and raised `RunAs` `save_log` writes).
+#[tokio::test]
+async fn resume_suspended_workflow_preserves_existing_logs_and_step_trace_mid_run() -> TestResult {
+    #[derive(Debug)]
+    struct MidRunLogInspector {
+        pool: PgPool,
+        log_id: Mutex<Option<String>>,
+        observed: Mutex<Option<(String, String, Value)>>,
+    }
+
+    #[async_trait]
+    impl IntegrationBackend for MidRunLogInspector {
+        async fn execute_integration(
+            &self,
+            _component_id: &str,
+            _project_id: &str,
+            _args: &Map<String, Value>,
+        ) -> Result<Value, WorkflowError> {
+            let log_id = self
+                .log_id
+                .lock()
+                .clone()
+                .ok_or_else(|| WorkflowError::Internal("missing log_id".to_string()))?;
+            let row: (String, String, Value) = sqlx::query_as(
+                "SELECT \"workflowStatus\", COALESCE(\"logs\", ''), COALESCE(\"stepTrace\", '[]'::jsonb) \
+                 FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid",
+            )
+            .bind(&log_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| WorkflowError::Internal(e.to_string()))?;
+            *self.observed.lock() = Some(row);
+            Ok(json!({ "delivered": true }))
+        }
+    }
+
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+
+    // Graph: manual -> log("before-sleep") -> sleep(10ms) -> send-email (inspects PG mid-run!)
+    let graph = json!({
+        "nodes": [
+            {
+                "id": "trig",
+                "type": "node",
+                "data": {
+                    "id": "trig",
+                    "metadataId": "manual",
+                    "componentType": "Trigger",
+                    "nodeType": "Node",
+                    "arguments": {}
+                }
+            },
+            {
+                "id": "log-before",
+                "type": "node",
+                "data": {
+                    "id": "log-before",
+                    "metadataId": "log",
+                    "componentType": "Component",
+                    "nodeType": "Node",
+                    "arguments": { "value": "BEFORE_SLEEP_MARKER" }
+                }
+            },
+            {
+                "id": "sleep-step",
+                "type": "node",
+                "data": {
+                    "id": "sleep-step",
+                    "metadataId": "sleep",
+                    "componentType": "Component",
+                    "nodeType": "Node",
+                    "arguments": { "seconds": 1 }
+                }
+            },
+            {
+                "id": "after-step",
+                "type": "node",
+                "data": {
+                    "id": "after-step",
+                    "metadataId": "send-email",
+                    "componentType": "Component",
+                    "nodeType": "Node",
+                    "arguments": { "to": "ops@example.com", "from": "a@example.com", "subject": "ok", "email-body": "hi" }
+                }
+            }
+        ],
+        "edges": [
+            { "id": "e1", "source": "trig", "sourceHandle": "out", "target": "log-before" },
+            { "id": "e2", "source": "log-before", "sourceHandle": "out", "target": "sleep-step" },
+            { "id": "e3", "source": "sleep-step", "sourceHandle": "out", "target": "after-step" }
+        ]
+    });
+    let workflow_id = seed_workflow(
+        pool,
+        &project,
+        json!({ "triggerId": "manual", "runAs": "Default", "graph": graph }),
+    )
+    .await?;
+
+    let inspector = Arc::new(MidRunLogInspector {
+        pool: pool.clone(),
+        log_id: Mutex::new(None),
+        observed: Mutex::new(None),
+    });
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let model_store: Arc<dyn BaseModelStore> = Arc::new(InMemoryBaseModelStore::default());
+    let engine = WorkflowEngine::new(WorkflowEngineParts {
+        config: WorkflowEngineConfig::default(),
+        store: Arc::new(store.store.clone()),
+        queue: Arc::clone(&queue) as _,
+        model_store,
+        integration_backend: Arc::clone(&inspector) as Arc<dyn IntegrationBackend>,
+        oauth_refresher: Arc::new(NoopOAuth2Refresher),
+        approval_store: Arc::new(ApprovalStore::default()),
+    });
+
+    let first = engine
+        .execute(ExecuteWorkflowRequest {
+            workflow_id: workflow_id.clone(),
+            data: json!({ "k": "v" }),
+            workflow_log_id: None,
+            is_test_run: false,
+            is_dry_run: false,
+            run_only_component_id: None,
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            call_chain: Vec::new(),
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        })
+        .await?;
+    assert_eq!(
+        first.workflow_status,
+        WorkflowStatus::Waiting,
+        "logs: {}",
+        first.logs
+    );
+    assert!(first.logs.contains("BEFORE_SLEEP_MARKER"));
+    assert!(first.step_trace.len() >= 2);
+    *inspector.log_id.lock() = Some(first.id.clone());
+
+    let resumed_job = queue.pop_front().ok_or("expected queued resume job")?;
+    let final_log = engine.execute(resumed_job.request).await?;
+    assert_eq!(final_log.workflow_status, WorkflowStatus::Success);
+
+    // Crucial A5-T6-06 assertion: WHILE the resumed run was executing (`Running`), PG still had
+    // the pre-sleep logs and pre-sleep stepTrace entries intact!
+    let (mid_status, mid_logs, mid_trace) = inspector
+        .observed
+        .lock()
+        .clone()
+        .ok_or("inspector step must have observed mid-run PG state")?;
+    assert_eq!(mid_status, "Running");
+    assert!(
+        mid_logs.contains("BEFORE_SLEEP_MARKER"),
+        "pre-sleep logs were wiped during resume! mid_logs={mid_logs:?}"
+    );
+    let mid_trace_entries = ou_workflow::deserialize_step_trace(&mid_trace);
+    assert!(
+        mid_trace_entries
+            .steps
+            .iter()
+            .any(|entry| entry.node_id == "log-before"),
+        "pre-sleep stepTrace was wiped during resume! mid_trace={mid_trace}"
+    );
+
+    // Final persisted log contains both pre-sleep and post-sleep steps without losing history.
+    let persisted = store
+        .store
+        .get_log(&first.id)
+        .await?
+        .ok_or("missing final log")?;
+    assert!(persisted.logs.contains("BEFORE_SLEEP_MARKER"));
+    assert!(persisted
+        .step_trace
+        .iter()
+        .any(|s| s.node_id == "log-before"));
+    assert!(persisted
+        .step_trace
+        .iter()
+        .any(|s| s.node_id == "after-step"));
+    Ok(())
+}
+
+/// Regression for `A5-T6-07`: `PgWorkflowStore::new_log_row` must persist `canRunAgain = false`
+/// and `triggerValues = NULL` whenever `trigger_values` is `Value::Null` (single-step test runs
+/// and >1 MiB oversized trigger payloads), while preserving `canRunAgain = true` for normal runs.
+#[tokio::test]
+async fn null_trigger_values_disables_can_run_again_in_postgres() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let graph = json!({
+        "nodes": [
+            {
+                "id": "trig",
+                "type": "node",
+                "data": { "id": "trig", "metadataId": "manual", "componentType": "Trigger", "arguments": {} }
+            },
+            {
+                "id": "step1",
+                "type": "node",
+                "data": { "id": "step1", "metadataId": "log", "componentType": "Component", "arguments": { "value": "hi" } }
+            }
+        ],
+        "edges": [
+            { "id": "e1", "source": "trig", "sourceHandle": "out", "target": "step1" }
+        ]
+    });
+    let workflow_id = seed_workflow(pool, &project, json!({ "graph": graph })).await?;
+
+    // 1. Direct save_log with trigger_values = Value::Null -> canRunAgain = false, triggerValues = NULL.
+    let null_rec = run(&project, &workflow_id, Value::Null);
+    store.store.save_log(null_rec.clone()).await?;
+    let (can_run_null, tv_null): (bool, Option<String>) = sqlx::query_as(
+        "SELECT \"canRunAgain\", \"triggerValues\" FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&null_rec.id)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        !can_run_null,
+        "Value::Null must persist canRunAgain = false"
+    );
+    assert!(
+        tv_null.is_none(),
+        "Value::Null must persist triggerValues = NULL"
+    );
+
+    // 2. End-to-end engine: single-step test run AND oversized (>1 MiB) payload run both disable canRunAgain.
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::new(WorkflowEngineParts {
+        config: WorkflowEngineConfig::default(),
+        store: Arc::new(store.store.clone()),
+        queue: Arc::clone(&queue) as _,
+        model_store: Arc::new(InMemoryBaseModelStore::default()),
+        integration_backend: Arc::new(ou_workflow::RecordingIntegrationBackend::default()),
+        oauth_refresher: Arc::new(NoopOAuth2Refresher),
+        approval_store: Arc::new(ApprovalStore::default()),
+    });
+
+    let single_step = engine
+        .execute(ExecuteWorkflowRequest {
+            workflow_id: workflow_id.clone(),
+            data: json!({ "ok": true }),
+            workflow_log_id: None,
+            is_test_run: true,
+            is_dry_run: false,
+            run_only_component_id: Some("step1".to_string()),
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            call_chain: Vec::new(),
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        })
+        .await?;
+    let (can_run_single, tv_single): (bool, Option<String>) = sqlx::query_as(
+        "SELECT \"canRunAgain\", \"triggerValues\" FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&single_step.id)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        !can_run_single && tv_single.is_none(),
+        "single-step test run must set canRunAgain=false and triggerValues=NULL"
+    );
+
+    let oversized = engine
+        .execute(ExecuteWorkflowRequest {
+            workflow_id: workflow_id.clone(),
+            data: json!({ "blob": "x".repeat(1_050_000) }),
+            workflow_log_id: None,
+            is_test_run: false,
+            is_dry_run: false,
+            run_only_component_id: None,
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            call_chain: Vec::new(),
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        })
+        .await?;
+    let (can_run_big, tv_big): (bool, Option<String>) = sqlx::query_as(
+        "SELECT \"canRunAgain\", \"triggerValues\" FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&oversized.id)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        !can_run_big && tv_big.is_none(),
+        "oversized (>1 MiB) trigger payload must set canRunAgain=false and triggerValues=NULL"
+    );
+
+    // 3. Normal run with small object payload keeps canRunAgain = true.
+    let normal = engine
+        .execute(ExecuteWorkflowRequest {
+            workflow_id,
+            data: json!({ "small": 1 }),
+            workflow_log_id: None,
+            is_test_run: false,
+            is_dry_run: false,
+            run_only_component_id: None,
+            pinned_step_outputs: BTreeMap::new(),
+            resume_state: None,
+            started_by_user_id: None,
+            caller_run_as: None,
+            call_chain: Vec::new(),
+            timeout_ms: None,
+            fail_on_unresolved_references: false,
+        })
+        .await?;
+    let (can_run_normal, tv_normal): (bool, Option<String>) = sqlx::query_as(
+        "SELECT \"canRunAgain\", \"triggerValues\" FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&normal.id)
+    .fetch_one(pool)
+    .await?;
+    assert!(can_run_normal);
+    assert!(tv_normal.is_some());
     Ok(())
 }

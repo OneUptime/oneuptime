@@ -60,9 +60,16 @@ use crate::domain_steps::{
 };
 use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
 use crate::irc::{run_irc_send_message, IrcTlsConnector, RustlsIrcTlsConnector};
+use crate::mattermost::{
+    describe_mattermost_http_error, describe_sanitized_webhook_http_error,
+    describe_sanitized_webhook_transport_error, normalize_mattermost_channel,
+    sanitize_webhook_preflight_error, validate_mattermost_icon_url, validate_mattermost_username,
+    validate_mattermost_webhook_url, MATTERMOST_MAX_RESPONSE_BYTES,
+};
 use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
 use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
 use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
+use crate::slack_channel::post_to_connected_slack_channel;
 use crate::types::WorkflowError;
 use crate::zabbix::run_zabbix_update_problem;
 
@@ -698,17 +705,37 @@ impl LiveIntegrationBackend {
         payload: &Value,
         provider_name: &str,
     ) -> Result<Value, WorkflowError> {
-        let ips = self.resolve_and_validate_url(raw_url).await?;
+        self.post_pinned_json_inner(raw_url, payload, provider_name, false)
+            .await
+    }
+
+    async fn post_pinned_json_inner(
+        &self,
+        raw_url: &str,
+        payload: &Value,
+        provider_name: &str,
+        has_channel: bool,
+    ) -> Result<Value, WorkflowError> {
+        let ips = self
+            .resolve_and_validate_url(raw_url)
+            .await
+            .map_err(|err| sanitize_webhook_preflight_error(provider_name, err))?;
         let body = serde_json::to_vec(payload)
             .map_err(|e| WorkflowError::Internal(format!("JSON serialize failed: {e}")))?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let timeout_secs = 15u64;
+        let max_response_bytes = if provider_name == "Mattermost" {
+            MATTERMOST_MAX_RESPONSE_BYTES
+        } else {
+            1024 * 1024
+        };
         let retry = RetryConfig {
             max_attempts: 1,
             base_delay: Duration::from_millis(100),
             max_delay: Duration::from_secs(1),
-            request_timeout: Duration::from_secs(15),
-            max_response_bytes: 1024 * 1024,
+            request_timeout: Duration::from_secs(timeout_secs),
+            max_response_bytes,
         };
         let resp = send_pinned_request_direct(
             &self.ssrf_policy,
@@ -720,17 +747,16 @@ impl LiveIntegrationBackend {
             Some(Bytes::from(body)),
         )
         .await
-        .map_err(|e| {
-            WorkflowError::ServiceUnavailable(format!("{provider_name} request failed: {e}"))
-        })?;
+        .map_err(|e| describe_sanitized_webhook_transport_error(provider_name, &e, timeout_secs))?;
 
         if !resp.status.is_success() {
-            let text = String::from_utf8_lossy(&resp.body);
-            return Err(WorkflowError::ServiceUnavailable(format!(
-                "{provider_name} returned HTTP {}: {}",
-                resp.status.as_u16(),
-                text.chars().take(300).collect::<String>()
-            )));
+            let status = resp.status.as_u16();
+            let message = if provider_name == "Mattermost" {
+                describe_mattermost_http_error(status, &resp.body, has_channel)
+            } else {
+                describe_sanitized_webhook_http_error(provider_name, status)
+            };
+            return Err(WorkflowError::ServiceUnavailable(message));
         }
         Ok(json!({
             "delivered": true,
@@ -1060,17 +1086,16 @@ impl LiveIntegrationBackend {
             args,
             &["channel-name", "channelName", "channel-id", "channelId"],
         ) {
-            let channel = channel_target.trim_start_matches('#').trim().to_owned();
-            if channel.is_empty() {
+            if channel_target.trim_start_matches('#').trim().is_empty() {
                 return Err(WorkflowError::BadData(
                     "Connected Slack Channel cannot be empty.".to_owned(),
                 ));
             }
-            let auth_token = match &self.workspace_auth {
-                Some(loader) => loader.load_auth_token(project_id, "Slack").await?,
+            let auth_record = match &self.workspace_auth {
+                Some(loader) => loader.load_auth_record(project_id, "Slack").await?,
                 None => None,
             };
-            let Some(bot_token) = auth_token else {
+            let Some(auth) = auth_record else {
                 return Err(WorkflowError::BadData(
                     "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL."
                         .to_owned(),
@@ -1084,10 +1109,15 @@ impl LiveIntegrationBackend {
             let uploaded: HashMap<String, String> = HashMap::new();
             let built =
                 build_slack_blocks(&[SlackBlockInput::Markdown(text.clone())], &uploaded, false);
-            let posted = slack
-                .chat_post_message(&bot_token, &channel, &text, &built, None)
-                .await
-                .map_err(|e| WorkflowError::ServiceUnavailable(format!("Slack API failed: {e}")))?;
+            let posted = post_to_connected_slack_channel(
+                slack,
+                &auth.auth_token,
+                auth.misc_data.as_ref(),
+                &channel_target,
+                &text,
+                &built,
+            )
+            .await?;
             return Ok(json!({
                 "delivered": true,
                 "ts": posted.ts,
@@ -1324,22 +1354,39 @@ impl LiveIntegrationBackend {
     }
 
     async fn execute_mattermost(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
+        let raw_webhook = args
+            .get("webhook-url")
+            .or_else(|| args.get("webhookUrl"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let webhook_url = validate_mattermost_webhook_url(raw_webhook)?;
         let raw_text = required_str(args, &["text", "message"])?;
         let text = fit_text_to_length(&raw_text, MATTERMOST_MAX_MESSAGE_CHARS);
-        let webhook_url = required_str(args, &["webhook-url", "webhookUrl"])?;
         let mut payload = Map::new();
         payload.insert("text".to_owned(), Value::String(text));
+        let mut has_channel = false;
         if let Some(ch) = optional_str(args, &["channel"]) {
-            payload.insert("channel".to_owned(), Value::String(ch));
+            let normalized = normalize_mattermost_channel(&ch)?;
+            payload.insert("channel".to_owned(), Value::String(normalized));
+            has_channel = true;
         }
         if let Some(username) = optional_str(args, &["username"]) {
-            payload.insert("username".to_owned(), Value::String(username));
+            let validated = validate_mattermost_username(&username)?;
+            if !validated.is_empty() {
+                payload.insert("username".to_owned(), Value::String(validated));
+            }
         }
         if let Some(icon) = optional_str(args, &["icon-url", "iconUrl"]) {
-            payload.insert("icon_url".to_owned(), Value::String(icon));
+            let validated = validate_mattermost_icon_url(&icon)?;
+            payload.insert("icon_url".to_owned(), Value::String(validated));
         }
-        self.post_pinned_json(&webhook_url, &Value::Object(payload), "Mattermost")
-            .await
+        self.post_pinned_json_inner(
+            &webhook_url,
+            &Value::Object(payload),
+            "Mattermost",
+            has_channel,
+        )
+        .await
     }
 
     async fn execute_telegram(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
@@ -1445,17 +1492,16 @@ impl LiveIntegrationBackend {
 
         match kind.as_str() {
             "slack" => {
-                let channel = target.trim_start_matches('#').trim().to_owned();
-                if channel.is_empty() {
+                if target.trim_start_matches('#').trim().is_empty() {
                     return Err(WorkflowError::BadData(
                         "Connected Slack Channel cannot be empty.".to_owned(),
                     ));
                 }
-                let auth_token = match &self.workspace_auth {
-                    Some(loader) => loader.load_auth_token(project_id, "Slack").await?,
+                let auth_record = match &self.workspace_auth {
+                    Some(loader) => loader.load_auth_record(project_id, "Slack").await?,
                     None => None,
                 };
-                let Some(bot_token) = auth_token else {
+                let Some(auth) = auth_record else {
                     return Err(WorkflowError::BadData(
                         "Slack is not connected for this project.".to_owned(),
                     ));
@@ -1470,12 +1516,15 @@ impl LiveIntegrationBackend {
                     blocks: card.blocks.clone(),
                     blocks_without_images: card.blocks,
                 };
-                let posted = slack
-                    .chat_post_message(&bot_token, &channel, &card.text, &built, None)
-                    .await
-                    .map_err(|e| {
-                        WorkflowError::ServiceUnavailable(format!("Slack API failed: {e}"))
-                    })?;
+                let posted = post_to_connected_slack_channel(
+                    slack,
+                    &auth.auth_token,
+                    auth.misc_data.as_ref(),
+                    &target,
+                    &card.text,
+                    &built,
+                )
+                .await?;
                 Ok(json!({
                     "delivered": true,
                     "ts": posted.ts,

@@ -2201,7 +2201,7 @@ fn billing_service(
         semaphore,
         plans: subscription_plans_from_env(&cloud_env()),
         marketplace_adapters: Arc::new(adapters),
-        vercel: None,
+        ..BillingHookRuntime::default()
     }));
     let mut hooks = PgHookRegistry::new();
     register_billing_model_hooks(&mut hooks, runtime)?;

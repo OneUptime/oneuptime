@@ -2,16 +2,19 @@
 //! caller reads, creates, changes and deletes, and what it never reaches.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    PermissionScope, PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor,
-    UserPermission, UserType,
+    DbError, InteractionProps, PermissionScope, PgHooks, PgRow, PgService, PgServiceConfig,
+    PlanType, RbacEngine, SqlxPgExecutor, UserPermission, UserType,
 };
+use ou_schema_ir::PgTableDescriptor;
 use ou_testkit::TestPgDatabase;
-use ou_workflow::components::BaseModelStore;
+use ou_workflow::components::{BaseModelStore, CustomFieldMergeUpdate};
 use ou_workflow::principal::{RunAsAudit, RunAsGrant, RunAsKind, RunPrincipal, StepWrite};
 use ou_workflow::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowEdge, WorkflowGraph, WorkflowNode,
@@ -1559,6 +1562,281 @@ async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac
     .fetch_all(pool)
     .await?;
     assert_eq!(attached_labels, vec![label_id]);
+
+    Ok(())
+}
+
+/// Regression for `A5-T6-01` & `A5-T6-03`:
+/// `PgBaseModelStore::update_many_merging_custom_fields` must route through `PgService::update_by`
+/// so Update RBAC (read-only role, label-scoped role), unpaid-subscription plan gating,
+/// `on_before_update` / `on_update_success` hooks, `version` increments, and private-record write
+/// refusals are all enforced on live PostgreSQL.
+#[tokio::test]
+async fn custom_fields_merge_enforces_update_rbac_plan_hooks_version_and_private_writes(
+) -> TestResult {
+    struct UpdateHookSpy {
+        before_calls: Arc<AtomicUsize>,
+        after_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl PgHooks for UpdateHookSpy {
+        async fn on_before_update(
+            &self,
+            _table: &'static PgTableDescriptor,
+            data: PgRow,
+            _props: &InteractionProps,
+        ) -> Result<PgRow, DbError> {
+            self.before_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(data)
+        }
+
+        async fn on_update_success(
+            &self,
+            _table: &'static PgTableDescriptor,
+            _id: Uuid,
+            _affected: u64,
+            _props: &InteractionProps,
+        ) -> Result<(), DbError> {
+            self.after_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let before_calls = Arc::new(AtomicUsize::new(0));
+    let after_calls = Arc::new(AtomicUsize::new(0));
+    let mut service_inner = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: concat!("model-store", "-secret").to_string(),
+            rbac: RbacEngine::new().with_billing_enabled(true),
+            ..PgServiceConfig::default()
+        },
+    );
+    service_inner.register_hooks(
+        "Incident",
+        Arc::new(UpdateHookSpy {
+            before_calls: Arc::clone(&before_calls),
+            after_calls: Arc::clone(&after_calls),
+        }),
+    );
+    let service = Arc::new(service_inner);
+    let store = PgBaseModelStore::new(pool.clone(), service);
+
+    let project = seed_project(&pool).await?;
+    let label_a = seed_label(&pool, &project, "LabelA").await?;
+    let label_b = seed_label(&pool, &project, "LabelB").await?;
+    let inc_a = seed_incident(&pool, &project, "Incident A", false, false).await?;
+    let inc_b = seed_incident(&pool, &project, "Incident B", false, false).await?;
+    let priv_inc = seed_incident(&pool, &project, "Private Incident", true, false).await?;
+
+    for (inc_id, label_id) in [(&inc_a, &label_a), (&inc_b, &label_b)] {
+        sqlx::query(
+            "INSERT INTO \"IncidentLabel\" (\"incidentId\", \"labelId\") VALUES ($1::uuid, $2::uuid)",
+        )
+        .bind(inc_id)
+        .bind(label_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "UPDATE \"Incident\" SET \"customFields\" = $2::jsonb WHERE \"_id\" = $1::uuid",
+        )
+        .bind(inc_id)
+        .bind(json!({ "keep": "original", "replace": "old", "clearMe": "bye" }))
+        .execute(&pool)
+        .await?;
+    }
+
+    let base_run = RunPrincipal {
+        project_id: project.clone(),
+        workflow_id: Uuid::new_v4().to_string(),
+        workflow_name: Some("CF Merge RBAC".to_string()),
+        plan: Some(PlanType::Scale),
+        is_subscription_unpaid: false,
+        ..RunPrincipal::default()
+    };
+
+    let written_cf = query(json!({ "replace": "new", "clearMe": null, "added": "yes" }));
+    let mut only_cf_data = Map::new();
+    only_cf_data.insert(
+        "customFields".to_string(),
+        Value::Object(written_cf.clone()),
+    );
+
+    // 1. Read-only CustomRole (ReadProjectIncident only, NO EditProjectIncident) MUST be refused
+    //    on Update RBAC (not Read RBAC)!
+    let read_only = raised(
+        &base_run,
+        RunAsGrant {
+            run_as: RunAsKind::CustomRole,
+            custom_role_id: Some(Uuid::new_v4().to_string()),
+            custom_role_name: Some("ReadOnly".to_string()),
+            role_permissions: vec![UserPermission {
+                permission: "ReadProjectIncident".to_string(),
+                label_ids: Vec::new(),
+                is_block_permission: false,
+                scope: Some(PermissionScope::All),
+                team_id: None,
+                team_name: None,
+            }],
+            ..RunAsGrant::default()
+        },
+    );
+    let ro_res = store
+        .update_many_merging_custom_fields(CustomFieldMergeUpdate {
+            table_name: "Incident",
+            principal: &read_only,
+            query: &query(json!({ "_id": inc_a })),
+            data: &only_cf_data,
+            written_custom_fields: &written_cf,
+            skip: 0,
+            limit: 1,
+        })
+        .await;
+    assert!(
+        matches!(
+            ro_res,
+            Err(ou_workflow::WorkflowError::NotAuthorized(ref msg)) if msg.to_ascii_lowercase().contains("update")
+        ),
+        "read-only CustomRole must be denied on Update RBAC during customFields merge, got: {ro_res:?}"
+    );
+    let (cf_a, ver_a): (Value, i32) = sqlx::query_as(
+        "SELECT \"customFields\", \"version\" FROM \"Incident\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&inc_a)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(cf_a["replace"], json!("old"));
+    assert_eq!(ver_a, 1);
+
+    // 2. Label-scoped CustomRole: ReadProjectIncident on all, EditProjectIncident ONLY on LabelB.
+    //    Updating across both incidents MUST update ONLY Incident B and leave Incident A untouched!
+    let label_scoped = raised(
+        &base_run,
+        RunAsGrant {
+            run_as: RunAsKind::CustomRole,
+            custom_role_id: Some(Uuid::new_v4().to_string()),
+            custom_role_name: Some("EditLabelBOnly".to_string()),
+            role_permissions: vec![
+                UserPermission {
+                    permission: "ReadProjectIncident".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: false,
+                    scope: Some(PermissionScope::All),
+                    team_id: None,
+                    team_name: None,
+                },
+                UserPermission {
+                    permission: "EditProjectIncident".to_string(),
+                    label_ids: vec![label_b.clone()],
+                    is_block_permission: false,
+                    scope: Some(PermissionScope::Labels),
+                    team_id: None,
+                    team_name: None,
+                },
+            ],
+            ..RunAsGrant::default()
+        },
+    );
+    let scoped_updated = store
+        .update_many_merging_custom_fields(CustomFieldMergeUpdate {
+            table_name: "Incident",
+            principal: &label_scoped,
+            query: &query(json!({ "projectId": project })),
+            data: &only_cf_data,
+            written_custom_fields: &written_cf,
+            skip: 0,
+            limit: 10,
+        })
+        .await
+        .map_err(|e| format!("step 2 label_scoped failed: {e:?}"))?;
+    assert_eq!(
+        scoped_updated.len(),
+        1,
+        "only LabelB incident should update"
+    );
+    assert_eq!(scoped_updated[0]["_id"], json!(inc_b));
+
+    let (cf_a_after, ver_a_after): (Value, i32) = sqlx::query_as(
+        "SELECT \"customFields\", \"version\" FROM \"Incident\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&inc_a)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(cf_a_after["replace"], json!("old"));
+    assert_eq!(ver_a_after, 1);
+
+    let (cf_b_after, ver_b_after): (Value, i32) = sqlx::query_as(
+        "SELECT \"customFields\", \"version\" FROM \"Incident\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(&inc_b)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        cf_b_after,
+        json!({ "keep": "original", "replace": "new", "clearMe": null, "added": "yes" })
+    );
+    assert_eq!(
+        ver_b_after, 2,
+        "version must increment via PgService::update_by"
+    );
+    assert!(before_calls.load(Ordering::SeqCst) >= 1);
+    assert_eq!(after_calls.load(Ordering::SeqCst), 1);
+
+    // 3. Unpaid subscription project MUST be refused on customFields merge!
+    let mut unpaid_run = base_run.clone();
+    unpaid_run.is_subscription_unpaid = true;
+    let unpaid_res = store
+        .update_many_merging_custom_fields(CustomFieldMergeUpdate {
+            table_name: "Incident",
+            principal: &unpaid_run,
+            query: &query(json!({ "_id": inc_a })),
+            data: &only_cf_data,
+            written_custom_fields: &written_cf,
+            skip: 0,
+            limit: 1,
+        })
+        .await;
+    assert!(
+        unpaid_res.is_err(),
+        "unpaid project must be refused customFields merge, got: {unpaid_res:?}"
+    );
+
+    // 4. Private record write refusals (`A5-T6-03`): setting isPrivate=true on update or
+    //    customFields merge MUST be refused with PrivateRecordRefused, and private Incident
+    //    itself must never be reachable by customFields merge!
+    let mut mark_private = only_cf_data.clone();
+    mark_private.insert("isPrivate".to_string(), Value::Bool(true));
+    let priv_write = store
+        .update_many_merging_custom_fields(CustomFieldMergeUpdate {
+            table_name: "Incident",
+            principal: &base_run,
+            query: &query(json!({ "_id": inc_a })),
+            data: &mark_private,
+            written_custom_fields: &written_cf,
+            skip: 0,
+            limit: 1,
+        })
+        .await;
+    assert!(matches!(
+        priv_write,
+        Err(ou_workflow::WorkflowError::PrivateRecordRefused(_))
+    ));
+    let priv_target = store
+        .update_many_merging_custom_fields(CustomFieldMergeUpdate {
+            table_name: "Incident",
+            principal: &base_run,
+            query: &query(json!({ "_id": priv_inc })),
+            data: &only_cf_data,
+            written_custom_fields: &written_cf,
+            skip: 0,
+            limit: 1,
+        })
+        .await?;
+    assert!(priv_target.is_empty());
 
     Ok(())
 }

@@ -450,3 +450,176 @@ async fn pg_api_key_plan_cutoff_and_whoami_reject_invalid_blocked_and_free_keys(
     assert_eq!(invalid_events.status(), StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+/// Audit Round 5 (`A5-T1-04`): least-privilege MCP keys (`ProjectMember` / `MonitorViewer`)
+/// calling `list_monitors`, `get_monitor`, and `get_project` succeed without 403 select refusals
+/// because `PgMcpBackend` pre-filters columns via `RbacEngine::without_unreadable_columns`.
+#[tokio::test]
+async fn audit5_mcp_least_privilege_reads_strip_unreadable_columns_without_403() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::parse_str(PROJECT)?;
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderCustomerId")
+           VALUES ($1, 1, 'Alpha', 'alpha', 'cus_secret_123')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, priority)
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00cc66', 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let monitor_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               _id, version, "projectId", name, slug, "monitorType",
+               "currentMonitorStatusId", "incomingRequestSecretKey"
+           ) VALUES ($1, 1, $2, 'Checkout API', 'checkout-api', 'API', $3, $4)"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(status_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    let member_key = Uuid::new_v4();
+    let monitor_viewer_key = Uuid::new_v4();
+    let resolver = InMemoryAuthResolver::new("a5-t1-04-secret");
+    resolver.add_project(ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: None,
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.add_project_api_key(
+        member_key,
+        PROJECT,
+        Uuid::new_v4().to_string(),
+        "MemberAgent",
+        grant("ProjectMember"),
+        false,
+    );
+    resolver.add_project_api_key(
+        monitor_viewer_key,
+        PROJECT,
+        Uuid::new_v4().to_string(),
+        "MonitorViewerAgent",
+        grant("MonitorViewer"),
+        false,
+    );
+
+    let auth: Arc<dyn AuthResolver> = Arc::new(resolver);
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig {
+            encryption_secret: "a5-t1-04-enc-secret".to_owned(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let backend = Arc::new(PgMcpBackend::with_auth_resolver(service, Arc::clone(&auth)));
+    let catalog = Arc::new(McpCatalog::build_from_schema_ir());
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
+    let oauth = Arc::new(McpOAuthServer::new(
+        McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key"),
+        Arc::new(CimdResolver::new()),
+        Arc::new(InMemoryLiveAccessChecker::new()),
+        Arc::new(McpRateLimiter::new(cache)),
+    ));
+    let state = Arc::new(McpState::with_components(
+        Arc::clone(&catalog),
+        oauth,
+        WritePolicy::default(),
+        Arc::clone(&backend) as Arc<dyn McpToolBackend>,
+        Arc::new(PgApiKeyVerifier::new(auth)),
+    ));
+    let app = build_router(state);
+
+    // 1. MonitorViewer calling `list_monitors` succeeds and strips restricted columns.
+    let (is_err, list_res) = call(
+        &app,
+        &monitor_viewer_key.to_string(),
+        "list_monitors",
+        json!({}),
+    )
+    .await?;
+    assert!(
+        !is_err,
+        "list_monitors failed for MonitorViewer: {list_res}"
+    );
+    let monitors = list_res["data"].as_array().ok_or("monitors array")?;
+    assert_eq!(monitors.len(), 1);
+    assert_eq!(monitors[0]["name"], json!("Checkout API"));
+    assert!(
+        monitors[0].get("incomingRequestSecretKey").is_none(),
+        "restricted Monitor column must be stripped for MonitorViewer"
+    );
+
+    // 2. MonitorViewer calling `get_monitor` succeeds and strips restricted columns.
+    let (is_err, get_mon) = call(
+        &app,
+        &monitor_viewer_key.to_string(),
+        "get_monitor",
+        json!({ "id": monitor_id.to_string() }),
+    )
+    .await?;
+    assert!(!is_err, "get_monitor failed for MonitorViewer: {get_mon}");
+    assert_eq!(get_mon["data"]["name"], json!("Checkout API"));
+    assert!(get_mon["data"].get("incomingRequestSecretKey").is_none());
+
+    // 3. ProjectMember reading `Project` (60+ restricted columns — far more than
+    //    MAX_SELECT_COLUMN_RETRIES) succeeds in a single pass via `PgMcpBackend` pre-filtering
+    //    and strips unreadable columns.
+    let project_table = ou_db_pg::find_table("Project").ok_or("Project table")?;
+    let all_project_cols: Vec<String> = project_table
+        .columns()
+        .iter()
+        .map(|c| c.name.to_owned())
+        .collect();
+    let project_tool = McpToolDescriptor {
+        name: "get_project".to_owned(),
+        description: "Get Project".to_owned(),
+        input_schema: json!({ "type": "object" }),
+        annotations: ToolAnnotations {
+            title: "Get Project".to_owned(),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::Read,
+        table_name: Some("Project".to_owned()),
+        crud_api_path: Some("/api/project".to_owned()),
+        required_permissions: vec!["ReadProject".to_owned()],
+        readable_columns: all_project_cols,
+        is_analytics: false,
+    };
+    let member_ctx = ToolExecutionContext {
+        project_id: Some(PROJECT.to_owned()),
+        api_key: Some(member_key.to_string()),
+        permissions: vec![UserPermission::allow("ProjectMember")],
+        can_write: false,
+        ..ToolExecutionContext::default()
+    };
+    let mut args = serde_json::Map::new();
+    args.insert("id".to_owned(), json!(PROJECT));
+    let get_proj = backend
+        .execute_tool(&catalog, &project_tool, &args, &member_ctx)
+        .await
+        .map_err(|e| format!("get_project failed for ProjectMember: {e}"))?;
+    assert_eq!(get_proj["data"]["name"], json!("Alpha"));
+    assert!(
+        get_proj["data"].get("createdOwnerEmail").is_none(),
+        "restricted Project column must be stripped for ProjectMember"
+    );
+    Ok(())
+}

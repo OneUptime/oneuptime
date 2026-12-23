@@ -416,7 +416,7 @@ async fn live_integration_backend_delivers_all_channels_and_blocks_ssrf() -> Tes
         .execute_integration(
             "mattermost-send-message-to-channel",
             "proj-1",
-            &json_map(json!({ "webhook-url": format!("{hook_base}/mm"), "text": "Hi Mattermost" })),
+            &json_map(json!({ "webhook-url": format!("{hook_base}/hooks/abcdefghijklmnopqrstuvwxyz"), "text": "Hi Mattermost" })),
         )
         .await?;
     assert_eq!(mm_res["delivered"], true);

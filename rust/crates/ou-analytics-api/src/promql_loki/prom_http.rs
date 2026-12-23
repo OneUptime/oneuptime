@@ -663,6 +663,57 @@ pub(super) async fn prom_series(
     prom_success(json!(label_sets))
 }
 
+const PROM_STRUCTURAL_LABELS: &[&str] = &["__name__", "instance", "job", "le", "quantile"];
+
+async fn fetch_series_for_match_selectors(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    filter: &TelemetryServiceFilter,
+    selectors: &[VectorSelector],
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<Vec<EvalSeries>, ClickHouseError> {
+    let mut all = Vec::new();
+    for sel in selectors {
+        let mut series =
+            fetch_selector_series(state, project_id, filter, sel, start_ms, end_ms).await?;
+        all.append(&mut series);
+    }
+    Ok(all)
+}
+
+fn push_prometheus_series_names_for_metric(
+    out: &mut BTreeSet<String>,
+    raw_name: &str,
+    raw_unit: Option<&str>,
+    point_type: Option<&str>,
+    is_monotonic: Option<bool>,
+) {
+    let family = to_prometheus_family_name(raw_name, raw_unit, point_type, is_monotonic);
+    if family.is_empty() {
+        return;
+    }
+    match point_type {
+        Some("Histogram") => {
+            out.insert(format!("{family}_bucket"));
+            out.insert(format!("{family}_count"));
+            out.insert(format!("{family}_sum"));
+        }
+        Some("ExponentialHistogram") => {
+            out.insert(format!("{family}_count"));
+            out.insert(format!("{family}_sum"));
+        }
+        Some("Summary") => {
+            out.insert(family.clone());
+            out.insert(format!("{family}_count"));
+            out.insert(format!("{family}_sum"));
+        }
+        _ => {
+            out.insert(family);
+        }
+    }
+}
+
 pub(super) async fn prom_labels(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
@@ -695,6 +746,42 @@ pub(super) async fn prom_labels(
             "end timestamp must not be before start timestamp",
         );
     }
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(10_000)
+        .min(10_000);
+
+    // When `match[]` selectors are present, derive label names from materialized series so
+    // MutableMetricItem and synthesized `le`/`quantile` labels are returned (`PrometheusAPI.ts:411`).
+    if !selectors.is_empty() {
+        return match fetch_series_for_match_selectors(
+            &state,
+            &project_id,
+            &filter,
+            &selectors,
+            start_ms,
+            end_ms,
+        )
+        .await
+        {
+            Ok(series) => {
+                let mut labels: BTreeSet<String> = BTreeSet::new();
+                for s in series {
+                    for k in s.labels.keys() {
+                        if !k.is_empty() {
+                            labels.insert(k.clone());
+                        }
+                    }
+                }
+                let out: Vec<String> = labels.into_iter().take(limit).collect();
+                prom_success(json!(out))
+            }
+            Err(e) => unexplained_failure(&e, None),
+        };
+    }
+
     let start_dt = Utc
         .timestamp_millis_opt(start_ms)
         .single()
@@ -707,49 +794,270 @@ pub(super) async fn prom_labels(
     let mut stmt = Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
+    stmt.push_param(ChParamType::String, project_id.clone());
     stmt.push_sql(" AND time >= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
     stmt.push_sql(" AND retentionDate >= now()");
-    append_promql_match_selectors_filter(&mut stmt, &selectors);
     filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
 
-    match state
+    let mut rows = match state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::suggestion())
         .await
     {
-        Ok(rows) => {
-            let mut labels: BTreeSet<String> = BTreeSet::new();
-            labels.insert("__name__".to_string());
-            for r in rows {
-                if let Some(s) = r.get("label").and_then(Value::as_str) {
-                    if matches!(
-                        s,
-                        "scope.attributes"
-                            | "scope.droppedAttributesCount"
-                            | "scope.dropped_attributes_count"
-                    ) {
-                        continue;
-                    }
-                    if s == "resource.service.name" {
-                        labels.insert("job".to_string());
-                    }
-                    if s == "resource.service.instance.id" || s == "resource.host.name" {
-                        labels.insert("instance".to_string());
-                    }
-                    let norm = to_promql_label_name(s);
-                    if !norm.is_empty() {
-                        labels.insert(norm);
-                    }
-                }
+        Ok(rows) => rows,
+        Err(e) => return unexplained_failure(&e, None),
+    };
+
+    // Union live attribute keys from `MutableMetricItem` (best-effort if table absent in mocks).
+    let mut mut_stmt = Statement::from_sql(
+        "SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM (\
+         SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+           argMax(time, version) AS time, \
+           argMax(attributeKeys, version) AS attributeKeys, \
+           argMax(retentionDate, version) AS retentionDate, \
+           argMax(isDeleted, version) AS isDeleted FROM ",
+    );
+    mut_stmt.push_identifier(state.client.database());
+    mut_stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+    mut_stmt.push_param(ChParamType::String, project_id);
+    filter.append_to_statement(&mut mut_stmt, "primaryEntityId");
+    mut_stmt.push_sql(
+        " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
+         ) AS mutable_metric_latest WHERE mutable_metric_latest.isDeleted = false \
+         AND mutable_metric_latest.time >= ",
+    );
+    mut_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
+    mut_stmt.push_sql(" AND mutable_metric_latest.time <= ");
+    mut_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
+    mut_stmt.push_sql(" AND mutable_metric_latest.retentionDate >= now() ORDER BY label ASC LIMIT 10000");
+    if let Ok(mut mut_rows) = state
+        .client
+        .query_statement_json_values(&mut_stmt, &QuerySettings::suggestion())
+        .await
+    {
+        rows.append(&mut mut_rows);
+    }
+
+    let mut labels: BTreeSet<String> = PROM_STRUCTURAL_LABELS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    for r in rows {
+        if let Some(s) = r.get("label").and_then(Value::as_str) {
+            if matches!(
+                s,
+                "scope.attributes"
+                    | "scope.droppedAttributesCount"
+                    | "scope.dropped_attributes_count"
+            ) {
+                continue;
             }
-            prom_success(json!(labels.into_iter().collect::<Vec<_>>()))
+            let norm = to_promql_label_name(s);
+            if !norm.is_empty() {
+                labels.insert(norm);
+            }
         }
-        Err(e) => unexplained_failure(&e, None),
+    }
+    let out: Vec<String> = labels.into_iter().take(limit).collect();
+    prom_success(json!(out))
+}
+
+fn append_prom_label_value_select_expr(stmt: &mut Statement, label_name: &str) {
+    if label_name == "job" {
+        stmt.push_sql(
+            "SELECT DISTINCT if(attributes['job'] != '', attributes['job'], \
+             if(attributes['resource.service.namespace'] != '' AND attributes['resource.service.name'] != '', \
+                concat(attributes['resource.service.namespace'], '/', attributes['resource.service.name']), \
+                attributes['resource.service.name'])) AS val FROM ",
+        );
+    } else if label_name == "instance" {
+        stmt.push_sql(
+            "SELECT DISTINCT if(attributes['instance'] != '', attributes['instance'], \
+             if(attributes['resource.service.instance.id'] != '', attributes['resource.service.instance.id'], \
+                attributes['resource.host.name'])) AS val FROM ",
+        );
+    } else {
+        stmt.push_sql("SELECT DISTINCT if(attributes[");
+        stmt.push_text_param(label_name, ParamOptions::plain());
+        stmt.push_sql("] != '', attributes[");
+        stmt.push_text_param(label_name, ParamOptions::plain());
+        stmt.push_sql(
+            "], arrayFirst((v, k) -> v != '' AND replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_') = ",
+        );
+        stmt.push_text_param(label_name, ParamOptions::plain());
+        stmt.push_sql(", mapValues(attributes), mapKeys(attributes))) AS val FROM ");
+    }
+}
+
+async fn collect_prom_metric_name_values(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    filter: &TelemetryServiceFilter,
+    start_dt: DateTime<Utc>,
+    end_dt: DateTime<Utc>,
+    rows: &[Value],
+) -> BTreeSet<String> {
+    let mut vals: BTreeSet<String> = BTreeSet::new();
+    let pg_catalog = load_pg_metric_type_catalog(state, project_id)
+        .await
+        .unwrap_or_default();
+    let mut pg_by_lower: HashMap<String, &PgMetricTypeCatalogEntry> =
+        HashMap::with_capacity(pg_catalog.len() * 2);
+    for entry in &pg_catalog {
+        pg_by_lower.insert(entry.name.to_ascii_lowercase(), entry);
+        pg_by_lower.insert(
+            to_promql_metric_name(&entry.name).to_ascii_lowercase(),
+            entry,
+        );
+    }
+
+    let mut seen_raw_lower: BTreeSet<String> = BTreeSet::new();
+    for r in rows {
+        if let Some(v) = r
+            .get("val")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            seen_raw_lower.insert(v.to_ascii_lowercase());
+            let pg_entry = pg_by_lower
+                .get(&v.to_ascii_lowercase())
+                .or_else(|| pg_by_lower.get(&to_promql_metric_name(v).to_ascii_lowercase()))
+                .copied();
+            let pt = r.get("pt").and_then(Value::as_str).filter(|s| !s.is_empty());
+            let mono = pg_entry
+                .and_then(|e| e.is_monotonic)
+                .or_else(|| r.get("mono").and_then(Value::as_bool));
+            let raw_unit = pg_entry
+                .map(|e| e.raw_unit.as_str())
+                .filter(|u| !u.is_empty());
+            push_prometheus_series_names_for_metric(&mut vals, v, raw_unit, pt, mono);
+        }
+    }
+
+    // Union live metric names from `MutableMetricItem`.
+    let mut mut_stmt = Statement::from_sql(
+        "SELECT DISTINCT name AS val FROM (\
+         SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+           argMax(time, version) AS time, \
+           argMax(retentionDate, version) AS retentionDate, \
+           argMax(isDeleted, version) AS isDeleted FROM ",
+    );
+    mut_stmt.push_identifier(state.client.database());
+    mut_stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+    mut_stmt.push_param(ChParamType::String, project_id.to_string());
+    filter.append_to_statement(&mut mut_stmt, "primaryEntityId");
+    mut_stmt.push_sql(
+        " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
+         ) AS mutable_metric_latest WHERE mutable_metric_latest.isDeleted = false \
+         AND mutable_metric_latest.time >= ",
+    );
+    mut_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
+    mut_stmt.push_sql(" AND mutable_metric_latest.time <= ");
+    mut_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
+    mut_stmt
+        .push_sql(" AND mutable_metric_latest.retentionDate >= now() ORDER BY val ASC LIMIT 10000");
+    if let Ok(mut_rows) = state
+        .client
+        .query_statement_json_values(&mut_stmt, &QuerySettings::suggestion())
+        .await
+    {
+        for r in mut_rows {
+            if let Some(v) = r
+                .get("val")
+                .and_then(Value::as_str)
+                .filter(|s| is_mutable_metric_name(s))
+            {
+                seen_raw_lower.insert(v.to_ascii_lowercase());
+                let pg_entry = pg_by_lower.get(&v.to_ascii_lowercase()).copied();
+                let raw_unit = pg_entry
+                    .map(|e| e.raw_unit.as_str())
+                    .filter(|u| !u.is_empty());
+                push_prometheus_series_names_for_metric(
+                    &mut vals,
+                    v,
+                    raw_unit,
+                    None,
+                    pg_entry.and_then(|e| e.is_monotonic),
+                );
+            }
+        }
+    }
+
+    // Include PG MetricType catalog entries for unrestricted callers (matching Node `listPromQLMetricNames`).
+    let unrestricted_scope = filter.service_ids.is_none()
+        && filter
+            .excluded_service_ids
+            .as_ref()
+            .is_none_or(Vec::is_empty);
+    if unrestricted_scope {
+        for entry in &pg_catalog {
+            if seen_raw_lower.contains(&entry.name.to_ascii_lowercase()) {
+                continue;
+            }
+            let raw_unit = (!entry.raw_unit.is_empty()).then_some(entry.raw_unit.as_str());
+            push_prometheus_series_names_for_metric(
+                &mut vals,
+                &entry.name,
+                raw_unit,
+                None,
+                entry.is_monotonic,
+            );
+        }
+    }
+
+    vals
+}
+
+async fn collect_mutable_metric_label_values(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    filter: &TelemetryServiceFilter,
+    label_name: &str,
+    start_dt: DateTime<Utc>,
+    end_dt: DateTime<Utc>,
+    vals: &mut BTreeSet<String>,
+) {
+    let mut mut_stmt = Statement::new();
+    append_prom_label_value_select_expr(&mut mut_stmt, label_name);
+    mut_stmt.push_sql(
+        "(SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+           argMax(time, version) AS time, \
+           argMax(attributes, version) AS attributes, \
+           argMax(retentionDate, version) AS retentionDate, \
+           argMax(isDeleted, version) AS isDeleted FROM ",
+    );
+    mut_stmt.push_identifier(state.client.database());
+    mut_stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+    mut_stmt.push_param(ChParamType::String, project_id.to_string());
+    filter.append_to_statement(&mut mut_stmt, "primaryEntityId");
+    mut_stmt.push_sql(
+        " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
+         ) AS mutable_metric_latest WHERE mutable_metric_latest.isDeleted = false \
+         AND mutable_metric_latest.time >= ",
+    );
+    mut_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
+    mut_stmt.push_sql(" AND mutable_metric_latest.time <= ");
+    mut_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
+    mut_stmt
+        .push_sql(" AND mutable_metric_latest.retentionDate >= now() ORDER BY val ASC LIMIT 10000");
+    if let Ok(mut_rows) = state
+        .client
+        .query_statement_json_values(&mut_stmt, &QuerySettings::suggestion())
+        .await
+    {
+        for r in mut_rows {
+            if let Some(v) = r
+                .get("val")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                vals.insert(v.to_string());
+            }
+        }
     }
 }
 
@@ -785,6 +1093,40 @@ pub(super) async fn prom_label_values(
             "end timestamp must not be before start timestamp",
         );
     }
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(10_000)
+        .min(10_000);
+
+    // When `match[]` selectors are present, derive label values from materialized series so
+    // MutableMetricItem and synthesized `le`/`quantile` work (`PrometheusAPI.ts:437-442`).
+    if !selectors.is_empty() {
+        return match fetch_series_for_match_selectors(
+            &state,
+            &project_id,
+            &filter,
+            &selectors,
+            start_ms,
+            end_ms,
+        )
+        .await
+        {
+            Ok(series) => {
+                let mut vals: BTreeSet<String> = BTreeSet::new();
+                for s in series {
+                    if let Some(v) = s.labels.get(&label_name).filter(|v| !v.is_empty()) {
+                        vals.insert(v.clone());
+                    }
+                }
+                let out: Vec<String> = vals.into_iter().take(limit).collect();
+                prom_success(json!(out))
+            }
+            Err(e) => unexplained_failure(&e, None),
+        };
+    }
+
     let start_dt = Utc
         .timestamp_millis_opt(start_ms)
         .single()
@@ -796,40 +1138,20 @@ pub(super) async fn prom_label_values(
 
     let mut stmt = Statement::new();
     if label_name == "__name__" {
-        stmt.push_sql("SELECT DISTINCT name AS val, any(metricPointType) AS pt FROM ");
-    } else if label_name == "job" {
         stmt.push_sql(
-            "SELECT DISTINCT if(attributes['job'] != '', attributes['job'], \
-             if(attributes['resource.service.namespace'] != '' AND attributes['resource.service.name'] != '', \
-                concat(attributes['resource.service.namespace'], '/', attributes['resource.service.name']), \
-                attributes['resource.service.name'])) AS val FROM ",
-        );
-    } else if label_name == "instance" {
-        stmt.push_sql(
-            "SELECT DISTINCT if(attributes['instance'] != '', attributes['instance'], \
-             if(attributes['resource.service.instance.id'] != '', attributes['resource.service.instance.id'], \
-                attributes['resource.host.name'])) AS val FROM ",
+            "SELECT DISTINCT name AS val, any(metricPointType) AS pt, any(isMonotonic) AS mono FROM ",
         );
     } else {
-        stmt.push_sql("SELECT DISTINCT if(attributes[");
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql("] != '', attributes[");
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql(
-            "], arrayFirst((v, k) -> v != '' AND replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_') = ",
-        );
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql(", mapValues(attributes), mapKeys(attributes))) AS val FROM ");
+        append_prom_label_value_select_expr(&mut stmt, &label_name);
     }
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
+    stmt.push_param(ChParamType::String, project_id.clone());
     stmt.push_sql(" AND time >= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
     stmt.push_sql(" AND retentionDate >= now()");
-    append_promql_match_selectors_filter(&mut stmt, &selectors);
     filter.append_to_statement(&mut stmt, "primaryEntityId");
     if label_name == "__name__" {
         stmt.push_sql(" GROUP BY name ORDER BY val ASC LIMIT 10000");
@@ -837,50 +1159,42 @@ pub(super) async fn prom_label_values(
         stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
     }
 
-    match state
+    let rows = match state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::suggestion())
         .await
     {
-        Ok(rows) => {
-            let mut vals: BTreeSet<String> = BTreeSet::new();
-            for r in rows {
-                if let Some(v) = r
-                    .get("val")
+        Ok(rows) => rows,
+        Err(e) => return unexplained_failure(&e, None),
+    };
+
+    let vals = if label_name == "__name__" {
+        collect_prom_metric_name_values(&state, &project_id, &filter, start_dt, end_dt, &rows).await
+    } else {
+        let mut set: BTreeSet<String> = rows
+            .into_iter()
+            .filter_map(|r| {
+                r.get("val")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                {
-                    if label_name == "__name__" {
-                        let base = to_promql_metric_name(v);
-                        let pt = r.get("pt").and_then(Value::as_str).unwrap_or("");
-                        match pt {
-                            "Histogram" => {
-                                vals.insert(format!("{base}_bucket"));
-                                vals.insert(format!("{base}_count"));
-                                vals.insert(format!("{base}_sum"));
-                            }
-                            "ExponentialHistogram" => {
-                                vals.insert(format!("{base}_count"));
-                                vals.insert(format!("{base}_sum"));
-                            }
-                            "Summary" => {
-                                vals.insert(base.clone());
-                                vals.insert(format!("{base}_count"));
-                                vals.insert(format!("{base}_sum"));
-                            }
-                            _ => {
-                                vals.insert(base);
-                            }
-                        }
-                    } else {
-                        vals.insert(v.to_string());
-                    }
-                }
-            }
-            prom_success(json!(vals.into_iter().collect::<Vec<_>>()))
-        }
-        Err(e) => unexplained_failure(&e, None),
-    }
+                    .map(str::to_string)
+            })
+            .collect();
+        collect_mutable_metric_label_values(
+            &state,
+            &project_id,
+            &filter,
+            &label_name,
+            start_dt,
+            end_dt,
+            &mut set,
+        )
+        .await;
+        set
+    };
+
+    let out: Vec<String> = vals.into_iter().take(limit).collect();
+    prom_success(json!(out))
 }
 
 pub(super) async fn prom_query_exemplars(
@@ -894,14 +1208,15 @@ pub(super) async fn prom_query_exemplars(
 }
 
 #[derive(Debug, Clone)]
-struct PgMetricTypeCatalogEntry {
-    name: String,
-    description: String,
-    unit: String,
-    is_monotonic: Option<bool>,
+pub(in crate::promql_loki) struct PgMetricTypeCatalogEntry {
+    pub(in crate::promql_loki) name: String,
+    pub(in crate::promql_loki) description: String,
+    pub(in crate::promql_loki) raw_unit: String,
+    pub(in crate::promql_loki) unit: String,
+    pub(in crate::promql_loki) is_monotonic: Option<bool>,
 }
 
-async fn load_pg_metric_type_catalog(
+pub(in crate::promql_loki) async fn load_pg_metric_type_catalog(
     state: &AnalyticsApiState,
     project_id: &str,
 ) -> Result<Vec<PgMetricTypeCatalogEntry>, sqlx::Error> {
@@ -941,13 +1256,14 @@ async fn load_pg_metric_type_catalog(
             name,
             description,
             unit: to_prometheus_unit(&raw_unit),
+            raw_unit,
             is_monotonic,
         });
     }
     Ok(out)
 }
 
-pub(super) fn to_prometheus_unit(raw: &str) -> String {
+pub(in crate::promql_loki) fn to_prometheus_unit(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "1" || (trimmed.starts_with('{') && trimmed.ends_with('}'))
     {
@@ -1042,7 +1358,7 @@ pub(super) async fn prom_metadata(
     filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" GROUP BY name LIMIT 1000");
 
-    let ch_rows = match state
+    let mut ch_rows = match state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::suggestion())
         .await
@@ -1050,6 +1366,44 @@ pub(super) async fn prom_metadata(
         Ok(rows) => rows,
         Err(e) => return unexplained_failure(&e, None),
     };
+
+    // Also include live mutable metrics from `MutableMetricItem` (best-effort).
+    let mut mut_stmt = Statement::from_sql(
+        "SELECT name, any(metricPointType) AS pointType FROM (\
+         SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
+           argMax(metricPointType, version) AS metricPointType, \
+           argMax(retentionDate, version) AS retentionDate, \
+           argMax(isDeleted, version) AS isDeleted FROM ",
+    );
+    mut_stmt.push_identifier(state.client.database());
+    mut_stmt.push_sql(".MutableMetricItem WHERE projectId = ");
+    mut_stmt.push_param(ChParamType::String, project_id.clone());
+    filter.append_to_statement(&mut mut_stmt, "primaryEntityId");
+    mut_stmt.push_sql(
+        " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
+         ) AS mutable_metric_latest WHERE mutable_metric_latest.isDeleted = false \
+         AND mutable_metric_latest.retentionDate >= now()",
+    );
+    if let Some(m) = requested_metric {
+        append_promql_metric_name_filter(&mut mut_stmt, m);
+    }
+    mut_stmt.push_sql(" GROUP BY name LIMIT 1000");
+    if let Ok(mut_rows) = state
+        .client
+        .query_statement_json_values(&mut_stmt, &QuerySettings::suggestion())
+        .await
+    {
+        for row in mut_rows {
+            if row
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(is_mutable_metric_name)
+            {
+                ch_rows.push(row);
+            }
+        }
+    }
+
     let pg_catalog = match load_pg_metric_type_catalog(&state, &project_id).await {
         Ok(rows) => rows,
         Err(e) => return unexplained_failure(&e, None),
@@ -1058,8 +1412,11 @@ pub(super) async fn prom_metadata(
     let mut pg_by_name: HashMap<String, &PgMetricTypeCatalogEntry> =
         HashMap::with_capacity(pg_catalog.len() * 2);
     for entry in &pg_catalog {
-        pg_by_name.insert(entry.name.clone(), entry);
-        pg_by_name.insert(to_promql_metric_name(&entry.name), entry);
+        pg_by_name.insert(entry.name.to_ascii_lowercase(), entry);
+        pg_by_name.insert(
+            to_promql_metric_name(&entry.name).to_ascii_lowercase(),
+            entry,
+        );
     }
 
     let mut meta = Map::new();
@@ -1075,12 +1432,13 @@ pub(super) async fn prom_metadata(
             continue;
         };
         let pg_entry = pg_by_name
-            .get(name)
-            .or_else(|| pg_by_name.get(&to_promql_metric_name(name)))
+            .get(&name.to_ascii_lowercase())
+            .or_else(|| pg_by_name.get(&to_promql_metric_name(name).to_ascii_lowercase()))
             .copied();
+        let point_type = row.get("pointType").and_then(Value::as_str).unwrap_or("");
         let ch_monotonic = row.get("isMonotonic").and_then(Value::as_bool);
         let monotonic = pg_entry.and_then(|e| e.is_monotonic).or(ch_monotonic);
-        let mtype = match row.get("pointType").and_then(Value::as_str).unwrap_or("") {
+        let mtype = match point_type {
             "Sum" => match monotonic {
                 Some(false) => "gauge",
                 _ => "counter",
@@ -1089,16 +1447,35 @@ pub(super) async fn prom_metadata(
             "Summary" => "summary",
             _ => "gauge",
         };
+        let raw_unit = pg_entry
+            .map(|e| e.raw_unit.as_str())
+            .filter(|u| !u.is_empty());
+        let family_key = to_prometheus_family_name(
+            name,
+            raw_unit,
+            (!point_type.is_empty()).then_some(point_type),
+            monotonic,
+        );
+        if family_key.is_empty() {
+            continue;
+        }
+        if let Some(m) = requested_metric {
+            if !family_key.eq_ignore_ascii_case(m)
+                && !name.eq_ignore_ascii_case(m)
+                && !to_promql_metric_name(name).eq_ignore_ascii_case(m)
+            {
+                continue;
+            }
+        }
         let help = pg_entry.map(|e| e.description.as_str()).unwrap_or("");
         let unit = pg_entry.map(|e| e.unit.as_str()).unwrap_or("");
-        meta.insert(
-            name.to_string(),
+        meta.entry(family_key).or_insert_with(|| {
             json!([{
                 "type": mtype,
                 "help": help,
                 "unit": unit,
-            }]),
-        );
+            }])
+        });
     }
 
     // Include PostgreSQL-only MetricType catalog entries when caller has unrestricted
@@ -1113,13 +1490,22 @@ pub(super) async fn prom_metadata(
             if meta.len() >= limit {
                 break;
             }
-            let prom_name = to_promql_metric_name(&entry.name);
+            let raw_unit = (!entry.raw_unit.is_empty()).then_some(entry.raw_unit.as_str());
+            let family_key =
+                to_prometheus_family_name(&entry.name, raw_unit, None, entry.is_monotonic);
+            if family_key.is_empty() {
+                continue;
+            }
+            let prom_plain = to_promql_metric_name(&entry.name);
             if let Some(m) = requested_metric {
-                if entry.name != m && prom_name != m {
+                if !family_key.eq_ignore_ascii_case(m)
+                    && !entry.name.eq_ignore_ascii_case(m)
+                    && !prom_plain.eq_ignore_ascii_case(m)
+                {
                     continue;
                 }
             }
-            if meta.contains_key(&entry.name) || meta.contains_key(&prom_name) {
+            if meta.contains_key(&family_key) {
                 continue;
             }
             let mtype = if entry.is_monotonic == Some(true) {
@@ -1128,7 +1514,7 @@ pub(super) async fn prom_metadata(
                 "unknown"
             };
             meta.insert(
-                entry.name.clone(),
+                family_key,
                 json!([{
                     "type": mtype,
                     "help": entry.description,

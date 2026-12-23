@@ -71,27 +71,31 @@ async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String
     Ok(found)
 }
 
-/// What the machine the tests run on can have to fix, which a test cannot
-/// set: the ClickHouse every test shares has less room than the limit, or
-/// the tests running now hold nearly every connection of the PostgreSQL
-/// they share.
-const OF_THE_SHARED_MACHINE: [&str; 2] = ["clickhouse-disk", "postgres-connections"];
+/// What the machine the tests run on, or a freshly booted unconfigured test
+/// instance, can legitimately have to fix: shared datastore headroom plus the
+/// initial self-hosted server-setup & fresh-boot cron findings now surfaced on
+/// `GET /status/health` after `A5-T1-05` attached all health sources before
+/// snapshotting `StatusHealthReader`.
+const EXPECTED_FRESH_TEST_FIXES: [&str; 6] = [
+    "clickhouse-disk",
+    "postgres-connections",
+    "scheduled-job-not-running",
+    "setup-email",
+    "setup-https",
+    "setup-signups",
+];
 
-/// `/status/health` answers "ok": OneUptime Health finds nothing to fix.
-/// Where all it finds is the machine's ([`OF_THE_SHARED_MACHINE`]), the
-/// server is "degraded", as any server is, and that is the answer checked;
-/// anything else to fix fails, named.
+/// `/status/health` matches OneUptime Health: "ok" when nothing needs fixing,
+/// or "degraded" (503) when only expected shared-machine or fresh-test-instance
+/// setup/scheduler findings are present; any unexpected finding fails, named.
 async fn assert_health_ok(router: &axum::Router, host: &str, health: &Answer) -> TestResult {
     if health.status == 200 {
         assert_eq!(health.json()?, json!({"status": "ok"}));
         return Ok(());
     }
     let found = fixes_found(router, host).await?;
-    let is_of_the_machine = |id: &String| OF_THE_SHARED_MACHINE.contains(&id.as_str());
-    if !found.is_empty() && found.iter().all(is_of_the_machine) {
-        eprintln!(
-            "This machine's datastores are nearly full ({found:?}): /status/health is \"degraded\", as it is on any server."
-        );
+    let is_expected = |id: &String| EXPECTED_FRESH_TEST_FIXES.contains(&id.as_str());
+    if !found.is_empty() && found.iter().all(is_expected) {
         assert_eq!(health.status, 503);
         assert_eq!(health.json()?, json!({"status": "degraded"}));
         return Ok(());
@@ -1806,4 +1810,204 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     );
 
     Ok(())
+}
+
+/// Role-split worker deployments (`AppRole::Worker` and `AppRole::CriticalWorker`) do not mount
+/// `BaseApi` or `Identity`, yet must populate all 9 `OnceLock` AI startup backends and all 6
+/// `AppDatabase` model-hook relays before workers start (`A5-T8-01`).
+#[test]
+fn role_split_worker_and_critical_worker_wire_all_ai_backends_and_database_relays() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let files = image()?;
+        let files_root = files.path().to_string_lossy().to_string();
+
+        for role in ["worker", "critical-worker"] {
+            let env = services.env(&[
+                ("APP_ROLE", role),
+                ("ONEUPTIME_FILES_ROOT", files_root.as_str()),
+                ("ONEUPTIME_SECRET", CLUSTER),
+                ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
+                ("REGISTER_PROBE_KEY", PROBE_KEY),
+            ]);
+            let cfg = config(&env)?;
+            assert!(
+                !cfg.enabled_features
+                    .contains(&ou_config::FeatureSet::BaseApi),
+                "role={role} must not enable BaseApi"
+            );
+            assert!(
+                !cfg.enabled_features
+                    .contains(&ou_config::FeatureSet::Identity),
+                "role={role} must not enable Identity"
+            );
+
+            let datastores = ou_app::Datastores::connect(&env, LIMIT).await?;
+            let database = ou_app::database::AppDatabase::new(&env, &datastores)?;
+            let edition = ou_app::edition::decide(&env, None)?;
+            let comp = ou_app::features::Composition {
+                config: cfg,
+                env,
+                env_names: Vec::new(),
+                files: AppFiles {
+                    root: files.path().to_path_buf(),
+                },
+                datastores,
+                database,
+                edition,
+                gate: ou_runtime::StartupGate::new("OneUptime", "starting"),
+                started: ou_app::features::Started::default(),
+                migrations: None,
+            };
+
+            let (_router, _mounts) = comp.mount().await?;
+
+            // All 9 process-wide AI startup OnceLock backends must be installed.
+            assert!(
+                ou_ai::incidents_tool_reads::installed_incidents_tool_reader().is_some(),
+                "role={role}: incidents_tool_reader not installed"
+            );
+            assert!(
+                ou_ai::cloud_live_read::installed_cloud_live_reader().is_some(),
+                "role={role}: cloud_live_reader not installed"
+            );
+            assert!(
+                ou_ai::change_code::installed_code_host_commits().is_some(),
+                "role={role}: code_host_commits not installed"
+            );
+            assert!(
+                ou_ai::code_reads::installed_repository_readers().is_some(),
+                "role={role}: repository_readers not installed"
+            );
+            assert!(
+                ou_ai::remediation::is_record_feeds_installed(),
+                "role={role}: record_feeds not installed"
+            );
+            assert!(
+                ou_ai::docs_tool_reads::installed_docs_tool_reader().is_some(),
+                "role={role}: docs_tool_reader not installed"
+            );
+            assert!(
+                ou_ai::toolbox::installed_code_write_backend().is_some(),
+                "role={role}: code_write_backend not installed"
+            );
+            assert!(
+                ou_ai::toolbox::installed_data_store_response_backend().is_some(),
+                "role={role}: data_store_response_backend not installed"
+            );
+            assert!(
+                ou_ai::toolbox::installed_data_security_proposal_backend().is_some(),
+                "role={role}: data_security_proposal_backend not installed"
+            );
+
+            // All 6 AppDatabase model-hook relays must be populated on THIS composition's database.
+            let relays = comp.database.model_hook_relay_status();
+            assert!(
+                relays.form_follow_up_state_changes,
+                "role={role}: form_follow_up_state_changes relay not filled"
+            );
+            assert!(
+                relays.status_page_subscriber_messages,
+                "role={role}: status_page_subscriber_messages relay not filled"
+            );
+            assert!(
+                relays.schedule_change_teller,
+                "role={role}: schedule_change_teller relay not filled"
+            );
+            assert!(
+                relays.private_user_invitations,
+                "role={role}: private_user_invitations relay not filled"
+            );
+            assert!(
+                relays.keypad_answers,
+                "role={role}: keypad_answers relay not filled"
+            );
+            assert!(
+                relays.call_transcripts,
+                "role={role}: call_transcripts relay not filled"
+            );
+
+            comp.gate.begin_shutdown();
+            let _ = comp.drain_background_tasks(Duration::from_secs(5)).await;
+        }
+        Ok(())
+    })
+}
+
+/// `GET /status/health` must reflect `Fix` findings from health sources attached in `admin()`
+/// (such as `server_setup_source` reporting a failing paging email channel) rather than
+/// snapshotting an empty `StatusHealthReader` before sources are attached (`A5-T1-05`).
+#[test]
+fn status_health_reflects_health_sources_attached_in_admin() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let pool = services.db.connect().await?;
+        let updated = sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "emailServerType" = 'Sendgrid',
+                   "sendgridApiKey" = 'SG.test-key',
+                   "sendgridFromEmail" = 'alerts@example.com',
+                   "sendgridFromName" = 'OneUptime',
+                   "serverSendingHealth" = $1
+               WHERE "deletedAt" IS NULL"#,
+        )
+        .bind(json!({
+            "email": {
+                "failingSince": "2026-10-01T00:00:00.000Z",
+                "lastError": "SMTP connection refused"
+            }
+        }))
+        .execute(&pool)
+        .await?;
+        if updated.rows_affected() == 0 {
+            sqlx::query(
+                r#"INSERT INTO "GlobalConfig" (
+                       "_id", "version", "emailServerType", "sendgridApiKey",
+                       "sendgridFromEmail", "sendgridFromName", "serverSendingHealth"
+                   ) VALUES ($1, 1, 'Sendgrid', 'SG.test-key', 'alerts@example.com', 'OneUptime', $2)"#,
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(json!({
+                "email": {
+                    "failingSince": "2026-10-01T00:00:00.000Z",
+                    "lastError": "SMTP connection refused"
+                }
+            }))
+            .execute(&pool)
+            .await?;
+        }
+
+        let files = image()?;
+        let env = services.env(&[
+            ("ONEUPTIME_SECRET", CLUSTER),
+            ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
+            ("REGISTER_PROBE_KEY", PROBE_KEY),
+        ]);
+        let host = env.get("HOST").unwrap_or("localhost");
+        let server = compose(&env, files.path(), Vec::new()).await?;
+        mounted(&server).await?;
+
+        let found = fixes_found(&server.router, host).await?;
+        assert!(
+            found.iter().any(|id| id == "setup-email"),
+            "expected setup-email Fix finding from server_setup_source, got {found:?}"
+        );
+
+        let health = get(&server.router, "/status/health", &[("host", host)]).await?;
+        assert_eq!(
+            health.status, 503,
+            "GET /status/health must be degraded (503) when server_setup_source reports setup-email Fix: {}",
+            health.body
+        );
+        assert_eq!(health.json()?, json!({"status": "degraded"}));
+        let _ = server
+            .routes
+            .drain_background_tasks(Duration::from_secs(5))
+            .await;
+        Ok(())
+    })
 }

@@ -271,8 +271,9 @@ impl Composition {
             .await;
         // A new incident's or alert's automatic investigation asks the project's AI service
         // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
+        let shared_ai_service = build_ai_service_for_composition(self, &signing_key);
         self.database
-            .set_project_llm(build_ai_service_for_composition(self, &signing_key));
+            .set_project_llm(Arc::clone(&shared_ai_service) as Arc<dyn ou_ai::ProjectLlm>);
         // A playbook step's approval buttons are signed under the installation's key.
         self.database
             .set_approval_signing_key(signing_key.active_key());
@@ -391,6 +392,12 @@ impl Composition {
                 ingest::IncomingRequestStores::for_datastores(&self.datastores)
             })
             .await;
+        // Wire all 9 process-wide AI startup backends and all 6 AppDatabase model-hook relays
+        // before background jobs start so role-split worker pods (`Worker`, `CriticalWorker`,
+        // `Workflow`, `Runbook`) have full parity with `BaseApi`/`Identity` pods (`A5-T8-01`).
+        if shared_wiring::needs_shared_wiring(&self.config.enabled_features) {
+            shared_wiring::install(self, &signing_key, auth, &shared_ai_service)?;
+        }
         let background_jobs = self
             .started
             .workers
@@ -1496,6 +1503,7 @@ pub(super) fn queue_size_route(
 mod ai_and_analytics;
 mod core_and_notifications;
 mod runbook_and_jobs;
+mod shared_wiring;
 #[cfg(test)]
 #[path = "features_tests.rs"]
 mod tests;
@@ -1507,7 +1515,8 @@ pub(crate) use ai_and_analytics::{
 pub(crate) use core_and_notifications::project_send_checks;
 pub use core_and_notifications::{read_docs_nav, DOCS_NAV_FILE};
 pub(crate) use runbook_and_jobs::{
-    build_ai_service_for_composition, code_tasks_for_jobs, runbook_step_executor_on,
+    ai_credit_charger_for, build_ai_service_for_composition, build_ai_service_from_components,
+    code_tasks_for_jobs, runbook_step_executor_on,
 };
 
 use ai_and_analytics::mcp;

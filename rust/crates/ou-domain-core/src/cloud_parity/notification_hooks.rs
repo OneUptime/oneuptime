@@ -745,10 +745,237 @@ pub(super) struct CustomChannelUpdateCarry {
     pub(super) reset_delivery_health: bool,
 }
 
+/// Default MQTT topic template (`DEFAULT_MQTT_TOPIC_TEMPLATE`).
+pub const DEFAULT_MQTT_TOPIC_TEMPLATE: &str = "oneuptime/pages/{{user.email}}";
+
+/// Default MQTT QoS level (`DEFAULT_MQTT_QOS`).
+pub const DEFAULT_MQTT_QOS: i64 = 1;
+
+const MQTT_TOPIC_TEMPLATE_TOKENS: &[&str] = &[
+    "user.id",
+    "user.email",
+    "project.id",
+    "event",
+    "recordType",
+    "channel.id",
+];
+
+const DELIVERY_TARGET_FIELDS: &[&str] = &[
+    "transport",
+    "webhookUrl",
+    "secret",
+    "mqttBrokerUrl",
+    "mqttTopicTemplate",
+    "mqttQos",
+    "mqttRetain",
+    "mqttClientIdPrefix",
+    "mqttUsername",
+    "mqttPassword",
+    "mqttClientCertPem",
+    "mqttClientKeyPem",
+    "mqttCaCertPem",
+];
+
+fn normalize_comparable_field(val: Option<&Value>) -> String {
+    match val {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn normalize_raw_secret_field(val: Option<&Value>) -> String {
+    match val {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn normalize_transport_value(val: Option<&Value>) -> String {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http")
+        .to_ascii_lowercase()
+}
+
+fn value_as_bool_opt(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+        Some(Value::Number(n)) => n.as_i64().is_some_and(|v| v != 0),
+        _ => false,
+    }
+}
+
+fn value_as_qos_i64(val: Option<&Value>) -> Option<i64> {
+    match val? {
+        Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && f.fract() == 0.0)
+                .map(|f| f as i64)
+        }),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+/// Whether `updates` actually changes any of the 13 `DELIVERY_TARGET_FIELDS` on any row
+/// (`CustomNotificationChannelService.isChangingDeliveryTarget`, `A5-T2-19`).
+pub fn is_changing_delivery_target(rows: &[PgRow], updates: &Map<String, Value>) -> bool {
+    rows.iter().any(|row| {
+        for &field in DELIVERY_TARGET_FIELDS {
+            let Some(next) = updates.get(field) else {
+                continue;
+            };
+            match field {
+                "secret" | "mqttPassword" => {
+                    if normalize_raw_secret_field(Some(next))
+                        != normalize_raw_secret_field(row.get(field))
+                    {
+                        return true;
+                    }
+                }
+                "transport" => {
+                    if normalize_transport_value(Some(next))
+                        != normalize_transport_value(row.get(field))
+                    {
+                        return true;
+                    }
+                }
+                "mqttRetain" => {
+                    if value_as_bool_opt(Some(next)) != value_as_bool_opt(row.get(field)) {
+                        return true;
+                    }
+                }
+                "mqttQos" => {
+                    let next_qos = value_as_qos_i64(Some(next));
+                    let cur_qos =
+                        value_as_qos_i64(row.get(field)).unwrap_or(DEFAULT_MQTT_QOS);
+                    if next_qos != Some(cur_qos) {
+                        return true;
+                    }
+                }
+                _ => {
+                    if normalize_comparable_field(Some(next))
+                        != normalize_comparable_field(row.get(field))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
+fn validate_mqtt_broker_url(raw: &str) -> Result<String, DbError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DbError::BadData(
+            "An MQTT broker URL is required.".to_string(),
+        ));
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        DbError::BadData(
+            "MQTT broker URL must be a valid mqtt://, mqtts://, ws://, or wss:// URL.".to_string(),
+        )
+    })?;
+    if !matches!(parsed.scheme(), "mqtt" | "mqtts" | "ws" | "wss") {
+        return Err(DbError::BadData(
+            "MQTT broker URL must use mqtt://, mqtts://, ws://, or wss://.".to_string(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| DbError::BadData("MQTT broker URL must include a hostname.".to_string()))?;
+    if is_forbidden_hostname(host) {
+        return Err(DbError::BadData(
+            "MQTT broker URL cannot target an internal or loopback address.".to_string(),
+        ));
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        if matches!(classify_ip(ip), AddressTier::Forbidden) {
+            return Err(DbError::BadData(
+                "MQTT broker URL cannot target a loopback, link-local, or metadata address."
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_mqtt_topic_template(raw: &str) -> Result<(), DbError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DbError::BadData(
+            "An MQTT topic template is required.".to_string(),
+        ));
+    }
+    if trimmed.contains('+')
+        || trimmed.contains('#')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err(DbError::BadData(
+            "MQTT topic templates cannot contain wildcards (+, #) or control characters."
+                .to_string(),
+        ));
+    }
+    let mut rest = trimmed;
+    while let Some(open) = rest.find("{{") {
+        let after_open = &rest[open + 2..];
+        let Some(close) = after_open.find("}}") else {
+            break;
+        };
+        let token = after_open[..close].trim();
+        let valid_ident = !token.is_empty()
+            && token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        if valid_ident && !MQTT_TOPIC_TEMPLATE_TOKENS.contains(&token) {
+            let supported = MQTT_TOPIC_TEMPLATE_TOKENS
+                .iter()
+                .map(|t| format!("{{{{{t}}}}}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(DbError::BadData(format!(
+                "Unsupported MQTT topic template variable \"{{{{{token}}}}}\". Supported variables: {supported}."
+            )));
+        }
+        rest = &after_open[close + 2..];
+    }
+    Ok(())
+}
+
+fn validate_mqtt_client_id_prefix(raw: Option<&str>) -> Result<(), DbError> {
+    let Some(s) = raw else {
+        return Ok(());
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let ok = (1..=40).contains(&trimmed.len())
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !ok {
+        return Err(DbError::BadData(
+            "MQTT client ID prefix must be 1 to 40 letters, digits, dots, underscores, or hyphens."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_custom_channel_transport(
     data: &mut Map<String, Value>,
     existing: Option<&Map<String, Value>>,
 ) -> Result<(), DbError> {
+    let apply_defaults = existing.is_none();
     let transport = data
         .get("transport")
         .and_then(Value::as_str)
@@ -764,50 +991,92 @@ pub(super) fn validate_custom_channel_transport(
     }
     data.insert("transport".to_string(), json!(transport));
 
-    let effective_str = |key: &str| -> String {
-        if let Some(val) = data.get(key) {
-            return val.as_str().map(str::trim).unwrap_or("").to_string();
-        }
-        existing
-            .and_then(|e| e.get(key).and_then(Value::as_str))
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string()
-    };
-
     if transport == "http" {
-        let url = effective_str("webhookUrl");
+        let url = effective_transport_str(data, existing, "webhookUrl");
         let valid = validate_outbound_http_url(&url, "webhookUrl", true)?;
-        if data.contains_key("webhookUrl") || existing.is_none() {
+        if data.contains_key("webhookUrl") || apply_defaults {
             data.insert("webhookUrl".to_string(), json!(valid));
         }
     } else {
-        let broker = effective_str("mqttBrokerUrl");
-        if !(broker.starts_with("mqtt://") || broker.starts_with("mqtts://")) {
-            return Err(DbError::BadData(
-                "mqttBrokerUrl must start with mqtt:// or mqtts://.".to_string(),
-            ));
+        let broker = validate_mqtt_broker_url(&effective_transport_str(
+            data,
+            existing,
+            "mqttBrokerUrl",
+        ))?;
+        if data.contains_key("mqttBrokerUrl") || apply_defaults {
+            data.insert("mqttBrokerUrl".to_string(), json!(broker));
         }
-        if effective_str("mqttTopicTemplate").is_empty() {
-            return Err(DbError::BadData(
-                "mqttTopicTemplate is required for MQTT channels.".to_string(),
-            ));
+
+        let mut topic = effective_transport_str(data, existing, "mqttTopicTemplate");
+        if topic.is_empty() && apply_defaults {
+            topic = DEFAULT_MQTT_TOPIC_TEMPLATE.to_string();
+            data.insert("mqttTopicTemplate".to_string(), json!(topic));
         }
-        if let Some(qos) = data.get("mqttQos").and_then(Value::as_i64) {
+        validate_mqtt_topic_template(&topic)?;
+        if data.contains_key("mqttTopicTemplate") {
+            data.insert("mqttTopicTemplate".to_string(), json!(topic));
+        }
+
+        let effective_qos = data
+            .get("mqttQos")
+            .or_else(|| existing.and_then(|e| e.get("mqttQos")));
+        if let Some(qos_val) = effective_qos.filter(|v| !v.is_null()) {
+            let Some(qos) = value_as_qos_i64(Some(qos_val)) else {
+                return Err(DbError::BadData("MQTT QoS must be 0, 1, or 2.".to_string()));
+            };
             if !(0..=2).contains(&qos) {
-                return Err(DbError::BadData("mqttQos must be 0, 1, or 2.".to_string()));
+                return Err(DbError::BadData("MQTT QoS must be 0, 1, or 2.".to_string()));
             }
+            if data.contains_key("mqttQos") {
+                data.insert("mqttQos".to_string(), json!(qos));
+            }
+        } else if apply_defaults {
+            data.insert("mqttQos".to_string(), json!(DEFAULT_MQTT_QOS));
         }
-        let has_cert = !effective_str("mqttClientCertPem").is_empty();
-        let has_key = !effective_str("mqttClientKeyPem").is_empty();
+
+        if let Some(prefix_val) = data.get("mqttClientIdPrefix") {
+            validate_mqtt_client_id_prefix(prefix_val.as_str())?;
+        } else if let Some(existing_prefix) =
+            existing.and_then(|e| e.get("mqttClientIdPrefix").and_then(Value::as_str))
+        {
+            validate_mqtt_client_id_prefix(Some(existing_prefix))?;
+        }
+
+        let has_cert = !effective_transport_str(data, existing, "mqttClientCertPem").is_empty();
+        let has_key = !effective_transport_str(data, existing, "mqttClientKeyPem").is_empty();
         if has_cert != has_key {
             return Err(DbError::BadData(
-                "Provide both mqttClientCertPem and mqttClientKeyPem for MQTT client TLS."
+                "Both a client certificate and a client private key are required for mTLS."
                     .to_string(),
             ));
         }
+
+        if let Some(wh) = data
+            .get("webhookUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let valid = validate_outbound_http_url(wh, "webhookUrl", true)?;
+            data.insert("webhookUrl".to_string(), json!(valid));
+        }
     }
     Ok(())
+}
+
+fn effective_transport_str(
+    data: &Map<String, Value>,
+    existing: Option<&PgRow>,
+    key: &str,
+) -> String {
+    if let Some(val) = data.get(key) {
+        return val.as_str().map(str::trim).unwrap_or("").to_string();
+    }
+    existing
+        .and_then(|e| e.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The Enterprise job that adds a channel that pages everyone to everybody's on-call rules:
@@ -931,20 +1200,16 @@ impl ModelHooks for CustomNotificationChannelHooks {
             update_by.data.insert("name".to_string(), json!(trimmed));
         }
 
-        let select: Map<String, Value> = [
+        let mut select: Map<String, Value> = [
             "_id",
-            "transport",
-            "webhookUrl",
-            "mqttBrokerUrl",
-            "mqttTopicTemplate",
-            "mqttClientCertPem",
-            "mqttClientKeyPem",
             "isEnabled",
             "pageEveryoneByDefault",
         ]
         .into_iter()
+        .chain(DELIVERY_TARGET_FIELDS.iter().copied())
         .map(|col| (col.to_string(), Value::Bool(true)))
         .collect();
+        select.insert("name".to_string(), Value::Bool(true));
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
@@ -976,21 +1241,9 @@ impl ModelHooks for CustomNotificationChannelHooks {
             }
         }
 
-        let transport_touched = [
-            "transport",
-            "webhookUrl",
-            "secret",
-            "mqttBrokerUrl",
-            "mqttTopicTemplate",
-            "mqttQos",
-            "mqttUsername",
-            "mqttPassword",
-            "mqttClientCertPem",
-            "mqttClientKeyPem",
-            "mqttCaCertPem",
-        ]
-        .iter()
-        .any(|c| update_by.data.contains_key(*c));
+        let transport_touched = DELIVERY_TARGET_FIELDS
+            .iter()
+            .any(|c| update_by.data.contains_key(*c));
         if transport_touched {
             if rows.len() == 1 {
                 validate_custom_channel_transport(&mut update_by.data, rows.first())?;
@@ -1001,6 +1254,8 @@ impl ModelHooks for CustomNotificationChannelHooks {
                 }
             }
         }
+
+        let reset_delivery_health = is_changing_delivery_target(&rows, &update_by.data);
 
         let mut enqueue_add_to_rules_ids = Vec::new();
         for row in &rows {
@@ -1034,7 +1289,7 @@ impl ModelHooks for CustomNotificationChannelHooks {
             update_by,
             CarryForward::new(CustomChannelUpdateCarry {
                 enqueue_add_to_rules_ids,
-                reset_delivery_health: transport_touched,
+                reset_delivery_health,
             }),
         ))
     }
@@ -1440,12 +1695,31 @@ mod coverage_push_tests {
             ("mqttBrokerUrl".into(), json!("http://broker.example.com")),
         ]);
         assert!(validate_custom_channel_transport(&mut bad_mqtt_url, None).is_err());
+        let mut default_mqtt_topic = Map::from_iter([
+            ("transport".into(), json!("mqtt")),
+            (
+                "mqttBrokerUrl".into(),
+                json!("mqtts://broker.example.com:8883"),
+            ),
+        ]);
+        validate_custom_channel_transport(&mut default_mqtt_topic, None)?;
+        assert_eq!(
+            default_mqtt_topic
+                .get("mqttTopicTemplate")
+                .and_then(Value::as_str),
+            Some(DEFAULT_MQTT_TOPIC_TEMPLATE)
+        );
+        assert_eq!(
+            default_mqtt_topic.get("mqttQos").and_then(Value::as_i64),
+            Some(DEFAULT_MQTT_QOS)
+        );
         let mut bad_mqtt_topic = Map::from_iter([
             ("transport".into(), json!("mqtt")),
             (
                 "mqttBrokerUrl".into(),
                 json!("mqtts://broker.example.com:8883"),
             ),
+            ("mqttTopicTemplate".into(), json!("alerts/+/wild")),
         ]);
         assert!(validate_custom_channel_transport(&mut bad_mqtt_topic, None).is_err());
         let mut bad_mqtt_qos = Map::from_iter([

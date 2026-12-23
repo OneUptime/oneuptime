@@ -1259,16 +1259,25 @@ pub(crate) struct AiParts {
     pub(crate) usage: ou_ai::usage::AiUsage,
     pub(crate) billing: ou_ai::billing::AiBilling,
     notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
-    dashboard_url: String,
+    pub(crate) dashboard_url: String,
 }
 
-pub(crate) fn build_ai_service_for_composition(
-    composition: &Composition,
-    signing_key: &TokenSigningKey,
+pub(crate) fn build_ai_service_from_components(
+    datastores: &Datastores,
+    database: &AppDatabase,
+    config: &AppConfig,
+    env: &EnvSource,
+    charger: Option<Arc<dyn ou_ai::billing::AiCreditCharger>>,
 ) -> Arc<ou_ai::AiService> {
-    let parts = ai_parts_for_composition(composition, signing_key);
-    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    let service = Arc::new(
+    let parts = ai_parts_from_components(datastores, database, config, env, charger);
+    let mut warnings = Vec::new();
+    let block_private = code_hosts_block_private_addresses(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let llm: Arc<dyn ou_ai::LlmCompletionBackend> =
+        Arc::new(ou_ai::LLMClient::new().with_block_private_addresses(block_private));
+    Arc::new(
         ou_ai::AiService::new(
             parts.store.clone(),
             parts.store.clone(),
@@ -1279,6 +1288,25 @@ pub(crate) fn build_ai_service_for_composition(
         )
         .with_notifier(parts.notifier)
         .with_dashboard_url(Some(parts.dashboard_url)),
+    )
+}
+
+pub(crate) fn build_ai_service_for_composition(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> Arc<ou_ai::AiService> {
+    let enterprise = EnterpriseContext::of_composition(composition, signing_key);
+    let charger = ai_credit_charger_for(
+        &composition.edition,
+        Some(&enterprise),
+        &composition.database,
+    );
+    let service = build_ai_service_from_components(
+        &composition.datastores,
+        &composition.database,
+        &composition.config,
+        &composition.env,
+        charger,
     );
     let runtime = RunbookAiRuntime {
         pool: composition.datastores.postgres.clone(),
@@ -1380,30 +1408,55 @@ pub(crate) fn code_tasks_for_jobs(
         composition.datastores.postgres.clone(),
         composition.database.emitters().realtime,
     ))
-    .with_clickhouse(composition.datastores.clickhouse.clone());
+    .with_clickhouse(composition.datastores.clickhouse.clone())
+    .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()));
+    if let Some(module) = composition.edition.module() {
+        code_state = code_state.with_product_name(Arc::new(crate::enterprise::EnterpriseBranding(
+            Arc::clone(module),
+        )));
+    }
     if let Some(github_app) = github_app(&composition.env) {
         code_state = code_state.with_github_app(Arc::new(github_app));
     }
     Arc::new(code_state)
 }
 
-pub(super) fn ai_parts_for_composition(
-    composition: &Composition,
-    signing_key: &TokenSigningKey,
+pub(crate) fn ai_credit_charger_for(
+    edition: &crate::edition::Edition,
+    enterprise: Option<&EnterpriseContext<'_>>,
+    database: &AppDatabase,
+) -> Option<Arc<dyn ou_ai::billing::AiCreditCharger>> {
+    let provider = edition
+        .module()
+        .and_then(|module| enterprise.and_then(|ctx| module.billing_provider(ctx)))
+        .or_else(|| database.billing_provider());
+    provider.map(|provider| {
+        Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
+            provider,
+        )) as Arc<dyn ou_ai::billing::AiCreditCharger>
+    })
+}
+
+pub(crate) fn ai_parts_from_components(
+    datastores: &Datastores,
+    database: &AppDatabase,
+    config: &AppConfig,
+    env: &EnvSource,
+    charger: Option<Arc<dyn ou_ai::billing::AiCreditCharger>>,
 ) -> AiParts {
     let store = Arc::new(ou_ai::store::pg::PgAiStore::new(
-        composition.datastores.postgres.clone(),
-        composition.database.service(),
+        datastores.postgres.clone(),
+        database.service(),
     ));
-    let counter = match composition.datastores.cache.clone() {
+    let counter = match datastores.cache.clone() {
         Some(valkey) => ou_ai::daily_usage::AiDailyUsageCounter::on_valkey(valkey.client().clone()),
         None => ou_ai::daily_usage::AiDailyUsageCounter::without_valkey(),
     };
     let guard = ou_ai::billing::RechargeGuard::new(
-        composition.datastores.cache_backend(),
-        composition.datastores.distributed_lock(),
+        datastores.cache_backend(),
+        datastores.distributed_lock(),
     );
-    let billing_enabled = crate::billing_enabled(&composition.env);
+    let billing_enabled = crate::billing_enabled(env);
     let usage = ou_ai::usage::AiUsage::new(
         store.clone(),
         store.clone(),
@@ -1412,30 +1465,19 @@ pub(super) fn ai_parts_for_composition(
         billing_enabled,
     );
     let mail = Arc::new(crate::mail::mail_service(
-        &composition.config,
-        &composition.env,
-        &composition.database,
-        Some(composition.datastores.cache_backend()),
+        config,
+        env,
+        database,
+        Some(datastores.cache_backend()),
     ));
     let notifier = crate::ai_billing::build_ai_notifier(mail);
-    let dashboard_url = format!("{}/dashboard", composition.config.base_url());
-    let operator_slack_webhook = composition
-        .env
-        .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE");
-    let enterprise = EnterpriseContext::of_composition(composition, signing_key);
-    let charger: Option<Arc<dyn ou_ai::billing::AiCreditCharger>> = composition
-        .edition
-        .module()
-        .and_then(|module| module.billing_provider(&enterprise))
-        .map(|provider| {
-            Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
-                provider,
-            )) as Arc<dyn ou_ai::billing::AiCreditCharger>
-        });
+    let dashboard_url = format!("{}/dashboard", config.base_url());
+    let operator_slack_webhook =
+        env.get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE");
     let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger)
         .with_notifier(Arc::clone(&notifier))
         .with_operator_slack_webhook(operator_slack_webhook)
-        .with_atomic_cache(composition.datastores.atomic_cache());
+        .with_atomic_cache(datastores.atomic_cache());
     AiParts {
         store,
         usage,
@@ -1443,6 +1485,25 @@ pub(super) fn ai_parts_for_composition(
         notifier,
         dashboard_url,
     }
+}
+
+pub(super) fn ai_parts_for_composition(
+    composition: &Composition,
+    signing_key: &TokenSigningKey,
+) -> AiParts {
+    let enterprise = EnterpriseContext::of_composition(composition, signing_key);
+    let charger = ai_credit_charger_for(
+        &composition.edition,
+        Some(&enterprise),
+        &composition.database,
+    );
+    ai_parts_from_components(
+        &composition.datastores,
+        &composition.database,
+        &composition.config,
+        &composition.env,
+        charger,
+    )
 }
 
 /// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the

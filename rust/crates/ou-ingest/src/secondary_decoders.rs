@@ -11,6 +11,11 @@ use crate::otlp_bridge::{
     datetime_to_unix_nano, format_ch_datetime, format_ch_datetime64, format_ch_retention_date,
     kv_str, DEFAULT_TELEMETRY_RETENTION_DAYS,
 };
+use crate::pyroscope_compat::resolve_profile_window;
+pub use crate::pyroscope_compat::{
+    is_jfr_payload, is_legacy_pyroscope_app_name, parse_pyroscope_app_name,
+    parse_pyroscope_time_param, JFR_UNSUPPORTED_MESSAGE,
+};
 use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
 use ou_db_ch::generate_time_ordered_id;
@@ -320,7 +325,7 @@ pub struct PyroscopeDecodeInput<'a> {
     pub service_name: &'a str,
     /// Pyroscope profiler/spy name (e.g. `gospy`, `pyroscope-push`).
     pub spy_name: &'a str,
-    /// Optional format hint (e.g. `"folded"` or `""`).
+    /// Optional format hint (e.g. `"folded"`, `"collapsed"`, `"jfr"`, or `""`).
     pub format_hint: &'a str,
     /// Additional resource labels extracted from the Pyroscope selector.
     pub extra_labels: &'a [(String, String)],
@@ -328,6 +333,10 @@ pub struct PyroscopeDecodeInput<'a> {
     pub raw: &'a [u8],
     /// Maximum decompressed bytes permitted for this single profile.
     pub max_profile_bytes: usize,
+    /// Optional `from` query timestamp in unix nanoseconds.
+    pub from_unix_nano: Option<u64>,
+    /// Optional `until` query timestamp in unix nanoseconds.
+    pub until_unix_nano: Option<u64>,
     /// Timestamp to stamp on the decoded OTLP profile.
     pub now: DateTime<Utc>,
 }
@@ -348,8 +357,16 @@ pub fn decode_pyroscope_payload_to_otlp_bounded(
         extra_labels,
         raw,
         max_profile_bytes,
+        from_unix_nano,
+        until_unix_nano,
         now,
     } = *input;
+    let format_norm = format_hint.trim();
+    if format_norm.eq_ignore_ascii_case("jfr") {
+        return Err(PyroscopeDecodeError::Invalid(
+            JFR_UNSUPPORTED_MESSAGE.to_string(),
+        ));
+    }
     if raw.is_empty() {
         return Err(PyroscopeDecodeError::Invalid(
             "Empty Pyroscope profile payload.".to_string(),
@@ -358,6 +375,12 @@ pub fn decode_pyroscope_payload_to_otlp_bounded(
     let (inflated, spent) =
         decompress_pyroscope_if_needed(raw, max_profile_bytes, *remaining_request_budget)?;
     *remaining_request_budget = remaining_request_budget.saturating_sub(spent);
+
+    if is_jfr_payload(&inflated) {
+        return Err(PyroscopeDecodeError::Invalid(
+            JFR_UNSUPPORTED_MESSAGE.to_string(),
+        ));
+    }
 
     let now_ns = datetime_to_unix_nano(now);
     let profile_id = Uuid::new_v4().simple().to_string();
@@ -372,13 +395,30 @@ pub fn decode_pyroscope_payload_to_otlp_bounded(
         }
     }
 
-    let (req, samples) =
-        if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(&inflated) {
-            decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns)
-        } else {
-            decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns)
-        }
-        .map_err(PyroscopeDecodeError::Invalid)?;
+    let is_folded_hint = format_norm.eq_ignore_ascii_case("folded")
+        || format_norm.eq_ignore_ascii_case("collapsed");
+    let (req, samples) = if is_folded_hint || looks_like_folded(&inflated) {
+        decode_pyroscope_folded(
+            &inflated,
+            spy_name,
+            profile_id,
+            res_attrs,
+            from_unix_nano,
+            until_unix_nano,
+            now_ns,
+        )
+    } else {
+        decode_pyroscope_pprof(
+            &inflated,
+            spy_name,
+            profile_id,
+            res_attrs,
+            from_unix_nano,
+            until_unix_nano,
+            now_ns,
+        )
+    }
+    .map_err(PyroscopeDecodeError::Invalid)?;
     Ok((req, samples))
 }
 
@@ -402,6 +442,8 @@ pub fn decode_pyroscope_payload_to_otlp(
             extra_labels,
             raw,
             max_profile_bytes: max_decoded_bytes,
+            from_unix_nano: None,
+            until_unix_nano: None,
             now,
         },
         &mut budget,
@@ -440,8 +482,12 @@ fn decode_pyroscope_folded(
     spy_name: &str,
     profile_id: String,
     res_attrs: Vec<KeyValue>,
+    from_unix_nano: Option<u64>,
+    until_unix_nano: Option<u64>,
     now_ns: u64,
 ) -> Result<(OtlpProfilesRequest, usize), String> {
+    let (start_ns, duration_ns) =
+        resolve_profile_window(None, None, from_unix_nano, until_unix_nano, now_ns);
     let text = std::str::from_utf8(inflated).map_err(|_| "invalid utf8 folded stack")?;
     let mut dict = ProfilesDictionary::default();
     let mut str_map = HashMap::new();
@@ -505,7 +551,7 @@ fn decode_pyroscope_folded(
             attribute_indices: Vec::new(),
             link_index: 0,
             values: vec![val.max(0)],
-            timestamps_unix_nano: vec![now_ns],
+            timestamps_unix_nano: vec![start_ns],
         });
     }
     if samples.is_empty() {
@@ -524,8 +570,8 @@ fn decode_pyroscope_folded(
             unit_strindex: unit_idx,
         }),
         samples,
-        time_unix_nano: now_ns,
-        duration_nano: 0,
+        time_unix_nano: start_ns,
+        duration_nano: duration_ns,
         period_type: None,
         period: 0,
         profile_id,
@@ -545,6 +591,8 @@ fn decode_pyroscope_pprof(
     spy_name: &str,
     profile_id: String,
     res_attrs: Vec<KeyValue>,
+    from_unix_nano: Option<u64>,
+    until_unix_nano: Option<u64>,
     now_ns: u64,
 ) -> Result<(OtlpProfilesRequest, usize), String> {
     let pprof = parse_pprof_full(inflated)
@@ -653,11 +701,13 @@ fn decode_pyroscope_pprof(
         unit_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(pt.unit_idx)),
     });
 
-    let time_ns = u64::try_from(pprof.time_nanos)
-        .ok()
-        .filter(|&t| t > 0)
-        .unwrap_or(now_ns);
-    let duration_ns = u64::try_from(pprof.duration_nanos).unwrap_or(0);
+    let (time_ns, duration_ns) = resolve_profile_window(
+        Some(pprof.time_nanos),
+        Some(pprof.duration_nanos),
+        from_unix_nano,
+        until_unix_nano,
+        now_ns,
+    );
 
     let mut samples = Vec::with_capacity(pprof.samples.len());
     for s in &pprof.samples {

@@ -17,6 +17,8 @@ pub(super) struct PyroscopeQuery {
     pub(super) name: Option<String>,
     pub(super) format: Option<String>,
     pub(super) spy_name: Option<String>,
+    pub(super) from: Option<String>,
+    pub(super) until: Option<String>,
 }
 
 /// The key of a Pyroscope push: one of OneUptime's own headers, else the
@@ -119,19 +121,27 @@ pub(super) async fn pyroscope_ingest(
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Profiles)?;
 
-    let app_name = query
-        .name
-        .as_deref()
-        .unwrap_or("unknown-service")
-        .split('{')
-        .next()
-        .unwrap_or("unknown-service")
-        .trim()
-        .to_string();
-    let format = query.format.as_deref().unwrap_or("").to_string();
+    let format = query.format.as_deref().unwrap_or("").trim().to_string();
+    if format.eq_ignore_ascii_case("jfr") {
+        return Err(json_refusal(
+            StatusCode::BAD_REQUEST,
+            JFR_UNSUPPORTED_MESSAGE,
+        ));
+    }
+
+    let (parsed_app, parsed_labels) =
+        parse_pyroscope_app_name(query.name.as_deref().unwrap_or("unknown-service"));
+    let app_name = if parsed_app.is_empty() {
+        "unknown-service".to_string()
+    } else {
+        parsed_app
+    };
     let spy = query.spy_name.as_deref().unwrap_or("pyroscope").to_string();
     let headers_for_decode = headers.clone();
     let now = Utc::now();
+    let now_ns = datetime_to_unix_nano(now);
+    let from_unix_nano = parse_pyroscope_time_param(query.from.as_deref(), now_ns);
+    let until_unix_nano = parse_pyroscope_time_param(query.until.as_deref(), now_ns);
 
     // Offload synchronous decompression + multipart/pprof/folded decoding off Tokio
     // worker threads (matching Node's Pyroscope translation worker pool, #12286).
@@ -171,9 +181,11 @@ pub(super) async fn pyroscope_ingest(
                 service_name: &app_name,
                 spy_name: &spy,
                 format_hint: &format,
-                extra_labels: &[],
+                extra_labels: &parsed_labels,
                 raw: &raw_profile,
                 max_profile_bytes: MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                from_unix_nano,
+                until_unix_nano,
                 now,
             },
             &mut budget_remaining,
@@ -275,6 +287,8 @@ pub(super) async fn pyroscope_push_ingest(
                     extra_labels: &extra_labels,
                     raw: &raw_profile,
                     max_profile_bytes: MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                    from_unix_nano: None,
+                    until_unix_nano: None,
                     now,
                 },
                 &mut budget_remaining,
@@ -328,14 +342,54 @@ pub(super) fn pyroscope_push_ok(is_json: bool) -> Response {
 
 pub(super) type PyroscopePushItem = (String, Vec<(String, String)>, Vec<u8>);
 
+fn resolve_push_series_identity(labels: Vec<(String, String)>) -> (String, Vec<(String, String)>) {
+    let raw_name = labels
+        .iter()
+        .find(|(k, v)| k == "service_name" && !v.trim().is_empty())
+        .or_else(|| {
+            labels
+                .iter()
+                .find(|(k, v)| k == "app_name" && !v.trim().is_empty())
+        })
+        .or_else(|| {
+            labels
+                .iter()
+                .find(|(k, v)| k == "__name__" && is_legacy_pyroscope_app_name(v))
+        })
+        .map(|(_, v)| v.as_str());
+
+    let (svc, parsed_labels) = match raw_name {
+        Some(raw) => {
+            let (clean, extracted) = parse_pyroscope_app_name(raw);
+            let name = if clean.is_empty() {
+                "unknown-service".to_string()
+            } else {
+                clean
+            };
+            (name, extracted)
+        }
+        None => ("unknown-service".to_string(), Vec::new()),
+    };
+
+    let mut extra: Vec<(String, String)> = labels
+        .into_iter()
+        .filter(|(k, _)| k != "service_name" && k != "app_name" && !k.is_empty())
+        .collect();
+    for (k, v) in parsed_labels {
+        if !extra.iter().any(|(ek, _)| ek == &k) {
+            extra.push((k, v));
+        }
+    }
+    (svc, extra)
+}
+
 pub(super) fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<PyroscopePushItem>, String> {
     let val: Value =
         serde_json::from_slice(bytes).map_err(|_| "invalid Connect JSON push".to_string())?;
     let mut out = Vec::new();
     if let Some(series) = val.get("series").and_then(Value::as_array) {
         for s in series {
-            let mut svc = "unknown-service".to_string();
-            let mut extra = Vec::new();
+            let mut raw_labels = Vec::new();
             if let Some(labels) = s.get("labels").and_then(Value::as_array) {
                 for l in labels {
                     let Some(k) = l.get("name").and_then(Value::as_str) else {
@@ -344,13 +398,10 @@ pub(super) fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<PyroscopePus
                     let Some(v) = l.get("value").and_then(Value::as_str) else {
                         continue;
                     };
-                    if k == "service_name" || k == "app_name" {
-                        svc = v.to_string();
-                    } else {
-                        extra.push((k.to_string(), v.to_string()));
-                    }
+                    raw_labels.push((k.to_string(), v.to_string()));
                 }
             }
+            let (svc, extra) = resolve_push_series_identity(raw_labels);
             if let Some(samples) = s.get("samples").and_then(Value::as_array) {
                 for samp in samples {
                     if let Some(b64) = samp.get("rawProfile").and_then(Value::as_str) {
@@ -381,8 +432,7 @@ pub(super) fn parse_pyroscope_push_proto_wire(
         let (field, wt) = reader.read_tag()?;
         if field == 1 && wt == 2 {
             let mut series = reader.read_submessage()?;
-            let mut svc = "unknown-service".to_string();
-            let mut extra = Vec::new();
+            let mut raw_labels = Vec::new();
             let mut raws = Vec::new();
             while series.has_remaining() {
                 let (sf, swt) = series.read_tag()?;
@@ -399,10 +449,8 @@ pub(super) fn parse_pyroscope_push_proto_wire(
                                 _ => lbl.skip_field(lwt)?,
                             }
                         }
-                        if k == "service_name" || k == "app_name" {
-                            svc = v;
-                        } else if !k.is_empty() {
-                            extra.push((k, v));
+                        if !k.is_empty() {
+                            raw_labels.push((k, v));
                         }
                     }
                     (2, 2) => {
@@ -419,6 +467,7 @@ pub(super) fn parse_pyroscope_push_proto_wire(
                     _ => series.skip_field(swt)?,
                 }
             }
+            let (svc, extra) = resolve_push_series_identity(raw_labels);
             for raw in raws {
                 out.push((svc.clone(), extra.clone(), raw));
             }

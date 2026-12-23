@@ -383,11 +383,10 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
         .ok_or("no updated help settings")?;
     assert_eq!(updated_help["supportEmail"], "new@acme.example");
 
-    // Without a white-label license (in trial without canBeWhiteLabelled), branding is gated off,
-    // while logo bytes are decoded from cached branding.
+    // Without a white-label license (in trial without canBeWhiteLabelled), both product_branding()
+    // and product_branding_logo() are gated off (A5-T5-03).
     assert!(module.product_branding().await.is_none());
-    let logo_bytes = module.product_branding_logo().ok_or("no cached logo")?;
-    assert!(logo_bytes.starts_with(b"\x89PNG"));
+    assert!(module.product_branding_logo().is_none());
 
     // With a signed Ed25519 white-label token trusted by a custom key ring, product_branding()
     // returns the product name and all three asset URLs.
@@ -450,10 +449,49 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
         branding.favicon_url.as_deref(),
         Some("/api/branding/favicon")
     );
+    let logo_bytes = wl_module
+        .product_branding_logo()
+        .ok_or("expected licensed white-label logo")?;
+    assert!(logo_bytes.starts_with(b"\x89PNG"));
     assert!(wl_module.help_and_support_settings().await?.is_some());
 
-    // Once the Enterprise license lapses past grace, help_and_support_settings() reverts to
-    // defaults (None), matching Node's EnterpriseEdition.getHelpAndSupportSettings() (#14825).
+    // Even when every optional branding field is NULL/empty, a white-label-licensed install
+    // returns Some(ProductBranding::default()) so Admin Dashboard exposes Settings > White Label
+    // (A5-T5-03).
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = NULL,
+               "brandingWebsiteUrl" = NULL,
+               "brandingLogo" = NULL,
+               "brandingDarkLogo" = NULL,
+               "brandingFavicon" = NULL
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let empty_wl_module = OneUptimeEnterprise::with_license_key_ring(ring.clone());
+    assert_eq!(empty_wl_module.init(&parts.context()).await, Ok(()));
+    let empty_branding = empty_wl_module
+        .product_branding()
+        .await
+        .ok_or("expected empty ProductBranding when licensed")?;
+    assert_eq!(empty_branding.product_name, None);
+    assert_eq!(empty_branding.logo_url, None);
+    assert_eq!(empty_branding.dark_logo_url, None);
+    assert_eq!(empty_branding.favicon_url, None);
+    assert!(empty_wl_module.product_branding_logo().is_none());
+
+    // Once the Enterprise license lapses past grace, help_and_support_settings(), product_branding(),
+    // and product_branding_logo() all revert to None (#14825, A5-T5-03).
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = 'AcmeStatus',
+               "brandingLogo" = $1
+           WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&logo_data_url)
+    .execute(&pool)
+    .await?;
     let (_, lapsed_token) = issue_license_token(
         &kp,
         LicenseTokenClaims {
@@ -483,6 +521,8 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     let lapsed_module = OneUptimeEnterprise::with_license_key_ring(ring);
     assert_eq!(lapsed_module.init(&parts.context()).await, Ok(()));
     assert_eq!(lapsed_module.help_and_support_settings().await?, None);
+    assert!(lapsed_module.product_branding().await.is_none());
+    assert!(lapsed_module.product_branding_logo().is_none());
     Ok(())
 }
 

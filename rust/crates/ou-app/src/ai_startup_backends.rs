@@ -580,7 +580,7 @@ impl DataStoreResponseBackend for AppDataStoreResponseBackend {
             project_id: request.project_id,
             data_store_id: request.data_store_id,
             action,
-            user_id: None,
+            user_id: request.user_id.as_deref(),
             data_security_issue_id: request.data_security_issue_id,
             now: Utc::now(),
         })
@@ -881,6 +881,15 @@ mod tests {
             Ok(ResponseAction::TurnOnPointInTimeRecovery)
         );
         assert!(parse_response_action("drop-all-tables").is_err());
+
+        // Every action advertised by `ou_ai::toolbox::VALID_RESPONSE_ACTIONS` must be accepted by
+        // `parse_response_action` (A5-T8-09).
+        for action in ou_ai::toolbox::VALID_RESPONSE_ACTIONS {
+            assert!(
+                parse_response_action(action).is_ok(),
+                "VALID_RESPONSE_ACTIONS entry '{action}' was rejected by parse_response_action"
+            );
+        }
     }
 
     #[tokio::test]

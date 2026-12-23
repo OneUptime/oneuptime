@@ -151,8 +151,7 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.database,
             Some(context.datastores.cache_backend()),
         )),
-    )))
-    .with_pg_installation_health(HealthThresholds::default());
+    )));
     let state = match context.migrations {
         Some(runner) => state.with_migrations_runner(runner.clone()),
         None => state,
@@ -244,6 +243,9 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.edition,
         context.datastores.cache_backend(),
     ));
+    // Snapshot `StatusHealthReader` (`GET /status/health`) ONLY after attaching every health
+    // source above so external health probes match OneUptime Health (`GET /api/admin/health`).
+    let state = state.with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }

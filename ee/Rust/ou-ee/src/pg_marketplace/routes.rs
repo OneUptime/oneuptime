@@ -293,7 +293,10 @@ async fn pg_aws_register_post(
         .record_arrival(CloudMarketplaceKind::Aws, &purchase)
         .await
         .map_err(db_error)?;
-    Ok(arrival.into_redirect("/accounts/marketplace"))
+    Ok(arrival.into_redirect(
+        "/accounts/marketplace",
+        request_is_https(&headers, &state.public_origin),
+    ))
 }
 
 /// An EventBridge event from the seller account, forwarded by its API destination with the
@@ -335,6 +338,7 @@ struct PgAzureLandingQuery {
 async fn pg_azure_landing_handler(
     State(state): State<Arc<PgCloudMarketplaceState>>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     Query(q): Query<PgAzureLandingQuery>,
 ) -> Result<Response, Response> {
     if !state.is_billing_enabled {
@@ -364,7 +368,7 @@ async fn pg_azure_landing_handler(
     } else {
         "/accounts/marketplace"
     };
-    Ok(arrival.into_redirect(target))
+    Ok(arrival.into_redirect(target, request_is_https(&headers, &state.public_origin)))
 }
 
 async fn verify_azure_webhook_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -481,7 +485,10 @@ async fn pg_gcp_signup_post(
         .record_arrival(CloudMarketplaceKind::GoogleCloud, &purchase)
         .await
         .map_err(db_error)?;
-    Ok(arrival.into_redirect("/accounts/marketplace"))
+    Ok(arrival.into_redirect(
+        "/accounts/marketplace",
+        request_is_https(&headers, &state.public_origin),
+    ))
 }
 
 async fn verify_gcp_events_auth(state: &PgCloudMarketplaceState, headers: &HeaderMap) -> bool {
@@ -884,7 +891,7 @@ async fn pg_purchase_complete_handler(
     let project_id = completed?;
     Ok((
         StatusCode::OK,
-        [(header::SET_COOKIE, clear_claim_cookie_header())],
+        clear_claim_cookie_headers(&headers, &state.public_origin),
         Json(serde_json::json!({
             "projectId": project_id.to_string(),
             "redirectUrl": billing_page(project_id),
@@ -1042,7 +1049,7 @@ async fn pg_purchase_dismiss_handler(
     }
     Ok((
         StatusCode::OK,
-        [(header::SET_COOKIE, clear_claim_cookie_header())],
+        clear_claim_cookie_headers(&headers, &state.public_origin),
         Json(serde_json::json!({})),
     )
         .into_response())
