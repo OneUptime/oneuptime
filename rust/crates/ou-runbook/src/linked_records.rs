@@ -19,6 +19,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UserGlobalAccessPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::cloud_cost_report::holds_any_of;
+use ou_model_hooks::runbook::RUNBOOK_RUN_PERMISSIONS;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -250,6 +251,11 @@ impl LinkedRecords {
                 return Ok(false);
             }
             Err(error) => return Err(error),
+        }
+        // Who may start no run in the project may not see what starts one
+        // (`assertMayRunTriggersIn`).
+        if !holds_any_of(props, &project.to_string(), RUNBOOK_RUN_PERMISSIONS) {
+            return Ok(false);
         }
         self.reaches_runbook(
             project,
