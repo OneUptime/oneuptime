@@ -16,6 +16,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
@@ -28,8 +29,12 @@ use ou_ee::workers::enterprise_job_catalog;
 use ou_ee::{FaultIsolatedReport, ENTERPRISE_AREAS};
 use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use ou_workers::not_ported::is_not_run;
 use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
+use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -302,6 +307,71 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
         .job_overrides()
         .contains(&"DataObservability:CountWatchedTables"));
     assert_eq!(executors.job_overrides().len(), 22);
+    Ok(())
+}
+
+/// An edition whose every feature is on, which keeps the features it was asked about.
+#[derive(Debug, Default)]
+struct EveryFeature(Mutex<Vec<String>>);
+
+impl EnterpriseFeatures for EveryFeature {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        self.0.lock().push(feature.to_string());
+        true
+    }
+
+    fn is_enterprise_edition(&self) -> bool {
+        true
+    }
+}
+
+/// The emails of the module's jobs are written with this edition's features, as the ones every
+/// other job sends are (#16868): the Community Edition's would leave the server's own support
+/// address and name out of them.
+#[tokio::test]
+async fn the_emails_of_the_modules_jobs_ask_this_editions_features() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // A mail server that answers nobody: the email is written, and not taken.
+    let mut parts = Parts::new(&[
+        ("GLOBAL_EMAIL_SERVER_TYPE", "Custom SMTP"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "oneuptime@acme.test"),
+        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "127.0.0.1"),
+        ("GLOBAL_EMAIL_SMTP_PORT", "1"),
+    ])
+    .await?;
+    parts.datastores.postgres = pool.clone();
+    parts.database = AppDatabase::new(&parts.env, &parts.datastores)?;
+    sqlx::raw_sql(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin")
+           VALUES (gen_random_uuid(), 1, 'admin@acme.test', 'admin', true);
+           UPDATE "GlobalConfig" SET "postgresWraparoundNotificationEnabled" = true,
+                                     "postgresWraparoundNotificationThresholdPercent" = 0"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let module = OneUptimeEnterprise::default();
+    assert_eq!(module.init(&parts.context()).await, Ok(()));
+    let features = Arc::new(EveryFeature::default());
+    let deps = ExecutorDeps::new(
+        pool,
+        parts.database.service(),
+        Arc::new(LocalCacheBackend::new(64)),
+    )
+    .with_enterprise_features(Arc::clone(&features) as Arc<dyn EnterpriseFeatures>);
+    let mut executors = DomainExecutorRegistry::ported_only();
+    module.register_worker_jobs(&mut executors, &deps, &parts.env, &parts.datastores);
+    let job = enterprise_job_catalog()
+        .iter()
+        .find(|spec| spec.name == "InstanceHealth:EvaluatePostgresHealth")
+        .ok_or("no health job")?;
+    let run = WorkerJobContext::new(job.name, job.queue, json!({}), JobDeadline::none());
+    features.0.lock().clear();
+    let done = executors.resolve(job).execute(job, &run).await?;
+    assert!(done.summary.contains("failed: 1"), "{}", done.summary);
+    let asked = features.0.lock().clone();
+    assert!(asked.iter().any(|feature| feature == "help-and-support"));
     Ok(())
 }
 
