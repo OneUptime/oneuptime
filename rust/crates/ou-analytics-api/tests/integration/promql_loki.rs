@@ -3661,3 +3661,260 @@ async fn r3_t6_05_loki_otel_labels_detected_level_instant_logs_multi_match_and_f
 
     Ok(())
 }
+
+/// `A4-T4-12` & `A4-T4-13`:
+/// - PromQL selectors and `/label/{name}/values` match OTel attribute keys with mixed `.`/`_`/`-`
+/// - OTLP `Summary` points expose `{quantile="<q>"}` series (with stale-marker suppression)
+/// - Short OTLP `Histogram` points (`bucketCounts.len() <= explicitBounds.len()`) synthesize `+Inf`
+#[tokio::test]
+async fn a4_t4_12_and_a4_t4_13_promql_mixed_attr_keys_summary_quantiles_and_short_histogram_inf(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = uuid::Uuid::new_v4().to_string();
+    let keep_ret = (Utc::now() + chrono::Duration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let base_secs = (Utc::now().timestamp() / 60) * 60 - 600;
+    let fmt_ch = |secs: i64| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(Utc
+            .timestamp_opt(secs, 0)
+            .single()
+            .ok_or("timestamp")?
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string())
+    };
+    let t0 = fmt_ch(base_secs)?;
+    let t1 = fmt_ch(base_secs + 60)?;
+    let t2 = fmt_ch(base_secs + 120)?;
+
+    // 1. Seed mixed `.`/`-`/`_` OTel attribute keys (`http.request-method_v2`, `service-name.env`)
+    // 2. Seed OTLP Summary metric with quantiles [0.5, 0.99] at t0/t1 and a NULL stale marker at t2
+    // 3. Seed short OTLP Histogram (`explicitBounds=[10, 50]`, `bucketCounts=[2, 3]` with no +Inf bucket!)
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.MetricItemV3 \
+             (projectId, primaryEntityId, name, time, timeUnixNano, metricPointType, value, count, sum, explicitBounds, bucketCounts, summaryQuantiles, summaryValues, attributes, attributeKeys, retentionDate) VALUES \
+             ('{project_id}', 'svc-a', 'http_mixed_attr', '{t1}', {}000000000, 'Gauge', 42.0, NULL, NULL, [], [], [], [], {{'http.request-method_v2': 'GET', 'service-name.env': 'prod-us'}}, ['http.request-method_v2', 'service-name.env'], '{keep_ret}'), \
+             ('{project_id}', 'svc-a', 'http_mixed_attr', '{t1}', {}000000000, 'Gauge', 99.0, NULL, NULL, [], [], [], [], {{'http.request-method_v2': 'POST', 'service-name.env': 'staging-eu'}}, ['http.request-method_v2', 'service-name.env'], '{keep_ret}'), \
+             ('{project_id}', 'svc-a', 'rpc_summary_ms', '{t1}', {}000000000, 'Summary', NULL, 10, 500.0, [], [], [0.5, 0.99], [12.5, 95.0], {{'rpc.service': 'orders'}}, ['rpc.service'], '{keep_ret}'), \
+             ('{project_id}', 'svc-a', 'rpc_summary_ms', '{t2}', {}000000000, 'Summary', NULL, NULL, NULL, [], [], [], [], {{'rpc.service': 'orders'}}, ['rpc.service'], '{keep_ret}'), \
+             ('{project_id}', 'svc-a', 'short_hist_ms', '{t0}', {}000000000, 'Histogram', NULL, 7, 120.0, [10.0, 50.0], [2, 3], [], [], {{'route': '/pay'}}, ['route'], '{keep_ret}'), \
+             ('{project_id}', 'svc-a', 'short_hist_nocount_ms', '{t0}', {}000000000, 'Histogram', NULL, NULL, 90.0, [10.0, 50.0], [2, 3], [], [], {{'route': '/cart'}}, ['route'], '{keep_ret}')",
+            ch_client.database(),
+            base_secs + 60,
+            base_secs + 60,
+            base_secs + 60,
+            base_secs + 120,
+            base_secs,
+            base_secs,
+        ))
+        .await?;
+
+    let state = Arc::new(ou_analytics_api::AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(common::HeaderCallers),
+    ));
+    let router = ou_analytics_api::analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // A4-T4-12a: PromQL selector matches mixed `.`/`-`/`_` OTel attribute keys.
+    let (st_eq, body_eq) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"http_mixed_attr{http_request_method_v2="GET", service_name_env=~"prod.*"}"#,
+            "time": (base_secs + 60).to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_eq, StatusCode::OK, "mixed attr selector: {body_eq}");
+    let v_eq: Value = serde_json::from_str(&body_eq)?;
+    let res_eq = v_eq["data"]["result"].as_array().ok_or("eq arr")?;
+    assert_eq!(res_eq.len(), 1, "expected 1 matching series: {body_eq}");
+    assert_eq!(res_eq[0]["value"][1], json!("42"));
+
+    // A4-T4-12b: Negative matcher `!=` excludes matching mixed-separator key.
+    let (st_neq, body_neq) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"http_mixed_attr{http_request_method_v2!="GET"}"#,
+            "time": (base_secs + 60).to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_neq, StatusCode::OK, "mixed attr !=: {body_neq}");
+    let v_neq: Value = serde_json::from_str(&body_neq)?;
+    let res_neq = v_neq["data"]["result"].as_array().ok_or("neq arr")?;
+    assert_eq!(res_neq.len(), 1, "expected POST series only: {body_neq}");
+    assert_eq!(res_neq[0]["value"][1], json!("99"));
+
+    // A4-T4-12c: `/prometheus/api/v1/label/http_request_method_v2/values` returns ["GET", "POST"].
+    let (st_lv, body_lv) = send_json(
+        &router,
+        Method::GET,
+        &format!(
+            "/prometheus/api/v1/label/http_request_method_v2/values?start={}&end={}",
+            base_secs - 60,
+            base_secs + 300
+        ),
+        &hdrs,
+        None,
+    )
+    .await?;
+    assert_eq!(st_lv, StatusCode::OK, "label values: {body_lv}");
+    let v_lv: Value = serde_json::from_str(&body_lv)?;
+    let vals: Vec<&str> = v_lv["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        vals.contains(&"GET") && vals.contains(&"POST"),
+        "expected GET and POST for mixed-separator label name: {body_lv}"
+    );
+
+    // A4-T4-13a: Summary quantiles exposed as `{quantile="0.5"}` and `{quantile="0.99"}` at t1!
+    let (st_sum, body_sum) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": "rpc_summary_ms",
+            "time": (base_secs + 60).to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_sum, StatusCode::OK, "summary query: {body_sum}");
+    let v_sum: Value = serde_json::from_str(&body_sum)?;
+    let res_sum = v_sum["data"]["result"].as_array().ok_or("sum arr")?;
+    assert_eq!(res_sum.len(), 2, "expected 2 quantile series: {body_sum}");
+    let q50 = res_sum
+        .iter()
+        .find(|s| s["metric"]["quantile"] == "0.5")
+        .ok_or("q50")?;
+    let q99 = res_sum
+        .iter()
+        .find(|s| s["metric"]["quantile"] == "0.99")
+        .ok_or("q99")?;
+    assert_eq!(q50["value"][1], json!("12.5"));
+    assert_eq!(q99["value"][1], json!("95"));
+
+    // Filtering by `{quantile="0.99"}` returns only the 0.99 quantile series.
+    let (st_qf, body_qf) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"rpc_summary_ms{quantile="0.99"}"#,
+            "time": (base_secs + 60).to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_qf, StatusCode::OK, "summary quantile filter: {body_qf}");
+    let v_qf: Value = serde_json::from_str(&body_qf)?;
+    let res_qf = v_qf["data"]["result"].as_array().ok_or("qf arr")?;
+    assert_eq!(res_qf.len(), 1, "expected only q99: {body_qf}");
+    assert_eq!(res_qf[0]["value"][1], json!("95"));
+
+    // After the stale Summary marker at t2 (+120s), the Summary quantile series are suppressed.
+    let (st_sstale, body_sstale) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": "rpc_summary_ms",
+            "time": (base_secs + 150).to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_sstale, StatusCode::OK, "summary stale: {body_sstale}");
+    let v_sstale: Value = serde_json::from_str(&body_sstale)?;
+    assert_eq!(
+        v_sstale["data"]["result"].as_array().map(Vec::len),
+        Some(0),
+        "stale Summary marker must suppress quantile series: {body_sstale}"
+    );
+
+    // A4-T4-13b: Short OTLP Histogram (`bucketCounts.len() == explicitBounds.len()`) synthesizes `+Inf`!
+    let (st_hb, body_hb) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"short_hist_ms_bucket{le="+Inf"}"#,
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_hb, StatusCode::OK, "short hist +Inf: {body_hb}");
+    let v_hb: Value = serde_json::from_str(&body_hb)?;
+    let res_hb = v_hb["data"]["result"].as_array().ok_or("hb arr")?;
+    assert_eq!(res_hb.len(), 1, "must synthesize +Inf bucket: {body_hb}");
+    assert_eq!(
+        res_hb[0]["value"][1],
+        json!("7"),
+        "+Inf must use total count (7) when present: {body_hb}"
+    );
+
+    // Short OTLP Histogram with NULL `count` synthesizes `+Inf` from cumulative bucket sum (2 + 3 = 5).
+    let (st_hb2, body_hb2) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": r#"short_hist_nocount_ms_bucket{le="+Inf"}"#,
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_hb2,
+        StatusCode::OK,
+        "short hist nocount +Inf: {body_hb2}"
+    );
+    let v_hb2: Value = serde_json::from_str(&body_hb2)?;
+    let res_hb2 = v_hb2["data"]["result"].as_array().ok_or("hb2 arr")?;
+    assert_eq!(
+        res_hb2.len(),
+        1,
+        "must synthesize +Inf from cumulative: {body_hb2}"
+    );
+    assert_eq!(res_hb2[0]["value"][1], json!("5"));
+
+    // `histogram_quantile(0.5, short_hist_ms_bucket)` succeeds (needs `+Inf` bucket).
+    let (st_hq, body_hq) = send_json(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query",
+        &hdrs,
+        Some(json!({
+            "query": "histogram_quantile(0.5, short_hist_ms_bucket)",
+            "time": base_secs.to_string()
+        })),
+    )
+    .await?;
+    assert_eq!(st_hq, StatusCode::OK, "histogram_quantile: {body_hq}");
+    let v_hq: Value = serde_json::from_str(&body_hq)?;
+    assert_eq!(
+        v_hq["data"]["result"].as_array().map(Vec::len),
+        Some(1),
+        "histogram_quantile must succeed with synthesized +Inf: {body_hq}"
+    );
+
+    Ok(())
+}

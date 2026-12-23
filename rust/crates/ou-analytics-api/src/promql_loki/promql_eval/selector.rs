@@ -263,7 +263,9 @@ pub fn build_promql_selector_sql(
              value, CAST(NULL, 'Nullable(Float64)') AS histSum, \
              CAST(NULL, 'Nullable(Float64)') AS histCount, \
              CAST([], 'Array(Int64)') AS bucketCounts, \
-             CAST([], 'Array(Float64)') AS explicitBounds, attributes \
+             CAST([], 'Array(Float64)') AS explicitBounds, \
+             CAST([], 'Array(Float64)') AS summaryQuantiles, \
+             CAST([], 'Array(Float64)') AS summaryValues, attributes \
              FROM (SELECT projectId, name, primaryEntityId, primaryEntityType, metricPointId, \
                argMax(metricPointType, version) AS metricPointType, \
                argMax(time, version) AS time, \
@@ -289,7 +291,7 @@ pub fn build_promql_selector_sql(
         let mut s = Statement::from_sql(
             "SELECT name, time, timeUnixNano, metricPointType, aggregationTemporality, isMonotonic, \
              value, sum AS histSum, count AS histCount, \
-             bucketCounts, explicitBounds, attributes FROM ",
+             bucketCounts, explicitBounds, summaryQuantiles, summaryValues, attributes FROM ",
         );
         s.push_identifier(database);
         s.push_sql(".MetricItemV3 WHERE projectId = ");
@@ -358,8 +360,9 @@ pub(in crate::promql_loki) fn append_promql_selector_predicates(
             }
             continue;
         }
-        // `le` is synthesized in Rust from explicitBounds for native OTLP histograms.
-        if matcher.name == "le" && is_bucket_selector {
+        // `le` (histogram buckets) and `quantile` (summary quantiles) are synthesized in
+        // Rust from explicitBounds / summaryQuantiles and filtered there (`PromQLMetricSeriesSource.ts:76-82`).
+        if (matcher.name == "le" && is_bucket_selector) || matcher.name == "quantile" {
             continue;
         }
         if matcher.name == "job" {
@@ -380,52 +383,58 @@ pub(in crate::promql_loki) fn append_promql_selector_predicates(
             continue;
         }
 
-        // Match either exact attribute key OR any dotted/hyphenated key whose Prometheus label name matches.
-        let dot_variant = matcher.name.replace('_', ".");
-        let has_alt = dot_variant != matcher.name;
-        if has_alt {
-            let quoted_name = ou_db_ch::quote_clickhouse_string(&matcher.name);
-            let quoted_dot = ou_db_ch::quote_clickhouse_string(&dot_variant);
-            let expr_sql = format!(
-                "if(attributes[{quoted_name}] != '', attributes[{quoted_name}], attributes[{quoted_dot}])"
-            );
+        // Match exact attribute key OR any OTel key with mixed `.` / `_` / `-` separators
+        // whose sanitized Prometheus label name matches (`A4-T4-12`, matching `PromQLMetricSeriesSource.ts:274-370`).
+        append_promql_attr_matcher_sql(stmt, &matcher.name, matcher.op, &matcher.value);
+    }
+}
+
+/// Appends `AND <op>(<effective attribute value>, <value>)` where `<effective attribute value>`
+/// resolves exact key first and otherwise the first non-empty attribute whose sanitized PromQL
+/// label name (`replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_')`) matches `label_name`.
+fn append_promql_attr_matcher_sql(
+    stmt: &mut Statement,
+    label_name: &str,
+    op: MatchOp,
+    value: &str,
+) {
+    let push_expr = |s: &mut Statement| {
+        s.push_sql("if(attributes[");
+        s.push_text_param(label_name, ParamOptions::plain());
+        s.push_sql("] != '', attributes[");
+        s.push_text_param(label_name, ParamOptions::plain());
+        s.push_sql(
+            "], arrayFirst((v, k) -> v != '' AND replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_') = ",
+        );
+        s.push_text_param(label_name, ParamOptions::plain());
+        s.push_sql(", mapValues(attributes), mapKeys(attributes)))");
+    };
+    match op {
+        MatchOp::Eq => {
             stmt.push_sql(" AND ");
-            append_label_op_sql(stmt, &expr_sql, matcher.op, &matcher.value);
-        } else {
-            match matcher.op {
-                MatchOp::Eq => {
-                    stmt.push_sql(" AND attributes[");
-                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                    stmt.push_sql("] = ");
-                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
-                }
-                MatchOp::Neq => {
-                    stmt.push_sql(" AND attributes[");
-                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                    stmt.push_sql("] != ");
-                    stmt.push_text_param(&matcher.value, ParamOptions::plain());
-                }
-                MatchOp::RegexEq => {
-                    stmt.push_sql(" AND match(attributes[");
-                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                    stmt.push_sql("], ");
-                    stmt.push_text_param(
-                        &anchor_promql_regex(&matcher.value),
-                        ParamOptions::plain(),
-                    );
-                    stmt.push_sql(")");
-                }
-                MatchOp::RegexNeq => {
-                    stmt.push_sql(" AND NOT match(attributes[");
-                    stmt.push_text_param(&matcher.name, ParamOptions::plain());
-                    stmt.push_sql("], ");
-                    stmt.push_text_param(
-                        &anchor_promql_regex(&matcher.value),
-                        ParamOptions::plain(),
-                    );
-                    stmt.push_sql(")");
-                }
-            }
+            push_expr(stmt);
+            stmt.push_sql(" = ");
+            stmt.push_text_param(value, ParamOptions::plain());
+        }
+        MatchOp::Neq => {
+            stmt.push_sql(" AND ");
+            push_expr(stmt);
+            stmt.push_sql(" != ");
+            stmt.push_text_param(value, ParamOptions::plain());
+        }
+        MatchOp::RegexEq => {
+            stmt.push_sql(" AND match(");
+            push_expr(stmt);
+            stmt.push_sql(", ");
+            stmt.push_text_param(&anchor_promql_regex(value), ParamOptions::plain());
+            stmt.push_sql(")");
+        }
+        MatchOp::RegexNeq => {
+            stmt.push_sql(" AND NOT match(");
+            push_expr(stmt);
+            stmt.push_sql(", ");
+            stmt.push_text_param(&anchor_promql_regex(value), ParamOptions::plain());
+            stmt.push_sql(")");
         }
     }
 }
@@ -642,9 +651,15 @@ fn rows_to_raw_series(
         .iter()
         .filter(|m| m.name == "le")
         .collect();
+    let quantile_matchers: Vec<&LabelMatcher> = selector
+        .matchers
+        .iter()
+        .filter(|m| m.name == "quantile")
+        .collect();
 
     let mut grouped: BTreeMap<String, RawSeries> = BTreeMap::new();
     let mut bucket_base_stale: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    let mut summary_base_stale: BTreeMap<String, Vec<i64>> = BTreeMap::new();
 
     for row in rows {
         let raw_name = row.get("name").and_then(Value::as_str).unwrap_or("");
@@ -664,6 +679,8 @@ fn rows_to_raw_series(
         let opt_count = opt_f64(row.get("histCount")).or_else(|| opt_f64(row.get("count")));
         let bucket_counts = json_num_array(row.get("bucketCounts"));
         let explicit_bounds = json_num_array(row.get("explicitBounds"));
+        let summary_quantiles = json_num_array(row.get("summaryQuantiles"));
+        let summary_values = json_num_array(row.get("summaryValues"));
 
         let base_labels = row
             .get("attributes")
@@ -672,11 +689,12 @@ fn rows_to_raw_series(
             .unwrap_or_default();
 
         // Detect OTLP `FLAG_NO_RECORDED_VALUE` staleness marker: all numeric payload fields
-        // are NULL and bucketCounts is empty (`ou-telemetry/src/otlp_codec/rows.rs`).
+        // are NULL and bucketCounts / summaryValues are empty (`ou-telemetry/src/otlp_codec/rows.rs`).
         let is_stale_marker = opt_val.is_none()
             && opt_sum.is_none()
             && opt_count.is_none()
-            && bucket_counts.is_empty();
+            && bucket_counts.is_empty()
+            && summary_values.is_empty();
 
         if is_stale_marker {
             if raw_name.is_empty() && base_labels.is_empty() {
@@ -685,6 +703,11 @@ fn rows_to_raw_series(
             if requested_kind == PromSeriesKind::Bucket {
                 let base_key = labels_signature(&base_labels);
                 bucket_base_stale.entry(base_key).or_default().push(ts_ms);
+                continue;
+            }
+            if point_type == "Summary" && requested_kind == PromSeriesKind::Value {
+                let base_key = labels_signature(&base_labels);
+                summary_base_stale.entry(base_key).or_default().push(ts_ms);
                 continue;
             }
             let mut labels = base_labels;
@@ -740,6 +763,57 @@ fn rows_to_raw_series(
                     value: cumulative,
                 });
             }
+            // Synthesize `+Inf` fallback on short OTLP histograms (`PromQLMetricRows.ts:747-757`, `A4-T4-13`).
+            if bucket_counts.len() <= explicit_bounds.len()
+                && le_matchers.iter().all(|m| matches_le_filter("+Inf", m))
+            {
+                let mut labels = base_labels.clone();
+                labels.insert("__name__".to_string(), out_name);
+                labels.insert("le".to_string(), "+Inf".to_string());
+                let key = labels_signature(&labels);
+                let entry = grouped.entry(key).or_insert_with(|| RawSeries {
+                    labels,
+                    samples: Vec::new(),
+                    stale_timestamps_ms: Vec::new(),
+                    is_delta,
+                });
+                entry.samples.push(SamplePoint {
+                    ts_ms,
+                    value: opt_count.unwrap_or(cumulative),
+                });
+            }
+            continue;
+        }
+
+        // Synthesize `{quantile="<q>"}` series from native OTLP Summary points (`PromQLMetricRows.ts:696-715`, `A4-T4-13`).
+        if point_type == "Summary" && requested_kind == PromSeriesKind::Value {
+            let out_name = selector
+                .metric_name
+                .clone()
+                .unwrap_or_else(|| to_promql_metric_name(raw_name));
+            for (q, val) in summary_quantiles.iter().zip(summary_values.iter()) {
+                if !q.is_finite() || !val.is_finite() {
+                    continue;
+                }
+                let q_str = format_le_bound(*q);
+                if !quantile_matchers
+                    .iter()
+                    .all(|m| matches_le_filter(&q_str, m))
+                {
+                    continue;
+                }
+                let mut labels = base_labels.clone();
+                labels.insert("__name__".to_string(), out_name.clone());
+                labels.insert("quantile".to_string(), q_str);
+                let key = labels_signature(&labels);
+                let entry = grouped.entry(key).or_insert_with(|| RawSeries {
+                    labels,
+                    samples: Vec::new(),
+                    stale_timestamps_ms: Vec::new(),
+                    is_delta: false,
+                });
+                entry.samples.push(SamplePoint { ts_ms, value: *val });
+            }
             continue;
         }
 
@@ -772,6 +846,15 @@ fn rows_to_raw_series(
                 continue;
             }
         }
+        if !quantile_matchers.is_empty() {
+            let q_val = labels.get("quantile").map(String::as_str).unwrap_or("");
+            if !quantile_matchers
+                .iter()
+                .all(|m| matches_le_filter(q_val, m))
+            {
+                continue;
+            }
+        }
 
         let key = labels_signature(&labels);
         let entry = grouped.entry(key).or_insert_with(|| RawSeries {
@@ -783,15 +866,23 @@ fn rows_to_raw_series(
         entry.samples.push(SamplePoint { ts_ms, value });
     }
 
-    // Attach histogram base-metric stale markers onto every synthesized `_bucket` series.
-    if !bucket_base_stale.is_empty() {
+    // Attach histogram / summary base-metric stale markers onto synthesized `_bucket` / `{quantile}` series.
+    if !bucket_base_stale.is_empty() || !summary_base_stale.is_empty() {
         for series in grouped.values_mut() {
             let mut base = series.labels.clone();
             base.remove("__name__");
-            base.remove("le");
+            let had_le = base.remove("le").is_some();
+            let had_quantile = base.remove("quantile").is_some();
             let base_key = labels_signature(&base);
-            if let Some(stales) = bucket_base_stale.get(&base_key) {
-                series.stale_timestamps_ms.extend_from_slice(stales);
+            if had_le {
+                if let Some(stales) = bucket_base_stale.get(&base_key) {
+                    series.stale_timestamps_ms.extend_from_slice(stales);
+                }
+            }
+            if had_quantile {
+                if let Some(stales) = summary_base_stale.get(&base_key) {
+                    series.stale_timestamps_ms.extend_from_slice(stales);
+                }
             }
         }
     }
