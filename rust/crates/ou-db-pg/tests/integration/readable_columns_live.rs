@@ -6,11 +6,13 @@
 //! carries no labels to weigh, and a runner is picked by whoever owns another. And of the
 //! exceptions and the metric catalogue, what the resources the permission reaches reported, as
 //! Node's `TelemetryExceptionService.addExceptionScope` and `MetricTypeService.addCatalogueScope`
-//! keep them.
+//! keep them. And how a person is reached, which only they read (`OwnerOnlyColumnPermission`), and
+//! the records that link to some others, found by who reads the link (`QueryPermission
+//! .checkQueryPermission` of a `LinkedTo`).
 
 use ou_db_pg::{
-    InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UpdateBy, UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -113,6 +115,30 @@ async fn read(
             _ => "null".to_string(),
         })
         .collect())
+}
+
+/// The records of `name` a read by `query` answers `props`, with what `select` names of them.
+async fn rows(
+    service: &PgService,
+    name: &str,
+    (query, select): (Value, Value),
+    props: &InteractionProps,
+) -> Result<Value, DbError> {
+    let table = find_pg_table(name).ok_or(DbError::BadData(format!("no table {name}")))?;
+    let select = object(select);
+    let found = service
+        .find_by(
+            table,
+            object(query),
+            Some(&select),
+            None,
+            0,
+            100,
+            props,
+            false,
+        )
+        .await?;
+    Ok(found.rows.into_iter().map(Value::Object).collect())
 }
 
 fn texts(of: &[&str]) -> BTreeSet<String> {
@@ -318,5 +344,144 @@ async fn the_metric_catalogue_follows_the_services_that_report_it() -> TestResul
         read(&service, "MetricType", "name", &labelled).await?,
         every
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_person_reads_their_own_number_and_nobody_elses() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    const COLLEAGUE: &str = "a5000000-0000-4000-8000-000000000002";
+    const NUMBER: &str = "a6000000-0000-4000-8000-000000000001";
+    const COLLEAGUES_NUMBER: &str = "a6000000-0000-4000-8000-000000000002";
+    const RULE: &str = "a7000000-0000-4000-8000-000000000001";
+    const COLLEAGUES_RULE: &str = "a7000000-0000-4000-8000-000000000002";
+    let number = |id: &str, user: &str, phone: &str| {
+        format!("('{id}', 1, '{PROJECT}', '{user}', '{phone}', '123456', true)")
+    };
+    let rule = |id: &str, user: &str, number: &str| {
+        format!("('{id}', 1, '{PROJECT}', '{user}', 'On call', '{number}')")
+    };
+    run(&pool, vec![
+        format!("INSERT INTO \"User\" (_id, version, email, slug) VALUES ('{COLLEAGUE}', 1, 'colleague@example.com', 'colleague')"),
+        format!("INSERT INTO \"UserSMS\" (_id, version, \"projectId\", \"userId\", phone, \"verificationCode\", \"isVerified\") VALUES {}, {}", number(NUMBER, CALLER, "+15550001111"), number(COLLEAGUES_NUMBER, COLLEAGUE, "+15550002222")),
+        format!("INSERT INTO \"UserNotificationRule\" (_id, version, \"projectId\", \"userId\", \"ruleType\", \"userSmsId\") VALUES {}, {}", rule(RULE, CALLER, NUMBER), rule(COLLEAGUES_RULE, COLLEAGUE, COLLEAGUES_NUMBER)),
+    ])
+    .await?;
+    let refused = |sentence: &str| Err(DbError::NotAuthorized(sentence.to_string()));
+    for role in ["ProjectMember", "ProjectOwner"] {
+        let caller = caller(vec![UserPermission::allow(role)]);
+        // Whose the row is stands in no answer that was not asked for it.
+        let numbers = |query| {
+            rows(
+                &service,
+                "UserSMS",
+                (query, json!({ "phone": true })),
+                &caller,
+            )
+        };
+        let own = json!([{ "_id": NUMBER, "phone": "+15550001111" }]);
+        assert_eq!(numbers(json!({})).await?, own, "{role}");
+        assert_eq!(numbers(json!({ "userId": CALLER })).await?, own, "{role}");
+        assert_eq!(
+            numbers(json!({ "phone": "+15550001111" })).await?,
+            own,
+            "{role}"
+        );
+        assert_eq!(
+            numbers(json!({ "phone": "+15550002222" })).await?,
+            json!([])
+        );
+        assert_eq!(
+            numbers(json!({ "userId": COLLEAGUE })).await,
+            refused("You do not have permission to access another user's Phone Number for SMS Notifications.")
+        );
+    }
+
+    // Whoever runs the project reads everybody's rules, and their own number through their own.
+    let owner = caller(vec![UserPermission::allow("ProjectOwner")]);
+    let rules = |query, select| rows(&service, "UserNotificationRule", (query, select), &owner);
+    let through = json!({ "userSms": { "phone": true } });
+    let every = rules(json!({}), json!({ "ruleType": true })).await?;
+    assert_eq!(every.as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        rules(json!({ "userId": CALLER }), through.clone()).await?,
+        json!([{ "_id": RULE, "userSms": { "_id": NUMBER, "phone": "+15550001111" } }])
+    );
+    for whose in [json!({}), json!({ "userId": COLLEAGUE })] {
+        assert_eq!(
+            rules(whose, through.clone()).await,
+            refused("You do not have permissions to read phone of Phone Number for SMS Notifications through userSms on Notification Rule. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.")
+        );
+    }
+    assert_eq!(
+        rules(
+            json!({ "userSms": { "phone": { "_type": "Search", "value": "+1555" } } }),
+            json!({ "_id": true })
+        )
+        .await,
+        refused("You do not have permissions to query on phone of Phone Number for SMS Notifications through userSms on Notification Rule. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn records_are_found_by_what_they_link_to_by_who_reads_the_link() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    const OF_PAYMENTS: &str = "d6000000-0000-4000-8000-000000000001";
+    const OF_SECRET: &str = "d6000000-0000-4000-8000-000000000002";
+    const OF_NOTHING: &str = "d6000000-0000-4000-8000-000000000003";
+    let page = |id: &str, name: &str| format!("('{id}', 1, '{PROJECT}', '{name}', '{name}')");
+    run(&pool, vec![
+        format!("INSERT INTO \"StatusPage\" (_id, version, \"projectId\", name, slug) VALUES {}, {}, {}", page(OF_PAYMENTS, "Payments"), page(OF_SECRET, "Secret"), page(OF_NOTHING, "Unlabelled")),
+        format!("INSERT INTO \"StatusPageLabel\" (\"statusPageId\", \"labelId\") VALUES ('{OF_PAYMENTS}', '{PAYMENTS}'), ('{OF_SECRET}', '{SECRET}')"),
+    ])
+    .await?;
+    let linked = |how: &str, relation: &str, ids: &[&str]| json!({ "linkedTo": { "_type": "LinkedTo", "match": how, "relations": { relation: ids } } });
+    // Who reads the status pages reads the labels on them, and no label by itself.
+    let viewer = caller(vec![UserPermission::allow("StatusPageViewer")]);
+    assert!(rows(
+        &service,
+        "Label",
+        (json!({}), json!({ "name": true })),
+        &viewer
+    )
+    .await
+    .is_err());
+    for (how, labels, found) in [
+        ("AnyOf", &[PAYMENTS][..], &["Payments"][..]),
+        ("AnyOf", &[PAYMENTS, SECRET], &["Payments", "Secret"]),
+        ("NoneOf", &[PAYMENTS], &["Secret", "Unlabelled"]),
+    ] {
+        let query = linked(how, "labels", labels);
+        let answer = rows(
+            &service,
+            "StatusPage",
+            (query, json!({ "name": true })),
+            &viewer,
+        )
+        .await?;
+        let names: BTreeSet<String> = answer
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|page| page.get("name")?.as_str().map(str::to_string))
+            .collect();
+        assert_eq!(names, texts(found), "{how} {labels:?}");
+    }
+    // What is no list of linked records, and no id of one, links the record to nothing.
+    let owner = caller(vec![UserPermission::allow("ProjectOwner")]);
+    for (name, relation, plural) in [
+        ("StatusPage", "name", "Status Pages"),
+        ("StatusPage", "logoFile", "Status Pages"),
+        ("Alert", "monitor", "Alerts"),
+    ] {
+        let query = linked("AnyOf", relation, &[PAYMENTS]);
+        assert_eq!(
+            rows(&service, name, (query, json!({ "_id": true })), &owner).await,
+            Err(DbError::BadData(format!("\"{relation}\" is not a relation \"linkedTo\" can filter {plural} by: a list of linked records (such as \"monitors\") or the ID of one (such as \"monitorId\").")))
+        );
+    }
     Ok(())
 }
