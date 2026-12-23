@@ -1545,16 +1545,35 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
         "wf",
         vec![
             node("t", "manual", json!({})),
-            node("s", "sleep", json!({ "seconds": 5, "note": nothing })),
+            node(
+                "a",
+                "request-approval",
+                json!({ "title": "Deploy", "summary": format!("Deploy {nothing}") }),
+            ),
             node("l", "log", json!({ "value": nothing })),
         ],
-        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+        vec![edge("t", "out", "a"), edge("a", "approved", "l")],
     )]);
     // The run starts with `nothing` holding no value.
     let mut run = request("wf");
     run.data = json!({ "nothing": null });
     let waiting = engine.execute(run).await?;
     assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let approval_id = format!("{}:a", waiting.id);
+    engine
+        .approval_store
+        .record_decision(
+            &ou_workflow::ApprovalDecision {
+                project_id: "project",
+                approval_id: &approval_id,
+                actor_user_id: "approver-1",
+                approve: true,
+                reason: None,
+                plan_fingerprint: None,
+            },
+            Utc::now(),
+        )
+        .await?;
     let mut resume = request("wf");
     resume.workflow_log_id = Some(waiting.id.clone());
     let done = engine.execute(resume).await?;
@@ -1580,10 +1599,166 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
         warnings,
         [
             ("t", "Success", Vec::new()),
-            ("s", "Waiting", empty.clone()),
+            ("a", "Waiting", empty.clone()),
+            ("a", "Success", empty.clone()),
             ("l", "Success", empty),
         ]
     );
+    Ok(())
+}
+
+/// Regression for A4-T6-01: `EmptyValueOptions` must ONLY be applied to non-table components
+/// whose argument input type is in `SETTINGS_THAT_TAKE_EMPTY_VALUES` (`EmptyValues.ts`).
+/// BaseModel steps (`table_name.is_some()`) and non-text settings (URL, JavaScript, Number)
+/// must keep null-traversal references literal so BaseModel `delete-many`/`update-many` never
+/// turn a missing relation ID into `{"monitorId": null}` and are caught by
+/// `assert_ids_are_resolved`.
+#[tokio::test]
+async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> TestResult {
+    let model_store = Arc::new(ou_workflow::InMemoryBaseModelStore::default());
+    // Seed an unrelated alert whose monitorId is null; it MUST NOT be deleted when a
+    // delete-many query references a missing relation ID (`model.monitor._id` where
+    // `model.monitor` is null, e.g. an alert raised by an SLO)!
+    let mut alert_fields = Map::new();
+    alert_fields.insert("title".to_string(), json!("Unrelated SLO Alert"));
+    alert_fields.insert("monitorId".to_string(), Value::Null);
+    model_store.seed_record("Alert", "project", "alert-slo-1", alert_fields, false);
+
+    let (mut engine, store) = engine_with(vec![
+        workflow(
+            "wf-delete-null-id",
+            vec![
+                node("t", "manual", json!({})),
+                node(
+                    "del",
+                    "alert-delete-many",
+                    json!({
+                        "query": "{\"monitorId\": \"{{local.components.t.returnValues.model.monitor._id}}\"}"
+                    }),
+                ),
+            ],
+            vec![edge("t", "out", "del")],
+        ),
+        workflow(
+            "wf-non-text-args",
+            vec![
+                node("t", "manual", json!({})),
+                node(
+                    "js",
+                    "javascript",
+                    json!({
+                        "code": "const x = \"{{local.components.t.returnValues.model.monitor.name}}\"; return x;",
+                        "arguments": "{\"note\": \"{{local.components.t.returnValues.model.monitor.name}}\"}"
+                    }),
+                ),
+                node(
+                    "log1",
+                    "log",
+                    json!({ "value": "Msg: {{local.components.t.returnValues.model.monitor.name}}" }),
+                ),
+            ],
+            vec![edge("t", "out", "js"), edge("js", "success", "log1")],
+        ),
+    ]);
+    engine.model_store = Arc::clone(&model_store) as Arc<dyn ou_workflow::BaseModelStore>;
+
+    // 1. BaseModel delete-many traversing null relation must NOT match {"monitorId": null}
+    //    and MUST fail on error port via assert_ids_are_resolved.
+    let mut req = request("wf-delete-null-id");
+    req.data = json!({ "model": { "monitor": null } });
+    let log = engine.execute(req).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    let del_step = log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "del")
+        .ok_or("missing del step")?;
+    assert_eq!(del_step.execute_port, "error");
+    assert!(
+        log.logs.contains("unresolved reference"),
+        "expected assert_ids_are_resolved error in logs: {}",
+        log.logs
+    );
+    // The seeded alert with monitorId: null must still exist untouched!
+    let remaining = model_store
+        .find_many(
+            "Alert",
+            &RunPrincipal {
+                project_id: "project".to_string(),
+                workflow_id: "wf-delete-null-id".to_string(),
+                ..Default::default()
+            },
+            &Map::new(),
+            10,
+        )
+        .await?;
+    assert_eq!(remaining.len(), 1);
+
+    // 2. Descriptor takes_empty_values matches Node's EmptyValues.ts table:
+    assert!(!engine
+        .registry
+        .get("alert-delete-many")
+        .ok_or("alert-delete-many")?
+        .takes_empty_values("query"));
+    assert!(!engine
+        .registry
+        .get("api-get")
+        .ok_or("api-get")?
+        .takes_empty_values("url"));
+    assert!(engine
+        .registry
+        .get("api-post")
+        .ok_or("api-post")?
+        .takes_empty_values("request-body"));
+    assert!(!engine
+        .registry
+        .get("javascript")
+        .ok_or("javascript")?
+        .takes_empty_values("code"));
+    assert!(engine
+        .registry
+        .get("javascript")
+        .ok_or("javascript")?
+        .takes_empty_values("arguments"));
+    assert!(!engine
+        .registry
+        .get("sleep")
+        .ok_or("sleep")?
+        .takes_empty_values("seconds"));
+    assert!(engine
+        .registry
+        .get("slack-send-message-to-channel")
+        .ok_or("slack")?
+        .takes_empty_values("text"));
+    assert!(!engine
+        .registry
+        .get("slack-send-message-to-channel")
+        .ok_or("slack")?
+        .takes_empty_values("webhook-url"));
+
+    // 3. In wf-non-text-args, `javascript.code` keeps the unresolved `{{...}}` literal
+    //    while `javascript.arguments` (JSON) and `log.value` (Any Type) resolve empty!
+    let mut req2 = request("wf-non-text-args");
+    req2.data = json!({ "model": { "monitor": null } });
+    let log2 = engine.execute(req2).await?;
+    assert_eq!(log2.workflow_status, WorkflowStatus::Success);
+    let kept2 = store.get_log(&log2.id).await?.ok_or("log2 missing")?;
+    let js_step = kept2
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "js")
+        .ok_or("missing js step")?;
+    assert_eq!(
+        js_step.return_values["returnValue"],
+        json!("{{local.components.t.returnValues.model.monitor.name}}")
+    );
+    assert_eq!(js_step.arguments["arguments"], json!({ "note": "" }));
+    let log_step = kept2
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "log1")
+        .ok_or("missing log1 step")?;
+    assert_eq!(log_step.arguments["value"], json!("Msg: "));
     Ok(())
 }
 

@@ -134,8 +134,23 @@ pub struct ComponentDescriptor {
     pub sensitive_argument_ids: Vec<String>,
     /// Return-value field IDs whose values are sensitive and carried via `SensitiveValues`.
     pub sensitive_return_value_ids: Vec<String>,
+    /// Argument IDs that accept empty substitution when a referenced path has no value
+    /// (`takesEmptyValues` in `EmptyValues.ts`: non-table components whose argument input type
+    /// is in `SETTINGS_THAT_TAKE_EMPTY_VALUES`).
+    #[serde(default)]
+    pub empty_value_argument_ids: Vec<String>,
     /// Backing PostgreSQL table name for dynamic BaseModel components.
     pub table_name: Option<String>,
+}
+
+impl ComponentDescriptor {
+    /// Whether `arg_id` on this component resolves empty/null references to blank text
+    /// (`takesEmptyValues` in `EmptyValues.ts`). BaseModel steps (`table_name.is_some()`) and
+    /// non-text/URL/JavaScript/number/ID settings keep unresolved references as literal text so
+    /// database steps stop via `assert_ids_are_resolved` rather than matching `null`.
+    pub fn takes_empty_values(&self, arg_id: &str) -> bool {
+        self.table_name.is_none() && self.empty_value_argument_ids.iter().any(|id| id == arg_id)
+    }
 }
 
 /// Result returned by executing one workflow component.

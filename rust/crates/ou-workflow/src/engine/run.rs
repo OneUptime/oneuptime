@@ -648,11 +648,16 @@ impl<'a> WorkflowRunState<'a> {
         let mut step_warnings: Vec<WorkflowStepTraceWarning> = Vec::new();
         for (arg_id, raw_val) in &node.arguments {
             let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
+            let takes_empty = desc.takes_empty_values(arg_id);
             let rendered = TemplateEngine::render_value(
                 &storage_obj,
                 raw_val,
                 is_json_arg,
-                Some(&mut empty_opts),
+                if takes_empty {
+                    Some(&mut empty_opts)
+                } else {
+                    None
+                },
             );
             // `logUnresolvedReferences`: a reference that went in and came out unchanged
             // was left as literal text, which the run says out loud - in its log and on

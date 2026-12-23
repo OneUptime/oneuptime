@@ -2,6 +2,20 @@
 
 use super::{ComponentCategory, ComponentDescriptor};
 
+/// Argument input types that accept empty-value substitution on non-table components
+/// (`SETTINGS_THAT_TAKE_EMPTY_VALUES` in `packages/Common/Types/Workflow/EmptyValues.ts`).
+const SETTINGS_THAT_TAKE_EMPTY_VALUES: &[&str] = &[
+    "Text",
+    "Long Text",
+    "Markdown",
+    "HTML",
+    "Any Type",
+    "JSON",
+    "List of JSON",
+    "Dictionary of String",
+    "Switch Cases",
+];
+
 struct DescriptorFlags {
     is_trigger: bool,
     is_dry_run_executable: bool,
@@ -21,6 +35,16 @@ fn desc(
     flags: DescriptorFlags,
     fields: DescriptorFields<'_>,
 ) -> ComponentDescriptor {
+    let empty_value_argument_ids = crate::builder::catalog::component(id)
+        .map(|component| {
+            component
+                .arguments
+                .iter()
+                .filter(|arg| SETTINGS_THAT_TAKE_EMPTY_VALUES.contains(&arg.input_type.as_str()))
+                .map(|arg| arg.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     ComponentDescriptor {
         id: id.to_string(),
         title: title.to_string(),
@@ -39,6 +63,7 @@ fn desc(
             .iter()
             .map(|s| (*s).to_string())
             .collect(),
+        empty_value_argument_ids,
         table_name: None,
     }
 }

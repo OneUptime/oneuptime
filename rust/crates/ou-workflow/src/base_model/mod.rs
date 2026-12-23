@@ -336,9 +336,9 @@ fn is_object_id_column(table: Table, key: &str) -> bool {
     }
     table.descriptor.columns().iter().any(|col| {
         col.name == key
-            && col
-                .column_type
-                .is_some_and(|t| t.eq_ignore_ascii_case("ObjectID"))
+            && (col.column_type.is_some_and(|t| {
+                t.eq_ignore_ascii_case("Object ID") || t.eq_ignore_ascii_case("ObjectID")
+            }) || col.sql_type.eq_ignore_ascii_case("uuid"))
     })
 }
 
@@ -939,6 +939,7 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
             json_argument_ids: json_args.iter().map(|s| (*s).to_string()).collect(),
             sensitive_argument_ids: Vec::new(),
             sensitive_return_value_ids: Vec::new(),
+            empty_value_argument_ids: Vec::new(),
             table_name: Some(table.table_name.to_string()),
         });
     };
