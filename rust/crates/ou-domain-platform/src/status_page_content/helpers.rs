@@ -468,7 +468,49 @@ pub(super) struct MaintenanceStateGroups {
     pub(super) started_ids: Vec<Uuid>,
 }
 
+pub(super) fn classify_maintenance_state_flags(
+    is_sched: bool,
+    is_ongoing: bool,
+    is_ended: bool,
+    ord: Option<f64>,
+    scheduled_order: Option<f64>,
+    ongoing_order: Option<f64>,
+    ended_order: Option<f64>,
+) -> (bool, bool, bool) {
+    // A4-T3-05 (`ScheduledMaintenanceStart.ts:39-44,375-408`): custom states before `Scheduled`
+    // (draft / approval) are NOT waiting-to-start; only `Scheduled` itself and custom states
+    // placed strictly after `Scheduled` and before `Ongoing` wait for the clock.
+    let is_waiting = is_sched
+        || (!is_ongoing
+            && !is_ended
+            && match (ord, scheduled_order, ongoing_order) {
+                (Some(o), Some(sc), Some(og)) => o > sc && o < og,
+                (Some(o), Some(sc), None) => o > sc,
+                _ => false,
+            });
+    let is_in_prog = is_ongoing
+        || (!is_sched
+            && !is_ended
+            && match (ord, ongoing_order, ended_order) {
+                (Some(o), Some(og), Some(en)) => o >= og && o < en,
+                (Some(o), Some(og), None) => o >= og,
+                _ => false,
+            });
+    let is_started = is_ongoing
+        || is_ended
+        || match (ord, ongoing_order) {
+            (Some(o), Some(og)) => o >= og,
+            _ => false,
+        };
+    (is_waiting, is_in_prog, is_started)
+}
+
 pub(super) fn classify_maintenance_states(states: &[NodeRow]) -> MaintenanceStateGroups {
+    let scheduled_order = states
+        .iter()
+        .filter(|s| flag(s, "isScheduledState"))
+        .filter_map(|s| number(s, "order"))
+        .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
     let ongoing_order = states
         .iter()
         .filter(|s| flag(s, "isOngoingState"))
@@ -476,7 +518,9 @@ pub(super) fn classify_maintenance_states(states: &[NodeRow]) -> MaintenanceStat
         .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
     let ended_order = states
         .iter()
-        .filter(|s| flag(s, "isEndedState") || flag(s, "isResolvedState"))
+        .filter(|s| {
+            flag(s, "isEndedState") || flag(s, "isResolvedState") || flag(s, "isCompletedState")
+        })
         .filter_map(|s| number(s, "order"))
         .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
 
@@ -490,30 +534,20 @@ pub(super) fn classify_maintenance_states(states: &[NodeRow]) -> MaintenanceStat
         };
         let is_sched = flag(state, "isScheduledState");
         let is_ongoing = flag(state, "isOngoingState");
-        let is_ended = flag(state, "isEndedState") || flag(state, "isResolvedState");
+        let is_ended = flag(state, "isEndedState")
+            || flag(state, "isResolvedState")
+            || flag(state, "isCompletedState");
         let ord = number(state, "order");
 
-        let is_waiting = is_sched
-            || (!is_ongoing
-                && !is_ended
-                && match (ord, ongoing_order) {
-                    (Some(o), Some(og)) => o < og,
-                    _ => false,
-                });
-        let is_in_prog = is_ongoing
-            || (!is_sched
-                && !is_ended
-                && match (ord, ongoing_order, ended_order) {
-                    (Some(o), Some(og), Some(en)) => o >= og && o < en,
-                    (Some(o), Some(og), None) => o >= og,
-                    _ => false,
-                });
-        let is_started = is_ongoing
-            || is_ended
-            || match (ord, ongoing_order) {
-                (Some(o), Some(og)) => o >= og,
-                _ => false,
-            };
+        let (is_waiting, is_in_prog, is_started) = classify_maintenance_state_flags(
+            is_sched,
+            is_ongoing,
+            is_ended,
+            ord,
+            scheduled_order,
+            ongoing_order,
+            ended_order,
+        );
 
         if is_waiting {
             waiting_ids.push(sid);
@@ -958,24 +992,19 @@ pub(super) fn aggregate_monitor_statuses<'a>(
     Some(downgraded)
 }
 
-pub(super) fn compute_overall_status_for_page<'a>(
+/// Computes the aggregated `MonitorStatus` for every `StatusPageGroup` on a page
+/// (`StatusPageGroupStatusAggregationUtil.computeGroupStatuses`, `A4-T3-03`).
+pub(super) fn compute_group_statuses_for_page<'a>(
     resource_groups: &'a [NodeRow],
     resources: &'a [NodeRow],
     monitor_statuses: &'a [NodeRow],
     status_by_id: &HashMap<Uuid, &'a NodeRow>,
     group_current_status_uuid: &HashMap<Uuid, Uuid>,
     not_monitored_set: &HashSet<&str>,
-) -> Option<&'a NodeRow> {
-    // When every resource on the page is unmonitored, overall status is null (not Operational).
-    if !resources.is_empty()
-        && resources
-            .iter()
-            .all(|res| not_monitored_set.contains(text(res, "_id")))
-    {
-        return None;
-    }
-    if monitor_statuses.is_empty() {
-        return None;
+) -> HashMap<Uuid, Option<&'a NodeRow>> {
+    let mut memo: HashMap<Uuid, Option<&'a NodeRow>> = HashMap::new();
+    if monitor_statuses.is_empty() || resource_groups.is_empty() {
+        return memo;
     }
 
     let index_by_id: HashMap<Uuid, usize> = monitor_statuses
@@ -990,16 +1019,16 @@ pub(super) fn compute_overall_status_for_page<'a>(
         .collect();
 
     let mut children_by_parent: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    let mut root_group_ids: Vec<Uuid> = Vec::new();
+    let mut all_group_ids: Vec<Uuid> = Vec::with_capacity(resource_groups.len());
     for g in resource_groups {
         let Some(gid) = id(g, "_id") else {
             continue;
         };
-        match id(g, "parentStatusPageGroupId") {
-            Some(pid) if pid != gid && group_by_id.contains_key(&pid) => {
+        all_group_ids.push(gid);
+        if let Some(pid) = id(g, "parentStatusPageGroupId") {
+            if pid != gid && group_by_id.contains_key(&pid) {
                 children_by_parent.entry(pid).or_default().push(gid);
             }
-            _ => root_group_ids.push(gid),
         }
     }
 
@@ -1014,8 +1043,6 @@ pub(super) fn compute_overall_status_for_page<'a>(
     };
 
     let mut direct_by_group: HashMap<Uuid, Vec<&'a NodeRow>> = HashMap::new();
-    let mut top_level_statuses: Vec<&'a NodeRow> = Vec::new();
-
     for res in resources {
         if not_monitored_set.contains(text(res, "_id")) {
             continue;
@@ -1023,11 +1050,10 @@ pub(super) fn compute_overall_status_for_page<'a>(
         let Some(status) = resolve_res_status(res) else {
             continue;
         };
-        match id(res, "statusPageGroupId") {
-            Some(gid) if group_by_id.contains_key(&gid) => {
+        if let Some(gid) = id(res, "statusPageGroupId") {
+            if group_by_id.contains_key(&gid) {
                 direct_by_group.entry(gid).or_default().push(status);
             }
-            _ => top_level_statuses.push(status),
         }
     }
 
@@ -1088,10 +1114,89 @@ pub(super) fn compute_overall_status_for_page<'a>(
         monitor_statuses,
         index_by_id: &index_by_id,
     };
-    let mut memo: HashMap<Uuid, Option<&'a NodeRow>> = HashMap::new();
     let mut visiting: HashSet<Uuid> = HashSet::new();
+    for gid in all_group_ids {
+        let _ = compute_group(gid, &eval_ctx, &mut memo, &mut visiting);
+    }
+    memo
+}
+
+pub(super) fn compute_overall_status_for_page<'a>(
+    resource_groups: &'a [NodeRow],
+    resources: &'a [NodeRow],
+    monitor_statuses: &'a [NodeRow],
+    status_by_id: &HashMap<Uuid, &'a NodeRow>,
+    group_current_status_uuid: &HashMap<Uuid, Uuid>,
+    not_monitored_set: &HashSet<&str>,
+) -> Option<&'a NodeRow> {
+    // When every resource on the page is unmonitored, overall status is null (not Operational).
+    if !resources.is_empty()
+        && resources
+            .iter()
+            .all(|res| not_monitored_set.contains(text(res, "_id")))
+    {
+        return None;
+    }
+    if monitor_statuses.is_empty() {
+        return None;
+    }
+
+    let index_by_id: HashMap<Uuid, usize> = monitor_statuses
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| id(s, "_id").map(|sid| (sid, idx)))
+        .collect();
+
+    let group_by_id: HashSet<Uuid> = resource_groups
+        .iter()
+        .filter_map(|g| id(g, "_id"))
+        .collect();
+
+    let mut root_group_ids: Vec<Uuid> = Vec::new();
+    for g in resource_groups {
+        let Some(gid) = id(g, "_id") else {
+            continue;
+        };
+        match id(g, "parentStatusPageGroupId") {
+            Some(pid) if pid != gid && group_by_id.contains(&pid) => {}
+            _ => root_group_ids.push(gid),
+        }
+    }
+
+    let resolve_res_status = |res: &NodeRow| -> Option<&'a NodeRow> {
+        let sid = related(res, "monitor")
+            .and_then(|mon| id(mon, "currentMonitorStatusId"))
+            .or_else(|| {
+                id(res, "monitorGroupId")
+                    .and_then(|gid| group_current_status_uuid.get(&gid).copied())
+            })?;
+        status_by_id.get(&sid).copied()
+    };
+
+    let mut top_level_statuses: Vec<&'a NodeRow> = Vec::new();
+    for res in resources {
+        if not_monitored_set.contains(text(res, "_id")) {
+            continue;
+        }
+        let Some(status) = resolve_res_status(res) else {
+            continue;
+        };
+        match id(res, "statusPageGroupId") {
+            Some(gid) if group_by_id.contains(&gid) => {}
+            _ => top_level_statuses.push(status),
+        }
+    }
+
+    let group_statuses = compute_group_statuses_for_page(
+        resource_groups,
+        resources,
+        monitor_statuses,
+        status_by_id,
+        group_current_status_uuid,
+        not_monitored_set,
+    );
     for root_gid in root_group_ids {
-        if let Some(group_status) = compute_group(root_gid, &eval_ctx, &mut memo, &mut visiting) {
+        if let Some(Some(group_status)) = group_statuses.get(&root_gid) {
             top_level_statuses.push(group_status);
         }
     }
@@ -1287,34 +1392,49 @@ mod tests {
             let _ = shows_related_incidents_on_episodes(&row);
         }
 
-        // classify_maintenance_states with order-inferred waiting, in-progress (with & without ended), and invalid ID
+        // classify_maintenance_states with pre-Scheduled draft exclusion (A4-T3-05),
+        // Scheduled + post-Scheduled waiting, in-progress (with & without ended), and invalid ID
         let mut s_bad = NodeRow::new();
         s_bad.insert("order".into(), json!(1));
-        let mut s_pre = NodeRow::new();
-        s_pre.insert("_id".into(), json!(Uuid::new_v4().to_string()));
-        s_pre.insert("order".into(), json!(1));
+        let mut s_draft = NodeRow::new();
+        s_draft.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        s_draft.insert("order".into(), json!(0));
+        let mut s_sched = NodeRow::new();
+        s_sched.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        s_sched.insert("order".into(), json!(1));
+        s_sched.insert("isScheduledState".into(), json!(true));
+        let mut s_confirmed = NodeRow::new();
+        s_confirmed.insert("_id".into(), json!(Uuid::new_v4().to_string()));
+        s_confirmed.insert("order".into(), json!(2));
         let mut s_ong = NodeRow::new();
         s_ong.insert("_id".into(), json!(Uuid::new_v4().to_string()));
-        s_ong.insert("order".into(), json!(2));
+        s_ong.insert("order".into(), json!(3));
         s_ong.insert("isOngoingState".into(), json!(true));
         let mut s_mid = NodeRow::new();
         s_mid.insert("_id".into(), json!(Uuid::new_v4().to_string()));
-        s_mid.insert("order".into(), json!(3));
+        s_mid.insert("order".into(), json!(4));
         let mut s_end = NodeRow::new();
         s_end.insert("_id".into(), json!(Uuid::new_v4().to_string()));
-        s_end.insert("order".into(), json!(4));
+        s_end.insert("order".into(), json!(5));
         s_end.insert("isEndedState".into(), json!(true));
 
         let with_end = classify_maintenance_states(&[
             s_bad.clone(),
-            s_pre.clone(),
+            s_draft.clone(),
+            s_sched.clone(),
+            s_confirmed.clone(),
             s_ong.clone(),
             s_mid.clone(),
             s_end,
         ]);
-        assert_eq!(with_end.waiting_ids.len(), 1);
+        // Only Scheduled + Confirmed wait; pre-Scheduled draft is excluded (A4-T3-05).
+        assert_eq!(with_end.waiting_ids.len(), 2);
         assert_eq!(with_end.in_progress_ids.len(), 2);
-        let without_end = classify_maintenance_states(&[s_pre, s_ong, s_mid]);
+        let without_sched = classify_maintenance_states(&[s_draft, s_ong.clone(), s_mid.clone()]);
+        assert_eq!(without_sched.waiting_ids.len(), 0);
+        assert_eq!(without_sched.in_progress_ids.len(), 2);
+        let without_end = classify_maintenance_states(&[s_sched, s_confirmed, s_ong, s_mid]);
+        assert_eq!(without_end.waiting_ids.len(), 2);
         assert_eq!(without_end.in_progress_ids.len(), 2);
 
         // is_monitor_not_monitored_yet archived / disabled early return

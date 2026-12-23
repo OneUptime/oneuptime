@@ -670,3 +670,166 @@ async fn domain_lookup_failure_fails_closed_but_serves_safe_master_page() -> Tes
     }
     Ok(())
 }
+
+#[derive(Debug)]
+struct StaticEnterpriseFeatures {
+    active_feature: &'static str,
+}
+
+impl ou_db_pg::enterprise_features::EnterpriseFeatures for StaticEnterpriseFeatures {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == self.active_feature
+    }
+}
+
+#[tokio::test]
+async fn a4_t3_06_07_08_overview_get_ignores_body_tz_seo_contract_and_enterprise_branding_gate(
+) -> TestResult {
+    // 1. A4-T3-07: GET /status-page/seo emits `enableSearchEngineIndexing` and only public
+    //    `pageDescription` (never falling back to internal team `description`).
+    let (state, store) = common::platform_parts();
+    let project_id = Uuid::new_v4().to_string();
+    let page_no_public_desc = Uuid::new_v4().to_string();
+    store.seed_status_page(ou_domain_platform::state::StatusPageRecord {
+        id: page_no_public_desc.clone(),
+        project_id: project_id.clone(),
+        name: "Acme Core".to_string(),
+        page_title: Some("Acme Status".to_string()),
+        description: "INTERNAL ONLY TEAM NOTES".to_string(),
+        page_description: None,
+        is_public: true,
+        is_search_engine_indexing_enabled: false,
+        ..ou_domain_platform::state::StatusPageRecord::default()
+    });
+    let mut mp = sample_master_page(&project_id);
+    mp.hide_powered_by_oneuptime_branding = true;
+    let mp_id = mp.id.clone();
+    store.seed_status_page_master_page(mp);
+
+    // Default state uses CommunityEditionFeatures: hidePoweredByOneUptimeBranding MUST be false (A4-T3-08).
+    let community_router = common::router(Arc::new(state));
+    let seo_resp = send(
+        &community_router,
+        Method::GET,
+        &format!("/api/status-page/seo/{page_no_public_desc}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(seo_resp.status, StatusCode::OK);
+    let seo_json = seo_resp.json()?;
+    assert_eq!(seo_json["enableSearchEngineIndexing"], json!(false));
+    assert!(
+        seo_json.get("isSearchEngineIndexingEnabled").is_none(),
+        "must emit enableSearchEngineIndexing, not legacy typo key"
+    );
+    assert!(
+        seo_json["description"].is_null(),
+        "must not leak internal StatusPage.description when pageDescription is unset: {seo_json}"
+    );
+
+    let mp_comm = send(
+        &community_router,
+        Method::GET,
+        &format!("/api/status-page/master-page/{mp_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(mp_comm.status, StatusCode::OK);
+    assert_eq!(
+        mp_comm.json()?["statusPage"]["hidePoweredByOneUptimeBranding"],
+        json!(false),
+        "Community Edition must not hide Powered by OneUptime branding on read"
+    );
+
+    // With Enterprise `status-page-branding` active, hidePoweredByOneUptimeBranding takes effect (A4-T3-08).
+    let (ent_state, ent_store) = common::platform_parts();
+    let mut mp2 = sample_master_page(&project_id);
+    mp2.hide_powered_by_oneuptime_branding = true;
+    let mp2_id = mp2.id.clone();
+    ent_store.seed_status_page_master_page(mp2);
+    let ent_state = ent_state.with_enterprise_features(Arc::new(StaticEnterpriseFeatures {
+        active_feature: "status-page-branding",
+    }));
+    let ent_router = common::router(Arc::new(ent_state));
+    let mp_ent = send(
+        &ent_router,
+        Method::GET,
+        &format!("/api/status-page/master-page/{mp2_id}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(mp_ent.status, StatusCode::OK);
+    assert_eq!(
+        mp_ent.json()?["statusPage"]["hidePoweredByOneUptimeBranding"],
+        json!(true)
+    );
+
+    // 2. A4-T3-06: GET /status-page/overview ignores JSON body timezone (only honors query param),
+    //    preventing CDN cache poisoning by body on GET.
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pg_proj = Uuid::new_v4();
+    let pg_page = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'A4T306 Proj', $2, NOW(), NOW(), 1)"#,
+    )
+    .bind(pg_proj)
+    .bind(format!("a4t306-{}", pg_proj.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (
+               "_id", "projectId", "name", "slug", "isPublicStatusPage",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'A4T306 Page', $3, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(pg_page)
+    .bind(pg_proj)
+    .bind(format!("sp-a4t306-{}", pg_page.simple()))
+    .execute(&pool)
+    .await?;
+    let pg_cfg = ou_domain_platform::state::PlatformConfig::default();
+    let pg_store = Arc::new(ou_domain_platform::pg_store::PgPlatformStore::new(
+        pool.clone(),
+        &pg_cfg,
+    ));
+    let mut pg_state = ou_domain_platform::state::PlatformDomainState::in_memory();
+    pg_state.config = pg_cfg;
+    pg_state.store = pg_store;
+    let pg_router = common::router(Arc::new(pg_state));
+    let get_with_body_tz = send_json(
+        &pg_router,
+        Method::GET,
+        &format!("/api/status-page/overview/{pg_page}"),
+        &[],
+        &json!({ "timezone": "Asia/Tokyo" }),
+    )
+    .await?;
+    assert_eq!(get_with_body_tz.status, StatusCode::OK);
+    let get_tz = get_with_body_tz.json()?["uptimeDailyAggregate"]["timezone"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert_ne!(
+        get_tz, "Asia/Tokyo",
+        "GET /status-page/overview must ignore JSON request body timezone"
+    );
+
+    let post_with_body_tz = send_json(
+        &pg_router,
+        Method::POST,
+        &format!("/api/status-page/overview/{pg_page}"),
+        &[],
+        &json!({ "timezone": "Asia/Tokyo" }),
+    )
+    .await?;
+    assert_eq!(post_with_body_tz.status, StatusCode::OK);
+    assert_eq!(
+        post_with_body_tz.json()?["uptimeDailyAggregate"]["timezone"],
+        json!("Asia/Tokyo")
+    );
+    Ok(())
+}

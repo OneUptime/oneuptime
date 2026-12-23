@@ -1,6 +1,6 @@
 use super::*;
 use crate::file_response::attachment_response;
-use crate::node_rows::{flag, id, ContentRead, Filter, NEWEST_FIRST};
+use crate::node_rows::{flag, id, ContentRead, Filter, NodeRow, NEWEST_FIRST};
 use crate::state::PlatformDomainState;
 use crate::status_page_uptime::{compute_uptime_history, UptimeHistoryQuery};
 use crate::status_pages_forms::{attachment_not_found, is_uuid, resolve_readable_status_page};
@@ -142,6 +142,156 @@ pub(super) fn affected_resource_ids_for_monitors(
     out
 }
 
+struct SummaryMaintenances {
+    ongoing: Vec<Value>,
+    upcoming: Vec<Value>,
+    under_maintenance_resource_ids: HashSet<String>,
+}
+
+fn partition_summary_maintenances(
+    overview: &Value,
+    shown_resources: &[&Value],
+    monitors_in_group: &HashMap<String, Vec<String>>,
+) -> SummaryMaintenances {
+    let maint_states_raw = overview
+        .get("scheduledMaintenanceStates")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let maint_states_by_id: HashMap<String, &Value> = maint_states_raw
+        .iter()
+        .filter_map(|s| extract_id_string(s.get("_id")).map(|sid| (sid, s)))
+        .collect();
+    // A4-T3-04 & A4-T3-05: order-based classification matching `ScheduledMaintenanceStartUtil`
+    // (excludes pre-Scheduled draft/approval states and classifies custom Ongoing..Ended states
+    // as in-progress, Scheduled..Ongoing as upcoming, and >= Ended as over).
+    let scheduled_order = maint_states_raw
+        .iter()
+        .filter(|s| s.get("isScheduledState").and_then(Value::as_bool) == Some(true))
+        .filter_map(|s| s.get("order").and_then(Value::as_f64))
+        .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
+    let ongoing_order = maint_states_raw
+        .iter()
+        .filter(|s| s.get("isOngoingState").and_then(Value::as_bool) == Some(true))
+        .filter_map(|s| s.get("order").and_then(Value::as_f64))
+        .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
+    let ended_order = maint_states_raw
+        .iter()
+        .filter(|s| {
+            s.get("isEndedState").and_then(Value::as_bool) == Some(true)
+                || s.get("isResolvedState").and_then(Value::as_bool) == Some(true)
+                || s.get("isCompletedState").and_then(Value::as_bool) == Some(true)
+        })
+        .filter_map(|s| s.get("order").and_then(Value::as_f64))
+        .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
+
+    let mut ongoing = Vec::new();
+    let mut upcoming = Vec::new();
+    let mut under_maintenance_resource_ids: HashSet<String> = HashSet::new();
+
+    for ev in overview
+        .get("scheduledMaintenanceEvents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(ev_id) = extract_id_string(ev.get("_id")) else {
+            continue;
+        };
+        let state_id =
+            extract_id_string(ev.get("currentScheduledMaintenanceStateId")).or_else(|| {
+                ev.get("currentScheduledMaintenanceState")
+                    .and_then(|s| extract_id_string(s.get("_id")))
+            });
+        let state_row = state_id
+            .as_deref()
+            .and_then(|sid| maint_states_by_id.get(sid))
+            .copied()
+            .or_else(|| ev.get("currentScheduledMaintenanceState"));
+        let Some(state_row) = state_row else {
+            continue;
+        };
+        let is_sched = state_row
+            .get("isScheduledState")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_ongoing_flag = state_row
+            .get("isOngoingState")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let is_ended_flag = state_row
+            .get("isEndedState")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || state_row
+                .get("isResolvedState")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            || state_row
+                .get("isCompletedState")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let ord = state_row.get("order").and_then(Value::as_f64);
+        let (is_waiting, is_in_prog, _is_started) = classify_maintenance_state_flags(
+            is_sched,
+            is_ongoing_flag,
+            is_ended_flag,
+            ord,
+            scheduled_order,
+            ongoing_order,
+            ended_order,
+        );
+        if !is_in_prog && !is_waiting {
+            continue;
+        }
+        let state_name = state_row
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                ev.get("currentScheduledMaintenanceState")
+                    .and_then(|s| s.get("name").and_then(Value::as_str))
+            })
+            .map(ToString::to_string);
+        let ev_monitors: HashSet<String> = ev
+            .get("monitors")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        extract_id_string(m.get("_id")).or_else(|| extract_id_string(Some(m)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let affected =
+            affected_resource_ids_for_monitors(&ev_monitors, shown_resources, monitors_in_group);
+        if is_in_prog {
+            for rid in &affected {
+                under_maintenance_resource_ids.insert(rid.clone());
+            }
+        }
+        let entry = json!({
+            "id": ev_id,
+            "title": ev.get("title").and_then(Value::as_str).unwrap_or(""),
+            "startsAt": extract_datetime_string(ev.get("startsAt")),
+            "endsAt": extract_datetime_string(ev.get("endsAt")),
+            "state": state_name,
+            "affectedResourceIds": affected,
+        });
+        if is_in_prog {
+            ongoing.push(entry);
+        } else {
+            upcoming.push(entry);
+        }
+    }
+
+    SummaryMaintenances {
+        ongoing,
+        upcoming,
+        under_maintenance_resource_ids,
+    }
+}
+
 /// Cuts down a full `shown_overview` payload into Node's documented `StatusPageSummary`
 /// shape (`StatusPageSummaryBuilder.fromOverview` + `StatusPageSummaryUtil.toJSON`).
 pub fn build_status_page_summary_from_overview(overview: &Value) -> Value {
@@ -217,89 +367,11 @@ pub fn build_status_page_summary_from_overview(overview: &Value) -> Value {
         })
         .collect();
 
-    let maint_states_by_id: HashMap<String, &Value> = overview
-        .get("scheduledMaintenanceStates")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|s| extract_id_string(s.get("_id")).map(|sid| (sid, s)))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut ongoing_maint = Vec::new();
-    let mut upcoming_maint = Vec::new();
-    let mut under_maintenance_resource_ids: HashSet<String> = HashSet::new();
-
-    for ev in overview
-        .get("scheduledMaintenanceEvents")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(ev_id) = extract_id_string(ev.get("_id")) else {
-            continue;
-        };
-        let state_id =
-            extract_id_string(ev.get("currentScheduledMaintenanceStateId")).or_else(|| {
-                ev.get("currentScheduledMaintenanceState")
-                    .and_then(|s| extract_id_string(s.get("_id")))
-            });
-        let state_row = state_id
-            .as_deref()
-            .and_then(|sid| maint_states_by_id.get(sid))
-            .copied();
-        let is_resolved = state_row
-            .and_then(|s| s.get("isResolvedState").and_then(Value::as_bool))
-            .unwrap_or(false)
-            || state_row
-                .and_then(|s| s.get("isEndedState").and_then(Value::as_bool))
-                .unwrap_or(false);
-        if is_resolved {
-            continue;
-        }
-        let is_ongoing = state_row
-            .and_then(|s| s.get("isOngoingState").and_then(Value::as_bool))
-            .unwrap_or(false);
-        let state_name = state_row
-            .and_then(|s| s.get("name").and_then(Value::as_str))
-            .or_else(|| {
-                ev.get("currentScheduledMaintenanceState")
-                    .and_then(|s| s.get("name").and_then(Value::as_str))
-            })
-            .map(ToString::to_string);
-        let ev_monitors: HashSet<String> = ev
-            .get("monitors")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| {
-                        extract_id_string(m.get("_id")).or_else(|| extract_id_string(Some(m)))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let affected =
-            affected_resource_ids_for_monitors(&ev_monitors, &shown_resources, &monitors_in_group);
-        if is_ongoing {
-            for rid in &affected {
-                under_maintenance_resource_ids.insert(rid.clone());
-            }
-        }
-        let entry = json!({
-            "id": ev_id,
-            "title": ev.get("title").and_then(Value::as_str).unwrap_or(""),
-            "startsAt": extract_datetime_string(ev.get("startsAt")),
-            "endsAt": extract_datetime_string(ev.get("endsAt")),
-            "state": state_name,
-            "affectedResourceIds": affected,
-        });
-        if is_ongoing {
-            ongoing_maint.push(entry);
-        } else {
-            upcoming_maint.push(entry);
-        }
-    }
+    let SummaryMaintenances {
+        ongoing: ongoing_maint,
+        upcoming: upcoming_maint,
+        under_maintenance_resource_ids,
+    } = partition_summary_maintenances(overview, &shown_resources, &monitors_in_group);
 
     let summary_resources: Vec<Value> = shown_resources
         .iter()
@@ -361,8 +433,10 @@ pub fn build_status_page_summary_from_overview(overview: &Value) -> Value {
     let incident_list_mode = overview
         .get("incidentListMode")
         .and_then(Value::as_str)
-        .unwrap_or("incidents");
-    let source_list = if incident_list_mode == "episodes" {
+        .unwrap_or("IncidentsOnly");
+    // A4-T3-04 (`StatusPageSummaryBuilder.ts:192`): `incidentListMode` uses PascalCase
+    // `EpisodesOnly` emitted by `helpers::incident_list_mode`.
+    let source_list = if incident_list_mode == "EpisodesOnly" {
         overview.get("activeEpisodes").and_then(Value::as_array)
     } else {
         overview.get("activeIncidents").and_then(Value::as_array)
@@ -619,60 +693,117 @@ async fn measure_window_uptime_percentages(
         )
         .await?;
 
-        if let Some(monitors) = hist
-            .uptime_daily_aggregate
-            .get("monitors")
-            .and_then(Value::as_array)
-        {
-            for m in monitors {
-                let Some(mid) = m.get("monitorId").and_then(Value::as_str) else {
-                    continue;
-                };
-                let (mut total_s, mut down_s) = (0.0f64, 0.0f64);
-                for day in m
-                    .get("days")
+        extract_uptime_percentages_from_history(
+            &hist.uptime_daily_aggregate,
+            &hist.monitor_group_merged_downtime,
+            &downtime_status_ids,
+            &mut monitor_uptime_pct,
+            &mut group_uptime_pct,
+        );
+    }
+
+    Ok((monitor_uptime_pct, group_uptime_pct))
+}
+
+/// Extracts per-monitor and per-monitor-group uptime percentages from `compute_uptime_history`'s
+/// `buckets`/`coveredSeconds`/`statusDurations` payload (`A4-T3-03`). Leaves monitors/groups with
+/// `coveredSeconds <= 0` absent so the response emits `null` rather than a fabricated `100.0%`.
+fn extract_uptime_percentages_from_history(
+    uptime_daily_aggregate: &Value,
+    monitor_group_merged_downtime: &Value,
+    downtime_status_ids: &HashSet<Uuid>,
+    monitor_uptime_pct: &mut HashMap<String, f64>,
+    group_uptime_pct: &mut HashMap<String, f64>,
+) {
+    let downtime_id_strings: HashSet<String> = downtime_status_ids
+        .iter()
+        .map(|u| u.to_string().to_ascii_lowercase())
+        .collect();
+
+    if let Some(monitors) = uptime_daily_aggregate
+        .get("monitors")
+        .and_then(Value::as_array)
+    {
+        for m in monitors {
+            let Some(mid) = m.get("monitorId").and_then(Value::as_str) else {
+                continue;
+            };
+            let (mut covered_s, mut down_s) = (0.0f64, 0.0f64);
+            for bucket in m
+                .get("buckets")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                covered_s += bucket
+                    .get("coveredSeconds")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                for dur in bucket
+                    .get("statusDurations")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
                 {
-                    total_s += day
-                        .get("totalSeconds")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    down_s += day
-                        .get("downtimeSeconds")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
+                    let Some(sid) = dur.get("monitorStatusId").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if downtime_id_strings.contains(&sid.to_ascii_lowercase()) {
+                        down_s += dur.get("seconds").and_then(Value::as_f64).unwrap_or(0.0);
+                    }
                 }
-                let pct = if total_s > 0.0 {
-                    ((total_s - down_s) / total_s) * 100.0
-                } else {
-                    100.0
-                };
+            }
+            if covered_s > 0.0 {
+                let pct = ((covered_s - down_s) / covered_s) * 100.0;
                 monitor_uptime_pct.insert(mid.to_string(), pct.clamp(0.0, 100.0));
             }
         }
-        if let Some(merged) = hist.monitor_group_merged_downtime.as_object() {
-            for (gid, totals) in merged {
-                let total_s = totals
-                    .get("totalSeconds")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let down_s = totals
-                    .get("downtimeSeconds")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let pct = if total_s > 0.0 {
-                    ((total_s - down_s) / total_s) * 100.0
-                } else {
-                    100.0
-                };
+    }
+    if let Some(merged) = monitor_group_merged_downtime.as_object() {
+        for (gid, totals) in merged {
+            let covered_s = totals
+                .get("coveredSeconds")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let down_s = totals
+                .get("downtimeSeconds")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if covered_s > 0.0 {
+                let pct = ((covered_s - down_s) / covered_s) * 100.0;
                 group_uptime_pct.insert(gid.clone(), pct.clamp(0.0, 100.0));
             }
         }
     }
+}
 
-    Ok((monitor_uptime_pct, group_uptime_pct))
+fn default_operational_monitor_status_json() -> Value {
+    json!({
+        "name": "Operational",
+        "color": { "_type": "Color", "value": "#2ab57d" },
+        "isOperationalState": true,
+    })
+}
+
+fn collect_group_and_descendants(
+    root_gid: &str,
+    children_by_parent: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut visited = HashSet::new();
+    let mut ordered = Vec::new();
+    let mut stack = vec![root_gid.to_string()];
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        ordered.push(cur.clone());
+        if let Some(children) = children_by_parent.get(&cur) {
+            for child in children.iter().rev() {
+                stack.push(child.clone());
+            }
+        }
+    }
+    ordered
 }
 
 fn build_resource_uptime_entry(
@@ -745,9 +876,12 @@ fn build_resource_uptime_entry(
                 mg_id
                     .as_deref()
                     .and_then(|gid| group_uptime_pct.get(gid).copied())
-            })
-            .unwrap_or(100.0);
-        json!(round_uptime_precision(raw_pct, precision))
+            });
+        // A4-T3-03 (`StatusPageAPI.ts:2650`): zero covered seconds yields `null`, never `100.0`.
+        match raw_pct {
+            Some(pct) => json!(round_uptime_precision(pct, precision)),
+            None => Value::Null,
+        }
     } else {
         Value::Null
     };
@@ -760,18 +894,13 @@ fn build_resource_uptime_entry(
     }))
 }
 
-/// `POST /status-page/uptime/:statusPageId` (PostgreSQL full per-resource and
-/// per-group uptime payload over `[start_date, end_date]`).
-pub(crate) async fn uptime(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    status_page_id: &str,
+fn build_uptime_payload_from_overview(
+    overview_payload: &Value,
+    monitor_uptime_pct: &HashMap<String, f64>,
+    group_uptime_pct: &HashMap<String, f64>,
     start_date: DateTime<Utc>,
     end_date: DateTime<Utc>,
-) -> Result<Value, PlatformError> {
-    let page = readable_page(state, headers, status_page_id).await?;
-    let overview_payload = shown_overview(state, page.id, None).await?;
-
+) -> Value {
     let monitor_statuses = overview_payload
         .get("monitorStatuses")
         .and_then(Value::as_array)
@@ -811,24 +940,14 @@ pub(crate) async fn uptime(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
-    let (monitor_uptime_pct, group_uptime_pct) = measure_window_uptime_percentages(
-        state,
-        &overview_payload,
-        monitor_statuses,
-        all_resources,
-        start_date,
-        end_date,
-    )
-    .await?;
-
     let build_resource_uptime = |res: &Value| {
         build_resource_uptime_entry(
             res,
             &not_monitored,
             &group_current_statuses,
             &status_by_id,
-            &monitor_uptime_pct,
-            &group_uptime_pct,
+            monitor_uptime_pct,
+            group_uptime_pct,
         )
     };
 
@@ -838,11 +957,24 @@ pub(crate) async fn uptime(
         .filter_map(build_resource_uptime)
         .collect();
 
-    let mut group_uptimes = Vec::new();
+    // Build parent -> children index and per-group direct resource uptimes for recursive rollups (`A4-T3-03`).
+    let mut direct_resources_by_group: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut group_id_set: HashSet<String> = HashSet::new();
+    for g in resource_groups {
+        if let Some(gid) = extract_id_string(g.get("_id")) {
+            group_id_set.insert(gid);
+        }
+    }
+    let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
     for g in resource_groups {
         let Some(gid) = extract_id_string(g.get("_id")) else {
             continue;
         };
+        if let Some(pid) = extract_id_string(g.get("parentStatusPageGroupId")) {
+            if pid != gid && group_id_set.contains(&pid) {
+                children_by_parent.entry(pid).or_default().push(gid.clone());
+            }
+        }
         let g_resources: Vec<Value> = all_resources
             .iter()
             .filter(|r| {
@@ -850,7 +982,57 @@ pub(crate) async fn uptime(
             })
             .filter_map(build_resource_uptime)
             .collect();
-        let pcts: Vec<f64> = g_resources
+        direct_resources_by_group.insert(gid, g_resources);
+    }
+
+    // Compute aggregated group currentStatus using `StatusPageGroupStatusAggregationUtil` rules (`A4-T3-03`).
+    let group_rows: Vec<NodeRow> = resource_groups
+        .iter()
+        .filter_map(|v| v.as_object().cloned())
+        .collect();
+    let resource_rows: Vec<NodeRow> = all_resources
+        .iter()
+        .filter_map(|v| v.as_object().cloned())
+        .collect();
+    let status_rows: Vec<NodeRow> = monitor_statuses
+        .iter()
+        .filter_map(|v| v.as_object().cloned())
+        .collect();
+    let status_row_by_uuid: HashMap<Uuid, &NodeRow> = status_rows
+        .iter()
+        .filter_map(|s| id(s, "_id").map(|sid| (sid, s)))
+        .collect();
+    let mg_status_uuid: HashMap<Uuid, Uuid> = group_current_statuses
+        .iter()
+        .filter_map(|(k, v)| Some((Uuid::parse_str(k).ok()?, Uuid::parse_str(v).ok()?)))
+        .collect();
+    let not_monitored_refs: HashSet<&str> = not_monitored.iter().map(String::as_str).collect();
+    let computed_group_statuses = compute_group_statuses_for_page(
+        &group_rows,
+        &resource_rows,
+        &status_rows,
+        &status_row_by_uuid,
+        &mg_status_uuid,
+        &not_monitored_refs,
+    );
+
+    let mut group_uptimes = Vec::new();
+    for g in resource_groups {
+        let Some(gid) = extract_id_string(g.get("_id")) else {
+            continue;
+        };
+        let direct_resources = direct_resources_by_group
+            .get(&gid)
+            .cloned()
+            .unwrap_or_default();
+        let subtree_gids = collect_group_and_descendants(&gid, &children_by_parent);
+        let subtree_resources: Vec<&Value> = subtree_gids
+            .iter()
+            .filter_map(|sub_gid| direct_resources_by_group.get(sub_gid))
+            .flat_map(|list| list.iter())
+            .collect();
+
+        let pcts: Vec<f64> = subtree_resources
             .iter()
             .filter_map(|r| r.get("uptimePercent").and_then(Value::as_f64))
             .collect();
@@ -865,27 +1047,82 @@ pub(crate) async fn uptime(
         } else {
             Value::Null
         };
-        let is_monitored = g_resources.is_empty()
-            || g_resources
+        let is_monitored = subtree_resources.is_empty()
+            || subtree_resources
                 .iter()
                 .any(|r| r.get("isMonitored").and_then(Value::as_bool) == Some(true));
+        let show_current_status = g
+            .get("showCurrentStatus")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let current_status = if show_current_status && is_monitored {
+            Uuid::parse_str(&gid)
+                .ok()
+                .and_then(|u| computed_group_statuses.get(&u).copied().flatten())
+                .map(|row| Value::Object(row.clone()))
+                .unwrap_or_else(default_operational_monitor_status_json)
+        } else {
+            Value::Null
+        };
         group_uptimes.push(json!({
             "statusPageGroupId": gid,
             "parentStatusPageGroupId": extract_id_string(g.get("parentStatusPageGroupId")),
             "statusPageGroupName": g.get("name").and_then(Value::as_str),
             "uptimePercent": g_uptime_pct,
-            "statusPageResourceUptimes": g_resources,
-            "currentStatus": Value::Null,
+            "statusPageResourceUptimes": direct_resources,
+            "currentStatus": current_status,
             "isMonitored": is_monitored,
         }));
     }
 
-    Ok(json!({
+    json!({
         "statusPageResourceUptimes": ungrouped,
         "groupUptimes": group_uptimes,
         "startDate": start_date.to_rfc3339(),
         "endDate": end_date.to_rfc3339(),
-    }))
+    })
+}
+
+/// `POST /status-page/uptime/:statusPageId` (PostgreSQL full per-resource and
+/// per-group uptime payload over `[start_date, end_date]`).
+pub(crate) async fn uptime(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    status_page_id: &str,
+    start_date: DateTime<Utc>,
+    end_date: DateTime<Utc>,
+) -> Result<Value, PlatformError> {
+    let page = readable_page(state, headers, status_page_id).await?;
+    let overview_payload = shown_overview(state, page.id, None).await?;
+
+    let monitor_statuses = overview_payload
+        .get("monitorStatuses")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let all_resources = overview_payload
+        .get("statusPageResources")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let (monitor_uptime_pct, group_uptime_pct) = measure_window_uptime_percentages(
+        state,
+        &overview_payload,
+        monitor_statuses,
+        all_resources,
+        start_date,
+        end_date,
+    )
+    .await?;
+
+    Ok(build_uptime_payload_from_overview(
+        &overview_payload,
+        &monitor_uptime_pct,
+        &group_uptime_pct,
+        start_date,
+        end_date,
+    ))
 }
 
 /// `GET|POST /status-page/overview/:statusPageIdOrDomain` (PostgreSQL full payload).
@@ -898,7 +1135,14 @@ pub(crate) async fn overview(
     body: &Bytes,
 ) -> Result<Response, PlatformError> {
     let page = readable_page(state, headers, id_or_domain).await?;
-    let tz = extract_overview_timezone(query, body);
+    // A4-T3-06 (`StatusPageAPI.ts:2784-2793`): ignore JSON request body timezone on `GET`
+    // so CDN / reverse-proxy caches keyed by URL cannot be poisoned by a body timezone.
+    let tz_body = if *method == Method::GET {
+        Bytes::new()
+    } else {
+        body.clone()
+    };
+    let tz = extract_overview_timezone(query, &tz_body);
     let payload = shown_overview(state, page.id, tz.as_deref()).await?;
     Ok(status_page_json(
         method,
@@ -1723,9 +1967,9 @@ mod tests {
         );
         assert_eq!(summary["activeIncidents"].as_array().map(Vec::len), Some(1));
 
-        // Episodes mode reads `activeEpisodes` instead of `activeIncidents`.
+        // EpisodesOnly mode reads `activeEpisodes` instead of `activeIncidents` (A4-T3-04).
         let mut ep_overview = overview;
-        ep_overview["incidentListMode"] = json!("episodes");
+        ep_overview["incidentListMode"] = json!("EpisodesOnly");
         ep_overview["activeEpisodes"] = json!([
             {
                 "_id": "ep-1",
@@ -1745,5 +1989,165 @@ mod tests {
             ep_summary["activeIncidents"][0]["title"],
             json!("Multi-region Incident Episode")
         );
+    }
+
+    #[test]
+    fn a4_t3_03_04_05_uptime_buckets_nested_groups_and_order_based_maintenance() {
+        // A4-T3-03: buckets/coveredSeconds/statusDurations parsing + null when coveredSeconds == 0
+        let st_op = Uuid::new_v4();
+        let st_down = Uuid::new_v4();
+        let mon_with_downtime = Uuid::new_v4();
+        let mon_uncovered = Uuid::new_v4();
+        let mg_with_downtime = Uuid::new_v4();
+        let mg_uncovered = Uuid::new_v4();
+
+        let agg = json!({
+            "monitors": [
+                {
+                    "monitorId": mon_with_downtime.to_string(),
+                    "buckets": [
+                        {
+                            "coveredSeconds": 1000.0,
+                            "statusDurations": [
+                                { "monitorStatusId": st_op.to_string(), "seconds": 900.0 },
+                                { "monitorStatusId": st_down.to_string(), "seconds": 100.0 }
+                            ]
+                        },
+                        {
+                            "coveredSeconds": 1000.0,
+                            "statusDurations": [
+                                { "monitorStatusId": st_op.to_string(), "seconds": 1000.0 }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "monitorId": mon_uncovered.to_string(),
+                    "buckets": [
+                        { "coveredSeconds": 0.0, "statusDurations": [] }
+                    ]
+                }
+            ]
+        });
+        let merged = json!({
+            mg_with_downtime.to_string(): { "coveredSeconds": 2000.0, "downtimeSeconds": 400.0 },
+            mg_uncovered.to_string(): { "coveredSeconds": 0.0, "downtimeSeconds": 0.0 }
+        });
+        let downtime_ids = HashSet::from([st_down]);
+        let mut mon_pct = HashMap::new();
+        let mut grp_pct = HashMap::new();
+        extract_uptime_percentages_from_history(
+            &agg,
+            &merged,
+            &downtime_ids,
+            &mut mon_pct,
+            &mut grp_pct,
+        );
+
+        assert_eq!(mon_pct.get(&mon_with_downtime.to_string()), Some(&95.0));
+        assert!(!mon_pct.contains_key(&mon_uncovered.to_string()));
+        assert_eq!(grp_pct.get(&mg_with_downtime.to_string()), Some(&80.0));
+        assert!(!grp_pct.contains_key(&mg_uncovered.to_string()));
+
+        // Nested group rollup + per-group currentStatus
+        let grp_parent = Uuid::new_v4();
+        let grp_child = Uuid::new_v4();
+        let res_child_down = Uuid::new_v4();
+        let res_parent_uncovered = Uuid::new_v4();
+        let overview = json!({
+            "monitorStatuses": [
+                { "_id": st_op.to_string(), "name": "Operational", "priority": 1, "isOperationalState": true, "isOfflineState": false },
+                { "_id": st_down.to_string(), "name": "Offline", "priority": 5, "isOperationalState": false, "isOfflineState": true }
+            ],
+            "resourceGroups": [
+                { "_id": grp_parent.to_string(), "name": "Platform", "showUptimePercent": true, "showCurrentStatus": true, "statusAggregation": "Worst Status" },
+                { "_id": grp_child.to_string(), "parentStatusPageGroupId": grp_parent.to_string(), "name": "Database", "showUptimePercent": true, "showCurrentStatus": true, "statusAggregation": "Worst Status" }
+            ],
+            "statusPageResources": [
+                {
+                    "_id": res_child_down.to_string(),
+                    "displayName": "Primary DB",
+                    "monitorId": mon_with_downtime.to_string(),
+                    "monitor": { "_id": mon_with_downtime.to_string(), "name": "Primary DB", "currentMonitorStatusId": st_down.to_string() },
+                    "statusPageGroupId": grp_child.to_string(),
+                    "showUptimePercent": true,
+                    "showCurrentStatus": true
+                },
+                {
+                    "_id": res_parent_uncovered.to_string(),
+                    "displayName": "Brand New Service",
+                    "monitorId": mon_uncovered.to_string(),
+                    "monitor": { "_id": mon_uncovered.to_string(), "name": "Brand New Service", "currentMonitorStatusId": st_op.to_string() },
+                    "statusPageGroupId": grp_parent.to_string(),
+                    "showUptimePercent": true,
+                    "showCurrentStatus": true
+                }
+            ],
+            "notMonitoredResourceIds": [],
+            "monitorGroupCurrentStatuses": {}
+        });
+        let now = Utc::now();
+        let uptime_json =
+            build_uptime_payload_from_overview(&overview, &mon_pct, &grp_pct, now, now);
+        let groups = uptime_json["groupUptimes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(groups.len(), 2);
+        let parent_out = groups
+            .iter()
+            .find(|g| g["statusPageGroupId"] == json!(grp_parent.to_string()))
+            .cloned()
+            .unwrap_or_default();
+        let child_out = groups
+            .iter()
+            .find(|g| g["statusPageGroupId"] == json!(grp_child.to_string()))
+            .cloned()
+            .unwrap_or_default();
+        // Parent's direct resource has null uptime (coveredSeconds=0), so parent rolls up child's 95.0%!
+        assert!(parent_out["statusPageResourceUptimes"][0]["uptimePercent"].is_null());
+        assert_eq!(parent_out["uptimePercent"], json!(95.0));
+        assert_eq!(parent_out["currentStatus"]["name"], json!("Offline"));
+        assert_eq!(child_out["uptimePercent"], json!(95.0));
+        assert_eq!(child_out["currentStatus"]["name"], json!("Offline"));
+
+        // A4-T3-04 & A4-T3-05: pre-Scheduled draft excluded, post-Scheduled custom state upcoming,
+        // custom state between Ongoing and Ended classified as ongoing, custom post-Ended excluded.
+        let summary_overview = json!({
+            "monitorStatuses": [],
+            "resourceGroups": [],
+            "statusPageResources": [
+                { "_id": "res-1", "displayName": "API", "monitorId": "mon-1", "showCurrentStatus": true }
+            ],
+            "scheduledMaintenanceStates": [
+                { "_id": "ms-draft", "name": "Draft", "order": 0 },
+                { "_id": "ms-sched", "name": "Scheduled", "order": 1, "isScheduledState": true },
+                { "_id": "ms-confirmed", "name": "Confirmed", "order": 2 },
+                { "_id": "ms-ongoing", "name": "Ongoing", "order": 3, "isOngoingState": true },
+                { "_id": "ms-verifying", "name": "Verifying", "order": 4 },
+                { "_id": "ms-ended", "name": "Ended", "order": 5, "isEndedState": true },
+                { "_id": "ms-reviewing", "name": "Reviewing", "order": 6 }
+            ],
+            "scheduledMaintenanceEvents": [
+                { "_id": "ev-draft", "title": "Draft Maint", "currentScheduledMaintenanceStateId": "ms-draft", "monitors": ["mon-1"] },
+                { "_id": "ev-confirmed", "title": "Confirmed Maint", "currentScheduledMaintenanceStateId": "ms-confirmed", "monitors": ["mon-1"] },
+                { "_id": "ev-verifying", "title": "Verifying Maint", "currentScheduledMaintenanceStateId": "ms-verifying", "monitors": ["mon-1"] },
+                { "_id": "ev-reviewing", "title": "Reviewing Maint", "currentScheduledMaintenanceStateId": "ms-reviewing", "monitors": ["mon-1"] }
+            ]
+        });
+        let summary = build_status_page_summary_from_overview(&summary_overview);
+        let ongoing = summary["ongoingScheduledMaintenance"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let upcoming = summary["upcomingScheduledMaintenance"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(ongoing.len(), 1);
+        assert_eq!(ongoing[0]["id"], json!("ev-verifying"));
+        assert_eq!(upcoming.len(), 1);
+        assert_eq!(upcoming[0]["id"], json!("ev-confirmed"));
+        assert_eq!(summary["resources"][0]["isUnderMaintenance"], json!(true));
     }
 }
