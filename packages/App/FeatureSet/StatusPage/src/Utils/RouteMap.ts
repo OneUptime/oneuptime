@@ -3,7 +3,9 @@ import RouteParams from "./RouteParams";
 import Route from "Common/Types/API/Route";
 import Dictionary from "Common/Types/Dictionary";
 import ObjectID from "Common/Types/ObjectID";
-import StatusPageUtil from "./StatusPage";
+import Typeof from "Common/Types/Typeof";
+import LocalStorage from "Common/UI/Utils/LocalStorage";
+import SessionStorage from "Common/UI/Utils/SessionStorage";
 
 const RouteMap: Dictionary<Route> = {
   [PageMap.OVERVIEW]: new Route(`/`),
@@ -151,6 +153,72 @@ export class RouteUtil {
     return route.replace(TOKEN_PARAM_PATTERN, "");
   }
 
+  private static getStatusPageIdFromUrl(): ObjectID | null {
+    if (typeof window === "undefined" || !window.location?.pathname) {
+      return null;
+    }
+
+    const pathname: string = window.location.pathname;
+
+    if (!pathname.includes("/status-page/")) {
+      return null;
+    }
+
+    try {
+      const pathParts: string[] = pathname.split("/");
+      const statusPageIndex: number = pathParts.indexOf("status-page");
+
+      if (statusPageIndex !== -1 && pathParts[statusPageIndex + 1]) {
+        const candidateId: string = pathParts[statusPageIndex + 1] as string;
+
+        if (
+          candidateId &&
+          !candidateId.startsWith(":") &&
+          !candidateId.includes("?")
+        ) {
+          const cleanId: string = candidateId.split("?")[0] || candidateId;
+          return new ObjectID(cleanId);
+        }
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
+  }
+
+  private static getStatusPageId(): ObjectID | null {
+    const idFromUrl: ObjectID | null = RouteUtil.getStatusPageIdFromUrl();
+
+    if (idFromUrl) {
+      return idFromUrl;
+    }
+
+    if (typeof sessionStorage !== "undefined") {
+      const sessionValue: ObjectID | null = SessionStorage.getItem(
+        "statusPageId",
+      ) as ObjectID | null;
+
+      if (sessionValue) {
+        if (typeof sessionValue === Typeof.String) {
+          return new ObjectID(sessionValue.toString());
+        }
+
+        return sessionValue;
+      }
+    }
+
+    const value: ObjectID | null = LocalStorage.getItem(
+      "statusPageId",
+    ) as ObjectID | null;
+
+    if (value && typeof value === Typeof.String) {
+      return new ObjectID(value.toString());
+    }
+
+    return value;
+  }
+
   public static populateRouteParams(route: Route, modelId?: ObjectID): Route {
     const tempRoute: Route = new Route(route.toString());
 
@@ -158,7 +226,7 @@ export class RouteUtil {
       tempRoute.addRouteParam(RouteParams.ModelID, modelId.toString());
     }
 
-    const id: ObjectID | null = StatusPageUtil.getStatusPageId();
+    const id: ObjectID | null = RouteUtil.getStatusPageId();
 
     if (id) {
       tempRoute.addRouteParam(RouteParams.StatusPageId, id.toString());
