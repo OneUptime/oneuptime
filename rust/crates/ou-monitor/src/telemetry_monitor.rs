@@ -72,6 +72,10 @@ const SWEEP_PAGE_SIZE: i64 = 500;
 const SWEEP_DEADLINE_SECS: u64 = 240;
 /// Maximum distinct groups returned for grouped Logs / Traces monitors.
 pub(super) const MAX_TELEMETRY_GROUPS: usize = 100;
+/// How many log groups that recovered one evaluation reads
+/// (`MaxResolvedLogGroupsPerEvaluation`). Each closes a record at most and opens none, and a
+/// switch that comes back brings every one of its ports up in the same minute.
+pub(super) const MAX_RECOVERED_LOG_GROUPS: usize = 5_000;
 /// Maximum `groupByAttributes` keys honored on Logs / Traces monitors.
 pub(super) const MAX_GROUP_BY_ATTRS: usize = 10;
 

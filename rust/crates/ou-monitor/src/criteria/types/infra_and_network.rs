@@ -393,16 +393,25 @@ pub(super) fn interface_is_down(iface: &Value) -> Option<bool> {
         .map(|s| !s.eq_ignore_ascii_case("up"))
 }
 
+/// The index of the row a scope names by its index (`index:1.2`) and not by its name.
+pub(crate) fn row_index_of_scope(scope: &str) -> Option<&str> {
+    let (prefix, index) = scope.split_at_checked("index:".len())?;
+    prefix.eq_ignore_ascii_case("index:").then(|| index.trim())
+}
+
 pub(crate) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
     let row_index = row.get("index").and_then(Value::as_str).unwrap_or("");
-    if wanted.len() >= 6 && wanted[..6].eq_ignore_ascii_case("index:") {
-        return row_index == wanted[6..].trim();
+    if let Some(wanted) = row_index_of_scope(wanted) {
+        return row_index == wanted;
     }
     let row_label = row.get("label").and_then(Value::as_str).unwrap_or("");
-    row_label.eq_ignore_ascii_case(wanted) || row_index.eq_ignore_ascii_case(wanted)
+    let wanted = wanted.to_lowercase();
+    [row_label, row_index]
+        .iter()
+        .any(|name| name.trim().to_lowercase() == wanted)
 }
 
 pub(super) fn genuine_number(val: &Value) -> Option<f64> {
@@ -1369,6 +1378,32 @@ pub(super) fn judge_probe_status_filter(
 mod infra_and_network_unit_tests {
     use super::*;
     use serde_json::json;
+
+    /// The sixth byte of "Fan-1ü" is inside its last letter: the check that read the name as an
+    /// index was cut there and failed.
+    #[test]
+    fn a_table_row_is_found_by_its_name_in_any_language_or_by_its_index() {
+        let row = json!({ "index": "1.2", "label": " Fan-1ü " });
+        for (scope, is_found) in [
+            ("Fan-1ü", true),
+            ("FAN-1Ü", true),
+            ("Fan-2ü", false),
+            ("ü", false),
+            ("1.2", true),
+            ("index:1.2", true),
+            ("Index: 1.2", true),
+            ("index:1.20", false),
+            ("index:", false),
+            ("*", true),
+            (" ", true),
+        ] {
+            assert_eq!(
+                snmp_table_row_matches(&row, Some(scope)),
+                is_found,
+                "scope {scope:?}"
+            );
+        }
+    }
 
     #[test]
     fn unknown_check_on_over_time_window_and_raw_table_cells_cover_edge_branches() {

@@ -1220,7 +1220,9 @@ pub use infra_and_network::{
     compute_disk_usage_percent, find_disk_metric, normalize_disk_path, normalize_snmp_oid,
     to_agent_disk_path,
 };
-pub(crate) use infra_and_network::{interface_matches_scope, snmp_table_row_matches};
+pub(crate) use infra_and_network::{
+    interface_matches_scope, row_index_of_scope, snmp_table_row_matches,
+};
 use telemetry::*;
 pub(crate) use telemetry::{
     every_series_times, extract_anomaly_options, is_anomaly_filter_type, judges_freshness,

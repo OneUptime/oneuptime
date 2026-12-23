@@ -12,7 +12,8 @@
 //!   re-exported at `crate::criteria_types` for backward compatibility).
 //! - `async_eval`: asynchronous evaluation adding `ou-sandbox` JavaScript expressions,
 //!   ClickHouse evaluate-over-time windows, match history, and recovery criteria.
-//! - `per_series`: per-series grouped criteria fan-out.
+//! - `per_series`: judging every disk, port, table row, metric series and log or trace group on
+//!   its own.
 //!
 //! What synchronous evaluation cannot judge on a single check alone (filters
 //! evaluated over time, counted over checks or compared with the previous check,
@@ -25,7 +26,8 @@ pub mod types;
 use self::types::{
     every_series_times, extra_check_on, extract_anomaly_options, find_disk_metric,
     interface_matches_scope, is_anomaly_filter_type, is_metric_backed_monitor_type, monitor_type,
-    normalize_snmp_oid, snmp_table_row_matches, to_agent_disk_path, EVERY_SERIES_TIMES,
+    normalize_snmp_oid, row_index_of_scope, snmp_table_row_matches, to_agent_disk_path,
+    EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
 use crate::evaluation_summary::{
@@ -48,6 +50,7 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The monitor types whose checks Node judges with `APIRequestCriteria`.
@@ -123,7 +126,8 @@ pub struct MetCriteria {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PerSeriesMatch {
     pub criteria_id: String,
-    pub criteria: Map<String, Value>,
+    /// The criteria as stored, shared by all the series that met it.
+    pub criteria: Arc<Map<String, Value>>,
     pub fingerprint: String,
     pub labels: Map<String, Value>,
     pub context: Option<Map<String, Value>>,

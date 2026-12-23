@@ -146,25 +146,19 @@ pub(super) fn build_state_change_log(judged: &Judged<'_>) -> Value {
     )
 }
 
-/// Builds `RecordEvidence` (`monitorSummary`, `evaluationDetails`, `telemetryQuery`,
-/// `rolledUpSeriesFingerprints`) matching Node's `MonitorSummarySnapshotUtil` and
-/// `MonitorEvaluationDetailsUtil` schemas (`#14433`).
+/// Builds `RecordEvidence` (`monitorSummary`, `telemetryQuery`) matching Node's
+/// `MonitorSummarySnapshotUtil` schema (`#14433`): what every record of the evaluation keeps of
+/// it. Its `evaluationDetails` are each criteria's own ([`build_evaluation_details`]).
 pub(super) fn build_record_evidence<'a>(
     judged: &'a Judged<'_>,
-    criteria: &Map<String, Value>,
     summary: &MonitorEvaluationSummary,
-    rolled_up_fingerprints: Option<Vec<String>>,
 ) -> RecordEvidence<'a> {
-    let monitor_summary = build_monitor_summary_snapshot(judged, summary);
-    let evaluation_details = build_evaluation_details(judged, criteria, summary);
-    let telemetry_query = extract_telemetry_query(judged.step);
     RecordEvidence {
         keep_response_content: judged.monitor.keep_response_content,
         configured_destination: judged.configured_destination.as_deref(),
-        monitor_summary,
-        evaluation_details,
-        telemetry_query,
-        rolled_up_fingerprints,
+        monitor_summary: build_monitor_summary_snapshot(judged, summary),
+        evaluation_details: None,
+        telemetry_query: extract_telemetry_query(judged.step),
         probe_name: judged.probe_name.as_deref(),
     }
 }
@@ -251,6 +245,7 @@ pub(super) fn build_monitor_summary_snapshot(
     Some(Value::Object(snap))
 }
 
+/// Why the criteria was met, as Node's `MonitorEvaluationDetailsUtil` keeps it.
 pub(super) fn build_evaluation_details(
     judged: &Judged<'_>,
     criteria: &Map<String, Value>,

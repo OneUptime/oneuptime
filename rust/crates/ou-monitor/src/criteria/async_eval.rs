@@ -427,12 +427,11 @@ fn resolve_over_time_extra_attrs(
                 idx.to_string()
             } else {
                 let scope = row_scope?;
-                if scope.len() >= 6 && scope[..6].eq_ignore_ascii_case("index:") {
-                    let stripped = scope[6..].trim();
-                    if stripped.is_empty() {
+                if let Some(index) = row_index_of_scope(scope) {
+                    if index.is_empty() {
                         return None;
                     }
-                    stripped.to_string()
+                    index.to_string()
                 } else {
                     let rows = snapshot.and_then(|s| s.get("rows").and_then(Value::as_array))?;
                     let matches: Vec<&Value> = rows

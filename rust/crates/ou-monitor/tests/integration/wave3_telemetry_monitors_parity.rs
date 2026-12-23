@@ -1953,6 +1953,79 @@ async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> 
     Ok(())
 }
 
+/// Issue #16965: a switch that comes back brings every one of its ports up in the same minute.
+/// The ports past the hundredth stayed down in OneUptime: a monitor that waits for a log that says
+/// so does not see it again.
+#[tokio::test]
+async fn every_log_group_that_recovered_closes_its_record() -> TestResult {
+    let Some(pg) = TestPg::open().await? else {
+        return Ok(());
+    };
+    let Some(ch) = TestClickHouse::open().await? else {
+        return Ok(());
+    };
+    let env = setup_tel_env(&pg.pool, ch.client.clone()).await?;
+    let now = Utc::now();
+    // A line of the switch's log about each of the ports.
+    let insert = |ports: Vec<String>, state: &'static str, at: DateTime<Utc>| {
+        let lines: Vec<String> = ports
+            .into_iter()
+            .map(|port| {
+                json!({
+                    "_id": Uuid::now_v7().to_string(),
+                    "createdAt": format_ch_datetime(at),
+                    "projectId": env.project_id.to_string(),
+                    "primaryEntityId": "switch",
+                    "time": format_ch_datetime64(at),
+                    "severityText": "INFO",
+                    "attributes": { "port": port, "link": state },
+                    "attributeKeys": ["port", "link"],
+                    "body": format!("link {state}"),
+                    "retentionDate": format_ch_retention_date(at, 15),
+                })
+                .to_string()
+            })
+            .collect();
+        let client = ch.client.clone();
+        async move {
+            let lines = lines.join("\n");
+            client
+                .insert_json_each_row_bytes("LogItemV3", lines.as_bytes())
+                .await
+        }
+    };
+    let watched: Vec<String> = (1..=40).map(|n| format!("uplink-{n:02}")).collect();
+    let others: Vec<String> = (1..=120).map(|n| format!("desk-{n:03}")).collect();
+
+    let monitor = insert_mon(
+        &pg.pool,
+        &env,
+        monitor_type::LOGS,
+        "Ports",
+        "logMonitor",
+        json!({
+            "attributes": { "link": "down" },
+            "groupByAttributes": ["port"],
+            "resolvedByAttributes": { "link": "up" },
+            "lastXSecondsOfLogs": 60
+        }),
+        json!([{ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 }]),
+        "{{port}} is down",
+    )
+    .await?;
+    insert(watched.clone(), "down", now - ChronoDuration::seconds(20)).await?;
+    let down = env.telemetry.evaluate_monitor(monitor, now).await?;
+    assert_eq!(down.incidents_opened.len(), 40);
+
+    let back = now + ChronoDuration::seconds(120);
+    let all: Vec<String> = others.into_iter().chain(watched).collect();
+    insert(all, "up", back - ChronoDuration::seconds(20)).await?;
+    let up = env.telemetry.evaluate_monitor(monitor, back).await?;
+    assert_eq!(up.incidents_resolved.len(), 40);
+    assert!(up.incidents_opened.is_empty());
+    Ok(())
+}
+
 /// Issue #16883: data that is late is not data that stopped. All three hosts report 90 every
 /// minute; "All Values over the last 30 minutes" is judged for the two whose data still arrives.
 #[tokio::test]

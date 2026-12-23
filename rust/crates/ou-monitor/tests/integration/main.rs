@@ -26,6 +26,7 @@ mod probe_syslog_line_read_again;
 mod receiving_heartbeat;
 mod record_text;
 mod records;
+mod series_records;
 mod wave3_monitor_metrics_and_server;
 mod wave3_monitor_turn1;
 mod wave3_monitor_turn2;

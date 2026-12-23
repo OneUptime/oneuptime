@@ -30,7 +30,6 @@ use crate::evidence_redaction::{
 };
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
-    WHOLE_MONITOR_FINGERPRINT,
 };
 use crate::heartbeat_state::{
     HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
@@ -1410,6 +1409,7 @@ impl PgMonitorEvaluator {
 
 mod held;
 mod helpers;
+mod opening;
 mod verdict;
 
 use helpers::*;

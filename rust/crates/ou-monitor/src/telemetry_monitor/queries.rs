@@ -141,7 +141,7 @@ impl TelemetryMonitorEvaluator {
                      ) \
                      GROUP BY {} \
                      ORDER BY isResolved ASC, groupCount DESC, {} \
-                     LIMIT {MAX_TELEMETRY_GROUPS} BY isResolved",
+                     LIMIT {MAX_RECOVERED_LOG_GROUPS} BY isResolved",
                     group_aliases.join(", "),
                     group_exprs.join(", "),
                     full_problem_clauses.join(" AND "),
@@ -165,8 +165,10 @@ impl TelemetryMonitorEvaluator {
                             "fingerprint": fp,
                             "labels": labels,
                         }));
-                    } else {
-                        total_count = total_count.saturating_add(cnt);
+                        continue;
+                    }
+                    total_count = total_count.saturating_add(cnt);
+                    if group_breakdown.len() < MAX_TELEMETRY_GROUPS {
                         group_breakdown.push(json!({
                             "fingerprint": fp,
                             "labels": labels,
