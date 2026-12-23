@@ -759,7 +759,11 @@ async fn clickhouse_of_too_many_rows(project: Uuid) -> Result<ClickHouseClient, 
         let row = json!({ "projectId": project.to_string() });
         (
             StatusCode::OK,
-            has_row.then(|| format!("{row}\n")).unwrap_or_default(),
+            if has_row {
+                format!("{row}\n")
+            } else {
+                String::new()
+            },
         )
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
