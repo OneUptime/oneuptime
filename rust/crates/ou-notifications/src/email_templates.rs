@@ -737,8 +737,8 @@ pub struct EmailBranding {
     pub product_name: Option<String>,
     /// The product's website.
     pub website_url: Option<String>,
-    /// The product's logo, as an absolute address, when it is safe in an email
-    /// (`isLogoEmailSafe`, made absolute with the server's host by `toAbsoluteUrl`).
+    /// The product's logo, when every mail client draws it (`isLogoEmailSafe`): the image
+    /// itself as a `data:` address, which goes inside the email, so opening it fetches nothing.
     pub email_logo_url: Option<String>,
 }
 
@@ -923,12 +923,12 @@ pub fn record_link(vars: &Map<String, Value>) -> Option<String> {
 }
 
 /// The email `envelope` says, rendered as Node's `MailService.render` renders it - or,
-/// without `with_oneuptime_logo`, as an email is sent when a mail service would not
-/// take its images (its header then shows the product's name alone).
+/// without `with_images`, as an email is sent when a mail service would not take its
+/// images: its header shows the product's name alone, not a logo that cannot go with it.
 pub fn render_email(
     envelope: &EmailEnvelope,
     settings: &EmailRenderSettings,
-    with_oneuptime_logo: bool,
+    with_images: bool,
 ) -> Result<RenderedEmail, EmailRenderError> {
     let mut vars = envelope.vars.clone();
     if !vars
@@ -942,8 +942,12 @@ pub fn render_email(
         vars.insert("year".to_string(), Value::String(year));
     }
     let mut brand = email_branding_variables(settings.branding.as_ref());
-    if !with_oneuptime_logo {
-        brand.retain(|(name, _)| *name != "oneUptimeLogoUrl");
+    if !with_images {
+        brand.retain(|(name, value)| match *name {
+            "oneUptimeLogoUrl" => false,
+            "brandLogoUrl" => !value.starts_with("data:"),
+            _ => true,
+        });
     }
     let is_renamed = brand
         .iter()

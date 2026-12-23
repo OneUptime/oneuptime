@@ -4,10 +4,10 @@
 //!   `ProjectSMTPConfig` Create permission)
 //! - `POST /server-test/{email,sms,call,push,send}` (Master admin only)
 //! - `POST /phone-number/{search,list-owned,assign-existing,purchase}`,
-//!   `DELETE /phone-number/release/{policyId}[/{phoneNumberId}]`,
-//!   `POST /phone-number/release` (Project member with `IncomingCallPolicy` permissions)
-//! - `POST /subscriber-notification-preview/{preview,send-test}` (Project member with
-//!   status page / incident read permissions)
+//!   `DELETE /phone-number/release/{policyId}[/{phoneNumberId}]` (a member or an API key with
+//!   `IncomingCallPolicy` permissions)
+//! - `POST /subscriber-notification-preview/{preview,send-test}` (a member who may declare or
+//!   edit incidents, or post public notes on them)
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -71,11 +71,6 @@ const SERVER_TEST_CALL_TEXT: &str =
 const SERVER_TEST_PUSH_TITLE: &str = "Test push from OneUptime";
 const SERVER_TEST_PUSH_TEXT: &str =
     "This is a test push from your OneUptime server. Push notifications from this server reach this device.";
-
-const PREVIEW_MAX_TITLE_LENGTH: usize = 1_000;
-const PREVIEW_MAX_TEXT_LENGTH: usize = 100_000;
-const PREVIEW_MAX_CUSTOM_FIELD_COUNT: usize = 250;
-const PREVIEW_TEST_SUBJECT_PREFIX: &str = "[Test] ";
 
 /// Computes a project's Amazon SES IAM role external ID (`getAwsSesExternalIdForProject`):
 /// `"oneuptime-"` followed by the first 32 hex chars of SHA-256(`"amazon-ses-aws-external-id:<projectId>"`).
@@ -1158,7 +1153,7 @@ pub(crate) use phone_numbers::{
     handle_phone_number_assign_existing, handle_phone_number_internal_release,
     handle_phone_number_list_owned, handle_phone_number_purchase,
     handle_phone_number_release_by_policy, handle_phone_number_release_by_policy_and_number,
-    handle_phone_number_release_post, handle_phone_number_search,
+    handle_phone_number_search,
 };
 pub(crate) use subscriber_preview::{
     handle_subscriber_preview, handle_subscriber_preview_send_test,

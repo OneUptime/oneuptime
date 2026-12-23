@@ -252,138 +252,51 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
     );
 
     // ------------------------------------------------------------------------
-    // 3. Phone number routes: lookup (Viewer allowed) vs change (Viewer refused, Owner allowed)
+    // 3. Phone number routes: who is refused before anything is read. What the others are
+    //    answered needs a policy and an account: `phone_numbers_pg.rs`.
     // ------------------------------------------------------------------------
-    let search_body = json!({ "countryCode": "US", "areaCode": "415" });
-    // Signed-out & cluster-key-only -> 401
+    let release = format!("/phone-number/release/{}", Uuid::new_v4());
+    let look_ups = ["/phone-number/search", "/phone-number/list-owned"];
+    let changes = ["/phone-number/purchase", "/phone-number/assign-existing"];
+    let cluster_key_only = [(CLUSTER_KEY_HEADER, CLUSTER_SECRET), ("tenantid", pid)];
+    let outsider = [
+        ("authorization", outsider_bearer.as_str()),
+        ("tenantid", pid),
+    ];
+    let viewer = [("authorization", viewer_bearer.as_str()), ("tenantid", pid)];
+    for route in look_ups.into_iter().chain(changes) {
+        let refusals = [
+            (&[("tenantid", pid)] as &[_], StatusCode::UNAUTHORIZED),
+            (&cluster_key_only, StatusCode::UNAUTHORIZED),
+            (&outsider, StatusCode::UNPROCESSABLE_ENTITY),
+        ];
+        for (caller, status) in refusals {
+            let reply = post_json_with_headers(&app, route, caller, &json!({})).await?;
+            assert_eq!(reply.status, status, "{route}");
+        }
+    }
     assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/search",
-            &[("tenantid", pid)],
-            &search_body
-        )
-        .await?
-        .status,
+        delete_with_headers(&app, &release, &cluster_key_only)
+            .await?
+            .status,
         StatusCode::UNAUTHORIZED
     );
+    // A viewer may look numbers up, and may not change them.
+    for route in look_ups {
+        let reply = post_json_with_headers(&app, route, &viewer, &json!({})).await?;
+        assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{route}");
+    }
+    for route in changes {
+        let reply = post_json_with_headers(&app, route, &viewer, &json!({})).await?;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{route}");
+    }
     assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/search",
-            &[(CLUSTER_KEY_HEADER, CLUSTER_SECRET), ("tenantid", pid)],
-            &search_body,
-        )
-        .await?
-        .status,
-        StatusCode::UNAUTHORIZED
-    );
-    // Outsider -> 403
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/search",
-            &[("authorization", &outsider_bearer), ("tenantid", pid)],
-            &search_body,
-        )
-        .await?
-        .status,
+        delete_with_headers(&app, &release, &viewer).await?.status,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    // Viewer (holds read permissions on IncomingCallPolicy + ProjectCallSMSConfig) -> 200!
-    let viewer_search = post_json_with_headers(
-        &app,
-        "/phone-number/search",
-        &[("authorization", &viewer_bearer), ("tenantid", pid)],
-        &search_body,
-    )
-    .await?;
-    assert_eq!(viewer_search.status, StatusCode::OK);
-    assert_eq!(
-        viewer_search.json()?["availableNumbers"][0]["phoneNumber"],
-        "+14155550123"
-    );
-    // Read-only MCP token -> allowed on read-only `/phone-number/search`!
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/search",
-            &[("x-oneuptime-mcp-delegation", readonly_mcp_token)],
-            &search_body,
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    // `/phone-number/list-owned` -> Viewer allowed, returns `ownedNumbers`
-    let owned_reply = post_json_with_headers(
-        &app,
-        "/phone-number/list-owned",
-        &[("authorization", &viewer_bearer), ("tenantid", pid)],
-        &json!({}),
-    )
-    .await?;
-    assert_eq!(owned_reply.status, StatusCode::OK);
-    assert_eq!(
-        owned_reply.json()?["ownedNumbers"][0]["phoneNumberId"],
-        "PN1"
-    );
-
-    // `/phone-number/purchase` & `/phone-number/release`: Viewer & read-only MCP -> 403; Owner & MA -> 200
-    let purchase_body = json!({ "phoneNumber": "+14155550123" });
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/purchase",
-            &[("authorization", &viewer_bearer), ("tenantid", pid)],
-            &purchase_body,
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/purchase",
-            &[("x-oneuptime-mcp-delegation", readonly_mcp_token)],
-            &purchase_body,
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/purchase",
-            &[("authorization", &owner_bearer), ("tenantid", pid)],
-            &purchase_body,
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        delete_with_headers(
-            &app,
-            &format!("/phone-number/release/{}", Uuid::new_v4()),
-            &[("authorization", &viewer_bearer), ("tenantid", pid)],
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    // Cluster-key-only on DELETE /phone-number/release/{id} -> 401
-    assert_eq!(
-        delete_with_headers(
-            &app,
-            &format!("/phone-number/release/{}", Uuid::new_v4()),
-            &[(CLUSTER_KEY_HEADER, CLUSTER_SECRET), ("tenantid", pid)],
-        )
-        .await?
-        .status,
-        StatusCode::UNAUTHORIZED
+    assert!(
+        twilio.requests().is_empty(),
+        "a refused caller reached the server's own Twilio account"
     );
 
     // ------------------------------------------------------------------------
@@ -423,48 +336,39 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
         .status,
         StatusCode::UNAUTHORIZED
     );
-    // Outsider -> 403
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/subscriber-notification-preview/preview",
-            &[("authorization", &outsider_bearer), ("tenantid", pid)],
-            &preview_body,
-        )
-        .await?
-        .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    // Viewer & Owner & Master Admin -> 200 with Node's preview shape + Cache-Control: no-store
-    for bearer in [&viewer_bearer, &owner_bearer, &ma_bearer] {
-        let rep = post_json_with_headers(
+    // Outsider & Master Admin, who are no members of the project -> 422
+    for bearer in [&outsider_bearer, &ma_bearer] {
+        let refused = post_json_with_headers(
             &app,
             "/subscriber-notification-preview/preview",
             &[("authorization", bearer), ("tenantid", pid)],
             &preview_body,
         )
         .await?;
-        assert_eq!(rep.status, StatusCode::OK);
-        assert!(rep
-            .header("cache-control")
-            .is_some_and(|v| v.contains("no-store")));
-        let v = rep.json()?;
-        assert_eq!(v["event"], "IncidentCreated");
-        assert_eq!(v["nothingSentReason"], "NoMonitors");
-        assert_eq!(v["statusPages"], json!([]));
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            refused.error()?,
+            "You are not authorized to access this project's data."
+        );
     }
-    // Read-only MCP token -> allowed on `/preview`, refused on `/send-test`!
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/subscriber-notification-preview/preview",
-            &[("x-oneuptime-mcp-delegation", readonly_mcp_token)],
-            &preview_body,
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+    // Members, and a read-only MCP token on `/preview`, are let in, to be told that this server
+    // has no database (`subscriber_preview_pg` has one, and asks what each may see there).
+    let let_in = [
+        [("authorization", viewer_bearer.as_str()), ("tenantid", pid)],
+        [("authorization", owner_bearer.as_str()), ("tenantid", pid)],
+        [
+            ("x-oneuptime-mcp-delegation", readonly_mcp_token),
+            ("tenantid", pid),
+        ],
+    ];
+    let no_database =
+        "This server is not connected to a PostgreSQL database, so it has no status pages.";
+    for headers in let_in {
+        let path = "/subscriber-notification-preview/preview";
+        let rep = post_json_with_headers(&app, path, &headers, &preview_body).await?;
+        assert_eq!(rep.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(rep.error()?, no_database);
+    }
     assert_eq!(
         post_json_with_headers(
             &app,
@@ -581,7 +485,7 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
             &preview_body,
         )
         .await?;
-        assert_eq!(rep.status, StatusCode::OK);
+        assert_eq!(rep.error()?, no_database);
     }
     let refused = post_json_with_headers(
         &app,
@@ -593,7 +497,8 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     let owner = [("authorization", owner_bearer.as_str()), ("tenantid", pid)];
     let unsendable = json!({ "event": "IncidentCreated" });
-    for _ in 0..10 {
+    // The test that the owner's read-only MCP token was refused above has been counted too.
+    for _ in 1..10 {
         let rep = post_json_with_headers(
             &app,
             "/subscriber-notification-preview/send-test",

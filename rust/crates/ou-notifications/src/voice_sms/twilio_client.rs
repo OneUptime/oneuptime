@@ -184,14 +184,18 @@ pub(super) async fn twilio_answer(response: Response) -> Result<String, Telephon
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     if status.is_success() {
-        Ok(text)
-    } else {
-        Err(TelephonyError::Provider {
-            provider: "Twilio".to_owned(),
-            status_code: status.as_u16(),
-            message: text,
-        })
+        return Ok(text);
     }
+    tracing::warn!(
+        status = status.as_u16(),
+        code = twilio_error_code(&text),
+        "Twilio refused a request"
+    );
+    Err(TelephonyError::Provider {
+        provider: "Twilio".to_owned(),
+        status_code: status.as_u16(),
+        message: text,
+    })
 }
 
 /// The `sid` of the message or call Twilio took: empty when its 2xx answer names none,
@@ -500,7 +504,7 @@ impl TwilioClient {
                         never_reached_retries,
                         first_tried_at,
                     ) else {
-                        return Err(TelephonyError::Transport(error.to_string()));
+                        return Err(request_error("Twilio", error));
                     };
                     never_reached_retries += 1;
                     wait
@@ -664,117 +668,176 @@ impl TwilioClient {
         }
     }
 
-    /// Searches available phone numbers in a country (`US`, `GB`, etc.).
+    /// Searches the numbers of a country that take calls (`TwilioCallProvider
+    /// .searchAvailableNumbers`).
     pub async fn search_available_numbers(
         &self,
-        country_iso: &str,
-        area_code: Option<&str>,
+        search: &AvailableNumberSearch<'_>,
     ) -> Result<Vec<AvailablePhoneNumber>, TelephonyError> {
-        let mut url = self.account_url(&format!(
-            "AvailablePhoneNumbers/{}/Local.json",
-            path_segment(&country_iso.trim().to_ascii_uppercase())
-        ));
-        if let Some(ac) = area_code.filter(|s| !s.is_empty()) {
-            url.push_str("?AreaCode=");
-            url.push_str(&path_segment(ac));
+        let mut query = vec![("VoiceEnabled", "true".to_owned())];
+        if let Some(area_code) = search.area_code {
+            query.push(("AreaCode", area_code.to_owned()));
         }
-        let body = twilio_json(self.send(&|client| client.get(&url)).await?).await?;
-        let nums = body
-            .get("available_phone_numbers")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        Some(AvailablePhoneNumber {
-                            phone_number: item.get("phone_number")?.as_str()?.to_owned(),
-                            friendly_name: item
-                                .get("friendly_name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned(),
-                            iso_country: item
-                                .get("iso_country")
-                                .and_then(Value::as_str)
-                                .unwrap_or(country_iso)
-                                .to_owned(),
-                        })
-                    })
-                    .collect()
+        if let Some(contains) = search.contains {
+            query.push(("Contains", contains.to_owned()));
+        }
+        query.push(("PageSize", search.limit.to_string()));
+        let url = self.account_url(&format!(
+            "AvailablePhoneNumbers/{}/Local.json",
+            path_segment(&search.country_code.trim().to_ascii_uppercase())
+        ));
+        let answer =
+            twilio_json(self.send(&|client| client.get(&url).query(&query)).await?).await?;
+        Ok(listed(&answer, "available_phone_numbers")
+            .filter_map(|number| {
+                Some(AvailablePhoneNumber {
+                    phone_number: number.get("phone_number")?.as_str()?.to_owned(),
+                    friendly_name: filled_text(number, "friendly_name").unwrap_or_default(),
+                    iso_country: search.country_code.to_owned(),
+                    locality: filled_text(number, "locality"),
+                    region: filled_text(number, "region"),
+                })
             })
-            .unwrap_or_default();
-        Ok(nums)
+            .take(usize::try_from(search.limit).unwrap_or(usize::MAX))
+            .collect())
     }
 
-    /// Purchases a phone number and configures optional voice webhook URL.
+    /// Buys a phone number, its calls answered by `voice_url`
+    /// (`TwilioCallProvider.purchaseNumber`).
     pub async fn purchase_number(
         &self,
         phone_number: &str,
-        voice_url: Option<&str>,
+        voice_url: &str,
     ) -> Result<PurchasedPhoneNumber, TelephonyError> {
         let url = self.account_url("IncomingPhoneNumbers.json");
-        let mut form = vec![("PhoneNumber", phone_number.to_owned())];
-        if let Some(vu) = voice_url {
-            form.push(("VoiceUrl", vu.to_owned()));
-        }
-        let body = twilio_json(self.send(&|client| client.post(&url).form(&form)).await?).await?;
-        Ok(PurchasedPhoneNumber {
-            sid: body
-                .get("sid")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            phone_number: body
-                .get("phone_number")
-                .and_then(Value::as_str)
-                .unwrap_or(phone_number)
-                .to_owned(),
-        })
+        let form = [
+            ("PhoneNumber", phone_number),
+            ("VoiceUrl", voice_url),
+            ("VoiceMethod", "POST"),
+        ];
+        let answer = twilio_json(self.send(&|client| client.post(&url).form(&form)).await?).await?;
+        named_number(&answer)
     }
 
-    /// Lists phone numbers already owned in the Twilio account (`IncomingPhoneNumbers.json`).
+    /// Has `voice_url` answer the calls of a number the account owns already, and returns the
+    /// number as Twilio names it (`TwilioCallProvider.assignExistingNumber`).
+    pub async fn assign_existing_number(
+        &self,
+        incoming_number_sid: &str,
+        voice_url: &str,
+    ) -> Result<PurchasedPhoneNumber, TelephonyError> {
+        let url = self.account_url(&format!(
+            "IncomingPhoneNumbers/{}.json",
+            path_segment(incoming_number_sid)
+        ));
+        let form = [("VoiceUrl", voice_url), ("VoiceMethod", "POST")];
+        let answer = twilio_json(self.send(&|client| client.post(&url).form(&form)).await?).await?;
+        named_number(&answer)
+    }
+
+    /// Lists the first hundred phone numbers the account owns
+    /// (`TwilioCallProvider.listOwnedNumbers`).
     pub async fn list_owned_numbers(&self) -> Result<Vec<OwnedPhoneNumber>, TelephonyError> {
         let url = self.account_url("IncomingPhoneNumbers.json");
-        let body = twilio_json(self.send(&|client| client.get(&url)).await?).await?;
-        let nums = body
-            .get("incoming_phone_numbers")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        Some(OwnedPhoneNumber {
-                            sid: item.get("sid")?.as_str()?.to_owned(),
-                            phone_number: item.get("phone_number")?.as_str()?.to_owned(),
-                            friendly_name: item
-                                .get("friendly_name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned(),
-                            voice_url: item
-                                .get("voice_url")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned),
-                        })
-                    })
-                    .collect()
+        let query = [("PageSize", MAX_OWNED_NUMBERS.to_string())];
+        let answer =
+            twilio_json(self.send(&|client| client.get(&url).query(&query)).await?).await?;
+        Ok(listed(&answer, "incoming_phone_numbers")
+            .filter_map(|number| {
+                Some(OwnedPhoneNumber {
+                    sid: number.get("sid")?.as_str()?.to_owned(),
+                    phone_number: number.get("phone_number")?.as_str()?.to_owned(),
+                    friendly_name: filled_text(number, "friendly_name").unwrap_or_default(),
+                    voice_url: number
+                        .get("voice_url")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                })
             })
-            .unwrap_or_default();
-        Ok(nums)
+            .take(MAX_OWNED_NUMBERS)
+            .collect())
     }
 
-    /// Idempotently releases a purchased phone number (HTTP `404` counts as already released).
+    /// Releases a phone number. One Twilio no longer has (HTTP `404`, or its code `20404`) counts
+    /// as released, so releasing it again never fails: `false` for it.
     pub async fn release_number(&self, incoming_number_sid: &str) -> Result<bool, TelephonyError> {
         let url = self.account_url(&format!(
             "IncomingPhoneNumbers/{}.json",
             path_segment(incoming_number_sid)
         ));
         let response = self.send(&|client| client.delete(&url)).await?;
-        if response.status() == StatusCode::NOT_FOUND {
-            // Idempotent: number was already released.
-            return Ok(false);
+        match twilio_answer(response).await {
+            Ok(_) => Ok(true),
+            Err(TelephonyError::Provider {
+                status_code,
+                message,
+                ..
+            }) if status_code == 404 || twilio_error_code(&message) == Some(20404) => Ok(false),
+            Err(error) => Err(error),
         }
-        twilio_answer(response).await.map(|_| true)
     }
+}
+
+/// How many of an account's own numbers are listed.
+const MAX_OWNED_NUMBERS: usize = 100;
+
+/// The objects of the list `name` of a Twilio answer.
+fn listed<'a>(answer: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
+    answer
+        .get(name)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// The text of a field that has some.
+fn filled_text(object: &Value, field: &str) -> Option<String> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// The number Twilio's answer names, with the id it is changed and released by.
+fn named_number(answer: &Value) -> Result<PurchasedPhoneNumber, TelephonyError> {
+    match (
+        filled_text(answer, "sid"),
+        filled_text(answer, "phone_number"),
+    ) {
+        (Some(sid), Some(phone_number)) => Ok(PurchasedPhoneNumber { sid, phone_number }),
+        _ => Err(TelephonyError::Transport(
+            "Twilio's answer does not name the phone number".to_owned(),
+        )),
+    }
+}
+
+/// The code of a Twilio refusal, by its answer.
+pub(crate) fn twilio_error_code(answer: &str) -> Option<i64> {
+    serde_json::from_str::<Value>(answer)
+        .ok()?
+        .get("code")?
+        .as_i64()
+}
+
+/// What a Twilio refusal says, by its answer.
+pub(crate) fn twilio_sentence(answer: &str) -> Option<String> {
+    let answer: Value = serde_json::from_str(answer).ok()?;
+    let said = answer.get("message")?.as_str()?.trim();
+    (!said.is_empty()).then(|| said.to_owned())
+}
+
+/// Which numbers are searched for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AvailableNumberSearch<'a> {
+    /// ISO-3166 alpha-2 country code (`US`, `GB`).
+    pub country_code: &'a str,
+    /// The area code they start with.
+    pub area_code: Option<&'a str>,
+    /// Digits they have anywhere.
+    pub contains: Option<&'a str>,
+    /// How many are found at most.
+    pub limit: u32,
 }
 
 /// Phone number search result.
@@ -784,14 +847,18 @@ pub struct AvailablePhoneNumber {
     pub phone_number: String,
     /// Human-readable display number.
     pub friendly_name: String,
-    /// ISO-3166 alpha-2 country code.
+    /// The country it was searched in.
     pub iso_country: String,
+    /// The city or town it is of, when the provider says.
+    pub locality: Option<String>,
+    /// The state or region it is of, when the provider says.
+    pub region: Option<String>,
 }
 
 /// Phone number already owned in the provider account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnedPhoneNumber {
-    /// Provider phone number resource SID.
+    /// The provider's id for the number.
     pub sid: String,
     /// E.164 phone number.
     pub phone_number: String,
@@ -804,7 +871,7 @@ pub struct OwnedPhoneNumber {
 /// Purchased phone number handle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PurchasedPhoneNumber {
-    /// Provider phone number resource SID.
+    /// The provider's id for the number.
     pub sid: String,
     /// E.164 phone number.
     pub phone_number: String,

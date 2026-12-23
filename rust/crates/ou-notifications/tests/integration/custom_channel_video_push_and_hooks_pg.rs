@@ -2772,11 +2772,12 @@ async fn sending_health_and_all_model_hooks_pg() -> TestResult {
         .await?;
     let icp_id = Uuid::parse_str(created_icp.record["_id"].as_str().ok_or("no icp id")?)?;
 
-    // Attach child phone number row and delete policy -> soft-deletes child row!
+    // A policy deleted takes its number with it: the SIP gateway's stay on the customer's trunk,
+    // so there is nobody to ask.
     let call_sms_cfg_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "ProjectCallSMSConfig" ("_id", "version", "projectId", "name", "slug", "providerType", "usedFor")
-           VALUES ($1, 1, $2, 'TwilioCfg', $3, 'Twilio', 'Calls and SMS')"#,
+        r#"INSERT INTO "ProjectCallSMSConfig" ("_id", "version", "projectId", "name", "slug", "providerType", "usedFor", "providerConfig")
+           VALUES ($1, 1, $2, 'GatewayCfg', $3, 'SipVoiceGateway', 'Calls', '{"gatewayUrl":"https://gateway.example.test"}')"#,
     )
     .bind(call_sms_cfg_id)
     .bind(proj_id)

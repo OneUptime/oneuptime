@@ -321,14 +321,14 @@ fn telnyx_ed25519_and_vonage_hs256_verifiers_enforce_crypto_and_freshness() -> T
     assert!(verify_vonage_webhook_jwt(
         Some(&auth),
         "vonage-sec-1",
-        Some(body),
+        body,
         now
     ));
     // Tampered body fails payload_hash check.
     assert!(!verify_vonage_webhook_jwt(
         Some(&auth),
         "vonage-sec-1",
-        Some(b"tampered"),
+        b"tampered",
         now
     ));
     // Expired beyond 30s grace rejected.
@@ -336,7 +336,7 @@ fn telnyx_ed25519_and_vonage_hs256_verifiers_enforce_crypto_and_freshness() -> T
     assert!(!verify_vonage_webhook_jwt(
         Some(&expired),
         "vonage-sec-1",
-        Some(body),
+        body,
         now
     ));
     Ok(())

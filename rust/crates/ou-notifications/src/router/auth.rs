@@ -3,17 +3,20 @@
 //! `CommonAPI.assertAuthenticatedProjectMember`, `CommonAPI.assertCanCreateTable`,
 //! `TestSendAccess`, and `IncomingCallPhoneNumberAccess`.
 
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
-use ou_base_api::router::route_error_answer;
+use axum::http::HeaderMap;
+use axum::response::Response;
 use ou_base_api::{
     resolve_user_middleware, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy,
 };
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission, UserType};
+use ou_security::{
+    SubscriberNotificationPreviewRateLimit, SubscriberNotificationTestSendRateLimit,
+};
 use ou_wire::ExceptionCode;
 use serde_json::{Map, Value};
+use std::sync::Arc;
+use uuid::Uuid;
 
 use super::admin_email::{
     master_admin_answer, RequestSession, ACCESS_TOKEN_REQUIRED_MESSAGE,
@@ -42,9 +45,13 @@ pub const PHONE_NUMBER_LOOKUP_REFUSAL_MESSAGE: &str =
 pub const PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE: &str =
     "Adding or releasing a phone number needs permission to edit incoming call policies.";
 
-/// Refusal message when a request carries a read-only credential for a mutating/sending route.
-pub const READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE: &str =
-    "This credential is read-only and cannot perform this action.";
+/// What a request nobody is signed in for is asked (`UserMiddleware.requireUserAuthentication`).
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// What a credential issued for reading only is told where something is changed or sent
+/// (`DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`).
+pub const READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
 /// Authenticated user & project context resolved for a project-scoped notification route.
 #[derive(Debug, Clone)]
@@ -207,12 +214,194 @@ pub(crate) async fn refuse_while_product_off(
     let Some(products) = &state.server_products else {
         return Ok(());
     };
-    if let Err(err) = products.assert_product_is_on(product).await {
-        let wire = route_error_answer(&err, Some(request_id));
-        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::FORBIDDEN);
-        return Err((status, Json(Value::Object(wire.body))).into_response());
+    products
+        .assert_product_is_on(product)
+        .await
+        .map_err(|error| answers::db_error_answer(&error, request_id))
+}
+
+/// Lets a signed-in person or an API key through, as itself
+/// (`UserMiddleware.getUserMiddleware` and `requireUserAuthentication`).
+async fn require_signed_in(
+    state: &NotificationRouterState,
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+    request_id: &str,
+) -> Result<InteractionProps, Response> {
+    let signed_out = || {
+        answers::error_response(
+            ExceptionCode::NotAuthenticatedException,
+            AUTHENTICATION_REQUIRED_MESSAGE,
+            request_id,
+        )
+    };
+    let resolver = state.auth_resolver.as_deref().ok_or_else(signed_out)?;
+    let input = AuthRequestInput {
+        headers: headers.clone(),
+        body: body.cloned(),
+        ..AuthRequestInput::default()
+    };
+    let props = resolve_user_middleware(resolver, &input)
+        .await
+        .map_err(|refusal| auth_refusal_response(refusal, request_id))?;
+    if props.user_type == UserType::Public {
+        return Err(signed_out());
     }
-    Ok(())
+    Ok(props)
+}
+
+/// What a phone number route does, which says who may ask for it
+/// (`IncomingCallPhoneNumberAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhoneNumberAction {
+    /// Finds numbers to buy, or lists the ones an account has, with a call and SMS
+    /// configuration's credentials.
+    LookUp,
+    /// Buys, assigns or releases a number of an incoming call policy. The route then checks that
+    /// one policy as an update of it is checked.
+    Change,
+}
+
+/// Who asks for a phone number route, and the project they ask it for.
+#[derive(Debug, Clone)]
+pub(crate) struct PhoneNumberCaller {
+    pub(crate) project_id: Uuid,
+    pub(crate) props: InteractionProps,
+}
+
+/// Lets a signed-in person or an API key of the project through that holds what `action` needs
+/// (Node's `requireUserAuthentication`, `refuseWhileOff` and `requireModelPermission`, asked in
+/// this order).
+pub(crate) async fn require_phone_number_caller(
+    state: &NotificationRouterState,
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+    action: PhoneNumberAction,
+    request_id: &str,
+) -> Result<PhoneNumberCaller, Response> {
+    let refused = |reason: &str| {
+        answers::error_response(ExceptionCode::NotAuthorizedException, reason, request_id)
+    };
+    let props = require_signed_in(state, headers, body, request_id).await?;
+    if action == PhoneNumberAction::Change {
+        refuse_while_product_off(state, ProductKey::OnCall, request_id).await?;
+    }
+    if !props.is_master_admin {
+        let project_id = props
+            .tenant_id
+            .as_deref()
+            .ok_or_else(|| refused("Project ID is required to access this resource."))?;
+        let held = props
+            .tenant_access(project_id)
+            .ok_or_else(|| refused("You do not have permission to access this project."))?;
+        let (is_let_in, refusal) = match action {
+            PhoneNumberAction::LookUp => (
+                tenant_holds_record_permission_group(held, INCOMING_CALL_POLICY_READ_PERMISSIONS)
+                    && tenant_holds_permission_group(
+                        held,
+                        PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS,
+                    ),
+                PHONE_NUMBER_LOOKUP_REFUSAL_MESSAGE,
+            ),
+            PhoneNumberAction::Change => (
+                tenant_holds_record_permission_group(held, INCOMING_CALL_POLICY_UPDATE_PERMISSIONS),
+                PHONE_NUMBER_CHANGE_REFUSAL_MESSAGE,
+            ),
+        };
+        if !is_let_in {
+            return Err(refused(refusal));
+        }
+    }
+    let project_id = props
+        .tenant_id
+        .as_deref()
+        .and_then(|id| Uuid::try_parse(id).ok())
+        .ok_or_else(|| {
+            answers::exception_answer(
+                ExceptionCode::BadDataException,
+                "Project ID not found in request",
+                request_id,
+            )
+        })?;
+    Ok(PhoneNumberCaller { project_id, props })
+}
+
+/// What is done with a status page notification that is not sent yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubscriberPreviewAction {
+    /// Shows it.
+    Show,
+    /// Sends it to whoever asks.
+    SendTest,
+}
+
+/// A person signed in, and the project of theirs they ask in.
+#[derive(Debug, Clone)]
+pub(crate) struct ProjectMember {
+    pub(crate) project_id: Uuid,
+    pub(crate) user_id: String,
+    /// What they may do, in that one project.
+    pub(crate) props: InteractionProps,
+}
+
+/// Lets a member of the project through, as a person: a project's API key is none, nor is an
+/// admin of the server who is not in the project. How often one person asks is bounded, as each
+/// preview renders an email for every status page, and a test sends one (Node's
+/// `requireUserAuthentication`, `refuseWhileOff`, the two rate limits, and
+/// `assertAuthenticatedProjectMember` or `TestSendAccess.getCaller`, asked in this order).
+pub(crate) async fn require_subscriber_preview_caller(
+    state: &NotificationRouterState,
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+    action: SubscriberPreviewAction,
+    request_id: &str,
+) -> Result<ProjectMember, Response> {
+    let refused = |code: ExceptionCode, reason: &str| {
+        Err(answers::exception_answer(code, reason, request_id))
+    };
+    let props = require_signed_in(state, headers, body, request_id).await?;
+    let counts = Arc::clone(&state.verification_rate_limit_store);
+    let user_id = props.user_id.as_deref();
+    let too_often = match action {
+        SubscriberPreviewAction::Show => {
+            let limit = SubscriberNotificationPreviewRateLimit::new(counts);
+            limit.enforce(user_id).await
+        }
+        SubscriberPreviewAction::SendTest => {
+            refuse_while_product_off(state, ProductKey::StatusPages, request_id).await?;
+            let limit = SubscriberNotificationTestSendRateLimit::new(counts);
+            limit.enforce(user_id).await
+        }
+    };
+    if let Some(too_often) = too_often {
+        return Err(too_often);
+    }
+    let Some(project_id) = props.tenant_id.as_deref() else {
+        return refused(ExceptionCode::BadDataException, "Project ID is required");
+    };
+    let project_id = Uuid::try_parse(project_id)
+        .ok()
+        .filter(|id| props.api_key_id.is_none() && props.tenant_access(&id.to_string()).is_some());
+    let (Some(project_id), Some(user_id)) = (project_id, props.user_id.clone()) else {
+        return refused(
+            ExceptionCode::NotAuthorizedException,
+            "You are not authorized to access this project's data.",
+        );
+    };
+    if action == SubscriberPreviewAction::SendTest && props.is_read_only_credential {
+        return refused(
+            ExceptionCode::NotAuthorizedException,
+            READ_ONLY_CREDENTIAL_REFUSAL_MESSAGE,
+        );
+    }
+    Ok(ProjectMember {
+        project_id,
+        user_id,
+        props: InteractionProps {
+            is_multi_tenant_request: false,
+            ..props
+        },
+    })
 }
 
 /// Resolves and authorizes a signed-in project member (or master admin acting in a project)
@@ -404,23 +593,6 @@ pub const PROJECT_CALL_SMS_CONFIG_READ_PERMISSIONS: &[&str] = &[
     "ReadProjectCallSMSConfig",
 ];
 
-/// Permissions that grant seeing an incident's subscriber audience & previewing emails
-/// (`IncidentSubscriberAudienceBuilder` / `StatusPage` read + `Incident` read).
-pub const SUBSCRIBER_PREVIEW_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "IncidentAdmin",
-    "IncidentMember",
-    "IncidentViewer",
-    "ReadProjectIncident",
-    "StatusPageAdmin",
-    "StatusPageMember",
-    "StatusPageViewer",
-    "ReadProjectStatusPage",
-    "Viewer",
-];
-
 /// Helper to read `MASTER_ADMIN_ONLY_MESSAGE` in tests and error assertions.
 pub fn master_admin_only_message() -> &'static str {
     MASTER_ADMIN_ONLY_MESSAGE
@@ -443,11 +615,10 @@ mod auth_unit_tests {
     use super::*;
     use crate::router::admin_email::RequestSessions;
     use async_trait::async_trait;
-    use axum::http::HeaderValue;
+    use axum::http::{HeaderValue, StatusCode};
     use http_body_util::BodyExt;
     use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
     use ou_db_pg::UserGlobalAccessPermission;
-    use std::sync::Arc;
     use uuid::Uuid;
 
     #[derive(Debug)]

@@ -1013,6 +1013,39 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
     .execute(&pool)
     .await?;
 
+    // A monitor that the page lists: an incident on it is told through the page.
+    let monitor_status_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
+           VALUES ($1, $2, 'Operational', 'operational', '#00ff00', 1, 1)"#,
+    )
+    .bind(monitor_status_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version"
+           ) VALUES ($1, $2, 'API', 'api', 'API', $3, 1)"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(monitor_status_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageResource" (
+               "_id", "projectId", "statusPageId", "monitorId", "displayName", "order", "version"
+           ) VALUES ($1, $2, $3, $4, 'API', 1, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(status_page_id)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await?;
+
     // Verify `PgEmailStore::project_smtp_config` directly (Wave 1 handoff!).
     let pg_email_store = Arc::new(PgEmailStore::new(Arc::clone(&svc)));
     let loaded_row = pg_email_store
@@ -1234,7 +1267,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
             "incident": {
                 "title": "Elevated Latency",
                 "description": "**Investigating** slow checkout responses.",
-                "monitorIds": [],
+                "monitorIds": [monitor_id],
                 "statusPageIds": [status_page_id.to_string()],
                 "isPrivate": false,
                 "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true
@@ -1262,7 +1295,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
             "incident": {
                 "title": "Elevated Latency",
                 "description": "Investigating.",
-                "monitorIds": [],
+                "monitorIds": [monitor_id],
                 "statusPageIds": [status_page_id.to_string()],
                 "isPrivate": false,
                 "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": true

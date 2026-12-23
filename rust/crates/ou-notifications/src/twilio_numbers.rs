@@ -2,8 +2,7 @@
 //! `TwilioPhoneNumbers` and `TwilioConfigUse`), and why Twilio refused one, in words the person
 //! who set it up can act on (`TwilioSendError`).
 
-use crate::voice_sms::TelephonyError;
-use serde_json::Value;
+use crate::voice_sms::{twilio_error_code, twilio_sentence, TelephonyError};
 
 /// What a Twilio configuration is used for. One that does not say, as every one before the choice
 /// was offered, is used for both.
@@ -126,28 +125,16 @@ impl TwilioNumbers {
 /// make calls.
 const FROM_NUMBER_CANNOT_SEND_SMS: i64 = 21606;
 
-/// What a provider said of a message it did not take: its own sentence where it gave one, else
-/// what went wrong.
-pub fn failure_words(error: &TelephonyError) -> String {
-    provider_said(error).map_or_else(|| error.to_string(), |(words, _)| words)
-}
-
-/// A provider's sentence and code, from the JSON Twilio answers a refusal with.
-fn provider_said(error: &TelephonyError) -> Option<(String, Option<i64>)> {
-    let TelephonyError::Provider { message, .. } = error else {
-        return None;
-    };
-    let body: Value = serde_json::from_str(message).ok()?;
-    let words = body.get("message")?.as_str()?.trim();
-    let code = body.get("code").and_then(Value::as_i64);
-    (!words.is_empty()).then(|| (words.to_owned(), code))
-}
-
 /// Why Twilio refused a call, or an SMS, with its code, which its documentation is indexed by. A
 /// refusal is the account's setup; `None` for an outage, or a way to Twilio that failed, which
 /// the person who set it up cannot act on.
 pub fn twilio_refusal(error: &TelephonyError, calls: bool) -> Option<String> {
-    let TelephonyError::Provider { status_code, .. } = error else {
+    let TelephonyError::Provider {
+        status_code,
+        message: answer,
+        ..
+    } = error
+    else {
         return None;
     };
     if *status_code >= 500 {
@@ -158,8 +145,8 @@ pub fn twilio_refusal(error: &TelephonyError, calls: bool) -> Option<String> {
     } else {
         "send this SMS"
     };
-    let (words, code) =
-        provider_said(error).unwrap_or_else(|| (format!("HTTP {status_code}"), None));
+    let words = twilio_sentence(answer).unwrap_or_else(|| format!("HTTP {status_code}"));
+    let code = twilio_error_code(answer);
     // Without its full stop, so the code can follow it.
     let words = words.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     let coded = code.map_or_else(String::new, |code| format!(" (Twilio error {code})"));
@@ -245,7 +232,7 @@ mod tests {
             Some("Twilio could not send this SMS: Permission to send an SMS has not been enabled for this region (Twilio error 21408).")
         );
         assert_eq!(
-            failure_words(&region),
+            region.to_string(),
             "Permission to send an SMS has not been enabled for this region."
         );
         let voice_only = refused(
@@ -258,17 +245,17 @@ mod tests {
             twilio_refusal(&voice_only, true).as_deref(),
             Some("Twilio could not place this call: Not a message-capable number (Twilio error 21606).")
         );
+        let page = refused(401, "<html>");
         assert_eq!(
-            twilio_refusal(&refused(401, "<html>"), true).as_deref(),
+            twilio_refusal(&page, true).as_deref(),
             Some("Twilio could not place this call: HTTP 401.")
         );
+        // What is no sentence of Twilio's is not repeated.
+        assert_eq!(page.to_string(), "Twilio returned HTTP 401.");
         // An outage, and a way there that failed, are not the account's.
         assert_eq!(twilio_refusal(&refused(503, "{}"), false), None);
         let down = TelephonyError::Transport("connection refused".to_owned());
         assert_eq!(twilio_refusal(&down, false), None);
-        assert_eq!(
-            failure_words(&down),
-            "telephony transport error: connection refused"
-        );
+        assert_eq!(down.to_string(), "connection refused");
     }
 }

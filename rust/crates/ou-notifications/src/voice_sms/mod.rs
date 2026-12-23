@@ -53,25 +53,36 @@ const CALL_AND_SMS_GATEWAY_TEST_MESSAGE: &str =
 const CALL_AND_SMS_GATEWAY_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_secs(1), Duration::from_secs(4)];
 
-/// Errors returned by voice, SMS, telephony gateway, and phone number operations.
+/// Errors returned by voice, SMS, telephony gateway, and phone number operations. As text, each
+/// is what the people of a project read of it: in a test's answer, the message's log and the
+/// on-call timeline.
 #[derive(Debug, Error)]
 pub enum TelephonyError {
     /// Invalid request parameter or configuration.
-    #[error("invalid telephony input: {0}")]
+    #[error("{0}")]
     Validation(String),
     /// Provider HTTP API rejected the request.
-    #[error("{provider} returned HTTP {status_code}: {message}")]
+    #[error("{}", refusal_words(provider, *status_code, message))]
     Provider {
         /// Provider name.
         provider: String,
         /// HTTP status code.
         status_code: u16,
-        /// Error detail.
+        /// What became of it, in a sentence. Twilio's own answer, when it was Twilio: its code
+        /// is read from it.
         message: String,
     },
     /// Transport / network error.
-    #[error("telephony transport error: {0}")]
+    #[error("{0}")]
     Transport(String),
+}
+
+/// A refusal in a sentence: of Twilio's answer, the one it gives.
+fn refusal_words(provider: &str, status_code: u16, message: &str) -> String {
+    if provider != "Twilio" {
+        return message.to_owned();
+    }
+    twilio_sentence(message).unwrap_or_else(|| format!("Twilio returned HTTP {status_code}."))
 }
 
 /// Why a call or an SMS failed, as OneUptime Health > Delivery counts it
@@ -104,13 +115,15 @@ pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
     ou_delivery_ledger::reason::of_http_status(*status_code)
 }
 
-/// A request that could not be built — a URL or header value that cannot be sent —
-/// is the configuration's fault; any other failure is the transport's.
-pub(super) fn request_error(error: reqwest::Error) -> TelephonyError {
-    if error.is_builder() {
-        TelephonyError::Validation(error.to_string())
+/// Why `provider` gave no answer. A request that could not be built — a URL or header value
+/// that cannot be sent — is the configuration's fault; any other failure is the transport's.
+pub(super) fn request_error(provider: &str, error: reqwest::Error) -> TelephonyError {
+    let is_unsendable = error.is_builder();
+    let why = unanswered(provider, error);
+    if is_unsendable {
+        TelephonyError::Validation(why)
     } else {
-        TelephonyError::Transport(error.to_string())
+        TelephonyError::Transport(why)
     }
 }
 
@@ -129,7 +142,10 @@ pub(super) fn hmac_sha256(key: &[u8], data: &[u8]) -> hmac::Tag {
 }
 
 mod alternative_providers;
+mod alternative_signing;
 mod gateway_client;
+mod provider_address;
+mod provider_words;
 #[cfg(test)]
 #[path = "voice_sms_tests.rs"]
 mod tests;
@@ -149,12 +165,16 @@ pub use gateway_client::{
     CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
     GatewaySendOutcome,
 };
+pub(crate) use provider_address::allowed_target;
+pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
 pub use twilio_client::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
-    verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailablePhoneNumber,
-    OwnedPhoneNumber, PurchasedPhoneNumber, TwilioClient, TwilioRetryPolicy,
+    verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailableNumberSearch,
+    AvailablePhoneNumber, OwnedPhoneNumber, PurchasedPhoneNumber, TwilioClient, TwilioRetryPolicy,
 };
-pub(crate) use twilio_client::{node_error_code, node_fs_error, server_twilio_http_client};
+pub(crate) use twilio_client::{
+    node_error_code, node_fs_error, server_twilio_http_client, twilio_error_code, twilio_sentence,
+};
 pub use twiml_speech::{
     build_first_spoken_twiml, build_speech_attempts, build_twiml_for_call,
     build_twiml_for_call_with_speech, get_call_voice, get_call_voice_for_language,

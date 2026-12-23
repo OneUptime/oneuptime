@@ -679,7 +679,7 @@ async fn an_empty_or_unnamed_id_is_no_id() -> TestResult {
 }
 
 #[tokio::test]
-async fn provider_refusal_is_a_provider_error_with_its_answer() -> TestResult {
+async fn a_provider_s_refusal_is_a_provider_error_with_its_status() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(401, "invalid credentials")]).await?;
     let error = loopback_dispatcher()
         .dispatch(
@@ -694,7 +694,7 @@ async fn provider_refusal_is_a_provider_error_with_its_answer() -> TestResult {
     assert!(matches!(
         &error,
         TelephonyError::Provider { provider, status_code: 401, message }
-            if provider == "Sinch" && message == "invalid credentials"
+            if provider == "Sinch" && message == "Sinch SMS returned HTTP 401."
     ));
     Ok(())
 }
@@ -711,7 +711,11 @@ async fn unreachable_provider_is_a_transport_error() -> TestResult {
         .await
         .err()
         .ok_or("unreachable")?;
-    assert!(matches!(error, TelephonyError::Transport(_)));
+    assert!(matches!(
+        &error,
+        TelephonyError::Transport(message)
+            if message == "Telnyx: request failed (it could not be connected to)."
+    ));
     Ok(())
 }
 
@@ -902,70 +906,64 @@ async fn unreachable_dispatch_is_a_bad_gateway() -> TestResult {
     Ok(())
 }
 
-/// Regression test for CRITICAL #6B: default `AlternativeTelephonyDispatcher`
-/// MUST block loopback, RFC 1918 private, link-local, and cloud metadata URLs
-/// across all telephony provider kinds without ever connecting to the target.
+/// Whichever provider a server is said to be, the server itself, its private networks and its
+/// cloud's metadata are not reached unless the installation allows it.
 #[tokio::test]
-async fn default_dispatcher_blocks_ssrf_telephony_base_urls() -> TestResult {
+async fn no_provider_s_server_is_reached_in_the_installations_own_network() -> TestResult {
     let server =
         FakeServer::start(vec![Answer::json(200, &json!({ "id": "should-not-hit" }))]).await?;
     let dispatcher = AlternativeTelephonyDispatcher::new();
+    let sentence = |kind: TelephonyProviderKind, why: &str| {
+        match kind {
+        TelephonyProviderKind::Gateway => "Not delivered: the URL of the SMS and call gateway is not allowed. Your administrator can see why in the server's log.".to_owned(),
+        TelephonyProviderKind::SipVoiceGateway => format!("SIP Voice Gateway: request failed (Webhook URL {why})."),
+        TelephonyProviderKind::HttpTemplate => format!("HTTP Template: request failed (Webhook URL {why})."),
+        kind => format!("{kind:?}: request failed (Webhook URL {why})."),
+    }
+    };
+    let private = "points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
+    let forbidden = "points to a private, loopback, or link-local address and is not allowed.";
 
     for kind in [
         TelephonyProviderKind::HttpTemplate,
         TelephonyProviderKind::Telnyx,
         TelephonyProviderKind::Twilio,
         TelephonyProviderKind::Gateway,
+        TelephonyProviderKind::SipVoiceGateway,
     ] {
-        for blocked in [
-            server.base.as_str(),
-            "http://localhost:8080",
-            "http://127.0.0.1:9999",
-            "http://[::1]:8080",
-            "http://10.0.0.1",
-            "http://172.16.0.1",
-            "http://192.168.1.1",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://metadata.google.internal/computeMetadata/v1/",
-            "file:///etc/passwd",
+        for (url, why) in [
+            (server.base.as_str(), forbidden),
+            ("http://localhost:8080", forbidden),
+            ("http://127.0.0.1:9999", forbidden),
+            ("http://[::1]:8080", forbidden),
+            ("http://10.0.0.1", private),
+            ("http://172.16.0.1:3500", private),
+            ("http://192.168.1.1", private),
+            ("http://100.64.0.1:3500", private),
+            ("http://[fd00::1]:3500", private),
+            ("http://169.254.169.254/latest/meta-data/", forbidden),
+            (
+                "http://metadata.google.internal/computeMetadata/v1/",
+                forbidden,
+            ),
+            ("file:///etc/passwd", "must use http or https protocol."),
         ] {
             let cfg = AlternativeProviderConfig {
-                base_url: blocked.to_owned(),
-                ..config(kind, blocked)
+                base_url: url.to_owned(),
+                ..config(kind, url)
             };
-            let res = dispatcher.dispatch(&cfg, "+15551112222", "hi", false).await;
-            assert!(
-                matches!(&res, Err(TelephonyError::Validation(m)) if m.contains("SSRF")),
-                "expected SSRF block for {kind:?} -> {blocked}, got {res:?}"
-            );
+            for is_call in [false, true] {
+                let refused = dispatcher
+                    .dispatch(&cfg, "+15551112222", "hi", is_call)
+                    .await;
+                assert!(
+                    matches!(&refused, Err(TelephonyError::Validation(m)) if *m == sentence(kind, why)),
+                    "{kind:?} at {url}: {refused:?}"
+                );
+            }
         }
     }
-    // SIP Voice Gateway allows RFC1918 private networks (e.g., internal Docker/K8s
-    // `http://sip-voice-gateway:3500`), while STILL blocking loopback, cloud metadata, and file://.
-    for blocked in [
-        server.base.as_str(),
-        "http://localhost:8080",
-        "http://127.0.0.1:9999",
-        "http://[::1]:8080",
-        "http://169.254.169.254/latest/meta-data/",
-        "http://metadata.google.internal/computeMetadata/v1/",
-        "file:///etc/passwd",
-    ] {
-        let cfg = AlternativeProviderConfig {
-            base_url: blocked.to_owned(),
-            ..config(TelephonyProviderKind::SipVoiceGateway, blocked)
-        };
-        let res = dispatcher.dispatch(&cfg, "+15551112222", "hi", true).await;
-        assert!(
-            matches!(&res, Err(TelephonyError::Validation(m)) if m.contains("SSRF")),
-            "expected SSRF block for SipVoiceGateway -> {blocked}, got {res:?}"
-        );
-    }
-    assert_eq!(
-        server.hits(),
-        0,
-        "local fake telephony server must receive zero hits when SSRF-blocked"
-    );
+    assert_eq!(server.hits(), 0, "nothing was sent");
     Ok(())
 }
 

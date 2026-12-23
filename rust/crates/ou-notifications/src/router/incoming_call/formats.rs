@@ -1,14 +1,13 @@
 //! TwiML, Vonage NCCO, Plivo XML, and SIP Voice Gateway response builders for incoming calls.
 
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use super::handlers::first_param;
 use super::*;
-use crate::router::alt_callbacks::parse_telephony_provider_kind;
-use crate::router::header_str;
+use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
 use crate::voice_sms::{
     get_call_voice_for_language, to_spoken_text, CatalogCallVoice, TelephonyProviderKind,
@@ -140,57 +139,31 @@ pub enum IncomingCallAnswerFormat {
 }
 
 impl IncomingCallAnswerFormat {
-    /// The format of the provider the call's provisioning is on: the SIP voice gateway's
-    /// steps when it is the gateway's, or the request carries the gateway's signature (only
-    /// the gateway signs with `X-OneUptime-Signature`, and the request has been verified
-    /// before this is asked); a Vonage NCCO for Vonage, Plivo XML for Plivo; TwiML otherwise.
-    pub fn of_request(
-        provider_config: Option<&ProjectCallSmsConfigRecord>,
-        headers: &HeaderMap,
-    ) -> Self {
-        let kind = provider_config
-            .and_then(|c| c.provider_type.as_deref())
-            .and_then(parse_telephony_provider_kind);
-        if kind == Some(TelephonyProviderKind::Vonage) {
-            return Self::VonageNcco;
-        }
-        if kind == Some(TelephonyProviderKind::Plivo) {
-            // `readPlivoConfig`: the configuration's `callVoice`, else the config's own voice.
-            let voice = provider_config.and_then(|c| {
-                c.provider_config
-                    .as_ref()
-                    .and_then(|cfg| cfg.get("callVoice"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .or_else(|| {
-                        c.twilio_call_voice
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty())
-                    })
-                    .map(str::to_owned)
-            });
-            return Self::PlivoXml { voice };
-        }
-        if kind != Some(TelephonyProviderKind::SipVoiceGateway)
-            && header_str(headers, "x-oneuptime-signature").is_none()
-        {
-            return Self::Twiml;
-        }
-        // `extractSipGatewaySettings`' voiceLanguage, else `en-US`.
-        let configured = provider_config
-            .and_then(|c| c.provider_config.as_ref())
-            .and_then(|cfg| {
-                ["voiceLanguage", "voice"].iter().find_map(|key| {
-                    cfg.get(*key)
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                })
-            });
-        Self::SipGatewayActions {
-            language: configured.unwrap_or("en-US").to_owned(),
+    /// The format of the provider of `config`, the configuration the called number was set up
+    /// with: a Vonage NCCO, Plivo XML or the SIP voice gateway's steps; TwiML for the others.
+    pub fn of(config: &ProjectCallSmsConfigRecord) -> Self {
+        let filled = |text: Option<&str>| {
+            text.map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let setting = |name: &str| {
+            let settings = config.provider_config.as_ref()?;
+            filled(settings.get(name).and_then(Value::as_str))
+        };
+        match provider_kind_of(config) {
+            TelephonyProviderKind::Vonage => Self::VonageNcco,
+            // `readPlivoConfig`: the setting's `callVoice`, else the configuration's own voice.
+            TelephonyProviderKind::Plivo => Self::PlivoXml {
+                voice: setting("callVoice").or_else(|| filled(config.twilio_call_voice.as_deref())),
+            },
+            // `extractSipGatewaySettings`' voiceLanguage, else `en-US`.
+            TelephonyProviderKind::SipVoiceGateway => Self::SipGatewayActions {
+                language: setting("voiceLanguage")
+                    .or_else(|| setting("voice"))
+                    .unwrap_or_else(|| "en-US".to_owned()),
+            },
+            _ => Self::Twiml,
         }
     }
 

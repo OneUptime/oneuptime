@@ -720,8 +720,11 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
         )
         .await
         .is_err());
-    assert!(tw_err.search_available_numbers("US", None).await.is_err());
-    assert!(tw_err.purchase_number("+15550001111", None).await.is_err());
+    assert!(tw_err.list_owned_numbers().await.is_err());
+    assert!(tw_err
+        .purchase_number("+15550001111", "https://cb.example/voice")
+        .await
+        .is_err());
     assert!(tw_err.release_number("PN_ERR").await.is_err());
 
     let mut gw_empty = CallAndSmsGatewayClient::new("", "sec");

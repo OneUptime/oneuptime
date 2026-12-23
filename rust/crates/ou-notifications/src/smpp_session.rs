@@ -497,14 +497,8 @@ impl SmppSession {
         receipts: Option<Arc<dyn SmppReceipts>>,
     ) -> Result<Arc<Self>, TelephonyError> {
         let timeout = account.response_timeout;
-        let address = resolve_validated_tcp_target(
-            policy,
-            &account.host,
-            account.port,
-            account.use_tls,
-            "SMPP",
-        )
-        .await?;
+        let address =
+            resolve_validated_tcp_target(policy, &account.host, account.port, "SMPP").await?;
         let tcp = tokio::time::timeout(timeout, TcpStream::connect(address))
             .await
             .map_err(|_| {

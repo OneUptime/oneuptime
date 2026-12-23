@@ -53,7 +53,7 @@ use ou_notifications::email_providers::{
 };
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::ServerEmailEnvironmentReading;
-use ou_notifications::email_store::{EmailStore, PgEmailStore};
+use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{
     send_signed_webhook_checked, send_unified_push, TelegramClient, UnifiedPushSubscription,
@@ -67,11 +67,10 @@ use ou_notifications::router::incoming_call::{
     generate_greeting_and_dial_twiml, generate_hangup_twiml, PgIncomingCallStore,
 };
 use ou_notifications::router::stores::{
-    AttachPolicyPhoneNumber, CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind,
-    GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewMessageLog, NewSmsLog,
-    NewWorkspaceLog, NotificationDataStore, PgNotificationDataStore, PolicyPhoneNumberRow,
-    PolicyPhoneOwnerRecord, PreviewIncidentRecord, PreviewStatusPagesResult,
-    ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
+    CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, GlobalTelegramConfig,
+    GlobalWhatsAppConfig, NewCallLog, NewMessageLog, NewSmsLog, NewWorkspaceLog,
+    NotificationDataStore, PgNotificationDataStore, ProjectCallSmsConfigRecord,
+    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
 };
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::UserOnCallPageStatus;
@@ -383,7 +382,7 @@ impl AuthResolver for StubPlanAuth {
 }
 
 #[tokio::test]
-async fn live_pg_branding_chat_members_matrix_room_name_mattermost_not_in_team_and_record_channels(
+async fn live_pg_chat_members_matrix_room_name_mattermost_not_in_team_and_record_channels(
 ) -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -397,31 +396,7 @@ async fn live_pg_branding_chat_members_matrix_room_name_mattermost_not_in_team_a
         },
     ));
 
-    // 1. email_store::PgEmailStore::load_branding with valid & invalid brandingLogo
-    let email_store = PgEmailStore::new(Arc::clone(&service));
-    for (logo, expect_some) in [
-        ("https://cdn.example.test/logo.png", true),
-        ("data:image/png;base64,AAAA", true),
-        ("javascript:alert(1)", false),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "GlobalConfig" ("_id", "brandingProductName", "brandingWebsiteUrl", "brandingLogo", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'Acme', 'https://acme.test', $2, NOW(), NOW(), 1)
-               ON CONFLICT ("_id") DO UPDATE SET "brandingLogo" = EXCLUDED."brandingLogo""#,
-        )
-        .bind(Uuid::nil())
-        .bind(logo)
-        .execute(&pool)
-        .await?;
-        let branding = email_store.saved_email_branding().await?;
-        assert_eq!(
-            branding.and_then(|(b, _)| b.email_logo_url).is_some(),
-            expect_some,
-            "logo={logo}"
-        );
-    }
-
-    // 2. chat_members::member_props with AuthResolver (Some(plan), None, Err -> PLAN_UNKNOWN_MESSAGE)
+    // 1. chat_members::member_props with AuthResolver (Some(plan), None, Err -> PLAN_UNKNOWN_MESSAGE)
     let project_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
     let team_id = Uuid::new_v4();
@@ -491,7 +466,7 @@ async fn live_pg_branding_chat_members_matrix_room_name_mattermost_not_in_team_a
         Err(ChatRefusal::Said(_))
     ));
 
-    // 3. Mock Matrix + Mattermost server for:
+    // 2. Mock Matrix + Mattermost server for:
     //    - matrix_room_name (m.room.name 404 -> m.room.canonical_alias "#ops:matrix.test" AND both 404 -> None)
     //    - Mattermost bot not in default team (403 on channel lookup + /users/me/teams excludes default team!)
     let mx_mode = Arc::new(AtomicUsize::new(0));
@@ -641,11 +616,8 @@ async fn live_pg_branding_chat_members_matrix_room_name_mattermost_not_in_team_a
 // Consolidated mock NotificationDataStore tests (migrated cleanly from src/)
 // ============================================================================
 
-#[derive(Debug, Default)]
-struct MinimalNotificationStore {
-    policy: Option<PolicyPhoneOwnerRecord>,
-    service: Option<Arc<PgService>>,
-}
+#[derive(Debug)]
+struct MinimalNotificationStore;
 
 #[async_trait]
 impl NotificationDataStore for MinimalNotificationStore {
@@ -703,54 +675,6 @@ impl NotificationDataStore for MinimalNotificationStore {
     async fn list_user_push_devices(&self, _: &str) -> Result<Vec<UserPushDeviceRecord>, DbError> {
         Ok(Vec::new())
     }
-    async fn find_incoming_call_policy(
-        &self,
-        _: &str,
-    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
-        Ok(self.policy.clone())
-    }
-    fn pg_service(&self) -> Option<&Arc<PgService>> {
-        self.service.as_ref()
-    }
-    async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
-        Ok(false)
-    }
-    async fn attach_policy_phone_number(
-        &self,
-        _: &AttachPolicyPhoneNumber<'_>,
-    ) -> Result<String, DbError> {
-        Ok("row-1".to_owned())
-    }
-    async fn list_policy_phone_numbers(
-        &self,
-        _: &str,
-    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
-        Ok(Vec::new())
-    }
-    async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn find_preview_incident(
-        &self,
-        _: &str,
-        _: &str,
-        _: &InteractionProps,
-    ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-        Ok(None)
-    }
-    async fn list_preview_status_pages(
-        &self,
-        _: &str,
-        _: &[String],
-        _: &[String],
-        _: &str,
-        _: &InteractionProps,
-    ) -> Result<PreviewStatusPagesResult, DbError> {
-        Ok(PreviewStatusPagesResult::default())
-    }
 }
 
 #[tokio::test]
@@ -762,7 +686,7 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
         app_secret: Some("super-secret".to_owned()),
         webhook_verify_token: Some("verify-secret".to_owned()),
     };
-    let store = MinimalNotificationStore::default();
+    let store = MinimalNotificationStore;
     let props = InteractionProps::default();
     store.check_call_sms_config_plan(&props).await?;
     assert!(store
@@ -1008,51 +932,6 @@ impl NotificationDataStore for FaultyCallbackStore {
     async fn list_user_push_devices(&self, _: &str) -> Result<Vec<UserPushDeviceRecord>, DbError> {
         Ok(Vec::new())
     }
-    async fn find_incoming_call_policy(
-        &self,
-        _: &str,
-    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
-        Ok(None)
-    }
-    async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
-        Ok(false)
-    }
-    async fn attach_policy_phone_number(
-        &self,
-        _: &AttachPolicyPhoneNumber<'_>,
-    ) -> Result<String, DbError> {
-        Ok("r1".to_owned())
-    }
-    async fn list_policy_phone_numbers(
-        &self,
-        _: &str,
-    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
-        Ok(Vec::new())
-    }
-    async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn find_preview_incident(
-        &self,
-        _: &str,
-        _: &str,
-        _: &InteractionProps,
-    ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-        Ok(None)
-    }
-    async fn list_preview_status_pages(
-        &self,
-        _: &str,
-        _: &[String],
-        _: &[String],
-        _: &str,
-        _: &InteractionProps,
-    ) -> Result<PreviewStatusPagesResult, DbError> {
-        Ok(PreviewStatusPagesResult::default())
-    }
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
         Ok(ServerTelephonyConfig {
             gateway: Some(ServerGatewayConfig {
@@ -1254,51 +1133,6 @@ impl NotificationDataStore for PollingTestStore {
     }
     async fn list_user_push_devices(&self, _: &str) -> Result<Vec<UserPushDeviceRecord>, DbError> {
         Ok(Vec::new())
-    }
-    async fn find_incoming_call_policy(
-        &self,
-        _: &str,
-    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
-        Ok(None)
-    }
-    async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
-        Ok(false)
-    }
-    async fn attach_policy_phone_number(
-        &self,
-        _: &AttachPolicyPhoneNumber<'_>,
-    ) -> Result<String, DbError> {
-        Ok("r".to_owned())
-    }
-    async fn list_policy_phone_numbers(
-        &self,
-        _: &str,
-    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
-        Ok(Vec::new())
-    }
-    async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn find_preview_incident(
-        &self,
-        _: &str,
-        _: &str,
-        _: &InteractionProps,
-    ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-        Ok(None)
-    }
-    async fn list_preview_status_pages(
-        &self,
-        _: &str,
-        _: &[String],
-        _: &[String],
-        _: &str,
-        _: &InteractionProps,
-    ) -> Result<PreviewStatusPagesResult, DbError> {
-        Ok(PreviewStatusPagesResult::default())
     }
     async fn load_global_telegram_config(&self) -> Result<GlobalTelegramConfig, DbError> {
         Ok(GlobalTelegramConfig {
@@ -1801,7 +1635,7 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
     assert!(pm_dbg.contains("PostmarkTransport"));
     assert!(!pm_dbg.contains("PM_SECRET_TOK"));
 
-    let min_store = MinimalNotificationStore::default();
+    let min_store = MinimalNotificationStore;
     let tg_cli = TelegramClient::new("http://127.0.0.1:1");
     let tg_ctx = TelegramUpdateContext {
         store: &min_store,
@@ -2277,7 +2111,6 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
         .is_some_and(|e| e.error.contains("did not answer")));
 
     // 7. Router guards:
-    //    7a. phone_numbers assert_can_edit_incoming_call_policy: non-UUID policyId on PG store & non-PG store fallback
     let resolver = Arc::new(InMemoryAuthResolver::new("wh-auth-secret"));
     let pid_str = project_id.to_string();
     let uid_str = user_email.to_string();
@@ -2304,78 +2137,9 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
         },
         vec![team_id.to_string()],
     );
-    let tok = resolver
-        .sign_user_jwt(&UserSessionClaims {
-            user_id: uid_str.clone(),
-            session_id: Some("sess-wh".to_owned()),
-            is_master_admin: false,
-            exp: Some(Utc::now().timestamp() + 3600),
-        })
-        .map_err(|e| format!("jwt: {e}"))?;
     let auth_dyn: Arc<dyn AuthResolver> = resolver;
 
-    //    7a. phone_numbers assert_can_edit_incoming_call_policy: non-UUID policyId on PG service & non-PG store fallback
-    let bad_id_policy = PolicyPhoneOwnerRecord {
-        id: "not-a-uuid".to_owned(),
-        project_id: pid_str.clone(),
-        project_call_sms_config_id: None,
-        routing_phone_number: None,
-        call_provider_phone_number_id: None,
-    };
-    let pg_router = router(
-        NotificationRouterState {
-            data_store: Some(Arc::new(MinimalNotificationStore {
-                policy: Some(bad_id_policy.clone()),
-                service: Some(Arc::clone(&service)),
-            })),
-            ..NotificationRouterState::default()
-        }
-        .with_auth_resolver(Arc::clone(&auth_dyn)),
-    );
-    let r_bad_pol = send(
-        &pg_router,
-        Request::builder()
-            .method("POST")
-            .uri("/phone-number/release")
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {tok}"))
-            .header("tenantid", &pid_str)
-            .body(Body::from(
-                json!({ "incomingCallPolicyId": Uuid::new_v4().to_string() }).to_string(),
-            ))?,
-    )
-    .await?;
-    assert_eq!(r_bad_pol.status, StatusCode::UNPROCESSABLE_ENTITY);
-
-    let min_router = router(
-        NotificationRouterState {
-            data_store: Some(Arc::new(MinimalNotificationStore {
-                policy: Some(bad_id_policy),
-                service: None,
-            })),
-            ..NotificationRouterState::default()
-        }
-        .with_auth_resolver(Arc::clone(&auth_dyn)),
-    );
-    let r_min_pol = send(
-        &min_router,
-        Request::builder()
-            .method("POST")
-            .uri("/phone-number/release")
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {tok}"))
-            .header("tenantid", &pid_str)
-            .body(Body::from(
-                json!({
-                    "incomingCallPolicyId": Uuid::new_v4().to_string()
-                })
-                .to_string(),
-            ))?,
-    )
-    .await?;
-    assert_eq!(r_min_pol.status, StatusCode::OK);
-
-    //    7b. incoming_call/handlers.rs L394-399: alt_callback_secrets configured (telnyx) without Twilio tokens -> 403 Forbidden
+    //    7a. An incoming call on a policy without a configuration of its own, whatever secrets the server has
     let ic_pol_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "IncomingCallPolicy" ("_id", "projectId", "name", "slug", "routingPhoneNumber", "isEnabled", "createdAt", "updatedAt", "version")
@@ -2399,7 +2163,7 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
         data_store: Some(pg_data_store),
         ..NotificationRouterState::default()
     };
-    ic_state.alt_callback_secrets.telnyx_public_keys = vec!["invalid-key".to_owned()];
+    ic_state.alt_callback_secrets.telnyx_public_keys = vec!["server-key".to_owned()];
     let ic_app = router(ic_state);
     let r_ic = send(
         &ic_app,
@@ -2410,9 +2174,10 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
             .body(Body::from("To=%2B15551112222&From=%2B15553334444"))?,
     )
     .await?;
-    assert_eq!(r_ic.status, StatusCode::FORBIDDEN);
+    assert_eq!(r_ic.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r_ic.text(), "Policy not configured correctly");
 
-    //    7c. router/workspace_common.rs L423-429: Slack remediation press for missing fix by unconnected & connected Slack users
+    //    7b. router/workspace_common.rs L423-429: Slack remediation press for missing fix by unconnected & connected Slack users
     let signing_secret = "wh-slack-signing-secret";
     let slack_app = router(
         NotificationRouterState {
@@ -3067,7 +2832,7 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
     let alt_no_store = router(alt_no_store_state);
 
     let mut alt_min_state = NotificationRouterState {
-        data_store: Some(Arc::new(MinimalNotificationStore::default())),
+        data_store: Some(Arc::new(MinimalNotificationStore)),
         ..NotificationRouterState::default()
     };
     alt_min_state.alt_callback_secrets.aws_webhook_verify_tokens = vec!["aws-tok".to_owned()];
@@ -3323,7 +3088,7 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
         .as_deref()
         .is_some_and(|r| r.contains("Microsoft Graph could not be checked")));
 
-    // 4. Router no-data_store & smtp-config/test validation guards (user_routes, phone_numbers, subscriber_preview)
+    // 4. Router no-data_store & smtp-config/test validation guards (user_routes, subscriber_preview)
     let project_id = Uuid::new_v4().to_string();
     let user_id = Uuid::new_v4().to_string();
     let resolver = Arc::new(InMemoryAuthResolver::new("wj-auth-secret"));
@@ -3360,24 +3125,9 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
         .map_err(|e| format!("jwt: {e}"))?;
     let auth_dyn: Arc<dyn AuthResolver> = resolver;
 
-    // 4a. phone_numbers /release, subscriber-notification-preview /preview & /send-test with data_store: None
+    // 4a. subscriber-notification-preview /preview & /send-test with data_store: None
     let no_store_app =
         router(NotificationRouterState::default().with_auth_resolver(Arc::clone(&auth_dyn)));
-    let r_rel = send(
-        &no_store_app,
-        Request::builder()
-            .method("POST")
-            .uri("/phone-number/release")
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {tok}"))
-            .header("tenantid", &project_id)
-            .body(Body::from(
-                json!({ "incomingCallPolicyId": Uuid::new_v4().to_string() }).to_string(),
-            ))?,
-    )
-    .await?;
-    assert_eq!(r_rel.status, StatusCode::BAD_REQUEST);
-
     let r_prev = send(
         &no_store_app,
         Request::builder()
@@ -3396,7 +3146,10 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
             ))?,
     )
     .await?;
-    assert_eq!(r_prev.status, StatusCode::NOT_FOUND);
+    let no_database =
+        "This server is not connected to a PostgreSQL database, so it has no status pages.";
+    assert_eq!(r_prev.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(r_prev.error()?, no_database);
 
     let r_send_test = send(
         &no_store_app,
@@ -3417,7 +3170,8 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
             ))?,
     )
     .await?;
-    assert_eq!(r_send_test.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r_send_test.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(r_send_test.error()?, no_database);
 
     // 4b. /smtp-config/test with mail_service: Some(...) and missing / non-UUID smtpConfigId
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

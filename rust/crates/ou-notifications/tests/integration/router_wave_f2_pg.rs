@@ -1,6 +1,5 @@
 //! Wave F2 live-Postgres + mock-HTTP integration tests covering uncovered router handler branches
-//! across `router/user_routes/phone_numbers.rs`, `router/user_routes.rs`,
-//! `router/messaging_handlers.rs`, `router/sms_call_handlers.rs`,
+//! across `router/user_routes.rs`, `router/messaging_handlers.rs`, `router/sms_call_handlers.rs`,
 //! `router/incoming_call/handlers.rs`, `router/callback_gateway_handlers.rs`, and
 //! `router/alt_callbacks/handlers.rs`.
 
@@ -26,8 +25,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::router_support::{
-    delete_with_headers, post_json, post_json_with_headers, router, send, FakeProvider,
-    TestAuthFixture, TestResult,
+    post_json, post_json_with_headers, router, send, FakeProvider, TestAuthFixture, TestResult,
 };
 
 const PUBLIC_BASE: &str = "https://oneuptime.test";
@@ -67,7 +65,7 @@ async fn seed_project_and_user(pool: &PgPool, pid: Uuid, uid: Uuid) -> Result<()
 }
 
 #[tokio::test]
-async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResult {
+async fn user_routes_validation_pg() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -84,47 +82,9 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
     let ma_hdrs = auth_fix.master_admin_headers();
     let ma_refs: Vec<(&str, &str)> = ma_hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
-    // Seed:
-    //  - empty-creds ProjectCallSMSConfig in project_id
-    //  - ProjectCallSMSConfig in other_project_id
-    //  - IncomingCallPolicy WITHOUT projectCallSMSConfigId
-    //  - ProjectSMTPConfig in other_project_id + incomplete ProjectSMTPConfig in project_id
-    let empty_cfg_id = Uuid::new_v4();
-    let other_cfg_id = Uuid::new_v4();
-    let policy_no_cfg = Uuid::new_v4();
+    // Seed: a ProjectSMTPConfig in other_project_id and an incomplete one in project_id
     let other_smtp_id = Uuid::new_v4();
     let incomplete_smtp_id = Uuid::new_v4();
-
-    for (cid, pid, name) in [
-        (empty_cfg_id, project_id, "EmptyCfg"),
-        (other_cfg_id, other_project_id, "OtherCfg"),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "ProjectCallSMSConfig"
-               ("_id", "projectId", "name", "slug", "providerType", "usedFor",
-                "isProjectDefault", "isProjectDefaultForCalls", "isProjectDefaultForSms", "failingNoticeSentToOwners",
-                "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, 'Twilio', 'Calls and SMS', FALSE, FALSE, FALSE, FALSE, NOW(), NOW(), 1)"#,
-        )
-        .bind(cid)
-        .bind(pid)
-        .bind(name)
-        .bind(format!("cfg-{}", cid.simple()))
-        .execute(&pool)
-        .await?;
-    }
-
-    sqlx::query(
-        r#"INSERT INTO "IncomingCallPolicy"
-           ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'NoCfgPol', $3, NOW(), NOW(), 1)"#,
-    )
-    .bind(policy_no_cfg)
-    .bind(project_id)
-    .bind(format!("ncp-{}", policy_no_cfg.simple()))
-    .execute(&pool)
-    .await?;
-
     sqlx::query(
         r#"INSERT INTO "ProjectSMTPConfig"
            ("_id", "projectId", "name", "slug", "fromEmail", "fromName", "hostname", "port", "secure",
@@ -153,196 +113,12 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
     .execute(&pool)
     .await?;
 
-    // Mock Twilio returning available numbers for search
-    let twilio_mock = Router::new().route(
-        "/{*rest}",
-        any(|| async {
-            Json(json!({
-                "available_phone_numbers": [{
-                    "phone_number": "+442079460000",
-                    "friendly_name": "+44 20 7946 0000",
-                    "locality": "London",
-                    "region": "LDN",
-                    "capabilities": {"voice": true, "sms": true}
-                }]
-            }))
-        }),
-    );
-    let tw_l = TcpListener::bind("127.0.0.1:0").await?;
-    let tw_base = format!("http://{}", tw_l.local_addr()?);
-    let tw_srv = tokio::spawn(async move {
-        let _ = axum::serve(tw_l, twilio_mock).await;
-    });
-
-    // GlobalConfig server Twilio credentials (encrypted with service encryption secret) for fallback test
-    let enc_tw_tok = ou_crypto::encrypt("srv-tw-tok", "wave-f2-encryption-secret");
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, '+15550009999', NOW(), NOW(), 1)
-           ON CONFLICT ("_id") DO UPDATE
-           SET "twilioAccountSID" = EXCLUDED."twilioAccountSID",
-               "twilioAuthToken" = EXCLUDED."twilioAuthToken",
-               "twilioPrimaryPhoneNumber" = EXCLUDED."twilioPrimaryPhoneNumber""#,
-    )
-    .bind(Uuid::nil())
-    .bind(TWILIO_SID)
-    .bind(&enc_tw_tok)
-    .execute(&pool)
-    .await?;
-
-    let state = NotificationRouterState {
-        twilio_api_base_url_override: Some(tw_base.clone()),
-        ..NotificationRouterState::default()
-    }
-    .with_auth_resolver(Arc::clone(&auth_fix.resolver) as Arc<dyn ou_base_api::AuthResolver>)
-    .with_pg_stores(pool.clone(), Arc::clone(&service), None);
+    let state = NotificationRouterState::default()
+        .with_auth_resolver(Arc::clone(&auth_fix.resolver) as Arc<dyn ou_base_api::AuthResolver>)
+        .with_pg_stores(pool.clone(), Arc::clone(&service), None);
     let app = router(state);
 
-    // 1. /phone-number/search: invalid UUID config, missing config, wrong project config, empty Twilio creds (no fallback),
-    //    and no config_id falling back to GlobalConfig Twilio + lowercase countryCode -> uppercase!
-    let r = post_json_with_headers(
-        &app,
-        "/phone-number/search",
-        &owner_refs,
-        &json!({"projectCallSMSConfigId": "not-a-uuid", "countryCode": "US"}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-
-    let r = post_json_with_headers(
-        &app,
-        "/phone-number/search",
-        &owner_refs,
-        &json!({"projectCallSMSConfigId": Uuid::new_v4(), "countryCode": "US"}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-
-    let r = post_json_with_headers(
-        &app,
-        "/phone-number/search",
-        &owner_refs,
-        &json!({"projectCallSMSConfigId": other_cfg_id, "countryCode": "US"}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-
-    let r = post_json_with_headers(
-        &app,
-        "/phone-number/search",
-        &owner_refs,
-        &json!({"projectCallSMSConfigId": empty_cfg_id, "countryCode": "US"}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.text().contains("valid Twilio credentials"));
-
-    // /phone-number/release with no config_id falls back to GlobalConfig Twilio credentials!
-    let r = post_json_with_headers(
-        &app,
-        "/phone-number/release",
-        &owner_refs,
-        &json!({"phoneNumberId": "PN_SRV_FB"}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK, "body={}", r.text());
-
-    // 2. /phone-number/assign-existing validation branches:
-    //    missing phoneNumber, missing incomingCallPolicyId, bad UUID policy, policy not found, policy missing config_id
-    for (body, expected) in [
-        (json!({"phoneNumberId": "PN1"}), "phoneNumber is required"),
-        (
-            json!({"phoneNumberId": "PN1", "phoneNumber": "+15551112222"}),
-            "incomingCallPolicyId is required",
-        ),
-        (
-            json!({"phoneNumberId": "PN1", "phoneNumber": "+15551112222", "incomingCallPolicyId": "bad"}),
-            "incomingCallPolicyId is not valid",
-        ),
-        (
-            json!({"phoneNumberId": "PN1", "phoneNumber": "+15551112222", "incomingCallPolicyId": Uuid::new_v4()}),
-            "Incoming call policy not found",
-        ),
-        (
-            json!({"phoneNumberId": "PN1", "phoneNumber": "+15551112222", "incomingCallPolicyId": policy_no_cfg}),
-            "Project Call/SMS Config not found",
-        ),
-    ] {
-        let r = post_json_with_headers(&app, "/phone-number/assign-existing", &owner_refs, &body)
-            .await?;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST);
-        assert!(
-            r.text().contains(expected),
-            "expected `{expected}` in `{}`",
-            r.text()
-        );
-    }
-
-    // Master admin calling assign-existing on policy_no_cfg exercises master-admin short-circuit in assert_can_edit_incoming_call_policy
-    let ma_project_hdrs = [
-        ("authorization", ma_refs[0].1),
-        ("tenantid", auth_fix.project_id.as_str()),
-    ];
-    let r = post_json_with_headers(
-        &app,
-        "/phone-number/assign-existing",
-        &ma_project_hdrs,
-        &json!({"phoneNumberId": "PN1", "phoneNumber": "+15551112222", "incomingCallPolicyId": policy_no_cfg}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-
-    // 3. /phone-number/release/{policy_id} for nonexistent policy -> 400
-    let r = delete_with_headers(
-        &app,
-        &format!("/phone-number/release/{}", Uuid::new_v4()),
-        &owner_refs,
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.text().contains("Incoming call policy not found"));
-
-    // 4. Router with NO data_store -> assign-existing returns "Incoming call policy store not configured",
-    //    plus state.twilio_client fallback on empty ProjectCallSMSConfig!
-    let app_no_store = router(NotificationRouterState {
-        auth_resolver: Some(Arc::clone(&auth_fix.resolver) as Arc<dyn ou_base_api::AuthResolver>),
-        ..NotificationRouterState::default()
-    });
-    let r = post_json_with_headers(
-        &app_no_store,
-        "/phone-number/assign-existing",
-        &owner_refs,
-        &json!({"phoneNumberId": "PN1", "phoneNumber": "+15551112222", "incomingCallPolicyId": Uuid::new_v4()}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.text().contains("store not configured"));
-
-    let app_with_fallback = router(
-        NotificationRouterState {
-            auth_resolver: Some(
-                Arc::clone(&auth_fix.resolver) as Arc<dyn ou_base_api::AuthResolver>
-            ),
-            twilio_client: Some(Arc::new(TwilioClient::new(
-                TWILIO_SID,
-                "fb-tok",
-                "+15550001111",
-                Some(tw_base.clone()),
-            ))),
-            ..NotificationRouterState::default()
-        }
-        .with_pg_stores(pool.clone(), Arc::clone(&service), None),
-    );
-    let r = post_json_with_headers(
-        &app_with_fallback,
-        "/phone-number/search",
-        &owner_refs,
-        &json!({"projectCallSMSConfigId": empty_cfg_id, "countryCode": "gb"}),
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK);
-
-    // 5. /smtp-config/test: nonexistent ID, other project's ID, incomplete SMTP config
+    // 1. /smtp-config/test: nonexistent ID, other project's ID, incomplete SMTP config
     for smtp_id in [Uuid::new_v4(), other_smtp_id, incomplete_smtp_id] {
         let r = post_json_with_headers(
             &app,
@@ -354,7 +130,7 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
 
-    // 6. /server-test/sms invalid phone & /server-test/push not configured
+    // 2. /server-test/sms invalid phone & /server-test/push not configured
     let r = post_json_with_headers(
         &app,
         "/server-test/sms",
@@ -367,8 +143,6 @@ async fn phone_numbers_and_user_routes_validation_and_fallbacks_pg() -> TestResu
     let r = post_json_with_headers(&app, "/server-test/push", &ma_refs, &json!({})).await?;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.text().contains("not-set-up"), "push body={}", r.text());
-
-    tw_srv.abort();
     Ok(())
 }
 
@@ -536,8 +310,8 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     // 6. Incoming call voice & dial-status error/delegation paths:
     //    - /incoming-call/webhook delegates to handle_incoming_call_voice
     //    - Missing store returns 400 Configuration error
-    //    - Nonexistent policy with valid server Twilio signature returns 400 Policy not configured correctly
-    //    - Unauthenticated request when alt_callback_secrets is configured returns 403 Forbidden!
+    //    - A number of no policy returns 404, whoever signed the request
+    //    - A policy without a configuration returns 400, whatever secrets the server has
     let app_no_store = router(NotificationRouterState::default());
     for path in ["/incoming-call/voice", "/incoming-call/dial-status"] {
         let req = Request::builder()
@@ -562,7 +336,7 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     let r_wh = send(&app, req_wh).await?;
     assert_eq!(r_wh.status, StatusCode::NOT_FOUND);
 
-    // Seed an IncomingCallPolicy to test dial-status auth & failed status + voice unsigned Forbidden
+    // A policy without a call and SMS configuration
     let pol_id = Uuid::new_v4();
     let log_id = Uuid::new_v4();
     let item_id = Uuid::new_v4();
@@ -577,18 +351,18 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     .execute(&pool)
     .await?;
 
-    // Unsigned request to /incoming-call/voice with alt secret configured -> 403 Forbidden!
-    let req_forb = Request::builder()
+    let req_unconfigured = Request::builder()
         .method("POST")
         .uri("/incoming-call/voice")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(
             "To=%2B15550004444&From=%2B15559998888&CallSid=CA2",
         ))?;
-    let r_forb = send(&app, req_forb).await?;
-    assert_eq!(r_forb.status, StatusCode::FORBIDDEN);
+    let r_unconfigured = send(&app, req_unconfigured).await?;
+    assert_eq!(r_unconfigured.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r_unconfigured.text(), "Policy not configured correctly");
 
-    // Signed with server Twilio token for unknown routing number -> 400
+    // Signed with server Twilio token for unknown routing number -> 404
     let voice_params = BTreeMap::from([
         ("CallSid".to_owned(), vec!["CA3".to_owned()]),
         ("From".to_owned(), vec!["+15559998888".to_owned()]),

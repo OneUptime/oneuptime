@@ -665,7 +665,7 @@ pub struct CheckedWebhookDelivery {
 /// Why `error` refused the receiver's certificate, when it did: the TLS error somewhere in its
 /// chain of causes. An I/O error's cause is the error it carries - its `source` is that error's
 /// own cause, which would skip it - so the chain is followed into it.
-pub(super) fn certificate_refusal_of(
+pub(crate) fn certificate_refusal_of(
     error: &(dyn std::error::Error + 'static),
 ) -> Option<CertificateRefusal> {
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
@@ -702,7 +702,7 @@ pub(super) fn certificate_refusal_of(
 
 /// Reads at most `limit` bytes of `resp`'s body, decoded lossily as UTF-8, stopping once `limit`
 /// bytes are kept so a streaming or oversized endpoint cannot exhaust worker memory.
-pub(super) async fn read_bounded_body(mut resp: Response, limit: usize) -> String {
+pub(crate) async fn read_bounded_body(mut resp: Response, limit: usize) -> String {
     let mut bytes = Vec::new();
     while bytes.len() < limit {
         match resp.chunk().await {
