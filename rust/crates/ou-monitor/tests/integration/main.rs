@@ -22,6 +22,7 @@ mod ingest_loss_ledger;
 mod metric_formulas;
 mod metric_trends_and_percentiles;
 mod metric_window_coverage;
+mod openstack_machines;
 mod probe_scheduling_views;
 mod probe_store;
 mod probe_syslog_device_vendor;

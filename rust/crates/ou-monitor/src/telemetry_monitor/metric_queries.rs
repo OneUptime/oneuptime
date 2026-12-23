@@ -740,6 +740,17 @@ impl TelemetryMonitorEvaluator {
             judge_latest_reading,
         };
         let mut series_breakdown = grouped.series();
+        let only_where_seen = cfg
+            .filter(|_| is_grouped && mtype == monitor_type::OPENSTACK)
+            .and_then(|cfg| non_empty_str(cfg.get("onlyWhereSeen")));
+        if let Some(fact) = only_where_seen {
+            let cloud = first_scope
+                .primary_identifier
+                .as_deref()
+                .unwrap_or_default();
+            self.keep_machines_seen_with(project_id, cloud, fact, &mut series_breakdown)
+                .await?;
+        }
         let only_some = specs.iter().any(MetricQuerySpec::has_own_attributes);
         let watched = first_scope.absence_kind.as_ref();
         let mut silent_series = Vec::new();
