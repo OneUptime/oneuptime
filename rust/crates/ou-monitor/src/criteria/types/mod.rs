@@ -12,7 +12,6 @@ use crate::criteria::{
     convert_to_number, filter_type, heartbeat_minutes, js_number, judged_on_the_check,
     minutes_between, JudgedMonitor, NotJudged,
 };
-use crate::grouping::deep_find;
 use crate::json::truthy;
 use crate::metric_eval::{
     check_metric_window_coverage, convert_metric_unit, evaluate_anomaly_value,
@@ -470,13 +469,20 @@ fn resolve_result_value_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value
             Some(idx) => (&piece[..idx], &piece[idx..]),
             None => (piece, ""),
         };
+        if key.contains(']') {
+            return None;
+        }
         if !key.is_empty() {
             current = current.as_object()?.get(key)?;
         }
         while !brackets.is_empty() {
             let rest = brackets.strip_prefix('[')?;
             let end = rest.find(']')?;
-            let index: usize = rest[..end].parse().ok()?;
+            let index_str = &rest[..end];
+            if index_str.is_empty() || !index_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let index: usize = index_str.parse().ok()?;
             current = current.as_array()?.get(index)?;
             brackets = &rest[end + 1..];
         }
@@ -495,7 +501,11 @@ fn with_result_path_context(message: String, path: Option<&str>) -> String {
 // 1. Custom JavaScript Code & Synthetic Monitor
 // ============================================================================
 
-fn judge_single_custom_code(resp: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_single_custom_code(
+    resp: &Value,
+    outer: Option<&Value>,
+    filter: &Map<String, Value>,
+) -> Option<String> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -505,12 +515,23 @@ fn judge_single_custom_code(resp: &Value, filter: &Map<String, Value>) -> Option
             check_on,
             resp.get("isOnline")
                 .and_then(Value::as_bool)
+                .or_else(|| {
+                    outer
+                        .and_then(|o| o.get("isOnline"))
+                        .and_then(Value::as_bool)
+                })
                 .or_else(|| Some(resp.get("scriptError").is_none_or(Value::is_null))),
             ft,
         ),
-        "Is Request Timeout" => {
-            cmp_bool(check_on, resp.get("isTimeout").and_then(Value::as_bool), ft)
-        }
+        "Is Request Timeout" => cmp_bool(
+            check_on,
+            resp.get("isTimeout").and_then(Value::as_bool).or_else(|| {
+                outer
+                    .and_then(|o| o.get("isTimeout"))
+                    .and_then(Value::as_bool)
+            }),
+            ft,
+        ),
         extra_check_on::EXECUTION_TIME => cmp_num(
             check_on,
             resp.get("executionTimeInMS")
@@ -534,7 +555,7 @@ fn judge_single_custom_code(resp: &Value, filter: &Map<String, Value>) -> Option
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let target = match (result_val, path) {
-                (Some(v), Some(p)) => resolve_result_value_path(v, p).or_else(|| deep_find(v, p)),
+                (Some(v), Some(p)) => resolve_result_value_path(v, p),
                 (None, Some(_)) => None,
                 (v, None) => v,
             };
@@ -562,11 +583,31 @@ fn judge_single_custom_code(resp: &Value, filter: &Map<String, Value>) -> Option
 }
 
 fn judge_custom_code_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
-    let inner = response
+    if let Some(inner) = response
         .get("customCodeMonitorResponse")
         .filter(|v| v.is_object())
-        .unwrap_or(response);
-    judge_single_custom_code(inner, filter).or_else(|| judge_single_custom_code(response, filter))
+    {
+        return judge_single_custom_code(inner, Some(response), filter);
+    }
+
+    // Without a `customCodeMonitorResponse` object (e.g., probe failed before running the script),
+    // never fall back to evaluating script fields (`Error`, `Execution Time`, `Result Value`)
+    // against the outer `ProbeMonitorResponse` (`MonitorCriteriaEvaluator.ts:3140-3151`).
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    match check_on {
+        "Is Online" => cmp_bool(
+            check_on,
+            response.get("isOnline").and_then(Value::as_bool),
+            ft,
+        ),
+        "Is Request Timeout" => cmp_bool(
+            check_on,
+            response.get("isTimeout").and_then(Value::as_bool),
+            ft,
+        ),
+        _ => None,
+    }
 }
 
 fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
@@ -575,7 +616,7 @@ fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Opti
     let threshold = filter.get("value");
 
     if matches!(check_on, "Is Online" | "Is Request Timeout") {
-        let top = judge_single_custom_code(response, filter);
+        let top = judge_single_custom_code(response, None, filter);
         if top.is_some() {
             return top;
         }
@@ -588,7 +629,7 @@ fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Opti
     };
 
     for entry in entries {
-        if let Some(res) = judge_single_custom_code(entry, filter) {
+        if let Some(res) = judge_single_custom_code(entry, None, filter) {
             return Some(res);
         }
         if check_on == extra_check_on::SCREEN_SIZE_TYPE {
@@ -1160,6 +1201,7 @@ pub use infra_and_network::{
     compute_disk_usage_percent, find_disk_metric, normalize_disk_path, normalize_snmp_oid,
     to_agent_disk_path,
 };
+pub(crate) use infra_and_network::{interface_matches_scope, snmp_table_row_matches};
 use telemetry::*;
 
 #[cfg(test)]
@@ -1380,6 +1422,225 @@ mod tests {
             &filter_map(json!({
                 "checkOn": extra_check_on::SNMP_IS_ONLINE,
                 "filterType": "False"
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+    }
+
+    #[test]
+    fn custom_code_does_not_fall_back_to_outer_probe_response_or_deep_find() {
+        let now = Utc::now();
+        // A4-T7-01: outer ProbeMonitorResponse lacks `scriptError`, `executionTimeInMS`, and `result`.
+        // Evaluating against `customCodeMonitorResponse` must NEVER fall back to outer fields.
+        let check = json!({
+            "isOnline": true,
+            "isTimeout": false,
+            "customCodeMonitorResponse": {
+                "scriptError": "ReferenceError: boom",
+                "executionTimeInMS": 500.0,
+                "result": {
+                    "nested": { "secret": "found" }
+                }
+            }
+        });
+        // Error Is Empty must NOT match when inner scriptError is non-empty.
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::ERROR,
+                "filterType": extra_filter_type::IS_EMPTY
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        // Execution Time < 100 must NOT match when inner executionTimeInMS is 500.
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::EXECUTION_TIME,
+                "filterType": filter_type::LESS_THAN,
+                "value": 100
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        // Result Value Is Empty (no path) must NOT match when inner result is present.
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::RESULT_VALUE,
+                "filterType": extra_filter_type::IS_EMPTY
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        // Is Online / Is Request Timeout still pull from outer response when absent on inner.
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": "Is Online",
+                "filterType": filter_type::TRUE
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": "Is Request Timeout",
+                "filterType": filter_type::FALSE
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+
+        // Missing customCodeMonitorResponse must not falsely fire Error Is Empty / Execution Time < N.
+        let no_inner = json!({
+            "isOnline": false,
+            "isTimeout": true,
+            "failureCause": "Probe unreachable"
+        });
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &no_inner,
+            &filter_map(json!({
+                "checkOn": extra_check_on::ERROR,
+                "filterType": extra_filter_type::IS_EMPTY
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &no_inner,
+            &filter_map(json!({
+                "checkOn": extra_check_on::EXECUTION_TIME,
+                "filterType": filter_type::LESS_THAN,
+                "value": 100
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &no_inner,
+            &filter_map(json!({
+                "checkOn": "Is Request Timeout",
+                "filterType": filter_type::TRUE
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+
+        // A4-T7-10: explicit `resultValuePath` must NOT recursively deep_find into nested objects.
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::RESULT_VALUE,
+                "filterType": filter_type::EQUAL_TO,
+                "value": "found",
+                "customCodeMonitorOptions": { "resultValuePath": "secret" }
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_none());
+        // Exact dotted path still resolves cleanly.
+        assert!(judge_extended_filter(
+            monitor(monitor_type::CUSTOM_JS_CODE, now),
+            &check,
+            &filter_map(json!({
+                "checkOn": extra_check_on::RESULT_VALUE,
+                "filterType": filter_type::EQUAL_TO,
+                "value": "found",
+                "customCodeMonitorOptions": { "resultValuePath": "nested.secret" }
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+    }
+
+    #[test]
+    fn incoming_email_silence_sweep_skips_content_filters() {
+        let now = Utc::now();
+        let old = (now - chrono::Duration::minutes(30)).to_rfc3339();
+        let sweep_payload = json!({
+            "onlyCheckForIncomingEmailReceivedAt": true,
+            "emailReceivedAt": old,
+            "checkedAt": now.to_rfc3339(),
+            "emailSubject": "CRITICAL alert",
+            "emailFrom": "ops@example.com",
+            "emailTo": "monitor@example.com",
+            "emailBody": "disk full"
+        });
+        // A4-T7-06: EmailReceivedAt still triggers during silence sweeps.
+        assert!(judge_extended_filter(
+            monitor(monitor_type::INCOMING_EMAIL, now),
+            &sweep_payload,
+            &filter_map(json!({
+                "checkOn": extra_check_on::EMAIL_RECEIVED_AT,
+                "filterType": filter_type::NOT_RECEIVED_IN_MINUTES,
+                "value": 10
+            })),
+        )
+        .ok()
+        .flatten()
+        .is_some());
+        // Subject, From, To, and Body must NOT evaluate during silence sweeps.
+        for (co, val) in [
+            (extra_check_on::EMAIL_SUBJECT, "CRITICAL"),
+            (extra_check_on::EMAIL_FROM, "ops@example.com"),
+            (extra_check_on::EMAIL_TO, "monitor@example.com"),
+            (extra_check_on::EMAIL_BODY, "disk full"),
+        ] {
+            assert!(
+                judge_extended_filter(
+                    monitor(monitor_type::INCOMING_EMAIL, now),
+                    &sweep_payload,
+                    &filter_map(json!({
+                        "checkOn": co,
+                        "filterType": filter_type::CONTAINS,
+                        "value": val
+                    })),
+                )
+                .ok()
+                .flatten()
+                .is_none(),
+                "expected {co} to be ignored when onlyCheckForIncomingEmailReceivedAt is true"
+            );
+        }
+        // When flag is false/absent, content filters evaluate normally.
+        let normal_payload = json!({
+            "emailReceivedAt": old,
+            "emailSubject": "CRITICAL alert",
+            "emailFrom": "ops@example.com",
+            "emailTo": "monitor@example.com",
+            "emailBody": "disk full"
+        });
+        assert!(judge_extended_filter(
+            monitor(monitor_type::INCOMING_EMAIL, now),
+            &normal_payload,
+            &filter_map(json!({
+                "checkOn": extra_check_on::EMAIL_SUBJECT,
+                "filterType": filter_type::CONTAINS,
+                "value": "CRITICAL"
             })),
         )
         .ok()

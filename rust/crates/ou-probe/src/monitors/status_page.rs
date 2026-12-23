@@ -76,6 +76,24 @@ struct ParsedIncident {
     affected_component_names: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+enum ParsePayloadError {
+    /// Body is not a recognized status page JSON/feed (e.g., plain HTML page):
+    /// `fetch_status_page` falls back to basic HTTP `"reachable"`.
+    NotStatusFeed(String),
+    /// XML payload tripped a safety guard (DTD/ENTITY declaration, max element count,
+    /// or max nesting depth): `fetch_status_page` MUST fail closed (`is_online: false`).
+    XmlSafety(String),
+}
+
+impl ParsePayloadError {
+    fn into_message(self) -> String {
+        match self {
+            Self::NotStatusFeed(msg) | Self::XmlSafety(msg) => msg,
+        }
+    }
+}
+
 /// Auto-detects the status page format from `body` (or uses `hint`) and parses into
 /// `ExternalStatusPageMonitorResponse` with scope filtering applied.
 pub fn parse_status_page_payload(
@@ -86,26 +104,58 @@ pub fn parse_status_page_payload(
     response_time_in_ms: f64,
     now: DateTime<Utc>,
 ) -> Result<ExternalStatusPageMonitorResponse, String> {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
-        return Err("status page returned empty body".to_string());
-    }
-
-    let contents = if trimmed.starts_with('{') {
-        let json: Value =
-            serde_json::from_str(trimmed).map_err(|e| format!("invalid status page JSON: {e}"))?;
-        parse_json_status_page(&json, hint)?
-    } else if trimmed.starts_with('<') {
-        parse_xml_feed(trimmed, hint, now)?
-    } else {
-        return Err("unrecognized status page payload format".to_string());
-    };
-
-    Ok(apply_scope_and_build_response(
-        contents,
+    parse_status_page_payload_classified(
+        body,
+        hint,
         component_group_name,
         component_names,
         response_time_in_ms,
+        now,
+    )
+    .map_err(ParsePayloadError::into_message)
+}
+
+fn parse_status_page_payload_classified(
+    body: &str,
+    hint: ExternalStatusPageProviderType,
+    component_group_name: Option<&str>,
+    component_names: &[String],
+    response_time_in_ms: f64,
+    now: DateTime<Utc>,
+) -> Result<ExternalStatusPageMonitorResponse, ParsePayloadError> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(ParsePayloadError::NotStatusFeed(
+            "status page returned empty body".to_string(),
+        ));
+    }
+
+    if trimmed.starts_with('{') {
+        let json: Value = serde_json::from_str(trimmed).map_err(|e| {
+            ParsePayloadError::NotStatusFeed(format!("invalid status page JSON: {e}"))
+        })?;
+        let contents =
+            parse_json_status_page(&json, hint).map_err(ParsePayloadError::NotStatusFeed)?;
+        return Ok(apply_scope_and_build_response(
+            contents,
+            component_group_name,
+            component_names,
+            response_time_in_ms,
+        ));
+    }
+
+    if trimmed.starts_with('<') {
+        let feed = parse_xml_feed(trimmed, hint, now)?;
+        return Ok(build_feed_response(
+            feed,
+            component_group_name,
+            component_names,
+            response_time_in_ms,
+        ));
+    }
+
+    Err(ParsePayloadError::NotStatusFeed(
+        "unrecognized status page payload format".to_string(),
     ))
 }
 
@@ -786,13 +836,154 @@ fn parse_oneuptime(json: &Value) -> ParsedPageContents {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ParsedFeedItem {
+    title: String,
+    description: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ParsedFeedContents {
+    provider: ExternalStatusPageProviderType,
+    recent_items: Vec<ParsedFeedItem>,
+}
+
+/// Returns `true` when `body` begins with an HTML doctype (`<!DOCTYPE html...>`), optionally
+/// preceded by complete XML comments or processing instructions (`ExternalStatusPageMonitor.ts:1047`).
+fn starts_with_html_doctype(body: &str) -> bool {
+    let mut remaining = body.trim_start();
+    while remaining.starts_with("<!--") || remaining.starts_with("<?") {
+        let terminator = if remaining.starts_with("<!--") {
+            "-->"
+        } else {
+            "?>"
+        };
+        let Some(end_idx) = remaining.find(terminator) else {
+            return false;
+        };
+        remaining = remaining[end_idx + terminator.len()..].trim_start();
+    }
+    let prefix = "<!doctype";
+    if remaining.len() < prefix.len() || !remaining[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return false;
+    }
+    let after = &remaining[prefix.len()..];
+    if !after.starts_with(|c: char| c.is_ascii_whitespace()) {
+        return false;
+    }
+    let after_ws = after.trim_start();
+    if after_ws.len() < 4 || !after_ws[..4].eq_ignore_ascii_case("html") {
+        return false;
+    }
+    match after_ws.as_bytes().get(4).copied() {
+        None => true,
+        Some(b'>') => true,
+        Some(b) => b.is_ascii_whitespace(),
+    }
+}
+
+/// Fail-closed XML safety pre-scan rejecting DTD/entity declarations, excessive element counts,
+/// and excessive nesting depth (`ExternalStatusPageMonitor.ts:1066-1144`).
+fn assert_xml_is_safe_to_parse(body: &str) -> Result<(), ParsePayloadError> {
+    let bytes = body.as_bytes();
+    let mut element_count = 0usize;
+    let mut depth = 0usize;
+    let mut cursor = 0usize;
+
+    while cursor < bytes.len() {
+        let Some(rel_start) = body[cursor..].find('<') else {
+            break;
+        };
+        let tag_start = cursor + rel_start;
+        let rest = &body[tag_start..];
+
+        if let Some(after) = rest.strip_prefix("<!--") {
+            cursor = match after.find("-->") {
+                Some(end) => tag_start + 4 + end + 3,
+                None => bytes.len(),
+            };
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            cursor = match after.find("]]>") {
+                Some(end) => tag_start + 9 + end + 3,
+                None => bytes.len(),
+            };
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<?") {
+            cursor = match after.find("?>") {
+                Some(end) => tag_start + 2 + end + 2,
+                None => bytes.len(),
+            };
+            continue;
+        }
+        if rest.starts_with("<!") {
+            return Err(ParsePayloadError::XmlSafety(
+                "Remote XML response contains an unsupported declaration.".to_string(),
+            ));
+        }
+
+        let mut tag_end: Option<usize> = None;
+        let mut quote: Option<u8> = None;
+        for (offset, &ch) in bytes[tag_start + 1..].iter().enumerate() {
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                }
+                continue;
+            }
+            if ch == b'"' || ch == b'\'' {
+                quote = Some(ch);
+                continue;
+            }
+            if ch == b'>' {
+                tag_end = Some(tag_start + 1 + offset);
+                break;
+            }
+        }
+        let Some(end_pos) = tag_end else {
+            break;
+        };
+        let tag = body[tag_start + 1..end_pos].trim();
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+        } else if !tag.is_empty() {
+            element_count += 1;
+            if element_count > MAX_STATUS_FEED_XML_ELEMENTS {
+                return Err(ParsePayloadError::XmlSafety(
+                    "status feed XML exceeded maximum element limit".to_string(),
+                ));
+            }
+            if !tag.ends_with('/') {
+                depth += 1;
+                if depth > MAX_STATUS_FEED_XML_DEPTH {
+                    return Err(ParsePayloadError::XmlSafety(
+                        "status feed XML exceeded maximum depth limit".to_string(),
+                    ));
+                }
+            }
+        }
+        cursor = end_pos + 1;
+    }
+
+    Ok(())
+}
+
 fn parse_xml_feed(
     xml: &str,
     hint: ExternalStatusPageProviderType,
     now: DateTime<Utc>,
-) -> Result<ParsedPageContents, String> {
+) -> Result<ParsedFeedContents, ParsePayloadError> {
+    if starts_with_html_doctype(xml) {
+        return Err(ParsePayloadError::NotStatusFeed(
+            "HTML document is not an RSS or Atom feed".to_string(),
+        ));
+    }
+    assert_xml_is_safe_to_parse(xml)?;
+
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
 
     let mut elements = 0usize;
     let mut depth = 0usize;
@@ -801,24 +992,40 @@ fn parse_xml_feed(
     let mut current_tag = String::new();
     let mut item_title = String::new();
     let mut item_date = String::new();
-    let mut active_incidents = Vec::new();
+    let mut item_has_date = false;
+    let mut capturing_date = false;
+    let mut item_description = String::new();
+    let mut item_has_description = false;
+    let mut capturing_description = false;
+    let mut recent_items = Vec::new();
 
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(Event::DocType(_)) => {
+                return Err(ParsePayloadError::XmlSafety(
+                    "Remote XML response contains an unsupported declaration.".to_string(),
+                ));
+            }
             Ok(Event::Start(e)) => {
                 elements += 1;
                 depth += 1;
                 if elements > MAX_STATUS_FEED_XML_ELEMENTS {
-                    return Err("status feed XML exceeded maximum element limit".to_string());
+                    return Err(ParsePayloadError::XmlSafety(
+                        "status feed XML exceeded maximum element limit".to_string(),
+                    ));
                 }
                 if depth > MAX_STATUS_FEED_XML_DEPTH {
-                    return Err("status feed XML exceeded maximum depth limit".to_string());
+                    return Err(ParsePayloadError::XmlSafety(
+                        "status feed XML exceeded maximum depth limit".to_string(),
+                    ));
                 }
                 let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
                 if depth == 1 {
                     if tag == "html" {
-                        return Err("HTML document is not an RSS or Atom feed".to_string());
+                        return Err(ParsePayloadError::NotStatusFeed(
+                            "HTML document is not an RSS or Atom feed".to_string(),
+                        ));
                     } else if tag == "rss" {
                         provider = ExternalStatusPageProviderType::Rss;
                     } else if tag == "feed" {
@@ -829,23 +1036,67 @@ fn parse_xml_feed(
                     in_item = true;
                     item_title.clear();
                     item_date.clear();
+                    item_has_date = false;
+                    capturing_date = false;
+                    item_description.clear();
+                    item_has_description = false;
+                    capturing_description = false;
+                    current_tag.clear();
                 } else if in_item {
+                    if matches!(tag.as_str(), "pubdate" | "updated" | "published") && !item_has_date
+                    {
+                        capturing_date = true;
+                    }
+                    if matches!(tag.as_str(), "description" | "summary" | "content")
+                        && !item_has_description
+                    {
+                        capturing_description = true;
+                    }
                     current_tag = tag;
+                }
+            }
+            Ok(Event::Empty(_)) => {
+                elements += 1;
+                if elements > MAX_STATUS_FEED_XML_ELEMENTS {
+                    return Err(ParsePayloadError::XmlSafety(
+                        "status feed XML exceeded maximum element limit".to_string(),
+                    ));
                 }
             }
             Ok(Event::End(e)) => {
                 let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
                 if tag == "item" || tag == "entry" {
-                    if is_recent_feed_item(&item_date, now) && !item_title.is_empty() {
-                        let lower = item_title.to_ascii_lowercase();
+                    let title = item_title.trim().to_string();
+                    let date = item_date.trim().to_string();
+                    let description = {
+                        let d = item_description.trim();
+                        (!d.is_empty()).then(|| d.to_string())
+                    };
+                    if is_recent_feed_item(&date, now) && !title.is_empty() {
+                        let lower = title.to_ascii_lowercase();
                         if !lower.contains("resolved") && !lower.contains("completed") {
-                            active_incidents.push(ParsedIncident {
-                                name: item_title.clone(),
-                                affected_component_names: Vec::new(),
-                            });
+                            recent_items.push(ParsedFeedItem { title, description });
                         }
                     }
                     in_item = false;
+                    capturing_date = false;
+                    capturing_description = false;
+                } else if in_item {
+                    if capturing_date && matches!(tag.as_str(), "pubdate" | "updated" | "published")
+                    {
+                        capturing_date = false;
+                        if !item_date.trim().is_empty() {
+                            item_has_date = true;
+                        }
+                    }
+                    if capturing_description
+                        && matches!(tag.as_str(), "description" | "summary" | "content")
+                    {
+                        capturing_description = false;
+                        if !item_description.trim().is_empty() {
+                            item_has_description = true;
+                        }
+                    }
                 }
                 current_tag.clear();
                 depth = depth.saturating_sub(1);
@@ -854,14 +1105,34 @@ fn parse_xml_feed(
                 let text = t.unescape().map(|s| s.into_owned()).unwrap_or_default();
                 match current_tag.as_str() {
                     "title" => item_title.push_str(&text),
-                    "pubdate" | "updated" | "published" if item_date.is_empty() => {
-                        item_date = text;
+                    "pubdate" | "updated" | "published" if capturing_date => {
+                        item_date.push_str(&text);
+                    }
+                    "description" | "summary" | "content" if capturing_description => {
+                        item_description.push_str(&text);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::CData(c)) if in_item => {
+                let text = String::from_utf8_lossy(c.as_ref());
+                match current_tag.as_str() {
+                    "title" => item_title.push_str(&text),
+                    "pubdate" | "updated" | "published" if capturing_date => {
+                        item_date.push_str(&text);
+                    }
+                    "description" | "summary" | "content" if capturing_description => {
+                        item_description.push_str(&text);
                     }
                     _ => {}
                 }
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("malformed status feed XML: {e}")),
+            Err(e) => {
+                return Err(ParsePayloadError::NotStatusFeed(format!(
+                    "malformed status feed XML: {e}"
+                )));
+            }
             _ => {}
         }
         buf.clear();
@@ -871,31 +1142,139 @@ fn parse_xml_feed(
         provider = ExternalStatusPageProviderType::Rss;
     }
 
-    let overall_status = if active_incidents.is_empty() {
-        "operational".to_string()
+    Ok(ParsedFeedContents {
+        provider,
+        recent_items,
+    })
+}
+
+fn comparable_component_text(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn wildcard_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Matches a configured component name (with optional `*` wildcards) anywhere inside
+/// a feed item's title (`ExternalStatusPageComponentNames.isFoundIn`).
+fn feed_title_matches_component(component_name: &str, title: &str) -> bool {
+    let pat = comparable_component_text(component_name);
+    if pat.is_empty() || pat.chars().all(|c| c == '*') {
+        return false;
+    }
+    let wrapped = format!("*{pat}*");
+    wildcard_matches(&wrapped, &comparable_component_text(title))
+}
+
+/// Builds an `ExternalStatusPageMonitorResponse` for an RSS/Atom feed, populating
+/// `component_statuses` with in-scope recent items and emitting `"degraded_performance"`
+/// when any in-scope item is active (`ExternalStatusPageMonitor.ts:1166-1325`).
+fn build_feed_response(
+    feed: ParsedFeedContents,
+    component_group_name: Option<&str>,
+    component_names: &[String],
+    response_time_in_ms: f64,
+) -> ExternalStatusPageMonitorResponse {
+    let total_recent = feed.recent_items.len();
+    let is_scoped = !component_names.is_empty();
+    let mut component_statuses = Vec::new();
+    let mut active_incident_names = Vec::new();
+
+    for item in feed.recent_items {
+        let in_scope = !is_scoped
+            || component_names
+                .iter()
+                .any(|name| feed_title_matches_component(name, &item.title));
+        if in_scope {
+            active_incident_names.push(item.title.clone());
+            component_statuses.push(ExternalStatusPageComponentStatus {
+                name: item.title,
+                status: "incident".to_string(),
+                description: item.description,
+                group_name: None,
+            });
+        }
+    }
+
+    let active_incident_count = component_statuses.len();
+    let overall_status = if active_incident_count > 0 {
+        "degraded_performance".to_string()
     } else {
-        "degraded".to_string()
+        "operational".to_string()
     };
 
-    Ok(ParsedPageContents {
-        provider,
+    ExternalStatusPageMonitorResponse {
+        is_online: true,
         overall_status,
-        components: Vec::new(),
-        active_incidents,
-    })
+        component_statuses,
+        active_incident_count,
+        response_time_in_ms,
+        failure_cause: String::new(),
+        provider: Some(feed.provider.as_str().to_string()),
+        component_group_name: component_group_name.map(ToString::to_string),
+        component_name: component_names.first().cloned(),
+        component_names: if component_names.is_empty() {
+            None
+        } else {
+            Some(component_names.to_vec())
+        },
+        unmatched_component_names: None,
+        incidents_outside_scope_count: if is_scoped {
+            Some(total_recent.saturating_sub(active_incident_count))
+        } else {
+            None
+        },
+        active_incident_names: if active_incident_names.is_empty() {
+            None
+        } else {
+            Some(active_incident_names)
+        },
+        raw_body: None,
+        is_timeout: Some(false),
+        probe_attempts: None,
+        total_attempts: Some(1),
+    }
 }
 
 fn is_recent_feed_item(raw_date: &str, now: DateTime<Utc>) -> bool {
     let trimmed = raw_date.trim();
     if trimmed.is_empty() {
-        return true;
+        return false;
     }
     let parsed = DateTime::parse_from_rfc3339(trimmed)
         .or_else(|_| DateTime::parse_from_rfc2822(trimmed))
         .ok()
         .map(|d| d.with_timezone(&Utc));
     let Some(dt) = parsed else {
-        return true;
+        return false;
     };
     let age_secs = now.signed_duration_since(dt).num_seconds();
     (-300..=FEED_ACTIVE_WINDOW_SECS).contains(&age_secs)
@@ -1079,11 +1458,21 @@ pub(crate) async fn check_external_status_page(
         let attempted_at = Utc::now();
         let started = Instant::now();
         let (mut response, unanswered) = fetch_status_page(config).await;
+        let is_sanitized_guard_refusal = config.ssrf_policy.opaque_errors
+            && unanswered.as_ref().is_some_and(|f| {
+                f.refusal == Some(crate::monitors::website_api::Refusal::Unreachable)
+            });
+        let attempt_ms = if is_sanitized_guard_refusal {
+            response.response_time_in_ms = 0.0;
+            0.0
+        } else {
+            (started.elapsed().as_secs_f64() * 1000.0).ceil()
+        };
         attempts.push(ProbeAttempt {
             attempt_number,
             attempted_at,
             response_received_at: Utc::now(),
-            response_time_in_ms: Some((started.elapsed().as_secs_f64() * 1000.0).ceil()),
+            response_time_in_ms: Some(attempt_ms),
             response_code: None,
             is_online: response.is_online,
             failure_cause: (!response.is_online).then(|| response.failure_cause.clone()),
@@ -1475,14 +1864,14 @@ async fn fetch_status_page(
         return (response, None);
     }
 
-    let body_text = match res.response_body {
-        Some(Value::String(s)) => s,
+    let body_text = match res.response_body.as_ref() {
+        Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
         None => String::new(),
     };
 
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let response = match parse_status_page_payload(
+    match parse_status_page_payload_classified(
         &body_text,
         config.provider,
         config.component_group_name.as_deref(),
@@ -1490,36 +1879,55 @@ async fn fetch_status_page(
         elapsed_ms,
         Utc::now(),
     ) {
-        Ok(parsed) => parsed,
-        Err(_) => ExternalStatusPageMonitorResponse {
-            is_online: true,
-            overall_status: "reachable".to_string(),
-            component_statuses: Vec::new(),
-            active_incident_count: 0,
-            response_time_in_ms: elapsed_ms,
-            failure_cause: String::new(),
-            provider: None,
-            component_group_name: config.component_group_name.clone(),
-            component_name: config.component_names.first().cloned(),
-            component_names: if config.component_names.is_empty() {
-                None
-            } else {
-                Some(config.component_names.clone())
+        Ok(parsed) => (parsed, None),
+        Err(ParsePayloadError::XmlSafety(reason)) => {
+            // XML safety errors (DTD/ENTITY declarations, max element/depth limits)
+            // MUST fail closed rather than falling back to `"reachable"`
+            // (`ExternalStatusPageMonitor.ts:1037-1039`).
+            let mut refusal_outcome = res;
+            refusal_outcome.is_online = false;
+            refusal_outcome.refusal = Some(crate::monitors::website_api::Refusal::InvalidTarget);
+            let response = make_offline_response(
+                config,
+                Some(config.provider),
+                "unknown",
+                reason,
+                elapsed_ms,
+                false,
+            );
+            (response, Some(refusal_outcome))
+        }
+        Err(ParsePayloadError::NotStatusFeed(_)) => (
+            ExternalStatusPageMonitorResponse {
+                is_online: true,
+                overall_status: "reachable".to_string(),
+                component_statuses: Vec::new(),
+                active_incident_count: 0,
+                response_time_in_ms: elapsed_ms,
+                failure_cause: String::new(),
+                provider: None,
+                component_group_name: config.component_group_name.clone(),
+                component_name: config.component_names.first().cloned(),
+                component_names: if config.component_names.is_empty() {
+                    None
+                } else {
+                    Some(config.component_names.clone())
+                },
+                unmatched_component_names: if config.component_names.is_empty() {
+                    None
+                } else {
+                    Some(config.component_names.clone())
+                },
+                incidents_outside_scope_count: None,
+                active_incident_names: None,
+                raw_body: None,
+                is_timeout: Some(false),
+                probe_attempts: None,
+                total_attempts: None,
             },
-            unmatched_component_names: if config.component_names.is_empty() {
-                None
-            } else {
-                Some(config.component_names.clone())
-            },
-            incidents_outside_scope_count: None,
-            active_incident_names: None,
-            raw_body: None,
-            is_timeout: Some(false),
-            probe_attempts: None,
-            total_attempts: None,
-        },
-    };
-    (response, None)
+            None,
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -1646,7 +2054,10 @@ mod tests {
         )?;
         assert_eq!(res_rss.provider.as_deref(), Some("RSS"));
         assert_eq!(res_rss.active_incident_count, 1);
-        assert_eq!(res_rss.overall_status, "degraded");
+        assert_eq!(res_rss.overall_status, "degraded_performance");
+        assert_eq!(res_rss.component_statuses.len(), 1);
+        assert_eq!(res_rss.component_statuses[0].name, "Database degraded");
+        assert_eq!(res_rss.component_statuses[0].status, "incident");
 
         // 5. Atom XML
         let atom = format!(
@@ -1817,7 +2228,9 @@ mod tests {
             2.0,
             now,
         )?;
-        assert_eq!(r_xml.active_incident_count, 2);
+        // Undated item (`NoDate`) and stale item (`Old`) are excluded; only `Recent` counts.
+        assert_eq!(r_xml.active_incident_count, 1);
+        assert_eq!(r_xml.overall_status, "degraded_performance");
 
         assert!(parse_status_page_payload(
             "<rss><unclosed></rss>",
@@ -1928,14 +2341,125 @@ mod tests {
     }
 
     #[test]
-    fn feed_items_with_unparseable_dates_count_as_active() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn feed_items_with_empty_or_unparseable_dates_do_not_count_as_active(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let feed = "<rss><channel><item><title>Outage</title><description>details</description>\
                     <pubDate>yesterday-ish</pubDate><pubDate>2001-01-01T00:00:00Z</pubDate>\
-                    </item></channel></rss>";
+                    </item><item><title>NoDate</title></item></channel></rss>";
         let res = parse(feed, AUTO, None, &[])?;
-        assert_eq!(res.active_incident_names, Some(vec!["Outage".to_string()]));
-        assert_eq!(res.overall_status, "degraded");
+        assert_eq!(res.active_incident_count, 0);
+        assert_eq!(res.active_incident_names, None);
+        assert!(res.component_statuses.is_empty());
+        assert_eq!(res.overall_status, "operational");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rss_atom_cdata_component_scoping_and_xml_safety_fail_closed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        // A4-T7-07: CDATA titles, descriptions, and dates parse identically to Event::Text,
+        // populate `component_statuses`, match `component_names` against titles, and emit
+        // `"degraded_performance"`.
+        let cdata_rss = format!(
+            r#"<rss version="2.0"><channel>
+                <item>
+                    <title><![CDATA[US-East Database Outage]]></title>
+                    <description><![CDATA[Primary replica failover]]></description>
+                    <pubDate><![CDATA[{ts}]]></pubDate>
+                </item>
+                <item>
+                    <title><![CDATA[EU Billing Latency]]></title>
+                    <pubDate>{ts}</pubDate>
+                </item>
+            </channel></rss>"#
+        );
+        let scoped = parse_status_page_payload(
+            &cdata_rss,
+            ExternalStatusPageProviderType::Rss,
+            None,
+            &["Database".to_string()],
+            5.0,
+            now,
+        )?;
+        assert_eq!(scoped.overall_status, "degraded_performance");
+        assert_eq!(scoped.active_incident_count, 1);
+        assert_eq!(scoped.incidents_outside_scope_count, Some(1));
+        assert_eq!(scoped.component_statuses.len(), 1);
+        assert_eq!(scoped.component_statuses[0].name, "US-East Database Outage");
+        assert_eq!(scoped.component_statuses[0].status, "incident");
+        assert_eq!(
+            scoped.component_statuses[0].description.as_deref(),
+            Some("Primary replica failover")
+        );
+
+        // Non-matching component scope on feed stays operational (not unknown) with outside count.
+        let unmatched_scope = parse_status_page_payload(
+            &cdata_rss,
+            ExternalStatusPageProviderType::Rss,
+            None,
+            &["CDN".to_string()],
+            5.0,
+            now,
+        )?;
+        assert_eq!(unmatched_scope.overall_status, "operational");
+        assert_eq!(unmatched_scope.active_incident_count, 0);
+        assert_eq!(unmatched_scope.incidents_outside_scope_count, Some(2));
+        assert!(unmatched_scope.component_statuses.is_empty());
+
+        // Live HTTP check: XML with `<!DOCTYPE rss [<!ENTITY ...>]>` MUST fail closed
+        // (`is_online: false`) instead of falling back to `"reachable"`, while an ordinary
+        // `<!DOCTYPE html>` page still falls back to `"reachable"`.
+        let addr = serve(
+            Router::new()
+                .route(
+                    "/dtd-feed.xml",
+                    get(|| async {
+                        r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe "boom">]><rss><channel></channel></rss>"#
+                    }),
+                )
+                .route(
+                    "/plain.html",
+                    get(|| async { "<!DOCTYPE html><html><body>OK</body></html>" }),
+                ),
+        )
+        .await?;
+
+        let mut dtd_cfg = ExternalStatusPageConfig {
+            url: format!("http://{addr}/dtd-feed.xml"),
+            provider: ExternalStatusPageProviderType::Rss,
+            component_group_name: None,
+            component_names: Vec::new(),
+            timeout: Duration::from_secs(5),
+            ssrf_policy: loopback_ssrf_policy(),
+            trusted_cas: TrustedCas::default(),
+            proxy: ProbeProxy::default(),
+            private_network_hint: None,
+        };
+        let dtd_res = check_external_status_page(&dtd_cfg, 1, None)
+            .await
+            .ok_or("expected fail-closed response for DTD XML")?;
+        assert!(
+            !dtd_res.is_online,
+            "XML with DOCTYPE/ENTITY must fail closed, got {dtd_res:?}"
+        );
+        assert_eq!(dtd_res.overall_status, "unknown");
+        assert_eq!(dtd_res.total_attempts, Some(1));
+        assert!(
+            dtd_res.failure_cause.contains("unsupported declaration"),
+            "unexpected failure_cause: {}",
+            dtd_res.failure_cause
+        );
+
+        // Plain HTML5 doctype still falls back to basic HTTP reachable (`is_online: true`).
+        dtd_cfg.url = format!("http://{addr}/plain.html");
+        dtd_cfg.provider = ExternalStatusPageProviderType::Auto;
+        let html_res = check_external_status_page(&dtd_cfg, 0, None)
+            .await
+            .ok_or("expected reachable response for HTML5 page")?;
+        assert!(html_res.is_online);
+        assert_eq!(html_res.overall_status, "reachable");
         Ok(())
     }
 

@@ -545,6 +545,16 @@ where
                 return success;
             }
             Err(fail) => {
+                // Zero reported responseTimeInMs on sanitized SSRF guard refusals so
+                // internal DNS existence (NXDOMAIN vs DNS-resolved private IP) cannot
+                // be distinguished via timing (`WebsiteMonitor.ts:481-505`, `ApiMonitor.ts:715-755`).
+                let is_sanitized_guard_refusal =
+                    config.ssrf_policy.opaque_errors && fail.refusal == Some(Refusal::Unreachable);
+                let reported_ms = if is_sanitized_guard_refusal {
+                    0.0
+                } else {
+                    elapsed_ms
+                };
                 let redacted_cause = totp.redact_str(&fail.failure_cause);
                 let redacted_desc = totp.redact_str(&fail.error_description);
                 let redacted_raw = fail
@@ -555,7 +565,7 @@ where
                     attempt_number: attempt_idx,
                     attempted_at,
                     response_received_at: received_at,
-                    response_time_in_ms: Some(elapsed_ms),
+                    response_time_in_ms: Some(reported_ms),
                     response_code: None,
                     is_online: false,
                     failure_cause: Some(redacted_cause.clone()),
@@ -570,7 +580,7 @@ where
                 return HttpMonitorOutcome {
                     is_online: false,
                     is_timeout: fail.is_timeout,
-                    response_time_in_ms: elapsed_ms,
+                    response_time_in_ms: reported_ms,
                     response_code: None,
                     response_headers: BTreeMap::new(),
                     response_body: None,

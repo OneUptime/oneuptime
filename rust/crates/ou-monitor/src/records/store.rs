@@ -45,6 +45,11 @@ impl std::fmt::Debug for MonitorRecords {
 }
 
 impl MonitorRecords {
+    /// Whether billing plan enforcement is enabled on the underlying `PgService`.
+    pub(crate) fn is_billing_enabled(&self) -> bool {
+        self.service.rbac().is_billing_enabled
+    }
+
     /// Records an activation milestone through the shared `PgService` (`#14805`).
     pub fn reach_milestone_in_background(
         &self,

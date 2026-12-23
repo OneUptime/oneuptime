@@ -493,6 +493,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             current_verdict: &cur_verdict,
             assigned_probes: &[],
             now: monday_noon,
+            async_ctx: None,
         },
         None,
     )
@@ -575,6 +576,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             current_verdict: &cur_verdict,
             assigned_probes: &assigned,
             now: monday_noon,
+            async_ctx: None,
         },
         Some(&mem_store),
     )
@@ -593,6 +595,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
             current_verdict: &cur_verdict,
             assigned_probes: &assigned,
             now: monday_noon,
+            async_ctx: None,
         },
         Some(&cache_store),
     )

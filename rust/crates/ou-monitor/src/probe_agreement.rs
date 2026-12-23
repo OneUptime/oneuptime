@@ -12,7 +12,9 @@
 //! - `minimumProbeAgreement = 1`: **any** active probe suffices.
 //! - `minimumProbeAgreement = k`: **quorum** of `min(k, active_probes.len())` probes.
 
-use crate::criteria::{judge_step, stored_id, JudgedMonitor, StepVerdict};
+use crate::criteria::{
+    judge_step_async_read_only, stored_id, AsyncJudgeContext, JudgedMonitor, StepVerdict,
+};
 use crate::json::truthy;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -553,6 +555,10 @@ pub struct ProbeAgreementInput<'a> {
     pub current_verdict: &'a StepVerdict,
     pub assigned_probes: &'a [AssignedProbeRow],
     pub now: DateTime<Utc>,
+    /// Optional full async evaluation context (`series_reader`, `criteria_in_effect`,
+    /// `receiving_coverage`, `monitor_steps`, etc.) used when re-evaluating peer probes'
+    /// `lastMonitoringLog` entries (`MonitorResource.ts:4910-4922`).
+    pub async_ctx: Option<AsyncJudgeContext<'a>>,
 }
 
 /// Evaluates multi-probe agreement across `input.assigned_probes` for `input.step`, reusing
@@ -571,6 +577,7 @@ pub async fn check_probe_agreement(
         current_verdict,
         assigned_probes,
         now,
+        async_ctx,
     } = *input;
     let step_id = stored_id(step.get("id")).unwrap_or_else(|| "default".to_string());
     let active_probes: Vec<&AssignedProbeRow> =
@@ -706,8 +713,28 @@ pub async fn check_probe_agreement(
                     cv.status_root_cause.clone(),
                 )
             } else if let Some(peer_response) = peer_log {
-                let judged = JudgedMonitor { monitor_type, now };
-                let Ok(peer_verdict) = judge_step(judged, step, peer_response) else {
+                let empty_steps = Value::Null;
+                let peer_ctx = match async_ctx {
+                    Some(mut base) => {
+                        base.probe_id = Some(probe.probe_id);
+                        base
+                    }
+                    None => AsyncJudgeContext {
+                        monitor: JudgedMonitor { monitor_type, now },
+                        project_id: Uuid::nil(),
+                        monitor_id,
+                        probe_id: Some(probe.probe_id),
+                        monitoring_interval: None,
+                        monitor_steps: &empty_steps,
+                        keep_response_content: false,
+                        series_reader: None,
+                        criteria_in_effect: None,
+                        receiving_coverage: None,
+                    },
+                };
+                let Ok((peer_verdict, _)) =
+                    judge_step_async_read_only(&peer_ctx, step, peer_response).await
+                else {
                     continue;
                 };
                 let p_cid = peer_verdict

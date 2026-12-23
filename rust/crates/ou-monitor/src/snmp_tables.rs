@@ -167,7 +167,8 @@ pub fn materialize_table_snapshots(definitions: &[Value], snmp_response: &Value)
             .map(ToString::to_string);
 
         // Organize returned cells by row index.
-        // Probe may emit `rows: [{ index, cells: { oid: val } }]` or `entries: [{ oid, value }]`.
+        // Probe wire format emits `rows: [{ index, values: { oid: val } }]` (`SnmpTableResultRow`);
+        // also accept legacy `cells` map and raw `entries`/`varbinds` arrays.
         let mut raw_rows: BTreeMap<String, HashMap<String, Value>> = BTreeMap::new();
         if let Some(rows_arr) = raw_res.get("rows").and_then(Value::as_array) {
             for r in rows_arr {
@@ -181,7 +182,11 @@ pub fn materialize_table_snapshots(definitions: &[Value], snmp_response: &Value)
                     continue;
                 }
                 let entry = raw_rows.entry(idx).or_default();
-                if let Some(cells) = r.get("cells").and_then(Value::as_object) {
+                if let Some(cells) = r
+                    .get("values")
+                    .or_else(|| r.get("cells"))
+                    .and_then(Value::as_object)
+                {
                     for (oid, val) in cells {
                         entry.insert(normalize_snmp_oid(oid), val.clone());
                     }

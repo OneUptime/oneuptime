@@ -139,6 +139,197 @@ pub(super) async fn judge_filter_instantaneous(
     judge_filter(ctx.monitor, response, effective_filter)
 }
 
+/// Resolves entity-pinning ClickHouse metric attributes (`extra_attrs`) for over-time
+/// series evaluation. Returns `None` for entity-scoped SNMP CheckOns when no specific
+/// entity is pinned (wildcard `*`, missing, or ambiguous), refusing unscoped aggregation
+/// across unrelated OIDs/interfaces/table cells (`MonitorMetricType.ts:175-260`).
+fn resolve_over_time_extra_attrs(
+    monitor_type_str: &str,
+    check_on_str: &str,
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<Vec<(String, String)>> {
+    if monitor_type_str == monitor_type::SERVER
+        && check_on_str == extra_check_on::DISK_USAGE_PERCENT
+    {
+        let mut extra_attrs = Vec::new();
+        if let Some(wanted) = filter
+            .get("serverMonitorOptions")
+            .and_then(|v| v.get("diskPath"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*")
+        {
+            let disks = response
+                .pointer("/basicInfrastructureMetrics/diskMetrics")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let resolved = find_disk_metric(disks, Some(wanted))
+                .and_then(|d| d.get("diskPath"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| to_agent_disk_path(Some(wanted)));
+            extra_attrs.push(("diskPath".to_string(), resolved));
+        }
+        return Some(extra_attrs);
+    }
+
+    match check_on_str {
+        extra_check_on::SNMP_OID_VALUE => {
+            let wanted = filter
+                .get("snmpMonitorOptions")
+                .and_then(|v| v.get("oid"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "*")?;
+            let normalized = normalize_snmp_oid(wanted);
+            if normalized.is_empty() {
+                return None;
+            }
+            let resolved = response
+                .pointer("/snmpResponse/oidResponses")
+                .and_then(Value::as_array)
+                .and_then(|oids| {
+                    oids.iter().find_map(|entry| {
+                        let oid_str = entry.get("oid").and_then(Value::as_str)?;
+                        (normalize_snmp_oid(oid_str) == normalized).then(|| oid_str.to_string())
+                    })
+                })
+                .unwrap_or(normalized);
+            Some(vec![("oid".to_string(), resolved)])
+        }
+        extra_check_on::SNMP_INTERFACE_UTILIZATION | extra_check_on::SNMP_INTERFACE_ERRORS => {
+            let wanted = filter
+                .get("snmpMonitorOptions")
+                .and_then(|v| v.get("interfaceName"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "*")?;
+            let ifaces = response
+                .pointer("/snmpResponse/interfaces")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let matches: Vec<&Value> = ifaces
+                .iter()
+                .filter(|iface| interface_matches_scope(iface, Some(wanted)))
+                .collect();
+            if matches.len() > 1 {
+                return None;
+            }
+            let resolved = matches
+                .first()
+                .and_then(|iface| {
+                    iface
+                        .get("name")
+                        .or_else(|| iface.get("interfaceName"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| wanted.to_string());
+            Some(vec![("interfaceName".to_string(), resolved)])
+        }
+        extra_check_on::SNMP_TABLE_VALUE => {
+            let opts = filter.get("snmpMonitorOptions")?;
+            let table_key = opts
+                .get("tableKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "*")?;
+            let raw_col_oid = opts
+                .get("tableColumnOid")
+                .or_else(|| opts.get("columnOid"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "*")?;
+            let norm_col_oid = normalize_snmp_oid(raw_col_oid);
+            if norm_col_oid.is_empty() {
+                return None;
+            }
+            let explicit_row_index = opts
+                .get("rowIndex")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "*");
+            let row_scope = opts
+                .get("tableRow")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "*");
+            if explicit_row_index.is_none() && row_scope.is_none() {
+                return None;
+            }
+
+            let snapshot = response
+                .pointer("/snmpResponse/tables")
+                .and_then(Value::as_array)
+                .and_then(|tables| {
+                    tables.iter().find(|t| {
+                        t.get("key")
+                            .and_then(Value::as_str)
+                            .is_some_and(|k| k.trim().eq_ignore_ascii_case(table_key))
+                    })
+                });
+
+            let resolved_table_key = snapshot
+                .and_then(|s| s.get("key").and_then(Value::as_str).map(str::trim))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(table_key)
+                .to_string();
+
+            let resolved_col_oid = snapshot
+                .and_then(|s| s.get("columns").and_then(Value::as_array))
+                .and_then(|cols| {
+                    cols.iter().find_map(|c| {
+                        let oid_str = c.get("oid").and_then(Value::as_str)?;
+                        (normalize_snmp_oid(oid_str) == norm_col_oid).then(|| oid_str.to_string())
+                    })
+                })
+                .unwrap_or(norm_col_oid);
+
+            let resolved_row_index = if let Some(idx) = explicit_row_index {
+                idx.to_string()
+            } else {
+                let scope = row_scope?;
+                if scope.len() >= 6 && scope[..6].eq_ignore_ascii_case("index:") {
+                    let stripped = scope[6..].trim();
+                    if stripped.is_empty() {
+                        return None;
+                    }
+                    stripped.to_string()
+                } else {
+                    let rows = snapshot.and_then(|s| s.get("rows").and_then(Value::as_array))?;
+                    let matches: Vec<&Value> = rows
+                        .iter()
+                        .filter(|r| snmp_table_row_matches(r, Some(scope)))
+                        .collect();
+                    if matches.len() != 1 {
+                        return None;
+                    }
+                    matches[0]
+                        .get("index")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?
+                        .to_string()
+                }
+            };
+
+            Some(vec![
+                ("tableKey".to_string(), resolved_table_key),
+                ("columnOid".to_string(), resolved_col_oid),
+                ("rowIndex".to_string(), resolved_row_index),
+            ])
+        }
+        _ => Some(Vec::new()),
+    }
+}
+
 /// Evaluates one filter with full async support: JavaScript expressions (`ou-sandbox`),
 /// ClickHouse `EvaluateOverTime` series windows, `CriteriaFilterMatchHistory`, and
 /// instantaneous filters.
@@ -153,8 +344,13 @@ pub(super) async fn judge_filter_async(
 ) -> Result<Option<String>, NotJudged> {
     let check_on_str = text_of(filter, "checkOn");
     let over_time = is_judged_over_time(filter);
-    let is_server_is_online =
-        ctx.monitor.monitor_type == monitor_type::SERVER && check_on_str == check_on::IS_ONLINE;
+    // Server `Is Online` and Database `Database Is Online` are exempted from
+    // `evaluateOverTime` no-data suppression so an unreachable server or database
+    // whose window is still filling still trips offline (`DatabaseMonitorCriteria.ts:69-87`).
+    let is_online_exempt_from_no_data = (ctx.monitor.monitor_type == monitor_type::SERVER
+        && check_on_str == check_on::IS_ONLINE)
+        || (ctx.monitor.monitor_type == monitor_type::DATABASE
+            && check_on_str == extra_check_on::DATABASE_IS_ONLINE);
 
     if over_time {
         if has_match_history(ctx.monitor.monitor_type, check_on_str) {
@@ -183,79 +379,59 @@ pub(super) async fn judge_filter_async(
         }
 
         if metric_name_for_filter(filter).is_some() {
-            if let Some(reader) = ctx.series_reader {
-                let mut extra_attrs: Vec<(String, String)> = Vec::new();
-                if ctx.monitor.monitor_type == monitor_type::SERVER
-                    && check_on_str == extra_check_on::DISK_USAGE_PERCENT
-                {
-                    if let Some(wanted) = filter
-                        .get("serverMonitorOptions")
-                        .and_then(|v| v.get("diskPath"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty() && *s != "*")
+            if let Some(extra_attrs) = resolve_over_time_extra_attrs(
+                ctx.monitor.monitor_type,
+                check_on_str,
+                response,
+                filter,
+            ) {
+                if let Some(reader) = ctx.series_reader {
+                    match evaluate_over_time_filter_detailed(
+                        reader,
+                        ctx.project_id,
+                        ctx.monitor_id,
+                        filter,
+                        ctx.monitoring_interval,
+                        Some(step_scope),
+                        &extra_attrs,
+                        ctx.monitor.now,
+                    )
+                    .await
                     {
-                        let disks = response
-                            .pointer("/basicInfrastructureMetrics/diskMetrics")
-                            .and_then(Value::as_array)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        let resolved = find_disk_metric(disks, Some(wanted))
-                            .and_then(|d| d.get("diskPath"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| to_agent_disk_path(Some(wanted)));
-                        extra_attrs.push(("diskPath".to_string(), resolved));
-                    }
-                }
-                match evaluate_over_time_filter_detailed(
-                    reader,
-                    ctx.project_id,
-                    ctx.monitor_id,
-                    filter,
-                    ctx.monitoring_interval,
-                    Some(step_scope),
-                    &extra_attrs,
-                    ctx.monitor.now,
-                )
-                .await
-                {
-                    OverTimeOutcome::Data(res) => return Ok(res),
-                    OverTimeOutcome::NoData(no_data_res) => {
-                        // Server `Is Online` is exempted from NoDataPolicy::Ignore so a silent
-                        // server with 0 samples still trips offline after `timeValueInMinutes`!
-                        if is_server_is_online {
-                            return judge_filter_instantaneous(ctx, response, filter).await;
+                        OverTimeOutcome::Data(res) => return Ok(res),
+                        OverTimeOutcome::NoData(no_data_res) => {
+                            if is_online_exempt_from_no_data {
+                                return judge_filter_instantaneous(ctx, response, filter).await;
+                            }
+                            return Ok(no_data_res);
                         }
-                        return Ok(no_data_res);
-                    }
-                    OverTimeOutcome::Error(err) => {
-                        return Err(NotJudged(format!(
-                            "Over-time series query failed for {check_on_str}: {err}"
-                        )));
+                        OverTimeOutcome::Error(err) => {
+                            return Err(NotJudged(format!(
+                                "Over-time series query failed for {check_on_str}: {err}"
+                            )));
+                        }
                     }
                 }
+                // No series reader attached: Server `Is Online` & Database `Database Is Online`
+                // still judge the current check instead of suppressing via NoDataPolicy.
+                if is_online_exempt_from_no_data {
+                    return judge_filter_instantaneous(ctx, response, filter).await;
+                }
+                let opts = filter.get("evaluateOverTimeOptions");
+                let policy = opts
+                    .and_then(|o| o.get("onNoDataPolicy"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Ignore");
+                if policy == "Trigger" {
+                    let mins = convert_to_number(opts.and_then(|o| o.get("timeValueInMinutes")))
+                        .map(|n| n.round() as i64)
+                        .unwrap_or(0);
+                    return Ok(Some(format!(
+                        "{check_on_str} has no data over the last {mins} minutes."
+                    )));
+                }
+                return Ok(None);
             }
-            // No series reader attached: Server `Is Online` still judges silence window.
-            if is_server_is_online {
-                return judge_filter_instantaneous(ctx, response, filter).await;
-            }
-            let opts = filter.get("evaluateOverTimeOptions");
-            let policy = opts
-                .and_then(|o| o.get("onNoDataPolicy"))
-                .and_then(Value::as_str)
-                .unwrap_or("Ignore");
-            if policy == "Trigger" {
-                let mins = convert_to_number(opts.and_then(|o| o.get("timeValueInMinutes")))
-                    .map(|n| n.round() as i64)
-                    .unwrap_or(0);
-                return Ok(Some(format!(
-                    "{check_on_str} has no data over the last {mins} minutes."
-                )));
-            }
-            return Ok(None);
         }
     }
 
@@ -352,6 +528,27 @@ pub async fn judge_step_async(
     ctx: &AsyncJudgeContext<'_>,
     step: &Map<String, Value>,
     response: &Value,
+) -> Result<(StepVerdict, MonitorEvaluationSummary), NotJudged> {
+    judge_step_async_inner(ctx, step, response, true).await
+}
+
+/// Read-only asynchronous step evaluator used when re-evaluating peer probes' stored
+/// `lastMonitoringLog` during multi-probe agreement (`MonitorResource.ts:4910-4922`):
+/// evaluates JS expressions, over-time series, and recovery holds without writing
+/// duplicate match-history rows.
+pub(crate) async fn judge_step_async_read_only(
+    ctx: &AsyncJudgeContext<'_>,
+    step: &Map<String, Value>,
+    response: &Value,
+) -> Result<(StepVerdict, MonitorEvaluationSummary), NotJudged> {
+    judge_step_async_inner(ctx, step, response, false).await
+}
+
+async fn judge_step_async_inner(
+    ctx: &AsyncJudgeContext<'_>,
+    step: &Map<String, Value>,
+    response: &Value,
+    record_match_history: bool,
 ) -> Result<(StepVerdict, MonitorEvaluationSummary), NotJudged> {
     let step_id = stored_id(step.get("id")).unwrap_or_else(|| "default".to_string());
     let step_scope = MonitorStepSeriesScope::for_step(&step_id, ctx.monitor_steps);
@@ -503,7 +700,7 @@ pub async fn judge_step_async(
     }
 
     // Best-effort match-history persistence after evaluation.
-    if !match_history_checks.is_empty() {
+    if record_match_history && !match_history_checks.is_empty() {
         if let Some(reader) = ctx.series_reader {
             if let Err(err) = reader
                 .record_match_history(

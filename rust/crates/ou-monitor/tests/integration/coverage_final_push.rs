@@ -508,6 +508,7 @@ async fn async_js_expression_heartbeat_agreement_and_received_at_in_memory_tails
             current_verdict: &StepVerdict::default(),
             assigned_probes: &[],
             now,
+            async_ctx: None,
         },
         None,
     )
@@ -801,11 +802,11 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
 
     assert_eq!(
         classify_transceiver_health(&Map::new(), Some(false)),
-        "PortDisabled"
+        "portDisabled"
     );
     assert_eq!(
         classify_transceiver_health(&Map::new(), Some(true)),
-        "NotJudged"
+        "notJudged"
     );
     let mut tr_resp = json!({
         "transceiverResults": [

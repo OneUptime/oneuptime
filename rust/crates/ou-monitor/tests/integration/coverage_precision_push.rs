@@ -416,6 +416,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
             current_verdict: &StepVerdict::default(),
             assigned_probes: &ag_probes,
             now: monday_noon,
+            async_ctx: None,
         },
         Some(&mem_v),
     )

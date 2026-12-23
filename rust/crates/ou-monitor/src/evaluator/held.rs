@@ -243,6 +243,7 @@ impl PgMonitorEvaluator {
                     current_verdict: &verdict,
                     assigned_probes: &probes,
                     now,
+                    async_ctx: Some(async_ctx),
                 },
                 self.verdict_store.as_deref(),
             )

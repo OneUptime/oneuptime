@@ -233,36 +233,68 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     // --- snmp_transceivers ---
     assert_eq!(
         classify_transceiver_health(&serde_json::Map::new(), Some(false)),
-        "PortDisabled"
+        "portDisabled"
     );
     assert_eq!(
         classify_transceiver_health(&serde_json::Map::new(), Some(true)),
-        "NotJudged"
+        "notJudged"
     );
-    let warn_optic = json!({
+    // A4-T7-04: nested `thresholds` object + legacy flat fallback + active `faults` -> "alarm".
+    let nested_warn_optic = json!({
         "measurements": {
-            "temperature": { "highAlarm": 80.0, "highWarning": 70.0, "readings": [{ "value": 72.0 }] },
+            "temperature": {
+                "thresholds": { "highAlarm": 80.0, "highWarning": 70.0 },
+                "readings": [{ "value": 72.0 }]
+            },
             "voltage": { "readings": [{ "value": 3.3 }] }
         }
     });
     assert_eq!(
         classify_transceiver_health(
-            warn_optic.as_object().unwrap_or(&serde_json::Map::new()),
+            nested_warn_optic
+                .as_object()
+                .unwrap_or(&serde_json::Map::new()),
             Some(true)
         ),
-        "Warning"
+        "warning"
     );
-    let alarm_optic = json!({
+    let flat_alarm_optic = json!({
         "measurements": {
             "rxPower": { "lowAlarm": -15.0, "readings": [{ "value": -18.0 }] }
         }
     });
     assert_eq!(
         classify_transceiver_health(
-            alarm_optic.as_object().unwrap_or(&serde_json::Map::new()),
+            flat_alarm_optic
+                .as_object()
+                .unwrap_or(&serde_json::Map::new()),
             Some(true)
         ),
-        "Alarm"
+        "alarm"
+    );
+    let fault_optic = json!({
+        "faults": ["rxLossOfSignal"],
+        "measurements": {
+            "rxPower": {
+                "thresholds": { "highAlarm": 2.0, "lowAlarm": -15.0 },
+                "readings": [{ "value": -4.0 }]
+            }
+        }
+    });
+    assert_eq!(
+        classify_transceiver_health(
+            fault_optic.as_object().unwrap_or(&serde_json::Map::new()),
+            Some(true)
+        ),
+        "alarm"
+    );
+    // Admin-down port stays portDisabled even with active fault flags.
+    assert_eq!(
+        classify_transceiver_health(
+            fault_optic.as_object().unwrap_or(&serde_json::Map::new()),
+            Some(false)
+        ),
+        "portDisabled"
     );
 
     let today_str = now.date_naive().format("%Y-%m-%d").to_string();
@@ -302,20 +334,55 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
             {
                 "interfaceIndex": 1,
                 "measurements": {
-                    "rxPower": { "highAlarm": 2.0, "lowAlarm": -15.0, "readings": [{ "value": -6.0 }] }
+                    "rxPower": {
+                        "thresholds": { "highAlarm": 2.0, "lowAlarm": -15.0 },
+                        "readings": [{ "value": -6.0 }]
+                    }
                 }
             }
         ]
     });
     let merged_tx = merge_transceiver_snapshot(&mut tx_snmp, Some(&prev_tx), now);
-    assert_eq!(merged_tx[0]["health"], json!("Healthy"));
+    assert_eq!(merged_tx[0]["health"], json!("healthy"));
+    // Legacy array migrated to canonical `{ firstDay, dailyAverageDbm, lastDaySamples }` object,
+    // pruning days older than 30 days and folding today's second reading into the running average.
+    assert_eq!(merged_tx[0]["rxPowerHistory"]["firstDay"], json!(today_str));
     assert_eq!(
-        merged_tx[0]["rxPowerHistory"].as_array().map(Vec::len),
-        Some(1)
+        merged_tx[0]["rxPowerHistory"]["dailyAverageDbm"],
+        json!([-5.0])
     );
-    assert_eq!(merged_tx[0]["rxPowerHistory"][0]["sampleCount"], json!(2));
-    assert_eq!(merged_tx[1]["health"], json!("NotDetected"));
-    assert_eq!(merged_tx[2]["health"], json!("PortDisabled"));
+    assert_eq!(merged_tx[0]["rxPowerHistory"]["lastDaySamples"], json!(2));
+    assert_eq!(merged_tx[1]["health"], json!("notDetected"));
+    assert_eq!(merged_tx[2]["health"], json!("portDisabled"));
+
+    // A4-T7-03: materialize_table_snapshots reads SnmpTableResultRow.values (wire format from ou-probe).
+    let probe_table_resp = json!({
+        "tableResults": [{
+            "key": "psu",
+            "rows": [{
+                "index": "1",
+                "values": {
+                    "1.3.6.1.4.1.9.9.13.1.5.1.2": "PSU-Alpha",
+                    "1.3.6.1.4.1.9.9.13.1.5.1.3": 3
+                }
+            }]
+        }]
+    });
+    let probe_table_defs = vec![json!({
+        "key": "psu",
+        "name": "Power Supplies",
+        "columns": [
+            { "oid": "1.3.6.1.4.1.9.9.13.1.5.1.2", "name": "Name", "isRowLabel": true },
+            { "oid": "1.3.6.1.4.1.9.9.13.1.5.1.3", "name": "State", "healthyValues": ["1"] }
+        ]
+    })];
+    let probe_snaps = materialize_table_snapshots(&probe_table_defs, &probe_table_resp);
+    assert_eq!(probe_snaps.len(), 1);
+    assert_eq!(probe_snaps[0]["rows"][0]["label"], json!("PSU-Alpha"));
+    assert_eq!(
+        probe_snaps[0]["rows"][0]["cells"]["1.3.6.1.4.1.9.9.13.1.5.1.3"]["isHealthy"],
+        json!(false)
+    );
     // Walk failed preserves previous state untouched
     let mut tx_fail = json!({ "transceiverWalkFailure": "timeout" });
     let preserved = merge_transceiver_snapshot(&mut tx_fail, Some(&prev_tx), now);

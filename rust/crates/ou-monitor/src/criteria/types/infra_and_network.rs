@@ -287,6 +287,18 @@ pub(super) fn judge_incoming_email_filter(
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
 
+    // During periodic incoming-email silence sweeps (`onlyCheckForIncomingEmailReceivedAt`),
+    // only `Email Received At` is evaluated; content filters on the last email are skipped
+    // (`IncomingEmailCriteria.ts:127-177`).
+    if response
+        .get("onlyCheckForIncomingEmailReceivedAt")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && check_on != extra_check_on::EMAIL_RECEIVED_AT
+    {
+        return None;
+    }
+
     match check_on {
         extra_check_on::EMAIL_RECEIVED_AT => {
             let received_at = date_at(response.get("emailReceivedAt"))?;
@@ -348,7 +360,7 @@ pub fn normalize_snmp_oid(oid: &str) -> String {
     oid.trim().trim_start_matches('.').to_string()
 }
 
-pub(super) fn interface_matches_scope(iface: &Value, scope: Option<&str>) -> bool {
+pub(crate) fn interface_matches_scope(iface: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
@@ -381,13 +393,13 @@ pub(super) fn interface_is_down(iface: &Value) -> Option<bool> {
         .map(|s| !s.eq_ignore_ascii_case("up"))
 }
 
-pub(super) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
+pub(crate) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
     let row_index = row.get("index").and_then(Value::as_str).unwrap_or("");
-    if let Some(idx_scope) = wanted.strip_prefix("index:") {
-        return row_index == idx_scope.trim();
+    if wanted.len() >= 6 && wanted[..6].eq_ignore_ascii_case("index:") {
+        return row_index == wanted[6..].trim();
     }
     let row_label = row.get("label").and_then(Value::as_str).unwrap_or("");
     row_label.eq_ignore_ascii_case(wanted) || row_index.eq_ignore_ascii_case(wanted)
@@ -975,11 +987,11 @@ fn judge_snmp_transceiver_filter(
             let judged: Vec<&Value> = in_scope
                 .into_iter()
                 .filter(|t| {
+                    let h = t.get("health").and_then(Value::as_str).unwrap_or("").trim();
                     t.get("isPresent") != Some(&Value::Bool(false))
-                        && !matches!(
-                            t.get("health").and_then(Value::as_str).unwrap_or(""),
-                            "PortDisabled" | "NotJudged" | ""
-                        )
+                        && !h.is_empty()
+                        && !h.eq_ignore_ascii_case("portDisabled")
+                        && !h.eq_ignore_ascii_case("notJudged")
                 })
                 .collect();
             if judged.is_empty() {
@@ -988,11 +1000,11 @@ fn judge_snmp_transceiver_filter(
             let tripped: Vec<&str> = judged
                 .iter()
                 .filter(|t| {
-                    let h = t.get("health").and_then(Value::as_str).unwrap_or("");
+                    let h = t.get("health").and_then(Value::as_str).unwrap_or("").trim();
                     if check_on == extra_check_on::SNMP_TRANSCEIVER_ALARM {
-                        h == "Alarm"
+                        h.eq_ignore_ascii_case("alarm")
                     } else {
-                        matches!(h, "Alarm" | "Warning")
+                        h.eq_ignore_ascii_case("alarm") || h.eq_ignore_ascii_case("warning")
                     }
                 })
                 .map(|t| {
@@ -1018,7 +1030,9 @@ fn judge_snmp_transceiver_filter(
             let mut vals: Vec<(&str, f64)> = Vec::new();
             for t in &in_scope {
                 if t.get("isPresent") == Some(&Value::Bool(false))
-                    || t.get("health").and_then(Value::as_str) == Some("PortDisabled")
+                    || t.get("health")
+                        .and_then(Value::as_str)
+                        .is_some_and(|h| h.trim().eq_ignore_ascii_case("portDisabled"))
                 {
                     continue;
                 }
@@ -1060,7 +1074,9 @@ fn judge_snmp_transceiver_filter(
             let mut drops: Vec<(&str, f64)> = Vec::new();
             for t in &in_scope {
                 if t.get("isPresent") == Some(&Value::Bool(false))
-                    || t.get("health").and_then(Value::as_str) == Some("PortDisabled")
+                    || t.get("health")
+                        .and_then(Value::as_str)
+                        .is_some_and(|h| h.trim().eq_ignore_ascii_case("portDisabled"))
                 {
                     continue;
                 }
@@ -1074,21 +1090,36 @@ fn judge_snmp_transceiver_filter(
                     .and_then(|arr| {
                         arr.iter()
                             .filter_map(|r| r.get("value").and_then(Value::as_f64))
+                            .filter(|v| v.is_finite())
                             .min_by(|a, b| a.total_cmp(b))
                     });
-                let best_daily =
-                    t.get("rxPowerHistory")
+                // Canonical `TransceiverRxPowerHistory` object `{ firstDay, dailyAverageDbm, lastDaySamples }`
+                // excludes today's slot (the final element) from the baseline peak (`TransceiverHealthUtil.ts:525-565`).
+                // Legacy array shape `[{ date, avgDbm, sampleCount }]` is also accepted for backward compatibility.
+                let best_daily = match t.get("rxPowerHistory") {
+                    Some(Value::Object(obj)) => obj
+                        .get("dailyAverageDbm")
                         .and_then(Value::as_array)
-                        .and_then(|hist| {
-                            hist.iter()
-                                .filter_map(|d| {
-                                    d.get("avgDbm")
-                                        .or_else(|| d.get("averageDbm"))
-                                        .or_else(|| d.get("value"))
-                                        .and_then(Value::as_f64)
-                                })
+                        .filter(|arr| arr.len() > 1)
+                        .and_then(|arr| {
+                            arr[..arr.len() - 1]
+                                .iter()
+                                .filter_map(Value::as_f64)
+                                .filter(|v| v.is_finite())
                                 .max_by(|a, b| a.total_cmp(b))
-                        });
+                        }),
+                    Some(Value::Array(hist)) => hist
+                        .iter()
+                        .filter_map(|d| {
+                            d.get("avgDbm")
+                                .or_else(|| d.get("averageDbm"))
+                                .or_else(|| d.get("value"))
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite())
+                        })
+                        .max_by(|a, b| a.total_cmp(b)),
+                    _ => None,
+                };
                 if let (Some(curr), Some(best)) = (current_dbm, best_daily) {
                     drops.push((iname, best - curr));
                 }

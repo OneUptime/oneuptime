@@ -13,7 +13,7 @@ use ou_monitor::criteria::{
     REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
 };
 use ou_monitor::history::{
-    MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample, WindowAggregate,
+    CriteriaInEffect, MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample, WindowAggregate,
 };
 use ou_monitor::monitor_metrics::MonitorMetricPoint;
 use ou_monitor::probe_agreement::{
@@ -882,6 +882,7 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
             current_verdict: &current_verdict,
             assigned_probes: &probes,
             now,
+            async_ctx: None,
         },
         Some(&store),
     )
@@ -891,5 +892,636 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
         "mismatched hash cache + corrupted peer log must not reach agreement: {agreement:?}"
     );
     assert_eq!(agreement.agreement_count, 1);
+    Ok(())
+}
+
+type RecordedExtraAttrs = Vec<(String, Vec<(String, String)>)>;
+
+#[derive(Debug, Default)]
+struct RecordingSeriesReader {
+    samples: Vec<SeriesSample>,
+    recorded_extra_attrs: parking_lot::Mutex<RecordedExtraAttrs>,
+    match_history_writes: parking_lot::Mutex<usize>,
+}
+
+#[async_trait::async_trait]
+impl MonitorSeriesReader for RecordingSeriesReader {
+    async fn read_window_aggregate(
+        &self,
+        _project_id: Uuid,
+        _monitor_id: Uuid,
+        metric_name: &str,
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+        _step_scope: Option<&MonitorStepSeriesScope>,
+        _percentile: Option<f64>,
+        extra_attributes: &[(String, String)],
+    ) -> Result<WindowAggregate, String> {
+        self.recorded_extra_attrs
+            .lock()
+            .push((metric_name.to_string(), extra_attributes.to_vec()));
+        if self.samples.is_empty() {
+            return Ok(WindowAggregate::default());
+        }
+        let sum: f64 = self.samples.iter().map(|s| s.value).sum();
+        let min = self.samples.iter().map(|s| s.value).reduce(f64::min);
+        let max = self.samples.iter().map(|s| s.value).reduce(f64::max);
+        Ok(WindowAggregate {
+            sample_count: self.samples.len() as u64,
+            avg: Some(sum / (self.samples.len() as f64)),
+            sum: Some(sum),
+            min,
+            max,
+            percentile_value: max,
+            min_time: self.samples.first().map(|s| s.time),
+            max_time: self.samples.last().map(|s| s.time),
+        })
+    }
+
+    async fn read_window_samples(
+        &self,
+        _project_id: Uuid,
+        _monitor_id: Uuid,
+        metric_name: &str,
+        _window_start: DateTime<Utc>,
+        _window_end: DateTime<Utc>,
+        _step_scope: Option<&MonitorStepSeriesScope>,
+        extra_attributes: &[(String, String)],
+    ) -> Result<Vec<SeriesSample>, String> {
+        self.recorded_extra_attrs
+            .lock()
+            .push((metric_name.to_string(), extra_attributes.to_vec()));
+        Ok(self.samples.clone())
+    }
+
+    async fn record_match_history(
+        &self,
+        _project_id: Uuid,
+        _monitor_id: Uuid,
+        _probe_id: Option<Uuid>,
+        _step_id: Option<&str>,
+        checks: &[(String, bool, DateTime<Utc>)],
+    ) -> Result<(), String> {
+        *self.match_history_writes.lock() += checks.len();
+        Ok(())
+    }
+}
+
+/// A4-T7-02: Multi-probe agreement evaluates peer probes asynchronously so
+/// `JavaScript Expression`, `evaluateOverTime`, and `recoveryFilters` reach agreement
+/// instead of silently skipping peers via sync `Err(NotJudged)`.
+#[tokio::test]
+async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recovery() -> TestResult {
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let probe_a = Uuid::new_v4();
+    let probe_b = Uuid::new_v4();
+    let empty_steps = Value::Null;
+
+    // 1. JavaScript Expression criteria reaches 2/2 agreement across reporting + peer probe.
+    let js_step = json!({
+        "id": "step-js",
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-js",
+                        "name": "JS Failure",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "offline",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "JavaScript Expression",
+                            "filterType": "True",
+                            "value": "{{responseStatusCode}} >= 500"
+                        }]
+                    }
+                }]
+            }
+        }
+    });
+    let js_step_map = js_step.as_object().ok_or("step object")?;
+    let js_ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "API",
+            now,
+        },
+        project_id,
+        monitor_id,
+        probe_id: Some(probe_a),
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &empty_steps,
+        keep_response_content: true,
+        series_reader: None,
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let (js_verdict, _) =
+        judge_step_async(&js_ctx, js_step_map, &json!({ "responseCode": 503 })).await?;
+    assert_eq!(
+        js_verdict
+            .first_met
+            .as_ref()
+            .map(|m| m.criteria_id.as_str()),
+        Some("crit-js")
+    );
+    let js_probes = vec![
+        AssignedProbeRow {
+            probe_id: probe_a,
+            probe_name: "Probe A".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: None,
+        },
+        AssignedProbeRow {
+            probe_id: probe_b,
+            probe_name: "Probe B".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: Some(json!({ "step-js": { "responseCode": 502 } })),
+        },
+    ];
+    let js_agreement = check_probe_agreement(
+        &ProbeAgreementInput {
+            monitor_id,
+            monitor_type: "API",
+            minimum_probe_agreement: Some(2),
+            step: js_step_map,
+            reporting_probe_id: probe_a,
+            current_verdict: &js_verdict,
+            assigned_probes: &js_probes,
+            now,
+            async_ctx: Some(js_ctx),
+        },
+        None,
+    )
+    .await;
+    assert!(
+        js_agreement.has_agreement,
+        "peer JS expression criteria must reach 2/2 agreement: {js_agreement:?}"
+    );
+    assert_eq!(js_agreement.agreement_count, 2);
+    assert_eq!(js_agreement.agreed_criteria_id.as_deref(), Some("crit-js"));
+
+    // 2. `evaluateOverTime` criteria reaches 2/2 agreement via `series_reader`.
+    let ot_reader = RecordingSeriesReader {
+        samples: vec![
+            SeriesSample {
+                time: now - chrono::Duration::minutes(4),
+                value: 800.0,
+                probe_id: Some(probe_b.to_string()),
+            },
+            SeriesSample {
+                time: now - chrono::Duration::minutes(2),
+                value: 850.0,
+                probe_id: Some(probe_b.to_string()),
+            },
+            SeriesSample {
+                time: now,
+                value: 900.0,
+                probe_id: Some(probe_a.to_string()),
+            },
+        ],
+        ..RecordingSeriesReader::default()
+    };
+    let ot_step = json!({
+        "id": "step-ot",
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-ot",
+                        "name": "Sustained Latency",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "degraded",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Response Time (in ms)",
+                            "filterType": "Greater Than",
+                            "value": 500,
+                            "evaluateOverTime": true,
+                            "evaluateOverTimeOptions": {
+                                "timeValueInMinutes": 5,
+                                "evaluateOverTimeType": "Average"
+                            }
+                        }]
+                    }
+                }]
+            }
+        }
+    });
+    let ot_step_map = ot_step.as_object().ok_or("ot step object")?;
+    let ot_ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Website",
+            now,
+        },
+        project_id,
+        monitor_id,
+        probe_id: Some(probe_a),
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &empty_steps,
+        keep_response_content: true,
+        series_reader: Some(&ot_reader),
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let (ot_verdict, _) =
+        judge_step_async(&ot_ctx, ot_step_map, &json!({ "responseTimeInMs": 900.0 })).await?;
+    let ot_probes = vec![
+        AssignedProbeRow {
+            probe_id: probe_a,
+            probe_name: "Probe A".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: None,
+        },
+        AssignedProbeRow {
+            probe_id: probe_b,
+            probe_name: "Probe B".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: Some(json!({ "step-ot": { "responseTimeInMs": 850.0 } })),
+        },
+    ];
+    let ot_agreement = check_probe_agreement(
+        &ProbeAgreementInput {
+            monitor_id,
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(2),
+            step: ot_step_map,
+            reporting_probe_id: probe_a,
+            current_verdict: &ot_verdict,
+            assigned_probes: &ot_probes,
+            now,
+            async_ctx: Some(ot_ctx),
+        },
+        None,
+    )
+    .await;
+    assert!(
+        ot_agreement.has_agreement,
+        "peer evaluateOverTime criteria must reach 2/2 agreement: {ot_agreement:?}"
+    );
+    assert_eq!(ot_agreement.agreement_count, 2);
+    assert_eq!(*ot_reader.match_history_writes.lock(), 0);
+
+    // 3. `recoveryFilters` hold reaches 2/2 agreement when `criteria_in_effect` marks criteria active.
+    let rec_step = json!({
+        "id": "step-rec",
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-rec",
+                        "name": "High Latency With Hysteresis",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "degraded",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Response Time (in ms)",
+                            "filterType": "Greater Than",
+                            "value": 500
+                        }],
+                        "recoveryFilterCondition": "All",
+                        "recoveryFilters": [{
+                            "checkOn": "Response Time (in ms)",
+                            "filterType": "Less Than",
+                            "value": 200
+                        }]
+                    }
+                }]
+            }
+        }
+    });
+    let rec_step_map = rec_step.as_object().ok_or("rec step object")?;
+    let cie = CriteriaInEffect::from_open(Some("degraded".to_string()), ["crit-rec".to_string()]);
+    let rec_ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Website",
+            now,
+        },
+        project_id,
+        monitor_id,
+        probe_id: Some(probe_a),
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &empty_steps,
+        keep_response_content: true,
+        series_reader: None,
+        criteria_in_effect: Some(&cie),
+        receiving_coverage: None,
+    };
+    // 350ms is below trigger (500) but above recovery (200) -> held in effect!
+    let (rec_verdict, _) = judge_step_async(
+        &rec_ctx,
+        rec_step_map,
+        &json!({ "responseTimeInMs": 350.0 }),
+    )
+    .await?;
+    assert_eq!(
+        rec_verdict
+            .first_met
+            .as_ref()
+            .map(|m| m.criteria_id.as_str()),
+        Some("crit-rec")
+    );
+    let rec_probes = vec![
+        AssignedProbeRow {
+            probe_id: probe_a,
+            probe_name: "Probe A".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: None,
+        },
+        AssignedProbeRow {
+            probe_id: probe_b,
+            probe_name: "Probe B".to_string(),
+            is_enabled: true,
+            connection_status: Some("connected".to_string()),
+            last_monitoring_log: Some(json!({ "step-rec": { "responseTimeInMs": 300.0 } })),
+        },
+    ];
+    let rec_agreement = check_probe_agreement(
+        &ProbeAgreementInput {
+            monitor_id,
+            monitor_type: "Website",
+            minimum_probe_agreement: Some(2),
+            step: rec_step_map,
+            reporting_probe_id: probe_a,
+            current_verdict: &rec_verdict,
+            assigned_probes: &rec_probes,
+            now,
+            async_ctx: Some(rec_ctx),
+        },
+        None,
+    )
+    .await;
+    assert!(
+        rec_agreement.has_agreement,
+        "peer recoveryFilters hold must reach 2/2 agreement: {rec_agreement:?}"
+    );
+    assert_eq!(rec_agreement.agreement_count, 2);
+    assert_eq!(
+        rec_agreement.agreed_criteria_id.as_deref(),
+        Some("crit-rec")
+    );
+    Ok(())
+}
+
+/// A4-T7-05: SNMP over-time queries scope ClickHouse reads by `oid`, resolved `interfaceName`,
+/// or `(tableKey, columnOid, rowIndex)`, and refuse unscoped over-time aggregation when unpinned.
+/// A4-T7-11: `Database Is Online` is exempt from `evaluateOverTime` no-data suppression.
+#[tokio::test]
+async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> TestResult {
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let empty_steps = Value::Null;
+
+    let reader = RecordingSeriesReader {
+        samples: vec![
+            SeriesSample {
+                time: now - chrono::Duration::minutes(3),
+                value: 85.0,
+                probe_id: None,
+            },
+            SeriesSample {
+                time: now,
+                value: 92.0,
+                probe_id: None,
+            },
+        ],
+        ..RecordingSeriesReader::default()
+    };
+
+    let nd_response = json!({
+        "snmpResponse": {
+            "oidResponses": [{ "oid": "1.3.6.1.4.1.9.2.1.58.0", "value": 88 }],
+            "interfaces": [
+                { "name": "GigabitEthernet0/1", "alias": "WAN-Uplink", "utilizationPercent": 90.0, "errorsPerSecond": 5.0 }
+            ],
+            "tables": [{
+                "key": "psu",
+                "name": "Power Supplies",
+                "columns": [{ "oid": "1.3.6.1.4.1.9.9.13.1.5.1.3", "name": "Temp" }],
+                "rows": [{
+                    "index": "7",
+                    "label": "PSU-A",
+                    "cells": {
+                        "1.3.6.1.4.1.9.9.13.1.5.1.3": { "raw": "91", "display": "91", "numeric": 91.0 }
+                    }
+                }]
+            }]
+        }
+    });
+
+    let nd_ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Network Device",
+            now,
+        },
+        project_id,
+        monitor_id,
+        probe_id: None,
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &empty_steps,
+        keep_response_content: false,
+        series_reader: Some(&reader),
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+
+    // 1. Pinned OID, Interface (by alias -> canonical name), and Table cell pass scoped extra_attrs.
+    let scoped_step = json!({
+        "id": "step-snmp",
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-snmp",
+                        "name": "SNMP Over Time",
+                        "filterCondition": "All",
+                        "filters": [
+                            {
+                                "checkOn": "SNMP OID Value",
+                                "filterType": "Greater Than",
+                                "value": 80,
+                                "evaluateOverTime": true,
+                                "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" },
+                                "snmpMonitorOptions": { "oid": ".1.3.6.1.4.1.9.2.1.58.0" }
+                            },
+                            {
+                                "checkOn": "SNMP Interface Utilization (in %)",
+                                "filterType": "Greater Than",
+                                "value": 80,
+                                "evaluateOverTime": true,
+                                "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" },
+                                "snmpMonitorOptions": { "interfaceName": "WAN-Uplink" }
+                            },
+                            {
+                                "checkOn": "SNMP Table Value",
+                                "filterType": "Greater Than",
+                                "value": 80,
+                                "evaluateOverTime": true,
+                                "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" },
+                                "snmpMonitorOptions": {
+                                    "tableKey": "psu",
+                                    "tableColumnOid": ".1.3.6.1.4.1.9.9.13.1.5.1.3",
+                                    "tableRow": "PSU-A"
+                                }
+                            }
+                        ]
+                    }
+                }]
+            }
+        }
+    });
+    let (verdict, _) = judge_step_async(
+        &nd_ctx,
+        scoped_step.as_object().ok_or("step object")?,
+        &nd_response,
+    )
+    .await?;
+    assert_eq!(
+        verdict.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+        Some("crit-snmp")
+    );
+    let recorded = reader.recorded_extra_attrs.lock().clone();
+    assert_eq!(
+        recorded.len(),
+        3,
+        "expected 3 scoped ClickHouse queries: {recorded:?}"
+    );
+    assert_eq!(
+        recorded[0].1,
+        vec![("oid".to_string(), "1.3.6.1.4.1.9.2.1.58.0".to_string())]
+    );
+    assert_eq!(
+        recorded[1].1,
+        vec![(
+            "interfaceName".to_string(),
+            "GigabitEthernet0/1".to_string()
+        )]
+    );
+    assert_eq!(
+        recorded[2].1,
+        vec![
+            ("tableKey".to_string(), "psu".to_string()),
+            (
+                "columnOid".to_string(),
+                "1.3.6.1.4.1.9.9.13.1.5.1.3".to_string()
+            ),
+            ("rowIndex".to_string(), "7".to_string()),
+        ]
+    );
+
+    // 2. Unscoped wildcard/missing SNMP options must NOT issue unscoped ClickHouse queries.
+    reader.recorded_extra_attrs.lock().clear();
+    let unscoped_step = json!({
+        "id": "step-snmp-unscoped",
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-unscoped",
+                        "name": "Unscoped Interface",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "SNMP Interface Errors (per second)",
+                            "filterType": "Greater Than",
+                            "value": 1,
+                            "evaluateOverTime": true,
+                            "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" },
+                            "snmpMonitorOptions": {}
+                        }]
+                    }
+                }]
+            }
+        }
+    });
+    let _ = judge_step_async(
+        &nd_ctx,
+        unscoped_step.as_object().ok_or("unscoped step")?,
+        &nd_response,
+    )
+    .await?;
+    assert!(
+        reader.recorded_extra_attrs.lock().is_empty(),
+        "unscoped SNMP CheckOn must refuse ClickHouse over-time query"
+    );
+
+    // 3. A4-T7-11: Database `Database Is Online` is exempt from over-time NoData suppression
+    //    both when ClickHouse returns 0 samples AND when no series_reader is attached.
+    let empty_reader = RecordingSeriesReader::default();
+    let db_step = json!({
+        "id": "step-db",
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-db-down",
+                        "name": "Database Offline",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "offline",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "Database Is Online",
+                            "filterType": "False",
+                            "evaluateOverTime": true,
+                            "evaluateOverTimeOptions": {
+                                "timeValueInMinutes": 5,
+                                "evaluateOverTimeType": "All Values",
+                                "onNoDataPolicy": "Ignore"
+                            }
+                        }]
+                    }
+                }]
+            }
+        }
+    });
+    let db_step_map = db_step.as_object().ok_or("db step")?;
+    let db_offline_resp = json!({
+        "isOnline": false,
+        "databaseMonitorResponse": { "isOnline": false, "connectionError": "connection refused" }
+    });
+    for series_reader in [Some(&empty_reader as &dyn MonitorSeriesReader), None] {
+        let db_ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: "Database",
+                now,
+            },
+            project_id,
+            monitor_id,
+            probe_id: None,
+            monitoring_interval: Some("* * * * *"),
+            monitor_steps: &empty_steps,
+            keep_response_content: false,
+            series_reader,
+            criteria_in_effect: None,
+            receiving_coverage: None,
+        };
+        let (db_verdict, _) = judge_step_async(&db_ctx, db_step_map, &db_offline_resp).await?;
+        assert_eq!(
+            db_verdict
+                .first_met
+                .as_ref()
+                .map(|m| m.criteria_id.as_str()),
+            Some("crit-db-down"),
+            "Database Is Online must still fire offline when over-time window has no data"
+        );
+    }
     Ok(())
 }
