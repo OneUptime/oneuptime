@@ -1,5 +1,5 @@
 //! A program started with a low limit of open files, as Docker and Kubernetes start one,
-//! raises it to the highest it may have (#17228). It is this test binary run again, as the
+//! raises it to the highest it may have (#17245). It is this test binary run again, as the
 //! limit is the process's own.
 #![cfg(unix)]
 

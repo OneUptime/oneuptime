@@ -696,7 +696,7 @@ pub struct ClickHouseClient {
     // per-project activation milestones, `TelemetryMilestones.ts`, #14805).
     pub(super) insert_observer: Arc<OnceLock<ClickHouseInsertObserver>>,
     // The rows kept to be written behind whoever made them, if this client does so.
-    pub(super) behind: Option<Arc<behind::RowsBehind>>,
+    behind: Option<Arc<behind::RowsBehind>>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {

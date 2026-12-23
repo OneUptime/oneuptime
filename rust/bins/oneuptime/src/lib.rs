@@ -644,7 +644,7 @@ pub async fn serve_router_with_timeouts(
 ///
 /// When this process may open no more files, the connections that only wait for a next request
 /// are closed, and the others once their request is answered, so whoever comes next is served:
-/// the health check among them (#17228).
+/// the health check among them (#17245).
 async fn serve_http(
     listener: TcpListener,
     router: Router,
@@ -2829,7 +2829,7 @@ mod tests {
 
     /// A server that may open only 64 files, and 100 clients that ask once and keep their
     /// connection, as browsers and proxies do: each is answered, as those that only wait are
-    /// closed when there is no room left (#17228). The server is this test run again, as the
+    /// closed when there is no room left (#17245). The server is this test run again, as the
     /// limit is the process's own.
     #[cfg(unix)]
     #[tokio::test]

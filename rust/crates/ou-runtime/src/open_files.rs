@@ -1,4 +1,4 @@
-//! How many files and connections this process may have open at once (#17228).
+//! How many files and connections this process may have open at once (#17245).
 //!
 //! To the system each connection is an open file. Docker and Kubernetes start a program with a
 //! limit of 1,024 of them on most hosts, and let it raise that limit itself, up to one that is

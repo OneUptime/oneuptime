@@ -26,6 +26,7 @@ use ou_cache::{
 };
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,

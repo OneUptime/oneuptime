@@ -1368,7 +1368,7 @@ async fn a_request_that_comes_while_valkey_is_away_is_queued_on_its_own() -> Tes
     let mut state = MonitorIngestState::on_postgres(
         pool.clone(),
         secrets,
-        None,
+        None::<Arc<LocalCacheBackend>>,
         &signing_key(),
         ClientIpResolver::default(),
     )

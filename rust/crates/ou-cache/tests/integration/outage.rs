@@ -40,7 +40,7 @@ async fn relay(
     };
     let (before, address) = url
         .split_once("://")
-        .and_then(|(scheme, rest)| {
+        .map(|(scheme, rest)| {
             let rest = rest.split('/').next().unwrap_or(rest);
             let (user, address) = rest.rsplit_once('@').unwrap_or(("", rest));
             let user = if user.is_empty() {
@@ -48,7 +48,7 @@ async fn relay(
             } else {
                 format!("{user}@")
             };
-            Some((format!("{scheme}://{user}"), address.to_string()))
+            (format!("{scheme}://{user}"), address.to_string())
         })
         .ok_or("OU_TEST_VALKEY_URL names no server")?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;

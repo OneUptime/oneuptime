@@ -455,11 +455,8 @@ impl PgAuthResolver {
             global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
         };
         if let Some(cache) = &self.shared_cache {
-            let set = cache.set(
-                &format!("user-{user_id}"),
-                global_json(&permission),
-                permission_set_ttl(),
-            );
+            let key = format!("user-{user_id}");
+            let set = cache.set(&key, global_json(&permission), permission_set_ttl());
             changed(set.await)?;
         }
         self.global_permissions.lock().set(
