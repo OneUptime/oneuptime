@@ -145,7 +145,9 @@ fn trimmed_text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
-/// The ports of a list of the walk, each once by its name.
+/// The ports of a list of the walk, each once by its name. What somebody called a port on the
+/// device, its alias, is a label of its series too: its records show it, and an incident that is
+/// open from before the upgrade to this server stays the incident of the port.
 fn ports(criteria: &Map<String, Value>, walk: Option<&Value>, list: &PortList) -> Vec<CheckedPart> {
     let mut seen = HashSet::new();
     let named: Vec<(&str, Option<&str>)> = walk
@@ -155,32 +157,29 @@ fn ports(criteria: &Map<String, Value>, walk: Option<&Value>, list: &PortList) -
         .flatten()
         .filter_map(|port| {
             let name = trimmed_text(port, &list.name)?;
-            let alias = trimmed_text(port, &["alias", "interfaceAlias"]);
+            let alias = port.get("alias").or_else(|| port.get("interfaceAlias"));
+            let alias = alias.and_then(Value::as_str);
             seen.insert(name.to_ascii_lowercase())
-                .then_some((name, alias))
+                .then_some((name, alias.filter(|alias| !alias.is_empty())))
         })
         .collect();
     let port = |&(name, alias): &(&str, Option<&str>)| {
-        let shown = match alias {
+        let shown = match alias.map(str::trim).filter(|alias| !alias.is_empty()) {
             Some(alias) => format!("{name} ({alias})"),
             None => name.to_string(),
         };
-        let labels =
-            Map::from_iter([("interfaceName".to_string(), Value::String(name.to_string()))]);
-        let mut part = CheckedPart::new(
+        let labels = [("interfaceName", Some(name)), ("interfaceAlias", alias)];
+        let labels = labels
+            .into_iter()
+            .filter_map(|(label, value)| Some((label.to_string(), json!(value?))))
+            .collect();
+        CheckedPart::new(
             &list.words,
             shown.clone(),
             shown,
             labels,
             narrowed_to_port(criteria, name),
-        );
-        part.context = alias.map(|alias| {
-            Map::from_iter([(
-                "interfaceAlias".to_string(),
-                Value::String(alias.to_string()),
-            )])
-        });
-        part
+        )
     };
     first_parts(criteria, list.key, &named)
         .iter()

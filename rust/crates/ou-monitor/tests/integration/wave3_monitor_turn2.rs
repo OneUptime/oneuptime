@@ -288,8 +288,8 @@ async fn give_server_key(
 
 /// Captures `MonitorLogV4` rows in memory for deterministic assertions.
 #[derive(Debug, Default, Clone)]
-struct RecordingLogWriter {
-    rows: Arc<Mutex<Vec<Value>>>,
+pub(super) struct RecordingLogWriter {
+    pub(super) rows: Arc<Mutex<Vec<Value>>>,
 }
 
 #[async_trait]

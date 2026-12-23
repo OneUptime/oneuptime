@@ -124,7 +124,6 @@ struct CheckedPart {
     name: String,
     fingerprint: String,
     labels: Map<String, Value>,
-    context: Option<Map<String, Value>>,
     /// The criteria as it reads for this part alone.
     criteria: Map<String, Value>,
     /// The part's row of the Series card.
@@ -164,7 +163,6 @@ impl CheckedPart {
             }),
             fingerprint,
             labels,
-            context: None,
             criteria,
         }
     }
@@ -176,7 +174,6 @@ impl CheckedPart {
             name: String::new(),
             fingerprint: WHOLE_MONITOR_FINGERPRINT.to_string(),
             labels: Map::new(),
-            context: None,
             criteria: criteria.clone(),
             row: None,
         }
@@ -405,6 +402,12 @@ fn sets_a_problem_status(criteria: &Map<String, Value>, default_status: Option<&
         })
 }
 
+/// The status the monitor has while none of its criteria is met.
+fn default_status(input: &PerSeriesStepInput<'_>) -> Option<String> {
+    let steps = input.ctx.monitor_steps;
+    stored_id(steps.pointer("/value/defaultMonitorStatusId"))
+}
+
 /// The series of a check as its evaluation keeps them for the Series card
 /// (`MonitorSeriesTable.build`): those that met a criteria that sets a problem status first, then
 /// those that met another one, then the rest, each in the check's order, and the number of all.
@@ -545,7 +548,7 @@ async fn judge_step_part_by_part(
             let hit = root_cause.map(|root_cause| SeriesHit {
                 fingerprint: part.fingerprint,
                 labels: part.labels,
-                context: part.context,
+                context: None,
                 root_cause,
             });
             judged.add(on_series, hit);
@@ -585,12 +588,7 @@ fn write_down_series(
     criteria: Vec<CriteriaOverSeries<'_>>,
     rows: Option<Vec<MonitorEvaluationSeriesRow>>,
 ) {
-    let default_status = stored_id(
-        input
-            .ctx
-            .monitor_steps
-            .pointer("/value/defaultMonitorStatusId"),
-    );
+    let default_status = default_status(input);
     out.verdict.per_series_mode = true;
     out.summary.series_judged = rows.as_ref().map(Vec::len);
     out.summary.series = rows.map(|rows| series_card(rows, &criteria, default_status.as_deref()));

@@ -644,7 +644,6 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         let ne = MonitorEvaluationSummary::not_evaluated_for_pause(monday_noon, pause);
         assert_eq!(ne.events.len(), 1);
     }
-    let _ = MonitorEvaluationSummary::not_evaluated(monday_noon, "Disabled", "turned off");
     let _ = serde_json::to_value(&sum)?;
     let timing_res = OnCallPageTiming::run_with_check_received_at(
         Some(monday_noon - ChronoDuration::seconds(5)),

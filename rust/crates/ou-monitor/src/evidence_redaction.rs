@@ -674,7 +674,8 @@ fn walk_payload_redaction(value: &Value, drop_keys: bool, depth: usize) -> Value
     }
 }
 
-fn is_typed_value(map: &Map<String, Value>) -> bool {
+/// Whether an object is a value of one of OneUptime's types, as `JSONFunctions.serialize` writes it.
+pub(crate) fn is_typed_value(map: &Map<String, Value>) -> bool {
     map.get("_type").and_then(Value::as_str).is_some() && map.contains_key("value")
 }
 

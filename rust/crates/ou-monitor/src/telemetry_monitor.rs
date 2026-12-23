@@ -37,7 +37,9 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod attribute_filters;
 mod count_baselines;
+mod exceptions;
 mod extra_monitors;
 mod metric_arrivals;
 mod metric_baselines;
@@ -45,9 +47,12 @@ mod metric_queries;
 mod openstack_machines;
 mod queries;
 mod resource_heartbeat;
+mod security_events;
+mod span_groups;
 mod workflow_email;
 
 pub use extra_monitors::*;
+use span_groups::KeptGroups;
 pub use workflow_email::build_workflow_trigger_email;
 
 /// Queue used for scheduled telemetry & infrastructure monitor evaluations.
@@ -117,6 +122,7 @@ pub struct TelemetryMonitorEvaluator {
     kept_baselines: Arc<KeptBaselines>,
     kept_counts: Arc<KeptCounts>,
     kept_exceptions: Arc<KeptExceptions>,
+    kept_span_groups: Arc<KeptGroups>,
 }
 
 impl fmt::Debug for TelemetryMonitorEvaluator {
@@ -157,6 +163,7 @@ impl TelemetryMonitorEvaluator {
             kept_baselines: Arc::default(),
             kept_counts: Arc::default(),
             kept_exceptions: Arc::default(),
+            kept_span_groups: Arc::default(),
         }
     }
 
@@ -306,12 +313,13 @@ impl TelemetryMonitorEvaluator {
         let steps = steps_of_row(&row)?;
         let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
 
+        let nothing_changed = || Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: project_id.to_string(),
+            ..Evaluation::default()
+        };
         let Some(step) = find_step_to_judge(&steps, None) else {
-            return Ok(Evaluation {
-                monitor_id: monitor_id.to_string(),
-                project_id: project_id.to_string(),
-                ..Evaluation::default()
-            });
+            return Ok(nothing_changed());
         };
         let step_id = stored_id(step.get("id"));
 
@@ -343,25 +351,36 @@ impl TelemetryMonitorEvaluator {
                 .bind(next_at)
                 .execute(&self.pool)
                 .await?;
-                return Ok(Evaluation {
-                    monitor_id: monitor_id.to_string(),
-                    project_id: project_id.to_string(),
-                    ..Evaluation::default()
-                });
+                return Ok(nothing_changed());
             }
             plan.evaluate_until
         } else {
             now
         };
 
-        let response = self
-            .query_clickhouse_for_step((project_id, monitor_id), &mtype, step, evaluate_at)
-            .await?;
-
-        let evaluation = self
-            .evaluator
-            .evaluate_telemetry_response(monitor_id, step_id.as_deref(), &response, evaluate_at)
-            .await?;
+        let (evaluator, step_id) = (&self.evaluator, step_id.as_deref());
+        let ids = (project_id, monitor_id);
+        let read = self
+            .query_clickhouse_for_step(ids, &mtype, step, evaluate_at)
+            .await;
+        let judged = match read {
+            Ok(check) => {
+                evaluator
+                    .evaluate_telemetry_response(monitor_id, step_id, &check, evaluate_at)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        let evaluation = match judged {
+            // Trying again changes nothing. Somebody has to correct the monitor.
+            Err(EvaluationError::NotJudged(reason)) => {
+                evaluator
+                    .record_not_judged(ids, &mtype, &reason, evaluate_at)
+                    .await;
+                nothing_changed()
+            }
+            judged => judged?,
+        };
 
         let fallback_next = now + ChronoDuration::minutes(1);
         let next_at =
@@ -418,7 +437,7 @@ impl TelemetryMonitorEvaluator {
         for monitor_id in monitor_ids {
             match self.evaluate_monitor(monitor_id, now).await {
                 Ok(_) => evaluated += 1,
-                Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                Err(EvaluationError::Refused(_)) => {}
                 Err(err) => {
                     tracing::warn!(
                         monitor_id = %monitor_id,
@@ -458,10 +477,6 @@ impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
             Some(mid) => match self.evaluator.evaluate_monitor(mid, Utc::now()).await {
                 Ok(_) => Ok(()),
                 Err(EvaluationError::Refused(reason)) => {
-                    tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
-                    Ok(())
-                }
-                Err(EvaluationError::NotJudged(reason)) => {
                     tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
                     Ok(())
                 }
@@ -597,45 +612,6 @@ pub(super) fn extract_group_row_labels(
     labels
 }
 
-pub(super) fn step_criteria_can_match_zero(step: &Map<String, Value>) -> bool {
-    let Some(instances) = step
-        .get("monitorCriteria")
-        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
-        .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    for inst in instances {
-        let Some(c) = inst.get("value").and_then(Value::as_object) else {
-            continue;
-        };
-        if c.get("isEnabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        if let Some(filters) = c.get("filters").and_then(Value::as_array) {
-            for f in filters {
-                let ft = f.get("filterType").and_then(Value::as_str).unwrap_or("");
-                let thresh = f.get("value").and_then(|v| {
-                    v.as_f64()
-                        .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
-                });
-                let matches_zero = match (ft, thresh) {
-                    ("Less Than", Some(t)) => 0.0 < t,
-                    ("Less Than Or Equal To", Some(t)) => 0.0 <= t,
-                    ("Equal To", Some(t)) => t == 0.0,
-                    ("Not Equal To", Some(t)) => t != 0.0,
-                    ("Is Empty", _) => true,
-                    _ => false,
-                };
-                if matches_zero {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 pub(super) fn retain_latest_per_series(points: Vec<MetricPoint>) -> Vec<MetricPoint> {
     let mut latest: BTreeMap<BTreeMap<String, String>, MetricPoint> = BTreeMap::new();
     for pt in points {
@@ -647,29 +623,6 @@ pub(super) fn retain_latest_per_series(points: Vec<MetricPoint>) -> Vec<MetricPo
         }
     }
     latest.into_values().collect()
-}
-
-pub(super) fn push_attribute_clauses(clauses: &mut Vec<String>, attrs: Option<&Value>) {
-    let Some(map) = attrs.and_then(Value::as_object) else {
-        return;
-    };
-    for (k, v) in map {
-        if k.trim().is_empty() {
-            continue;
-        }
-        let val_str = match v {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            Value::Null => continue,
-            other => other.to_string(),
-        };
-        clauses.push(format!(
-            "attributes[{}] = {}",
-            ch_quote(k),
-            ch_quote(&val_str)
-        ));
-    }
 }
 
 pub(super) fn parse_span_status_codes(value: Option<&Value>) -> Vec<i32> {
@@ -688,6 +641,11 @@ pub(super) fn parse_span_status_codes(value: Option<&Value>) -> Vec<i32> {
             _ => None,
         })
         .collect()
+}
+
+/// The text a step looks for, as it was typed: a space before or after it is part of it.
+pub(super) fn typed_text(saved: Option<&Value>) -> Option<&str> {
+    saved?.as_str().filter(|text| !text.is_empty())
 }
 
 pub(super) fn json_u64(v: Option<&Value>) -> Option<u64> {
@@ -800,44 +758,7 @@ mod incoming_email_and_lookback_tests {
     }
 
     #[test]
-    fn telemetry_helper_branches_cover_zero_counts_attributes_and_timestamps() {
-        for (ft, val, expected) in [
-            ("Less Than", json!(5), true),
-            ("Less Than Or Equal To", json!(0), true),
-            ("Equal To", json!(0), true),
-            ("Not Equal To", json!(1), true),
-            ("Is Empty", json!(null), true),
-            ("Greater Than", json!(1), false),
-        ] {
-            let step_val = json!({
-                "monitorCriteria": {
-                    "value": {
-                        "monitorCriteriaInstanceArray": [{
-                            "value": {
-                                "filters": [{ "filterType": ft, "value": val }]
-                            }
-                        }]
-                    }
-                }
-            });
-            let step = step_val.as_object().cloned().unwrap_or_default();
-            assert_eq!(step_criteria_can_match_zero(&step), expected, "{ft}");
-        }
-
-        let mut clauses = Vec::new();
-        push_attribute_clauses(
-            &mut clauses,
-            Some(&json!({
-                "s": "str",
-                "n": 42,
-                "b": true,
-                "null": null,
-                "arr": [1, 2],
-                "   ": "ignored"
-            })),
-        );
-        assert_eq!(clauses.len(), 4);
-
+    fn telemetry_helper_branches_cover_timestamps() {
         assert!(parse_optional_timestamp(Some(&json!("2026-06-15T12:00:00Z"))).is_some());
         assert!(parse_optional_timestamp(Some(&json!(1_700_000_000_000_i64))).is_some());
         assert!(

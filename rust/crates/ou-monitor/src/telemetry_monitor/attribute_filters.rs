@@ -1,0 +1,236 @@
+//! The filters of a monitor on the attributes of the logs, spans, data points and profiles it
+//! judges.
+//!
+//! The Dashboard saves "is" as the bare value, and every other operator as
+//! `{"_type": "NotEqual", "value": …}` (`DictionaryFilterOperator.ts`); several filters on one
+//! attribute are a list of them. A filter takes the rows that the Logs, Traces and Metrics pages
+//! show for it (`StatementGenerator.ts`): an attribute that a row does not have reads as empty, and
+//! one that is searched for a text is found under its name in any case.
+//!
+//! A filter with an operator that does not exist, which only a request to the API can hold, takes
+//! no row there. A monitor that never sees anything looks well, so it says that it is not checked.
+
+use ou_config::js;
+use ou_db_ch::{escape_ilike_pattern, glob_to_like_pattern};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use crate::criteria::NotJudged;
+use crate::infra_scoping::{ch_in_list, ch_quote};
+
+/// The filters on attributes that a step, or one query of it, is saved with.
+pub(super) fn attributes_of(saved: &Map<String, Value>) -> Option<&Map<String, Value>> {
+    saved.get("attributes")?.as_object()
+}
+
+/// The attributes of the log that resolves a group of a log monitor. A row of the form that was
+/// left blank asks for nothing, and without any a group resolves when its logs stop
+/// (`MonitorStepLogMonitorUtil.getResolvedByAttributes`).
+pub(super) fn resolved_by(saved: &Map<String, Value>) -> Map<String, Value> {
+    let rows = saved.get("resolvedByAttributes").and_then(Value::as_object);
+    rows.into_iter()
+        .flatten()
+        .filter(|(_, value)| value.is_string() || value.is_number() || value.is_boolean())
+        .map(|(attribute, value)| (attribute.trim(), js::value_to_string(value)))
+        .filter(|(attribute, value)| !attribute.is_empty() && !value.trim().is_empty())
+        .map(|(attribute, value)| (attribute.to_string(), json!(value.trim())))
+        .collect()
+}
+
+/// The conditions of a monitor's filters on attributes. A row has to meet all of them.
+pub(super) fn attribute_clauses(
+    filters: Option<&Map<String, Value>>,
+) -> Result<Vec<String>, NotJudged> {
+    let mut clauses = Vec::new();
+    for (attribute, filter) in filters.into_iter().flatten() {
+        if attribute.trim().is_empty() {
+            continue;
+        }
+        match filter.as_array() {
+            Some(several) if several.iter().any(Value::is_object) => {
+                for one in several {
+                    clauses.extend(clause_of(attribute, one)?);
+                }
+            }
+            _ => clauses.extend(clause_of(attribute, filter)?),
+        }
+    }
+    Ok(clauses)
+}
+
+/// The condition of one filter; none for a filter that takes every row.
+fn clause_of(attribute: &str, filter: &Value) -> Result<Option<String>, NotJudged> {
+    let held = format!("attributes[{}]", ch_quote(attribute));
+    let Some(saved) = filter.as_object() else {
+        let wanted = js::value_to_string(filter);
+        return Ok((!filter.is_null()).then(|| format!("{held} = {}", ch_quote(&wanted))));
+    };
+    let name = saved.get("_type").cloned().unwrap_or_default();
+    let Ok(operator) = Operator::deserialize(&name) else {
+        return Err(NotJudged(format!(
+            "The filter on the attribute \"{attribute}\" has an operator that does not exist: {name}."
+        )));
+    };
+    let value = saved.get("value");
+    // A text is looked for under every spelling of the attribute's name: a person typed both.
+    let matches_any = |patterns: &[String]| {
+        let any: Vec<String> = patterns
+            .iter()
+            .map(|pattern| format!("v ILIKE {}", ch_quote(pattern)))
+            .collect();
+        format!(
+            "arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({}) AND ({}), \
+             mapKeys(attributes), mapValues(attributes))",
+            ch_quote(attribute),
+            any.join(" OR ")
+        )
+    };
+    let literal = || escape_ilike_pattern(&text(value));
+    // What is no number is neither above nor below one.
+    let compared = |sign: &str| format!("toFloat64OrNull({held}) {sign} {:?}", number(value));
+    let texts = texts(value);
+    Ok(Some(match operator {
+        Operator::EqualTo => format!("{held} = {}", ch_quote(&text(value))),
+        Operator::NotEqual => format!("{held} != {}", ch_quote(&text(value))),
+        Operator::IsNull => format!("{held} = ''"),
+        Operator::NotNull => format!("{held} != ''"),
+        // Nothing chosen is no filter.
+        Operator::Includes
+        | Operator::IncludesNone
+        | Operator::Wildcard
+        | Operator::NotWildcard
+            if texts.is_empty() =>
+        {
+            return Ok(None);
+        }
+        Operator::Includes => format!("{held} IN ({})", ch_in_list(&texts)),
+        Operator::IncludesNone => format!("{held} NOT IN ({})", ch_in_list(&texts)),
+        Operator::Search => matches_any(&[format!("%{}%", literal())]),
+        Operator::NotContains => format!("NOT {}", matches_any(&[format!("%{}%", literal())])),
+        Operator::StartsWith => matches_any(&[format!("{}%", literal())]),
+        Operator::EndsWith => matches_any(&[format!("%{}", literal())]),
+        Operator::Wildcard => matches_any(&patterns(&texts)),
+        Operator::NotWildcard => format!("NOT {}", matches_any(&patterns(&texts))),
+        Operator::GreaterThan => compared(">"),
+        Operator::GreaterThanOrEqual => compared(">="),
+        Operator::LessThan => compared("<"),
+        Operator::LessThanOrEqual => compared("<="),
+    }))
+}
+
+/// What a filter other than "is" asks, by the name it is saved under.
+#[derive(Deserialize)]
+enum Operator {
+    #[serde(alias = "ObjectID")]
+    EqualTo,
+    NotEqual,
+    IsNull,
+    NotNull,
+    Includes,
+    IncludesNone,
+    Search,
+    NotContains,
+    StartsWith,
+    EndsWith,
+    Wildcard,
+    NotWildcard,
+    GreaterThan,
+    GreaterThanOrEqual,
+    LessThan,
+    LessThanOrEqual,
+}
+
+/// The text a filter compares with, empty when it holds none.
+fn text(value: Option<&Value>) -> String {
+    value
+        .filter(|value| !value.is_null())
+        .map(js::value_to_string)
+        .unwrap_or_default()
+}
+
+/// The texts of a filter on several.
+fn texts(value: Option<&Value>) -> Vec<String> {
+    match value {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(several)) => several.iter().map(|one| text(Some(one))).collect(),
+        one => vec![text(one)],
+    }
+}
+
+fn patterns(globs: &[String]) -> Vec<String> {
+    globs
+        .iter()
+        .map(|glob| glob_to_like_pattern(glob))
+        .collect()
+}
+
+/// The number a filter compares with: a blank is 0, as it is where the filter is written.
+fn number(value: Option<&Value>) -> f64 {
+    match value {
+        None => f64::NAN,
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(f64::NAN),
+        Some(_) => js::number(&text(value)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What each operator takes is asked of ClickHouse in `tests/integration/attribute_filters.rs`.
+    #[test]
+    fn a_filter_that_says_nothing_takes_every_row() {
+        for nothing in [
+            json!({}),
+            json!({ "tier": null }),
+            json!({ " ": "gold" }),
+            json!({ "tier": { "_type": "Includes", "value": [] } }),
+            json!({ "tier": { "_type": "NotWildcard", "value": null } }),
+        ] {
+            let clauses = attribute_clauses(nothing.as_object());
+            assert_eq!(clauses, Ok(Vec::new()), "{nothing}");
+        }
+        assert_eq!(attribute_clauses(None), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_filter_with_an_operator_that_does_not_exist_is_refused() {
+        for (filter, named) in [
+            (
+                json!({ "_type": "NotEquals", "value": "gold" }),
+                "\"NotEquals\"",
+            ),
+            (json!({ "value": "gold" }), "null"),
+            (
+                json!([{ "_type": "Search", "value": "gold" }, { "_type": "Not" }]),
+                "\"Not\"",
+            ),
+        ] {
+            let filters = json!({ "tier": filter });
+            let refused = attribute_clauses(filters.as_object()).map_err(|reason| reason.0);
+            let said = format!(
+                "The filter on the attribute \"tier\" has an operator that does not exist: {named}."
+            );
+            assert_eq!(refused, Err(said), "{filters}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_quoted_where_it_is_compared() {
+        let filters = json!({
+            "it's": "O'Neil\\",
+            "tier": [
+                { "_type": "Search", "value": "50%_'" },
+                { "_type": "LessThan", "value": "1e3" },
+            ],
+        });
+        assert_eq!(
+            attribute_clauses(filters.as_object()).unwrap_or_default(),
+            [
+                r"attributes['it\'s'] = 'O\'Neil\\'",
+                r"arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8('tier') AND (v ILIKE '%50\\%\\_\'%'), mapKeys(attributes), mapValues(attributes))",
+                "toFloat64OrNull(attributes['tier']) < 1000.0",
+            ]
+        );
+    }
+}

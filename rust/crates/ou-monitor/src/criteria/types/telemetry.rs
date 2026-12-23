@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 // ============================================================================
 // 11. Telemetry & Infrastructure Monitors
@@ -81,6 +82,13 @@ pub(super) fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) 
         per_minute: "spans/min",
     };
     judge_count(counted, count, response, filter)
+}
+
+/// Whether a group that sent no span meets the condition, such as "fewer than 1": a monitor that
+/// asks for that is judged on the groups that went silent too.
+pub(crate) fn is_met_without_spans(filter: &Map<String, Value>) -> bool {
+    text_of(filter, "checkOn") == extra_check_on::SPAN_COUNT
+        && judge_trace_filter(&json!({ "spanCount": 0 }), filter).is_some()
 }
 
 pub(super) fn judge_exception_filter(
@@ -327,6 +335,37 @@ pub(crate) fn query_of_condition(check: &Value, condition: &Map<String, Value>) 
     let alias = option_text(condition.get("metricMonitorOptions"), "metricAlias");
     let meta = resolve_metric_alias_meta(check, alias);
     (!meta.is_formula).then(|| meta.index.unwrap_or(0))
+}
+
+/// The query or formula of a check that a criteria compares.
+#[derive(Debug, Default)]
+pub(crate) struct ComparedResult {
+    /// Its place among the results of the check, and of each of its series.
+    pub(crate) index: Option<usize>,
+    pub(crate) unit: Option<String>,
+    /// The metric of a query; a formula has none of its own.
+    pub(crate) metric_name: Option<String>,
+}
+
+/// What the first condition on a metric that names a query or formula compares.
+pub(crate) fn compared_result(
+    check: &Value,
+    criteria: &Map<String, Value>,
+) -> Option<ComparedResult> {
+    let conditions = criteria.get("filters").and_then(Value::as_array);
+    let conditions = conditions
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object);
+    let alias = conditions
+        .filter(|condition| text_of(condition, "checkOn") == extra_check_on::METRIC_VALUE)
+        .find_map(|condition| option_text(condition.get("metricMonitorOptions"), "metricAlias"))?;
+    let meta = resolve_metric_alias_meta(check, Some(alias));
+    Some(ComparedResult {
+        index: meta.index,
+        unit: meta.legend_unit,
+        metric_name: meta.metric_name,
+    })
 }
 
 pub(super) fn extract_metric_timestamped_points(

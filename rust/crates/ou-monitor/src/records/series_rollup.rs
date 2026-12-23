@@ -5,7 +5,8 @@
 //! that meets a criteria. A node or a zone that goes down makes thousands of series meet it at
 //! once, and each record would page, post to chat and tell its owners. So each template opens a
 //! record for the first [`MAX_SERIES_RECORDS_PER_EVALUATION`] of them, and one more for all the
-//! others: its title says how many they are, and its description names them.
+//! others: its title says how many they are, and its description names them. When nothing the
+//! monitor watches sends data any more, one record stands for all of them.
 
 use super::series_pass::SeriesToOpen;
 use super::*;
@@ -43,11 +44,13 @@ pub(super) fn new_rollup_fingerprint() -> String {
     format!("{ROLLUP_FINGERPRINT_PREFIX}{}", Uuid::new_v4())
 }
 
-/// The record of a kind that stands for `series`, the ones past the limit in their order.
+/// The record of a kind that stands for `series`, in their order.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SeriesRollup<'a> {
     pub(super) kind: RecordKind,
     pub(super) series: &'a [SeriesToOpen<'a>],
+    /// Whether they are all the monitor watches, and silent; the ones past the limit if not.
+    pub(super) are_all_silent: bool,
 }
 
 impl SeriesRollup<'_> {
@@ -55,7 +58,7 @@ impl SeriesRollup<'_> {
     /// stands for. A template that names what one series has gives way to `names`, the criteria's
     /// and then the monitor's: that is what all of the series have in common.
     pub(super) fn title(&self, template: &str, rendered: &str, names: [Option<&str>; 2]) -> String {
-        let count = format!("{} more series", self.series.len());
+        let count = self.how_many();
         let base = if names_a_series(template, rendered) {
             let mut names = names.into_iter().flatten().map(js_trim);
             names
@@ -111,7 +114,12 @@ impl SeriesRollup<'_> {
     /// Why it opened: how many series met the criteria, and the first of them with its own
     /// reason, or the evaluation's when it has none.
     pub(super) fn root_cause(&self, of_the_evaluation: &str) -> String {
-        let heading = format!("{} more series met this criteria.", self.series.len());
+        let because = if self.are_all_silent {
+            "Nothing this monitor watches sent any data: "
+        } else {
+            ""
+        };
+        let heading = format!("{because}{} met this criteria.", self.how_many());
         match self.series.first() {
             Some(first) if !first.root_cause.is_empty() => {
                 let name = name_of(first);
@@ -128,11 +136,31 @@ impl SeriesRollup<'_> {
         }
     }
 
+    /// How many series it stands for, in words.
+    fn how_many(&self) -> String {
+        let more = if self.are_all_silent { "" } else { "more " };
+        format!("{} {more}series", self.series.len())
+    }
+
     /// How many series it stands for and why, and the first [`ROLLED_UP_SERIES_NAMED`] by name.
     fn names_and_why(&self) -> String {
         let count = self.series.len();
+        let how_many = self.how_many();
         let limit = MAX_SERIES_RECORDS_PER_EVALUATION;
         let record = self.kind.noun();
+        let why = if self.are_all_silent {
+            format!(
+                "Nothing this monitor watches sent any data in the window of this check. This \
+                 {record} stands for all {count} series, instead of one {record} for each, and \
+                 resolves once none of them meets the criteria any more."
+            )
+        } else {
+            format!(
+                "An evaluation opens at most {limit} {record}s of this criteria at once, one for \
+                 each series that meets it. This {record} stands for the {count} more series that \
+                 met it, and resolves once none of them meets it any more."
+            )
+        };
         let named = self.series.iter().take(ROLLED_UP_SERIES_NAMED);
         let mut names: Vec<MarkdownText> = named.map(named_in_markdown).collect();
         if count > names.len() {
@@ -141,14 +169,7 @@ impl SeriesRollup<'_> {
         }
         let names: Vec<MarkdownArg<'_>> = names.iter().map(MarkdownArg::Markdown).collect();
         let names = FeedMarkdown::bullet_list(&names, None);
-        format!(
-            "**{count} more series**\n\n\
-             An evaluation opens at most {limit} {record}s of this criteria at once, one for each \
-             series that meets it. This {record} stands for the {count} more series that met it, \
-             and resolves once none of them meets it any more.\n\n\
-             {}",
-            names.as_str()
-        )
+        format!("**{how_many}**\n\n{why}\n\n{}", names.as_str())
     }
 
     /// `text`, rendered for the first of the series, under a line that says which one that is.
@@ -373,6 +394,7 @@ mod tests {
             let rollup = SeriesRollup {
                 kind,
                 series: &series,
+                are_all_silent: false,
             };
             let text = |part: &str, key: &str| case[part][key].as_str().unwrap_or_default();
             let node = |part: &str| text("node", part);
@@ -405,6 +427,37 @@ mod tests {
             assert_eq!(resolved, node("resolved"), "why {of_case} is resolved");
         }
         Ok(())
+    }
+
+    /// They are no more series than others that have records of their own: there are no others.
+    #[test]
+    fn the_record_of_a_silent_fleet_says_that_nothing_arrives() {
+        let pods: Vec<Series> = (1..=2).map(Series::pod).collect();
+        let series: Vec<SeriesToOpen<'_>> = pods.iter().map(Series::to_open).collect();
+        let rollup = SeriesRollup {
+            kind: RecordKind::Alert,
+            series: &series,
+            are_all_silent: true,
+        };
+        let template = "{{resource.k8s.pod.name}} is silent";
+        let names = [Some("Pod Stopped Reporting"), Some("Fleet")];
+        assert_eq!(
+            rollup.title(template, template, names),
+            "Pod Stopped Reporting - 2 series"
+        );
+        assert_eq!(
+            rollup.description("", "", String::new),
+            "**2 series**\n\n\
+             Nothing this monitor watches sent any data in the window of this check. This alert \
+             stands for all 2 series, instead of one alert for each, and resolves once none of \
+             them meets the criteria any more.\n\n\
+             - Pod: checkout-1\n- Pod: checkout-2"
+        );
+        assert_eq!(
+            rollup.root_cause(""),
+            "Nothing this monitor watches sent any data: 2 series met this criteria. The first of \
+             them, Pod: checkout-1:\n\ncheckout-1 restarted 4 times"
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ chrono.workspace = true
 data-encoding.workspace = true
 fred.workspace = true
 hmac.workspace = true
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
@@ -28,6 +29,7 @@ ou-monitor-text.workspace = true
 ou-network-events.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
+ou-security.workspace = true
 ou-telemetry.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true

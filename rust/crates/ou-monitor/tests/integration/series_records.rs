@@ -4,6 +4,7 @@
 //! speaks for does.
 
 use super::records::{now, records_on, seed_monitor, seed_project, Node, StandIns, Statuses};
+use super::wave3_monitor_turn2::RecordingLogWriter;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
@@ -75,8 +76,10 @@ impl Fleet {
         let series: Vec<Value> = hosts
             .into_iter()
             .map(|(host, value)| {
+                let labels = Map::from_iter([("host".to_string(), json!(host))]);
                 json!({
-                    "labels": { "host": host },
+                    "fingerprint": compute_series_fingerprint(&labels),
+                    "labels": labels,
                     "aggregatedResults": [{ "data": [{ "value": value }] }]
                 })
             })
@@ -338,6 +341,74 @@ async fn hundreds_of_series_at_once_open_fifty_records_and_one_for_the_rest() ->
         let expected = "None of the 110 series it stood for satisfies criteria \"Hot\" any more.";
         assert!(why.ends_with(expected), "{why}");
         assert!(fleet.open(kind).await?.is_empty());
+    }
+    Ok(())
+}
+
+/// The check of a large fleet is megabytes long. The log and the status timeline of its monitor,
+/// and the record that stands for the hosts past the limit, keep a part of it, with the hosts they
+/// are about. The record of one host keeps that host.
+#[tokio::test]
+async fn what_is_kept_of_a_check_does_not_grow_with_the_fleet() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let node = Node::load()?;
+    let hot = above(&node, "Hot", 90)?;
+    let mut fleet = Fleet::watched_by(pool, &node, "Metrics", &[hot]).await?;
+    let log = RecordingLogWriter::default();
+    fleet.evaluator = fleet
+        .evaluator
+        .with_monitor_log_writer(Arc::new(log.clone()));
+
+    // How many hosts are kept of a check, the first of them, and how many it had.
+    let kept_of = |check: &Value| -> Result<(usize, Value, Value), Box<dyn Error>> {
+        let size = check.to_string().len();
+        assert!(size <= 256 * 1024, "{size}");
+        let hosts = check["seriesBreakdown"].as_array().ok_or("no hosts")?;
+        let count = match check.get("evidenceScope") {
+            Some(scope) => scope["seriesInEvaluation"].clone(),
+            None => check["loggedSeries"]["seriesInEvaluation"].clone(),
+        };
+        let first = hosts.first().ok_or("no host")?["labels"]["host"].clone();
+        Ok((hosts.len(), first, count))
+    };
+
+    let found = hosts(1..=2940, 10).chain(hosts(2941..=3000, 95));
+    let evaluation = fleet.check(found).await?;
+    assert_eq!(opened_and_resolved(&evaluation), [(51, 0), (51, 0)]);
+    let changes = fleet.statuses.changes();
+    let change = changes.first().ok_or("a change of the status")?;
+    let logged = log.rows.lock().pop().ok_or("an entry in the log")?;
+    let logged: Value = serde_json::from_str(logged["logBody"].as_str().ok_or("its text")?)?;
+    for check in [
+        change.status_change_log.as_ref().ok_or("its check")?,
+        &logged,
+    ] {
+        let (kept, first, count) = kept_of(check)?;
+        assert_eq!((first, count), (json!("host-2941"), json!(3000)));
+        assert!((500..2000).contains(&kept), "{kept}");
+        assert_eq!(check["isEvidenceTruncated"], true);
+    }
+
+    let evaluation = fleet.check(hosts(1..=3000, 10)).await?;
+    assert_eq!(opened_and_resolved(&evaluation), [(0, 51), (0, 51)]);
+    for kind in KINDS {
+        for (table, log) in [
+            (kind.table(), "createdStateLog"),
+            (kind.timeline_table(), "stateChangeLog"),
+        ] {
+            let handed = fleet.stand_ins.handed(table);
+            let checks = handed.iter().filter_map(|row| row.data.get(log));
+            let (of_one, of_many): (Vec<&Value>, Vec<&Value>) =
+                checks.partition(|check| check.get("evidenceScope").is_some());
+            assert_eq!((of_one.len(), of_many.len()), (50, 1), "{table}");
+            for check in of_one {
+                let (kept, _, count) = kept_of(check)?;
+                assert_eq!((kept, count), (1, json!(3000)), "{table}");
+            }
+            let (kept, first, count) = kept_of(of_many[0])?;
+            assert_eq!((first, count), (json!("host-2991"), json!(3000)), "{table}");
+            assert!((500..2000).contains(&kept), "{table}: {kept}");
+        }
     }
     Ok(())
 }

@@ -683,14 +683,16 @@ impl MaintenanceSuppressionCache {
     }
 
     /// Reads the resources under ongoing maintenance for `project_id`, honoring the shared
-    /// Valkey generation key when a [`CacheBackend`] is configured.
+    /// Valkey generation key when a [`CacheBackend`] is configured. What could not be read is not
+    /// kept, so the next check asks again.
     pub async fn get_resources_under_ongoing_maintenance(
         &self,
         pool: &PgPool,
         project_id: Uuid,
-    ) -> Arc<MaintainedResourceKeys> {
+    ) -> Result<Arc<MaintainedResourceKeys>, sqlx::Error> {
         let Some(cache) = &self.cache else {
-            return Arc::new(load_resources_under_ongoing_maintenance(pool, project_id).await);
+            let read = load_resources_under_ongoing_maintenance(pool, project_id);
+            return Ok(Arc::new(read.await?));
         };
         let project_key = project_id.to_string().to_ascii_lowercase();
         let gen_key = format!("{MAINTENANCE_SUPPRESSION_NAMESPACE}-{project_key}");
@@ -703,7 +705,8 @@ impl MaintenanceSuppressionCache {
                     error = %err,
                     "maintenance suppression generation lookup failed; reading PostgreSQL directly"
                 );
-                return Arc::new(load_resources_under_ongoing_maintenance(pool, project_id).await);
+                let read = load_resources_under_ongoing_maintenance(pool, project_id);
+                return Ok(Arc::new(read.await?));
             }
         };
 
@@ -713,12 +716,13 @@ impl MaintenanceSuppressionCache {
             let guard = self.entries.lock();
             if let Some((expires_at, snapshot)) = guard.get(&cache_key) {
                 if *expires_at > now {
-                    return Arc::clone(snapshot);
+                    return Ok(Arc::clone(snapshot));
                 }
             }
         }
 
-        let loaded = Arc::new(load_resources_under_ongoing_maintenance(pool, project_id).await);
+        let read = load_resources_under_ongoing_maintenance(pool, project_id);
+        let loaded = Arc::new(read.await?);
         let mut guard = self.entries.lock();
         if guard.len() >= MAX_CACHED_PROJECTS {
             guard.retain(|_, (exp, _)| *exp > now);
@@ -730,11 +734,15 @@ impl MaintenanceSuppressionCache {
             cache_key,
             (now + MAINTENANCE_SUPPRESSION_CACHE_TTL, Arc::clone(&loaded)),
         );
-        loaded
+        Ok(loaded)
     }
 
     /// Evaluates both per-series and whole-monitor scheduled maintenance suppression for one
     /// monitor evaluation (`MonitorMaintenanceSuppression.getMaintenanceSuppression`).
+    ///
+    /// # Errors
+    ///
+    /// When PostgreSQL does not say what is under maintenance.
     pub async fn evaluate<F, Fut>(
         &self,
         pool: &PgPool,
@@ -743,7 +751,7 @@ impl MaintenanceSuppressionCache {
         monitor_steps: &Value,
         matches: &[&PerSeriesMatch],
         resolve_configured: F,
-    ) -> MonitorMaintenanceSuppressionResult
+    ) -> Result<MonitorMaintenanceSuppressionResult, sqlx::Error>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = ResolvedResources>,
@@ -756,14 +764,14 @@ impl MaintenanceSuppressionCache {
             || data_filters.contains_key(DATA_CHECK_ID_ATTR);
 
         if !has_series && !names_held_kind && !watches_data {
-            return result;
+            return Ok(result);
         }
 
         let maintained = self
             .get_resources_under_ongoing_maintenance(pool, project_id)
-            .await;
+            .await?;
         if !maintained.has_any() {
-            return result;
+            return Ok(result);
         }
 
         if has_series {
@@ -799,7 +807,7 @@ impl MaintenanceSuppressionCache {
             result.suppressing_cloud_resource_ids = cloud_ids;
         }
 
-        result
+        Ok(result)
     }
 }
 
@@ -962,67 +970,42 @@ fn parse_openstack_parts(value: Option<&Value>) -> Vec<ParsedOpenStackPart> {
     parts
 }
 
+/// The resources of one kind that are attached to the events: the event, the id and the name of
+/// each.
 async fn load_joined_id_and_name(
     pool: &PgPool,
     event_ids: &[Uuid],
-    join_table: &'static str,
     sql: &'static str,
-) -> Vec<(Uuid, String, Option<String>)> {
-    match sqlx::query(sql).bind(event_ids).fetch_all(pool).await {
-        Ok(rows) => rows
-            .into_iter()
-            .filter_map(|row| {
-                let event_id = row.try_get::<Uuid, _>("event_id").ok()?;
-                let res_id = row.try_get::<Uuid, _>("res_id").ok()?.to_string();
-                let res_name = row.try_get::<Option<String>, _>("res_name").ok().flatten();
-                Some((event_id, res_id, res_name))
-            })
-            .collect(),
-        Err(err) => {
-            tracing::warn!(
-                join_table,
-                error = %err,
-                "failed reading ongoing maintenance resources"
-            );
-            Vec::new()
-        }
-    }
+) -> Result<Vec<(Uuid, Uuid, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(sql).bind(event_ids).fetch_all(pool).await
 }
 
 async fn load_joined_ids_only(
     pool: &PgPool,
     event_ids: &[Uuid],
-    join_table: &'static str,
     sql: &'static str,
-) -> Vec<String> {
-    match sqlx::query(sql).bind(event_ids).fetch_all(pool).await {
-        Ok(rows) => rows
-            .into_iter()
-            .filter_map(|row| row.try_get::<Uuid, _>("res_id").ok())
-            .map(|id| id.to_string())
-            .collect(),
-        Err(err) => {
-            tracing::warn!(
-                join_table,
-                error = %err,
-                "failed reading ongoing maintenance resource IDs"
-            );
-            Vec::new()
-        }
-    }
+) -> Result<Vec<String>, sqlx::Error> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(sql)
+        .bind(event_ids)
+        .fetch_all(pool)
+        .await?;
+    Ok(ids.iter().map(Uuid::to_string).collect())
 }
 
 /// Queries PostgreSQL for every resource currently inside an in-progress scheduled
 /// maintenance window in `project_id` (`loadResourcesUnderOngoingMaintenance`).
-/// Fails open to an empty snapshot on transient database errors so an outage is never
-/// silently hidden.
+///
+/// # Errors
+///
+/// When any of it cannot be read: a host that is missing here pages in the middle of its
+/// maintenance.
 pub async fn load_resources_under_ongoing_maintenance(
     pool: &PgPool,
     project_id: Uuid,
-) -> MaintainedResourceKeys {
+) -> Result<MaintainedResourceKeys, sqlx::Error> {
     let mut maintained = MaintainedResourceKeys::default();
 
-    let state_rows = match sqlx::query(
+    let state_rows = sqlx::query(
         r#"SELECT "_id", "order", "isOngoingState", "isEndedState", "isResolvedState"
            FROM "ScheduledMaintenanceState"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
@@ -1032,14 +1015,7 @@ pub async fn load_resources_under_ongoing_maintenance(
     .bind(project_id)
     .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::warn!(project_id = %project_id, error = %err, "failed loading maintenance states");
-            return maintained;
-        }
-    };
+    .await?;
 
     let parsed_states: Vec<MaintenanceStateRow> = state_rows
         .into_iter()
@@ -1055,10 +1031,10 @@ pub async fn load_resources_under_ongoing_maintenance(
         .collect();
     let in_progress_ids = in_progress_state_ids(&parsed_states);
     if in_progress_ids.is_empty() {
-        return maintained;
+        return Ok(maintained);
     }
 
-    let event_rows = match sqlx::query(
+    let event_rows = sqlx::query(
         r#"SELECT "_id", "dataStoreIds", "openStackParts"
            FROM "ScheduledMaintenance"
            WHERE "projectId" = $1
@@ -1070,16 +1046,9 @@ pub async fn load_resources_under_ongoing_maintenance(
     .bind(&in_progress_ids)
     .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::warn!(project_id = %project_id, error = %err, "failed loading ongoing maintenance events");
-            return maintained;
-        }
-    };
+    .await?;
     if event_rows.is_empty() {
-        return maintained;
+        return Ok(maintained);
     }
 
     let mut event_ids: Vec<Uuid> = Vec::with_capacity(event_rows.len());
@@ -1116,15 +1085,15 @@ pub async fn load_resources_under_ongoing_maintenance(
         &clouds_with_parts_by_event,
         &mut maintained,
     )
-    .await;
-    load_data_stores_on_maintained_databases(pool, project_id, &mut maintained).await;
+    .await?;
+    load_data_stores_on_maintained_databases(pool, project_id, &mut maintained).await?;
 
     if !all_openstack_parts.is_empty() {
         maintained.open_stack_parts =
-            load_maintained_openstack_clouds(pool, project_id, &all_openstack_parts).await;
+            load_maintained_openstack_clouds(pool, project_id, &all_openstack_parts).await?;
     }
 
-    maintained
+    Ok(maintained)
 }
 
 async fn populate_maintained_resource_joins(
@@ -1132,75 +1101,63 @@ async fn populate_maintained_resource_joins(
     event_ids: &[Uuid],
     clouds_with_parts_by_event: &HashMap<Uuid, HashSet<String>>,
     maintained: &mut MaintainedResourceKeys,
-) {
+) -> Result<(), sqlx::Error> {
     type KeySetSelector = fn(&mut MaintainedResourceKeys) -> &mut ResourceKeySet;
-    let named_specs: [(&'static str, &'static str, KeySetSelector); 12] = [
+    let named_specs: [(&'static str, KeySetSelector); 12] = [
         (
-            "ScheduledMaintenanceHost",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."hostIdentifier" AS res_name FROM "ScheduledMaintenanceHost" j INNER JOIN "Host" r ON r."_id" = j."hostId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.hosts,
         ),
         (
-            "ScheduledMaintenanceDockerHost",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."hostIdentifier" AS res_name FROM "ScheduledMaintenanceDockerHost" j INNER JOIN "DockerHost" r ON r."_id" = j."dockerHostId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.docker_hosts,
         ),
         (
-            "ScheduledMaintenancePodmanHost",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."hostIdentifier" AS res_name FROM "ScheduledMaintenancePodmanHost" j INNER JOIN "PodmanHost" r ON r."_id" = j."podmanHostId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.podman_hosts,
         ),
         (
-            "ScheduledMaintenanceKubernetesCluster",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."clusterIdentifier" AS res_name FROM "ScheduledMaintenanceKubernetesCluster" j INNER JOIN "KubernetesCluster" r ON r."_id" = j."kubernetesClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.kubernetes_clusters,
         ),
         (
-            "ScheduledMaintenanceProxmoxCluster",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceProxmoxCluster" j INNER JOIN "ProxmoxCluster" r ON r."_id" = j."proxmoxClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.proxmox_clusters,
         ),
         (
-            "ScheduledMaintenanceVMwareVCenter",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceVMwareVCenter" j INNER JOIN "VMwareVCenter" r ON r."_id" = j."vmwareVCenterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.vmware_vcenters,
         ),
         (
-            "ScheduledMaintenanceXcpNgPool",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."poolIdentifier" AS res_name FROM "ScheduledMaintenanceXcpNgPool" j INNER JOIN "XcpNgPool" r ON r."_id" = j."xcpNgPoolId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.xcp_ng_pools,
         ),
         (
-            "ScheduledMaintenanceCephCluster",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceCephCluster" j INNER JOIN "CephCluster" r ON r."_id" = j."cephClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.ceph_clusters,
         ),
         (
-            "ScheduledMaintenanceStorageArray",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceStorageArray" j INNER JOIN "StorageArray" r ON r."_id" = j."storageArrayId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.storage_arrays,
         ),
         (
-            "ScheduledMaintenanceDockerSwarmCluster",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceDockerSwarmCluster" j INNER JOIN "DockerSwarmCluster" r ON r."_id" = j."dockerSwarmClusterId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.docker_swarm_clusters,
         ),
         (
-            "ScheduledMaintenanceIoTFleet",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceIoTFleet" j INNER JOIN "IoTFleet" r ON r."_id" = j."iotFleetId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.iot_fleets,
         ),
         (
-            "ScheduledMaintenanceService",
             r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceService" j INNER JOIN "Service" r ON r."_id" = j."serviceId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
             |m| &mut m.services,
         ),
     ];
 
-    for (join_table, sql, target) in named_specs {
-        for (_, id, name) in load_joined_id_and_name(pool, event_ids, join_table, sql).await {
+    for (sql, target) in named_specs {
+        for (_, id, name) in load_joined_id_and_name(pool, event_ids, sql).await? {
             let set = target(maintained);
-            set.insert_id(id);
+            set.insert_id(id.to_string());
             set.insert_name(name);
         }
     }
@@ -1208,12 +1165,11 @@ async fn populate_maintained_resource_joins(
     for (eid, id, name) in load_joined_id_and_name(
         pool,
         event_ids,
-        "ScheduledMaintenanceOpenStackCloud",
         r#"SELECT j."scheduledMaintenanceId" AS event_id, r."_id" AS res_id, r."name" AS res_name FROM "ScheduledMaintenanceOpenStackCloud" j INNER JOIN "OpenStackCloud" r ON r."_id" = j."openStackCloudId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
     )
-    .await
+    .await?
     {
-        let lower_id = id.to_ascii_lowercase();
+        let lower_id = id.to_string();
         if !clouds_with_parts_by_event
             .get(&eid)
             .is_some_and(|set| set.contains(&lower_id))
@@ -1226,34 +1182,33 @@ async fn populate_maintained_resource_joins(
     for id in load_joined_ids_only(
         pool,
         event_ids,
-        "ScheduledMaintenanceDatabaseServer",
         r#"SELECT r."_id" AS res_id FROM "ScheduledMaintenanceDatabaseServer" j INNER JOIN "DatabaseServer" r ON r."_id" = j."databaseServerId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
     )
-    .await
+    .await?
     {
         maintained.database_servers.insert_id(id);
     }
     for id in load_joined_ids_only(
         pool,
         event_ids,
-        "ScheduledMaintenanceCloudResource",
         r#"SELECT r."_id" AS res_id FROM "ScheduledMaintenanceCloudResource" j INNER JOIN "CloudResource" r ON r."_id" = j."cloudResourceId" WHERE j."scheduledMaintenanceId" = ANY($1) AND r."deletedAt" IS NULL"#,
     )
-    .await
+    .await?
     {
         maintained
             .cloud_resources
-            .insert_id(id.to_ascii_lowercase());
+            .insert_id(id);
     }
+    Ok(())
 }
 
 async fn load_data_stores_on_maintained_databases(
     pool: &PgPool,
     project_id: Uuid,
     maintained: &mut MaintainedResourceKeys,
-) {
+) -> Result<(), sqlx::Error> {
     if maintained.database_servers.ids.is_empty() {
-        return;
+        return Ok(());
     }
     let db_uuids: Vec<Uuid> = maintained
         .database_servers
@@ -1262,9 +1217,9 @@ async fn load_data_stores_on_maintained_databases(
         .filter_map(|s| Uuid::parse_str(s).ok())
         .collect();
     if db_uuids.is_empty() {
-        return;
+        return Ok(());
     }
-    if let Ok(rows) = sqlx::query(
+    let stores: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "DataStore"
            WHERE "projectId" = $1 AND "databaseServerId" = ANY($2) AND "deletedAt" IS NULL
            LIMIT $3"#,
@@ -1273,21 +1228,17 @@ async fn load_data_stores_on_maintained_databases(
     .bind(&db_uuids)
     .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
-    .await
-    {
-        for row in rows {
-            if let Ok(store_id) = row.try_get::<Uuid, _>("_id") {
-                maintained.data_store_ids.insert(store_id.to_string());
-            }
-        }
-    }
+    .await?;
+    let stores = stores.iter().map(Uuid::to_string);
+    maintained.data_store_ids.extend(stores);
+    Ok(())
 }
 
 async fn load_maintained_openstack_clouds(
     pool: &PgPool,
     project_id: Uuid,
     parts: &[ParsedOpenStackPart],
-) -> Vec<OpenStackMaintainedCloud> {
+) -> Result<Vec<OpenStackMaintainedCloud>, sqlx::Error> {
     let cloud_uuids: Vec<Uuid> = parts
         .iter()
         .filter_map(|p| Uuid::parse_str(&p.cloud_id).ok())
@@ -1295,31 +1246,20 @@ async fn load_maintained_openstack_clouds(
         .into_iter()
         .collect();
     if cloud_uuids.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let cloud_rows = match sqlx::query(
+    let clouds: Vec<(Uuid, Option<String>)> = sqlx::query_as(
         r#"SELECT "_id", "name" FROM "OpenStackCloud"
            WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .bind(&cloud_uuids)
     .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::warn!(project_id = %project_id, error = %err, "failed reading OpenStack clouds for maintenance parts");
-            return Vec::new();
-        }
-    };
+    .await?;
 
-    let mut out = Vec::with_capacity(cloud_rows.len());
-    for row in cloud_rows {
-        let Ok(cloud_uuid) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let cloud_id = cloud_uuid.to_string().to_ascii_lowercase();
-        let cloud_name = row.try_get::<Option<String>, _>("name").ok().flatten();
+    let mut out = Vec::with_capacity(clouds.len());
+    for (cloud_uuid, cloud_name) in clouds {
+        let cloud_id = cloud_uuid.to_string();
         let mut maintained_parts = Vec::new();
         for part in parts.iter().filter(|p| p.cloud_id == cloud_id) {
             let host_names = if part.is_zone {
@@ -1330,8 +1270,7 @@ async fn load_maintained_openstack_clouds(
                     &part.name,
                     part.region_name.as_deref(),
                 )
-                .await
-                .unwrap_or_default()
+                .await?
             } else {
                 vec![part.name.clone()]
             };
@@ -1346,7 +1285,7 @@ async fn load_maintained_openstack_clouds(
             parts: maintained_parts,
         });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

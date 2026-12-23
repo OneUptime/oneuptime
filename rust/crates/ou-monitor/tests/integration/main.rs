@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-monitor` (#15509).
 
 mod anomalies;
+mod attribute_filters;
 mod claimed_monitor;
 mod complete_monitoring;
 mod coverage_criteria_and_telemetry;
@@ -14,6 +15,7 @@ mod criteria;
 mod criteria_filter_values;
 mod edge;
 mod evaluator;
+mod exceptions;
 mod incoming_jobs;
 mod incoming_request;
 mod incoming_request_coalescing_and_sweep;
@@ -32,9 +34,12 @@ mod probe_syslog_line_read_again;
 mod receiving_heartbeat;
 mod record_text;
 mod records;
+mod security_events;
 mod series_records;
+mod silent_devices;
 mod silent_series;
 mod unread_windows;
+mod watched_resource;
 mod wave3_monitor_metrics_and_server;
 mod wave3_monitor_turn1;
 mod wave3_monitor_turn2;

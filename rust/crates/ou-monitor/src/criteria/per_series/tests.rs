@@ -293,6 +293,61 @@ async fn each_criteria_of_a_device_is_judged_on_the_parts_it_names() -> TestResu
     Ok(())
 }
 
+/// The records of a port are found by the fingerprint of its labels, and Node, which opened those
+/// that are open at the upgrade to this server, counts what the port is called on the device among
+/// them. Without it, each of them would resolve, and page once more for the same port.
+#[tokio::test]
+async fn a_port_is_known_by_its_name_and_its_alias() -> TestResult {
+    let every_port = json!({ "interfaceName": "*" });
+    let down = device_filter(extra_check_on::SNMP_INTERFACE_IS_DOWN, every_port.clone());
+    let gone = device_filter(extra_check_on::SNMP_TRANSCEIVER_NOT_DETECTED, every_port);
+    let step = step_with(&[
+        ("port-down", "offline", json!([down])),
+        ("optic-gone", "degraded", json!([gone])),
+    ]);
+    let is_down = |name: &str, alias: &str| {
+        json!({
+            "name": name,
+            "alias": alias,
+            "isAdministrativelyUp": true,
+            "isOperationallyUp": false
+        })
+    };
+    let switch = json!({ "snmpResponse": {
+        "isOnline": true,
+        "interfaces": [is_down("Gi1/1", "Uplink "), is_down("Gi1/2", "")],
+        "transceivers": [{
+            "interfaceIndex": 3,
+            "interfaceName": "Gi1/3",
+            "interfaceAlias": "Core",
+            "isPresent": false,
+            "missingPolls": 5
+        }]
+    } });
+    let (verdict, _) = judge("Network Device", &step, &switch).await?;
+    let known_by: Vec<(Value, &str)> = verdict
+        .series_matches
+        .iter()
+        .map(|one| (json!(one.labels), one.fingerprint.as_str()))
+        .collect();
+    // The fingerprints are those that Node's `PerEntityCriteriaFanOut` gives.
+    assert_eq!(
+        known_by,
+        [
+            (
+                json!({ "interfaceName": "Gi1/1", "interfaceAlias": "Uplink " }),
+                "028ba729cbece862"
+            ),
+            (json!({ "interfaceName": "Gi1/2" }), "d80fda4a8ba2b25c"),
+            (
+                json!({ "interfaceName": "Gi1/3", "interfaceAlias": "Core" }),
+                "2a09bdb70fc5c7b0"
+            ),
+        ]
+    );
+    Ok(())
+}
+
 /// A criteria that names no "*" is about the device as a whole, beside one that does.
 #[tokio::test]
 async fn a_criteria_without_a_wildcard_is_judged_once_for_the_device() -> TestResult {
@@ -518,6 +573,79 @@ async fn a_check_without_a_series_is_judged_as_node_judges_it() -> TestResult {
                 assert_eq!(of_criteria.message, expected, "{name}");
             }
         }
+    }
+    Ok(())
+}
+
+/// The Series card shows what the criteria compare: the error rate that is too high, and not the
+/// number of errors it is computed from.
+#[tokio::test]
+async fn the_series_card_shows_the_value_that_is_compared() -> TestResult {
+    let compares = |alias: &str| {
+        json!([{
+            "checkOn": "Metric Value",
+            "filterType": "Greater Than",
+            "value": 0,
+            "metricMonitorOptions": { "metricAlias": alias }
+        }])
+    };
+    let query = |alias: &str, metric: &str, unit: &str| {
+        json!({
+            "metricAliasData": { "metricVariable": alias, "legendUnit": unit },
+            "metricQueryData": { "filterData": { "metricName": metric } }
+        })
+    };
+    let points = |values: [f64; 2]| {
+        let points = values.map(|value| json!({ "value": value }));
+        json!({ "data": points })
+    };
+    let response = json!({
+        "metricViewConfig": {
+            "queryConfigs": [query("a", "http.errors", ""), query("b", "http.requests", "req")],
+            "formulaConfigs": [{ "metricAliasData": { "metricVariable": "c", "legendUnit": "%" } }]
+        },
+        "metricResult": [],
+        "seriesBreakdown": [{
+            "labels": { "host": "web" },
+            "aggregatedResults": [points([3.0, 4.0]), points([100.0, 200.0]), points([3.0, 2.0])]
+        }]
+    });
+    let of_errors = above(1_000);
+    for (criteria, value, unit, metric_name) in [
+        // The criteria that finds a problem, though another one is before it.
+        (
+            vec![
+                ("fine", "online", compares("b")),
+                ("failing", "offline", compares("c")),
+            ],
+            2.0,
+            Some("%"),
+            None,
+        ),
+        (
+            vec![("fine", "online", compares("$B"))],
+            200.0,
+            Some("req"),
+            Some("http.requests"),
+        ),
+        (
+            vec![("fine", "online", compares("a"))],
+            4.0,
+            None,
+            Some("http.errors"),
+        ),
+        // One that names none of them, and one that is not there: the formula.
+        (vec![("failing", "offline", of_errors)], 2.0, None, None),
+        (vec![("failing", "offline", compares("d"))], 2.0, None, None),
+    ] {
+        let (_, summary) = judge("Metrics", &step_with(&criteria), &response).await?;
+        let card = summary.series.ok_or("a Series card")?;
+        let row = card.rows.first().ok_or("a series")?;
+        assert_eq!(
+            (row.value, row.unit.as_deref(), row.metric_name.as_deref()),
+            (Some(value), unit, metric_name),
+            "{criteria:?}"
+        );
     }
     Ok(())
 }

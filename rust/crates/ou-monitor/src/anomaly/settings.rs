@@ -3,6 +3,7 @@
 //! not a usable number counts as not set.
 
 use crate::criteria_types::{is_anomaly_filter_type, option_number};
+use crate::retry_hints::judged_conditions;
 use serde_json::{Map, Value};
 
 /// How many days back a baseline reads when the condition does not say
@@ -110,23 +111,13 @@ impl AnomalySettings {
     }
 }
 
-/// The conditions of a step on `check_on` that compare with what is normal, those that say when
-/// a criteria has recovered included.
+/// The conditions of a step on `check_on` that compare with what is normal.
 pub(crate) fn anomaly_conditions<'a>(
     step: &'a Map<String, Value>,
     check_on: &'a str,
 ) -> impl Iterator<Item = &'a Map<String, Value>> {
-    step.get("monitorCriteria")
-        .and_then(|criteria| criteria.pointer("/value/monitorCriteriaInstanceArray"))
-        .and_then(Value::as_array)
+    judged_conditions(step)
         .into_iter()
-        .flatten()
-        .filter_map(|criteria| criteria.get("value"))
-        .filter(|criteria| criteria.get("isEnabled") != Some(&Value::Bool(false)))
-        .flat_map(|criteria| [criteria.get("filters"), criteria.get("recoveryFilters")])
-        .filter_map(|conditions| conditions?.as_array())
-        .flatten()
-        .filter_map(Value::as_object)
         .filter(move |condition| {
             let written = |name: &str| condition.get(name).and_then(Value::as_str);
             written("checkOn") == Some(check_on)

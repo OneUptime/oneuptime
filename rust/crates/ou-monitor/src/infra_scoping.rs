@@ -1,6 +1,5 @@
 //! Infrastructure & telemetry monitor resource scoping, lookback/bucket resolution,
-//! distribution-aware ClickHouse metric SQL, absence-series injection, and security
-//! watchlist SQL compilation (`#14431`).
+//! distribution-aware ClickHouse metric SQL and absence-series injection (`#14431`).
 
 use crate::criteria::stored_id;
 use crate::criteria_types::monitor_type;
@@ -11,7 +10,6 @@ use ou_db_ch::{AggregationInterval, ClickHouseClient};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
-use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
 /// Default lookback windows in seconds per telemetry monitor type.
@@ -37,9 +35,10 @@ const MAX_FINISHED_POD_UIDS: usize = 5_000;
 pub struct ResolvedInfraScope {
     /// Additional ClickHouse SQL predicates (`attributes[...] = ...`, `primaryEntityId IN (...)`, etc.).
     pub sql_clauses: Vec<String>,
-    /// Key-value attributes applied to every query (used to determine if anomaly baseline is narrowed).
+    /// The attributes those predicates compare. A query's own filter on one of them is left out:
+    /// it may name the resource that the monitor watched before.
     pub applied_attributes: BTreeMap<String, String>,
-    /// Resolved primary resource identifier (from PG `resourceId` or step JSON).
+    /// What the telemetry of the one resource that the monitor watches calls it now.
     pub primary_identifier: Option<String>,
     /// Optional OpenStack neutron label aliasing (`id`->`network_id`, `name`->`network_name`).
     pub is_openstack: bool,
@@ -421,69 +420,64 @@ fn attribute_name(key: &str) -> &str {
     key.strip_prefix("attributes.").unwrap_or(key)
 }
 
-/// Resolves live resource identifier from PG `"resourceId"` when set on a monitor step
-/// (`InfrastructureResourceBinding`), falling back to the step's stored identifier string.
+/// The resource a step watches, by what its telemetry calls it now, and the system a storage array
+/// is. A step without a name watches every resource of its kind.
+///
+/// A step holds the name of its resource and the id it had when the step was saved
+/// (`InfrastructureResourceBinding.ts`). The name is asked first, in any case, because the form
+/// changes nothing else when another resource is picked. The id finds a resource that was renamed
+/// since, and one that is not known at all is taken at its word.
 async fn resolve_bound_resource_identifier(
     pool: &PgPool,
     project_id: Uuid,
     mtype: &str,
     cfg: &Map<String, Value>,
-    fallback_field: &str,
+    identifier_field: &str,
 ) -> (Option<String>, Option<String>) {
-    let stored_fallback = non_empty_str(cfg.get(fallback_field)).map(ToString::to_string);
-    let stored_storage_sys = non_empty_str(cfg.get("storageSystem")).map(ToString::to_string);
-    let Some(resource_id) = stored_id(cfg.get("resourceId")).and_then(|s| Uuid::parse_str(&s).ok())
-    else {
-        return (stored_fallback, stored_storage_sys);
+    let storage_system = non_empty_str(cfg.get("storageSystem")).map(ToString::to_string);
+    let Some(saved) = non_empty_str(cfg.get(identifier_field)) else {
+        return (None, storage_system);
     };
-
-    let (table, col, extra_col) = match mtype {
-        monitor_type::HOST => ("Host", "hostIdentifier", None),
-        monitor_type::KUBERNETES => ("KubernetesCluster", "clusterIdentifier", None),
-        monitor_type::DOCKER => ("DockerHost", "hostIdentifier", None),
-        monitor_type::PODMAN => ("PodmanHost", "hostIdentifier", None),
-        monitor_type::DOCKER_SWARM => ("DockerSwarmCluster", "name", None),
-        monitor_type::PROXMOX => ("ProxmoxCluster", "name", None),
-        monitor_type::OPENSTACK => ("OpenStackCloud", "name", None),
-        monitor_type::VMWARE => ("VMwareVCenter", "name", None),
-        monitor_type::XCP_NG => ("XcpNgPool", "poolIdentifier", None),
-        monitor_type::CEPH => ("CephCluster", "name", None),
-        monitor_type::STORAGE_ARRAY => ("StorageArray", "name", Some("storageSystem")),
-        monitor_type::IOT_DEVICE => ("IoTFleet", "name", None),
-        _ => return (stored_fallback, stored_storage_sys),
+    let (table, column, system) = match mtype {
+        monitor_type::HOST => ("Host", "hostIdentifier", "NULL"),
+        monitor_type::KUBERNETES => ("KubernetesCluster", "clusterIdentifier", "NULL"),
+        monitor_type::DOCKER => ("DockerHost", "hostIdentifier", "NULL"),
+        monitor_type::PODMAN => ("PodmanHost", "hostIdentifier", "NULL"),
+        monitor_type::DOCKER_SWARM => ("DockerSwarmCluster", "name", "NULL"),
+        monitor_type::PROXMOX => ("ProxmoxCluster", "name", "NULL"),
+        monitor_type::OPENSTACK => ("OpenStackCloud", "name", "NULL"),
+        monitor_type::VMWARE => ("VMwareVCenter", "name", "NULL"),
+        monitor_type::XCP_NG => ("XcpNgPool", "poolIdentifier", "NULL"),
+        monitor_type::CEPH => ("CephCluster", "name", "NULL"),
+        monitor_type::STORAGE_ARRAY => ("StorageArray", "name", r#""storageSystem""#),
+        monitor_type::IOT_DEVICE => ("IoTFleet", "name", "NULL"),
+        _ => return (Some(saved.to_string()), storage_system),
     };
-
-    let sql = if let Some(extra) = extra_col {
-        format!(
-            r#"SELECT "{col}", "{extra}" FROM "{table}" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#
-        )
-    } else {
-        format!(
-            r#"SELECT "{col}" FROM "{table}" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#
-        )
-    };
-
-    match sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(resource_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-    {
-        Ok(Some(row)) => {
-            let id_val: Option<String> = row
-                .try_get::<Option<String>, _>(col)
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let extra_val = extra_col
-                .and_then(|e| row.try_get::<Option<String>, _>(e).ok().flatten())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            (id_val.or(stored_fallback), extra_val.or(stored_storage_sys))
+    let sql = format!(
+        r#"SELECT "{column}", {system} FROM "{table}"
+           WHERE "projectId" = $1 AND (lower("{column}") = lower($2) OR "_id" = $3)
+             AND trim("{column}") <> '' AND "deletedAt" IS NULL
+           ORDER BY (lower("{column}") = lower($2)) DESC, ("_id" = $3) DESC, "createdAt" DESC
+           LIMIT 1"#
+    );
+    let found: Result<Option<(String, Option<String>)>, sqlx::Error> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
+            .bind(saved)
+            .bind(stored_id(cfg.get("resourceId")).and_then(|id| Uuid::parse_str(&id).ok()))
+            .fetch_optional(pool)
+            .await;
+    match found {
+        Ok(Some((name, system))) => {
+            let system = system.filter(|system| !system.trim().is_empty());
+            return (Some(name.trim().to_string()), system.or(storage_system));
         }
-        _ => (stored_fallback, stored_storage_sys),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "Could not read the resource that a {mtype} monitor watches.");
+        }
     }
+    (Some(saved.to_string()), storage_system)
 }
 
 fn add_scope_eq(scope: &mut ResolvedInfraScope, key: &str, val: &str) {
@@ -1270,200 +1264,5 @@ pub fn convert_value_for_legend(
     match (native_unit, legend_unit) {
         (Some(from), Some(to)) => convert_metric_unit(value, Some(from), Some(to)),
         _ => value,
-    }
-}
-
-/// Allowed `SecurityWatchlistField` column names on `SecurityEventItemV1`.
-fn allowed_watchlist_column(field: &str) -> Option<(&'static str, bool)> {
-    match field.trim() {
-        "principalUser" => Some(("principalUser", false)),
-        "principalHost" => Some(("principalHost", false)),
-        "principalIp" => Some(("principalIp", false)),
-        "targetUser" => Some(("targetUser", false)),
-        "targetHost" => Some(("targetHost", false)),
-        "targetIp" => Some(("targetIp", false)),
-        "processName" => Some(("processName", false)),
-        "observables" => Some(("observables", true)),
-        _ => None,
-    }
-}
-
-fn is_ipv4_cidr(raw: &str) -> bool {
-    let Some((ip, prefix)) = raw.split_once('/') else {
-        return false;
-    };
-    ip.parse::<Ipv4Addr>().is_ok() && prefix.parse::<u8>().is_ok_and(|p| p <= 32)
-}
-
-fn is_ipv6_cidr(raw: &str) -> bool {
-    let Some((ip, prefix)) = raw.split_once('/') else {
-        return false;
-    };
-    ip.parse::<Ipv6Addr>().is_ok() && prefix.parse::<u8>().is_ok_and(|p| p <= 128)
-}
-
-fn glob_to_sql_like(pattern: &str) -> String {
-    let mut out = String::with_capacity(pattern.len() + 4);
-    for ch in pattern.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '%' => out.push_str("\\%"),
-            '_' => out.push_str("\\_"),
-            '*' => out.push('%'),
-            '?' => out.push('_'),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// Compiles `securityEventsMonitor.watchlistFilters` by loading matching items from
-/// PostgreSQL `"SecurityWatchlist"` / `"SecurityWatchlistItem"` and emitting exact
-/// ClickHouse SQL predicates (supporting exact case-insensitive values, `*`/`?` wildcards,
-/// IPv4/IPv6 CIDR ranges, scalar columns, `observables` array column, and `isNotOnList`).
-pub async fn compile_security_watchlist_clauses(
-    pool: &PgPool,
-    project_id: Uuid,
-    watchlist_filters: Option<&Value>,
-) -> Vec<String> {
-    let Some(Value::Array(filters)) = watchlist_filters else {
-        return Vec::new();
-    };
-    let mut clauses = Vec::new();
-
-    for wf in filters {
-        let Some(obj) = wf.as_object() else {
-            continue;
-        };
-        let Some(field) = non_empty_str(obj.get("field")) else {
-            continue;
-        };
-        let Some((col, is_array)) = allowed_watchlist_column(field) else {
-            tracing::warn!(
-                field,
-                "ignoring unrecognized security watchlist filter field"
-            );
-            continue;
-        };
-        let Some(wl_ref) = stored_id(obj.get("watchlist"))
-            .or_else(|| non_empty_str(obj.get("watchlist")).map(ToString::to_string))
-            .or_else(|| stored_id(obj.get("watchlistId")))
-        else {
-            continue;
-        };
-        let is_not_on_list = obj
-            .get("isNotOnList")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let items = load_watchlist_items(pool, project_id, &wl_ref).await;
-        let pred = build_watchlist_match_expr(col, is_array, &items);
-        if is_not_on_list {
-            clauses.push(format!("NOT ({pred})"));
-        } else {
-            clauses.push(pred);
-        }
-    }
-    clauses
-}
-
-async fn load_watchlist_items(pool: &PgPool, project_id: Uuid, wl_ref: &str) -> Vec<String> {
-    let watchlist_id: Option<Uuid> = if let Ok(uid) = Uuid::parse_str(wl_ref.trim()) {
-        sqlx::query_scalar(
-            r#"SELECT "_id" FROM "SecurityWatchlist"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(uid)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-    } else {
-        sqlx::query_scalar(
-            r#"SELECT "_id" FROM "SecurityWatchlist"
-               WHERE "projectId" = $1 AND LOWER("name") = LOWER($2) AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(wl_ref.trim())
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-    };
-
-    let Some(wl_id) = watchlist_id else {
-        return Vec::new();
-    };
-
-    sqlx::query_scalar::<_, String>(
-        r#"SELECT "value" FROM "SecurityWatchlistItem"
-           WHERE "securityWatchlistId" = $1
-             AND "projectId" = $2
-             AND "deletedAt" IS NULL
-             AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
-             AND "value" IS NOT NULL
-           LIMIT 50000"#,
-    )
-    .bind(wl_id)
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
-}
-
-pub fn build_watchlist_match_expr(col: &str, is_array: bool, items: &[String]) -> String {
-    let mut exact: Vec<String> = Vec::new();
-    let mut wildcards: Vec<String> = Vec::new();
-    let mut ipv4_cidrs: Vec<String> = Vec::new();
-    let mut ipv6_cidrs: Vec<String> = Vec::new();
-
-    for raw in items {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if is_ipv4_cidr(trimmed) {
-            ipv4_cidrs.push(trimmed.to_string());
-        } else if is_ipv6_cidr(trimmed) {
-            ipv6_cidrs.push(trimmed.to_string());
-        } else if trimmed.contains('*') || trimmed.contains('?') {
-            wildcards.push(trimmed.to_string());
-        } else {
-            exact.push(trimmed.to_ascii_lowercase());
-        }
-    }
-
-    if exact.is_empty() && wildcards.is_empty() && ipv4_cidrs.is_empty() && ipv6_cidrs.is_empty() {
-        return "0 = 1".to_string();
-    }
-
-    let target = if is_array { "__obs" } else { col };
-    let mut parts: Vec<String> = Vec::new();
-    if !exact.is_empty() {
-        parts.push(format!("lower({target}) IN ({})", ch_in_list(&exact)));
-    }
-    for wc in &wildcards {
-        let like_pat = glob_to_sql_like(wc);
-        parts.push(format!("ilike({target}, {})", ch_quote(&like_pat)));
-    }
-    for cidr in &ipv4_cidrs {
-        parts.push(format!(
-            "(isIPv4String({target}) AND isIPAddressInRange({target}, {}))",
-            ch_quote(cidr)
-        ));
-    }
-    for cidr in &ipv6_cidrs {
-        parts.push(format!(
-            "(isIPv6String({target}) AND isIPAddressInRange({target}, {}))",
-            ch_quote(cidr)
-        ));
-    }
-
-    let inner = parts.join(" OR ");
-    if is_array {
-        format!("arrayExists(__obs -> ({inner}), {col})")
-    } else {
-        format!("({inner})")
     }
 }

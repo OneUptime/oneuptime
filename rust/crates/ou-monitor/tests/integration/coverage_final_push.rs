@@ -163,7 +163,8 @@ impl TestChFinal {
                     "CREATE TABLE ExceptionItemV3 (
                         _id String, createdAt DateTime, projectId String, serviceId String,
                         time DateTime64(9), fingerprint String, exceptionType String,
-                        message String, attributes Map(String, String), retentionDate DateTime
+                        message String, duplicateOf String, attributes Map(String, String),
+                        retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
                 ] {
                     client.execute(ddl).await?;

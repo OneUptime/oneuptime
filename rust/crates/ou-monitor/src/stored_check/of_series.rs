@@ -2,13 +2,8 @@
 //! `MonitorStoredCheck.scopeToSeries`, #9189): its own series, not the whole fleet once more on
 //! every record.
 
-use super::*;
-
-/// The lists of a check with one entry for each series or group it was split into.
-const SERIES_LISTS: [&str; 3] = ["seriesBreakdown", "groupBreakdown", "resolvedGroups"];
-
-/// The list of a metric check: each entry has the series' own data points.
-const METRIC_SERIES: &str = "seriesBreakdown";
+use super::{METRIC_RESULTS, METRIC_SERIES, SERIES_LISTS};
+use serde_json::{json, Map, Value};
 
 /// The check as the record of `series` keeps it: of each list the entry of that series, of the
 /// data points its own, and which series of how many it is. `None` for a check that is not split
@@ -33,7 +28,7 @@ pub(super) fn check_of_series(check: &Value, series: &str) -> Option<Value> {
             name if SERIES_LISTS.contains(&name) && value.is_array() => {
                 Some(Value::Array(entry_of(name).into_iter().cloned().collect()))
             }
-            "metricResult" if is_metric && value.is_array() => {
+            METRIC_RESULTS if is_metric && value.is_array() => {
                 Some(own("aggregatedResults").unwrap_or_else(|| json!([])))
             }
             "metricResultArrivals" if is_metric => own("arrivals"),

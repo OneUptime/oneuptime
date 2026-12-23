@@ -42,7 +42,7 @@ pub(super) fn words_of_record(
     let map = match about {
         About::One(series) => placeable(opening, Some(series)),
         // The record of many series reads as one of the whole monitor.
-        About::Rest(_) => placeable(opening, None),
+        About::Rest(_) | About::AllSilent(_) => placeable(opening, None),
     };
     let title_map = title_storage_map(&opening.monitor.monitor_type, &map);
     let title = render_title(text("title"), &title_map).text;
@@ -57,7 +57,7 @@ pub(super) fn words_of_record(
     let description = markdown("description", &map);
     let has_notes = !text("remediationNotes").is_empty();
     let notes = has_notes.then(|| markdown("remediationNotes", &map));
-    let rest = match about {
+    let rollup = match about {
         About::One(series) => {
             let root_cause = Some(series.root_cause).filter(|cause| !cause.is_empty());
             return Some(RecordWords {
@@ -67,12 +67,20 @@ pub(super) fn words_of_record(
                 root_cause: root_cause.unwrap_or(opening.root_cause).to_string(),
             });
         }
-        About::Rest(rest) => rest,
+        About::Rest(series) => SeriesRollup {
+            kind,
+            series,
+            are_all_silent: false,
+        },
+        About::AllSilent(series) => SeriesRollup {
+            kind,
+            series,
+            are_all_silent: true,
+        },
     };
 
-    let rollup = SeriesRollup { kind, series: rest };
     // What a template says of one series only is said of the first of them.
-    let of_the_first = placeable(opening, rest.first());
+    let of_the_first = placeable(opening, rollup.series.first());
     let criteria_name = opening.criteria.get("name").and_then(Value::as_str);
     let names = [criteria_name, opening.monitor.name.as_deref()];
     Some(RecordWords {

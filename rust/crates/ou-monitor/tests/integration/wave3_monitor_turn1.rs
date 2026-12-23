@@ -495,6 +495,7 @@ impl TestClickHouse {
                         message Nullable(String),
                         fingerprint String,
                         sessionId String,
+                        duplicateOf String,
                         attributes Map(String, String),
                         attributeKeys Array(String),
                         retentionDate DateTime
@@ -1296,9 +1297,8 @@ async fn issue_14050_telemetry_exceptions_formulas_promql_queued_sweep_and_monit
                     "id": "step-promql-1",
                     "metricMonitor": {
                         "lastXSecondsOfMetrics": 300,
-                        "metricViewConfig": {
-                            "promQLQuery": r#"avg by (service) (avg_over_time(cpu_usage{env="prod"}[5m])) * 100"#
-                        }
+                        "queryLanguage": "PromQL",
+                        "promQLQuery": r#"avg by (service) (avg_over_time(cpu_usage{env="prod"}[5m])) * 100"#
                     },
                     "monitorCriteria": {
                         "_type": "MonitorCriteria",

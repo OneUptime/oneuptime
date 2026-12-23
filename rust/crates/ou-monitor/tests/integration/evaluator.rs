@@ -21,7 +21,9 @@ use ou_monitor::evaluator::{
     PgMonitorEvaluator, StatusChange, StatusWrite, PROBED_MONITOR_TYPES,
 };
 use ou_monitor::incoming_request::to_millisecond;
-use ou_monitor::maintenance_suppression::MAINTENANCE_SUPPRESSION_NAMESPACE;
+use ou_monitor::maintenance_suppression::{
+    load_resources_under_ongoing_maintenance, ResourceKeySet, MAINTENANCE_SUPPRESSION_NAMESPACE,
+};
 use ou_monitor::records::MonitorRecords;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1067,6 +1069,30 @@ async fn maintenance_suppression_silences_only_maintained_series_and_honors_gene
         ]
     });
 
+    // 0. While PostgreSQL does not say what is under maintenance, nothing opens: `web-01` would
+    //    page in the middle of its maintenance. The next check asks again.
+    for (name, readable) in [
+        (
+            r#""ScheduledMaintenanceHost""#,
+            r#""ScheduledMaintenanceHostAway""#,
+        ),
+        (
+            r#""ScheduledMaintenanceHostAway""#,
+            r#""ScheduledMaintenanceHost""#,
+        ),
+    ] {
+        let rename = format!("ALTER TABLE {name} RENAME TO {readable}");
+        sqlx::query(sqlx::AssertSqlSafe(rename))
+            .execute(&pool)
+            .await?;
+        if readable.contains("Away") {
+            let unread = eval
+                .evaluate_telemetry_response(monitor_id, Some("step-metrics"), &payload, now)
+                .await;
+            assert!(unread.is_err());
+        }
+    }
+
     // 1. While `web-01` is in `"Verifying"` maintenance, ONLY `web-02` opens an alert.
     let first = eval
         .evaluate_telemetry_response(monitor_id, Some("step-metrics"), &payload, now)
@@ -1132,6 +1158,93 @@ async fn maintenance_suppression_silences_only_maintained_series_and_honors_gene
             .and_then(Value::as_str),
         Some("web-01")
     );
+    Ok(())
+}
+
+/// An event on a zone of an OpenStack cloud is about the hosts that the inventory has in the zone,
+/// not about the whole cloud. Hosts that cannot be read are not hosts that nobody works on.
+#[tokio::test]
+async fn a_zone_under_maintenance_stands_for_its_hosts() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let project_id = Uuid::parse_str(PROJECT)?;
+    let [ongoing, event, cloud] = [(); 3].map(|()| Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState"
+           ("_id", "version", "projectId", "name", "slug", "color", "order", "isOngoingState", "isEndedState")
+           VALUES ($1, 1, $2, 'Ongoing', 'ongoing', '#0000ff', 2, true, false),
+                  ($3, 1, $2, 'Ended', 'ended', '#00ff00', 3, false, true)"#,
+    )
+    .bind(ongoing)
+    .bind(project_id)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloud" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'openstack-prod', 'openstack-prod')"#,
+    )
+    .bind(cloud)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for (host, zone) in [("compute-1", "az-1"), ("compute-2", "az-2")] {
+        sqlx::query(
+            r#"INSERT INTO "OpenStackResource" (
+                   "_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                   "hypervisorName", "regionName", "availabilityZone", "facts", "lastSeenAt"
+               ) VALUES ($1, 1, $2, $3, 'Hypervisor', $4, $4, $4, 'RegionOne', $5, '{}', now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(cloud)
+        .bind(host)
+        .bind(zone)
+        .execute(&pool)
+        .await?;
+    }
+    let part = json!({
+        "openStackCloudId": cloud,
+        "kind": "AvailabilityZone",
+        "name": "az-1",
+        "regionName": "RegionOne"
+    });
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+           ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId",
+            "startsAt", "endsAt", "openStackParts")
+           VALUES ($1, 1, $2, 'Zone upgrade', 'zone-upgrade', $3, now(), now() + interval '1 hour', $4)"#,
+    )
+    .bind(event)
+    .bind(project_id)
+    .bind(ongoing)
+    .bind(json!([part]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceOpenStackCloud" ("scheduledMaintenanceId", "openStackCloudId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(event)
+    .bind(cloud)
+    .execute(&pool)
+    .await?;
+
+    let maintained = load_resources_under_ongoing_maintenance(&pool, project_id).await?;
+    assert_eq!(maintained.open_stack_clouds, ResourceKeySet::default());
+    let clouds = maintained.open_stack_parts;
+    assert_eq!(clouds.len(), 1);
+    assert_eq!(clouds[0].cloud_name.as_deref(), Some("openstack-prod"));
+    assert_eq!(clouds[0].parts.len(), 1);
+    assert_eq!(clouds[0].parts[0].host_names, ["compute-1"]);
+
+    sqlx::query(r#"ALTER TABLE "OpenStackResource" RENAME TO "Away""#)
+        .execute(&pool)
+        .await?;
+    let unread = load_resources_under_ongoing_maintenance(&pool, project_id).await;
+    assert!(unread.is_err());
     Ok(())
 }
 

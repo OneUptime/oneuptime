@@ -381,6 +381,8 @@ async fn a_resource_that_stops_has_an_incident_that_names_it() -> TestResult {
         };
         let of_a_region = json!({ "region": "eu" });
         let nobody: &[&String] = &[];
+        // The record of many series has no labels of one.
+        let one_for_all = "-".to_string();
         for (config, condition, silent, case) in [
             (all(&metric), no_data(), &[&stopped][..], "has no data"),
             (
@@ -402,11 +404,11 @@ async fn a_resource_that_stops_has_an_incident_that_names_it() -> TestResult {
                 nobody,
                 "only those of a region: who is in it is not known",
             ),
-            // The only host of a project that is down leaves nothing at all to judge.
+            // Nothing at all arrives, and there is nothing to judge.
             (
                 all("sent.by.nobody"),
                 no_data(),
-                &[&reports, &stopped],
+                &[&one_for_all],
                 "all are silent",
             ),
         ] {
@@ -435,6 +437,78 @@ async fn a_resource_that_stops_has_an_incident_that_names_it() -> TestResult {
             .execute(&project.pool)
             .await?;
     }
+    Ok(())
+}
+
+/// A network that is down takes all of its hosts with it, and a server that was away for longer
+/// than the window finds nothing in it. Each host had an incident then, and each a page.
+#[tokio::test]
+async fn a_fleet_that_goes_silent_as_a_whole_has_one_incident() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let hosts = &FLEETS[0];
+    let names: Vec<String> = (1..=60).map(|number| format!("web-{number}")).collect();
+    for name in &names {
+        list(&project, hosts.listed_in, name, project.now, false).await?;
+    }
+    let report = |names: &[String], check: DateTime<Utc>| -> Vec<Value> {
+        let of_host = |name: &String| {
+            let gauge = json!({
+                "name": "cpu",
+                "metricPointType": "Gauge",
+                "value": 7.0,
+                "attributes": { hosts.key: name },
+            });
+            project.row(service, "time", check - ChronoDuration::seconds(90), gauge)
+        };
+        names.iter().map(of_host).collect()
+    };
+    let nothing = Vec::<Uuid>::new();
+    let config = hosts.averages("cpu", &[hosts.key], json!({}));
+    let monitor = project
+        .monitor(hosts.monitor_type, config, no_data())
+        .await?;
+
+    // One that stops while the others go on has an incident of its own.
+    let rows = report(&names[1..], project.now);
+    project.insert("MetricItemV3", &rows).await?;
+    let first = project.judge(monitor, project.now).await?.incidents_opened;
+    assert_eq!(first.len(), 1);
+
+    // Then the others stop too, all at once.
+    let dark = project.now + ChronoDuration::minutes(20);
+    let judged = project.judge(monitor, dark).await?;
+    let of_all = judged.incidents_opened;
+    assert_eq!(
+        (of_all.len(), judged.incidents_resolved),
+        (1, nothing.clone())
+    );
+    let (title, description, stands_for): (String, String, i32) = sqlx::query_as(
+        r#"SELECT "title", "description", jsonb_array_length("rolledUpSeriesFingerprints")
+           FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(of_all[0])
+    .fetch_one(&project.pool)
+    .await?;
+    assert_eq!(title, "Monitor down - 59 series");
+    assert!(description.contains("web-60"), "{description}");
+    assert_eq!(stands_for, 59);
+
+    // It is told once, and stays until the last of them is back.
+    let minutes_later = |minutes| dark + ChronoDuration::minutes(minutes);
+    let still_dark = project.judge(monitor, minutes_later(1)).await?;
+    assert_eq!(still_dark.incidents_opened, nothing);
+    let most = report(&names[..59], minutes_later(20));
+    project.insert("MetricItemV3", &most).await?;
+    let most_are_back = project.judge(monitor, minutes_later(20)).await?;
+    assert_eq!(most_are_back.incidents_opened, nothing);
+    assert_eq!(most_are_back.incidents_resolved, first);
+    let all = report(&names, minutes_later(40));
+    project.insert("MetricItemV3", &all).await?;
+    let all_are_back = project.judge(monitor, minutes_later(40)).await?;
+    assert_eq!(all_are_back.incidents_resolved, of_all);
     Ok(())
 }
 
