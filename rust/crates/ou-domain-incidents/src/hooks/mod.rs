@@ -55,6 +55,8 @@ pub use incident_roles::{
 };
 pub use incident_templates::unreadable_status_pages_message;
 pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
+#[cfg(test)]
+pub(crate) use lifecycle::TimelineStateLock;
 pub use lifecycle::STATE_CHANGED_BY_EPISODE;
 pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
 pub use oncall::{

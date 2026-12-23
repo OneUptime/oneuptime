@@ -13,7 +13,7 @@
 //! - Incident SLA lifecycle (`start_sla_for_incident`, `on_incident_state_changed_sla`,
 //!   `recalculate_sla_for_incident`).
 //! - Alert-to-incident rule engine (`evaluate_alert_incident_rules`) with wait scheduling,
-//!   cross-replica advisory-locked grouping into open incidents, and `PgService`-backed
+//!   grouping into open incidents under a lock of all servers, and `PgService`-backed
 //!   incident creation.
 //! - Unresolved reminder rule matcher and schedule refresher (`find_matching_reminder_rule`,
 //!   `refresh_reminder_schedule`, `refresh_open_records_for_reminder_rule`).
@@ -30,7 +30,7 @@ pub use sla_reminders::*;
 
 use crate::grouping::EpisodeGroupingKey;
 pub(super) use crate::pg::pg_failed;
-use crate::record_locks::{RecordLockGuard, RecordLocks};
+use crate::record_locks::{LockName, LockTimes, RecordLock};
 use crate::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus};
 use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, StateDefinition,
@@ -41,11 +41,8 @@ use ou_db_pg::{CreateBy, InteractionProps, PgService};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 /// Legacy never-match regex sentinel written by Node's `RuleCriteria.ts`.
@@ -149,141 +146,75 @@ pub struct LegacyRuleFilter {
     pub monitor_description_pattern: Option<String>,
 }
 
-/// Deterministic 64-bit advisory lock key derived from `namespace` and `key`.
-pub fn advisory_lock_key(namespace: &str, key: &str) -> i64 {
-    let mut hasher = Sha256::new();
-    hasher.update(namespace.as_bytes());
-    hasher.update(b":");
-    hasher.update(key.as_bytes());
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 8];
-    bytes.copy_from_slice(&digest[..8]);
-    i64::from_be_bytes(bytes)
+/// The lock on which episode a record is in, so that a project that allows one alone
+/// (`limitIncidentsToOneEpisode`, `limitAlertsToOneEpisode`) never gets it into two.
+pub(crate) fn record_grouping_lock(rec_table: &str, record_id: Uuid) -> LockName {
+    LockName::new("EpisodeRecordGrouping", format!("{rec_table}:{record_id}"))
 }
 
-/// Level-0 advisory lock key serializing concurrent grouping evaluations for a single record
-/// (protects `limitIncidentsToOneEpisode` / `limitAlertsToOneEpisode`).
-pub(crate) fn record_grouping_lock_key(rec_table: &str, record_id: Uuid) -> i64 {
-    advisory_lock_key(
-        "EpisodeRecordGrouping",
-        &format!("{rec_table}:{}", record_id.to_string().to_ascii_lowercase()),
-    )
-}
-
-/// Level-1 advisory lock key shared between episode grouping (`pg_grouping.rs`) and episode
-/// auto-resolution / inactivity resolution (`domain_jobs.rs`) for `(project, rule, groupingKey)`.
-pub(crate) fn episode_grouping_lock_key(
+/// The lock on a group of a grouping rule, so that two records of it never open an episode each:
+/// the one Node's grouping engines take.
+pub(crate) fn episode_grouping_lock(
+    ep_table: &str,
     project_id: Uuid,
     rule_id: Uuid,
     grouping_key: &str,
-) -> i64 {
-    advisory_lock_key(
-        "EpisodeGrouping",
-        &format!(
-            "{}:{}:{grouping_key}",
-            project_id.to_string().to_ascii_lowercase(),
-            rule_id.to_string().to_ascii_lowercase()
-        ),
-    )
+) -> LockName {
+    let namespace = if ep_table == "AlertEpisode" {
+        "AlertGroupingEngine.groupAlertWithRule"
+    } else {
+        "IncidentGroupingEngine.groupIncidentWithRule"
+    };
+    LockName::new(namespace, format!("{project_id}-{rule_id}-{grouping_key}"))
 }
 
-/// Level-2 advisory lock key shared between episode grouping (`pg_grouping.rs`) and episode
-/// auto-resolution / inactivity resolution (`domain_jobs.rs`) for a concrete episode row.
-pub(crate) fn episode_record_lock_key(ep_table: &str, ep_id: Uuid) -> i64 {
-    advisory_lock_key(ep_table, &ep_id.to_string().to_ascii_lowercase())
+/// The lock on an episode's members, so that none joins it while it is resolved: Node's
+/// `EpisodeMembershipLock`.
+pub(crate) fn episode_membership_lock(ep_table: &str, ep_id: Uuid) -> LockName {
+    LockName::new(format!("{ep_table}.membership"), ep_id.to_string())
 }
 
-static ADVISORY_RECORD_LOCKS: LazyLock<RecordLocks<i64>> = LazyLock::new(RecordLocks::new);
+/// How long a rule's work waits for another server's, and lasts once that server died: Node's
+/// `EPISODE_MEMBERSHIP_LOCK_ACQUIRE_TIMEOUT_MS` and `EPISODE_MEMBERSHIP_LOCK_TIMEOUT_MS`.
+const RULE_LOCK: LockTimes = LockTimes {
+    lasts: std::time::Duration::from_secs(30),
+    wait: std::time::Duration::from_secs(60),
+};
 
-/// On small pools (`3..8` max connections), bounds outer advisory-lock transactions to one at
-/// a time in-process so inner `PgService` queries and `TimelineStateLock` hooks never starve.
-static SMALL_POOL_OUTER_ADVISORY_GATE: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(1)));
-
-/// Cross-replica PostgreSQL advisory lock guard combining in-process serialization (preventing
-/// concurrent bursts on the same key from consuming multiple pool connections) with a held
-/// `pg_advisory_xact_lock` transaction (automatically rolled back on drop or `.release().await`).
-///
-/// Callers must pass keys in strict hierarchical order to prevent deadlocks across modules:
-/// - Episode grouping & auto-resolve: Level 0 (`record_grouping_lock_key`) -> Level 1
-///   (`episode_grouping_lock_key`) -> Level 2 (`episode_record_lock_key`).
-/// - Alert-to-incident rules: Level 1 (`AlertIncidentRuleGrouping`) -> Level 2 (`AlertIncidentRuleAlert`).
-#[derive(Debug)]
-pub(crate) struct AdvisoryLockGuard {
-    pg_tx: Option<Transaction<'static, Postgres>>,
-    _pool_gate: Option<OwnedSemaphorePermit>,
-    _local: Vec<RecordLockGuard<'static, i64>>,
-    keys: Vec<i64>,
+/// The locks a rule's work holds on what it puts together, taken one after the other and let go
+/// of at once. They are always taken in this order, so that no two wait for each other:
+/// - an episode's: the record ([`record_grouping_lock`]), its group ([`episode_grouping_lock`]),
+///   the episode ([`episode_membership_lock`]);
+/// - an incident declared from alerts: the group (`AlertIncidentRuleGrouping`), the alert
+///   (`AlertIncidentRuleAlert`).
+#[derive(Debug, Default)]
+pub(crate) struct RuleLocks {
+    names: Vec<LockName>,
+    held: Vec<RecordLock>,
 }
 
-impl AdvisoryLockGuard {
-    /// Acquires in-process and cross-replica PostgreSQL advisory locks for `keys` in order.
-    pub(crate) async fn acquire(pool: &PgPool, keys: &[i64]) -> Result<Self, sqlx::Error> {
-        let mut ordered = Vec::with_capacity(keys.len());
-        for &key in keys {
-            if !ordered.contains(&key) {
-                ordered.push(key);
-            }
+impl RuleLocks {
+    /// Waits for each of `names`, in their order.
+    pub(crate) async fn take(names: impl IntoIterator<Item = LockName>) -> Self {
+        let mut locks = Self::default();
+        for name in names {
+            locks.take_more(name).await;
         }
-        let mut local = Vec::with_capacity(ordered.len());
-        for &key in &ordered {
-            local.push(ADVISORY_RECORD_LOCKS.lock(key).await);
-        }
-
-        let max_conns = pool.options().get_max_connections();
-        let (pool_gate, pg_tx) = if max_conns >= 3 {
-            let gate = if max_conns < 8 {
-                Some(
-                    Arc::clone(&SMALL_POOL_OUTER_ADVISORY_GATE)
-                        .acquire_owned()
-                        .await
-                        .map_err(|err| sqlx::Error::Protocol(err.to_string()))?,
-                )
-            } else {
-                None
-            };
-            let mut tx = pool.begin().await?;
-            for &key in &ordered {
-                sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                    .bind(key)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            (gate, Some(tx))
-        } else {
-            (None, None)
-        };
-
-        Ok(Self {
-            pg_tx,
-            _pool_gate: pool_gate,
-            _local: local,
-            keys: ordered,
-        })
+        locks
     }
 
-    /// Acquires an additional higher-level advisory lock on this already-held guard.
-    pub(crate) async fn acquire_more(&mut self, key: i64) -> Result<(), sqlx::Error> {
-        if self.keys.contains(&key) {
-            return Ok(());
+    /// Waits for one more, unless it is held already.
+    pub(crate) async fn take_more(&mut self, name: LockName) {
+        if !self.names.contains(&name) {
+            self.names.push(name.clone());
+            self.held.push(RecordLock::take(name, RULE_LOCK).await);
         }
-        self._local.push(ADVISORY_RECORD_LOCKS.lock(key).await);
-        if let Some(tx) = self.pg_tx.as_mut() {
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(key)
-                .execute(&mut **tx)
-                .await?;
-        }
-        self.keys.push(key);
-        Ok(())
     }
 
-    /// Explicitly rolls back the advisory lock transaction before dropping local guards.
+    /// Lets go of them all, the last taken first.
     pub(crate) async fn release(mut self) {
-        if let Some(tx) = self.pg_tx.take() {
-            if let Err(err) = tx.rollback().await {
-                tracing::warn!(error = %err, "Failed rolling back advisory lock transaction");
-            }
+        while let Some(lock) = self.held.pop() {
+            lock.release().await;
         }
     }
 }

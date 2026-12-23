@@ -12,7 +12,7 @@ use crate::state::StateDefinition;
 /// - Node-compatible grouping keys (omitting absent dimensions, separate record/monitor labels,
 ///   connected services, affected resource, series fingerprint fallback to monitor, private-title
 ///   HMAC) plus backward-compatible matching of legacy keys;
-/// - cross-replica PostgreSQL advisory locking (`pg_advisory_xact_lock`);
+/// - the locks of what it puts together, among all servers ([`RuleLocks`]);
 /// - single-episode holding check (`findHoldingEpisodeId`);
 /// - disabled time window (`enableTimeWindow = false`) matching open episodes regardless of age;
 /// - DB-backed waiting buffer via `groupingWaitKey` when `minimumCount > 1`;
@@ -84,24 +84,21 @@ pub async fn group_record_in_postgres_with_grouping_options(
 ) -> Result<(GroupingOutcome, bool), DomainError> {
     let meta = PgEpisodeMeta::for_kind(kind);
 
-    // 1. Acquire Level-0 per-record advisory lock before checking single-episode holding so
-    //    concurrent grouping of the same record cannot violate `limit*ToOneEpisode`.
-    let mut lock_guard =
-        AdvisoryLockGuard::acquire(pool, &[record_grouping_lock_key(meta.rec_table, record_id)])
-            .await
-            .map_err(pg_err("grouping"))?;
+    // 1. The record's lock before checking single-episode holding, so concurrent grouping of the
+    //    same record cannot violate `limit*ToOneEpisode`.
+    let mut locks = RuleLocks::take([record_grouping_lock(meta.rec_table, record_id)]).await;
 
     if let Some(holding) =
         find_holding_episode_if_limited(pool, meta, project_id, record_id).await?
     {
-        lock_guard.release().await;
+        locks.release().await;
         return Ok((holding, false));
     }
 
     // 2. Load enabled rules with all criteria, flags, templates, and join-table relations.
     let rules = load_pg_grouping_rules(pool, kind, project_id).await?;
     if rules.is_empty() {
-        lock_guard.release().await;
+        locks.release().await;
         return Ok((GroupingOutcome::NoRuleMatched, false));
     }
 
@@ -111,12 +108,12 @@ pub async fn group_record_in_postgres_with_grouping_options(
         EpisodeKind::Alert => RuleRecordKind::Alert,
     };
     let Some(subject) = load_rule_subject(pool, rule_kind, project_id, record_id).await? else {
-        lock_guard.release().await;
+        locks.release().await;
         return Ok((GroupingOutcome::NoRuleMatched, false));
     };
     let Some(rec_extra) = load_pg_record_grouping_extra(pool, kind, project_id, record_id).await?
     else {
-        lock_guard.release().await;
+        locks.release().await;
         return Ok((GroupingOutcome::NoRuleMatched, false));
     };
 
@@ -129,7 +126,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         }
     }
     let Some(rule) = matched else {
-        lock_guard.release().await;
+        locks.release().await;
         return Ok((GroupingOutcome::NoRuleMatched, false));
     };
 
@@ -162,20 +159,23 @@ pub async fn group_record_in_postgres_with_grouping_options(
     let states = load_state_definitions(pool, meta.state_table, project_id).await?;
     let now = Utc::now();
 
-    // 6. Escalate lock hierarchy: Level 1 (canonical grouping key), then Level 2 (candidate
-    //    episode IDs) so grouping strictly serializes with `domain_jobs` auto-resolution.
-    lock_guard
-        .acquire_more(episode_grouping_lock_key(project_id, rule.id, &lock_key))
-        .await
-        .map_err(pg_err("grouping"))?;
+    // 6. The group's lock (its canonical key), then the candidate episodes', so grouping waits
+    //    for `domain_jobs` auto-resolution, and it for grouping.
+    locks
+        .take_more(episode_grouping_lock(
+            meta.ep_table,
+            project_id,
+            rule.id,
+            &lock_key,
+        ))
+        .await;
 
     for candidate_ep_id in
         peek_candidate_episode_ids(pool, meta, project_id, rule.id, &match_keys).await?
     {
-        lock_guard
-            .acquire_more(episode_record_lock_key(meta.ep_table, candidate_ep_id))
-            .await
-            .map_err(pg_err("grouping"))?;
+        locks
+            .take_more(episode_membership_lock(meta.ep_table, candidate_ep_id))
+            .await;
     }
 
     let mut tx = pool.begin().await.map_err(pg_err("grouping"))?;
@@ -185,7 +185,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         find_holding_episode_if_limited_in_tx(&mut tx, meta, project_id, record_id).await?
     {
         let _ = tx.rollback().await;
-        lock_guard.release().await;
+        locks.release().await;
         return Ok((holding, false));
     }
 
@@ -225,7 +225,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         )
         .await?;
         tx.commit().await.map_err(pg_err("grouping"))?;
-        lock_guard.release().await;
+        locks.release().await;
         announce_members(service, pool, meta, project_id, ep_id, &added).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         let suppress = rule.suppress_alert_notifications && !added.is_empty();
@@ -244,7 +244,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         let outcome =
             handle_cannot_open_episode_in_tx(&mut tx, meta, record_id, rule, &raw_node_key).await?;
         tx.commit().await.map_err(pg_err("grouping"))?;
-        lock_guard.release().await;
+        locks.release().await;
         return Ok((outcome, false));
     }
 
@@ -286,7 +286,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
             )
             .await;
         }
-        lock_guard.release().await;
+        locks.release().await;
         announce_members(service, pool, meta, project_id, ep_id, &added).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
         let suppress = rule.suppress_alert_notifications && !added.is_empty();
@@ -318,7 +318,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
     let batch = match waiting {
         PgWaitingBufferResult::Waiting(outcome) => {
             tx.commit().await.map_err(pg_err("grouping"))?;
-            lock_guard.release().await;
+            locks.release().await;
             // Never suppress individual paging/notifications while an alert waits in the
             // grouping buffer (`AlertGroupingEngineService.ts:1084-1100`, `A4-T2-02`).
             return Ok((outcome, false));
@@ -346,7 +346,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
     .await?;
 
     tx.commit().await.map_err(pg_err("grouping"))?;
-    lock_guard.release().await;
+    locks.release().await;
 
     // As Node's create of the episode: its first state, the rule's Episode Owners, its entry, its
     // label, owner and on-call rules and its follow-up job, through its hooks; then its records.

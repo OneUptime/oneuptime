@@ -119,17 +119,9 @@ pub async fn evaluate_alert_incident_rules(
 
     // Serialize concurrent alerts matching the same grouping key (and concurrent evaluations of
     // this alert) across replicas, holding the lock across the PgService incident/link write.
-    let mut lock_keys = Vec::with_capacity(2);
-    if let Some(ref lk) = lock_key {
-        lock_keys.push(advisory_lock_key("AlertIncidentRuleGrouping", lk));
-    }
-    lock_keys.push(advisory_lock_key(
-        "AlertIncidentRuleAlert",
-        &alert_id.to_string().to_ascii_lowercase(),
-    ));
-    let lock_guard = AdvisoryLockGuard::acquire(pool, &lock_keys)
-        .await
-        .map_err(|e| pg_failed("AlertIncidentRule.lock", e))?;
+    let group = lock_key.map(|key| LockName::new("AlertIncidentRuleGrouping", key));
+    let alert_lock = LockName::new("AlertIncidentRuleAlert", alert_id.to_string());
+    let locks = RuleLocks::take(group.into_iter().chain([alert_lock])).await;
 
     // Re-check link status under lock.
     if is_alert_linked_to_incident(
@@ -141,7 +133,7 @@ pub async fn evaluate_alert_incident_rules(
     .await?
     {
         clear_next_incident_rule_check(pool, alert_id).await?;
-        lock_guard.release().await;
+        locks.release().await;
         return Ok(AlertIncidentRuleResult::AlreadyLinked);
     }
 
@@ -161,7 +153,7 @@ pub async fn evaluate_alert_incident_rules(
         )
         .await?
         {
-            lock_guard.release().await;
+            locks.release().await;
             return Ok(AlertIncidentRuleResult::LinkedToExistingIncident(
                 existing_inc_id,
             ));
@@ -183,7 +175,7 @@ pub async fn evaluate_alert_incident_rules(
         },
     )
     .await;
-    lock_guard.release().await;
+    locks.release().await;
     result
 }
 
