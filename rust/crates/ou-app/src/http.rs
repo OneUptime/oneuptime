@@ -18,6 +18,7 @@ use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use ou_base_api::model_named_with_capitals;
 use ou_config::{AppConfig, EnvSource};
 use ou_frontend_host::ingress::{resolve_request_id, HEADER_X_REQUEST_ID};
 use ou_security::http_guards::{
@@ -746,6 +747,13 @@ fn is_kebab_route_segment(segment: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// Whether `path` is in lower case but names a model whose routes are not.
+fn names_a_model_with_capitals(path: &str) -> bool {
+    path.strip_prefix("/api/")
+        .and_then(|rest| rest.split('/').next())
+        .is_some_and(|name| model_named_with_capitals(name).is_some())
+}
+
 fn normalize_static_case(path: &str) -> Option<String> {
     let rest = path.strip_prefix('/')?;
     if rest.is_empty() {
@@ -763,20 +771,24 @@ fn normalize_static_case(path: &str) -> Option<String> {
     }
 
     // Generic `/api/<model>[/<action> | /<id>/<action>]`: lowercase only the static
-    // `/api`, kebab-case model/feature segment, and known CRUD action keywords,
-    // preserving IDs and any deeper tokens verbatim.
+    // `/api`, kebab-case model/feature segment (as its routes are written), and known
+    // CRUD action keywords, preserving IDs and any deeper tokens verbatim.
     if segments[0].eq_ignore_ascii_case("api") {
         let mut out = String::with_capacity(path.len());
         out.push_str("/api");
         for (idx, &seg) in segments.iter().enumerate().skip(1) {
             out.push('/');
-            let lowercase_seg = (idx == 1 && is_kebab_route_segment(seg))
-                || (idx == 2
-                    && segments.len() == 3
-                    && matches!(
-                        seg.to_ascii_lowercase().as_str(),
-                        "get-list" | "count" | "count-by-group" | "record-ownership"
-                    ))
+            if idx == 1 && is_kebab_route_segment(seg) {
+                let lower = seg.to_ascii_lowercase();
+                out.push_str(model_named_with_capitals(&lower).unwrap_or(&lower));
+                continue;
+            }
+            let lowercase_seg = (idx == 2
+                && segments.len() == 3
+                && matches!(
+                    seg.to_ascii_lowercase().as_str(),
+                    "get-list" | "count" | "count-by-group" | "record-ownership"
+                ))
                 || (idx == 3
                     && segments.len() == 4
                     && matches!(
@@ -813,7 +825,10 @@ pub fn normalize_path(path: &str) -> Cow<'_, str> {
         path
     };
 
-    if trimmed.bytes().any(|b| b.is_ascii_uppercase()) || trimmed.contains("pusherservice") {
+    if trimmed.bytes().any(|b| b.is_ascii_uppercase())
+        || trimmed.contains("pusherservice")
+        || names_a_model_with_capitals(trimmed)
+    {
         return normalize_static_case(trimmed).map_or(Cow::Borrowed(trimmed), Cow::Owned);
     }
 
@@ -1097,6 +1112,22 @@ mod tests {
             normalize_path("/API/Monitor/550e8400-e29b-41d4-a716-446655440000/Update-Item/"),
             "/api/monitor/550e8400-e29b-41d4-a716-446655440000/update-item"
         );
+        // A model whose routes are named with capitals is found however its path is written.
+        for written in [
+            "/api/onCallDutyPolicy-owner-user",
+            "/api/oncalldutypolicy-owner-user",
+            "/API/ONCALLDUTYPOLICY-OWNER-USER",
+        ] {
+            assert_eq!(normalize_path(written), "/api/onCallDutyPolicy-owner-user");
+            assert_eq!(
+                normalize_path(&format!("{written}/Get-List")),
+                "/api/onCallDutyPolicy-owner-user/get-list"
+            );
+            assert_eq!(
+                normalize_path(&format!("{written}/AbC-1/get-item")),
+                "/api/onCallDutyPolicy-owner-user/AbC-1/get-item"
+            );
+        }
         assert_eq!(
             normalize_path("/Telemetry/Pyroscope/push.v1.pusherservice/push/"),
             "/telemetry/pyroscope/push.v1.PusherService/Push"
