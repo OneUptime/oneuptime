@@ -597,7 +597,7 @@ fn every_route() -> Vec<Route> {
         post_route(
             format!("/api/openstack-project-notice/preview/{NOTICE}"),
             json!({}),
-            false,
+            true,
         ),
         post_route(
             format!("/api/openstack-project-notice/turn-on/{NOTICE}"),
