@@ -441,10 +441,14 @@ async fn user_routes_smtp_test_server_test_and_phone_numbers_end_to_end() -> Tes
         .with_pg_stores(pool.clone(), Arc::clone(&service), None),
     );
 
-    // 1A) GET /smtp-config/aws-role-setup (owner ok, viewer forbidden, and unconfigured principal)
+    // 1A) GET /smtp-config/aws-role-setup (owner ok, normalized to :root principal, viewer forbidden)
     let r_aws = get_with_headers(&app, "/smtp-config/aws-role-setup", &owner_refs).await?;
     assert_eq!(r_aws.status, StatusCode::OK);
-    assert!(r_aws.text().contains("111122223333"));
+    let aws_json = r_aws.json()?;
+    assert_eq!(
+        aws_json["trustedPrincipalArn"],
+        "arn:aws:iam::111122223333:root"
+    );
     assert_eq!(
         get_with_headers(&app, "/smtp-config/aws-role-setup", &viewer_refs)
             .await?

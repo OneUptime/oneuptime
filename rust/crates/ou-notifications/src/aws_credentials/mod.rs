@@ -577,6 +577,11 @@ impl AwsDefaultCredentialChain {
         self.options.env.read(name)
     }
 
+    /// Reads an environment variable from this chain's configured environment (`Process` or `Given`).
+    pub fn read_env(&self, name: &str) -> String {
+        self.env(name)
+    }
+
     fn now(&self) -> DateTime<Utc> {
         (self.options.now)()
     }

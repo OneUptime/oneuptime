@@ -40,7 +40,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
-use crate::aws_sts::AwsStsClient;
+use crate::aws_sts::{AmazonSesRoleAssumeInput, AwsStsClient, AMAZON_SES_ROLE_NO_SERVER_IDENTITY};
 use crate::blocked_projects::{refusal, BlockedProjectCache};
 use crate::credentials_checks::{CredentialsCheckOutcome, SERVER_CREDENTIALS_CHECK_TIMEOUT};
 use crate::email::{
@@ -73,7 +73,6 @@ use crate::email_templates::{
     record_link, render_email, EmailBranding, EmailEnvelope, EmailRenderError, EmailRenderSettings,
 };
 use crate::handlebars::is_js_space;
-use crate::router::user_routes::aws_ses_external_id_for_project;
 use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
 
 /// Maximum concurrent SMTP connections per mail server configuration (matches Node's
@@ -155,9 +154,8 @@ pub const AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE: &str =
     "Amazon SES needs a Role ARN and a Region to sign in with an IAM role.";
 
 /// What an Amazon SES config that signs in with a project's IAM role is refused with when the
-/// server has no AWS credentials of its own to assume the role with.
-pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str =
-    "Amazon SES cannot sign in with an IAM role on this server yet. Sign in with an access key instead.";
+/// server has no AWS credentials of its own to assume the role with (`AMAZON_SES_ROLE_SIGN_IN_WORDS.noServerIdentity`).
+pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str = AMAZON_SES_ROLE_NO_SERVER_IDENTITY;
 
 /// An email to send: Node's `EmailMessage` (`Common/Types/Email/EmailMessage.ts`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -265,6 +263,16 @@ pub trait MailTransports: Send + Sync + fmt::Debug {
         timeout: Option<Duration>,
     ) -> Result<Box<dyn MailTransport>, EmailSendError>;
 
+    /// Like [`Self::transport`], but checks any project IAM role trust policy afresh
+    /// (bypassing cached sessions and verdicts, used by `POST /smtp-config/test`).
+    async fn transport_checking_afresh(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        self.transport(server, timeout).await
+    }
+
     /// The server's own SendGrid (`SendGridMailProvider` with its `SendGridConfig`).
     fn server_sendgrid(&self, config: &SendGridConfig) -> Box<dyn MailTransport>;
 }
@@ -303,6 +311,8 @@ impl ProviderMailTransports {
     /// The mail services at their own addresses: OAuth tokens cached in `cache`, and a
     /// project's SMTP server reached only as `egress` allows.
     pub fn new(cache: Arc<dyn CacheBackend>, egress: EgressPolicy) -> Self {
+        let mut aws_sts = AwsStsClient::default();
+        aws_sts.set_role_check_cache(Arc::clone(&cache));
         Self {
             api: HttpMailApi::default(),
             oauth: SmtpOAuthService::new(cache),
@@ -314,7 +324,7 @@ impl ProviderMailTransports {
             resend_origin: RESEND_ORIGIN.to_string(),
             mailgun_origin: None,
             amazon_ses_origin: None,
-            aws_sts: AwsStsClient::default(),
+            aws_sts,
             smtp_pools: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -463,11 +473,12 @@ impl ProviderMailTransports {
 
     /// The Amazon SES transport for `server` (`AmazonSesMailProvider.send`'s sign-in):
     /// supports static access keys, the server's own IAM role (`AMAZON_SES_SERVER_IAM_ROLE`),
-    /// and cross-account project IAM role assumption via AWS STS `AssumeRole` (`#14452` F3).
+    /// and cross-account project IAM role assumption via AWS STS `AssumeRole` (`#14452` F3, `#10405`).
     async fn amazon_ses(
         &self,
         server: &EmailServer,
         timeout: Option<Duration>,
+        checks_afresh: bool,
     ) -> Result<AmazonSesTransport, EmailSendError> {
         let trimmed = |value: &Option<String>| {
             value
@@ -509,22 +520,23 @@ impl ProviderMailTransports {
         let role_arn = trimmed(&server.aws_role_arn);
         if !role_arn.is_empty() {
             let role_project_id = trimmed(&server.aws_role_project_id);
-            let complete = server.id.is_some() && !role_project_id.is_empty() && !region.is_empty();
+            let config_id = server.id.as_deref().map(str::trim).unwrap_or_default();
+            let complete =
+                !config_id.is_empty() && !role_project_id.is_empty() && !region.is_empty();
             if !complete {
                 return refused(AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE);
             }
-            let external_id = aws_ses_external_id_for_project(&role_project_id);
             let creds = self
                 .aws_sts
-                .assume_role(&role_arn, Some(&external_id), &region)
+                .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
+                    project_id: &role_project_id,
+                    config_id,
+                    role_arn: &role_arn,
+                    region: &region,
+                    checks_afresh,
+                })
                 .await
-                .map_err(|err| {
-                    if err.starts_with(crate::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE) {
-                        EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
-                    } else {
-                        EmailSendError::BadData(err)
-                    }
-                })?;
+                .map_err(|err| EmailSendError::BadData(err.message))?;
             return Ok(AmazonSesTransport {
                 region,
                 access_key_id: creds.access_key_id,
@@ -543,14 +555,12 @@ impl ProviderMailTransports {
             api: self.api_for(timeout),
         })
     }
-}
 
-#[async_trait]
-impl MailTransports for ProviderMailTransports {
-    async fn transport(
+    async fn transport_with_mode(
         &self,
         server: &EmailServer,
         timeout: Option<Duration>,
+        checks_afresh: bool,
     ) -> Result<Box<dyn MailTransport>, EmailSendError> {
         let key = server.api_key.clone().unwrap_or_default();
         let api = self.api_for(timeout);
@@ -575,7 +585,9 @@ impl MailTransports for ProviderMailTransports {
                     api,
                 })
             }
-            MailTransportType::AmazonSes => Box::new(self.amazon_ses(server, timeout).await?),
+            MailTransportType::AmazonSes => {
+                Box::new(self.amazon_ses(server, timeout, checks_afresh).await?)
+            }
             MailTransportType::Mailgun => {
                 let region = server.mailgun_region.unwrap_or_default();
                 Box::new(MailgunTransport {
@@ -613,6 +625,25 @@ impl MailTransports for ProviderMailTransports {
                 })
             }
         })
+    }
+}
+
+#[async_trait]
+impl MailTransports for ProviderMailTransports {
+    async fn transport(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        self.transport_with_mode(server, timeout, false).await
+    }
+
+    async fn transport_checking_afresh(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        self.transport_with_mode(server, timeout, true).await
     }
 
     fn server_sendgrid(&self, config: &SendGridConfig) -> Box<dyn MailTransport> {
@@ -831,7 +862,10 @@ impl MailService {
             timeout: Some(SERVER_CREDENTIALS_CHECK_TIMEOUT),
             ..EmailSendOptions::default()
         };
-        match self.sender(read, email_server_type(read), &options).await {
+        match self
+            .sender(read, email_server_type(read), &options, false)
+            .await
+        {
             Ok(sender) => sender.transport.check_credentials().await,
             Err(EmailSendError::BadData(words)) => Some(CredentialsCheckOutcome::unchecked(words)),
             Err(err) => {
@@ -851,6 +885,25 @@ impl MailService {
         email: &OutgoingEmail,
         options: &EmailSendOptions,
     ) -> Result<(), EmailSendError> {
+        self.send_with_mode(email, options, false).await
+    }
+
+    /// Like [`Self::send`], but probes any project Amazon SES IAM role afresh (used by
+    /// `POST /smtp-config/test` so a newly fixed or broken trust policy takes effect immediately).
+    pub async fn send_checking_role_afresh(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        self.send_with_mode(email, options, true).await
+    }
+
+    async fn send_with_mode(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        checks_afresh: bool,
+    ) -> Result<(), EmailSendError> {
         if let Some(reason) = refusal(
             &self.blocked_projects,
             self.store.as_ref(),
@@ -867,7 +920,7 @@ impl MailService {
             );
             return Err(EmailSendError::ProjectBlocked(reason));
         }
-        self.deliver(email, options).await
+        self.deliver_with_mode(email, options, checks_afresh).await
     }
 
     /// Sends `email` as the Mail API's `MailService.send` sends it, and keeps what Node
@@ -877,6 +930,15 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        self.deliver_with_mode(email, options, false).await
+    }
+
+    async fn deliver_with_mode(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        checks_afresh: bool,
     ) -> Result<(), EmailSendError> {
         // How it went, for OneUptime Health > Delivery (`measureDispatch`): a mail server
         // the caller handed over is a project's own.
@@ -888,7 +950,9 @@ impl MailService {
             } else {
                 DeliveryConfig::Server
             });
-        let delivered = self.deliver_measured(email, options, &mut dispatch).await;
+        let delivered = self
+            .deliver_measured(email, options, checks_afresh, &mut dispatch)
+            .await;
         if let Err(error) = &delivered {
             dispatch.set_failure_reason(email_failure_reason(error));
         }
@@ -901,6 +965,7 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+        checks_afresh: bool,
         dispatch: &mut DeliveryDispatch,
     ) -> Result<(), EmailSendError> {
         if !is_valid_email_address(&email.to_email) {
@@ -930,6 +995,7 @@ impl MailService {
             .attempt(
                 email,
                 options,
+                checks_afresh,
                 &mut email_log,
                 &mut server_log_subject,
                 dispatch,
@@ -1062,6 +1128,7 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+        checks_afresh: bool,
         email_log: &mut Option<EmailLogRow>,
         server_log_subject: &mut String,
         dispatch: &mut DeliveryDispatch,
@@ -1081,7 +1148,9 @@ impl MailService {
         if options.email_server.is_none() && server_type == Some(EmailServerType::Sendgrid) {
             dispatch.set_provider(DeliveryProvider::SendGrid);
         }
-        let sender = self.sender(&read, server_type, options).await?;
+        let sender = self
+            .sender(&read, server_type, options, checks_afresh)
+            .await?;
         dispatch.set_provider(sender.provider);
         if let Some(row) = email_log.as_mut() {
             row.from_email = Some(sender.from_email.clone());
@@ -1165,6 +1234,7 @@ impl MailService {
         read: &ServerEmailSettingsRead,
         server_type: Option<EmailServerType>,
         options: &EmailSendOptions,
+        checks_afresh: bool,
     ) -> Result<Sender, EmailSendError> {
         let not_set_up = || EmailSendError::BadData(SERVER_EMAIL_NOT_SET_UP_MESSAGE.to_string());
         let admin = self.admin_dashboard_url.as_str();
@@ -1206,7 +1276,13 @@ impl MailService {
             }
         };
         Ok(Sender {
-            transport: self.transports.transport(&server, options.timeout).await?,
+            transport: if checks_afresh {
+                self.transports
+                    .transport_checking_afresh(&server, options.timeout)
+                    .await?
+            } else {
+                self.transports.transport(&server, options.timeout).await?
+            },
             provider: server.transport_type.delivery_provider(),
             from_email: server.from_email,
             from_name: server.from_name,
