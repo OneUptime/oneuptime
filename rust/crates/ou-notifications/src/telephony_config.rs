@@ -7,7 +7,7 @@
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -181,30 +181,17 @@ impl ServerTelephonyConfig {
         Some((gw.url.clone(), gw.secret.clone()))
     }
 
-    /// Collects candidate webhook/signing secrets from server-level alternative provider configs
-    /// matching `kind`.
-    pub fn collect_alt_provider_secrets(&self, kind: TelephonyProviderKind) -> Vec<String> {
-        let mut out = Vec::new();
-        for cfg in [
-            self.sms_alt_provider.as_ref(),
-            self.call_alt_provider.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if cfg.kind != kind {
-                continue;
-            }
-            if !cfg.api_key.is_empty() && !out.contains(&cfg.api_key) {
-                out.push(cfg.api_key.clone());
-            }
-            if let Some(sec) = cfg.api_secret.as_deref().filter(|s| !s.is_empty()) {
-                if !out.iter().any(|x| x == sec) {
-                    out.push(sec.to_owned());
-                }
-            }
-        }
-        out
+    /// What the webhooks of `kind` about the messages this server sends on its own account (its
+    /// calls, when `is_call`) are checked with. None when that channel is another provider's, or
+    /// has no such secret.
+    pub fn webhook_secret(&self, kind: TelephonyProviderKind, is_call: bool) -> Option<&str> {
+        let channel = if is_call {
+            &self.call_alt_provider
+        } else {
+            &self.sms_alt_provider
+        };
+        let config = channel.as_ref().filter(|config| config.kind == kind)?;
+        config.webhook_secret.as_deref()
     }
 }
 
@@ -272,21 +259,31 @@ fn pg_row_str(row: &PgRow, col: &str) -> Option<String> {
 
 /// Loads [`ServerTelephonyConfig`] from environment first, falling back to `GlobalConfig`
 /// via [`PgService`] (which automatically decrypts every encrypted `GlobalConfig` column).
+/// When `GlobalConfig` cannot be read, what the environment says is all there is to send with.
 pub async fn load_server_telephony_config_via_service(
     service: &PgService,
     get_env: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> ServerTelephonyConfig {
+    read_server_telephony_config(service, get_env)
+        .await
+        .unwrap_or_else(|_| load_env_telephony_portion(get_env))
+}
+
+/// [`load_server_telephony_config_via_service`], with an error when `GlobalConfig` cannot be read.
+pub(crate) async fn read_server_telephony_config(
+    service: &PgService,
+    get_env: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<ServerTelephonyConfig, DbError> {
     let mut cfg = load_env_telephony_portion(get_env);
 
     let Some(table) = find_table("GlobalConfig") else {
-        return cfg;
+        return Ok(cfg);
     };
-    let row = match service
+    let Some(row) = service
         .find_one_by_id(table, GLOBAL_CONFIG_ID, None, &InteractionProps::root())
-        .await
-    {
-        Ok(Some(row)) => row,
-        _ => return cfg,
+        .await?
+    else {
+        return Ok(cfg);
     };
 
     if cfg.twilio.is_none() {
@@ -386,7 +383,7 @@ pub async fn load_server_telephony_config_via_service(
             .unwrap_or(false),
     };
 
-    cfg
+    Ok(cfg)
 }
 
 /// Loads [`ServerTelephonyConfig`] from environment first, else `GlobalConfig` via raw `PgPool`

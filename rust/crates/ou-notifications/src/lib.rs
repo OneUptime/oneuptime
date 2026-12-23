@@ -34,7 +34,9 @@ pub mod node_url;
 pub mod notification_records;
 pub mod on_call_answers;
 pub mod operator_slack;
+mod phone_number_providers;
 pub mod playbook_approval;
+mod policy_phone_numbers;
 pub mod project_messaging;
 pub mod public_note_approval;
 pub mod push_support;
@@ -68,6 +70,7 @@ pub mod webhook_address;
 pub mod whatsapp_setup;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
+pub(crate) mod white_label_gate;
 pub mod workspace_app_health;
 pub mod workspace_app_outcomes;
 pub mod workspace_app_recorder;
@@ -176,3 +179,4 @@ pub use whatsapp_store::{
     PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved, WhatsAppStatusStore,
     WhatsAppStatusStoreError, WhatsAppStatusTransition,
 };
+pub use white_label_gate::set_white_label_gate;

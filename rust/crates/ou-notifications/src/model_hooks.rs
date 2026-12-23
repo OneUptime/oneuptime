@@ -19,13 +19,12 @@ use ou_db_pg::{
 };
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::aws_sts::is_valid_aws_iam_role_arn;
-use crate::telephony_config::load_server_telephony_config_via_service;
+use crate::policy_phone_numbers::PolicyNumbers;
 use crate::video_calls::{VideoCallCreateHooks, ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE};
-use crate::voice_sms::TwilioClient;
 
 /// The table of the links between a OneUptime user and their Slack or Microsoft Teams
 /// account (`WorkspaceUserAuthToken`).
@@ -107,174 +106,20 @@ fn generate_six_digit_code() -> String {
     num.to_string()
 }
 
-/// Best-effort releases rented Twilio phone numbers attached to an `IncomingCallPolicy`
-/// (both child `IncomingCallPolicyPhoneNumber` rows and legacy `callProviderPhoneNumberId`),
-/// then soft-deletes the child rows (`#14454` Finding 6).
-pub async fn release_twilio_numbers_for_policy(
-    pool: &PgPool,
-    service: &PgService,
-    policy_id: Uuid,
-) -> Result<(), DbError> {
-    // Load policy legacy fields and all active child phone number rows.
-    let policy_row = sqlx::query(
-        r#"
-        SELECT "projectCallSMSConfigId", "callProviderPhoneNumberId"
-        FROM "IncomingCallPolicy"
-        WHERE "_id" = $1 AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(policy_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let child_rows = sqlx::query(
-        r#"
-        SELECT "_id", "projectCallSMSConfigId", "callProviderPhoneNumberId"
-        FROM "IncomingCallPolicyPhoneNumber"
-        WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(policy_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let server_cfg =
-        load_server_telephony_config_via_service(service, &|k| std::env::var(k).ok()).await;
-
-    let mut to_release: Vec<(Option<Uuid>, String)> = Vec::new();
-    for row in &child_rows {
-        let cfg_id: Option<Uuid> = row.get("projectCallSMSConfigId");
-        if let Some(sid) = row
-            .get::<Option<String>, _>("callProviderPhoneNumberId")
-            .filter(|s| !s.trim().is_empty())
-        {
-            to_release.push((cfg_id, sid));
-        }
-    }
-    if let Some(prow) = &policy_row {
-        let cfg_id: Option<Uuid> = prow.get("projectCallSMSConfigId");
-        if let Some(sid) = prow
-            .get::<Option<String>, _>("callProviderPhoneNumberId")
-            .filter(|s| !s.trim().is_empty())
-        {
-            if !to_release.iter().any(|(_, existing)| existing == &sid) {
-                to_release.push((cfg_id, sid));
-            }
-        }
-    }
-
-    for (cfg_id, phone_sid) in to_release {
-        if let Some(client) =
-            resolve_twilio_client_for_release(service, cfg_id, Some(&server_cfg)).await
-        {
-            if let Err(err) = client.release_number(&phone_sid).await {
-                tracing::warn!(
-                    policy_id = %policy_id,
-                    phone_sid = %phone_sid,
-                    error = %err,
-                    "Best-effort Twilio phone number release failed during policy deletion"
-                );
-            }
-        }
-    }
-
-    // Soft-delete child IncomingCallPolicyPhoneNumber rows so numbers are no longer marked attached.
-    sqlx::query(
-        r#"
-        UPDATE "IncomingCallPolicyPhoneNumber"
-        SET "deletedAt" = NOW(), "updatedAt" = NOW()
-        WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(policy_id)
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    Ok(())
-}
-
-/// Releases every rented Twilio phone number referencing a `ProjectCallSMSConfig` before
-/// that config is deleted (`#14454` Finding 6).
+/// Releases every phone number of a call and SMS configuration that is about to be deleted, with
+/// that configuration's own credentials, and takes them out of their policies
+/// (`ProjectCallSMSConfigService.onBeforeDelete`). One that cannot be released has to stop the
+/// delete: with the credentials gone, the number would be paid for with nobody to release it.
+///
+/// The numbers are read and written through `service`, whose pool `_pool` is.
 pub async fn release_twilio_numbers_for_call_sms_config(
-    pool: &PgPool,
+    _pool: &PgPool,
     service: &PgService,
     config_id: Uuid,
 ) -> Result<(), DbError> {
-    let server_cfg =
-        load_server_telephony_config_via_service(service, &|k| std::env::var(k).ok()).await;
-    let client =
-        resolve_twilio_client_for_release(service, Some(config_id), Some(&server_cfg)).await;
-
-    let child_rows = sqlx::query(
-        r#"
-        SELECT "_id", "callProviderPhoneNumberId"
-        FROM "IncomingCallPolicyPhoneNumber"
-        WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(config_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    if let Some(tw) = client.as_ref() {
-        for row in &child_rows {
-            if let Some(sid) = row
-                .get::<Option<String>, _>("callProviderPhoneNumberId")
-                .filter(|s| !s.trim().is_empty())
-            {
-                if let Err(err) = tw.release_number(&sid).await {
-                    tracing::warn!(
-                        error = %err,
-                        config_id = %config_id,
-                        provider_sid = %sid,
-                        "Failed to release Twilio phone number while deleting ProjectCallSMSConfig"
-                    );
-                }
-            }
-        }
-    }
-
-    sqlx::query(
-        r#"
-        UPDATE "IncomingCallPolicyPhoneNumber"
-        SET "deletedAt" = NOW(), "updatedAt" = NOW()
-        WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(config_id)
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    Ok(())
-}
-
-async fn resolve_twilio_client_for_release(
-    service: &PgService,
-    config_id: Option<Uuid>,
-    server_cfg: Option<&crate::telephony_config::ServerTelephonyConfig>,
-) -> Option<TwilioClient> {
-    if let (Some(cid), Some(table)) = (config_id, find_table("ProjectCallSMSConfig")) {
-        if let Ok(Some(row)) = service
-            .find_one_by_id(table, cid, None, &InteractionProps::root())
-            .await
-        {
-            let sid = non_empty_field_str(&row, "twilioAccountSID");
-            let tok = non_empty_field_str(&row, "twilioAuthToken");
-            let from =
-                non_empty_field_str(&row, "twilioPrimaryPhoneNumber").unwrap_or("+10000000000");
-            if let (Some(s), Some(t)) = (sid, tok) {
-                return Some(TwilioClient::new(s, t, from, None));
-            }
-        }
-    }
-    server_cfg
-        .and_then(|c| c.twilio_credentials(true))
-        .map(|(sid, tok, from)| TwilioClient::new(sid, tok, from, None))
+    PolicyNumbers::new(service)
+        .release_all_of_account(config_id, None)
+        .await
 }
 
 /// The hooks of `WorkspaceUserAuthToken` (`WorkspaceUserAuthTokenService`): only the
@@ -426,13 +271,13 @@ impl ModelHooks for IncomingCallPolicyHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        if let Some(pool) = ctx.service.primary_pool() {
-            for row in rows {
-                if let Some(id_str) = non_empty_field_str(&row, "_id") {
-                    if let Ok(policy_id) = Uuid::try_parse(id_str) {
-                        release_twilio_numbers_for_policy(pool, ctx.service, policy_id).await?;
-                    }
-                }
+        // Its numbers go back to their provider first: with the policy gone, nothing would say
+        // which they are, and they would be paid for on.
+        let numbers = PolicyNumbers::new(ctx.service);
+        for row in rows {
+            let id = non_empty_field_str(&row, "_id").and_then(|id| Uuid::try_parse(id).ok());
+            if let Some(policy_id) = id {
+                numbers.release_all_of_policy(policy_id, None).await?;
             }
         }
         Ok(OnDelete::new(delete_by))
@@ -1362,61 +1207,6 @@ mod model_hooks_unit_tests {
             .await;
         assert!(err_wug.is_err_and(|e| e.to_string().contains("Workspace Group ID is required")));
 
-        // Seed Project + ProjectCallSMSConfig + IncomingCallPolicy + IncomingCallPolicyPhoneNumber and call release_twilio_numbers_for_policy
-        let project_id = Uuid::new_v4();
-        let cfg_id = Uuid::new_v4();
-        let policy_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'MH Proj', $2, NOW(), NOW(), 1)"#,
-        )
-        .bind(project_id)
-        .bind(format!("mh-{}", project_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "ProjectCallSMSConfig"
-               ("_id", "projectId", "name", "slug", "providerType", "usedFor",
-                "isProjectDefault", "isProjectDefaultForCalls", "isProjectDefaultForSms", "failingNoticeSentToOwners",
-                "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'Cfg', $3, 'Twilio', 'Calls and SMS', FALSE, FALSE, FALSE, FALSE, NOW(), NOW(), 1)"#,
-        )
-        .bind(cfg_id)
-        .bind(project_id)
-        .bind(format!("cfg-{}", cfg_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "IncomingCallPolicy"
-               ("_id", "projectId", "name", "slug", "callProviderPhoneNumberId", "projectCallSMSConfigId", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'Pol', $3, 'PN_LEGACY_1', $4, NOW(), NOW(), 1)"#,
-        )
-        .bind(policy_id)
-        .bind(project_id)
-        .bind(format!("pol-{}", policy_id.simple()))
-        .bind(cfg_id)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
-               ("_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId", "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, '+15550001111', 'PN_CHILD_1', NOW(), NOW(), 1)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(policy_id)
-        .bind(cfg_id)
-        .execute(&pool)
-        .await?;
-        release_twilio_numbers_for_policy(&pool, &service, policy_id).await?;
-        let remaining_children: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber" WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(policy_id)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(remaining_children, 0);
-
         // Non-integer repeatPolicyIfNoOneAnswersTimes rejected cleanly
         let mut non_int_icp = Map::new();
         non_int_icp.insert(
@@ -1435,27 +1225,6 @@ mod model_hooks_unit_tests {
             .await;
         assert!(non_int_err
             .is_err_and(|e| e.to_string().contains("must be an integer between 1 and 5")));
-
-        // Seed another IncomingCallPolicyPhoneNumber and call release_twilio_numbers_for_call_sms_config
-        sqlx::query(
-            r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
-               ("_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId", "phoneNumber", "callProviderPhoneNumberId", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, '+15550002222', 'PN_CHILD_2', NOW(), NOW(), 1)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(policy_id)
-        .bind(cfg_id)
-        .execute(&pool)
-        .await?;
-        release_twilio_numbers_for_call_sms_config(&pool, &service, cfg_id).await?;
-        let remaining_for_cfg: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber" WHERE "projectCallSMSConfigId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(cfg_id)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(remaining_for_cfg, 0);
 
         Ok(())
     }

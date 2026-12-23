@@ -10,7 +10,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -24,6 +23,7 @@ use crate::sending_health::{ProjectSendingOutcome, ServerSendingOutcome};
 use crate::telegram_updates::TelegramVerificationOutcome;
 use crate::telephony_config::ServerTelephonyConfig;
 use crate::twilio_numbers::TwilioNumbers;
+use crate::voice_sms::TelephonyProviderKind;
 
 /// A project's saved `ProjectCallSMSConfig` row read as root for sending or webhook verification.
 #[derive(Debug, Clone)]
@@ -37,6 +37,21 @@ pub struct ProjectCallSmsConfigRecord {
     pub twilio_call_voice: Option<String>,
     pub provider_config: Option<Value>,
     pub provider_secrets: Option<String>,
+}
+
+/// The configuration a row of `ProjectCallSMSConfig` holds, read with its secrets.
+pub(crate) fn call_sms_config_of(row: &PgRow) -> Option<ProjectCallSmsConfigRecord> {
+    Some(ProjectCallSmsConfigRecord {
+        id: pg_string_field(row, "_id")?,
+        project_id: pg_string_field(row, "projectId")?,
+        provider_type: pg_string_field(row, "providerType"),
+        twilio_account_sid: pg_string_field(row, "twilioAccountSID"),
+        twilio_auth_token: pg_string_field(row, "twilioAuthToken"),
+        twilio_primary_phone_number: pg_string_field(row, "twilioPrimaryPhoneNumber"),
+        twilio_call_voice: pg_string_field(row, "twilioCallVoice"),
+        provider_config: row.get("providerConfig").cloned().filter(|v| !v.is_null()),
+        provider_secrets: pg_string_field(row, "providerSecrets"),
+    })
 }
 
 /// A project's call and SMS configuration being tested, with the numbers a test may go out from.
@@ -211,75 +226,6 @@ pub struct UserPushDeviceRecord {
     pub device_type: String,
 }
 
-/// Incoming call policy ownership & Twilio configuration fields for `/phone-number/*`.
-#[derive(Debug, Clone)]
-pub struct PolicyPhoneOwnerRecord {
-    pub id: String,
-    pub project_id: String,
-    pub project_call_sms_config_id: Option<String>,
-    pub routing_phone_number: Option<String>,
-    pub call_provider_phone_number_id: Option<String>,
-}
-
-/// A child `IncomingCallPolicyPhoneNumber` row for `/phone-number/{assign-existing,purchase,release}`.
-#[derive(Debug, Clone)]
-pub struct PolicyPhoneNumberRow {
-    pub id: String,
-    pub project_id: String,
-    pub incoming_call_policy_id: String,
-    pub project_call_sms_config_id: Option<String>,
-    pub phone_number: String,
-    pub call_provider_phone_number_id: Option<String>,
-}
-
-/// Summary of a status page and its subscriber counts for `/subscriber-notification-preview/*`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewStatusPageRecord {
-    pub status_page_id: String,
-    pub name: String,
-    pub send_subscriber_notifications: bool,
-    pub show_incidents_on_status_page: bool,
-    pub smtp_config_id: Option<String>,
-    pub logo_file_id: Option<String>,
-    pub footer_text: Option<String>,
-    pub email_subscribers: u64,
-    pub sms_subscribers: u64,
-    pub webhook_subscribers: u64,
-    pub slack_subscribers: u64,
-    pub microsoft_teams_subscribers: u64,
-    pub custom_template_name: Option<String>,
-    pub custom_template_subject: Option<String>,
-    pub custom_template_body: Option<String>,
-}
-
-/// Caller-scoped result of resolving status pages for `/subscriber-notification-preview/*`.
-#[derive(Debug, Clone, Default)]
-pub struct PreviewStatusPagesResult {
-    /// Matching status pages in the project that the caller is permitted to read.
-    pub readable_pages: Vec<PreviewStatusPageRecord>,
-    /// Count of matching status pages that would notify subscribers (`showIncidentsOnStatusPage`
-    /// and `sendSubscriberNotifications` both true) which the caller is NOT permitted to read
-    /// (`audience.hiddenStatusPageCount`).
-    pub hidden_notifying_page_count: u64,
-    /// Whether ANY matching status page in the project (readable or hidden) shows incidents,
-    /// used to distinguish `NotificationsOff` vs `NoStatusPages` without leaking hidden page names.
-    pub any_page_shows_incidents: bool,
-}
-
-/// Incident metadata loaded for `IncidentPublicNoteCreated` subscriber preview.
-#[derive(Debug, Clone)]
-pub struct PreviewIncidentRecord {
-    pub id: String,
-    pub project_id: String,
-    pub title: String,
-    pub description: String,
-    pub is_private: bool,
-    pub is_visible_on_status_page: bool,
-    pub monitor_ids: Vec<String>,
-    pub status_page_ids: Vec<String>,
-}
-
 /// Saved `WorkspaceProjectAuthToken` record for a project's Slack or Microsoft Teams workspace.
 #[derive(Debug, Clone)]
 pub struct WorkspaceAuthTokenRecord {
@@ -336,19 +282,6 @@ pub enum EmailDeliveryEventKind {
     Delivered,
     Bounced,
     Spam,
-}
-
-/// Parameters for attaching a phone number row to an `IncomingCallPolicy`.
-#[derive(Debug, Clone)]
-pub struct AttachPolicyPhoneNumber<'a> {
-    pub project_id: &'a str,
-    pub policy_id: &'a str,
-    pub config_id: &'a str,
-    pub phone_number: &'a str,
-    pub provider_phone_number_id: &'a str,
-    pub country_code: Option<&'a str>,
-    pub area_code: Option<&'a str>,
-    pub actor_user_id: Option<&'a str>,
 }
 
 /// Unified store trait backing non-email notification router handlers.
@@ -487,43 +420,6 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         user_id: &str,
     ) -> Result<Vec<UserPushDeviceRecord>, DbError>;
 
-    async fn find_incoming_call_policy(
-        &self,
-        policy_id: &str,
-    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError>;
-
-    async fn is_phone_number_attached(&self, phone_number: &str) -> Result<bool, DbError>;
-
-    async fn attach_policy_phone_number(
-        &self,
-        params: &AttachPolicyPhoneNumber<'_>,
-    ) -> Result<String, DbError>;
-
-    async fn list_policy_phone_numbers(
-        &self,
-        policy_id: &str,
-    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError>;
-
-    async fn delete_policy_phone_number(&self, row_id: &str) -> Result<(), DbError>;
-
-    async fn clear_legacy_policy_phone_number(&self, policy_id: &str) -> Result<(), DbError>;
-
-    async fn find_preview_incident(
-        &self,
-        project_id: &str,
-        incident_id: &str,
-        caller_props: &InteractionProps,
-    ) -> Result<Option<PreviewIncidentRecord>, DbError>;
-
-    async fn list_preview_status_pages(
-        &self,
-        project_id: &str,
-        monitor_ids: &[String],
-        status_page_ids: &[String],
-        event_type: &str,
-        caller_props: &InteractionProps,
-    ) -> Result<PreviewStatusPagesResult, DbError>;
-
     /// Loads the server-wide decrypted `GlobalConfig.telegramBotToken`, if configured.
     async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {
         Ok(None)
@@ -623,6 +519,18 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
     /// Loads unified server telephony configuration (env overrides then `GlobalConfig`).
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
         Ok(ServerTelephonyConfig::default())
+    }
+
+    /// What the webhooks of `provider` about the messages the server sends on its own account
+    /// (its calls, when `is_call`) are checked with ([`ServerTelephonyConfig::webhook_secret`]).
+    /// An error when the server's settings cannot be read, which is not the same as none.
+    async fn server_webhook_secret(
+        &self,
+        provider: TelephonyProviderKind,
+        is_call: bool,
+    ) -> Result<Option<String>, DbError> {
+        let config = self.load_server_telephony_config().await?;
+        Ok(config.webhook_secret(provider, is_call).map(str::to_owned))
     }
 
     /// Loads `GlobalConfig` Telegram settings (decrypted) per request.
@@ -847,7 +755,7 @@ pub(super) fn no_call_sms_config_table() -> DbError {
     DbError::Database("ProjectCallSMSConfig table missing".to_owned())
 }
 
-pub(super) fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
+pub(crate) fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
     let val = row.get(key)?;
     if val.is_null() {
         return None;
@@ -897,7 +805,7 @@ pub(super) fn parse_opt_uuid(raw: Option<&String>) -> Option<Uuid> {
     raw.and_then(|s| Uuid::try_parse(s.trim()).ok())
 }
 
-mod pg_previews_and_events;
+mod pg_events;
 mod pg_store;
 
 #[cfg(test)]

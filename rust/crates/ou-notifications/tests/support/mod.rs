@@ -7,12 +7,14 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::routing::any;
 use axum::Router;
+use ou_http_kit::testing::TestCa;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
+use tokio_rustls::TlsAcceptor;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -216,4 +218,63 @@ pub async fn hang_up_server() -> std::io::Result<(String, Arc<AtomicUsize>)> {
         }
     });
     Ok((format!("http://{addr}"), connections))
+}
+
+/// Where `bytes` holds `needle` first.
+fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// An HTTPS server on 127.0.0.1 presenting a certificate `ca` signed for `names`, answering
+/// every request it reads in full 200: its base URL, and how many it took.
+pub async fn https_server(
+    ca: &TestCa,
+    names: &[&str],
+) -> Result<(String, Arc<AtomicUsize>), Box<dyn std::error::Error + Send + Sync>> {
+    let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(names)?));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("https://127.0.0.1:{}", listener.local_addr()?.port());
+    let taken = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&taken);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (acceptor, counted) = (acceptor.clone(), Arc::clone(&counted));
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(socket).await else {
+                    return;
+                };
+                let mut read = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                // The request's head, then as much body as it says it has.
+                loop {
+                    let Ok(count) = stream.read(&mut chunk).await else {
+                        return;
+                    };
+                    if count == 0 {
+                        return;
+                    }
+                    read.extend_from_slice(&chunk[..count]);
+                    let Some(end) = find(&read, b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&read[..end]).to_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if read.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                counted.fetch_add(1, Ordering::SeqCst);
+                let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = stream.write_all(answer).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    Ok((base, taken))
 }

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
@@ -39,6 +39,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 use url::Url;
 use uuid::Uuid;
 
@@ -73,16 +74,22 @@ use crate::email_settings::{js_text, js_truthy, posted_email_server, posts_email
 use crate::email_store::EmailStore;
 use crate::email_templates::{
     record_link, render_email, EmailBranding, EmailEnvelope, EmailRenderError, EmailRenderSettings,
+    RenderedEmail,
 };
-use crate::handlebars::is_js_space;
+use crate::handlebars::{escape_html, is_js_space};
 use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
 
 /// Maximum concurrent SMTP connections per mail server configuration (matches Node's
 /// nodemailer pool `maxConnections = 100`, `#14452` Finding 6).
 const MAX_SMTP_CONCURRENT_CONNECTIONS: usize = 100;
 
-/// How long Enterprise branding loaded from `GlobalConfig` is cached in memory.
-const BRANDING_CACHE_TTL: Duration = Duration::from_secs(60);
+/// How long the name, logo and support address saved in `GlobalConfig` are kept before they are
+/// read again (`WHITE_LABEL_SETTINGS_CACHE_TTL_IN_MS`).
+const BRANDING_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// How soon they are read again after a read that failed
+/// (`WHITE_LABEL_SETTINGS_RETRY_AFTER_FAILURE_IN_MS`).
+const BRANDING_RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
 /// Concurrency-pooled wrapper around [`SmtpTransport`] enforcing bounded parallel
 /// SMTP sessions per `(host, port, username)` config key (`#14452` Finding 6).
@@ -676,12 +683,15 @@ struct Sender {
     is_server_settings: bool,
 }
 
+/// What `GlobalConfig` said of the installation's name, logo and support address, and what the
+/// license allowed when it was read.
 #[derive(Debug, Clone)]
 struct CachedBranding {
-    fetched_at: Instant,
+    read_again_at: Instant,
     branding: Option<EmailBranding>,
     support_email: Option<String>,
     help_and_support_active: bool,
+    white_label_active: bool,
 }
 
 /// The template the server's test email is rendered with (`SMTPTest.hbs`).
@@ -796,46 +806,90 @@ impl MailService {
         }
     }
 
+    /// What an email is rendered with now: this server's kind, and the name, logo and support
+    /// address saved in the Admin Dashboard, as far as the license allows them.
+    ///
+    /// The license is asked for every email, before anything read earlier is used, so one that
+    /// lapses or is renewed counts from the next email on. It is the only way branding gets
+    /// into an email: a `branding` in the settings this service was made with is not used.
     async fn effective_render_settings(&self) -> EmailRenderSettings {
-        if self.render_settings.branding.is_some() {
-            return self.render_settings.clone();
-        }
-        let help_active = self.store.is_help_and_support_active();
-        if let Some(cached) = self.branding_cache.lock().clone() {
-            if cached.fetched_at.elapsed() < BRANDING_CACHE_TTL
-                && cached.help_and_support_active == help_active
-            {
-                return EmailRenderSettings {
-                    branding: cached.branding,
-                    server_support_email: self
-                        .render_settings
-                        .server_support_email
-                        .clone()
-                        .or(cached.support_email),
-                    ..self.render_settings.clone()
-                };
+        let help_and_support_active = self.store.is_help_and_support_active();
+        let white_label_active = self.store.is_white_label_active();
+        let cached = self.branding_cache.lock().clone();
+        let current = match cached.filter(|cached| {
+            cached.help_and_support_active == help_and_support_active
+                && cached.white_label_active == white_label_active
+                && Instant::now() < cached.read_again_at
+        }) {
+            Some(current) => current,
+            None => {
+                self.read_branding(help_and_support_active, white_label_active)
+                    .await
             }
-        }
-        let loaded = self.store.saved_email_branding().await.ok().flatten();
-        let (branding, support_email) = match loaded {
-            Some((b, s)) => (Some(b), s),
-            None => (None, None),
         };
-        *self.branding_cache.lock() = Some(CachedBranding {
-            fetched_at: Instant::now(),
-            branding: branding.clone(),
-            support_email: support_email.clone(),
-            help_and_support_active: help_active,
-        });
         EmailRenderSettings {
-            branding,
+            branding: current.branding,
             server_support_email: self
                 .render_settings
                 .server_support_email
                 .clone()
-                .or(support_email),
+                .or(current.support_email),
             ..self.render_settings.clone()
         }
+    }
+
+    /// Reads the saved name, logo and support address, and keeps them for the next emails.
+    ///
+    /// When they cannot be read, what was read before stays - what the license still allows of
+    /// it - and they are read again soon: a database that is away for a moment does not change
+    /// the name the installation's emails go by (`WhiteLabelProvider`).
+    async fn read_branding(
+        &self,
+        help_and_support_active: bool,
+        white_label_active: bool,
+    ) -> CachedBranding {
+        let (branding, support_email, kept_for) = match self.store.saved_email_branding().await {
+            Ok(saved) => {
+                let (branding, support_email) = saved.unzip();
+                (branding, support_email.flatten(), BRANDING_CACHE_TTL)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "Could not read the branding settings; emails keep what was read earlier until they can be read"
+                );
+                let (branding, support_email) = self
+                    .branding_cache
+                    .lock()
+                    .clone()
+                    .map(|earlier| (earlier.branding, earlier.support_email))
+                    .unzip();
+                (
+                    branding.flatten().filter(|_| white_label_active),
+                    support_email.flatten().filter(|_| help_and_support_active),
+                    BRANDING_RETRY_AFTER_FAILURE,
+                )
+            }
+        };
+        let read = CachedBranding {
+            read_again_at: Instant::now() + kept_for,
+            branding,
+            support_email,
+            help_and_support_active,
+            white_label_active,
+        };
+        *self.branding_cache.lock() = Some(read.clone());
+        read
+    }
+
+    /// `envelope` as this service would send it, without sending it (`MailService.render`): what
+    /// a preview shows.
+    pub async fn render(
+        &self,
+        envelope: &EmailEnvelope,
+    ) -> Result<RenderedEmail, EmailRenderError> {
+        let render_settings = self.effective_render_settings().await;
+        render_email(envelope, &render_settings, true)
     }
 
     /// The server's own email settings, read as a send reads them: the `GLOBAL_EMAIL_`
@@ -1247,20 +1301,13 @@ impl MailService {
         });
 
         let expected_origin = origin_of_url(&self.admin_dashboard_url);
-        let brand_logo_url = render_settings
-            .branding
-            .as_ref()
-            .and_then(|b| b.email_logo_url.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
         let mut resolved: HashMap<String, CarriedLogo> = HashMap::new();
         for address in &web_addresses {
             if resolved.len() >= MAX_CARRIED_LOGOS_PER_EMAIL {
                 break;
             }
             if let Some(logo) = self
-                .read_carried_logo(address, expected_origin.as_deref(), brand_logo_url)
+                .read_carried_logo(address, expected_origin.as_deref())
                 .await
             {
                 resolved.insert(address.clone(), logo);
@@ -1268,40 +1315,38 @@ impl MailService {
         }
 
         let carried = EmailCarriedLogos::carry(html, |address| resolved.get(address).cloned());
+        let mut html = carried.html;
         let mut logos = carried.logos;
 
-        // 2. If `brandLogoUrl` is already an inline `data:` URI (e.g. `GlobalConfig.brandingLogo`),
-        //    include it in `carried_logos` so `EmailSize::attach_within_limit` attaches it first
-        //    and never evicts it under the 3 MiB budget.
-        if let Some(inline_brand_logo) = brand_logo_url.and_then(inline_brand_carried_logo) {
-            if carried.html.contains(&inline_brand_logo.data_uri)
-                && !logos
-                    .iter()
-                    .any(|kept| kept.data_uri == inline_brand_logo.data_uri)
+        // 2. The installation's own logo is in the header as the image itself, escaped as every
+        //    variable is (a `=` at its end is `&#x3D;`). Written as it is and among the carried
+        //    logos, `EmailSize::attach_within_limit` attaches it, and never leaves it out.
+        let brand_logo = render_settings
+            .branding
+            .as_ref()
+            .and_then(|branding| branding.email_logo_url.as_deref())
+            .and_then(inline_brand_carried_logo);
+        if let Some(brand_logo) = brand_logo {
+            let as_escaped = escape_html(&brand_logo.data_uri);
+            html = EmailInlineImages::replace_image_sources(&html, |source| {
+                (source == as_escaped).then(|| brand_logo.data_uri.clone())
+            });
+            if !logos
+                .iter()
+                .any(|kept| kept.data_uri == brand_logo.data_uri)
             {
-                logos.push(inline_brand_logo);
+                logos.push(brand_logo);
             }
         }
 
-        (carried.html, logos)
+        (html, logos)
     }
 
     async fn read_carried_logo(
         &self,
         address: &str,
         expected_origin: Option<&str>,
-        brand_logo_url: Option<&str>,
     ) -> Option<CarriedLogo> {
-        if let Some(expected_brand_url) = brand_logo_url {
-            if address == expected_brand_url {
-                if let Ok(Some(bytes)) = self.store.product_logo_bytes().await {
-                    if let Some(carried) = to_carried_logo(&bytes, "logo") {
-                        return Some(carried);
-                    }
-                }
-            }
-        }
-
         if let Some(status_page_id) = status_page_id_from_logo_address(address, expected_origin) {
             if let Ok(Some(bytes)) = self.store.status_page_logo_bytes(&status_page_id).await {
                 return to_carried_logo(&bytes, "status-page-logo");
@@ -1753,6 +1798,8 @@ mod email_service_unit_tests {
     };
     use crate::email_store::EmailStore;
     use crate::notification_records::NotificationRecords;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
     use ou_db_pg::{DbError, PgRow};
 
     #[derive(Debug)]
@@ -1928,13 +1975,10 @@ mod email_service_unit_tests {
             ) -> Result<Option<Vec<u8>>, DbError> {
                 Ok((status_page_id == self.page_id).then(|| PNG_1X1.to_vec()))
             }
-            async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
-                Ok(Some(PNG_1X1.to_vec()))
-            }
         }
 
         let page_id = Uuid::new_v4().to_string();
-        let brand_url = "https://status.example.test/api/product-branding/logo".to_owned();
+        let brand_url = format!("data:image/png;base64,{}", STANDARD.encode(PNG_1X1));
         let sp_url = format!("https://status.example.test/status-page-api/logo/{page_id}");
         let evil_url = format!("https://evil.example.test/status-page-api/logo/{page_id}");
 
@@ -1969,7 +2013,7 @@ mod email_service_unit_tests {
         // the foreign-origin URL must NOT be carried.
         assert!(
             !prepared.html.contains(&brand_url),
-            "product logo URL should be replaced by cid"
+            "the product logo should be replaced by cid"
         );
         assert!(
             !prepared.html.contains(&sp_url),

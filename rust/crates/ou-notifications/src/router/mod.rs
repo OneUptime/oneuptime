@@ -100,12 +100,10 @@ pub use push_relay::{
     RELAY_RATE_LIMITER_MAX_ENTRIES, RELAY_RATE_LIMIT_PER_ADDRESS,
 };
 pub use stores::{
-    AttachPolicyPhoneNumber, CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind,
-    GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog,
-    NotificationDataStore, PgNotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord,
-    PreviewIncidentRecord, PreviewStatusPageRecord, PreviewStatusPagesResult,
-    ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
-    WorkspaceAuthTokenRecord,
+    CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, GlobalTelegramConfig,
+    GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
+    PgNotificationDataStore, ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord,
+    UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
 pub use twilio_callbacks::{
     TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
@@ -169,7 +167,8 @@ pub struct NotificationRouterState {
     /// `TwilioCallbackHealth`). Without it, a callback signed with any of the candidate auth
     /// tokens is accepted, and nothing is counted.
     pub twilio_status_callback_checks: Option<Arc<dyn TwilioStatusCallbackChecks>>,
-    /// Optional Twilio REST API base URL override for project configs in tests.
+    /// The address that stands in for a provider's own when it is asked with a project's account,
+    /// in tests: Twilio's, and for the phone numbers of incoming calls every provider's.
     pub twilio_api_base_url_override: Option<String>,
     pub keypad_signing_secret: String,
     /// Pluggable on-call keypad press handler (`#13925`).
@@ -379,12 +378,7 @@ impl NotificationRouterState {
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
-            alternative_dispatcher:
-                Arc::new(
-                    AlternativeTelephonyDispatcher::new().with_ssrf_policy(
-                        crate::custom_channel::webhook_ssrf_policy_from_process_env(),
-                    ),
-                ),
+            alternative_dispatcher: Arc::new(AlternativeTelephonyDispatcher::new()),
             alt_callback_secrets: alt_callbacks::AltProviderCallbackSecrets::default(),
             telegram_client: None,
             telegram_bot_token: None,
@@ -853,10 +847,6 @@ fn core_notification_routes(
         .route(
             "/phone-number/release/{incoming_call_policy_id}/{incoming_call_policy_phone_number_id}",
             delete(user_routes::handle_phone_number_release_by_policy_and_number),
-        )
-        .route(
-            "/phone-number/release",
-            post(user_routes::handle_phone_number_release_post),
         )
         .route(
             "/subscriber-notification-preview/preview",

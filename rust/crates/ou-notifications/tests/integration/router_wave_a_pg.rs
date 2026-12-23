@@ -7,7 +7,7 @@
 //! - `router::user_routes::phone_numbers` (validation, RBAC, config/server Twilio fallbacks,
 //!   already-attached refusal, purchase DB-error rollback calling Twilio DELETE, legacy number
 //!   release ok & error, POST body release, internal release errors)
-//! - `router::user_routes::subscriber_preview` & `router::stores::pg_previews_and_events`
+//! - `router::user_routes::subscriber_preview` & `router::stores::pg_events`
 //!   (all validation errors, all `nothingSentReason` branches, `StatusPageResource` monitor lookup,
 //!   user contact / verification / mail service errors, keypad digit pass-on SQL & `OnCallAnswers`
 //!   relay, Telegram verification invalid/already-claimed)
@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{any, delete, get};
+use axum::routing::any;
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -47,14 +47,13 @@ use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient};
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::project_messaging::ProjectSendChecks;
 use ou_notifications::router::stores::{
-    AttachPolicyPhoneNumber, CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog,
-    NotificationDataStore, PgNotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord,
-    PreviewIncidentRecord, PreviewStatusPagesResult, ProjectCallSmsConfigRecord,
-    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
+    CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
+    PgNotificationDataStore, ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord,
+    UserPushDeviceRecord,
 };
 use ou_notifications::router::{AuthResolverSessions, NotificationRouterState};
 use ou_notifications::telephony_config::{ServerGatewayConfig, ServerTelephonyConfig};
-use ou_notifications::voice_sms::{AlternativeTelephonyDispatcher, TwilioClient};
+use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -62,8 +61,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::router_support::{
-    assert_unexplained, delete_with_headers, get_with_headers, post_json, post_json_with_headers,
-    router, send, TestResult,
+    get_with_headers, post_json, post_json_with_headers, router, send, TestResult,
 };
 
 type HeaderSet = Vec<(String, String)>;
@@ -684,51 +682,6 @@ impl NotificationDataStore for GatewayOnlyStore {
             device_name: "Phone".to_owned(),
         }])
     }
-    async fn find_incoming_call_policy(
-        &self,
-        _: &str,
-    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
-        Ok(None)
-    }
-    async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
-        Ok(false)
-    }
-    async fn attach_policy_phone_number(
-        &self,
-        _: &AttachPolicyPhoneNumber<'_>,
-    ) -> Result<String, DbError> {
-        Err(DbError::Database("simulated persist failure".to_owned()))
-    }
-    async fn list_policy_phone_numbers(
-        &self,
-        _: &str,
-    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
-        Ok(Vec::new())
-    }
-    async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-        Ok(())
-    }
-    async fn find_preview_incident(
-        &self,
-        _: &str,
-        _: &str,
-        _: &ou_db_pg::InteractionProps,
-    ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-        Ok(None)
-    }
-    async fn list_preview_status_pages(
-        &self,
-        _: &str,
-        _: &[String],
-        _: &[String],
-        _: &str,
-        _: &ou_db_pg::InteractionProps,
-    ) -> Result<PreviewStatusPagesResult, DbError> {
-        Ok(PreviewStatusPagesResult::default())
-    }
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
         let mut cfg = ServerTelephonyConfig::default();
         if !self.gateway_url.is_empty() {
@@ -1118,595 +1071,7 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
 }
 
 // ============================================================================
-// 3. phone_numbers: validation, fallbacks, rollback, legacy release & internal
-// ============================================================================
-
-#[tokio::test]
-async fn phone_numbers_validation_fallbacks_rollback_and_legacy_release() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let svc = pg_service(&pool);
-    let project_id = Uuid::new_v4();
-    let user_id = Uuid::new_v4();
-    let viewer_id = Uuid::new_v4();
-    insert_project(&pool, project_id, "Phone Proj", true, true).await?;
-    insert_user(&pool, user_id, "Owner", Some("owner@example.test"), true).await?;
-    insert_user(
-        &pool,
-        viewer_id,
-        "Viewer",
-        Some("viewer@example.test"),
-        true,
-    )
-    .await?;
-
-    let twilio_fail_delete = Arc::new(AtomicBool::new(false));
-    let twilio_fail_list = Arc::new(AtomicBool::new(false));
-    let deleted_sids = Arc::new(Mutex::new(Vec::<String>::new()));
-
-    let tw_app = Router::new()
-        .route(
-            "/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers.json",
-            get({
-                let fail_list = Arc::clone(&twilio_fail_list);
-                move || {
-                    let fail_list = Arc::clone(&fail_list);
-                    async move {
-                        if fail_list.load(Ordering::SeqCst) {
-                            (StatusCode::INTERNAL_SERVER_ERROR, "twilio down").into_response()
-                        } else {
-                            (
-                                StatusCode::OK,
-                                Json(json!({ "incoming_phone_numbers": [] })),
-                            )
-                                .into_response()
-                        }
-                    }
-                }
-            })
-            .post(|| async {
-                (
-                    StatusCode::CREATED,
-                    Json(json!({
-                        "sid": "PN_ROLLBACK_1",
-                        "phone_number": "+15559990001",
-                        "friendly_name": "Rollback Test"
-                    })),
-                )
-            }),
-        )
-        .route(
-            "/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{pn_sid}",
-            delete({
-                let fail_del = Arc::clone(&twilio_fail_delete);
-                let deleted_sids = Arc::clone(&deleted_sids);
-                move |axum::extract::Path((_sid, pn_sid)): axum::extract::Path<(String, String)>| {
-                    let fail_del = Arc::clone(&fail_del);
-                    let deleted_sids = Arc::clone(&deleted_sids);
-                    async move {
-                        deleted_sids.lock().push(pn_sid);
-                        if fail_del.load(Ordering::SeqCst) {
-                            (StatusCode::INTERNAL_SERVER_ERROR, "delete failed").into_response()
-                        } else {
-                            StatusCode::NO_CONTENT.into_response()
-                        }
-                    }
-                }
-            }),
-        );
-    let (tw_url, tw_handle) = spawn_axum(tw_app).await?;
-
-    let (resolver, hdr_sets) =
-        build_auth_resolver(project_id, &[(user_id, false, &["ProjectOwner"])])?;
-    let owner_hdrs = &hdr_sets[0];
-    let owner_refs: Vec<(&str, &str)> = owner_hdrs
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let auth_dyn: Arc<dyn ou_base_api::AuthResolver> = resolver;
-
-    let pg_store = Arc::new(PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)));
-    let state = NotificationRouterState {
-        auth_resolver: Some(Arc::clone(&auth_dyn)),
-        twilio_public_base_url: PUBLIC_BASE.to_owned(),
-        twilio_api_base_url_override: Some(tw_url.clone()),
-        data_store: Some(pg_store),
-        ..NotificationRouterState::default()
-    };
-    let app = router(state);
-
-    // 1. Search & list-owned missing projectCallSMSConfigId
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/search",
-            &owner_refs,
-            &json!({ "countryCode": "US" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(&app, "/phone-number/list-owned", &owner_refs, &json!({}))
-            .await?
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-
-    // 2. Non-existent config / config without valid Twilio creds
-    let bad_cfg_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ProjectCallSMSConfig" ("_id", "projectId", "name", "slug", "providerType", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'NoCreds', $3, 'Twilio', NOW(), NOW(), 1)"#,
-    )
-    .bind(bad_cfg_id)
-    .bind(project_id)
-    .bind(format!("c-{}", bad_cfg_id.simple()))
-    .execute(&pool)
-    .await?;
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/search",
-            &owner_refs,
-            &json!({ "projectCallSMSConfigId": Uuid::new_v4().to_string() })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/search",
-            &owner_refs,
-            &json!({ "projectCallSMSConfigId": bad_cfg_id.to_string() })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-
-    // Valid Twilio config + list-owned Twilio failure -> 500 unexplained
-    let ok_cfg_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ProjectCallSMSConfig" (
-               "_id", "projectId", "name", "slug", "providerType",
-               "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
-               "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, 'OkTwilio', $3, 'Twilio', 'AC_OK', 'tok_ok', '+15550000010', NOW(), NOW(), 1)"#,
-    )
-    .bind(ok_cfg_id)
-    .bind(project_id)
-    .bind(format!("c-{}", ok_cfg_id.simple()))
-    .execute(&pool)
-    .await?;
-    twilio_fail_list.store(true, Ordering::SeqCst);
-    let r_list_fail = post_json_with_headers(
-        &app,
-        "/phone-number/list-owned",
-        &owner_refs,
-        &json!({ "projectCallSMSConfigId": ok_cfg_id.to_string() }),
-    )
-    .await?;
-    assert_unexplained(&r_list_fail)?;
-    twilio_fail_list.store(false, Ordering::SeqCst);
-
-    // 3. Purchase validation errors
-    assert_eq!(
-        post_json_with_headers(&app, "/phone-number/purchase", &owner_refs, &json!({}))
-            .await?
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/purchase",
-            &owner_refs,
-            &json!({ "phoneNumber": "+15551112222" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/purchase",
-            &owner_refs,
-            &json!({ "phoneNumber": "+15551112222", "incomingCallPolicyId": "not-uuid" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(&app, "/phone-number/purchase", &owner_refs, &json!({ "phoneNumber": "+15551112222", "incomingCallPolicyId": Uuid::new_v4().to_string() })).await?.status,
-        StatusCode::BAD_REQUEST
-    );
-
-    // 4. Assign-existing validation errors + already attached + policy missing config
-    let policy_no_cfg = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncomingCallPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'NoCfg Policy', $3, NOW(), NOW(), 1)"#,
-    )
-    .bind(policy_no_cfg)
-    .bind(project_id)
-    .bind(format!("icp-{}", policy_no_cfg.simple()))
-    .execute(&pool)
-    .await?;
-    let policy_ok = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncomingCallPolicy" (
-               "_id", "projectId", "name", "slug", "projectCallSMSConfigId",
-               "routingPhoneNumber", "callProviderPhoneNumberId",
-               "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, 'Legacy Policy', $3, $4, '+15558887777', 'PN_LEGACY_1', NOW(), NOW(), 1)"#,
-    )
-    .bind(policy_ok)
-    .bind(project_id)
-    .bind(format!("icp-{}", policy_ok.simple()))
-    .bind(ok_cfg_id)
-    .execute(&pool)
-    .await?;
-
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/assign-existing",
-            &owner_refs,
-            &json!({})
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/assign-existing",
-            &owner_refs,
-            &json!({ "phoneNumber": "+15551112222" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/assign-existing",
-            &owner_refs,
-            &json!({ "phoneNumber": "+15551112222", "incomingCallPolicyId": "bad" })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(&app, "/phone-number/assign-existing", &owner_refs, &json!({ "phoneNumber": "+15551112222", "incomingCallPolicyId": Uuid::new_v4().to_string() })).await?.status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(&app, "/phone-number/assign-existing", &owner_refs, &json!({ "phoneNumber": "+15551112222", "incomingCallPolicyId": policy_no_cfg.to_string() })).await?.status,
-        StatusCode::BAD_REQUEST
-    );
-    // Attach once, then attaching same number again fails as already attached!
-    assert_eq!(
-        post_json_with_headers(
-            &app,
-            "/phone-number/assign-existing",
-            &owner_refs,
-            &json!({
-                "phoneNumber": "+15554443333",
-                "phoneNumberId": "PN_EXIST_1",
-                "incomingCallPolicyId": policy_ok.to_string()
-            })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    let r_dup = post_json_with_headers(
-        &app,
-        "/phone-number/assign-existing",
-        &owner_refs,
-        &json!({
-            "phoneNumber": "+15554443333",
-            "phoneNumberId": "PN_EXIST_1",
-            "incomingCallPolicyId": policy_ok.to_string()
-        }),
-    )
-    .await?;
-    assert_eq!(r_dup.status, StatusCode::BAD_REQUEST);
-    assert!(r_dup.error()?.contains("already attached"));
-
-    // 5. Release validation errors + POST /phone-number/release with body + legacy release (error then ok)
-    assert_eq!(
-        delete_with_headers(&app, "/phone-number/release/not-a-uuid", &owner_refs)
-            .await?
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        delete_with_headers(
-            &app,
-            &format!("/phone-number/release/{policy_ok}/not-a-uuid"),
-            &owner_refs
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        delete_with_headers(
-            &app,
-            &format!("/phone-number/release/{}", Uuid::new_v4()),
-            &owner_refs
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        post_json_with_headers(&app, "/phone-number/release", &owner_refs, &json!({}))
-            .await?
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-
-    // Twilio DELETE fails while releasing attached row -> unexplained 500
-    twilio_fail_delete.store(true, Ordering::SeqCst);
-    let r_rel_err = post_json_with_headers(
-        &app,
-        "/phone-number/release",
-        &owner_refs,
-        &json!({ "incomingCallPolicyId": policy_ok.to_string() }),
-    )
-    .await?;
-    assert_unexplained(&r_rel_err)?;
-
-    // Now allow DELETE -> first call releases child row `PN_EXIST_1`.
-    twilio_fail_delete.store(false, Ordering::SeqCst);
-    let r_rel_ok = post_json_with_headers(
-        &app,
-        "/phone-number/release",
-        &owner_refs,
-        &json!({ "incomingCallPolicyId": policy_ok.to_string() }),
-    )
-    .await?;
-    assert_eq!(r_rel_ok.status, StatusCode::OK);
-
-    // Second call (with no child rows left) hits legacy `PN_LEGACY_1`: first test Twilio error, then success!
-    twilio_fail_delete.store(true, Ordering::SeqCst);
-    let r_leg_err = post_json_with_headers(
-        &app,
-        "/phone-number/release",
-        &owner_refs,
-        &json!({ "incomingCallPolicyId": policy_ok.to_string() }),
-    )
-    .await?;
-    assert_unexplained(&r_leg_err)?;
-    twilio_fail_delete.store(false, Ordering::SeqCst);
-    let r_leg_ok = post_json_with_headers(
-        &app,
-        "/phone-number/release",
-        &owner_refs,
-        &json!({ "incomingCallPolicyId": policy_ok.to_string() }),
-    )
-    .await?;
-    assert_eq!(r_leg_ok.status, StatusCode::OK);
-    let cleared: Option<String> = sqlx::query_scalar(
-        r#"SELECT "callProviderPhoneNumberId" FROM "IncomingCallPolicy" WHERE "_id" = $1"#,
-    )
-    .bind(policy_ok)
-    .fetch_one(&pool)
-    .await?;
-    assert!(cleared.is_none());
-
-    // Internal release without Twilio client configured -> 400
-    let r_int_no_tw = post_json(
-        &app,
-        "/phone-number/internal/release",
-        &json!({ "phoneNumberId": "PN_INT_1" }),
-    )
-    .await?;
-    assert_eq!(r_int_no_tw.status, StatusCode::BAD_REQUEST);
-    assert!(r_int_no_tw
-        .error()?
-        .contains("Twilio client not configured"));
-
-    // Internal release when Twilio DELETE fails -> unexplained 500; also assign-existing without data_store
-    let no_store_state = NotificationRouterState {
-        auth_resolver: Some(Arc::clone(&auth_dyn)),
-        twilio_client: Some(Arc::new(TwilioClient::new(
-            "AC_FB".to_owned(),
-            "tok_fb".to_owned(),
-            "+15550000010".to_owned(),
-            Some(tw_url.clone()),
-        ))),
-        ..NotificationRouterState::default()
-    };
-    let no_store_app = router(no_store_state);
-    assert_eq!(
-        post_json_with_headers(
-            &no_store_app,
-            "/phone-number/assign-existing",
-            &owner_refs,
-            &json!({ "phoneNumber": "+15551112222", "incomingCallPolicyId": policy_ok.to_string() })
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
-    twilio_fail_delete.store(true, Ordering::SeqCst);
-    let r_int_fail = post_json(
-        &no_store_app,
-        "/phone-number/internal/release",
-        &json!({ "phoneNumberId": "PN_INT_FAIL" }),
-    )
-    .await?;
-    assert_unexplained(&r_int_fail)?;
-    twilio_fail_delete.store(false, Ordering::SeqCst);
-
-    // Purchase DB-persist failure triggers Twilio rollback release_number("PN_ROLLBACK_1")!
-    #[derive(Debug)]
-    struct FailAttachStore {
-        inner: PgNotificationDataStore,
-    }
-    #[async_trait]
-    impl NotificationDataStore for FailAttachStore {
-        async fn find_call_sms_config(
-            &self,
-            id: &str,
-        ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
-            self.inner.find_call_sms_config(id).await
-        }
-        async fn list_project_twilio_auth_tokens(&self, pid: &str) -> Result<Vec<String>, DbError> {
-            self.inner.list_project_twilio_auth_tokens(pid).await
-        }
-        async fn create_sms_log(&self, r: &NewSmsLog) -> Result<String, DbError> {
-            self.inner.create_sms_log(r).await
-        }
-        async fn find_sms_log_for_callback(
-            &self,
-            id: &str,
-        ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
-            self.inner.find_sms_log_for_callback(id).await
-        }
-        async fn update_sms_log_status(
-            &self,
-            id: &str,
-            st: &str,
-            m: Option<&str>,
-            c: Option<&str>,
-        ) -> Result<(), DbError> {
-            self.inner.update_sms_log_status(id, st, m, c).await
-        }
-        async fn create_call_log(&self, r: &NewCallLog) -> Result<String, DbError> {
-            self.inner.create_call_log(r).await
-        }
-        async fn find_call_log_for_callback(
-            &self,
-            id: &str,
-        ) -> Result<Option<CallLogCallbackRecord>, DbError> {
-            self.inner.find_call_log_for_callback(id).await
-        }
-        async fn update_call_log_status(
-            &self,
-            id: &str,
-            st: &str,
-            m: Option<&str>,
-            c: Option<&str>,
-        ) -> Result<(), DbError> {
-            self.inner.update_call_log_status(id, st, m, c).await
-        }
-        async fn create_workspace_log(&self, r: &NewWorkspaceLog) -> Result<String, DbError> {
-            self.inner.create_workspace_log(r).await
-        }
-        async fn find_user_contact(&self, id: &str) -> Result<Option<UserContactRecord>, DbError> {
-            self.inner.find_user_contact(id).await
-        }
-        async fn list_user_push_devices(
-            &self,
-            id: &str,
-        ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
-            self.inner.list_user_push_devices(id).await
-        }
-        async fn find_incoming_call_policy(
-            &self,
-            id: &str,
-        ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
-            self.inner.find_incoming_call_policy(id).await
-        }
-        async fn is_phone_number_attached(&self, p: &str) -> Result<bool, DbError> {
-            self.inner.is_phone_number_attached(p).await
-        }
-        async fn attach_policy_phone_number(
-            &self,
-            _: &AttachPolicyPhoneNumber<'_>,
-        ) -> Result<String, DbError> {
-            Err(DbError::Database("simulated insert failure".to_owned()))
-        }
-        async fn list_policy_phone_numbers(
-            &self,
-            id: &str,
-        ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
-            self.inner.list_policy_phone_numbers(id).await
-        }
-        async fn delete_policy_phone_number(&self, id: &str) -> Result<(), DbError> {
-            self.inner.delete_policy_phone_number(id).await
-        }
-        async fn clear_legacy_policy_phone_number(&self, id: &str) -> Result<(), DbError> {
-            self.inner.clear_legacy_policy_phone_number(id).await
-        }
-        async fn find_preview_incident(
-            &self,
-            p: &str,
-            i: &str,
-            props: &ou_db_pg::InteractionProps,
-        ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-            self.inner.find_preview_incident(p, i, props).await
-        }
-        async fn list_preview_status_pages(
-            &self,
-            p: &str,
-            m: &[String],
-            s: &[String],
-            e: &str,
-            props: &ou_db_pg::InteractionProps,
-        ) -> Result<PreviewStatusPagesResult, DbError> {
-            self.inner
-                .list_preview_status_pages(p, m, s, e, props)
-                .await
-        }
-        fn pg_service(&self) -> Option<&Arc<PgService>> {
-            self.inner.pg_service()
-        }
-        fn pg_pool(&self) -> Option<&PgPool> {
-            self.inner.pg_pool()
-        }
-    }
-
-    let rb_state = NotificationRouterState {
-        auth_resolver: Some(Arc::clone(&auth_dyn)),
-        twilio_public_base_url: PUBLIC_BASE.to_owned(),
-        twilio_api_base_url_override: Some(tw_url),
-        data_store: Some(Arc::new(FailAttachStore {
-            inner: PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)),
-        })),
-        ..NotificationRouterState::default()
-    };
-    let rb_app = router(rb_state);
-    let r_rb = post_json_with_headers(
-        &rb_app,
-        "/phone-number/purchase",
-        &owner_refs,
-        &json!({
-            "phoneNumber": "+15559990001",
-            "incomingCallPolicyId": policy_ok.to_string()
-        }),
-    )
-    .await?;
-    assert_unexplained(&r_rb)?;
-    assert!(
-        deleted_sids
-            .lock()
-            .iter()
-            .any(|sid| sid.starts_with("PN_ROLLBACK_1")),
-        "expected rollback release_number call to Twilio"
-    );
-
-    tw_handle.abort();
-    Ok(())
-}
-
-// ============================================================================
-// 4. subscriber_preview + pg_previews_and_events (monitors, keypad, telegram)
+// 3. subscriber_preview + pg_previews_and_events (monitors, keypad, telegram)
 // ============================================================================
 
 #[derive(Debug)]
@@ -1759,7 +1124,7 @@ impl OnCallKeypadAnswers for RecordingKeypadAnswers {
 }
 
 #[tokio::test]
-async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResult {
+async fn subscriber_preview_and_pg_events_full_sweep() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1887,11 +1252,13 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
         .execute(&pool)
         .await?;
     }
-    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-        .bind(inc_visible)
-        .bind(monitor_id)
-        .execute(&pool)
-        .await?;
+    for id in [inc_private, inc_hidden, inc_visible] {
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(id)
+            .bind(monitor_id)
+            .execute(&pool)
+            .await?;
+    }
 
     let (resolver, hdr_sets) = build_auth_resolver(
         project_id,
@@ -1990,7 +1357,7 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
     assert_eq!(r_not_found.status, StatusCode::NOT_FOUND);
 
     for (inc_id, expected_reason) in [
-        (inc_private, "PrivateIncident"),
+        (inc_private, "HiddenFromStatusPages"),
         (inc_hidden, "HiddenFromStatusPages"),
         (inc_no_mon, "NoMonitors"),
     ] {
@@ -2005,9 +1372,40 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
         assert_eq!(r.json()?["nothingSentReason"], expected_reason);
     }
 
-    // Visible incident with monitor linked via StatusPageResource -> returns preview page!
+    // Visible incident with monitor linked via StatusPageResource -> returns preview page! It is
+    // rendered by the mail service, which sends nothing: this one could not.
+    let server_settings = ServerEmailSettings {
+        email_server_type: Some("Sendgrid".to_owned()),
+        sendgrid_api_key: Some("SG.test-key".to_owned()),
+        sendgrid_from_email: Some("noreply@example.test".to_owned()),
+        sendgrid_from_name: Some("OneUptime".to_owned()),
+        ..ServerEmailSettings::default()
+    };
+    let env_reading = ServerEmailEnvironmentReading {
+        is_set: true,
+        server_type: Some(EmailServerType::Sendgrid),
+        settings: Some(server_settings),
+        problems: Vec::new(),
+        ignored: Vec::new(),
+    };
+    let email_store: Arc<dyn ou_notifications::email_store::EmailStore> =
+        Arc::new(PgEmailStore::new(Arc::clone(&svc)));
+    let fail_mail_service = Arc::new(MailService::new(
+        Arc::clone(&email_store),
+        Arc::new(FailingMailTransports),
+        env_reading,
+        EmailRenderSettings::default(),
+        PUBLIC_BASE.to_owned(),
+    ));
+    let fail_mail_state = NotificationRouterState {
+        auth_resolver: Some(Arc::clone(&auth_dyn)),
+        data_store: Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>),
+        mail_service: Some(fail_mail_service),
+        ..NotificationRouterState::default()
+    };
+    let fail_mail_app = router(fail_mail_state);
     let r_vis = post_json_with_headers(
-        &app_no_mail,
+        &fail_mail_app,
         "/subscriber-notification-preview/preview",
         &as_refs(&v_hdrs),
         &json!({ "event": "IncidentPublicNoteCreated", "incidentId": inc_visible.to_string(), "note": "update" }),
@@ -2100,9 +1498,8 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
     assert_eq!(r_no_mail.status, StatusCode::BAD_REQUEST);
     assert!(r_no_mail.error()?.contains("mail service is not set up"));
 
-    // Send-test when mail settings are incomplete (exception_code -> 400) AND when transport fails (unexplained -> 500)
-    let email_store: Arc<dyn ou_notifications::email_store::EmailStore> =
-        Arc::new(PgEmailStore::new(Arc::clone(&svc)));
+    // Send-test when mail settings are incomplete, and when the mail server takes no email: both
+    // are said, and why
     let bad_settings = ServerEmailSettings {
         email_server_type: Some("CustomSMTP".to_owned()),
         ..ServerEmailSettings::default()
@@ -2118,7 +1515,7 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
         auth_resolver: Some(Arc::clone(&auth_dyn)),
         data_store: Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>),
         mail_service: Some(Arc::new(MailService::new(
-            Arc::clone(&email_store),
+            email_store,
             Arc::new(FailingMailTransports),
             bad_env,
             EmailRenderSettings::default(),
@@ -2135,35 +1532,10 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
     )
     .await?;
     assert_eq!(r_bad_mail.status, StatusCode::BAD_REQUEST);
+    assert!(r_bad_mail
+        .error()?
+        .starts_with("The test email could not be sent: "));
 
-    let server_settings = ServerEmailSettings {
-        email_server_type: Some("Sendgrid".to_owned()),
-        sendgrid_api_key: Some("SG.test-key".to_owned()),
-        sendgrid_from_email: Some("noreply@example.test".to_owned()),
-        sendgrid_from_name: Some("OneUptime".to_owned()),
-        ..ServerEmailSettings::default()
-    };
-    let env_reading = ServerEmailEnvironmentReading {
-        is_set: true,
-        server_type: Some(EmailServerType::Sendgrid),
-        settings: Some(server_settings),
-        problems: Vec::new(),
-        ignored: Vec::new(),
-    };
-    let fail_mail_service = Arc::new(MailService::new(
-        email_store,
-        Arc::new(FailingMailTransports),
-        env_reading,
-        EmailRenderSettings::default(),
-        PUBLIC_BASE.to_owned(),
-    ));
-    let fail_mail_state = NotificationRouterState {
-        auth_resolver: Some(Arc::clone(&auth_dyn)),
-        data_store: Some(Arc::clone(&pg_store) as Arc<dyn NotificationDataStore>),
-        mail_service: Some(fail_mail_service),
-        ..NotificationRouterState::default()
-    };
-    let fail_mail_app = router(fail_mail_state);
     let r_send_fail = post_json_with_headers(
         &fail_mail_app,
         "/subscriber-notification-preview/send-test",
@@ -2171,14 +1543,13 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
         &json!({ "statusPageId": sp_id.to_string(), "event": "IncidentPublicNoteCreated", "incidentId": inc_visible.to_string(), "note": "hi" }),
     )
     .await?;
+    assert_eq!(r_send_fail.status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        r_send_fail.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "unexpected body: {}",
-        r_send_fail.text()
+        r_send_fail.error()?,
+        "The test email could not be sent: smtp refused"
     );
 
-    // 4. pg_previews_and_events: apply_on_call_keypad_digit SQL pass-on ("2"/"3") AND relay ("1"/"2"/"9")
+    // 4. pg_events: apply_on_call_keypad_digit SQL pass-on ("2"/"3") AND relay ("1"/"2"/"9")
     let ocp_id = Uuid::new_v4();
     let exec_id = Uuid::new_v4();
     let exec_tl_id = Uuid::new_v4();
@@ -2306,7 +1677,7 @@ async fn subscriber_preview_and_pg_previews_and_events_full_sweep() -> TestResul
 }
 
 // ============================================================================
-// 5. sms_call_handlers + messaging_handlers + email_handlers live PG/HTTP sweep
+// 4. sms_call_handlers + messaging_handlers + email_handlers live PG/HTTP sweep
 // ============================================================================
 
 #[tokio::test]

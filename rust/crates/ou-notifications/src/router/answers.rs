@@ -6,6 +6,8 @@
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_base_api::router::route_error_answer;
+use ou_db_pg::DbError;
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
@@ -56,6 +58,14 @@ pub(crate) fn unexplained_answer(request_id: &str) -> Response {
         ErrorField::Error,
         request_id,
     )
+}
+
+/// A route's `next(err)` with what the database refused or failed to do: the exception's own
+/// status and sentence, and the unexplained `500` for a failure that is none of OneUptime's.
+pub(crate) fn db_error_answer(error: &DbError, request_id: &str) -> Response {
+    let wire = route_error_answer(error, Some(request_id));
+    let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(Value::Object(wire.body))).into_response()
 }
 
 /// `Response.sendErrorResponse`: the exception's status and `{ "message": message }`,

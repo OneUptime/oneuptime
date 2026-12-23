@@ -4503,6 +4503,7 @@ dependencies = [
  "ou-testkit",
  "ou-tz",
  "ou-wire",
+ "ou-workers",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",

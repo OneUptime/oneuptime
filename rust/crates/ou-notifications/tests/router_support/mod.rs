@@ -12,10 +12,17 @@ use chrono::Utc;
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
-use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{PgService, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, EmailServerType, SendGridConfig, ServerEmailEnvironmentReading,
+    ServerEmailSettings,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -358,12 +365,20 @@ pub struct FakeProvider {
 
 impl FakeProvider {
     pub async fn start(status: StatusCode, body: &str) -> Result<Self, std::io::Error> {
+        let body = body.to_owned();
+        Self::answering(move |_| (status, body.clone())).await
+    }
+
+    /// One that answers each request as `answer` does, from what it was sent.
+    pub async fn answering(
+        answer: impl Fn(&Captured) -> (StatusCode, String) + Send + Sync + 'static,
+    ) -> Result<Self, std::io::Error> {
         let requests: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
-        let answer = body.to_owned();
+        let answer = Arc::new(answer);
         let app = Router::new().fallback(move |request: Request<Body>| {
             let recorded = Arc::clone(&recorded);
-            let answer = answer.clone();
+            let answer = Arc::clone(&answer);
             async move {
                 let (parts, incoming) = request.into_parts();
                 let body = incoming
@@ -371,14 +386,16 @@ impl FakeProvider {
                     .await
                     .map(|collected| collected.to_bytes().to_vec())
                     .unwrap_or_default();
-                recorded.lock().push(Captured {
+                let captured = Captured {
                     method: parts.method.to_string(),
                     path: parts.uri.path().to_owned(),
                     query: parts.uri.query().map(str::to_owned),
                     headers: parts.headers,
                     body,
-                });
-                (status, [(header::CONTENT_TYPE, "application/json")], answer).into_response()
+                };
+                let (status, body) = answer(&captured);
+                recorded.lock().push(captured);
+                (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
             }
         });
         Ok(Self {
@@ -409,6 +426,112 @@ pub async fn serve(app: Router) -> Result<String, std::io::Error> {
         let _ = axum::serve(listener, app).await;
     });
     Ok(format!("http://{addr}"))
+}
+
+/// An email that left, and the project's mail server it left through: none for one that left
+/// through the installation's own.
+#[derive(Debug, Clone)]
+pub struct Posted {
+    pub through: Option<String>,
+    pub email: EmailMessage,
+}
+
+/// Every mail server there is. It takes each email, or refuses each while it has a refusal.
+#[derive(Debug, Clone, Default)]
+pub struct PostOffice {
+    posted: Arc<Mutex<Vec<Posted>>>,
+    refusal: Arc<Mutex<Option<&'static str>>>,
+}
+
+impl PostOffice {
+    /// The mail service of a server at `base_url` whose emails all come here.
+    pub fn mail_service(
+        self: &Arc<Self>,
+        service: &Arc<PgService>,
+        base_url: &str,
+    ) -> Arc<MailService> {
+        let settings = ServerEmailSettings {
+            email_server_type: Some(EmailServerType::Sendgrid.as_str().to_owned()),
+            sendgrid_api_key: Some("SG.key".to_owned()),
+            sendgrid_from_email: Some("noreply@oneuptime.example.com".to_owned()),
+            sendgrid_from_name: Some("OneUptime".to_owned()),
+            ..ServerEmailSettings::default()
+        };
+        Arc::new(MailService::new(
+            Arc::new(PgEmailStore::new(Arc::clone(service))),
+            Arc::clone(self) as _,
+            ServerEmailEnvironmentReading {
+                is_set: true,
+                server_type: Some(EmailServerType::Sendgrid),
+                settings: Some(settings),
+                ..ServerEmailEnvironmentReading::default()
+            },
+            EmailRenderSettings::default(),
+            base_url.to_owned(),
+        ))
+    }
+
+    /// The emails that left since this was last asked.
+    pub fn take(&self) -> Vec<Posted> {
+        std::mem::take(&mut *self.posted.lock())
+    }
+
+    /// Refuses every email with these words from now on, or takes them again.
+    pub fn refuse(&self, with: Option<&'static str>) {
+        *self.refusal.lock() = with;
+    }
+
+    fn counter(&self, through: Option<String>) -> Box<dyn MailTransport> {
+        Box::new(Counter {
+            through,
+            of: self.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl MailTransports for PostOffice {
+    async fn transport(
+        &self,
+        server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(self.counter(server.host.clone()))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        self.counter(None)
+    }
+}
+
+/// Where one mail server's emails are handed in.
+#[derive(Debug)]
+struct Counter {
+    through: Option<String>,
+    of: PostOffice,
+}
+
+#[async_trait]
+impl MailTransport for Counter {
+    fn provider_name(&self) -> &'static str {
+        "PostOffice"
+    }
+
+    async fn send_mail(&self, email: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if let Some(refusal) = *self.of.refusal.lock() {
+            return Err(EmailError::Smtp {
+                response_code: Some(535),
+                response: refusal.to_owned(),
+                message: refusal.to_owned(),
+                refused_inline_images: false,
+            });
+        }
+        self.of.posted.lock().push(Posted {
+            through: self.through.clone(),
+            email: email.clone(),
+        });
+        Ok(None)
+    }
 }
 
 /// A mail transport that keeps what it is asked to send, and fails for the

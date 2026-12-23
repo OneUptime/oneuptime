@@ -1,7 +1,7 @@
 //! Alternative telephony provider SMS and voice delivery-status / answer webhook handlers.
 
 use crate::router::{
-    constant_time_str_eq, header_str, is_stale_sms_status, json_error, parse_form_params,
+    answers, constant_time_str_eq, header_str, is_stale_sms_status, json_error, parse_form_params,
     twilio_webhook_urls, NotificationRouterState,
 };
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
@@ -15,6 +15,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -23,108 +24,111 @@ use std::sync::Arc;
 use super::*;
 
 // ============================================================================
-// Candidate Secret Loaders (Server State + GlobalConfig + ProjectCallSMSConfig)
+// What a webhook is checked with
 // ============================================================================
 
-async fn collect_global_alt_secrets(
+/// What the environment gives for `provider`'s webhooks.
+fn environment_secrets(
     state: &NotificationRouterState,
-    provider_type: &str,
-    _keys: &[&str],
-) -> Vec<String> {
-    let Some(store) = &state.data_store else {
-        return Vec::new();
-    };
-    let Some(kind) = parse_telephony_provider_kind(provider_type) else {
-        return Vec::new();
-    };
-    let Ok(server_cfg) = store.load_server_telephony_config().await else {
-        return Vec::new();
-    };
-    server_cfg.collect_alt_provider_secrets(kind)
+    provider: TelephonyProviderKind,
+) -> &[String] {
+    let secrets = &state.alt_callback_secrets;
+    match provider {
+        TelephonyProviderKind::AwsEndUserMessaging => &secrets.aws_webhook_verify_tokens,
+        TelephonyProviderKind::Telnyx => &secrets.telnyx_public_keys,
+        TelephonyProviderKind::Vonage => &secrets.vonage_signature_secrets,
+        TelephonyProviderKind::Plivo => &secrets.plivo_auth_tokens,
+        TelephonyProviderKind::AzureAcs => &secrets.azure_webhook_secrets,
+        TelephonyProviderKind::SipVoiceGateway => &secrets.sip_gateway_secrets,
+        _ => &[],
+    }
 }
 
-async fn collect_project_secrets(
+/// The installation's own secrets for `provider`'s webhooks about the messages (the calls, when
+/// `is_call`) it sends on its own account: the environment's, and its telephony settings'.
+async fn installation_secrets(
     state: &NotificationRouterState,
-    project_id: Option<&str>,
-    provider_type: &str,
-    keys: &[&str],
-) -> Vec<String> {
-    let mut out = collect_global_alt_secrets(state, provider_type, keys).await;
-    let Some(store) = &state.data_store else {
-        return out;
-    };
-    let Ok(configs) = store
-        .list_call_sms_configs_by_provider(project_id, provider_type)
-        .await
-    else {
-        return out;
-    };
-    for cfg in configs {
-        let sec = parse_secrets_object(cfg.provider_secrets.as_deref());
-        if let Some(val) = read_json_str(&sec, keys) {
-            if !out.contains(&val) {
-                out.push(val);
-            }
-        }
-        if let Some(cfg_map) = cfg.provider_config.as_ref().and_then(Value::as_object) {
-            if let Some(val) = read_json_str(cfg_map, keys) {
-                if !out.contains(&val) {
-                    out.push(val);
-                }
-            }
-        }
+    provider: TelephonyProviderKind,
+    is_call: bool,
+) -> Result<Vec<String>, DbError> {
+    let mut secrets = environment_secrets(state, provider).to_vec();
+    if let Some(store) = &state.data_store {
+        secrets.extend(store.server_webhook_secret(provider, is_call).await?);
     }
-    out
+    Ok(secrets)
+}
+
+/// Every secret a webhook of `provider` about a message of `project_id` may be signed with: the
+/// installation's own, and those of the project's accounts with that provider. A message of no
+/// project was sent on the installation's account, so no project's secret signs for it.
+///
+/// `Err` is the answer to give when they cannot be read (Node's `next(err)`): a webhook is not
+/// taken unchecked, and the provider sends it again.
+async fn webhook_secrets(
+    state: &NotificationRouterState,
+    headers: &HeaderMap,
+    project_id: Option<&str>,
+    provider: TelephonyProviderKind,
+    is_call: bool,
+) -> Result<Vec<String>, Response> {
+    let read = async {
+        let mut secrets = installation_secrets(state, provider, is_call).await?;
+        if let (Some(store), Some(project_id)) = (&state.data_store, project_id) {
+            let configs = store
+                .list_call_sms_configs_by_provider(
+                    Some(project_id),
+                    provider_kind_db_name(provider),
+                )
+                .await?;
+            secrets.extend(configs.iter().filter_map(webhook_secret));
+        }
+        Ok(secrets)
+    };
+    read.await
+        .map_err(|error: DbError| secrets_unread(headers, provider, &error))
+}
+
+fn secrets_unread(
+    headers: &HeaderMap,
+    provider: TelephonyProviderKind,
+    error: &DbError,
+) -> Response {
+    tracing::error!(%error, ?provider, "The secrets of a delivery report could not be read");
+    answers::db_error_answer(error, &answers::request_id(headers))
 }
 
 /// The accounts whose secret `token` is (`findAwsWebhookTokenMatches`,
-/// `findAzureEventGridTokenMatches`): `None` for the installation's own (its environment,
-/// `server_secrets`, or its telephony settings), and the project of each project config that has it.
+/// `findAzureEventGridTokenMatches`): `None` for the installation's own, and the project of each
+/// project's account that has it.
 async fn accounts_of_callback_token(
     state: &NotificationRouterState,
     token: &str,
-    server_secrets: &[String],
-    provider_type: &str,
-    keys: &[&str],
-) -> Vec<Option<String>> {
+    provider: TelephonyProviderKind,
+) -> Result<Vec<Option<String>>, DbError> {
     let token = token.trim();
     if token.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    let is_token = |secret: &String| constant_time_str_eq(secret, token);
     let mut accounts = Vec::new();
-    let installation = collect_global_alt_secrets(state, provider_type, keys).await;
-    if server_secrets
+    if installation_secrets(state, provider, false)
+        .await?
         .iter()
-        .chain(installation.iter())
-        .any(|expected| constant_time_str_eq(expected, token))
+        .any(is_token)
     {
         accounts.push(None);
     }
-    let Some(store) = &state.data_store else {
-        return accounts;
-    };
-    let Ok(configs) = store
-        .list_call_sms_configs_by_provider(None, provider_type)
-        .await
-    else {
-        return accounts;
-    };
-    for cfg in configs {
-        let secrets = parse_secrets_object(cfg.provider_secrets.as_deref());
-        let in_config = cfg
-            .provider_config
-            .as_ref()
-            .and_then(Value::as_object)
-            .and_then(|config| read_json_str(config, keys));
-        if read_json_str(&secrets, keys)
-            .into_iter()
-            .chain(in_config)
-            .any(|expected| constant_time_str_eq(&expected, token))
-        {
-            accounts.push(Some(cfg.project_id));
+    if let Some(store) = &state.data_store {
+        let configs = store
+            .list_call_sms_configs_by_provider(None, provider_kind_db_name(provider))
+            .await?;
+        for config in configs {
+            if webhook_secret(&config).as_ref().is_some_and(is_token) {
+                accounts.push(Some(config.project_id));
+            }
         }
     }
-    accounts
+    Ok(accounts)
 }
 
 /// Whose account a report came in on, for a provider that reports on a webhook or a connection
@@ -383,16 +387,6 @@ async fn apply_call_callback_update(
     }
 }
 
-fn merge_unique(base: &[String], extra: Vec<String>) -> Vec<String> {
-    let mut out = base.to_vec();
-    for item in extra {
-        if !item.is_empty() && !out.contains(&item) {
-            out.push(item);
-        }
-    }
-    out
-}
-
 fn form_or_json_str(
     json_body: Option<&Value>,
     form_body: &BTreeMap<String, Vec<String>>,
@@ -427,17 +421,15 @@ fn form_or_json_str(
 pub async fn handle_aws_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path(token): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     // The accounts whose SNS subscription the event came in on.
-    let accounts = accounts_of_callback_token(
-        &state,
-        &token,
-        &state.alt_callback_secrets.aws_webhook_verify_tokens,
-        "AwsEndUserMessaging",
-        &["webhookVerifyToken", "webhook_verify_token"],
-    )
-    .await;
+    let provider = TelephonyProviderKind::AwsEndUserMessaging;
+    let accounts = match accounts_of_callback_token(&state, &token, provider).await {
+        Ok(accounts) => accounts,
+        Err(error) => return secrets_unread(&headers, provider, &error),
+    };
     if accounts.is_empty() {
         return json_error(StatusCode::FORBIDDEN, "invalid aws webhook token");
     }
@@ -527,9 +519,18 @@ pub async fn handle_telnyx_sms_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_keys =
-        collect_project_secrets(&state, log.project_id.as_deref(), "Telnyx", &["publicKey"]).await;
-    let keys = merge_unique(&state.alt_callback_secrets.telnyx_public_keys, proj_keys);
+    let secrets = webhook_secrets(
+        &state,
+        &headers,
+        log.project_id.as_deref(),
+        TelephonyProviderKind::Telnyx,
+        false,
+    )
+    .await;
+    let keys = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     let ts = header_str(&headers, "telnyx-timestamp");
     let sig = header_str(&headers, "telnyx-signature-ed25519");
     let now = Utc::now().timestamp();
@@ -587,23 +588,24 @@ pub async fn handle_vonage_sms_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_secrets = collect_project_secrets(
+    let secrets = webhook_secrets(
         &state,
+        &headers,
         log.project_id.as_deref(),
-        "Vonage",
-        &["signatureSecret"],
+        TelephonyProviderKind::Vonage,
+        false,
     )
     .await;
-    let secrets = merge_unique(
-        &state.alt_callback_secrets.vonage_signature_secrets,
-        proj_secrets,
-    );
+    let secrets = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     if !secrets.is_empty() {
         let auth = header_str(&headers, "authorization");
         let now = Utc::now().timestamp();
         if !secrets
             .iter()
-            .any(|s| verify_vonage_webhook_jwt(auth, s, Some(&body), now))
+            .any(|s| verify_vonage_webhook_jwt(auth, s, &body, now))
         {
             return json_error(StatusCode::FORBIDDEN, "invalid vonage signature");
         }
@@ -649,9 +651,18 @@ pub async fn handle_plivo_sms_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_tokens =
-        collect_project_secrets(&state, log.project_id.as_deref(), "Plivo", &["authToken"]).await;
-    let tokens = merge_unique(&state.alt_callback_secrets.plivo_auth_tokens, proj_tokens);
+    let secrets = webhook_secrets(
+        &state,
+        &headers,
+        log.project_id.as_deref(),
+        TelephonyProviderKind::Plivo,
+        false,
+    )
+    .await;
+    let tokens = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
     let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
@@ -691,17 +702,15 @@ pub async fn handle_plivo_sms_status_callback(
 pub async fn handle_azure_acs_sms_events(
     State(state): State<Arc<NotificationRouterState>>,
     Path(token): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     // The accounts whose Event Grid subscription the events came in on.
-    let accounts = accounts_of_callback_token(
-        &state,
-        &token,
-        &state.alt_callback_secrets.azure_webhook_secrets,
-        "AzureCommunicationServices",
-        &["webhookSecret", "webhook_secret"],
-    )
-    .await;
+    let provider = TelephonyProviderKind::AzureAcs;
+    let accounts = match accounts_of_callback_token(&state, &token, provider).await {
+        Ok(accounts) => accounts,
+        Err(error) => return secrets_unread(&headers, provider, &error),
+    };
     if accounts.is_empty() {
         return json_error(StatusCode::FORBIDDEN, "invalid azure webhook secret");
     }
@@ -828,9 +837,18 @@ pub async fn handle_telnyx_call_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_keys =
-        collect_project_secrets(&state, log.project_id.as_deref(), "Telnyx", &["publicKey"]).await;
-    let keys = merge_unique(&state.alt_callback_secrets.telnyx_public_keys, proj_keys);
+    let secrets = webhook_secrets(
+        &state,
+        &headers,
+        log.project_id.as_deref(),
+        TelephonyProviderKind::Telnyx,
+        true,
+    )
+    .await;
+    let keys = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     let ts = header_str(&headers, "telnyx-timestamp");
     let sig = header_str(&headers, "telnyx-signature-ed25519");
     let now = Utc::now().timestamp();
@@ -899,23 +917,24 @@ pub async fn handle_vonage_call_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_secrets = collect_project_secrets(
+    let secrets = webhook_secrets(
         &state,
+        &headers,
         log.project_id.as_deref(),
-        "Vonage",
-        &["signatureSecret"],
+        TelephonyProviderKind::Vonage,
+        true,
     )
     .await;
-    let secrets = merge_unique(
-        &state.alt_callback_secrets.vonage_signature_secrets,
-        proj_secrets,
-    );
+    let secrets = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     if !secrets.is_empty() {
         let auth = header_str(&headers, "authorization");
         let now = Utc::now().timestamp();
         if !secrets
             .iter()
-            .any(|s| verify_vonage_webhook_jwt(auth, s, Some(&body), now))
+            .any(|s| verify_vonage_webhook_jwt(auth, s, &body, now))
         {
             return json_error(StatusCode::FORBIDDEN, "invalid vonage signature");
         }
@@ -963,9 +982,18 @@ pub async fn handle_plivo_answer_webhook(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_tokens =
-        collect_project_secrets(&state, log.project_id.as_deref(), "Plivo", &["authToken"]).await;
-    let tokens = merge_unique(&state.alt_callback_secrets.plivo_auth_tokens, proj_tokens);
+    let secrets = webhook_secrets(
+        &state,
+        &headers,
+        log.project_id.as_deref(),
+        TelephonyProviderKind::Plivo,
+        true,
+    )
+    .await;
+    let tokens = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
     let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
@@ -1032,9 +1060,18 @@ pub async fn handle_plivo_call_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_tokens =
-        collect_project_secrets(&state, log.project_id.as_deref(), "Plivo", &["authToken"]).await;
-    let tokens = merge_unique(&state.alt_callback_secrets.plivo_auth_tokens, proj_tokens);
+    let secrets = webhook_secrets(
+        &state,
+        &headers,
+        log.project_id.as_deref(),
+        TelephonyProviderKind::Plivo,
+        true,
+    )
+    .await;
+    let tokens = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
     let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
@@ -1430,17 +1467,18 @@ pub async fn handle_sip_voice_gateway_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let proj_secrets = collect_project_secrets(
+    let secrets = webhook_secrets(
         &state,
+        &headers,
         log.project_id.as_deref(),
-        "SipVoiceGateway",
-        &["gatewaySecret", "sharedSecret", "secret"],
+        TelephonyProviderKind::SipVoiceGateway,
+        true,
     )
     .await;
-    let secrets = merge_unique(
-        &state.alt_callback_secrets.sip_gateway_secrets,
-        proj_secrets,
-    );
+    let secrets = match secrets {
+        Ok(secrets) => secrets,
+        Err(answer) => return answer,
+    };
     let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
     let raw_body = String::from_utf8_lossy(&body);
     // Parity with Node SipVoiceGatewayCallback.ts (#14454 Finding 2):
@@ -1579,10 +1617,8 @@ fn extract_spoken_message(call_data: &Value) -> Option<String> {
 mod a4_t3_12_tests {
     use super::*;
     use crate::router::stores::{
-        AttachPolicyPhoneNumber, CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog,
-        NotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord, PreviewIncidentRecord,
-        PreviewStatusPagesResult, ProjectCallSmsConfigRecord, SmsLogCallbackRecord,
-        UserContactRecord, UserPushDeviceRecord,
+        CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
+        ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
     };
     use async_trait::async_trait;
     use ou_db_pg::DbError;
@@ -1700,51 +1736,6 @@ mod a4_t3_12_tests {
             _: &str,
         ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
             Ok(Vec::new())
-        }
-        async fn find_incoming_call_policy(
-            &self,
-            _: &str,
-        ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
-            Ok(None)
-        }
-        async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
-            Ok(false)
-        }
-        async fn attach_policy_phone_number(
-            &self,
-            _: &AttachPolicyPhoneNumber<'_>,
-        ) -> Result<String, DbError> {
-            Ok(Uuid::new_v4().to_string())
-        }
-        async fn list_policy_phone_numbers(
-            &self,
-            _: &str,
-        ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
-            Ok(Vec::new())
-        }
-        async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-            Ok(())
-        }
-        async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
-            Ok(())
-        }
-        async fn list_preview_status_pages(
-            &self,
-            _: &str,
-            _: &[String],
-            _: &[String],
-            _: &str,
-            _: &ou_db_pg::InteractionProps,
-        ) -> Result<PreviewStatusPagesResult, DbError> {
-            Ok(PreviewStatusPagesResult::default())
-        }
-        async fn find_preview_incident(
-            &self,
-            _: &str,
-            _: &str,
-            _: &ou_db_pg::InteractionProps,
-        ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-            Ok(None)
         }
         async fn record_on_call_timeline_provider_report(
             &self,

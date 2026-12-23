@@ -6,7 +6,7 @@
 //! error messages, and support TLS via `tokio-rustls`.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use crate::smpp_encoding::{segment_sms_message, SmppEncodedMessage};
 use crate::smpp_session::{
     SmppAccount, SmppBindMode, SmppReceipts, ENQUIRE_LINK_INTERVAL, RESPONSE_TIMEOUT,
 };
-use crate::voice_sms::TelephonyError;
+use crate::voice_sms::{allowed_target, TelephonyError};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{node_tls_config, node_tls_config_trusting, CertificateCheck};
 
@@ -793,8 +793,7 @@ pub async fn send_snpp_page(
     policy: &SsrfPolicy,
     req: &SnppSendRequest,
 ) -> Result<SnppResponse, TelephonyError> {
-    let addr =
-        resolve_validated_tcp_target(policy, &req.host, req.port, req.use_tls, "SNPP").await?;
+    let addr = resolve_validated_tcp_target(policy, &req.host, req.port, "SNPP").await?;
     let tcp = tokio::time::timeout(req.timeout, TcpStream::connect(addr))
         .await
         .map_err(|_| {
@@ -828,55 +827,39 @@ pub async fn send_snpp_page(
 // Shared SSRF-Validated TCP/TLS Helpers
 // ============================================================================
 
+/// Where the server `host` is, when `policy` allows every address it has: the connection goes
+/// there, without looking the host up again.
 pub(crate) async fn resolve_validated_tcp_target(
     policy: &SsrfPolicy,
     host: &str,
     port: u16,
-    use_tls: bool,
     label: &str,
 ) -> Result<SocketAddr, TelephonyError> {
+    let host = host.trim();
     let bare = host
-        .trim()
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host.trim());
+        .unwrap_or(host);
     if bare.is_empty() {
         return Err(TelephonyError::Validation(format!(
             "{label}: host is required."
         )));
     }
-    policy.validate_hostname(bare).map_err(|e| {
-        TelephonyError::Validation(format!("{label} host blocked by SSRF policy: {e}"))
-    })?;
-    let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
-        vec![ip]
+    let url = if bare.contains(':') {
+        format!("https://[{bare}]:{port}")
     } else {
-        let mut ips = Vec::new();
-        let addrs = tokio::net::lookup_host((bare, port)).await.map_err(|e| {
-            TelephonyError::Validation(format!("{label}: failed to resolve host '{bare}': {e}"))
-        })?;
-        for addr in addrs {
-            if !ips.contains(&addr.ip()) {
-                ips.push(addr.ip());
-            }
-        }
-        ips
+        format!("https://{bare}:{port}")
     };
-    let scheme = if use_tls { "https" } else { "http" };
-    let synthetic_url = if bare.contains(':') {
-        format!("{scheme}://[{bare}]:{port}/")
-    } else {
-        format!("{scheme}://{bare}:{port}/")
-    };
-    policy
-        .validate_url_and_ips(&synthetic_url, &resolved_ips)
-        .map_err(|e| {
-            TelephonyError::Validation(format!("{label} target blocked by SSRF policy: {e}"))
-        })?;
-    let first_ip = resolved_ips.first().copied().ok_or_else(|| {
-        TelephonyError::Validation(format!("{label}: no IP addresses resolved for '{bare}'"))
-    })?;
-    Ok(SocketAddr::new(first_ip, port))
+    let called = format!("{label} server");
+    let (_, addresses) = allowed_target(policy, &called, &url)
+        .await
+        .map_err(TelephonyError::Validation)?;
+    addresses
+        .first()
+        .map(|address| SocketAddr::new(*address, port))
+        .ok_or_else(|| {
+            TelephonyError::Validation(format!("{called} could not be resolved safely."))
+        })
 }
 
 /// TLS on `tcp` to `host` as an SMPP account asks for it (Node's `tls.connect` with `ca` and
@@ -939,33 +922,28 @@ mod smpp_snpp_unit_tests {
     #[tokio::test]
     async fn smpp_snpp_error_paths_ssrf_malformed_pdu_and_tls_validation(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // 1. resolve_validated_tcp_target validation: empty host, SSRF blocked, localhost DNS, unresolvable host
-        assert!(
-            resolve_validated_tcp_target(&local_policy(), "", 444, false, "SNPP")
-                .await
-                .is_err_and(|e| e.to_string().contains("host is required"))
+        // 1. resolve_validated_tcp_target validation: empty host, refused address, localhost DNS, unresolvable host
+        let refusal = async |policy: &SsrfPolicy, host: &str| {
+            let resolved = resolve_validated_tcp_target(policy, host, 444, "SNPP").await;
+            resolved.err().map(|refused| refused.to_string())
+        };
+        assert_eq!(
+            refusal(&local_policy(), "").await.as_deref(),
+            Some("SNPP: host is required.")
         );
-        assert!(resolve_validated_tcp_target(
-            &SsrfPolicy::default(),
-            "127.0.0.1",
-            444,
-            false,
-            "SNPP"
-        )
-        .await
-        .is_err_and(|e| e.to_string().contains("SSRF")));
+        assert_eq!(
+            refusal(&SsrfPolicy::default(), "127.0.0.1").await.as_deref(),
+            Some("SNPP server points to a private, loopback, or link-local address and is not allowed.")
+        );
         let resolved =
-            resolve_validated_tcp_target(&local_policy(), "localhost", 444, true, "SNPP").await?;
+            resolve_validated_tcp_target(&local_policy(), "localhost", 444, "SNPP").await?;
         assert_eq!(resolved.port(), 444);
-        assert!(resolve_validated_tcp_target(
-            &local_policy(),
-            "nonexistent.invalid.oneuptime.test",
-            444,
-            false,
-            "SNPP"
-        )
-        .await
-        .is_err());
+        assert_eq!(
+            refusal(&local_policy(), "nonexistent.invalid")
+                .await
+                .as_deref(),
+            Some("SNPP server hostname could not be resolved via DNS.")
+        );
 
         // 2. read_smpp_pdu invalid command_length (< 16) and truncated body
         let (mut s1, mut c1) = tokio::io::duplex(64);
@@ -1114,22 +1092,7 @@ mod smpp_snpp_unit_tests {
         .is_err());
         tls_srv.abort();
 
-        // SNPP SSRF blocked host, unresolvable DNS host, malformed non-numeric banner, and EOF on read
-        let blocked =
-            resolve_validated_tcp_target(&SsrfPolicy::default(), "127.0.0.1", 444, false, "SNPP")
-                .await;
-        assert!(blocked.is_err_and(|e| e.to_string().contains("blocked by SSRF")));
-
-        let unres = resolve_validated_tcp_target(
-            &local_policy(),
-            "nonexistent.invalid.oneuptime.test",
-            444,
-            false,
-            "SNPP",
-        )
-        .await;
-        assert!(unres.is_err());
-
+        // Malformed non-numeric banner, and EOF on read
         let nonnum_l = TcpListener::bind("127.0.0.1:0").await?;
         let nonnum_p = nonnum_l.local_addr()?.port();
         let nonnum_srv = tokio::spawn(async move {

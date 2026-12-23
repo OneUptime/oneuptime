@@ -1,4 +1,4 @@
-//! Incoming call webhook field extraction, provider signature verification, and Axum voice/dial-status handlers.
+//! Incoming call webhook field extraction and Axum voice/dial-status handlers.
 
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -12,17 +12,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::formats::{is_bare_digits, with_leading_plus};
+use super::webhook_auth::Webhook;
 use super::*;
-use crate::router::alt_callbacks::{
-    parse_telephony_provider_kind, verify_telnyx_webhook_signature, verify_vonage_webhook_jwt,
-    AltProviderCallbackSecrets,
-};
-use crate::router::call_keypad::verify_any_twilio_auth_token;
+use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
-use crate::router::{header_str, parse_form_params, twilio_webhook_urls, NotificationRouterState};
-use crate::voice_sms::{
-    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, TelephonyProviderKind,
-};
+use crate::router::{parse_form_params, twilio_webhook_urls, NotificationRouterState};
 
 fn plain_status(status: StatusCode, body: &'static str) -> Response {
     (status, body).into_response()
@@ -206,200 +200,56 @@ pub fn extract_incoming_call_fields(
     fields
 }
 
-fn collect_config_secret(cfg: &ProjectCallSmsConfigRecord, keys: &[&str]) -> Option<String> {
-    let sec_map = cfg
-        .provider_secrets
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let cfg_map = cfg
-        .provider_config
-        .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for map in [&sec_map, &cfg_map] {
-        for key in keys {
-            if let Some(s) = map
-                .get(*key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(s.to_owned());
-            }
-        }
-    }
-    None
+/// What a route answers for a number whose configuration cannot be used.
+struct Unusable {
+    /// Neither the number nor its policy names one.
+    not_named: &'static str,
+    /// The one it names is gone, or takes no calls.
+    not_found: &'static str,
 }
 
-/// Outcome of verifying an incoming-call webhook across Twilio, Telnyx, Vonage, Plivo, and SIP
-/// Voice Gateway (`#14417` Finding 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IncomingCallAuthOutcome {
-    /// Request signature matched a configured credential.
-    Verified,
-    /// No provider credentials were configured for this policy / installation.
-    NotConfigured,
-    /// Credentials were configured, but the request signature was missing or invalid.
-    Forbidden,
-}
+const NEW_CALL: Unusable = Unusable {
+    not_named: "Policy not configured correctly",
+    not_found: "Twilio configuration not found",
+};
 
-/// Verifies an incoming-call webhook signature using the provisioning `ProjectCallSMSConfig`
-/// (if present) plus server-level Twilio and alternative provider secrets.
-#[allow(clippy::too_many_arguments)]
-pub fn verify_incoming_call_webhook(
-    provider_config: Option<&ProjectCallSmsConfigRecord>,
-    twilio_tokens: &[String],
-    alt_secrets: &AltProviderCallbackSecrets,
-    headers: &HeaderMap,
-    urls: &[String],
-    params: &BTreeMap<String, Vec<String>>,
-    raw_body: &[u8],
-    now_epoch_secs: i64,
-) -> IncomingCallAuthOutcome {
-    let provider_kind = provider_config
-        .and_then(|c| c.provider_type.as_deref())
-        .and_then(parse_telephony_provider_kind);
+const DIALLED_CALL: Unusable = Unusable {
+    not_named: "Configuration error",
+    not_found: "Configuration error",
+};
 
-    let mut telnyx_keys: Vec<String> = alt_secrets.telnyx_public_keys.clone();
-    let mut vonage_secrets: Vec<String> = alt_secrets.vonage_signature_secrets.clone();
-    let mut plivo_tokens: Vec<String> = alt_secrets.plivo_auth_tokens.clone();
-    let mut sip_secrets: Vec<String> = alt_secrets.sip_gateway_secrets.clone();
-
-    if let Some(cfg) = provider_config {
-        if let Some(k) = collect_config_secret(
-            cfg,
-            &[
-                "telnyxPublicKey",
-                "publicKey",
-                "webhookPublicKey",
-                "telnyx_public_key",
-            ],
-        ) {
-            telnyx_keys.insert(0, k);
+/// The configuration the called number was set up with, once it is certain that its provider
+/// sent `webhook`; else what the sender is answered. No other account stands in for it.
+async fn config_that_signed(
+    webhook: &Webhook<'_>,
+    store: &dyn IncomingCallStore,
+    config_id: Option<&str>,
+    unusable: &Unusable,
+) -> Result<ProjectCallSmsConfigRecord, Response> {
+    let Some(config_id) = config_id else {
+        return Err(plain_status(StatusCode::BAD_REQUEST, unusable.not_named));
+    };
+    let config = match store.find_call_sms_config(config_id).await {
+        Ok(Some(config)) => config,
+        Ok(None) => return Err(plain_status(StatusCode::BAD_REQUEST, unusable.not_found)),
+        Err(e) => {
+            tracing::error!("Failed to load call/SMS config {config_id} for incoming call: {e}");
+            return Err(plain_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+            ));
         }
-        if let Some(s) = collect_config_secret(
-            cfg,
-            &[
-                "vonageSignatureSecret",
-                "signatureSecret",
-                "webhookSecret",
-                "vonage_signature_secret",
-            ],
-        ) {
-            vonage_secrets.insert(0, s);
-        }
-        if let Some(t) = collect_config_secret(cfg, &["plivoAuthToken", "authToken", "auth_token"])
-        {
-            plivo_tokens.insert(0, t);
-        }
-        // `gatewaySecret` first, the key the dashboard saves it under
-        // (Node's extractSipGatewaySettings: gatewaySecret, then sharedSecret).
-        if let Some(s) = collect_config_secret(
-            cfg,
-            &[
-                "gatewaySecret",
-                "sipWebhookSecret",
-                "webhookSecret",
-                "sharedSecret",
-                "secret",
-            ],
-        ) {
-            sip_secrets.insert(0, s);
-        }
+    };
+    if let Err(reason) = webhook.check(&config, Utc::now().timestamp()) {
+        tracing::warn!(
+            config_id,
+            project_id = %config.project_id,
+            provider = ?provider_kind_of(&config),
+            "Incoming call webhook refused: {reason}"
+        );
+        return Err(plain_status(StatusCode::FORBIDDEN, "Forbidden"));
     }
-
-    // 1. Check Telnyx Ed25519 signature when Telnyx header or Telnyx provider is active.
-    let telnyx_sig = header_str(headers, "telnyx-signature-ed25519");
-    let telnyx_ts = header_str(headers, "telnyx-timestamp");
-    if (provider_kind == Some(TelephonyProviderKind::Telnyx) || telnyx_sig.is_some())
-        && !telnyx_keys.is_empty()
-    {
-        if telnyx_keys.iter().any(|k| {
-            verify_telnyx_webhook_signature(k, telnyx_ts, telnyx_sig, raw_body, now_epoch_secs)
-        }) {
-            return IncomingCallAuthOutcome::Verified;
-        }
-        if provider_kind == Some(TelephonyProviderKind::Telnyx) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
-    }
-
-    // 2. Check Vonage HS256 Bearer JWT when Authorization header or Vonage provider is active.
-    let auth_hdr = header_str(headers, "authorization");
-    if (provider_kind == Some(TelephonyProviderKind::Vonage) || auth_hdr.is_some())
-        && !vonage_secrets.is_empty()
-    {
-        let body_opt = (!raw_body.is_empty()).then_some(raw_body);
-        if vonage_secrets.iter().any(|sec| {
-            verify_vonage_webhook_jwt(auth_hdr, sec, body_opt, now_epoch_secs)
-                || verify_vonage_webhook_jwt(auth_hdr, sec, None, now_epoch_secs)
-        }) {
-            return IncomingCallAuthOutcome::Verified;
-        }
-        if provider_kind == Some(TelephonyProviderKind::Vonage) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
-    }
-
-    // 3. Check Plivo V3 signature when Plivo header or Plivo provider is active.
-    let plivo_sig = header_str(headers, "x-plivo-signature-v3");
-    let plivo_nonce = header_str(headers, "x-plivo-signature-v3-nonce");
-    if (provider_kind == Some(TelephonyProviderKind::Plivo) || plivo_sig.is_some())
-        && !plivo_tokens.is_empty()
-    {
-        if let (Some(sig), Some(nonce)) = (plivo_sig, plivo_nonce) {
-            if plivo_tokens.iter().any(|tok| {
-                urls.iter()
-                    .any(|url| verify_plivo_v3_signature(tok, url, params, nonce, sig))
-            }) {
-                return IncomingCallAuthOutcome::Verified;
-            }
-        }
-        if provider_kind == Some(TelephonyProviderKind::Plivo) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
-    }
-
-    // 4. Check SIP Voice Gateway HMAC signature when header or provider is active.
-    let sip_sig = header_str(headers, "x-oneuptime-signature");
-    if (provider_kind == Some(TelephonyProviderKind::SipVoiceGateway) || sip_sig.is_some())
-        && !sip_secrets.is_empty()
-    {
-        if let (Some(sig), Ok(raw_body_str)) = (sip_sig, std::str::from_utf8(raw_body)) {
-            if sip_secrets
-                .iter()
-                .any(|sec| verify_sip_voice_gateway_signature(raw_body_str, sig, sec))
-            {
-                return IncomingCallAuthOutcome::Verified;
-            }
-        }
-        if provider_kind == Some(TelephonyProviderKind::SipVoiceGateway) {
-            return IncomingCallAuthOutcome::Forbidden;
-        }
-    }
-
-    // 5. Default: Twilio HMAC-SHA1 signature.
-    if !twilio_tokens.is_empty() {
-        if verify_any_twilio_auth_token(twilio_tokens, headers, urls, params) {
-            return IncomingCallAuthOutcome::Verified;
-        }
-        return IncomingCallAuthOutcome::Forbidden;
-    }
-
-    // If any alternative secret was configured for the matched provider but did not verify,
-    // deny rather than claiming misconfiguration.
-    if !telnyx_keys.is_empty()
-        || !vonage_secrets.is_empty()
-        || !plivo_tokens.is_empty()
-        || !sip_secrets.is_empty()
-    {
-        return IncomingCallAuthOutcome::Forbidden;
-    }
-
-    IncomingCallAuthOutcome::NotConfigured
+    Ok(config)
 }
 
 /// `POST /incoming-call/voice` — handles a new incoming phone call routed by policy.
@@ -438,78 +288,18 @@ pub(crate) async fn handle_incoming_call_voice(
         }
     };
 
-    // Load provisioning config (for Twilio, Telnyx, Vonage, Plivo, or SIP Voice Gateway auth).
-    let mut auth_tokens = Vec::new();
-    let mut provider_config: Option<ProjectCallSmsConfigRecord> = None;
-    if let Some(cfg_id) = config_id.as_deref() {
-        match store.find_call_sms_config(cfg_id).await {
-            Ok(Some(cfg)) => {
-                if let Some(ref tok) = cfg.twilio_auth_token {
-                    if !tok.is_empty() {
-                        auth_tokens.push(tok.clone());
-                    }
-                }
-                provider_config = Some(cfg);
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::error!("Failed to load call/SMS config for incoming call: {e}");
-                return plain_status(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
-            }
-        }
-        if auth_tokens.is_empty() {
-            match store.find_twilio_auth_token(cfg_id).await {
-                Ok(Some(tok)) if !tok.is_empty() => auth_tokens.push(tok),
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::error!("Failed to load Twilio config for incoming call: {e}");
-                    return plain_status(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Internal Server Error",
-                    );
-                }
-            }
-        }
-    }
-    if auth_tokens.is_empty() {
-        if let Some(server_tok) = state
-            .twilio_webhook_auth_token
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            auth_tokens.push(server_tok.to_owned());
-        }
-        if let Some(data_store) = &state.data_store {
-            if let Ok(server_cfg) = data_store.load_server_telephony_config().await {
-                if let Some(tok) = server_cfg.twilio_auth_token() {
-                    if !auth_tokens.iter().any(|t| t == tok) {
-                        auth_tokens.push(tok.to_owned());
-                    }
-                }
-            }
-        }
-    }
-
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    match verify_incoming_call_webhook(
-        provider_config.as_ref(),
-        &auth_tokens,
-        &state.alt_callback_secrets,
-        &headers,
-        &urls,
-        &params,
-        &body,
-        Utc::now().timestamp(),
-    ) {
-        IncomingCallAuthOutcome::Verified => {}
-        IncomingCallAuthOutcome::NotConfigured => {
-            return plain_status(StatusCode::BAD_REQUEST, "Policy not configured correctly");
-        }
-        IncomingCallAuthOutcome::Forbidden => {
-            return plain_status(StatusCode::FORBIDDEN, "Forbidden");
-        }
-    }
-    let answer = IncomingCallAnswerFormat::of_request(provider_config.as_ref(), &headers);
+    let webhook = Webhook {
+        headers: &headers,
+        urls: &urls,
+        params: &params,
+        body: &body,
+    };
+    let answer =
+        match config_that_signed(&webhook, store.as_ref(), config_id.as_deref(), &NEW_CALL).await {
+            Ok(config) => IncomingCallAnswerFormat::of(&config),
+            Err(refusal) => return refusal,
+        };
     // The caller's number with its `+`, as Node logged Vonage's and Plivo's
     // (`parseIncomingCallWebhook`).
     let caller_phone = if answer.names_numbers_without_plus() && caller_phone != "unknown" {
@@ -743,65 +533,25 @@ async fn handle_incoming_call_dial_status_inner(
         }
     };
 
-    let mut auth_tokens = Vec::new();
-    let mut provider_config: Option<ProjectCallSmsConfigRecord> = None;
-    if let Some(cfg_id) = config_id.as_deref() {
-        if let Ok(Some(cfg)) = store.find_call_sms_config(cfg_id).await {
-            if let Some(ref tok) = cfg.twilio_auth_token {
-                if !tok.is_empty() {
-                    auth_tokens.push(tok.clone());
-                }
-            }
-            provider_config = Some(cfg);
-        }
-        if auth_tokens.is_empty() {
-            if let Ok(Some(tok)) = store.find_twilio_auth_token(cfg_id).await {
-                if !tok.is_empty() {
-                    auth_tokens.push(tok);
-                }
-            }
-        }
-    }
-    if auth_tokens.is_empty() {
-        if let Some(server_tok) = state
-            .twilio_webhook_auth_token
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            auth_tokens.push(server_tok.to_owned());
-        }
-        if let Some(data_store) = &state.data_store {
-            if let Ok(server_cfg) = data_store.load_server_telephony_config().await {
-                if let Some(tok) = server_cfg.twilio_auth_token() {
-                    if !auth_tokens.iter().any(|t| t == tok) {
-                        auth_tokens.push(tok.to_owned());
-                    }
-                }
-            }
-        }
-    }
-
     let params = parse_form_params(&body);
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    match verify_incoming_call_webhook(
-        provider_config.as_ref(),
-        &auth_tokens,
-        &state.alt_callback_secrets,
-        &headers,
-        &urls,
-        &params,
-        &body,
-        Utc::now().timestamp(),
-    ) {
-        IncomingCallAuthOutcome::Verified => {}
-        IncomingCallAuthOutcome::NotConfigured => {
-            return plain_status(StatusCode::BAD_REQUEST, "Configuration error");
-        }
-        IncomingCallAuthOutcome::Forbidden => {
-            return plain_status(StatusCode::FORBIDDEN, "Forbidden");
-        }
-    }
-    let answer = IncomingCallAnswerFormat::of_request(provider_config.as_ref(), &headers);
+    let webhook = Webhook {
+        headers: &headers,
+        urls: &urls,
+        params: &params,
+        body: &body,
+    };
+    let answer = match config_that_signed(
+        &webhook,
+        store.as_ref(),
+        config_id.as_deref(),
+        &DIALLED_CALL,
+    )
+    .await
+    {
+        Ok(config) => IncomingCallAnswerFormat::of(&config),
+        Err(refusal) => return refusal,
+    };
 
     let item = match store.find_call_log_item_by_id(call_log_item_id).await {
         Ok(Some(it)) => it,

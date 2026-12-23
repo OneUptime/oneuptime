@@ -80,8 +80,12 @@ ou-schema-ir.workspace = true
 # The SIP voice gateway the image runs: the app's client is tested against it.
 ou-sip-gateway.workspace = true
 ou-testkit.workspace = true
+# The job that tells a status page's subscribers: a preview is compared with what it sends.
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
 rcgen.workspace = true
 sha1.workspace = true
 tempfile.workspace = true
+# Tests that move the clock on rather than wait.
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 webpki-roots.workspace = true

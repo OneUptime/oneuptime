@@ -1,714 +1,360 @@
-//! Status page subscriber notification preview and test-send routes.
+//! "Preview notification" and "Send test to me" for the emails a status page's subscribers get
+//! about an incident: one that is being declared, or a public note that is being written on one
+//! (Node's `Notification/API/SubscriberNotificationPreview.ts` and
+//! `SubscriberNotificationPreviewBuilder`).
+//!
+//! What is shown is what is sent. The emails are written as the job that sends them writes them
+//! ([`email`]), and rendered by the mail service that sends them. A preview sends nothing, and
+//! changes nothing about the incident.
+//!
+//! What it tells is bounded. Whoever may see an incident's audience may ask; an incident that
+//! exists is read with their own permissions; and of the status pages that are told, those they
+//! may not read are neither shown nor named, only counted. No subscriber's address leaves the
+//! server, and a test goes to whoever asks for it and to nobody else.
 
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::InteractionProps;
-use ou_security::{
-    SubscriberNotificationPreviewRateLimit, SubscriberNotificationTestSendRateLimit,
-};
+use chrono::Utc;
+use ou_db_pg::{DbError, PgService};
 use ou_wire::ExceptionCode;
-use serde_json::{json, Map, Value};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
-use crate::email_service::{EmailSendOptions, OutgoingEmail};
-use crate::email_templates::EmailEnvelope;
+use self::audience::{check_may_see, Audience, NothingSent, Reach, ToldPage};
+use self::email::{PageEmail, TemplateChoice, Writer};
+use self::incident::{Incident, Note};
+use self::request::PreviewRequest;
+use crate::email_log::EmailAbout;
+use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
 use crate::router::answers;
 use crate::router::auth::{
-    refuse_while_product_off, require_authenticated_project_member, ProjectRouteAccess,
-    SUBSCRIBER_PREVIEW_PERMISSIONS, TEST_NOTIFICATION_PERMISSION_MESSAGE,
+    require_subscriber_preview_caller, ProjectMember, SubscriberPreviewAction,
 };
-use crate::router::stores::PreviewStatusPageRecord;
+use crate::router::stores::NotificationDataStore;
 use crate::router::NotificationRouterState;
 
-use super::*;
+mod audience;
+mod custom_fields;
+mod email;
+mod incident;
+mod request;
+mod status_page;
 
-const EVENT_TYPE_INCIDENT_CREATED: &str = "Subscriber Incident Created";
-const EVENT_TYPE_INCIDENT_NOTE_CREATED: &str = "Subscriber Incident Note Created";
+/// How long a test waits for the mail server, so that a wrong host does not hang.
+const TEST_EMAIL_TIMEOUT: Duration = Duration::from_secs(10);
 
-struct TemplateChoice {
-    uses_custom_template: bool,
-    reason: &'static str,
-    custom_template_name: Option<String>,
-}
+const NO_POSTGRES: &str =
+    "This server is not connected to a PostgreSQL database, so it has no status pages.";
 
-/// Evaluates which template a status page uses and why (`SubscriberIncidentEmailBuilder.chooseTemplate`).
-fn choose_template(page: &PreviewStatusPageRecord) -> TemplateChoice {
-    let has_template = page.custom_template_name.is_some()
-        || page.custom_template_body.is_some()
-        || page.custom_template_subject.is_some();
-    if !has_template {
-        return TemplateChoice {
-            uses_custom_template: false,
-            reason: "NoCustomTemplate",
-            custom_template_name: None,
-        };
-    }
-    let body_empty = page
-        .custom_template_body
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty();
-    if body_empty {
-        return TemplateChoice {
-            uses_custom_template: false,
-            reason: "CustomTemplateIsEmpty",
-            custom_template_name: page.custom_template_name.clone(),
-        };
-    }
-    if page.smtp_config_id.is_none() {
-        return TemplateChoice {
-            uses_custom_template: false,
-            reason: "CustomTemplateNeedsCustomSmtp",
-            custom_template_name: page.custom_template_name.clone(),
-        };
-    }
-    TemplateChoice {
-        uses_custom_template: true,
-        reason: "CustomTemplate",
-        custom_template_name: page.custom_template_name.clone(),
-    }
-}
-
-/// Substitutes common incident/status-page placeholders in a custom template string.
-fn render_custom_template_text(
-    template: &str,
-    status_page_name: &str,
-    title: &str,
-    body_text: &str,
-    escape_html: bool,
-) -> String {
-    let val = |s: &str| {
-        if escape_html {
-            ou_markdown::escape::safe_html_escape(s)
-        } else {
-            s.to_owned()
-        }
-    };
-    template
-        .replace("{{statusPageName}}", &val(status_page_name))
-        .replace("{{incidentTitle}}", &val(title))
-        .replace("{{incidentDescription}}", &val(body_text))
-        .replace("{{note}}", &val(body_text))
-}
-
-// ============================================================================
-// Subscriber Notification Preview Routes (`/subscriber-notification-preview/*`)
-// ============================================================================
-
-#[derive(Debug, Clone)]
-enum ParsedPreviewRequest {
-    IncidentCreated {
-        title: String,
-        description: String,
-        monitor_ids: Vec<String>,
-        status_page_ids: Vec<String>,
-        is_private: bool,
-        notify_subscribers: bool,
-    },
-    IncidentPublicNoteCreated {
-        incident_id: String,
-        note: String,
-    },
-}
-
-fn read_string_array(obj: &Map<String, Value>, key: &str) -> Vec<String> {
-    obj.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn parse_preview_request(body: &Value) -> Result<ParsedPreviewRequest, String> {
-    let obj = body
-        .as_object()
-        .ok_or_else(|| "Request body must be a JSON object.".to_owned())?;
-    let event = obj.get("event").and_then(Value::as_str).unwrap_or("");
-    match event {
-        "IncidentCreated" => {
-            let inc = obj
-                .get("incident")
-                .and_then(Value::as_object)
-                .ok_or_else(|| "incident is required for IncidentCreated preview.".to_owned())?;
-            let title = inc
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            if title.len() > PREVIEW_MAX_TITLE_LENGTH {
-                return Err(format!(
-                    "Incident title must be at most {PREVIEW_MAX_TITLE_LENGTH} characters."
-                ));
-            }
-            let description = inc
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            if description.len() > PREVIEW_MAX_TEXT_LENGTH {
-                return Err(format!(
-                    "Incident description must be at most {PREVIEW_MAX_TEXT_LENGTH} characters."
-                ));
-            }
-            if let Some(cf) = inc.get("customFields").and_then(Value::as_object) {
-                if cf.len() > PREVIEW_MAX_CUSTOM_FIELD_COUNT {
-                    return Err(format!(
-                        "At most {PREVIEW_MAX_CUSTOM_FIELD_COUNT} custom fields are supported."
-                    ));
-                }
-            }
-            Ok(ParsedPreviewRequest::IncidentCreated {
-                title,
-                description,
-                monitor_ids: read_string_array(inc, "monitorIds"),
-                status_page_ids: read_string_array(inc, "statusPageIds"),
-                is_private: inc
-                    .get("isPrivate")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                notify_subscribers: inc
-                    .get("shouldStatusPageSubscribersBeNotifiedOnIncidentCreated")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-            })
-        }
-        "IncidentPublicNoteCreated" => {
-            let incident_id = obj
-                .get("incidentId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "incidentId is required.".to_owned())?
-                .to_owned();
-            if Uuid::try_parse(&incident_id).is_err() {
-                return Err("incidentId is not a valid UUID.".to_owned());
-            }
-            let note = obj
-                .get("note")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            if note.len() > PREVIEW_MAX_TEXT_LENGTH {
-                return Err(format!(
-                    "Note must be at most {PREVIEW_MAX_TEXT_LENGTH} characters."
-                ));
-            }
-            Ok(ParsedPreviewRequest::IncidentPublicNoteCreated { incident_id, note })
-        }
-        _ => Err("event must be IncidentCreated or IncidentPublicNoteCreated.".to_owned()),
-    }
-}
-
-struct RenderedPreviewPage {
-    status_page_id: String,
-    name: String,
-    smtp_config_id: Option<String>,
-    subject: String,
-    html: String,
-    template_choice: TemplateChoice,
-    email_subscribers: u64,
-    sms_subscribers: u64,
-    webhook_subscribers: u64,
-    slack_subscribers: u64,
-    microsoft_teams_subscribers: u64,
-}
-
-struct PreviewBuildOutcome {
-    event: &'static str,
-    nothing_sent_reason: Option<&'static str>,
-    pages: Vec<RenderedPreviewPage>,
-    hidden_status_page_count: u64,
-}
-
-async fn build_subscriber_preview(
-    state: &NotificationRouterState,
-    project_id: &str,
-    caller_props: &InteractionProps,
-    parsed: &ParsedPreviewRequest,
-    only_status_page_id: Option<&str>,
-) -> Result<PreviewBuildOutcome, (ExceptionCode, String)> {
-    let (
-        event_name,
-        template_event_type,
-        title,
-        body_md,
-        monitor_ids,
-        status_page_ids,
-        draft_reason,
-    ) = match parsed {
-        ParsedPreviewRequest::IncidentCreated {
-            title,
-            description,
-            monitor_ids,
-            status_page_ids,
-            is_private,
-            notify_subscribers,
-        } => {
-            let reason = if *is_private {
-                Some("PrivateIncident")
-            } else if !*notify_subscribers {
-                Some("NotifyOff")
-            } else if monitor_ids.is_empty() && status_page_ids.is_empty() {
-                Some("NoMonitors")
-            } else {
-                None
-            };
-            (
-                "IncidentCreated",
-                EVENT_TYPE_INCIDENT_CREATED,
-                if title.is_empty() {
-                    "New Incident".to_owned()
-                } else {
-                    title.clone()
-                },
-                description.clone(),
-                monitor_ids.clone(),
-                status_page_ids.clone(),
-                reason,
-            )
-        }
-        ParsedPreviewRequest::IncidentPublicNoteCreated { incident_id, note } => {
-            let Some(store) = &state.data_store else {
-                return Err((
-                    ExceptionCode::NotFoundException,
-                    "Incident not found.".to_owned(),
-                ));
-            };
-            let inc = store
-                .find_preview_incident(project_id, incident_id, caller_props)
-                .await
-                .map_err(|e| (ExceptionCode::ServerException, e.to_string()))?
-                .ok_or_else(|| {
-                    (
-                        ExceptionCode::NotFoundException,
-                        "Incident not found.".to_owned(),
-                    )
-                })?;
-            let reason = if inc.is_private {
-                Some("PrivateIncident")
-            } else if !inc.is_visible_on_status_page {
-                Some("HiddenFromStatusPages")
-            } else if inc.monitor_ids.is_empty() && inc.status_page_ids.is_empty() {
-                Some("NoMonitors")
-            } else {
-                None
-            };
-            (
-                "IncidentPublicNoteCreated",
-                EVENT_TYPE_INCIDENT_NOTE_CREATED,
-                inc.title,
-                note.clone(),
-                inc.monitor_ids,
-                inc.status_page_ids,
-                reason,
-            )
-        }
-    };
-
-    if let Some(reason) = draft_reason {
-        return Ok(PreviewBuildOutcome {
-            event: event_name,
-            nothing_sent_reason: Some(reason),
-            pages: Vec::new(),
-            hidden_status_page_count: 0,
-        });
-    }
-
-    let pages_result = match &state.data_store {
-        Some(store) => store
-            .list_preview_status_pages(
-                project_id,
-                &monitor_ids,
-                &status_page_ids,
-                template_event_type,
-                caller_props,
-            )
-            .await
-            .map_err(|e| (ExceptionCode::ServerException, e.to_string()))?,
-        None => Default::default(),
-    };
-
-    let notifying_pages: Vec<_> = pages_result
-        .readable_pages
-        .into_iter()
-        .filter(|p| p.show_incidents_on_status_page && p.send_subscriber_notifications)
-        .collect();
-
-    if notifying_pages.is_empty() && pages_result.hidden_notifying_page_count == 0 {
-        let reason = if pages_result.any_page_shows_incidents {
-            "NotificationsOff"
-        } else {
-            "NoStatusPages"
-        };
-        return Ok(PreviewBuildOutcome {
-            event: event_name,
-            nothing_sent_reason: Some(reason),
-            pages: Vec::new(),
-            hidden_status_page_count: 0,
-        });
-    }
-
-    let mut rendered_pages = Vec::new();
-    let rendered_md = ou_markdown::render_email_markdown(&body_md);
-    for page in notifying_pages {
-        if let Some(only) = only_status_page_id {
-            if !page.status_page_id.eq_ignore_ascii_case(only) {
-                continue;
-            }
-        }
-        let template_choice = choose_template(&page);
-        let default_subject = if event_name == "IncidentCreated" {
-            format!("[{}] New Incident: {}", page.name, title)
-        } else {
-            format!("[{}] Update on Incident: {}", page.name, title)
-        };
-        let (subject, html) = if template_choice.uses_custom_template {
-            let subject = page
-                .custom_template_subject
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|tpl| render_custom_template_text(tpl, &page.name, &title, &body_md, false))
-                .unwrap_or(default_subject);
-            let body_tpl = page.custom_template_body.as_deref().unwrap_or_default();
-            let html = render_custom_template_text(body_tpl, &page.name, &title, &body_md, true);
-            (subject, html)
-        } else {
-            let html = format!(
-                "<h2>{}</h2><h3>{}</h3><div>{}</div>",
-                ou_markdown::escape::safe_html_escape(&page.name),
-                ou_markdown::escape::safe_html_escape(&title),
-                rendered_md
-            );
-            (default_subject, html)
-        };
-        rendered_pages.push(RenderedPreviewPage {
-            status_page_id: page.status_page_id,
-            name: page.name,
-            smtp_config_id: page.smtp_config_id,
-            subject,
-            html,
-            template_choice,
-            email_subscribers: page.email_subscribers,
-            sms_subscribers: page.sms_subscribers,
-            webhook_subscribers: page.webhook_subscribers,
-            slack_subscribers: page.slack_subscribers,
-            microsoft_teams_subscribers: page.microsoft_teams_subscribers,
-        });
-    }
-
-    Ok(PreviewBuildOutcome {
-        event: event_name,
-        nothing_sent_reason: None,
-        pages: rendered_pages,
-        hidden_status_page_count: pages_result.hidden_notifying_page_count,
-    })
-}
-
-/// `POST /subscriber-notification-preview/preview` (`SubscriberNotificationPreview.ts`).
+/// `POST /subscriber-notification-preview/preview`: the email each status page's subscribers
+/// would get, and who they are in numbers.
 pub(crate) async fn handle_subscriber_preview(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
     let request_id = answers::request_id(&headers);
-    let body = match answers::express_body(&headers, &raw, &request_id) {
-        Ok(b) => b,
-        Err(resp) => return resp,
+    let shown = async {
+        let body = answers::express_body(&headers, &raw, &request_id)?;
+        let action = SubscriberPreviewAction::Show;
+        let asked = Asked::new(&state, &headers, &body, action, &request_id).await?;
+        let request = PreviewRequest::read(&body).map_err(|reason| asked.refuse(&reason))?;
+        let notification = asked.notification(&request, None).await;
+        let notification = notification.map_err(|error| asked.failed(&error))?;
+        asked.show(&request, notification).await
     };
-    let access = ProjectRouteAccess {
-        required_permission_groups: &[],
-        record_scoped_permission_groups: &[SUBSCRIBER_PREVIEW_PERMISSIONS],
-        require_write: false,
-        require_human_user: false,
-        permission_refusal: "You do not have permission to preview subscriber notifications.",
-    };
-    let caller = match require_authenticated_project_member(
-        &state,
-        &headers,
-        body.as_object(),
-        &access,
-        &request_id,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(refusal) => return refusal,
-    };
-    // A preview renders an email per page: bounded per person
-    // (`SubscriberNotificationPreviewRateLimit`).
-    let limit = SubscriberNotificationPreviewRateLimit::new(Arc::clone(
-        &state.verification_rate_limit_store,
-    ));
-    if let Some(refusal) = limit.enforce(Some(&caller.user_id)).await {
-        return refusal;
-    }
-
-    let parsed = match parse_preview_request(&body) {
-        Ok(p) => p,
-        Err(msg) => {
-            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
-        }
-    };
-
-    let outcome =
-        match build_subscriber_preview(&state, &caller.project_id, &caller.props, &parsed, None)
-            .await
-        {
-            Ok(o) => o,
-            Err((code, msg)) => return answers::exception_answer(code, &msg, &request_id),
-        };
-
-    let mut total_email = 0u64;
-    let mut total_sms = 0u64;
-    let mut total_webhook = 0u64;
-    let mut total_slack = 0u64;
-    let mut total_teams = 0u64;
-
-    let pages_json: Vec<Value> = outcome
-        .pages
-        .iter()
-        .map(|p| {
-            total_email += p.email_subscribers;
-            total_sms += p.sms_subscribers;
-            total_webhook += p.webhook_subscribers;
-            total_slack += p.slack_subscribers;
-            total_teams += p.microsoft_teams_subscribers;
-            json!({
-                "statusPageId": p.status_page_id,
-                "name": p.name,
-                "subscriberCounts": {
-                    "email": p.email_subscribers,
-                    "sms": p.sms_subscribers,
-                    "webhook": p.webhook_subscribers,
-                    "slack": p.slack_subscribers,
-                    "microsoftTeams": p.microsoft_teams_subscribers,
-                },
-                "subject": p.subject,
-                "html": p.html,
-                "templateChoice": {
-                    "usesCustomTemplate": p.template_choice.uses_custom_template,
-                    "reason": p.template_choice.reason,
-                    "customTemplateName": p.template_choice.custom_template_name,
-                },
-            })
-        })
-        .collect();
-
-    let payload = json!({
-        "event": outcome.event,
-        "nothingSentReason": outcome.nothing_sent_reason,
-        "statusPages": pages_json,
-        "audience": {
-            "totalCounts": {
-                "email": total_email,
-                "sms": total_sms,
-                "webhook": total_webhook,
-                "slack": total_slack,
-                "microsoftTeams": total_teams,
-            },
-            "hiddenStatusPageCount": outcome.hidden_status_page_count,
-        },
-    });
-
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")],
-        Json(payload),
-    )
-        .into_response()
+    shown.await.unwrap_or_else(|refused| refused)
 }
 
-/// `POST /subscriber-notification-preview/send-test` (`SubscriberNotificationPreview.ts`).
-/// Sends one status page's preview email strictly to the signed-in caller's own verified
-/// account email address (never to a caller-supplied destination).
+/// `POST /subscriber-notification-preview/send-test`: sends one status page's email to whoever
+/// asks, at their own address.
 pub(crate) async fn handle_subscriber_preview_send_test(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
     raw: Bytes,
 ) -> Response {
     let request_id = answers::request_id(&headers);
-    let body = match answers::express_body(&headers, &raw, &request_id) {
-        Ok(b) => b,
-        Err(resp) => return resp,
-    };
-    let access = ProjectRouteAccess {
-        required_permission_groups: &[],
-        record_scoped_permission_groups: &[SUBSCRIBER_PREVIEW_PERMISSIONS],
-        require_write: true,
-        require_human_user: true,
-        permission_refusal: TEST_NOTIFICATION_PERMISSION_MESSAGE,
-    };
-    let caller = match require_authenticated_project_member(
-        &state,
-        &headers,
-        body.as_object(),
-        &access,
-        &request_id,
-    )
-    .await
-    {
-        Ok(c) => c,
-        Err(refusal) => return refusal,
-    };
-    if let Err(refusal) =
-        refuse_while_product_off(&state, ProductKey::StatusPages, &request_id).await
-    {
-        return refusal;
-    }
-    // Test emails a person sends themselves, bounded per person
-    // (`SubscriberNotificationTestSendRateLimit`).
-    let limit = SubscriberNotificationTestSendRateLimit::new(Arc::clone(
-        &state.verification_rate_limit_store,
-    ));
-    if let Some(refusal) = limit.enforce(Some(&caller.user_id)).await {
-        return refusal;
-    }
-
-    let Some(status_page_id) = read_str_field(&body, &["statusPageId", "status_page_id"]) else {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "statusPageId is required.",
-            &request_id,
-        );
-    };
-    if Uuid::try_parse(status_page_id).is_err() {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "statusPageId is not a valid UUID.",
-            &request_id,
-        );
-    }
-
-    let parsed = match parse_preview_request(&body) {
-        Ok(p) => p,
-        Err(msg) => {
-            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
+    let sent = async {
+        let body = answers::express_body(&headers, &raw, &request_id)?;
+        let action = SubscriberPreviewAction::SendTest;
+        let asked = Asked::new(&state, &headers, &body, action, &request_id).await?;
+        let (request, page_id) =
+            PreviewRequest::read_test(&body).map_err(|reason| asked.refuse(&reason))?;
+        let to_email = asked.own_address().await?;
+        let notification = asked.notification(&request, Some(page_id)).await;
+        let notification = notification.map_err(|error| asked.failed(&error))?;
+        if let Some(reason) = notification.nothing_sent {
+            return Err(asked.refuse(reason.sentence()));
         }
+        let Some((page, email)) = notification.emails.into_iter().next() else {
+            return Err(asked.refuse(
+                "This status page would not be sent this notification, or you do not have access to it.",
+            ));
+        };
+        asked.send_test(&page, email, &to_email).await?;
+        Ok((StatusCode::OK, Json(json!({ "sentTo": to_email }))).into_response())
     };
+    sent.await.unwrap_or_else(|refused| refused)
+}
 
-    let Some(store) = &state.data_store else {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Your account has no email address to send a test email to.",
-            &request_id,
-        );
-    };
-    let user = match store.find_user_contact(&caller.user_id).await {
-        Ok(Some(u)) => u,
-        Ok(None) => {
-            return answers::exception_answer(
-                ExceptionCode::BadDataException,
-                "Your account has no email address to send a test email to.",
-                &request_id,
-            );
-        }
-        Err(err) => {
-            tracing::error!(
-                "Failed to load user {} for subscriber preview test: {err}",
-                caller.user_id
-            );
-            return answers::unexplained_answer(&request_id);
-        }
-    };
-    let Some(caller_email) = user.email.filter(|e| !e.trim().is_empty()) else {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Your account has no email address to send a test email to.",
-            &request_id,
-        );
-    };
-    if !user.is_email_verified {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Verify your account email address before sending a test email.",
-            &request_id,
-        );
+/// The answer to a preview (`SubscriberNotificationPreviewResult`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Preview {
+    event: &'static str,
+    nothing_sent_reason: Option<NothingSent>,
+    status_pages: Vec<PreviewedPage>,
+    audience: Audience,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewedPage {
+    #[serde(flatten)]
+    page: ToldPage,
+    subject: String,
+    html: String,
+    template_choice: TemplateChoice,
+}
+
+/// What a notification comes to.
+struct Notification {
+    /// Why nobody is sent anything, when nobody is.
+    nothing_sent: Option<NothingSent>,
+    audience: Audience,
+    /// The email of each page that is told and that the caller may read, by its name.
+    emails: Vec<(ToldPage, PageEmail)>,
+}
+
+/// A request about a notification, past the check of who asks.
+struct Asked<'a> {
+    state: &'a NotificationRouterState,
+    store: &'a dyn NotificationDataStore,
+    pool: &'a PgPool,
+    service: &'a PgService,
+    caller: ProjectMember,
+    request_id: &'a str,
+}
+
+impl<'a> Asked<'a> {
+    async fn new(
+        state: &'a NotificationRouterState,
+        headers: &HeaderMap,
+        body: &Value,
+        action: SubscriberPreviewAction,
+        request_id: &'a str,
+    ) -> Result<Self, Response> {
+        let body = body.as_object();
+        let caller =
+            require_subscriber_preview_caller(state, headers, body, action, request_id).await?;
+        let store = state.data_store.as_deref();
+        let database = store.and_then(|store| Some((store, store.pg_pool()?, store.pg_service()?)));
+        let (store, pool, service) = database.ok_or_else(|| {
+            answers::exception_answer(ExceptionCode::ServerException, NO_POSTGRES, request_id)
+        })?;
+        Ok(Self {
+            state,
+            store,
+            pool,
+            service,
+            caller,
+            request_id,
+        })
     }
 
-    let outcome = match build_subscriber_preview(
-        &state,
-        &caller.project_id,
-        &caller.props,
-        &parsed,
-        Some(status_page_id),
-    )
-    .await
-    {
-        Ok(o) => o,
-        Err((code, msg)) => return answers::exception_answer(code, &msg, &request_id),
-    };
+    /// A refusal the person reads (`throw new BadDataException`).
+    fn refuse(&self, reason: &str) -> Response {
+        answers::exception_answer(ExceptionCode::BadDataException, reason, self.request_id)
+    }
 
-    let Some(page) = outcome.pages.into_iter().next() else {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Nothing would be sent to that status page.",
-            &request_id,
-        );
-    };
+    fn failed(&self, error: &DbError) -> Response {
+        answers::db_error_answer(error, self.request_id)
+    }
 
-    let Some(mail_service) = &state.mail_service else {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "The mail service is not set up.",
-            &request_id,
-        );
-    };
+    fn mail(&self) -> Result<&MailService, DbError> {
+        self.state
+            .mail_service
+            .as_deref()
+            .ok_or_else(|| DbError::BadData("The mail service is not set up.".to_owned()))
+    }
 
-    let email_server = match page.smtp_config_id.as_deref() {
-        Some(id) => mail_service
-            .project_smtp_config_server(id)
-            .await
-            .ok()
-            .flatten(),
-        None => None,
-    };
+    /// Works out what `request` comes to, with the email of every page told, or that of `only`.
+    async fn notification(
+        &self,
+        request: &PreviewRequest,
+        only: Option<Uuid>,
+    ) -> Result<Notification, DbError> {
+        let (pool, service) = (self.pool, self.service);
+        let (project_id, props) = (self.caller.project_id, &self.caller.props);
+        check_may_see(props, project_id)?;
 
-    let outgoing = OutgoingEmail {
-        to_email: caller_email.clone(),
-        envelope: EmailEnvelope {
-            subject: format!("{PREVIEW_TEST_SUBJECT_PREFIX}{}", page.subject),
-            is_subject_literal: true,
-            template_type: None,
-            vars: Map::new(),
-            body: Some(page.html),
-            language: None,
-        },
-        ..OutgoingEmail::default()
-    };
-
-    match mail_service
-        .send(
-            &outgoing,
-            &EmailSendOptions {
-                email_server,
-                project_id: Some(caller.project_id),
-                timeout: Some(std::time::Duration::from_secs(10)),
-                ..EmailSendOptions::default()
-            },
-        )
-        .await
-    {
-        Ok(()) => (StatusCode::OK, Json(json!({ "sentTo": caller_email }))).into_response(),
-        Err(err) => {
-            if let Some(code) = err.exception_code() {
-                answers::exception_answer(code, &err.to_string(), &request_id)
-            } else {
-                tracing::error!("Failed to send subscriber preview test email: {err}");
-                answers::unexplained_answer(&request_id)
+        // Nothing of an incident that exists is read before the caller is found to read it.
+        let (declared, reach, quiet) = match request {
+            PreviewRequest::IncidentCreated(draft) => {
+                let incident = Incident::of_draft(pool, service, project_id, props, draft).await?;
+                let quiet = if draft.is_private {
+                    Some(NothingSent::PrivateIncident)
+                } else if draft.is_notifying {
+                    None
+                } else {
+                    Some(NothingSent::NotifyOff)
+                };
+                let reach = Reach::of_draft(pool, project_id, draft).await?;
+                (Some(incident), reach, quiet)
+            }
+            PreviewRequest::PublicNoteCreated(note) => {
+                let id = note.incident_id;
+                let reach = Reach::of_incident(pool, service, project_id, props, id).await?;
+                (None, reach, None)
+            }
+        };
+        let (audience, pages) = Audience::of(&reach, pool, service, project_id, props).await?;
+        let nothing_sent = audience.nothing_sent(quiet);
+        let mut emails = Vec::new();
+        if nothing_sent.is_none() {
+            let incident = match (declared, request) {
+                (None, PreviewRequest::PublicNoteCreated(note)) => Incident {
+                    note: Some(Note {
+                        text: note.text.clone(),
+                        posted_at: note.posted_at.unwrap_or_else(Utc::now),
+                    }),
+                    ..Incident::stored(pool, project_id, note.incident_id).await?
+                },
+                (declared, _) => declared.unwrap_or_default(),
+            };
+            let titles: Vec<&str> = pages.iter().map(|page| page.title.as_str()).collect();
+            let writer = Writer {
+                pool,
+                mail: self.mail()?,
+                base_url: self.state.twilio_public_base_url.trim(),
+                project_id,
+                incident: &incident,
+                affected_status_pages: &titles.join(", "),
+            };
+            let told = audience.status_pages.iter();
+            for told in told.filter(|told| only.is_none_or(|only| only == told.status_page_id)) {
+                if let Some(page) = pages.iter().find(|page| page.id == told.status_page_id) {
+                    emails.push((told.clone(), writer.email_of(page).await?));
+                }
             }
         }
+        Ok(Notification {
+            nothing_sent,
+            audience,
+            emails,
+        })
     }
+
+    /// Answers with the emails as the mail service renders them. They are read once: neither a
+    /// browser nor a proxy keeps them.
+    async fn show(
+        &self,
+        request: &PreviewRequest,
+        notification: Notification,
+    ) -> Result<Response, Response> {
+        let mut status_pages = Vec::with_capacity(notification.emails.len());
+        for (page, email) in notification.emails {
+            let mail = self.mail().map_err(|error| self.failed(&error))?;
+            let rendered = mail.render(&email.envelope).await.map_err(|error| {
+                let request_id = self.request_id;
+                tracing::error!(request_id, %error, "a subscriber's email did not render");
+                answers::unexplained_answer(request_id)
+            })?;
+            status_pages.push(PreviewedPage {
+                page,
+                subject: rendered.subject,
+                html: rendered.body,
+                template_choice: email.template_choice,
+            });
+        }
+        let headers = [
+            (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
+            (header::PRAGMA, "no-cache"),
+            (header::EXPIRES, "0"),
+        ];
+        let preview = Preview {
+            event: request.event(),
+            nothing_sent_reason: notification.nothing_sent,
+            status_pages,
+            audience: notification.audience,
+        };
+        Ok((StatusCode::OK, headers, Json(preview)).into_response())
+    }
+
+    /// Where a test goes: the address of whoever asks, once they proved that it is theirs. A
+    /// request names none, so a test reaches nobody else's inbox.
+    async fn own_address(&self) -> Result<String, Response> {
+        let user = self.store.find_user_contact(&self.caller.user_id).await;
+        let user = user.map_err(|error| self.failed(&error))?;
+        let (address, is_verified) = user
+            .and_then(|user| Some((user.email?, user.is_email_verified)))
+            .filter(|(address, _)| !address.trim().is_empty())
+            .ok_or_else(|| {
+                self.refuse("Your account has no email address to send a test email to.")
+            })?;
+        if !is_verified {
+            return Err(self.refuse(
+                "Verify your account's email address before sending yourself a test email.",
+            ));
+        }
+        Ok(address)
+    }
+
+    /// Sends `email`, marked as a test, through the page's own mail server when it has one, so
+    /// that the test shows whether the page's mail settings work.
+    async fn send_test(
+        &self,
+        page: &ToldPage,
+        email: PageEmail,
+        to_email: &str,
+    ) -> Result<(), Response> {
+        let mut envelope = email.envelope;
+        envelope.subject = format!("[Test] {}", envelope.subject);
+        let outgoing = OutgoingEmail {
+            to_email: to_email.to_owned(),
+            envelope,
+            ..OutgoingEmail::default()
+        };
+        let sent = match email.server {
+            Ok(email_server) => {
+                let options = EmailSendOptions {
+                    project_id: Some(self.caller.project_id.to_string()),
+                    email_server,
+                    timeout: Some(TEST_EMAIL_TIMEOUT),
+                    about: EmailAbout {
+                        status_page_id: Some(page.status_page_id.to_string()),
+                        user_id: Some(self.caller.user_id.clone()),
+                        ..EmailAbout::default()
+                    },
+                };
+                let mail = self.mail().map_err(|error| self.failed(&error))?;
+                mail.send(&outgoing, &options).await
+            }
+            Err(unusable) => Err(unusable),
+        };
+        sent.map_err(|error| match error {
+            EmailSendError::Store(error) => self.failed(&error),
+            error => {
+                let request_id = self.request_id;
+                tracing::warn!(request_id, %error, "a test of a subscriber's email was not sent");
+                let mut reason = error.to_string();
+                if reason.is_empty() {
+                    reason = "the mail server did not accept it.".to_owned();
+                }
+                self.refuse(&format!("The test email could not be sent: {reason}"))
+            }
+        })
+    }
+}
+
+/// A statement of the preview that failed: what the database said is for the server's log alone.
+fn database(error: sqlx::Error) -> DbError {
+    DbError::Database(error.to_string())
 }

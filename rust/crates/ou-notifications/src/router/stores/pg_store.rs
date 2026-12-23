@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::email_log::clip_text;
 use crate::notification_records::{
     record_provider_report, record_send_result_via_service, PROVIDER_REPORT_MOVES_ON_FROM,
 };
@@ -23,13 +24,21 @@ use crate::sending_health::{
     ServerSendingOutcome,
 };
 use crate::telegram_updates::TelegramVerificationOutcome;
-use crate::telephony_config::{load_server_telephony_config_via_service, ServerTelephonyConfig};
+use crate::telephony_config::{
+    load_server_telephony_config_via_service, read_server_telephony_config, ServerTelephonyConfig,
+};
 use crate::twilio_numbers::{listed_numbers, TwilioNumbers, TwilioUse};
 use crate::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
 };
 
 use super::*;
+
+/// What the log of a call or an SMS says became of it, no longer than its column takes: a
+/// provider's words can be, and the log would not be written at all.
+fn log_words(said: Option<&str>) -> Option<String> {
+    said.map(|said| clip_text(said, 500))
+}
 
 #[async_trait]
 impl NotificationDataStore for PgNotificationDataStore {
@@ -50,30 +59,11 @@ impl NotificationDataStore for PgNotificationDataStore {
         };
         let table = find_table("ProjectCallSMSConfig")
             .ok_or_else(|| DbError::Database("ProjectCallSMSConfig table missing".to_owned()))?;
-        let Some(row) = self
+        let row = self
             .service
             .find_one_by_id(table, uuid, None, &InteractionProps::root())
-            .await?
-        else {
-            return Ok(None);
-        };
-        let Some(id) = pg_string_field(&row, "_id") else {
-            return Ok(None);
-        };
-        let Some(project_id) = pg_string_field(&row, "projectId") else {
-            return Ok(None);
-        };
-        Ok(Some(ProjectCallSmsConfigRecord {
-            id,
-            project_id,
-            provider_type: pg_string_field(&row, "providerType"),
-            twilio_account_sid: pg_string_field(&row, "twilioAccountSID"),
-            twilio_auth_token: pg_string_field(&row, "twilioAuthToken"),
-            twilio_primary_phone_number: pg_string_field(&row, "twilioPrimaryPhoneNumber"),
-            twilio_call_voice: pg_string_field(&row, "twilioCallVoice"),
-            provider_config: row.get("providerConfig").cloned().filter(|v| !v.is_null()),
-            provider_secrets: pg_string_field(&row, "providerSecrets"),
-        }))
+            .await?;
+        Ok(row.as_ref().and_then(call_sms_config_of))
     }
 
     async fn list_project_twilio_auth_tokens(
@@ -211,7 +201,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .bind(record.from_number.as_deref())
         .bind(&record.sms_text)
         .bind(&record.status)
-        .bind(record.status_message.as_deref())
+        .bind(log_words(record.status_message.as_deref()))
         .bind(record.provider_type.as_deref())
         .bind(record.provider_message_id.as_deref())
         .bind(record.status_callback_token.as_deref())
@@ -400,7 +390,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         )
         .bind(uuid)
         .bind(status)
-        .bind(status_message)
+        .bind(log_words(status_message))
         .bind(error_code)
         .execute(&self.pool)
         .await
@@ -430,7 +420,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         )
         .bind(uuid)
         .bind(status)
-        .bind(status_message)
+        .bind(log_words(status_message))
         .bind(error_code)
         .bind(from)
         .execute(&self.pool)
@@ -469,7 +459,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .bind(record.from_number.as_deref())
         .bind(&record.call_data)
         .bind(&record.status)
-        .bind(record.status_message.as_deref())
+        .bind(log_words(record.status_message.as_deref()))
         .bind(record.provider_type.as_deref())
         .bind(record.provider_call_id.as_deref())
         .bind(record.status_callback_token.as_deref())
@@ -551,7 +541,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         )
         .bind(uuid)
         .bind(status)
-        .bind(status_message)
+        .bind(log_words(status_message))
         .bind(error_code)
         .execute(&self.pool)
         .await
@@ -581,7 +571,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         )
         .bind(uuid)
         .bind(status)
-        .bind(status_message)
+        .bind(log_words(status_message))
         .bind(error_code)
         .bind(from)
         .execute(&self.pool)
@@ -750,220 +740,6 @@ impl NotificationDataStore for PgNotificationDataStore {
                 })
             })
             .collect())
-    }
-
-    async fn find_incoming_call_policy(
-        &self,
-        policy_id: &str,
-    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
-        let Ok(uuid) = parse_uuid(policy_id) else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            r#"
-            SELECT "_id", "projectId", "projectCallSMSConfigId", "routingPhoneNumber", "callProviderPhoneNumberId"
-            FROM "IncomingCallPolicy"
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        Ok(row.and_then(|r| {
-            let project_id = r.get::<Option<Uuid>, _>("projectId")?.to_string();
-            Some(PolicyPhoneOwnerRecord {
-                id: r.get::<Uuid, _>("_id").to_string(),
-                project_id,
-                project_call_sms_config_id: r
-                    .get::<Option<Uuid>, _>("projectCallSMSConfigId")
-                    .map(|u| u.to_string()),
-                routing_phone_number: r.get::<Option<String>, _>("routingPhoneNumber"),
-                call_provider_phone_number_id: r
-                    .get::<Option<String>, _>("callProviderPhoneNumberId"),
-            })
-        }))
-    }
-
-    async fn is_phone_number_attached(&self, phone_number: &str) -> Result<bool, DbError> {
-        let child_exists: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM "IncomingCallPolicyPhoneNumber"
-                WHERE "phoneNumber" = $1 AND "deletedAt" IS NULL
-            )
-            "#,
-        )
-        .bind(phone_number)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        if child_exists {
-            return Ok(true);
-        }
-        let legacy_exists: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM "IncomingCallPolicy"
-                WHERE "routingPhoneNumber" = $1 AND "deletedAt" IS NULL
-            )
-            "#,
-        )
-        .bind(phone_number)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(legacy_exists)
-    }
-
-    async fn attach_policy_phone_number(
-        &self,
-        params: &AttachPolicyPhoneNumber<'_>,
-    ) -> Result<String, DbError> {
-        let id = Uuid::new_v4();
-        let now = Utc::now();
-        let actor_uuid = params
-            .actor_user_id
-            .and_then(|raw| Uuid::try_parse(raw.trim()).ok());
-        let actor_type = actor_uuid.map(|_| "User");
-        sqlx::query(
-            r#"
-            INSERT INTO "IncomingCallPolicyPhoneNumber" (
-                "_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId",
-                "phoneNumber", "callProviderPhoneNumberId", "countryCode", "areaCode",
-                "phoneNumberPurchasedAt",
-                "createdByActorType", "createdByActorId",
-                "lastModifiedAt", "lastModifiedByActorType", "lastModifiedByActorId", "lastModifiedByUserId",
-                "createdAt", "updatedAt", "version"
-            ) VALUES (
-                $1, $2, $3, $4,
-                $5, $6, $7, $8,
-                $9,
-                $10, $11,
-                $9, $10, $11, $11,
-                $9, $9, 1
-            )
-            "#,
-        )
-        .bind(id)
-        .bind(parse_uuid(params.project_id)?)
-        .bind(parse_uuid(params.policy_id)?)
-        .bind(parse_uuid(params.config_id)?)
-        .bind(params.phone_number)
-        .bind(params.provider_phone_number_id)
-        .bind(params.country_code)
-        .bind(params.area_code)
-        .bind(now)
-        .bind(actor_type)
-        .bind(actor_uuid)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(id.to_string())
-    }
-
-    async fn list_policy_phone_numbers(
-        &self,
-        policy_id: &str,
-    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
-        let Ok(uuid) = parse_uuid(policy_id) else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query(
-            r#"
-            SELECT "_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId",
-                   "phoneNumber", "callProviderPhoneNumberId"
-            FROM "IncomingCallPolicyPhoneNumber"
-            WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
-            ORDER BY "createdAt" ASC
-            "#,
-        )
-        .bind(uuid)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| {
-                Some(PolicyPhoneNumberRow {
-                    id: r.get::<Uuid, _>("_id").to_string(),
-                    project_id: r.get::<Option<Uuid>, _>("projectId")?.to_string(),
-                    incoming_call_policy_id: r
-                        .get::<Option<Uuid>, _>("incomingCallPolicyId")?
-                        .to_string(),
-                    project_call_sms_config_id: r
-                        .get::<Option<Uuid>, _>("projectCallSMSConfigId")
-                        .map(|u| u.to_string()),
-                    phone_number: r.get::<Option<String>, _>("phoneNumber")?,
-                    call_provider_phone_number_id: r
-                        .get::<Option<String>, _>("callProviderPhoneNumberId"),
-                })
-            })
-            .collect())
-    }
-
-    async fn delete_policy_phone_number(&self, row_id: &str) -> Result<(), DbError> {
-        let uuid = parse_uuid(row_id)?;
-        sqlx::query(
-            r#"
-            UPDATE "IncomingCallPolicyPhoneNumber"
-            SET "deletedAt" = NOW(), "updatedAt" = NOW()
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn clear_legacy_policy_phone_number(&self, policy_id: &str) -> Result<(), DbError> {
-        let uuid = parse_uuid(policy_id)?;
-        sqlx::query(
-            r#"
-            UPDATE "IncomingCallPolicy"
-            SET "routingPhoneNumber" = NULL,
-                "callProviderPhoneNumberId" = NULL,
-                "updatedAt" = NOW()
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    async fn find_preview_incident(
-        &self,
-        project_id: &str,
-        incident_id: &str,
-        caller_props: &InteractionProps,
-    ) -> Result<Option<PreviewIncidentRecord>, DbError> {
-        self.find_preview_incident_impl(project_id, incident_id, caller_props)
-            .await
-    }
-
-    async fn list_preview_status_pages(
-        &self,
-        project_id: &str,
-        monitor_ids: &[String],
-        status_page_ids: &[String],
-        event_type: &str,
-        caller_props: &InteractionProps,
-    ) -> Result<PreviewStatusPagesResult, DbError> {
-        self.list_preview_status_pages_impl(
-            project_id,
-            monitor_ids,
-            status_page_ids,
-            event_type,
-            caller_props,
-        )
-        .await
     }
 
     async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {
@@ -1326,6 +1102,16 @@ impl NotificationDataStore for PgNotificationDataStore {
             load_server_telephony_config_via_service(&self.service, &|k| std::env::var(k).ok())
                 .await,
         )
+    }
+
+    async fn server_webhook_secret(
+        &self,
+        provider: TelephonyProviderKind,
+        is_call: bool,
+    ) -> Result<Option<String>, DbError> {
+        let get_env = |name: &str| std::env::var(name).ok();
+        let config = read_server_telephony_config(&self.service, &get_env).await?;
+        Ok(config.webhook_secret(provider, is_call).map(str::to_owned))
     }
 
     async fn load_global_telegram_config(&self) -> Result<GlobalTelegramConfig, DbError> {

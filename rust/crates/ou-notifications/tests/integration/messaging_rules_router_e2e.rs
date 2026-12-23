@@ -3,7 +3,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
-use axum::routing::{any, get, post};
+use axum::routing::{any, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -1299,20 +1299,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             post(|| async { (StatusCode::CREATED, Json(json!({ "sid": "CA-R1" }))) }),
         )
         .route(
-            "/2010-04-01/Accounts/{sid}/AvailablePhoneNumbers/{c}/Local.json",
-            get(|| async { Json(json!({ "available_phone_numbers": [] })) }),
-        )
-        .route(
-            "/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers.json",
-            post(|| async {
-                Json(json!({ "sid": "PN-R1", "phone_number": "+1555", "friendly_name": "Test" }))
-            }),
-        )
-        .route(
-            "/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{id}",
-            axum::routing::delete(|| async { StatusCode::NO_CONTENT }),
-        )
-        .route(
             "/gateway",
             post(|| async { Json(json!({ "id": "gw-r1" })) }),
         )
@@ -1587,45 +1573,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             .body(Body::from(&gw_body[..]))?;
         assert_eq!(
             app.clone().oneshot(gw_cb_req).await?.status(),
-            StatusCode::OK
-        );
-
-        // Phone numbers (project-member authenticated)
-        let ph_headers = [
-            ("authorization", owner_bearer.as_str()),
-            ("tenantid", auth.project_id.as_str()),
-        ];
-        assert_eq!(
-            router_support::post_json_with_headers(
-                &app,
-                &format!("{prefix}/phone-number/search"),
-                &ph_headers,
-                &json!({ "countryCode": "US" }),
-            )
-            .await?
-            .status,
-            StatusCode::OK
-        );
-        assert_eq!(
-            router_support::post_json_with_headers(
-                &app,
-                &format!("{prefix}/phone-number/purchase"),
-                &ph_headers,
-                &json!({ "phoneNumber": "+1555" }),
-            )
-            .await?
-            .status,
-            StatusCode::OK
-        );
-        assert_eq!(
-            router_support::post_json_with_headers(
-                &app,
-                &format!("{prefix}/phone-number/release"),
-                &ph_headers,
-                &json!({ "phoneNumberId": "PN-R1" }),
-            )
-            .await?
-            .status,
             StatusCode::OK
         );
 
