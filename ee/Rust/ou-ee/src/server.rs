@@ -46,6 +46,7 @@ use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingH
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_frontend_host::spa::ProductBranding;
 use ou_notifications::slack::SlackClient;
+use ou_security::CaptchaVerifier;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
@@ -460,6 +461,14 @@ impl OneUptimeEnterprise {
         })
     }
 
+    fn configure_governance_store(&self, governance: &PgGovernanceStore, env: &EnvSource) {
+        let billing = is_billing_enabled(env);
+        governance.set_backup_env(env.clone());
+        governance.set_webhook_ssrf_policy(PgGovernanceStore::audit_export_ssrf_policy_from_env(
+            env, billing,
+        ));
+    }
+
     fn audit_recorder_for(
         &self,
         datastores: &Datastores,
@@ -634,7 +643,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
         let _ = self.audit_recorder_for(context.datastores, Some(context.env));
         let governance = self.governance_store_for(context.datastores);
-        governance.set_backup_env(context.env.clone());
+        self.configure_governance_store(governance, context.env);
 
         let areas = ENTERPRISE_AREAS
             .iter()
@@ -674,7 +683,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let (license_store, license_provider) =
             self.license_parts_for(context.datastores, Some(context.env));
         let governance_store = self.governance_store_for(context.datastores);
-        governance_store.set_backup_env(context.env.clone());
+        self.configure_governance_store(governance_store, context.env);
 
         let public_url = public_url_from_env(context.env);
         let shared_cache = context
@@ -717,6 +726,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             provider: Arc::clone(license_provider),
             signing_key: license_signing_key,
             rate_limiter,
+            captcha: CaptchaVerifier::from_env(context.env),
         });
 
         let gov_state = Arc::new(PgGovernanceApiState {
@@ -979,6 +989,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let session_lengths = self.session_length_provider_for(datastores);
         let audit_recorder = self.audit_recorder_for(datastores, Some(env));
         let governance_store = self.governance_store_for(datastores);
+        self.configure_governance_store(governance_store, env);
         let billing_provider = self.stripe_for(env, datastores, Arc::clone(&deps.service), None);
         let tables_provider = billing_provider.clone();
         let cache = datastores

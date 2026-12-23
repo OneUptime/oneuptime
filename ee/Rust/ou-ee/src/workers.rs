@@ -324,6 +324,17 @@ impl EnterpriseJobExecutor {
                         .governance_store
                         .set_mailer(Some(Arc::clone(mailer)));
                 }
+                let is_billing_enabled = crate::server::is_billing_enabled(&self.ctx.env);
+                let mut ssrf_policy = self.ctx.governance_store.webhook_ssrf_policy();
+                ssrf_policy.allow_private_networks =
+                    PgGovernanceStore::audit_export_ssrf_policy_from_env(
+                        &self.ctx.env,
+                        is_billing_enabled,
+                    )
+                    .allow_private_networks;
+                self.ctx
+                    .governance_store
+                    .set_webhook_ssrf_policy(ssrf_policy);
                 let is_exporting_active = self
                     .feature_is_active(EnterpriseFeature::AuditLogs, now)
                     .await;
@@ -334,7 +345,7 @@ impl EnterpriseJobExecutor {
                     .run_pending_audit_exports(
                         AuditLogExportRunOptions {
                             is_exporting_active,
-                            is_billing_enabled: crate::server::is_billing_enabled(&self.ctx.env),
+                            is_billing_enabled,
                             semaphore: &self.ctx.semaphore,
                             run_budget: AUDIT_LOG_EXPORT_RUN_BUDGET,
                             retry_delay: Duration::from_secs(1),

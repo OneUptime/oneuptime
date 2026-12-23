@@ -27,7 +27,13 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{project_people, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::SsrfPolicy;
+use ou_notifications::custom_channel::{
+    record_custom_channel_health, send_custom_channel, webhook_ssrf_policy_from_process_env,
+    CustomChannelConfig, MqttChannelConfig, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
+    DEFAULT_MQTT_TOPIC_TEMPLATE,
+};
 use ou_workers::executors::instance_capacity::load_master_admins;
+use ou_workers::user_notifications::record_timeline_send_result;
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -65,6 +71,44 @@ impl fmt::Debug for PgGovernanceStore {
             .field("has_branding_cache", &self.branding_cache.read().is_some())
             .field("has_help_cache", &self.help_cache.read().is_some())
             .finish_non_exhaustive()
+    }
+}
+
+/// Maximum serialized JSON payload size accepted for a custom notification channel
+/// (`MAX_SIGNED_WEBHOOK_BODY_LENGTH` in `SignedWebhookPost.ts`).
+pub const MAX_CUSTOM_CHANNEL_BODY_LENGTH: usize = 200_000;
+
+/// Parameters for dispatching a custom notification channel via
+/// `POST /api/notification/custom-channel/send` (`CustomChannelSendAPI.ts`).
+#[derive(Debug, Clone)]
+pub struct CustomChannelSendRequest<'a> {
+    /// Target `"CustomNotificationChannel"` row `_id`.
+    pub channel_id: Uuid,
+    /// Event name sent in `X-OneUptime-Event` and MQTT topic template (`{{event}}`).
+    pub event_type: &'a str,
+    /// Raw JSON payload signed with HMAC-SHA256 and delivered directly (not re-wrapped).
+    pub payload: &'a Value,
+    /// When `true`, allows delivering through a disabled channel for admin test sends.
+    pub is_test: bool,
+    /// Optional `"UserOnCallLogTimeline"` row `_id` updated from `'Sending'` -> `'Sent'`/`'Error'`.
+    pub user_on_call_log_timeline_id: Option<Uuid>,
+    /// Timestamp used for `deliveryHealth` recording.
+    pub now: DateTime<Utc>,
+}
+
+fn decrypt_channel_secret(
+    value: Option<String>,
+    secret: &str,
+    previous_secret: Option<&str>,
+) -> Option<String> {
+    ou_crypto::read_stored_value(value?.trim(), secret, previous_secret)
+        .filter(|read| !read.trim().is_empty())
+}
+
+fn non_empty_or(value: Option<String>, default: &str) -> String {
+    match value {
+        Some(v) if !v.trim().is_empty() => v,
+        _ => default.to_string(),
     }
 }
 
@@ -516,6 +560,35 @@ impl PgGovernanceStore {
     /// Overrides the SSRF policy used for outbound custom-channel webhook & audit-export deliveries.
     pub fn set_webhook_ssrf_policy(&self, policy: SsrfPolicy) {
         *self.ssrf_policy.write() = policy;
+    }
+
+    /// Builds the base [`SsrfPolicy`] for project-scoped audit log exports from process
+    /// environment and billing mode (`AuditLogExportSettings.getEgressOptions` /
+    /// `DataSourceEgressGuard`).
+    pub fn audit_export_ssrf_policy_from_env(
+        env: &EnvSource,
+        is_billing_enabled: bool,
+    ) -> SsrfPolicy {
+        let mut warnings = Vec::new();
+        let block_private =
+            ou_config::should_block_private_addresses(env, is_billing_enabled, &mut warnings);
+        SsrfPolicy {
+            allow_private_networks: !block_private,
+            ..SsrfPolicy::default()
+        }
+    }
+
+    /// Returns the effective [`SsrfPolicy`] for an audit log export:
+    /// - Instance exports (`is_instance_export == true`) are set up by master admins and may
+    ///   reach private network addresses (RFC 1918 / cluster-internal SIEM/MinIO/Syslog) while
+    ///   still blocking loopback, link-local, and metadata addresses.
+    /// - Project exports inherit the store's configured SSRF policy.
+    pub fn audit_export_ssrf_policy(&self, is_instance_export: bool) -> SsrfPolicy {
+        let mut policy = self.ssrf_policy.read().clone();
+        if is_instance_export {
+            policy.allow_private_networks = true;
+        }
+        policy
     }
 
     /// Attaches an optional [`BillingMailer`] for Enterprise backup failure notifications.
@@ -991,7 +1064,7 @@ impl PgGovernanceStore {
         let (_, max_entries, max_bytes, is_stream) =
             audit_export_destination(&item.destination_type);
         let starts_at = item.starts_at.unwrap_or(item.created_at);
-        let ssrf_policy = self.ssrf_policy.read().clone();
+        let ssrf_policy = self.audit_export_ssrf_policy(item.project_id.is_none());
         let version = u8::try_from(item.schema_version.clamp(1, 3)).unwrap_or(1);
 
         while result.batches < AUDIT_LOG_EXPORT_MAX_BATCHES_PER_RUN as u64
@@ -1478,72 +1551,165 @@ impl PgGovernanceStore {
         }
     }
 
-    /// Dispatches a custom notification channel payload with SSRF validation,
-    /// DNS pinning, and redirects disabled, then updates `"deliveryHealth"` in PG.
+    /// Dispatches a custom notification channel payload via the full HTTP/MQTT sender
+    /// (`CustomChannelSender.ts` parity: decrypts all encrypted fields, enforces `isTest`,
+    /// checks body size limit, delegates to `ou_notifications::custom_channel::send_custom_channel`,
+    /// writes Node-compatible `deliveryHealth`, and updates `UserOnCallLogTimeline`).
     pub async fn dispatch_custom_channel(
         &self,
-        channel_id: Uuid,
-        event_type: &str,
-        payload: &serde_json::Value,
-        now: DateTime<Utc>,
+        req: &CustomChannelSendRequest<'_>,
     ) -> Result<(bool, Option<u16>, String), sqlx::Error> {
-        let row: Option<(String, Option<String>, bool)> = sqlx::query_as(
-            r#"SELECT name, "webhookUrl", "isEnabled"
+        let row = sqlx::query(
+            r#"SELECT "_id", "name", "isEnabled", "webhookUrl", "secret", "transport", "deliveryHealth",
+                      "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
+                      "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
+                      "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
                FROM "CustomNotificationChannel"
-               WHERE _id = $1 AND "deletedAt" IS NULL
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
                LIMIT 1"#,
         )
-        .bind(channel_id)
+        .bind(req.channel_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((name, webhook_url, is_enabled)) = row else {
-            return Ok((
-                false,
-                None,
-                "Custom notification channel not found".to_string(),
-            ));
+        let Some(row) = row else {
+            let msg = "Not sent: this custom channel no longer exists.".to_string();
+            self.record_custom_channel_timeline(req.user_on_call_log_timeline_id, false, &msg)
+                .await?;
+            return Ok((false, None, msg));
         };
-        if !is_enabled {
-            return Ok((false, None, format!("Channel '{name}' is disabled")));
+
+        let name: String = row.try_get::<String, _>("name").unwrap_or_default();
+        let display_name = Some(name.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("the custom channel");
+        let is_enabled: bool = row.try_get::<bool, _>("isEnabled").unwrap_or(false);
+        let transport = non_empty_or(row.try_get("transport").ok().flatten(), "http");
+        let (enc_secret, prev_secret) = self.encryption_secrets();
+        let read = |column: &str| {
+            decrypt_channel_secret(
+                row.try_get(column).ok().flatten(),
+                &enc_secret,
+                prev_secret.as_deref(),
+            )
+        };
+        let webhook_url = read("webhookUrl");
+        let secret = read("secret");
+        let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
+        let is_mqtt = transport.trim().eq_ignore_ascii_case("mqtt");
+        let mqtt = if is_mqtt {
+            read("mqttBrokerUrl").map(|broker_url| MqttChannelConfig {
+                broker_url,
+                topic_template: non_empty_or(
+                    row.try_get("mqttTopicTemplate").ok().flatten(),
+                    DEFAULT_MQTT_TOPIC_TEMPLATE,
+                ),
+                qos: row
+                    .try_get::<Option<i32>, _>("mqttQos")
+                    .ok()
+                    .flatten()
+                    .and_then(|q| u8::try_from(q).ok())
+                    .unwrap_or(DEFAULT_MQTT_QOS),
+                retain: row
+                    .try_get::<Option<bool>, _>("mqttRetain")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
+                client_id_prefix: non_empty_or(
+                    row.try_get("mqttClientIdPrefix").ok().flatten(),
+                    DEFAULT_MQTT_CLIENT_ID_PREFIX,
+                ),
+                username: row.try_get("mqttUsername").ok().flatten(),
+                password: read("mqttPassword"),
+                ca_cert_pem: read("mqttCaCertPem"),
+                client_cert_pem: read("mqttClientCertPem"),
+                client_key_pem: read("mqttClientKeyPem"),
+            })
+        } else {
+            None
+        };
+
+        if (!is_mqtt && webhook_url.is_none()) || (is_mqtt && mqtt.is_none()) {
+            let msg = "Not sent: this custom channel no longer exists.".to_string();
+            self.record_custom_channel_timeline(req.user_on_call_log_timeline_id, false, &msg)
+                .await?;
+            return Ok((false, None, msg));
         }
-        let policy = self.ssrf_policy.read().clone();
-        // The address is kept encrypted at rest; one that cannot be read is refused as an address.
-        let (secret, previous_secret) = self.encryption_secrets();
-        let webhook_url = webhook_url.map(|stored| {
-            ou_crypto::read_stored_value(&stored, &secret, previous_secret.as_deref())
-                .unwrap_or(stored)
-        });
-        let (ok, status_code, message) = match webhook_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-        {
-            Some(url) => {
-                let body = serde_json::json!({
-                    "channelId": channel_id.to_string(),
-                    "eventType": event_type,
-                    "payload": payload,
-                });
-                deliver_custom_channel_webhook(&policy, url, &body).await
-            }
-            None => (true, Some(200), "Delivered".to_string()),
+
+        if !is_enabled && !req.is_test {
+            let msg = format!(
+                "Not sent: {display_name} is turned off. Your administrator can turn it on in the Admin Dashboard, under Settings > Notifications > Custom Channels."
+            );
+            self.record_custom_channel_timeline(req.user_on_call_log_timeline_id, false, &msg)
+                .await?;
+            return Ok((false, None, msg));
+        }
+
+        let serialized_len = serde_json::to_string(req.payload)
+            .map(|s| s.len())
+            .unwrap_or(0);
+        if serialized_len > MAX_CUSTOM_CHANNEL_BODY_LENGTH {
+            let msg = format!(
+                "Not sent: the request for {display_name} is longer than {MAX_CUSTOM_CHANNEL_BODY_LENGTH} characters."
+            );
+            self.record_custom_channel_timeline(req.user_on_call_log_timeline_id, false, &msg)
+                .await?;
+            return Ok((false, None, msg));
+        }
+
+        let cfg = CustomChannelConfig {
+            id: Some(req.channel_id),
+            name: display_name.to_string(),
+            transport,
+            webhook_url,
+            secret,
+            delivery_health,
+            mqtt,
         };
-        let health = serde_json::json!({
-            "lastAttemptAt": now,
-            "ok": ok,
-            "statusCode": status_code,
-            "message": message,
-        });
-        sqlx::query(
-            r#"UPDATE "CustomNotificationChannel"
-               SET "deliveryHealth" = $2, "updatedAt" = NOW()
-               WHERE _id = $1"#,
+        let mut policy = webhook_ssrf_policy_from_process_env();
+        {
+            let stored_policy = self.ssrf_policy.read();
+            if !stored_policy.allowlist.is_empty() {
+                policy
+                    .allowlist
+                    .extend(stored_policy.allowlist.iter().cloned());
+            }
+        }
+
+        let outcome = send_custom_channel(&policy, &cfg, req.event_type, req.payload, None).await;
+        record_custom_channel_health(
+            &self.pool,
+            req.channel_id,
+            cfg.delivery_health.as_ref(),
+            &outcome,
+            req.now,
         )
-        .bind(channel_id)
-        .bind(health)
-        .execute(&self.pool)
+        .await;
+        self.record_custom_channel_timeline(
+            req.user_on_call_log_timeline_id,
+            outcome.delivered,
+            &outcome.status_message,
+        )
         .await?;
-        Ok((ok, status_code, message))
+        Ok((
+            outcome.delivered,
+            outcome.status_code,
+            outcome.status_message,
+        ))
+    }
+
+    /// Updates an optional `"UserOnCallLogTimeline"` row from `'Sending'` -> `'Sent'`/`'Error'`
+    /// matching Node's `OnCallNotificationStatus.recordSendResult`.
+    pub async fn record_custom_channel_timeline(
+        &self,
+        timeline_id: Option<Uuid>,
+        delivered: bool,
+        message: &str,
+    ) -> Result<(), sqlx::Error> {
+        if let Some(id) = timeline_id {
+            let status = if delivered { "Sent" } else { "Error" };
+            let _ = record_timeline_send_result(&self.pool, id, status, message).await?;
+        }
+        Ok(())
     }
 
     /// Reads live PostgreSQL activity for `GET /admin/health/postgres-activity`

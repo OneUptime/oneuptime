@@ -28,6 +28,7 @@ use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use ou_http_kit::trusting_process_roots;
 use ou_runtime::app_metrics::access::{count_license_sync, LicenseSyncOutcome};
+use ou_security::CaptchaVerifier;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -46,6 +47,8 @@ pub struct PgLicenseApiState {
     pub signing_key: Option<Arc<Ed25519KeyPair>>,
     /// Rate limiter for anonymous license-server routes.
     pub rate_limiter: Arc<LicenseServerRateLimiter>,
+    /// CAPTCHA verifier for public portal routes (`CAPTCHA_ENABLED`, `CAPTCHA_SECRET_KEY`).
+    pub captcha: CaptchaVerifier,
 }
 
 impl fmt::Debug for PgLicenseApiState {
@@ -53,6 +56,7 @@ impl fmt::Debug for PgLicenseApiState {
         f.debug_struct("PgLicenseApiState")
             .field("is_billing_enabled", &self.is_billing_enabled)
             .field("has_signing_key", &self.signing_key.is_some())
+            .field("captcha", &self.captcha)
             .finish()
     }
 }
@@ -502,7 +506,7 @@ pub(super) fn build_active_usage_payload(
         .iter()
         .zip(usage_records.iter())
         .filter(|(_, u)| is_instance_counted_towards_usage(u, now))
-        .map(|(inst, _)| inst.instance_id.clone())
+        .map(|(inst, _)| inst.id.to_string())
         .collect();
     let mut admin_set = BTreeSet::new();
     for inst in instances {
@@ -671,7 +675,7 @@ async fn pg_validate_license_key(
             user_count: None,
             user_email_hashes: None,
             master_admin_emails: None,
-            now,
+            last_reported_at: None,
         };
         if let Err(msg) = state
             .store
@@ -697,7 +701,9 @@ async fn pg_validate_license_key(
         legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
         now,
     });
-    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, cleaned_instance_id, now);
+    // Online tokens are never bound to a single installation (`LicenseSigner.signOnlineToken`);
+    // binding them would let any online key holder mint unlimited offline air-gap tokens.
+    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, None, now);
     Ok((
         StatusCode::OK,
         Json(build_validate_response_payload(
@@ -801,7 +807,7 @@ async fn pg_report_license_user_count(
             user_count: Some(body.user_count),
             user_email_hashes: Some(&body.user_email_hashes),
             master_admin_emails: Some(&body.master_admin_emails),
-            now,
+            last_reported_at: Some(now),
         };
         if let Err(msg) = state
             .store
@@ -828,7 +834,9 @@ async fn pg_report_license_user_count(
         .list_instances(rec.id)
         .await
         .map_err(pg_error_response)?;
-    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, cleaned_instance_id, now);
+    // Online tokens are never bound to a single installation (`LicenseSigner.signOnlineToken`);
+    // binding them would let any online key holder mint unlimited offline air-gap tokens.
+    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, None, now);
     Ok((
         StatusCode::OK,
         Json(build_report_response_payload(
@@ -1285,8 +1293,12 @@ async fn pg_license_page_offline_token(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RequestLinkBody {
+    #[serde(default)]
     email: String,
+    #[serde(default)]
+    captcha_token: Option<String>,
 }
 
 async fn send_request_link_emails(
@@ -1367,6 +1379,17 @@ async fn pg_license_page_request_link(
     {
         return refusal;
     }
+    let client_ip = state.rate_limiter.resolve_client_ip(&headers, peer);
+    if let Err(err) = state
+        .captcha
+        .verify(body.captcha_token.as_deref(), client_ip.as_deref())
+        .await
+    {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": err.to_string() }),
+        );
+    }
     let email = body.email.trim().to_ascii_lowercase();
     if is_valid_email(&email) {
         if let Some(refusal) = state
@@ -1376,7 +1399,13 @@ async fn pg_license_page_request_link(
         {
             return refusal;
         }
-        let _ = send_request_link_emails(&state.store, &email, Utc::now()).await;
+        let store = Arc::clone(&state.store);
+        let now = Utc::now();
+        tokio::spawn(async move {
+            if let Err(err) = send_request_link_emails(&store, &email, now).await {
+                tracing::error!(%err, "failed to send requested license page links");
+            }
+        });
     }
     no_store_json(
         StatusCode::OK,

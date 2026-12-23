@@ -1,6 +1,8 @@
 //! PostgreSQL/ClickHouse-backed Enterprise Governance & AdminHealth HTTP routers.
 
-use super::store_and_export::{AuditExportItem, AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE};
+use super::store_and_export::{
+    AuditExportItem, CustomChannelSendRequest, AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE,
+};
 use super::*;
 use crate::audit_export::{
     build_test_export_record, decrypt_json_secrets, deliver_audit_export_batch,
@@ -26,6 +28,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
 use serde_json::{Map, Value};
 use std::fmt;
 use std::sync::Arc;
@@ -489,7 +492,9 @@ async fn run_audit_export_test_request(
 
     let now = Utc::now();
     let test_record = build_test_export_record(scope_project_id, schema_version, now);
-    let ssrf_policy = state.store.ssrf_policy.read().clone();
+    let ssrf_policy = state
+        .store
+        .audit_export_ssrf_policy(scope_project_id.is_none());
     match deliver_audit_export_batch(
         &dest_type,
         &config,
@@ -837,7 +842,7 @@ async fn pg_custom_channel_send(
     }
     let Some(channel_id) = body["customNotificationChannelId"]
         .as_str()
-        .and_then(|s| Uuid::parse_str(s).ok())
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
     else {
         return Ok(thrown(
             StatusCode::BAD_REQUEST,
@@ -847,9 +852,49 @@ async fn pg_custom_channel_send(
     let Some(event_type) = body["eventType"].as_str().filter(|s| !s.is_empty()) else {
         return Ok(thrown(StatusCode::BAD_REQUEST, "`eventType` is required"));
     };
+    let is_test = body["isTest"].as_bool().unwrap_or(false);
+    let user_on_call_log_timeline_id = body["userOnCallLogTimelineId"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let now = Utc::now();
+    if !state
+        .is_feature_active(EnterpriseFeature::CustomNotificationChannels, now)
+        .await
+    {
+        state
+            .store
+            .record_custom_channel_timeline(
+                user_on_call_log_timeline_id,
+                false,
+                CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
+            )
+            .await
+            .map_err(gov_db_error)?;
+        return Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false,
+                "statusCode": null,
+                "message": CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
+            })),
+        )
+            .into_response());
+    }
+    let payload = body
+        .get("payload")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
     let (delivered, status_code, message) = state
         .store
-        .dispatch_custom_channel(channel_id, event_type, &body["payload"], Utc::now())
+        .dispatch_custom_channel(&CustomChannelSendRequest {
+            channel_id,
+            event_type,
+            payload: &payload,
+            is_test,
+            user_on_call_log_timeline_id,
+            now,
+        })
         .await
         .map_err(gov_db_error)?;
     Ok((

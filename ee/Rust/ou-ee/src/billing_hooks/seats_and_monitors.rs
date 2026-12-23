@@ -265,13 +265,93 @@ impl ModelHooks for MonitorBillingHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let runtime = self.runtime.get();
-        let affects_active_count = update_by.data.contains_key("disableActiveMonitoring")
-            || update_by.data.contains_key("isArchived");
-        if !runtime.is_billing_enabled || !affects_active_count {
+        if !runtime.is_billing_enabled || update_by.props.ignore_hooks {
             return Ok(OnUpdate::new(update_by));
+        }
+        let new_monitor_type = update_by
+            .data
+            .get("monitorType")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(ToString::to_string);
+        let activates_monitoring = new_monitor_type.as_deref().is_some_and(|t| t != "Manual")
+            || update_by.data.get("disableActiveMonitoring") == Some(&Value::Bool(false))
+            || update_by.data.get("isArchived") == Some(&Value::Bool(false));
+        let affects_active_count = update_by.data.contains_key("disableActiveMonitoring")
+            || update_by.data.contains_key("isArchived")
+            || update_by.data.contains_key("monitorType");
+        if !affects_active_count {
+            return Ok(OnUpdate::new(update_by));
+        }
+        if activates_monitoring {
+            let select = serde_json::Map::from_iter([
+                ("projectId".to_string(), Value::Bool(true)),
+                ("monitorType".to_string(), Value::Bool(true)),
+            ]);
+            let monitors = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let mut affected_pids = HashSet::new();
+            if let Some(pool) = runtime.pool.as_ref() {
+                let mut checked_projects = HashSet::new();
+                let mut plan_states = HashMap::new();
+                let mut made_active_by_project: HashMap<Uuid, usize> = HashMap::new();
+                for monitor in &monitors {
+                    let stored_type = monitor.get("monitorType").and_then(Value::as_str);
+                    let effective_type = new_monitor_type.as_deref().or(stored_type);
+                    if let Some(project_id) = extract_uuid_from_row(monitor, "projectId") {
+                        affected_pids.insert(project_id);
+                        if effective_type == Some("Manual") {
+                            continue;
+                        }
+                        if checked_projects.insert(project_id) {
+                            enforce_payg_required(&runtime, pool, project_id).await?;
+                            let plan_state =
+                                load_project_plan_state(pool, &runtime.plans, project_id).await?;
+                            if plan_state.1 {
+                                return Err(DbError::BadData(
+                                    "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more monitors.".to_string(),
+                                ));
+                            }
+                            plan_states.insert(project_id, plan_state);
+                        }
+                        if new_monitor_type.as_deref().is_some_and(|t| t != "Manual")
+                            && stored_type == Some("Manual")
+                        {
+                            *made_active_by_project.entry(project_id).or_insert(0) += 1;
+                        }
+                    }
+                }
+                for (project_id, adding) in made_active_by_project {
+                    if let Some((plan_name, _, active_monitors_limit)) =
+                        plan_states.get(&project_id)
+                    {
+                        if let Some(limit) = ActiveMonitorPlanLimit::resolve(
+                            active_monitors_limit.map(i64::from),
+                            plan_name.as_deref() == Some("Free"),
+                        ) {
+                            let store = PgBillingStore::new(pool.clone());
+                            let count = store
+                                .count_active_monitors(project_id)
+                                .await
+                                .map_err(sqlx_db_err)?;
+                            if let Some(refusal) =
+                                active_monitor_limit_refusal_message(limit, count as usize, adding)
+                            {
+                                return Err(DbError::BadData(refusal));
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(affected_pids.into_iter().collect::<Vec<Uuid>>()),
+            ));
         }
         let pids = find_affected_project_ids(
             ctx,

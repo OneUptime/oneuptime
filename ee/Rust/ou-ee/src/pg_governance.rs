@@ -15,8 +15,7 @@ use crate::audit_export::{
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
-use axum::http::{header, HeaderMap, HeaderValue, Method};
-use bytes::Bytes;
+use axum::http::HeaderMap;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::session_audit::{session_events, SessionKind};
 use ou_auth::session_length::{SessionEndReason, SessionLengths};
@@ -26,10 +25,7 @@ use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, AuditUpdate, DbError, HookContext, HookRegistryError,
     ModelHooks, OnDelete, OnUpdate, PgHookRegistry, SignInSettingsClearedAudit,
 };
-use ou_http_kit::{
-    encode_cluster_key_header_value, send_pinned_request_direct, RetryConfig, SsrfPolicy,
-    CLUSTER_KEY_HEADER,
-};
+use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
@@ -40,12 +36,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use subtle::ConstantTimeEq;
-use url::Url;
 use uuid::Uuid;
 
 mod routes;
@@ -370,61 +363,6 @@ pub fn build_redacted_audit_changes_including(
         }
     }
     changes
-}
-
-async fn deliver_custom_channel_webhook(
-    policy: &SsrfPolicy,
-    raw_url: &str,
-    body: &serde_json::Value,
-) -> (bool, Option<u16>, String) {
-    let parsed = match Url::parse(raw_url) {
-        Ok(u) => u,
-        Err(e) => return (false, None, format!("Invalid webhook URL: {e}")),
-    };
-    let host = parsed.host_str().unwrap_or_default();
-    let bare_host = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let resolved_ips = if let Ok(ip) = bare_host.parse::<IpAddr>() {
-        vec![ip]
-    } else if !matches!(parsed.scheme(), "http" | "https") {
-        Vec::new()
-    } else {
-        match tokio::net::lookup_host((bare_host, port)).await {
-            Ok(addrs) => addrs.map(|a| a.ip()).collect(),
-            Err(e) => return (false, None, format!("DNS lookup failed: {e}")),
-        }
-    };
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    let retry = RetryConfig {
-        max_attempts: 1,
-        request_timeout: Duration::from_secs(10),
-        ..RetryConfig::default()
-    };
-    match send_pinned_request_direct(
-        policy,
-        &retry,
-        Method::POST,
-        raw_url,
-        resolved_ips,
-        headers,
-        Some(Bytes::from(body.to_string())),
-    )
-    .await
-    {
-        Ok(resp) => {
-            let code = resp.status.as_u16();
-            let success = resp.status.is_success();
-            (success, Some(code), format!("HTTP {code}"))
-        }
-        Err(e) => (false, None, e.to_string()),
-    }
 }
 
 /// Maximum statement text length returned per query by `GET /admin/health/postgres-activity`.

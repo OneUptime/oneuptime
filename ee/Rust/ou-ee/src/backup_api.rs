@@ -506,6 +506,43 @@ async fn test(
     ))
 }
 
+/// Configuration keys that determine where a backup destination delivers data.
+/// Changing any of these in an unsaved `/backup/test` override drops stored secrets so a
+/// caller cannot redirect decrypted credentials to an arbitrary endpoint (`A4-T5-06`).
+const BACKUP_TARGET_KEYS: &[&str] = &[
+    "endpoint",
+    "bucket",
+    "region",
+    "accountName",
+    "container",
+    "cloud",
+    "folder",
+    "prefix",
+    "host",
+];
+
+fn normalized_backup_target_field(
+    cfg: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Option<Value> {
+    let value = cfg.get(key).filter(|v| !v.is_null())?;
+    if let Some(s) = value.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| Value::String(trimmed.to_string()));
+    }
+    Some(value.clone())
+}
+
+fn backup_target_changed(
+    stored: &serde_json::Map<String, Value>,
+    effective: &serde_json::Map<String, Value>,
+) -> bool {
+    BACKUP_TARGET_KEYS.iter().any(|key| {
+        normalized_backup_target_field(stored, key)
+            != normalized_backup_target_field(effective, key)
+    })
+}
+
 /// The destination a test names: the edit form's unsaved values, over the saved settings when it
 /// names them (`settingId`).
 async fn destination_to_test(
@@ -514,6 +551,7 @@ async fn destination_to_test(
 ) -> Result<BackupDestination, Response> {
     let mut destination_type = String::new();
     let mut config = serde_json::Map::new();
+    let mut stored_config = serde_json::Map::new();
     let mut secrets = serde_json::Map::new();
     // The form of settings not saved yet has none.
     let setting_id = &body["settingId"];
@@ -525,6 +563,7 @@ async fn destination_to_test(
         secrets = store.backup_secrets(&stored).map_err(refuse)?;
         destination_type = stored.destination_type;
         config = stored.config.unwrap_or_default();
+        stored_config.clone_from(&config);
     }
     if let Some(given) = body["destinationType"].as_str() {
         // Another storage's credentials are none of this one's.
@@ -534,6 +573,9 @@ async fn destination_to_test(
         destination_type = given.to_string();
     }
     if let Some(given) = body["config"].as_object() {
+        if !secrets.is_empty() && backup_target_changed(&stored_config, given) {
+            secrets.clear();
+        }
         config.clone_from(given);
     }
     let secrets = merge_secret_overrides(&secrets, body["secrets"].as_object());

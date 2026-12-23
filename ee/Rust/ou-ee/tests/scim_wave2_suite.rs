@@ -11,6 +11,7 @@
 #[path = "support/identity.rs"]
 mod identity;
 
+use async_trait::async_trait;
 use aws_lc_rs::hmac;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -20,7 +21,12 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
 use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_base_api::ProjectAuthState;
+use ou_db_pg::{
+    AuditEmitter, AuditEvent, DbError, EditionWriteGate, InteractionProps, PgHookRegistry,
+    PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
@@ -522,6 +528,13 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     });
     let ids = Identities::new();
     let p_str = ids.known_project(&project_id.to_string());
+    ids.resolver().add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Scale),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
     let owner = ids.member(p_str, &["ProjectOwner"])?;
     let id_app = build_pg_scim_identity_router(Arc::clone(&state));
     let api_app = build_pg_scim_api_router(Arc::clone(&state), ids.auth());
@@ -1249,5 +1262,286 @@ fn scim_filter_below_plan_group_patch_and_secret_edge_cases() -> TestResult {
     assert_eq!(cfg.match_oauth_client_secret("", Utc::now()), None);
     let signing_key = TokenSigningKey::from_encryption_secret(Some("scim-wave2-secret"));
     assert!(read_scim_access_token(&signing_key, &"x".repeat(4097), "cid", Utc::now()).is_none());
+    Ok(())
+}
+
+#[derive(Default)]
+struct RecordingAuditEmitter {
+    tables: parking_lot::Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl AuditEmitter for RecordingAuditEmitter {
+    async fn emit_audit(&self, event: AuditEvent) {
+        self.tables.lock().push(event.table_name);
+    }
+}
+
+#[tokio::test]
+async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_gates() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let label_a = Uuid::new_v4();
+    let label_b = Uuid::new_v4();
+    let sp_a = Uuid::new_v4();
+    let sp_b = Uuid::new_v4();
+    let sp_scim_a = Uuid::new_v4();
+    let sp_scim_b = Uuid::new_v4();
+    let proj_scim_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
+           VALUES ($1, 1, 'Label Scoped Org', $2, 'Scale')"#,
+    )
+    .bind(project_id)
+    .bind(format!("label-scim-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    for (lid, name) in [(label_a, "LabelA"), (label_b, "LabelB")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+               VALUES ($1, 1, $2, $3, $4, '#000000')"#,
+        )
+        .bind(lid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{}-{}", name.to_ascii_lowercase(), lid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    for (sp_id, label_id, sp_scim_id, name) in [
+        (sp_a, label_a, sp_scim_a, "SP A"),
+        (sp_b, label_b, sp_scim_b, "SP B"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(sp_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("sp-{}", sp_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ($1, $2)"#)
+            .bind(sp_id)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageSCIM"
+               (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+               VALUES ($1, 1, $2, $3, $4, 'tok', true, true)"#,
+        )
+        .bind(sp_scim_id)
+        .bind(project_id)
+        .bind(sp_id)
+        .bind(format!("SCIM {name}"))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM"
+           (_id, version, "projectId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers", "enablePushGroups")
+           VALUES ($1, 1, $2, 'Proj SCIM', 'tok', true, true, false)"#,
+    )
+    .bind(proj_scim_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let mut hooks = PgHookRegistry::new();
+    register_scim_model_hooks(&mut hooks, Arc::new(RwLock::new("secret".to_string())))?;
+    let svc = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            rbac: RbacEngine::new().with_billing_enabled(true),
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let store = Arc::new(PgScimStore::new(pool.clone(), svc, true));
+    let signing_key = TokenSigningKey::from_encryption_secret(Some("a4-t5-02-secret"));
+    let ids = Identities::new();
+    let p_str = project_id.to_string();
+    ids.resolver().add_project(ProjectAuthState {
+        project_id: p_str.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Scale),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    // User with ReadProjectStatusPage + ReadStatusPageSSO + EditStatusPageSSO scoped ONLY to label_a.
+    let label_a_uid = Uuid::new_v4().to_string();
+    ids.resolver().set_user_tenant_permissions(
+        &label_a_uid,
+        &p_str,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectStatusPage").with_labels([label_a.to_string()]),
+                UserPermission::allow("ReadStatusPageSSO").with_labels([label_a.to_string()]),
+                UserPermission::allow("EditStatusPageSSO").with_labels([label_a.to_string()]),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let label_a_user = ids.session_of(&label_a_uid, false)?;
+    let owner = ids.member(&p_str, &["ProjectOwner"])?;
+
+    let api_app = build_pg_scim_api_router(
+        Arc::new(PgScimApiState {
+            license: active_license(),
+            token_signing_key: signing_key.clone(),
+            public_url: "https://oneuptime.test".to_string(),
+            store,
+        }),
+        ids.auth(),
+    );
+
+    // 1. Label-scoped RBAC: label_a user CAN rotate & revoke StatusPage A (and AuditLogV2 fires!).
+    let (st, _, rot_a) = send_json(
+        &api_app,
+        "POST",
+        &format!("/status-page-scim/{sp_scim_a}/oauth-client-secret"),
+        &[label_a_user, ("tenantid", &p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "label_a user should rotate sp_scim_a: {rot_a}"
+    );
+    let (st, _, _) = send_json(
+        &api_app,
+        "DELETE",
+        &format!("/status-page-scim/{sp_scim_a}/oauth-client-secret/previous"),
+        &[label_a_user, ("tenantid", &p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        audit
+            .tables
+            .lock()
+            .iter()
+            .filter(|t| t.as_str() == "StatusPageSCIM")
+            .count()
+            >= 2,
+        "AuditLogV2 must record both rotate and revoke through PgService"
+    );
+
+    // 2. Label-scoped RBAC: label_a user CANNOT rotate OR revoke StatusPage B (404 when PgService updates 0 rows!).
+    let (st, _, err_b) = send_json(
+        &api_app,
+        "POST",
+        &format!("/status-page-scim/{sp_scim_b}/oauth-client-secret"),
+        &[label_a_user, ("tenantid", &p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "out-of-label rotate must fail: {err_b}"
+    );
+    let (st, _, err_b_rev) = send_json(
+        &api_app,
+        "DELETE",
+        &format!("/status-page-scim/{sp_scim_b}/oauth-client-secret/previous"),
+        &[label_a_user, ("tenantid", &p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "out-of-label revoke must fail: {err_b_rev}"
+    );
+
+    // 3. Billing plan gate: downgrading project plan to Free blocks OAuth secret rotation with 402!
+    ids.resolver().add_project(ProjectAuthState {
+        project_id: p_str.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (st, _, plan_err) = send_json(
+        &api_app,
+        "POST",
+        &format!("/project-scim/{proj_scim_id}/oauth-client-secret"),
+        &[owner, ("tenantid", &p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::PAYMENT_REQUIRED,
+        "Free plan must be refused: {plan_err}"
+    );
+
+    // 4. Enterprise edition gate: PgService with a denying EditionWriteGate refuses rotation!
+    #[derive(Debug)]
+    struct DenyScimEditionGate;
+    impl EditionWriteGate for DenyScimEditionGate {
+        fn check_table_write(&self, _table_name: &str) -> Result<(), DbError> {
+            Err(DbError::PaymentRequired(
+                "Enterprise license required".to_string(),
+            ))
+        }
+        fn check_column_writes(
+            &self,
+            _table_name: &str,
+            _data: &Map<String, Value>,
+        ) -> Result<(), DbError> {
+            Ok(())
+        }
+    }
+    ids.resolver().add_project(ProjectAuthState {
+        project_id: p_str.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Scale),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let unlicensed_svc = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            rbac: RbacEngine::new()
+                .with_billing_enabled(false)
+                .with_edition_gate(Arc::new(DenyScimEditionGate)),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let unlicensed_app = build_pg_scim_api_router(
+        Arc::new(PgScimApiState {
+            license: active_license(),
+            token_signing_key: signing_key,
+            public_url: "https://oneuptime.test".to_string(),
+            store: Arc::new(PgScimStore::new(pool, unlicensed_svc, false)),
+        }),
+        ids.auth(),
+    );
+    let (st, _, lic_err) = send_json(
+        &unlicensed_app,
+        "POST",
+        &format!("/project-scim/{proj_scim_id}/oauth-client-secret"),
+        &[owner, ("tenantid", &p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        st,
+        StatusCode::PAYMENT_REQUIRED,
+        "edition gate must refuse secret rotation: {lic_err}"
+    );
     Ok(())
 }

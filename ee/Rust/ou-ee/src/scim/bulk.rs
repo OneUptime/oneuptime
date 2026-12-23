@@ -1,17 +1,14 @@
 //! SCIM 2.0 response builders, error formatting, and RFC 7644 §3.7 bulk operations.
 
 use super::*;
-use crate::caller::{thrown_error, Caller, Session};
+use crate::caller::{Caller, Session};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_auth::oidc::is_valid_email;
-use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DatabaseRequestType, DbError, RbacEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
-use uuid::Uuid;
 
 // ============================================================================
 // SCIM 2.0 In-Memory Runtime State & Per-Route Axum Routers
@@ -547,41 +544,6 @@ pub(crate) async fn callers_project(caller: &Caller) -> Result<(Session, String)
         .assert_authenticated_project_principal()?
         .to_string();
     Ok((session, project))
-}
-
-/// master admin is spared. The connection is already known to be the caller's
-/// project's, and neither table scopes its rows by labels or owners, so a write the
-/// check allows is a write of that connection.
-pub(crate) fn may_update(
-    session: &Session,
-    is_status_page: bool,
-    id: Uuid,
-    columns: serde_json::Map<String, serde_json::Value>,
-) -> Result<(), Response> {
-    let table_name = if is_status_page {
-        "StatusPageSCIM"
-    } else {
-        "ProjectSCIM"
-    };
-    let query = serde_json::Map::from_iter([(
-        "_id".to_string(),
-        serde_json::Value::String(id.to_string()),
-    )]);
-    find_table(table_name)
-        .ok_or(DbError::Database(format!("{table_name} is not a table")))
-        .and_then(|table| {
-            RbacEngine::new().check_query_permissions(
-                table,
-                &query,
-                None,
-                None,
-                session.props(),
-                DatabaseRequestType::Update,
-                Some(&columns),
-            )
-        })
-        .map(drop)
-        .map_err(|err| thrown_error(&err))
 }
 
 /// The columns a rotation writes as the person (`SCIMOAuthClientSecret.ts`): the new
