@@ -207,9 +207,11 @@ impl PgClickHouseToolExecutor {
                     .to_string()
             })?;
 
-        let (resolved_repo_id, org, repo_name, _, _) = self
+        let resolved_repo = self
             .resolve_updatable_code_repository(&service, &props, repo_id)
             .await?;
+        let (resolved_repo_id, org, repo_name) =
+            (resolved_repo.id, resolved_repo.org, resolved_repo.name);
 
         let issue_title = row_str(&issue, "title")
             .unwrap_or("Data Security issue")

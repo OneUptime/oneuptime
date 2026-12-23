@@ -10,6 +10,7 @@ use crate::insight_scan::change_rollback::{
     read_cluster_remediation_status, read_kubernetes_rollback_target,
     KubernetesRollbackCommandPlanResult, KubernetesRollbackResolution, MAX_LATER_CHANGES_READ,
 };
+use crate::pipelines::OpenPullRequestCap;
 use crate::recent_changes::{ChangeFields, RecordedChange};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -272,6 +273,20 @@ fn validate_non_protected_branch(branch: &str, main_branch: &str) -> Result<(), 
     Ok(())
 }
 
+/// Updatable `CodeRepository` metadata resolved under the caller's permissions.
+pub(super) struct ResolvedUpdatableRepository {
+    pub(super) id: Uuid,
+    pub(super) org: String,
+    pub(super) name: String,
+    pub(super) hosted_at: String,
+    pub(super) main_branch: String,
+    pub(super) max_open_fix_pull_requests: Option<i32>,
+}
+
+fn truncate_column_chars(input: &str, max_chars: usize) -> String {
+    input.chars().take(max_chars).collect()
+}
+
 impl PgClickHouseToolExecutor {
     /// Real `roll_back_change` wired to ClickHouse `ChangeEventV1` and
     /// `crate::insight_scan::change_rollback` (`#16084`). Never synthesizes `--change-id=...`.
@@ -395,7 +410,7 @@ impl PgClickHouseToolExecutor {
         service: &ou_db_pg::PgService,
         props: &ou_db_pg::InteractionProps,
         repository_id: Option<Uuid>,
-    ) -> Result<(Uuid, String, String, String, String), String> {
+    ) -> Result<ResolvedUpdatableRepository, String> {
         let table = pg_table("CodeRepository")?;
         let select = pg_select(&[
             "_id",
@@ -403,6 +418,7 @@ impl PgClickHouseToolExecutor {
             "repositoryName",
             "repositoryHostedAt",
             "mainBranchName",
+            "maxOpenFixPullRequests",
         ]);
         let row = if let Some(repo_id) = repository_id {
             service
@@ -454,17 +470,117 @@ impl PgClickHouseToolExecutor {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("main")
             .to_string();
+        let max_open_fix_pull_requests = row
+            .get("maxOpenFixPullRequests")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok());
 
         if hosted_at.eq_ignore_ascii_case("git") {
             return Err(format!(
                 "{org}/{name} is on a Git server, which has no pull requests for chat to open. Ask for the change in Code instead."
             ));
         }
-        Ok((id, org, name, hosted_at, main_branch))
+        Ok(ResolvedUpdatableRepository {
+            id,
+            org,
+            name,
+            hosted_at,
+            main_branch,
+            max_open_fix_pull_requests,
+        })
+    }
+
+    /// Enforces `CodeRepository.maxOpenFixPullRequests` (`OpenPullRequestCap.checkForRepository`)
+    /// by counting open `"AIAgentTaskPullRequest"` rows for `repo.id`.
+    async fn enforce_open_pull_request_cap(
+        &self,
+        repo: &ResolvedUpdatableRepository,
+    ) -> Result<(), String> {
+        let uncounted = OpenPullRequestCap::evaluate(repo.max_open_fix_pull_requests, 0);
+        let decision = if uncounted.paused || uncounted.limit.is_none() {
+            uncounted
+        } else {
+            let open_count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*)
+                   FROM "AIAgentTaskPullRequest"
+                   WHERE "codeRepositoryId" = $1
+                     AND "pullRequestState" = 'open'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(repo.id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| format!("Could not check open pull request cap: {e}"))?;
+            OpenPullRequestCap::evaluate(
+                repo.max_open_fix_pull_requests,
+                usize::try_from(open_count).unwrap_or(0),
+            )
+        };
+        if !decision.allowed {
+            return Err(OpenPullRequestCap::describe_rejection(
+                &decision,
+                &format!("{}/{}", repo.org, repo.name),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Records a chat-opened pull request in `"AIAgentTaskPullRequest"` so `OpenPullRequestCap`
+    /// and the PR state sync worker track it (`CodeWriteTools.ts:1320-1370`).
+    #[allow(clippy::too_many_arguments)]
+    async fn record_chat_pull_request(
+        &self,
+        repo: &ResolvedUpdatableRepository,
+        title: &str,
+        description: &str,
+        opened: &OpenedPullRequestResult,
+        created_by_user_id: Option<Uuid>,
+    ) -> Result<Uuid, String> {
+        let record_id = Uuid::new_v4();
+        let truncated_title = truncate_column_chars(title, 100);
+        let truncated_description =
+            (!description.trim().is_empty()).then(|| truncate_column_chars(description, 500));
+        let truncated_head = truncate_column_chars(&opened.branch_name, 500);
+        let truncated_base = truncate_column_chars(&repo.main_branch, 500);
+        let truncated_repo = truncate_column_chars(&repo.name, 100);
+        let pr_number = i32::try_from(opened.pull_request_number).ok();
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "codeRepositoryId",
+                   "title", "description", "pullRequestUrl",
+                   "pullRequestNumber", "pullRequestState",
+                   "headRefName", "baseRefName",
+                   "repoOrganizationName", "repoName", "createdByUserId"
+               )
+               VALUES (
+                   $1, 1, $2, $3,
+                   $4, $5, $6,
+                   $7, 'open',
+                   $8, $9,
+                   $10, $11, $12
+               )"#,
+        )
+        .bind(record_id)
+        .bind(self.caller.project_id)
+        .bind(repo.id)
+        .bind(truncated_title)
+        .bind(truncated_description)
+        .bind(&opened.pull_request_url)
+        .bind(pr_number)
+        .bind(truncated_head)
+        .bind(truncated_base)
+        .bind(&repo.org)
+        .bind(truncated_repo)
+        .bind(created_by_user_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Opened pull request could not be recorded: {e}"))?;
+        Ok(record_id)
     }
 
     /// Opens a pull request via the configured [`CodeWriteBackend`] after enforcing
-    /// `CodeRepository` update RBAC, host checks, and file-change validation.
+    /// `CodeRepository` update RBAC, host checks, `OpenPullRequestCap`, and file-change
+    /// validation, then persists an `"AIAgentTaskPullRequest"` row (`A4-T8-06`).
     pub(super) async fn tool_open_code_pull_request(
         &self,
         args: &Value,
@@ -476,9 +592,11 @@ impl PgClickHouseToolExecutor {
         let changes = parse_file_changes(args)?;
         let repo_id = super::action_tools::opt_arg_uuid(args, "repositoryId")?;
 
-        let (id, org, name, host_kind, main_branch) = self
+        let repo = self
             .resolve_updatable_code_repository(&service, &props, repo_id)
             .await?;
+
+        self.enforce_open_pull_request_cap(&repo).await?;
 
         let backend = self
             .code_writer
@@ -486,18 +604,19 @@ impl PgClickHouseToolExecutor {
             .or_else(installed_code_write_backend)
             .ok_or_else(|| {
                 format!(
-                    "Cannot open a pull request on {org}/{name}: no code-host write backend is wired on this server."
+                    "Cannot open a pull request on {}/{}: no code-host write backend is wired on this server.",
+                    repo.org, repo.name
                 )
             })?;
 
         let opened = backend
             .open_pull_request(OpenPullRequestRequest {
                 project_id: self.caller.project_id,
-                repository_id: id,
-                organization_name: org.clone(),
-                repository_name: name.clone(),
-                host_kind,
-                main_branch_name: main_branch,
+                repository_id: repo.id,
+                organization_name: repo.org.clone(),
+                repository_name: repo.name.clone(),
+                host_kind: repo.hosted_at.clone(),
+                main_branch_name: repo.main_branch.clone(),
                 title: title.to_string(),
                 description: description.to_string(),
                 commit_message: commit_message.to_string(),
@@ -505,9 +624,18 @@ impl PgClickHouseToolExecutor {
             })
             .await?;
 
+        let created_by = props
+            .user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let record_id = self
+            .record_chat_pull_request(&repo, title, description, &opened, created_by)
+            .await?;
+
         Ok(json_outcome(
             json!({
-                "repository": format!("{org}/{name}"),
+                "repository": format!("{}/{}", repo.org, repo.name),
+                "pullRequestRecordId": record_id.to_string(),
                 "pullRequestNumber": opened.pull_request_number,
                 "pullRequestUrl": opened.pull_request_url,
                 "branchName": opened.branch_name,
@@ -530,10 +658,10 @@ impl PgClickHouseToolExecutor {
         let changes = parse_file_changes(args)?;
         let repo_id = super::action_tools::opt_arg_uuid(args, "repositoryId")?;
 
-        let (id, org, name, host_kind, main_branch) = self
+        let repo = self
             .resolve_updatable_code_repository(&service, &props, repo_id)
             .await?;
-        validate_non_protected_branch(branch_name, &main_branch)?;
+        validate_non_protected_branch(branch_name, &repo.main_branch)?;
 
         let backend = self
             .code_writer
@@ -541,17 +669,18 @@ impl PgClickHouseToolExecutor {
             .or_else(installed_code_write_backend)
             .ok_or_else(|| {
                 format!(
-                    "Cannot commit to {org}/{name}: no code-host write backend is wired on this server."
+                    "Cannot commit to {}/{}: no code-host write backend is wired on this server.",
+                    repo.org, repo.name
                 )
             })?;
 
         let committed = backend
             .commit_to_branch(CommitToBranchRequest {
                 project_id: self.caller.project_id,
-                repository_id: id,
-                organization_name: org.clone(),
-                repository_name: name.clone(),
-                host_kind,
+                repository_id: repo.id,
+                organization_name: repo.org.clone(),
+                repository_name: repo.name.clone(),
+                host_kind: repo.hosted_at.clone(),
                 branch_name: branch_name.to_string(),
                 commit_message: commit_message.to_string(),
                 changes,
@@ -560,7 +689,7 @@ impl PgClickHouseToolExecutor {
 
         Ok(json_outcome(
             json!({
-                "repository": format!("{org}/{name}"),
+                "repository": format!("{}/{}", repo.org, repo.name),
                 "branchName": committed.branch_name,
                 "commitSha": committed.commit_sha,
                 "commitUrl": committed.commit_url,

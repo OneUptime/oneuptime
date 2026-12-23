@@ -544,6 +544,13 @@ impl AiPipelineStore for PgAiPipelinesStore {
         self.pg_count_open_pull_requests_for_repo(project_id, repo_org, repo_name)
             .await
     }
+    async fn count_open_pull_requests_for_code_repository(
+        &self,
+        code_repository_id: &str,
+    ) -> Result<usize, DbError> {
+        self.pg_count_open_pull_requests_for_code_repository(code_repository_id)
+            .await
+    }
     async fn get_ai_agent(&self, ai_agent_id: &str) -> Result<Option<AiAgentRecord>, DbError> {
         self.pg_get_ai_agent(ai_agent_id).await
     }

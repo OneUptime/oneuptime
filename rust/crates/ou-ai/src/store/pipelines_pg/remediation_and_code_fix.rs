@@ -1138,6 +1138,27 @@ impl PgAiPipelinesStore {
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
+    pub(super) async fn pg_count_open_pull_requests_for_code_repository(
+        &self,
+        code_repository_id: &str,
+    ) -> Result<usize, DbError> {
+        let Some(repo_uuid) = parse_lookup_uuid(code_repository_id) else {
+            return Ok(0);
+        };
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)
+               FROM "AIAgentTaskPullRequest"
+               WHERE "codeRepositoryId" = $1
+                 AND "pullRequestState" = 'open'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(repo_uuid)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIAgentTaskPullRequest"))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     pub(super) async fn pg_get_ai_agent(
         &self,
         ai_agent_id: &str,

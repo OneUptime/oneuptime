@@ -1,25 +1,37 @@
 //! Regression tests for Audit Round 4 findings (`A4-T2-06`, `A4-T6-16`, `A4-T6-17`,
 //! `A4-T8-02`..`A4-T8-10`, `A4-T8-13`).
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
+use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::ai_rules::RuleEntity;
 use ou_ai::auto_remediation::approval::Approver;
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::llm::{LLMProviderConfig, LlmType};
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::remediation::approve_and_execute_suggestion_pg;
-use ou_ai::store::PgAiPipelinesStore;
+use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
+use ou_ai::toolbox::{
+    BranchCommitResult, CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest,
+    OpenedPullRequestResult, PgClickHouseToolExecutor, ToolCallerContext,
+};
 use ou_ai::{apply_rules_to_new_record, ProjectBillingState};
 use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
+};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -755,6 +767,484 @@ async fn a4_t8_13_approve_runbook_logs_best_effort_when_execution_id_persist_fai
     .map_err(|(st, msg)| format!("unexpected error {st}: {msg}"))?;
     assert_eq!(outcome.status, "Approved");
     assert!(outcome.runbook_execution_id.is_some());
+
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct CountingCodeHostTransport {
+    requests: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl CodeHostTransport for CountingCodeHostTransport {
+    async fn send(
+        &self,
+        _req: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        Ok(CodeHostHttpResponse::new(
+            201,
+            json!({
+                "id": 999,
+                "token": "glpat-minted-should-not-happen",
+            })
+            .to_string(),
+            BTreeMap::new(),
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct CountingCodeWriteBackend {
+    open_calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl CodeWriteBackend for CountingCodeWriteBackend {
+    async fn open_pull_request(
+        &self,
+        request: OpenPullRequestRequest,
+    ) -> Result<OpenedPullRequestResult, String> {
+        let n = self.open_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(OpenedPullRequestResult {
+            pull_request_number: i64::try_from(n).unwrap_or(1) + 40,
+            pull_request_url: format!(
+                "https://github.com/{}/{}/pull/{}",
+                request.organization_name,
+                request.repository_name,
+                n + 40
+            ),
+            branch_name: format!("oneuptime-ai/fix-{n}"),
+            commit_sha: format!("deadbeef{n:04}"),
+        })
+    }
+
+    async fn commit_to_branch(
+        &self,
+        _request: CommitToBranchRequest,
+    ) -> Result<BranchCommitResult, String> {
+        Err("commit_to_branch not expected in this test".to_string())
+    }
+}
+
+#[tokio::test]
+async fn a4_t6_16_open_pr_cap_counts_by_code_repository_id_not_org_repo_name() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _) = seed_project_and_user(&pool).await?;
+
+    let runner_id = Uuid::new_v4();
+    let runner_key = "runner-key-a4-t6-16-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "version", "projectId", "name", "slug", "key",
+               "connectionStatus", "lastAlive", "canRunCodeFixes"
+           )
+           VALUES ($1, 1, $2, 'Code Runner', $3, $4, 'connected', NOW(), TRUE)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{runner_id}"))
+    .bind(runner_key)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(r#"UPDATE "Project" SET "gitHubAppInstallationId" = 'inst-99' WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    let repo_a = Uuid::new_v4();
+    let repo_b = Uuid::new_v4();
+    for (repo_id, slug, cap) in [
+        (repo_a, "repo-a", Some(1_i32)),
+        (repo_b, "repo-b", Some(1_i32)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" (
+                   "_id", "version", "projectId", "name", "slug",
+                   "organizationName", "repositoryName", "repositoryHostedAt",
+                   "gitHubAppInstallationId", "mainBranchName", "runnerId",
+                   "maxOpenFixPullRequests"
+               )
+               VALUES ($1, 1, $2, $3, $3, 'Acme', 'API', 'GitHub', 'inst-99', 'main', $4, $5)"#,
+        )
+        .bind(repo_id)
+        .bind(project_id)
+        .bind(slug)
+        .bind(runner_id)
+        .bind(cap)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Insert an open PR for repo_a with DIFFERENT casing ("acme"/"api") in repoOrganizationName/repoName.
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" (
+               "_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestState", "repoOrganizationName", "repoName"
+           )
+           VALUES ($1, 1, $2, $3, 'Mixed case PR', 'open', 'acme', 'api')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(repo_a)
+    .execute(&pool)
+    .await?;
+
+    // Insert an open PR for repo_b with matching 'Acme'/'API' names, which must NOT count against repo_a.
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let pg_store = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&pg_service),
+    ));
+
+    assert_eq!(
+        pg_store
+            .count_open_pull_requests_for_code_repository(&repo_a.to_string())
+            .await?,
+        1
+    );
+    assert_eq!(
+        pg_store
+            .count_open_pull_requests_for_code_repository(&repo_b.to_string())
+            .await?,
+        0
+    );
+
+    // Run on repo_a hits cap (1 open of 1) despite lowercase repoOrganizationName/repoName.
+    let run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "aiAgentId", "codeRepositoryId"
+           )
+           VALUES ($1, 1, $2, 'CodeFix', 'Running', 'FixException', $3, $4)"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(runner_id)
+    .bind(repo_a)
+    .execute(&pool)
+    .await?;
+
+    let state = Arc::new(AiState::new(test_provider()).with_store(pg_store));
+    let app = build_app_pipelines_router(state);
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": run_id,
+            "codeRepositoryId": repo_a,
+        }),
+        &[],
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "body={body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("1 open of a maximum 1"),
+        "cap must count by codeRepositoryId regardless of org/repo casing: {body}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t6_17_gitlab_token_is_not_minted_when_repo_binding_or_cap_fails() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _) = seed_project_and_user(&pool).await?;
+
+    let runner_id = Uuid::new_v4();
+    let runner_key = "runner-key-a4-t6-17-0123456789abcdef";
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "version", "projectId", "name", "slug", "key",
+               "connectionStatus", "lastAlive", "canRunCodeFixes"
+           )
+           VALUES ($1, 1, $2, 'GitLab Runner', $3, $4, 'connected', NOW(), TRUE)"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("gl-runner-{runner_id}"))
+    .bind(runner_key)
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let conn_id = Uuid::new_v4();
+    let conn_row: Map<String, Value> = json!({
+        "_id": conn_id.to_string(),
+        "projectId": project_id.to_string(),
+        "provider": "GitLab",
+        "hostUrl": "https://gitlab.example.test",
+        "accountLogin": "oneuptime-bot",
+        "credentials": json!({"token": "glpat-conn-secret", "username": "oneuptime-bot"}).to_string(),
+        "isReachableFromServer": true,
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let conn_table = ou_db_pg::metadata::find_table("CodeRepositoryConnection")
+        .ok_or("CodeRepositoryConnection table missing")?;
+    pg_service
+        .create(conn_table, conn_row, &InteractionProps::root(), Vec::new())
+        .await?;
+
+    let repo_asked = Uuid::new_v4();
+    let repo_other = Uuid::new_v4();
+    for (repo_id, slug, cap) in [
+        (repo_asked, "gl-asked", Some(0_i32)),
+        (repo_other, "gl-other", None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" (
+                   "_id", "version", "projectId", "name", "slug",
+                   "organizationName", "repositoryName", "repositoryHostedAt",
+                   "codeRepositoryConnectionId", "gitLabProjectId",
+                   "mainBranchName", "runnerId", "maxOpenFixPullRequests"
+               )
+               VALUES ($1, 1, $2, $3, $3, 'acme', $3, 'GitLab', $4, '12345', 'main', $5, $6)"#,
+        )
+        .bind(repo_id)
+        .bind(project_id)
+        .bind(slug)
+        .bind(conn_id)
+        .bind(runner_id)
+        .bind(cap)
+        .execute(&pool)
+        .await?;
+    }
+
+    let req_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "aiAgentId", "codeRepositoryId"
+           )
+           VALUES ($1, 1, $2, 'CodeFix', 'Running', 'CodeRequest', $3, $4)"#,
+    )
+    .bind(req_run)
+    .bind(project_id)
+    .bind(runner_id)
+    .bind(repo_asked)
+    .execute(&pool)
+    .await?;
+
+    let fix_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "aiAgentId", "codeRepositoryId"
+           )
+           VALUES ($1, 1, $2, 'CodeFix', 'Running', 'FixException', $3, $4)"#,
+    )
+    .bind(fix_run)
+    .bind(project_id)
+    .bind(runner_id)
+    .bind(repo_asked)
+    .execute(&pool)
+    .await?;
+
+    let pg_store = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&pg_service),
+    ));
+    let transport_hits = Arc::new(AtomicUsize::new(0));
+    let code_hosts = CodeHosts::new(
+        Arc::clone(&pg_service),
+        Arc::new(CountingCodeHostTransport {
+            requests: Arc::clone(&transport_hits),
+        }),
+    )
+    .with_private_addresses_blocked(false);
+
+    let state = Arc::new(
+        AiState::new(test_provider())
+            .with_store(pg_store)
+            .with_code_hosts(code_hosts),
+    );
+    let app = build_app_pipelines_router(state);
+
+    // 1. CodeRequest bound to repo_asked asking for token on repo_other -> rejected BEFORE GitLab mint.
+    let (st_wrong, body_wrong) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": req_run,
+            "codeRepositoryId": repo_other,
+            "supportedCodeHosts": ["GitLab"],
+            "codeFixCapabilities": ["serverOpensPullRequests"],
+        }),
+        &[],
+    )
+    .await?;
+    assert_eq!(st_wrong, StatusCode::BAD_REQUEST, "body_wrong={body_wrong}");
+    assert_eq!(
+        transport_hits.load(Ordering::SeqCst),
+        0,
+        "must not call GitLab token mint API when CodeRequest targets wrong repository"
+    );
+
+    // 2. FixException on repo_asked where maxOpenFixPullRequests = 0 -> rejected BEFORE GitLab mint.
+    let (st_cap, body_cap) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": fix_run,
+            "codeRepositoryId": repo_asked,
+            "supportedCodeHosts": ["GitLab"],
+            "codeFixCapabilities": ["serverOpensPullRequests"],
+        }),
+        &[],
+    )
+    .await?;
+    assert_eq!(st_cap, StatusCode::BAD_REQUEST, "body_cap={body_cap}");
+    assert_eq!(
+        transport_hits.load(Ordering::SeqCst),
+        0,
+        "must not call GitLab token mint API when OpenPullRequestCap rejects"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t8_06_open_code_pull_request_enforces_cap_and_records_pr_row() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id) = seed_project_and_user(&pool).await?;
+
+    let repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug",
+               "organizationName", "repositoryName", "repositoryHostedAt",
+               "mainBranchName", "maxOpenFixPullRequests"
+           )
+           VALUES ($1, 1, $2, 'Checkout', 'checkout', 'acme', 'checkout', 'GitHub', 'main', 0)"#,
+    )
+    .bind(repo_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    let open_calls = Arc::new(AtomicUsize::new(0));
+    let executor = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: true,
+            shared_report_of: None,
+        },
+    )
+    .with_record_writer(Arc::clone(&pg_service), props)
+    .with_code_writer(Arc::new(CountingCodeWriteBackend {
+        open_calls: Arc::clone(&open_calls),
+    }));
+
+    let long_title = "T".repeat(130);
+    let long_desc = "D".repeat(600);
+    let mut args = Map::new();
+    args.insert("repositoryId".to_string(), json!(repo_id.to_string()));
+    args.insert("title".to_string(), json!(long_title));
+    args.insert("description".to_string(), json!(long_desc));
+    args.insert(
+        "changes".to_string(),
+        json!([{ "filePath": "src/fix.ts", "content": "export const ok = true;\n" }]),
+    );
+
+    // 1. maxOpenFixPullRequests = 0 -> paused; backend NOT called.
+    let err_paused = executor
+        .execute_observability_tool(&project_id.to_string(), "open_code_pull_request", &args)
+        .await
+        .err()
+        .ok_or("expected paused cap error")?;
+    assert!(
+        err_paused.contains("Max Open Fix Pull Requests"),
+        "{err_paused}"
+    );
+    assert_eq!(open_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Raise cap to 1 -> first PR succeeds and persists AIAgentTaskPullRequest row.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = 1 WHERE "_id" = $1"#)
+        .bind(repo_id)
+        .execute(&pool)
+        .await?;
+    let outcome = executor
+        .execute_observability_tool(&project_id.to_string(), "open_code_pull_request", &args)
+        .await
+        .map_err(|e| format!("first PR failed: {e}"))?;
+    assert!(outcome.success);
+    assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+
+    let row: (
+        Uuid,
+        String,
+        Option<String>,
+        Option<i32>,
+        String,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        r#"SELECT "codeRepositoryId", "title", "description", "pullRequestNumber",
+                  "pullRequestState", "createdByUserId"
+           FROM "AIAgentTaskPullRequest"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row.0, repo_id);
+    assert_eq!(row.1.chars().count(), 100, "title truncated to 100 chars");
+    assert_eq!(
+        row.2.as_deref().map(|s| s.chars().count()),
+        Some(500),
+        "description truncated to 500 chars"
+    );
+    assert_eq!(row.3, Some(41));
+    assert_eq!(row.4, "open");
+    assert_eq!(row.5, Some(user_id));
+
+    // 3. Second PR immediately hits the open cap (1 open of a maximum 1); backend NOT called again!
+    let err_capped = executor
+        .execute_observability_tool(&project_id.to_string(), "open_code_pull_request", &args)
+        .await
+        .err()
+        .ok_or("expected cap reached error on second PR")?;
+    assert!(
+        err_capped.contains("1 open of a maximum 1"),
+        "expected cap error, got: {err_capped}"
+    );
+    assert_eq!(open_calls.load(Ordering::SeqCst), 1);
 
     Ok(())
 }
