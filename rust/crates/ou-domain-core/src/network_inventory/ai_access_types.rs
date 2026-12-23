@@ -2,7 +2,10 @@
 //! remediation mode normalization for `KubernetesClusterAiAccessAPI` and `ResourceAiAccessAPI`
 //! (`#16545`, `#16548`).
 
+use crate::infra_inventory::assert_server_product_is_on;
+use crate::state::CoreDomainState;
 use crate::DomainError;
+use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
 
 /// Admin permissions allowed to reset an AI agent or mint Cloud AI agent keys (Node's
@@ -125,6 +128,25 @@ impl AiResourceKind {
             Self::AwsAccount | Self::AzureSubscription | Self::GoogleCloudProject => "CloudAccount",
             Self::OpenStackCloud => "OpenStackCloud",
             Self::XcpNgPool => "XcpNgPool",
+        }
+    }
+
+    /// Server product owning this AI resource kind (Node's `PRODUCT_OF_AI_RESOURCE_TYPE`).
+    pub(super) const fn product_key(self) -> ProductKey {
+        match self {
+            Self::DockerHost => ProductKey::Docker,
+            Self::PodmanHost => ProductKey::Podman,
+            Self::DockerSwarmCluster => ProductKey::DockerSwarm,
+            Self::ProxmoxCluster => ProductKey::Proxmox,
+            Self::VMwareVCenter => ProductKey::VMware,
+            Self::CephCluster => ProductKey::Ceph,
+            Self::DatabaseServer => ProductKey::Databases,
+            Self::Host => ProductKey::Hosts,
+            Self::AwsAccount | Self::AzureSubscription | Self::GoogleCloudProject => {
+                ProductKey::Cloud
+            }
+            Self::OpenStackCloud => ProductKey::OpenStack,
+            Self::XcpNgPool => ProductKey::XcpNg,
         }
     }
 
@@ -266,6 +288,24 @@ impl AiResourceKind {
             _ => None,
         }
     }
+}
+
+/// Refuses a `ResourceAiAccessAPI` write request while the server product owning the
+/// requested `resourceType` is switched off (Node's
+/// `ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.aiResource)`). An unknown or
+/// absent `resourceType` passes through so the handler returns its normal `400 BadData`.
+pub(super) async fn assert_ai_resource_product_is_on(
+    state: &CoreDomainState,
+    payload: &Map<String, Value>,
+) -> Result<(), DomainError> {
+    if let Some(kind) = payload
+        .get("resourceType")
+        .and_then(Value::as_str)
+        .and_then(AiResourceKind::parse)
+    {
+        assert_server_product_is_on(state, kind.product_key()).await?;
+    }
+    Ok(())
 }
 
 /// Parses `{ resourceType, resourceId }` from a `ResourceAiAccessAPI` request body.

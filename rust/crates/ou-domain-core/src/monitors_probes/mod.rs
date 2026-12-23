@@ -16,7 +16,7 @@ use service_and_k8s_queries::{
     serialize_host_service_monitor_match,
 };
 
-pub(super) use crate::infra_inventory::assert_product_is_on;
+pub(super) use crate::infra_inventory::assert_server_product_is_on;
 pub(super) use crate::monitors_parity::{
     apply_template_fields_to_monitor_with_provenance, auto_resolve_templates_of_criteria_removed,
     auto_resolve_templates_of_templates_removed, build_group_uptime_summary,

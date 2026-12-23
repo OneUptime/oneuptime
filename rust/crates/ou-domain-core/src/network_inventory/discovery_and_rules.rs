@@ -131,6 +131,7 @@ pub(super) async fn network_discovery_scan_run(
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     // Running a scan edits it, enforced per-record via PgService (#16547).
     let update = DatabaseRequestType::Update;
     check_model_permissions(&NETWORK_DEVICE_DISCOVERY_SCAN, &props, update)?;
@@ -210,6 +211,7 @@ pub(super) async fn create_discovery_import(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     if source == "devices" {
         assert_can_read_devices(&props)?;
         assert_can_create_monitors(&props)?;
@@ -382,6 +384,7 @@ pub(super) async fn discovery_import_stop(
 ) -> Result<Json<Value>, DomainError> {
     let iid = parse_uuid(&import_id, "This import was not found.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
         return work.stop_import(id_of_path(&iid)?).await;
     }
@@ -412,6 +415,7 @@ pub(super) async fn discovery_import_retry(
 ) -> Result<Json<Value>, DomainError> {
     let iid = parse_uuid(&import_id, "This import was not found.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
         return work.retry_import(id_of_path(&iid)?).await;
     }
@@ -458,6 +462,9 @@ pub(super) async fn network_naming_op(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, require_write).await?;
+    if require_write {
+        assert_server_product_is_on(&state, ProductKey::Network).await?;
+    }
     match action {
         "preview-scan" => assert_can_see_imports(&props)?,
         "preview-discovered-devices" => assert_can_read_discovered_devices(&props)?,
@@ -560,6 +567,7 @@ pub(super) async fn discovered_device_set_hidden(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_can_read_discovered_devices(&props)?;
     assert_can_change_map(&props, hidden)?;
     let target_ids: HashSet<String> = payload
@@ -621,6 +629,7 @@ pub(super) async fn controller_connection_test(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_can_operate_controllers(&props, &project_id)?;
     if let Some(cid_raw) = payload
         .get("connectionId")
@@ -675,6 +684,7 @@ pub(super) async fn device_management_connection_test(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Inventory).await?;
     assert_can_operate_device_management(&props, &project_id)?;
     if let Some(cid_raw) = payload
         .get("connectionId")
@@ -725,6 +735,7 @@ pub(super) async fn device_management_connection_read_now(
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Inventory).await?;
     assert_can_operate_device_management(&props, &project_id)?;
     rbac::assert_caller_may_update_row(
         &state,
@@ -754,6 +765,7 @@ pub(super) async fn controller_connection_read_now(
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_can_operate_controllers(&props, &project_id)?;
     rbac::assert_caller_may_update_row(
         &state,
@@ -799,6 +811,7 @@ pub(super) async fn controller_connection_add_devices(
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_can_operate_controllers(&props, &project_id)?;
     let request = DeviceAddRequest::read(&Value::Object(payload))
         .map_err(|message| DomainError::BadData(message.to_string()))?;
@@ -986,6 +999,7 @@ pub(super) async fn traffic_link_appliance(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     let device_id = parse_uuid(
         payload
             .get("networkDeviceId")
@@ -1100,6 +1114,7 @@ pub(super) async fn traffic_unlink_appliance(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     let device_id = parse_uuid(
         payload
             .get("networkDeviceId")
@@ -1198,6 +1213,7 @@ pub(super) async fn run_site_assignment_rule(
     let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_can_run_rule(
         &props,
         "NetworkSiteAssignmentRule",
@@ -1257,6 +1273,7 @@ pub(super) async fn run_label_rule(
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_can_run_rule(
         &props,
         "NetworkDeviceLabelRule",
@@ -1305,6 +1322,7 @@ pub(super) async fn run_auto_import_rule(
     let rid = parse_uuid(&rule_id, RULE_ID_REFUSED)?;
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Network).await?;
     assert_can_run_rule(
         &props,
         "NetworkDeviceAutoImportRule",
@@ -1586,7 +1604,7 @@ mod coverage_push_tests {
             sqlx::query(r#"INSERT INTO "NetworkSite" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, $3, $4, 1)"#)
                 .bind(sid).bind(pid).bind(nm).bind(format!("{nm}-{}", sid.simple())).execute(&pool).await?;
         }
-        sqlx::query(r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "priority", "version") VALUES ($1, $2, $3, '10.1.0.1/32', 1, 1)"#)
+        sqlx::query(r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "priority", "version") VALUES ($1, $2, $3, '10.1.0.1/32', 10, 1)"#)
             .bind(high_rule).bind(pid).bind(site2).execute(&pool).await?;
         sqlx::query(r#"INSERT INTO "NetworkSiteAssignmentRule" ("_id", "projectId", "siteId", "subnetCidr", "hostnamePattern", "priority", "version") VALUES ($1, $2, $3, '10.1.0.0/24', 'sw-*', 5, 1)"#)
             .bind(target_rule).bind(pid).bind(site1).execute(&pool).await?;

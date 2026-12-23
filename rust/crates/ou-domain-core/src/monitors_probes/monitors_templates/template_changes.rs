@@ -179,6 +179,7 @@ pub(in super::super) async fn template_change_start(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_member_may_change_templates(
         &props,
@@ -594,6 +595,7 @@ pub(in super::super) async fn template_change_stop(
     let cid = parse_uuid(&change_id, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_member_may_change_templates(
         &props,
@@ -651,6 +653,7 @@ pub(in super::super) async fn template_change_retry(
     let cid = parse_uuid(&change_id, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_server_product_is_on(&state, ProductKey::Monitors).await?;
     assert_credential_can_write(&props)?;
     assert_member_may_change_templates(
         &props,

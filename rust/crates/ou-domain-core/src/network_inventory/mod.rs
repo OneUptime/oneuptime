@@ -31,7 +31,7 @@ use crate::cloud_parity::{
     AddCloudMetricInput, AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
-use crate::infra_inventory::{self, HostRetry, InventoryPlatform};
+use crate::infra_inventory::{self, assert_server_product_is_on, HostRetry, InventoryPlatform};
 use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
 use crate::network_controller_device_add::{
     ask, assert_may_add, is_probe_attachable, AskRefusal, DeviceAddRequest,
@@ -69,6 +69,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::ClickHouseError;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::table_permission::{
     assert_may_change_every_record, check_model_permissions, check_table_level_permissions,
     ModelPermissions, CLOUD_CONNECTION, CLOUD_RESOURCE, MONITOR, NETWORK_DEVICE,

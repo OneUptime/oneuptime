@@ -22,7 +22,10 @@ use axum::body::Bytes;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::server_products::{
+    parse_server_products_starting_value, product_off_message, server_products_off, OffProduct,
+    ProductKey, ServerProducts,
+};
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_kubernetes::compliance::cluster_compliance::KubernetesComplianceCluster;
 use ou_workers::kubernetes_compliance;
@@ -216,6 +219,38 @@ pub(crate) async fn assert_product_is_on(
         state.disable_telemetry_ingestion,
     );
     Ok(products.assert_product_is_on(product).await?)
+}
+
+/// Refuses what a product that is switched off would do (Node's
+/// `ServerProductRoutes.refuseWhileOff` and `assertProductIsOn`): 403 in
+/// Node's words, reading `GlobalConfig.serverProducts` from PostgreSQL when a
+/// pool is attached or from `state.store` when running without a pool.
+pub(crate) async fn assert_server_product_is_on(
+    state: &CoreDomainState,
+    product: ProductKey,
+) -> Result<(), DomainError> {
+    if let Some(pool) = state.store.pg_pool() {
+        return assert_product_is_on(state, pool, product).await;
+    }
+    let saved = state
+        .store
+        .get_global_config()
+        .await
+        .ok()
+        .and_then(|cfg| cfg.saved_server_products());
+    let starting = parse_server_products_starting_value(&state.server_products_env);
+    let off = server_products_off(
+        saved.as_ref(),
+        &starting.off,
+        state.disable_telemetry_ingestion,
+    );
+    if let Some(&reason) = off.get(&product) {
+        return Err(DomainError::Forbidden(product_off_message(OffProduct {
+            product,
+            reason,
+        })));
+    }
+    Ok(())
 }
 
 /// A failed read of an inventory table, as the server's fault.
@@ -1082,9 +1117,7 @@ pub(crate) async fn kubernetes_compliance(
     let cluster_id = parse_owner_id(&KUBERNETES_CLUSTER, raw_id)?;
     let (project_id, props, _) = auth_project_request(state, headers, qp, body, false).await?;
     // Refused while Kubernetes is switched off, as it sets Kubernetes to work.
-    if let Some(pool) = state.store.pg_pool() {
-        assert_product_is_on(state, pool, ProductKey::Kubernetes).await?;
-    }
+    assert_server_product_is_on(state, ProductKey::Kubernetes).await?;
     let inventory =
         find_owner_as_caller(state, &KUBERNETES_CLUSTER, cluster_id, &project_id, &props).await?;
     // The caller may read it (above): its name and platform, as OneUptime.
@@ -1234,9 +1267,7 @@ pub(crate) async fn remove_proxmox_node(
     let cluster_id = parse_owner_id(&PROXMOX_CLUSTER, raw_id)?;
     let (project_id, props, payload) = auth_project_request(state, headers, qp, body, true).await?;
     let not_editable = || DomainError::NotFound(PROXMOX_EDITABLE_CLUSTER_NOT_FOUND_MESSAGE.into());
-    if let Some(pool) = state.store.pg_pool() {
-        assert_product_is_on(state, pool, ProductKey::Proxmox).await?;
-    }
+    assert_server_product_is_on(state, ProductKey::Proxmox).await?;
     let node_name = read_proxmox_node_name(&payload)?;
     let Some(pool) = state.store.pg_pool() else {
         return Err(not_editable());
@@ -1348,10 +1379,10 @@ pub(crate) async fn retry_host(
     let host_id = Uuid::parse_str(raw_id.trim())
         .map_err(|_| DomainError::BadData("Invalid host ID.".to_string()))?;
     let (project_id, props, _) = auth_project_request(state, headers, qp, body, true).await?;
+    assert_server_product_is_on(state, ProductKey::Hosts).await?;
     let Some(pool) = state.store.pg_pool() else {
         return Err(DomainError::NotFound("Host not found.".to_string()));
     };
-    assert_product_is_on(state, pool, ProductKey::Hosts).await?;
     let project = Uuid::parse_str(&project_id)
         .map_err(|_| DomainError::NotFound("Host not found.".to_string()))?;
     let enriched = enrich_props_for_project(pool, &props, &project_id).await?;

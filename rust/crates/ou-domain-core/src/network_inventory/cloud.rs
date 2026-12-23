@@ -133,6 +133,7 @@ pub(super) async fn cloud_connection_test(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_operate_cloud(&props, &project_id)?;
     if let Some(cid_raw) = payload
         .get("connectionId")
@@ -173,6 +174,7 @@ pub(super) async fn cloud_connection_read_now(
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_operate_cloud(&props, &project_id)?;
     rbac::assert_caller_may_update_row(
         &state,
@@ -205,6 +207,7 @@ pub(super) async fn cloud_connection_stream_key(
 ) -> Result<Response, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_operate_cloud(&props, &project_id)?;
     rbac::assert_caller_may_update_row(
         &state,
@@ -269,6 +272,7 @@ pub(super) async fn cloud_connection_start_streaming(
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_operate_cloud(&props, &project_id)?;
     rbac::assert_caller_may_update_row(
         &state,
@@ -312,6 +316,7 @@ pub(super) async fn cloud_connection_stop_streaming(
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_operate_cloud(&props, &project_id)?;
     rbac::assert_caller_may_update_row(
         &state,
@@ -346,6 +351,7 @@ pub(super) async fn cloud_metrics_published(
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_read_cloud_resource(&props, &project_id)?;
     let ctx = state
         .store
@@ -373,6 +379,7 @@ pub(super) async fn cloud_metrics_add(
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_change_cloud_reads(&props, &project_id)?;
     let name = payload
         .get("name")
@@ -451,6 +458,7 @@ pub(super) async fn cloud_metrics_remove(
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_change_cloud_reads(&props, &project_id)?;
     let key = payload
         .get("key")
@@ -485,6 +493,7 @@ pub(super) async fn cloud_metrics_keep_for(
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_change_cloud_reads(&props, &project_id)?;
     let key = payload
         .get("key")
@@ -554,6 +563,7 @@ pub(super) async fn cloud_metrics_readers(
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_change_cloud_reads(&props, &project_id)?;
     let key = payload
         .get("key")
@@ -590,6 +600,7 @@ pub(super) async fn cloud_metrics_unreported(
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_read_cloud_resource(&props, &project_id)?;
     let raw_keys = payload
         .get("keys")
@@ -638,6 +649,7 @@ pub(super) async fn cloud_metrics_collection(
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_server_product_is_on(&state, ProductKey::Cloud).await?;
     assert_can_read_cloud_resource(&props, &project_id)?;
     cloud_metrics_context(&state, &project_id, &rid, &props).await?;
     let collection = state
