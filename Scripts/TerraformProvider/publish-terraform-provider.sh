@@ -1036,8 +1036,12 @@ build_release_assets() {
         # The provider is split into 32 packages (ProviderShards.ts) where each
         # compile holds under 1 GiB RAM, so --parallelism 2 safely overlaps
         # linking of one target with compiling the next within 16 GB RAM.
+        #
+        # Every target in one job takes about an hour on a hosted runner,
+        # which is GoReleaser's own time limit: it gets two.
         goreleaser release \
             --clean \
+            --timeout 2h \
             --parallelism 2 \
             --skip=publish \
             --config .goreleaser.yml
