@@ -19,9 +19,9 @@
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;
 use crate::owner_reminders::send_unresolved_reminders;
 use crate::rules::{
-    episode_grouping_lock_key, episode_record_lock_key, evaluate_alert_incident_rules,
-    load_state_definitions, on_incident_state_changed_sla, AdvisoryLockGuard,
-    AlertIncidentRuleResult, ReminderRecordKind,
+    episode_grouping_lock, episode_membership_lock, evaluate_alert_incident_rules,
+    load_state_definitions, on_incident_state_changed_sla, AlertIncidentRuleResult,
+    ReminderRecordKind, RuleLocks,
 };
 use crate::sla::{IncidentSlaBreachType, IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
 use crate::sla_breach_notice;

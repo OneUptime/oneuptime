@@ -178,19 +178,16 @@ struct TimesHeld(Vec<TimelineStateLock>);
 
 impl TimesHeld {
     /// Takes the lock of each of `projects`, always in one order.
-    async fn take(
-        pool: Option<&PgPool>,
-        projects: impl IntoIterator<Item = String>,
-    ) -> Result<Self, DbError> {
+    async fn take(projects: impl IntoIterator<Item = String>) -> Self {
         let projects: BTreeSet<String> = projects
             .into_iter()
             .map(|project| project.to_lowercase())
             .collect();
         let mut held = Vec::with_capacity(projects.len());
         for project in projects {
-            held.push(TimelineStateLock::acquire(pool, OVERRIDE_TIMES_LOCK, &project).await?);
+            held.push(TimelineStateLock::acquire(OVERRIDE_TIMES_LOCK, &project).await);
         }
-        Ok(Self(held))
+        Self(held)
     }
 
     /// Lets go of them, once what they decided is saved.
@@ -677,7 +674,7 @@ impl ModelHooks for UserOverrideHooks {
             data.get("startsAt").and_then(moment_of),
             data.get("endsAt").and_then(moment_of),
         ) {
-            let times = TimesHeld::take(Some(pool), [project.clone()]).await?;
+            let times = TimesHeld::take([project.clone()]).await;
             refuse_overlap(
                 pool,
                 &OverrideTimes {
@@ -737,7 +734,7 @@ impl ModelHooks for UserOverrideHooks {
                 .iter()
                 .filter_map(|row| row.get("projectId").and_then(read_id))
                 .collect();
-            times = TimesHeld::take(self.pool.as_ref(), projects).await?;
+            times = TimesHeld::take(projects).await;
             rows = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &read)

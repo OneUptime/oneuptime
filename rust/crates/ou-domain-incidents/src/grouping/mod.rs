@@ -5,8 +5,8 @@
 use crate::hooks::enqueue_episode_members_added_post;
 use crate::record_locks::RecordLocks;
 use crate::rules::{
-    episode_grouping_lock_key, episode_record_lock_key, load_rule_subject, load_state_definitions,
-    matches_rule, record_grouping_lock_key, AdvisoryLockGuard, LegacyRuleFilter, RuleRecordKind,
+    episode_grouping_lock, episode_membership_lock, load_rule_subject, load_state_definitions,
+    matches_rule, record_grouping_lock, LegacyRuleFilter, RuleLocks, RuleRecordKind,
 };
 use crate::state::{
     is_resolved_among, DomainClock, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord,

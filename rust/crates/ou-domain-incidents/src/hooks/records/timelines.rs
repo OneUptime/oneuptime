@@ -99,9 +99,7 @@ impl ModelHooks for TimelineHooks {
             &create_by.misc_data_props,
             &create_by.props,
         )?;
-        let lock =
-            TimelineStateLock::acquire(self.postgres.as_ref(), names.timeline_table, &record_id)
-                .await?;
+        let lock = TimelineStateLock::acquire(names.timeline_table, &record_id).await;
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());
         let Some(state_id) = read_consistent(data, &names.timeline_state_keys, names.state_title)?
@@ -247,9 +245,8 @@ impl ModelHooks for TimelineHooks {
                 .await?;
         }
 
-        // Release cross-replica advisory lock BEFORE running cascading follow-ups so
-        // nested writes (linked alerts, notes, SLAs, monitors) never contend on the lock
-        // or exhaust small connection pools.
+        // Let go of before the follow-ups, so that what they write (linked alerts, notes, SLAs,
+        // monitors) never waits for it.
         let side_effects = if let Some(carried) = held {
             carried.lock.release().await;
             carried.side_effects
@@ -593,11 +590,10 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             &create_by.props,
         )?;
         let lock = TimelineStateLock::acquire(
-            self.postgres.as_ref(),
             "ScheduledMaintenanceStateTimeline",
             &scheduled_maintenance_id,
         )
-        .await?;
+        .await;
 
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());

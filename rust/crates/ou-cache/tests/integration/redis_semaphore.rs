@@ -609,6 +609,7 @@ async fn what_valkey_cannot_answer_fails_without_marking_anything_lost() -> Test
     client.init().await?;
     let semaphore = Semaphore::new(client.clone());
     assert_eq!(format!("{semaphore:?}"), "Semaphore { store: \"valkey\" }");
+    assert!(semaphore.is_connected());
     let namespace = format!("ou-cache-test:{}:closed", Uuid::new_v4());
     let lock = semaphore
         .lock(LockRequest {
@@ -624,6 +625,8 @@ async fn what_valkey_cannot_answer_fails_without_marking_anything_lost() -> Test
         })
         .await?;
     client.quit().await?;
+    assert!(!semaphore.is_connected());
+    assert!(Semaphore::in_process().is_connected());
     // Refreshes fail meanwhile: each is logged and tried again, and nothing is lost.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(lock.is_acquired());
@@ -660,6 +663,27 @@ async fn what_valkey_cannot_answer_fails_without_marking_anything_lost() -> Test
         .await?
         .map(|_| ())
     ));
+    Ok(())
+}
+
+/// A client no `VALKEY_COMMAND_TIMEOUT_MS` limits, as a server's is by default.
+#[tokio::test]
+async fn a_lock_is_not_waited_for_as_long_as_valkey_is_away() -> TestResult {
+    let Some(url) = valkey_url("away")? else {
+        return Ok(());
+    };
+    let client =
+        fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?).build()?;
+    client.init().await?;
+    let semaphore = Semaphore::new(client.clone());
+    client.quit().await?;
+    // Nothing else goes on: the clock jumps to when the lock is given up.
+    tokio::time::pause();
+    let asked = tokio::time::Instant::now();
+    let answer = semaphore.lock(LockRequest::new("ou-cache-test", "away"));
+    let answer = tokio::time::timeout(Duration::from_secs(60), answer).await?;
+    assert!(matches!(answer, Err(SemaphoreError::Valkey(_))));
+    assert_eq!(asked.elapsed().as_secs(), 10);
     Ok(())
 }
 

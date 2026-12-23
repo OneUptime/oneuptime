@@ -46,6 +46,7 @@ use ou_billing::{
     PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
@@ -72,6 +73,7 @@ use ou_domain_incidents::policy_runs::schedule_roster::{
 use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
+use ou_domain_incidents::record_locks::lock_among_servers;
 use ou_domain_platform::data_security::fix_not_applied_notice::ChannelDispatcherFixEmailSender;
 use ou_domain_platform::data_security::fix_verification::LiveDataSecurityFixVerifier;
 use ou_domain_platform::data_security::linked_fixes::{
@@ -944,6 +946,9 @@ impl AppDatabase {
             &encryption_secret,
             previous_encryption_secret.as_deref(),
         ));
+        if let Some(valkey) = &datastores.cache {
+            lock_among_servers(Semaphore::from_backend(Some(valkey)));
+        }
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
         let relays = build_hook_relays(env, datastores);

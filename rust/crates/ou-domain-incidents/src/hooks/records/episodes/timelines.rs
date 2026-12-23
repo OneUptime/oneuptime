@@ -40,9 +40,7 @@ impl ModelHooks for EpisodeTimelineHooks {
             &create_by.misc_data_props,
             &create_by.props,
         )?;
-        let lock =
-            TimelineStateLock::acquire(self.postgres.as_ref(), names.timeline_table, &record_id)
-                .await?;
+        let lock = TimelineStateLock::acquire(names.timeline_table, &record_id).await;
 
         let starts_at = timeline_starts_at(data.get("startsAt"));
         data.insert("startsAt".to_string(), starts_at.clone());
