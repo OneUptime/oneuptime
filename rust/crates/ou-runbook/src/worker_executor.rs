@@ -2,6 +2,7 @@
 //! runbook ticks end-to-end through [`RunbookExecutionEngine`] and optional [`PgRunbookStore`].
 
 use crate::engine::{RunbookExecutionEngine, RUNBOOK_EXECUTION_JOB_NAME};
+use crate::governance::RunnerJobStatus;
 use crate::pg_store::PgRunbookStore;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -10,6 +11,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -109,6 +111,7 @@ impl RunbookJobExecutor {
     /// Executes a single Runbook tick for `execution_id`, hydrating from and persisting to
     /// PostgreSQL whenever [`PgRunbookStore`] is configured.
     pub async fn execute_by_id(&self, execution_id: Uuid) -> Result<usize, HandlerError> {
+        let mut pre_tick_statuses: HashMap<Uuid, RunnerJobStatus> = HashMap::new();
         if let Some(ref store) = self.pg_store {
             if let Some(exec) = store
                 .get_execution(execution_id)
@@ -122,28 +125,101 @@ impl RunbookJobExecutor {
                 .await
                 .map_err(|e| HandlerError::Failed(e.to_string()))?;
             for (job, assigned_agent_id) in jobs {
+                pre_tick_statuses.insert(job.job_id, job.status);
                 self.engine.upsert_job(job, assigned_agent_id);
             }
         }
 
+        let now = Utc::now();
         let updated = self
             .engine
-            .run_execution(execution_id, Utc::now())
+            .run_execution(execution_id, now)
             .await
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
 
         if let Some(ref store) = self.pg_store {
+            let post_jobs = self.engine.jobs_for_execution(execution_id);
+
+            // Apply explicit engine TimedOut transitions with strict source-state WHERE guards
+            // BEFORE persisting the execution (`A4-T6-03`): if a Runner concurrently claimed or
+            // finished a Pending job while this tick ran, the guard returns `false` and we must
+            // re-hydrate rather than overwrite the job or fail the execution prematurely.
+            let mut stale_timeout_race = false;
+            for job in &post_jobs {
+                if let Some(&before) = pre_tick_statuses.get(&job.job_id) {
+                    if job.status == RunnerJobStatus::TimedOut
+                        && before != RunnerJobStatus::TimedOut
+                    {
+                        let allowed_from: &[RunnerJobStatus] = if before == RunnerJobStatus::Pending
+                        {
+                            &[RunnerJobStatus::Pending]
+                        } else {
+                            &[RunnerJobStatus::Claimed, RunnerJobStatus::Running]
+                        };
+                        let err_msg = job
+                            .result
+                            .as_ref()
+                            .and_then(|r| r.error_message.as_deref())
+                            .unwrap_or("Runner job timed out.");
+                        let transitioned = store
+                            .timeout_job_from_status(job.job_id, allowed_from, err_msg, now)
+                            .await
+                            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                        if !transitioned && before == RunnerJobStatus::Pending {
+                            stale_timeout_race = true;
+                        }
+                    }
+                }
+            }
+            if stale_timeout_race {
+                if let Some(fresh_exec) = store
+                    .get_execution(execution_id)
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+                {
+                    self.engine.upsert_execution(fresh_exec);
+                }
+                let fresh_jobs = store
+                    .list_jobs_for_execution(execution_id)
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                for (job, assigned_agent_id) in fresh_jobs {
+                    self.engine.upsert_job(job, assigned_agent_id);
+                }
+                return Ok(updated.step_executions.len());
+            }
+
             let applied = store
                 .upsert_execution_if_active(&updated)
                 .await
                 .map_err(|e| HandlerError::Failed(e.to_string()))?;
             if applied {
-                for job in self.engine.jobs_for_execution(execution_id) {
-                    let claimer = self.engine.job_claimer(job.job_id);
-                    store
-                        .upsert_job(&job, claimer, updated.next_look_at)
-                        .await
-                        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                for job in post_jobs {
+                    match pre_tick_statuses.get(&job.job_id).copied() {
+                        // Brand-new job created during this tick: insert-only (`DO NOTHING` on conflict).
+                        None => {
+                            let claimer = self.engine.job_claimer(job.job_id);
+                            store
+                                .insert_job_if_new(&job, claimer, updated.next_look_at)
+                                .await
+                                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                        }
+                        // Explicit cancellation transition from an active status.
+                        Some(before)
+                            if job.status == RunnerJobStatus::Cancelled
+                                && !before.is_terminal() =>
+                        {
+                            let err_msg =
+                                job.result.as_ref().and_then(|r| r.error_message.as_deref());
+                            store
+                                .cancel_job_if_active(job.job_id, err_msg, now)
+                                .await
+                                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                        }
+                        // Existing Pending/Claimed/Running/terminal job unchanged (or TimedOut already applied):
+                        // NEVER overwrite PG row so concurrent Runner claim/lease/result updates stay intact.
+                        Some(_) => {}
+                    }
                 }
             } else {
                 // Another replica already finalized (e.g. Cancelled) this execution

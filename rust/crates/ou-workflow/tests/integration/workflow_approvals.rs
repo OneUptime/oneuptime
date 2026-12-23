@@ -4,6 +4,7 @@
 
 use async_trait::async_trait;
 use axum::extract::State as AxumState;
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json as AxumJson, Router};
 use fred::prelude::KeysInterface;
@@ -13,10 +14,12 @@ use ou_notifications::{
     EmailError, EmailMessage, MailTransport, MicrosoftTeamsClient, MicrosoftTeamsCloud, SlackClient,
 };
 use ou_workflow::{
-    ApprovalDecision, ApprovalStatus, ApprovalStore, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, LiveIntegrationBackend, QueuedWorkflowJob, ValkeyApprovalStorage,
-    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode,
-    WorkflowQueue, WorkflowRunAs, WorkflowStatus, WorkspaceAuthLoader, WorkspaceAuthRecord,
+    verify_unified_approval_action_payload, ApprovalDecision, ApprovalStatus, ApprovalStore,
+    ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend,
+    LiveIntegrationBackend, QueuedWorkflowJob, ValkeyApprovalStorage, WorkflowDefinition,
+    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowNode, WorkflowQueue,
+    WorkflowRunAs, WorkflowStatus, WorkspaceAuthLoader, WorkspaceAuthRecord,
+    UNIFIED_APPROVAL_APPROVE_ACTION_ID, UNIFIED_APPROVAL_DISMISS_ACTION_ID,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -465,6 +468,7 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         ..SsrfPolicy::default()
     };
 
+    let signing_key = "test-workflow-approval-signing-key";
     let live = LiveIntegrationBackend::new()
         .with_slack_client(Arc::new(SlackClient::new(format!("{base_url}/api"), false)))
         .with_teams_client(Arc::new(MicrosoftTeamsClient::new(
@@ -476,6 +480,7 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         }))
         .with_mail_transport(Arc::clone(&mail) as Arc<dyn MailTransport>)
         .with_dashboard_url("https://oneuptime.example")
+        .with_token_signing_key(signing_key)
         .with_ssrf_policy(permissive_ssrf);
 
     let store = Arc::new(InMemoryWorkflowStore::default());
@@ -517,30 +522,111 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     );
 
     let recorded_http = calls.lock().clone();
-    assert!(
-        recorded_http.iter().any(|(kind, body)| {
-            kind == "slack"
-                && body["channel"] == json!("ops")
-                && body["text"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("https://oneuptime.example/dashboard/"))
-        }),
-        "Slack approval card must be delivered: {recorded_http:?}"
+    // Slack: Block Kit interactive Approve + Dismiss buttons with signed `ua1` tokens + deep link.
+    let slack_body = recorded_http
+        .iter()
+        .find(|(kind, _)| kind == "slack")
+        .map(|(_, body)| body)
+        .ok_or("Slack approval card must be delivered")?;
+    assert_eq!(slack_body["channel"], json!("ops"));
+    let slack_actions = slack_body["blocks"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == json!("actions")))
+        .and_then(|b| b["elements"].as_array())
+        .ok_or("Slack approval card must contain interactive actions block")?;
+    assert_eq!(slack_actions.len(), 3);
+    assert_eq!(
+        slack_actions[0]["action_id"],
+        json!(UNIFIED_APPROVAL_APPROVE_ACTION_ID)
     );
-    assert!(
-        recorded_http.iter().any(|(kind, _)| kind == "teams"),
-        "Teams approval card must be delivered: {recorded_http:?}"
+    let slack_approve = verify_unified_approval_action_payload(
+        slack_actions[0]["value"].as_str().unwrap_or_default(),
+        signing_key,
+    )
+    .ok_or("Slack Approve button value must carry valid signed ua1 token")?;
+    assert_eq!(slack_approve.engine, "Workflow");
+    assert_eq!(slack_approve.project_id, PROJECT);
+    assert_eq!(slack_approve.source_record_id, approval_id);
+    assert_eq!(slack_approve.action, "Approve");
+    assert_eq!(
+        slack_actions[1]["action_id"],
+        json!(UNIFIED_APPROVAL_DISMISS_ACTION_ID)
     );
-    assert!(
-        recorded_http.iter().any(|(kind, body)| {
-            kind == "mattermost"
-                && body["channel_id"] == json!("mmchan12345678901234567890")
-                && body["message"]
-                    .as_str()
-                    .is_some_and(|m| m.contains("Roll out 1.5"))
-        }),
-        "Mattermost approval card must be delivered: {recorded_http:?}"
+    assert!(verify_unified_approval_action_payload(
+        slack_actions[1]["value"].as_str().unwrap_or_default(),
+        signing_key
+    )
+    .is_some());
+    assert!(slack_actions[2]["url"]
+        .as_str()
+        .is_some_and(|u| u.starts_with("https://oneuptime.example/dashboard/")));
+
+    // Teams: Adaptive Card 1.4 with Action.Submit Approve + Dismiss + Action.OpenUrl.
+    let teams_body = recorded_http
+        .iter()
+        .find(|(kind, _)| kind == "teams")
+        .map(|(_, body)| body)
+        .ok_or("Teams approval card must be delivered")?;
+    let teams_card = &teams_body["attachments"][0]["content"];
+    assert_eq!(teams_card["type"], json!("AdaptiveCard"));
+    assert_eq!(teams_card["version"], json!("1.4"));
+    let teams_actions = teams_card["actions"]
+        .as_array()
+        .ok_or("Teams approval card must contain interactive actions")?;
+    assert_eq!(teams_actions.len(), 3);
+    assert_eq!(teams_actions[0]["type"], json!("Action.Submit"));
+    assert_eq!(
+        teams_actions[0]["data"]["actionId"],
+        json!(UNIFIED_APPROVAL_APPROVE_ACTION_ID)
     );
+    let teams_approve = verify_unified_approval_action_payload(
+        teams_actions[0]["data"]["payload"]
+            .as_str()
+            .unwrap_or_default(),
+        signing_key,
+    )
+    .ok_or("Teams Approve Action.Submit must carry valid signed ua1 token")?;
+    assert_eq!(teams_approve.source_record_id, approval_id);
+    assert_eq!(teams_approve.action, "Approve");
+    assert_eq!(teams_actions[1]["type"], json!("Action.Submit"));
+    assert_eq!(
+        teams_actions[1]["data"]["actionId"],
+        json!(UNIFIED_APPROVAL_DISMISS_ACTION_ID)
+    );
+    assert_eq!(teams_actions[2]["type"], json!("Action.OpenUrl"));
+
+    // Mattermost: props.attachments[0].actions with interactive callback URL and signed tokens.
+    let mm_body = recorded_http
+        .iter()
+        .find(|(kind, _)| kind == "mattermost")
+        .map(|(_, body)| body)
+        .ok_or("Mattermost approval card must be delivered")?;
+    assert_eq!(mm_body["channel_id"], json!("mmchan12345678901234567890"));
+    let mm_att = &mm_body["props"]["attachments"][0];
+    assert!(mm_att["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("Roll out 1.5")));
+    let mm_actions = mm_att["actions"]
+        .as_array()
+        .ok_or("Mattermost approval card must contain attachment actions")?;
+    assert_eq!(mm_actions.len(), 2);
+    assert_eq!(
+        mm_actions[0]["integration"]["url"],
+        json!("https://oneuptime.example/api/mattermost/interactive")
+    );
+    assert_eq!(
+        mm_actions[0]["integration"]["context"]["action_id"],
+        json!(UNIFIED_APPROVAL_APPROVE_ACTION_ID)
+    );
+    let mm_approve = verify_unified_approval_action_payload(
+        mm_actions[0]["integration"]["context"]["payload"]
+            .as_str()
+            .unwrap_or_default(),
+        signing_key,
+    )
+    .ok_or("Mattermost Approve button must carry valid signed ua1 token")?;
+    assert_eq!(mm_approve.source_record_id, approval_id);
+    assert_eq!(mm_approve.action, "Approve");
 
     let sent_emails = mail.sent.lock().clone();
     assert_eq!(sent_emails.len(), 1);
@@ -550,5 +636,141 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
         .text
         .as_deref()
         .is_some_and(|b| b.contains("https://oneuptime.example/dashboard/")));
+    Ok(())
+}
+
+#[derive(Debug)]
+struct TeamsEmptyGraphTokenAuth {
+    service_url: String,
+}
+
+#[async_trait]
+impl WorkspaceAuthLoader for TeamsEmptyGraphTokenAuth {
+    async fn load_auth_token(
+        &self,
+        _project_id: &str,
+        _workspace_type: &str,
+    ) -> Result<Option<String>, WorkflowError> {
+        Ok(None)
+    }
+
+    async fn load_auth_record(
+        &self,
+        _project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthRecord>, WorkflowError> {
+        if workspace_type != "MicrosoftTeams" {
+            return Ok(None);
+        }
+        // Empty Graph authToken (simulating a Teams row with NULL/empty Graph token)
+        // plus regional serviceUrl stored under installedTeams.
+        Ok(Some(WorkspaceAuthRecord {
+            auth_token: String::new(),
+            misc_data: Some(json!({
+                "teamId": "team-abc",
+                "tenantId": "tenant-123",
+                "installedTeams": {
+                    "team-abc": { "serviceUrl": self.service_url }
+                }
+            })),
+        }))
+    }
+}
+
+/// Regression test for `A4-T6-06`: connected Microsoft Teams workflow steps must authenticate
+/// with a Bot Framework OAuth2 token (`https://api.botframework.com/.default`), NOT the Graph
+/// `authToken`, and must succeed even when the Teams connection's Graph `authToken` is empty.
+#[tokio::test]
+async fn teams_connected_workflow_step_acquires_bot_framework_token_with_empty_graph_token(
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Default)]
+    struct Captured {
+        oauth_bodies: Vec<String>,
+        bot_auth_headers: Vec<String>,
+    }
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let router = Router::new()
+        .route(
+            "/{tenant}/oauth2/v2.0/token",
+            post(
+                |AxumState(state): AxumState<Arc<Mutex<Captured>>>, body: String| async move {
+                    state.lock().oauth_bodies.push(body);
+                    AxumJson(json!({
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "access_token": "bot-framework-bearer-token-xyz"
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/v3/conversations/{conv_id}/activities",
+            post(
+                |AxumState(state): AxumState<Arc<Mutex<Captured>>>,
+                 headers: HeaderMap,
+                 AxumJson(_body): AxumJson<Value>| async move {
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    state.lock().bot_auth_headers.push(auth);
+                    AxumJson(json!({ "id": "act-bot-1" }))
+                },
+            ),
+        )
+        .with_state(Arc::clone(&captured));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams_client.sign_in_origin_override = Some(base_url.clone());
+
+    let live = LiveIntegrationBackend::new()
+        .with_teams_client(Arc::new(teams_client))
+        .with_teams_app_credentials(
+            "teams-app-id",
+            "teams-app-secret",
+            Some("bot-tenant-99".to_owned()),
+        )
+        .with_workspace_auth_loader(Arc::new(TeamsEmptyGraphTokenAuth {
+            service_url: base_url.clone(),
+        }));
+
+    let mut args = serde_json::Map::new();
+    args.insert(
+        "channel-id".to_owned(),
+        json!("19:ops-channel@thread.tacv2"),
+    );
+    args.insert("text".to_owned(), json!("Deploy finished cleanly."));
+
+    let result = live
+        .execute_integration("microsoft-teams-send-message-to-channel", PROJECT, &args)
+        .await?;
+    server_handle.abort();
+
+    assert_eq!(result["delivered"], json!(true));
+    assert_eq!(result["activityId"], json!("act-bot-1"));
+
+    let guard = captured.lock();
+    assert_eq!(
+        guard.oauth_bodies.len(),
+        1,
+        "must exchange Bot Framework token via Entra ID"
+    );
+    assert!(
+        guard.oauth_bodies[0].contains("scope=https%3A%2F%2Fapi.botframework.com%2F.default"),
+        "OAuth token exchange must request Bot Framework scope, got: {}",
+        guard.oauth_bodies[0]
+    );
+    assert_eq!(
+        guard.bot_auth_headers,
+        vec!["Bearer bot-framework-bearer-token-xyz".to_owned()],
+        "Bot Connector request must use acquired Bot Framework bearer token"
+    );
     Ok(())
 }

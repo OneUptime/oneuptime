@@ -13,7 +13,7 @@ use ou_workflow::engine::{
     DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
     RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
     WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
-    WORKFLOW_TURNED_OFF_MESSAGE,
+    WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::principal::RunPrincipal;
 use ou_workflow::{
@@ -105,6 +105,9 @@ fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLo
         completed_at: None,
         started_by_user_id: None,
         run_as: WorkflowRunAs::Default,
+        run_as_given_by_user_id: None,
+        run_as_given_by_api_key_id: None,
+        run_as_given_by_api_key_name: None,
         is_test_run: false,
         is_dry_run: false,
     }
@@ -1545,16 +1548,35 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
         "wf",
         vec![
             node("t", "manual", json!({})),
-            node("s", "sleep", json!({ "seconds": 5, "note": nothing })),
+            node(
+                "a",
+                "request-approval",
+                json!({ "title": "Deploy", "summary": format!("Deploy {nothing}") }),
+            ),
             node("l", "log", json!({ "value": nothing })),
         ],
-        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+        vec![edge("t", "out", "a"), edge("a", "approved", "l")],
     )]);
     // The run starts with `nothing` holding no value.
     let mut run = request("wf");
     run.data = json!({ "nothing": null });
     let waiting = engine.execute(run).await?;
     assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let approval_id = format!("{}:a", waiting.id);
+    engine
+        .approval_store
+        .record_decision(
+            &ou_workflow::ApprovalDecision {
+                project_id: "project",
+                approval_id: &approval_id,
+                actor_user_id: "approver-1",
+                approve: true,
+                reason: None,
+                plan_fingerprint: None,
+            },
+            Utc::now(),
+        )
+        .await?;
     let mut resume = request("wf");
     resume.workflow_log_id = Some(waiting.id.clone());
     let done = engine.execute(resume).await?;
@@ -1580,10 +1602,167 @@ async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult 
         warnings,
         [
             ("t", "Success", Vec::new()),
-            ("s", "Waiting", empty.clone()),
+            ("a", "Waiting", empty.clone()),
+            ("a", "Success", empty.clone()),
             ("l", "Success", empty),
         ]
     );
+    Ok(())
+}
+
+/// Regression for A4-T6-01: `EmptyValueOptions` must ONLY be applied to non-table components
+/// whose argument input type is in `SETTINGS_THAT_TAKE_EMPTY_VALUES` (`EmptyValues.ts`).
+/// BaseModel steps (`table_name.is_some()`) and non-text settings (URL, JavaScript, Number)
+/// must keep null-traversal references literal so BaseModel `delete-many`/`update-many` never
+/// turn a missing relation ID into `{"monitorId": null}` and are caught by
+/// `assert_ids_are_resolved`.
+#[tokio::test]
+async fn empty_value_options_are_restricted_to_non_table_text_arguments() -> TestResult {
+    let model_store = Arc::new(ou_workflow::InMemoryBaseModelStore::default());
+    // Seed an unrelated alert whose monitorId is null; it MUST NOT be deleted when a
+    // delete-many query references a missing relation ID (`model.monitor._id` where
+    // `model.monitor` is null, e.g. an alert raised by an SLO)!
+    let mut alert_fields = Map::new();
+    alert_fields.insert("title".to_string(), json!("Unrelated SLO Alert"));
+    alert_fields.insert("monitorId".to_string(), Value::Null);
+    model_store.seed_record("Alert", "project", "alert-slo-1", alert_fields, false);
+
+    let (mut engine, store) = engine_with(vec![
+        workflow(
+            "wf-delete-null-id",
+            vec![
+                node("t", "manual", json!({})),
+                node(
+                    "del",
+                    "alert-delete-many",
+                    json!({
+                        "query": "{\"monitorId\": \"{{local.components.t.returnValues.model.monitor._id}}\"}"
+                    }),
+                ),
+            ],
+            vec![edge("t", "out", "del")],
+        ),
+        workflow(
+            "wf-non-text-args",
+            vec![
+                node("t", "manual", json!({})),
+                node(
+                    "js",
+                    "javascript",
+                    json!({
+                        "code": "const x = \"{{local.components.t.returnValues.model.monitor.name}}\"; return x;",
+                        "arguments": "{\"note\": \"{{local.components.t.returnValues.model.monitor.name}}\"}"
+                    }),
+                ),
+                node(
+                    "log1",
+                    "log",
+                    json!({ "value": "Msg: {{local.components.t.returnValues.model.monitor.name}}" }),
+                ),
+            ],
+            vec![edge("t", "out", "js"), edge("js", "success", "log1")],
+        ),
+    ]);
+    engine.model_store = Arc::clone(&model_store) as Arc<dyn ou_workflow::BaseModelStore>;
+
+    // 1. BaseModel delete-many traversing null relation must NOT match {"monitorId": null}
+    //    and MUST fail on error port via assert_ids_are_resolved.
+    let mut req = request("wf-delete-null-id");
+    req.data = json!({ "model": { "monitor": null } });
+    let log = engine.execute(req).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    let del_step = log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "del")
+        .ok_or("missing del step")?;
+    assert_eq!(del_step.execute_port, "error");
+    assert!(
+        log.logs.contains("unresolved reference"),
+        "expected assert_ids_are_resolved error in logs: {}",
+        log.logs
+    );
+    // The seeded alert with monitorId: null must still exist untouched!
+    let remaining = model_store
+        .find_many(
+            "Alert",
+            &RunPrincipal {
+                project_id: "project".to_string(),
+                workflow_id: "wf-delete-null-id".to_string(),
+                ..Default::default()
+            },
+            &Map::new(),
+            None,
+            10,
+        )
+        .await?;
+    assert_eq!(remaining.len(), 1);
+
+    // 2. Descriptor takes_empty_values matches Node's EmptyValues.ts table:
+    assert!(!engine
+        .registry
+        .get("alert-delete-many")
+        .ok_or("alert-delete-many")?
+        .takes_empty_values("query"));
+    assert!(!engine
+        .registry
+        .get("api-get")
+        .ok_or("api-get")?
+        .takes_empty_values("url"));
+    assert!(engine
+        .registry
+        .get("api-post")
+        .ok_or("api-post")?
+        .takes_empty_values("request-body"));
+    assert!(!engine
+        .registry
+        .get("javascript")
+        .ok_or("javascript")?
+        .takes_empty_values("code"));
+    assert!(engine
+        .registry
+        .get("javascript")
+        .ok_or("javascript")?
+        .takes_empty_values("arguments"));
+    assert!(!engine
+        .registry
+        .get("sleep")
+        .ok_or("sleep")?
+        .takes_empty_values("seconds"));
+    assert!(engine
+        .registry
+        .get("slack-send-message-to-channel")
+        .ok_or("slack")?
+        .takes_empty_values("text"));
+    assert!(!engine
+        .registry
+        .get("slack-send-message-to-channel")
+        .ok_or("slack")?
+        .takes_empty_values("webhook-url"));
+
+    // 3. In wf-non-text-args, `javascript.code` keeps the unresolved `{{...}}` literal
+    //    while `javascript.arguments` (JSON) and `log.value` (Any Type) resolve empty!
+    let mut req2 = request("wf-non-text-args");
+    req2.data = json!({ "model": { "monitor": null } });
+    let log2 = engine.execute(req2).await?;
+    assert_eq!(log2.workflow_status, WorkflowStatus::Success);
+    let kept2 = store.get_log(&log2.id).await?.ok_or("log2 missing")?;
+    let js_step = kept2
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "js")
+        .ok_or("missing js step")?;
+    assert_eq!(
+        js_step.return_values["returnValue"],
+        json!("{{local.components.t.returnValues.model.monitor.name}}")
+    );
+    assert_eq!(js_step.arguments["arguments"], json!({ "note": "" }));
+    let log_step = kept2
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "log1")
+        .ok_or("missing log1 step")?;
+    assert_eq!(log_step.arguments["value"], json!("Msg: "));
     Ok(())
 }
 
@@ -1750,6 +1929,7 @@ impl BaseModelStore for TimedOutDatabase {
         _: &str,
         _: &RunPrincipal,
         _: &Map<String, Value>,
+        _: Option<&Map<String, Value>>,
         _: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
         Err(WorkflowError::Timeout(
@@ -1987,5 +2167,202 @@ async fn unknown_component_fails_before_executing_upstream_side_effects() -> Tes
         backend.calls.lock().is_empty(),
         "upstream integration side-effect step must never execute when graph has an unknown component"
     );
+    Ok(())
+}
+
+/// Regression for A4-T6-04: blocked projects must be refused in `check_preflight` both on
+/// initial start (queued or unlogged) and on resume from `Waiting`, failing with
+/// `WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE` and clearing `resume_data`/`resume_at`.
+#[tokio::test]
+async fn blocked_project_cancels_queued_fresh_and_resuming_runs() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf-sleep",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+            node("l", "log", json!({ "value": "after-sleep" })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    )]);
+
+    // 1. Fresh run without a pre-existing log on a blocked project returns ProjectBlocked.
+    store.set_project_blocked("project", true);
+    let err = engine
+        .execute(request("wf-sleep"))
+        .await
+        .err()
+        .ok_or("expected ProjectBlocked")?;
+    assert_eq!(
+        err,
+        WorkflowError::ProjectBlocked(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE.to_string())
+    );
+
+    // 2. Queued run (pre-existing Scheduled log) on a blocked project fails with Error + message.
+    let queued_log = log_record("log-queued", "wf-sleep", WorkflowStatus::Scheduled);
+    store.save_log(queued_log).await?;
+    let mut queued_req = request("wf-sleep");
+    queued_req.workflow_log_id = Some("log-queued".to_string());
+    let stopped = engine.execute(queued_req).await?;
+    assert_eq!(stopped.workflow_status, WorkflowStatus::Error);
+    assert!(stopped
+        .logs
+        .contains(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE));
+    assert!(stopped.resume_data.is_none());
+    assert!(stopped.resume_at.is_none());
+    assert!(stopped.step_trace.is_empty());
+
+    // 3. Run enters Waiting while unblocked, then project is blocked before resume.
+    store.set_project_blocked("project", false);
+    let waiting = engine.execute(request("wf-sleep")).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    assert!(waiting.resume_data.is_some());
+    assert!(waiting.resume_at.is_some());
+
+    store.set_project_blocked("project", true);
+    let mut resume_req = request("wf-sleep");
+    resume_req.workflow_log_id = Some(waiting.id.clone());
+    let cancelled = engine.execute(resume_req).await?;
+    assert_eq!(cancelled.workflow_status, WorkflowStatus::Error);
+    assert!(cancelled
+        .logs
+        .contains(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE));
+    assert!(cancelled.resume_data.is_none());
+    assert!(cancelled.resume_at.is_none());
+    assert!(
+        !cancelled.logs.contains("after-sleep"),
+        "post-sleep step must not execute for a blocked project"
+    );
+    Ok(())
+}
+
+/// Regression for A4-T6-05:
+/// 1. `record_step_error` must apply `redact_sensitive_fields` and `redact_carried_values`
+///    so failing steps never leak `sensitive_argument_ids` or upstream carried sensitive values.
+/// 2. `suspend_run` and `finalize_and_save` must re-redact every entry in `self.step_trace`
+///    so secrets added/rotated before resume or carried later are scrubbed from prior trace rows.
+#[tokio::test]
+async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_prior_trace(
+) -> TestResult {
+    #[derive(Debug)]
+    struct FailingEmailAndAiBackend;
+
+    #[async_trait]
+    impl IntegrationBackend for FailingEmailAndAiBackend {
+        async fn execute_integration(
+            &self,
+            _component_id: &str,
+            _project_id: &str,
+            _args: &Map<String, Value>,
+        ) -> Result<Value, WorkflowError> {
+            Ok(json!({}))
+        }
+
+        async fn execute_step(
+            &self,
+            component_id: &str,
+            _args: &Map<String, Value>,
+            _ctx: &mut ComponentRunContext<'_>,
+        ) -> Result<ou_workflow::ComponentRunOutcome, WorkflowError> {
+            match component_id {
+                "ai-generate-text" => Ok(ou_workflow::ComponentRunOutcome::ok(
+                    "success",
+                    json!({ "response": "SUPER_CARRIED_AI_TOKEN_12345" }),
+                )),
+                "send-email" => Err(WorkflowError::ServiceUnavailable(
+                    "SMTP rejected SUPER_CARRIED_AI_TOKEN_12345".to_string(),
+                )),
+                _ => Ok(ou_workflow::ComponentRunOutcome::ok("success", json!({}))),
+            }
+        }
+    }
+
+    let (mut engine, store) = engine_with(vec![
+        workflow(
+            "wf-error-redact",
+            vec![
+                node("t", "manual", json!({})),
+                node(
+                    "ai",
+                    "ai-generate-text",
+                    json!({ "prompt": "secret prompt" }),
+                ),
+                node(
+                    "mail",
+                    "send-email",
+                    json!({
+                        "to": "ops@example.com",
+                        "subject": "Alert {{local.components.ai.returnValues.response}}",
+                        "smtp-password": "RAW_SMTP_PASSWORD_999"
+                    }),
+                ),
+            ],
+            vec![edge("t", "out", "ai"), edge("ai", "success", "mail")],
+        ),
+        workflow(
+            "wf-reredact-trace",
+            vec![
+                node("t", "manual", json!({})),
+                node("l1", "log", json!({ "value": "before ROTATED_SECRET_XYZ" })),
+                node("s", "sleep", json!({ "seconds": 5 })),
+                node("l2", "log", json!({ "value": "after" })),
+            ],
+            vec![
+                edge("t", "out", "l1"),
+                edge("l1", "out", "s"),
+                edge("s", "out", "l2"),
+            ],
+        ),
+    ]);
+    engine.integration_backend = Arc::new(FailingEmailAndAiBackend);
+
+    // 1. Failing send-email step must redact BOTH its sensitive arg (`smtp-password`)
+    //    AND the carried sensitive value from upstream `ai-generate-text` (`response`)!
+    let err_log = engine.execute(request("wf-error-redact")).await?;
+    assert_eq!(err_log.workflow_status, WorkflowStatus::Error);
+    let mail_entry = err_log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "mail")
+        .ok_or("missing mail trace entry")?;
+    assert_eq!(mail_entry.arguments["smtp-password"], json!("[REDACTED]"));
+    let trace_json = serde_json::to_string(&err_log.step_trace)?;
+    assert!(
+        !trace_json.contains("RAW_SMTP_PASSWORD_999"),
+        "sensitive argument leaked into step_trace: {trace_json}"
+    );
+    assert!(
+        !trace_json.contains("SUPER_CARRIED_AI_TOKEN_12345"),
+        "carried sensitive value leaked into step_trace on step error: {trace_json}"
+    );
+
+    // 2. Prior step trace entry written before a secret variable existed must be re-redacted
+    //    on resume/finalize when that secret variable is now present!
+    let waiting = engine.execute(request("wf-reredact-trace")).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    assert!(serde_json::to_string(&waiting.step_trace)?.contains("ROTATED_SECRET_XYZ"));
+
+    store.upsert_variable(WorkflowVariable {
+        id: "v-rot".to_string(),
+        project_id: "project".to_string(),
+        workflow_id: None,
+        name: "rotated".to_string(),
+        content: "ROTATED_SECRET_XYZ".to_string(),
+        is_secret: true,
+        variable_type: ou_workflow::WorkflowVariableType::Text,
+        oauth_access_token: None,
+        oauth_client_secret: None,
+        oauth_refresh_token: None,
+        oauth_token_expires_at: None,
+    });
+    let mut resume = request("wf-reredact-trace");
+    resume.workflow_log_id = Some(waiting.id.clone());
+    let done = engine.execute(resume).await?;
+    assert_eq!(done.workflow_status, WorkflowStatus::Success);
+    let final_trace_json = serde_json::to_string(&done.step_trace)?;
+    assert!(
+        !final_trace_json.contains("ROTATED_SECRET_XYZ"),
+        "finalize_and_save must re-redact prior step_trace entries: {final_trace_json}"
+    );
+    assert!(final_trace_json.contains("[REDACTED]"));
     Ok(())
 }

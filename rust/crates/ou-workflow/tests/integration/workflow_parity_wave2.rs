@@ -147,6 +147,9 @@ fn log_record(
         completed_at: None,
         started_by_user_id: None,
         run_as: WorkflowRunAs::Default,
+        run_as_given_by_user_id: None,
+        run_as_given_by_api_key_id: None,
+        run_as_given_by_api_key_name: None,
         is_test_run: false,
         is_dry_run: false,
     }
@@ -924,6 +927,7 @@ async fn update_merges_custom_fields_4469_and_create_one_supports_template_owner
             "Incident",
             &principal,
             &json_map(json!({ "_id": inc_id })),
+            None,
             1,
         )
         .await?;

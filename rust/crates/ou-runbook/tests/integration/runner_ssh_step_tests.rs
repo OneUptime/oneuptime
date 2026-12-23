@@ -155,6 +155,7 @@ async fn an_ssh_step_signs_in_where_its_credential_says_never_where_its_instruct
         RunnerJobResult {
             success: true,
             output: "up".to_string(),
+            structured_output: None,
             exit_code: Some(0),
             error_message: None,
         }
@@ -277,6 +278,7 @@ async fn an_ssh_step_without_what_it_needs_is_refused_in_nodes_words_before_it_s
             RunnerJobResult {
                 success: false,
                 output: String::new(),
+                structured_output: None,
                 exit_code: None,
                 error_message: Some(message.to_string()),
             }
@@ -296,6 +298,7 @@ async fn an_ssh_step_reports_how_its_command_ended_as_node_does() -> TestResult 
         RunnerJobResult {
             success: false,
             output: "out".to_string(),
+            structured_output: None,
             exit_code: Some(3),
             error_message: Some("Command exited with code 3.".to_string()),
         }
@@ -362,6 +365,7 @@ async fn an_ssh_step_reports_how_its_command_ended_as_node_does() -> TestResult 
         RunnerJobResult {
             success: false,
             output: "partial".to_string(),
+            structured_output: None,
             exit_code: None,
             error_message: Some("SSH step timed out after 10000ms.".to_string()),
         }

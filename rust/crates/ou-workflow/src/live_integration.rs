@@ -14,7 +14,7 @@ use chrono::Utc;
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
-use ou_crypto::decrypt_with_rotation;
+use ou_crypto::{decrypt_with_rotation, is_encryption_secret_insecure};
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
@@ -28,7 +28,8 @@ use ou_notifications::messaging_push::{
 };
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
 use ou_notifications::slack::{
-    build_slack_blocks, is_valid_slack_incoming_webhook_url, SlackBlockInput, SlackClient,
+    build_slack_blocks, is_valid_slack_incoming_webhook_url, BuiltSlackBlocks, SlackBlockInput,
+    SlackClient,
 };
 use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
@@ -42,6 +43,13 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
+
+use crate::approval_cards::{
+    build_approval_email_body, build_mattermost_approval_card, build_slack_approval_card,
+    build_teams_approval_card, parse_mattermost_credentials, resolve_teams_channel_id,
+    resolve_teams_service_url, WorkflowApprovalCardInput,
+};
+pub use crate::approval_cards::{build_teams_workflow_adaptive_card, fit_text_to_length};
 
 use crate::components::{
     default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
@@ -194,8 +202,9 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
         let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
             return Ok(None);
         };
-        let row: Option<(Option<String>, Option<Value>)> = sqlx::query_as(
-            "SELECT \"authToken\", \"miscData\" FROM \"WorkspaceProjectAuthToken\" \
+        let row: Option<(Option<String>, Option<Value>, Option<String>)> = sqlx::query_as(
+            "SELECT \"authToken\", \"miscData\", \"workspaceProjectId\" \
+             FROM \"WorkspaceProjectAuthToken\" \
              WHERE \"projectId\" = $1 AND \"workspaceType\" = $2 AND \"deletedAt\" IS NULL \
              ORDER BY \"createdAt\" DESC LIMIT 1",
         )
@@ -204,8 +213,32 @@ impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
-        Ok(row.and_then(|(tok, misc_data)| {
-            let auth_token = self.decrypt_token(tok)?;
+        Ok(row.and_then(|(tok, misc_data, workspace_project_id)| {
+            // Microsoft Teams authenticates bot posts using the Bot Framework client-credentials
+            // token rather than the cached Graph `authToken` column, so a connected Teams row
+            // whose Graph `authToken` is NULL or empty is still connected (`A4-T6-06`).
+            let auth_token = if workspace_type == "MicrosoftTeams" {
+                self.decrypt_token(tok).unwrap_or_default()
+            } else {
+                self.decrypt_token(tok)?
+            };
+            let tenant_id = workspace_project_id
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let misc_data = match (misc_data, tenant_id) {
+                (Some(Value::Object(mut obj)), Some(tid)) => {
+                    let has_tenant = obj
+                        .get("tenantId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_tenant {
+                        obj.insert("tenantId".to_owned(), Value::String(tid));
+                    }
+                    Some(Value::Object(obj))
+                }
+                (None, Some(tid)) => Some(json!({ "tenantId": tid })),
+                (misc, _) => misc,
+            };
             Some(WorkspaceAuthRecord {
                 auth_token,
                 misc_data,
@@ -236,6 +269,18 @@ pub struct LiveIntegrationBackend {
     slack_client: Option<Arc<SlackClient>>,
     /// Optional Microsoft Teams Bot Framework client for connected-workspace channel messages.
     teams_client: Option<Arc<MicrosoftTeamsClient>>,
+    /// Optional explicit Microsoft Teams App Client ID (falls back to `MICROSOFT_TEAMS_APP_CLIENT_ID`).
+    teams_app_client_id: Option<String>,
+    /// Optional explicit Microsoft Teams App Client Secret (falls back to `MICROSOFT_TEAMS_APP_CLIENT_SECRET`).
+    teams_app_client_secret: Option<String>,
+    /// Optional explicit Microsoft Teams App Tenant ID (falls back to `MICROSOFT_TEAMS_APP_TENANT_ID`).
+    teams_app_tenant_id: Option<String>,
+    /// Optional PostgreSQL pool (used to read `InstanceTokenSigningKey` when `ENCRYPTION_SECRET` is unset/placeholder).
+    pg_pool: Option<PgPool>,
+    /// Optional explicit `ENCRYPTION_SECRET` used when deriving approval card signing keys.
+    encryption_secret: Option<String>,
+    /// Optional explicit signing key override for `ua1` unified approval action tokens.
+    token_signing_key: Option<String>,
     /// Optional server-side loader for `WorkspaceProjectAuthToken` credentials (`#13926`).
     workspace_auth: Option<Arc<dyn WorkspaceAuthLoader>>,
     /// Optional Telegram Bot API client for `telegram-send-message-to-chat`.
@@ -315,8 +360,9 @@ impl Default for LiveIntegrationBackend {
 impl LiveIntegrationBackend {
     /// Creates a new `LiveIntegrationBackend` with default strict SSRF and provider-host policies.
     pub fn new() -> Self {
+        let env = EnvSource::from_process_env().unwrap_or_default();
         let teams_cloud =
-            MicrosoftTeamsCloud::parse(std::env::var("MICROSOFT_TEAMS_CLOUD").ok().as_deref())
+            MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
         let irc_tls_connector: Option<Arc<dyn IrcTlsConnector>> = match RustlsIrcTlsConnector::new()
         {
@@ -334,6 +380,12 @@ impl LiveIntegrationBackend {
             gateway_client: None,
             slack_client: Some(Arc::new(SlackClient::new("https://slack.com/api", true))),
             teams_client: Some(Arc::new(MicrosoftTeamsClient::new(teams_cloud, true))),
+            teams_app_client_id: env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID"),
+            teams_app_client_secret: env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
+            teams_app_tenant_id: env.get_non_empty("MICROSOFT_TEAMS_APP_TENANT_ID"),
+            pg_pool: None,
+            encryption_secret: env.encryption_secret(),
+            token_signing_key: None,
             workspace_auth: None,
             telegram_client: Some(Arc::new(TelegramClient::new("https://api.telegram.org"))),
             on_call_page_backend: None,
@@ -452,10 +504,39 @@ impl LiveIntegrationBackend {
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
     ) -> Self {
+        let enc = encryption_secret.into();
+        self.pg_pool = Some(pool.clone());
+        self.encryption_secret = (!enc.trim().is_empty()).then(|| enc.clone());
         self.workspace_auth = Some(Arc::new(
-            PgWorkspaceAuthLoader::new(pool)
-                .with_secrets(encryption_secret, previous_encryption_secret),
+            PgWorkspaceAuthLoader::new(pool).with_secrets(enc, previous_encryption_secret),
         ));
+        self
+    }
+
+    /// Configures Microsoft Teams App client credentials used to acquire Bot Framework access tokens
+    /// (`https://api.botframework.com/.default`, `A4-T6-06`).
+    #[must_use]
+    pub fn with_teams_app_credentials(
+        mut self,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        tenant_id: Option<String>,
+    ) -> Self {
+        let cid = client_id.into();
+        let csec = client_secret.into();
+        self.teams_app_client_id = (!cid.trim().is_empty()).then_some(cid);
+        self.teams_app_client_secret = (!csec.trim().is_empty()).then_some(csec);
+        self.teams_app_tenant_id = tenant_id
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty());
+        self
+    }
+
+    /// Configures an explicit signing key for `ua1` interactive approval card action tokens.
+    #[must_use]
+    pub fn with_token_signing_key(mut self, signing_key: impl Into<String>) -> Self {
+        let key = signing_key.into();
+        self.token_signing_key = (!key.trim().is_empty()).then_some(key);
         self
     }
 
@@ -544,6 +625,7 @@ impl LiveIntegrationBackend {
 
     /// Convenience helper wiring [`PgWorkspaceAuthLoader`] from a PostgreSQL pool.
     pub fn with_pg_workspace_auth(mut self, pool: PgPool) -> Self {
+        self.pg_pool = Some(pool.clone());
         self.workspace_auth = Some(Arc::new(PgWorkspaceAuthLoader::new(pool)));
         self
     }
@@ -1028,6 +1110,153 @@ impl LiveIntegrationBackend {
         ))
     }
 
+    async fn resolve_teams_bot_token(
+        &self,
+        teams_client: &MicrosoftTeamsClient,
+        auth: &WorkspaceAuthRecord,
+    ) -> Result<String, WorkflowError> {
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let client_id = self
+            .teams_app_client_id
+            .clone()
+            .or_else(|| env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID"));
+        let client_secret = self
+            .teams_app_client_secret
+            .clone()
+            .or_else(|| env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET"));
+        if let (Some(cid), Some(csec)) = (client_id, client_secret) {
+            let tenant_id = self
+                .teams_app_tenant_id
+                .clone()
+                .or_else(|| env.get_non_empty("MICROSOFT_TEAMS_APP_TENANT_ID"))
+                .or_else(|| {
+                    auth.misc_data
+                        .as_ref()
+                        .and_then(|m| m.get("tenantId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "botframework.com".to_owned());
+            return teams_client
+                .get_bot_access_token(&tenant_id, &cid, &csec)
+                .await
+                .map_err(|err| {
+                    WorkflowError::ServiceUnavailable(format!(
+                        "Microsoft Teams Bot Framework token acquisition failed: {err}"
+                    ))
+                });
+        }
+        // Only permit a stored test token when Microsoft host enforcement is disabled (local mock tests).
+        if !teams_client.enforce_microsoft_hosts && !auth.auth_token.trim().is_empty() {
+            return Ok(auth.auth_token.clone());
+        }
+        Err(WorkflowError::ServiceUnavailable(
+            "Microsoft Teams App credentials are not configured.".to_owned(),
+        ))
+    }
+
+    async fn resolve_connected_teams_target(
+        &self,
+        project_id: &str,
+        channel_target: &str,
+        explicit_team_id: Option<String>,
+    ) -> Result<(&Arc<MicrosoftTeamsClient>, String, Option<String>, String), WorkflowError> {
+        let auth_record = match &self.workspace_auth {
+            Some(loader) => {
+                loader
+                    .load_auth_record(project_id, "MicrosoftTeams")
+                    .await?
+            }
+            None => None,
+        };
+        let Some(auth) = auth_record else {
+            return Err(WorkflowError::BadData(
+                "Microsoft Teams is not connected for this project. Connect Microsoft Teams in Project Settings, or provide a Teams Incoming Webhook URL."
+                    .to_owned(),
+            ));
+        };
+        let misc = auth.misc_data.as_ref().and_then(Value::as_object);
+        let resolved_team_id = explicit_team_id
+            .or_else(|| {
+                misc.and_then(|m| m.get("teamId"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                let avail = misc
+                    .and_then(|m| m.get("availableTeams"))
+                    .and_then(Value::as_object)?;
+                if avail.len() == 1 {
+                    avail.keys().next().cloned()
+                } else {
+                    None
+                }
+            });
+        let trimmed = channel_target.trim();
+        let conversation_id = if trimmed.starts_with("19:") || trimmed.contains("@thread.") {
+            trimmed.to_owned()
+        } else {
+            let Some(team_id) = resolved_team_id.as_deref() else {
+                return Err(WorkflowError::BadData(
+                    "Connected Teams Team is required when posting to a connected Microsoft Teams channel."
+                        .to_owned(),
+                ));
+            };
+            resolve_teams_channel_id(misc, team_id, trimmed.trim_start_matches('#')).ok_or_else(
+                || {
+                    WorkflowError::BadData(format!(
+                        "Could not find connected Microsoft Teams channel \"{trimmed}\" in team \"{team_id}\"."
+                    ))
+                },
+            )?
+        };
+        let service_url = resolve_teams_service_url(misc, resolved_team_id.as_deref());
+        let Some(teams_client) = &self.teams_client else {
+            return Err(WorkflowError::ServiceUnavailable(
+                "Microsoft Teams client is not configured".to_owned(),
+            ));
+        };
+        let bot_token = self.resolve_teams_bot_token(teams_client, &auth).await?;
+        Ok((teams_client, conversation_id, service_url, bot_token))
+    }
+
+    async fn resolve_approval_signing_key(&self) -> String {
+        if let Some(key) = &self.token_signing_key {
+            return key.clone();
+        }
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let enc = self
+            .encryption_secret
+            .clone()
+            .or_else(|| env.encryption_secret());
+        if let Some(sec) = enc
+            .as_deref()
+            .filter(|s| !is_encryption_secret_insecure(Some(s)))
+        {
+            return sec.to_owned();
+        }
+        if let Some(pool) = &self.pg_pool {
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT \"signingKey\" FROM \"InstanceTokenSigningKey\" \
+                 WHERE \"_id\" = '00000000-0000-0000-0000-000000000000'::uuid LIMIT 1",
+            )
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            if let Some(key) = stored
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+            {
+                return key;
+            }
+        }
+        enc.unwrap_or_else(|| env.encryption_secret_or_default())
+    }
+
     async fn execute_teams(
         &self,
         project_id: &str,
@@ -1036,74 +1265,24 @@ impl LiveIntegrationBackend {
         let text = required_str(args, &["text", "message"])?;
 
         // Connected Microsoft Teams workspace channel (matching Node's
-        // `MicrosoftTeams/SendMessageToChannel.ts`).
+        // `MicrosoftTeams/SendMessageToChannel.ts`, `A4-T6-06`).
         if let Some(channel_target) = optional_str(
             args,
             &["channel-name", "channelName", "channel-id", "channelId"],
         ) {
-            let auth_record = match &self.workspace_auth {
-                Some(loader) => {
-                    loader
-                        .load_auth_record(project_id, "MicrosoftTeams")
-                        .await?
-                }
-                None => None,
-            };
-            let Some(auth) = auth_record else {
-                return Err(WorkflowError::BadData(
-                    "Microsoft Teams is not connected for this project. Connect Microsoft Teams in Project Settings, or provide a Teams Incoming Webhook URL."
-                        .to_owned(),
-                ));
-            };
-            let misc = auth.misc_data.as_ref().and_then(Value::as_object);
-            let conversation_id = if channel_target.starts_with("19:") {
-                channel_target
-            } else {
-                let resolved_team_id = optional_str(args, &["team-id", "teamId"])
-                    .or_else(|| {
-                        misc.and_then(|m| m.get("teamId"))
-                            .and_then(Value::as_str)
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty())
-                    })
-                    .or_else(|| {
-                        let avail = misc
-                            .and_then(|m| m.get("availableTeams"))
-                            .and_then(Value::as_object)?;
-                        if avail.len() == 1 {
-                            avail.keys().next().cloned()
-                        } else {
-                            None
-                        }
-                    });
-                let Some(team_id) = resolved_team_id else {
-                    return Err(WorkflowError::BadData(
-                        "Connected Teams Team is required when posting to a connected Microsoft Teams channel."
-                            .to_owned(),
-                    ));
-                };
-                resolve_teams_channel_id(misc, &team_id, &channel_target).ok_or_else(|| {
-                    WorkflowError::BadData(format!(
-                        "Could not find connected Microsoft Teams channel \"{channel_target}\" in team \"{team_id}\"."
-                    ))
-                })?
-            };
-            let service_url = misc
-                .and_then(|m| m.get("serviceUrl"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let (teams_client, conversation_id, service_url, bot_token) = self
+                .resolve_connected_teams_target(
+                    project_id,
+                    &channel_target,
+                    optional_str(args, &["team-id", "teamId"]),
+                )
+                .await?;
             let title = optional_str(args, &["title"]).unwrap_or_default();
-            let Some(teams_client) = &self.teams_client else {
-                return Err(WorkflowError::ServiceUnavailable(
-                    "Microsoft Teams client is not configured".to_owned(),
-                ));
-            };
             let posted = teams_client
                 .send_proactive_card(
-                    service_url,
+                    service_url.as_deref(),
                     &conversation_id,
-                    &auth.auth_token,
+                    &bot_token,
                     &title,
                     &text,
                     &[],
@@ -1224,8 +1403,9 @@ impl LiveIntegrationBackend {
         }))
     }
 
-    /// Delivers a `RequestApproval` `notify-channels` card across Slack, Microsoft Teams,
-    /// Mattermost, or Email (`WorkflowApprovalNotifier.ts`, `#16602`).
+    /// Delivers an interactive `RequestApproval` `notify-channels` card across Slack (Block Kit),
+    /// Microsoft Teams (Adaptive Card 1.4), Mattermost (Attachment), or Email
+    /// (`WorkflowApprovalNotifier.ts` / `UnifiedApprovalCardBuilder.ts`, `A4-T6-07`).
     async fn execute_request_approval_notify(
         &self,
         project_id: &str,
@@ -1233,6 +1413,7 @@ impl LiveIntegrationBackend {
     ) -> Result<Value, WorkflowError> {
         let kind = required_str(args, &["kind"])?.to_ascii_lowercase();
         let target = required_str(args, &["channel"])?;
+        let approval_id = optional_str(args, &["approvalId"]).unwrap_or_default();
         let title =
             optional_str(args, &["title"]).unwrap_or_else(|| "Workflow Approval".to_owned());
         let summary = optional_str(args, &["summary"]).unwrap_or_default();
@@ -1246,63 +1427,97 @@ impl LiveIntegrationBackend {
         let action_preview = optional_str(args, &["actionPreview"]).unwrap_or_default();
         let deep_link_path = optional_str(args, &["deepLinkPath"]);
 
-        let review_url = match (&self.dashboard_base_url, &deep_link_path) {
-            (Some(base), Some(path)) => Some(format!(
-                "{}/{}",
-                base.trim_end_matches('/'),
-                path.trim_start_matches('/')
-            )),
-            _ => None,
+        let signing_key = self.resolve_approval_signing_key().await;
+        let card_input = WorkflowApprovalCardInput {
+            project_id: project_id.to_owned(),
+            approval_id,
+            title: title.clone(),
+            summary: summary.clone(),
+            risk_level: risk_level.clone(),
+            required_approvals,
+            expires_at: expires_at.clone(),
+            plan_fingerprint: plan_fingerprint.clone(),
+            action_preview: action_preview.clone(),
+            deep_link_path: deep_link_path.clone(),
+            dashboard_base_url: self.dashboard_base_url.clone(),
+            signing_key,
         };
-
-        let mut lines = vec![
-            format!("A workflow is waiting for your approval: {title}"),
-            String::new(),
-        ];
-        if !summary.is_empty() {
-            lines.push(summary.clone());
-            lines.push(String::new());
-        }
-        lines.push(format!("Risk Level: {risk_level}"));
-        lines.push(format!("Required Approvals: {required_approvals}"));
-        if !expires_at.is_empty() {
-            lines.push(format!("Expires At: {expires_at}"));
-        }
-        if !plan_fingerprint.is_empty() {
-            lines.push(format!("Plan Fingerprint: {plan_fingerprint}"));
-        }
-        if !action_preview.is_empty() {
-            lines.push(String::new());
-            lines.push(format!("Action Preview:\n{action_preview}"));
-        }
-        if let Some(url) = &review_url {
-            lines.push(String::new());
-            lines.push(format!("Review in OneUptime: {url}"));
-        }
-        let body_text = lines.join("\n");
 
         match kind.as_str() {
             "slack" => {
-                let mut slack_args = Map::new();
-                slack_args.insert("channel-name".to_owned(), Value::String(target));
-                slack_args.insert("text".to_owned(), Value::String(body_text));
-                self.execute_slack(project_id, &slack_args).await
+                let channel = target.trim_start_matches('#').trim().to_owned();
+                if channel.is_empty() {
+                    return Err(WorkflowError::BadData(
+                        "Connected Slack Channel cannot be empty.".to_owned(),
+                    ));
+                }
+                let auth_token = match &self.workspace_auth {
+                    Some(loader) => loader.load_auth_token(project_id, "Slack").await?,
+                    None => None,
+                };
+                let Some(bot_token) = auth_token else {
+                    return Err(WorkflowError::BadData(
+                        "Slack is not connected for this project.".to_owned(),
+                    ));
+                };
+                let Some(slack) = &self.slack_client else {
+                    return Err(WorkflowError::ServiceUnavailable(
+                        "Slack client is not configured".to_owned(),
+                    ));
+                };
+                let card = build_slack_approval_card(&card_input);
+                let built = BuiltSlackBlocks {
+                    blocks: card.blocks.clone(),
+                    blocks_without_images: card.blocks,
+                };
+                let posted = slack
+                    .chat_post_message(&bot_token, &channel, &card.text, &built, None)
+                    .await
+                    .map_err(|e| {
+                        WorkflowError::ServiceUnavailable(format!("Slack API failed: {e}"))
+                    })?;
+                Ok(json!({
+                    "delivered": true,
+                    "ts": posted.ts,
+                    "channel": posted.channel,
+                    "kind": "slack",
+                }))
             }
             "teams" => {
-                let mut teams_args = Map::new();
-                teams_args.insert("channel-name".to_owned(), Value::String(target));
-                teams_args.insert(
-                    "title".to_owned(),
-                    Value::String(format!("[{risk_level} Risk Approval] {title}")),
-                );
-                teams_args.insert("text".to_owned(), Value::String(body_text));
-                self.execute_teams(project_id, &teams_args).await
+                let (teams_client, conversation_id, service_url, bot_token) = self
+                    .resolve_connected_teams_target(project_id, &target, None)
+                    .await?;
+                let resolved_url = teams_client
+                    .service_url_of(service_url.as_deref())
+                    .map_err(|err| {
+                        WorkflowError::ServiceUnavailable(format!(
+                            "Microsoft Teams serviceUrl invalid: {err}"
+                        ))
+                    })?;
+                let card = build_teams_approval_card(&card_input);
+                let fallback = card.get("fallbackText").and_then(Value::as_str);
+                let activity_id = teams_client
+                    .send_card(&resolved_url, &conversation_id, &bot_token, &card, fallback)
+                    .await
+                    .map_err(|e| {
+                        WorkflowError::ServiceUnavailable(format!(
+                            "Microsoft Teams API failed: {e}"
+                        ))
+                    })?;
+                Ok(json!({
+                    "delivered": true,
+                    "activityId": activity_id,
+                    "channel": conversation_id,
+                    "kind": "teams",
+                }))
             }
             "mattermost" => {
-                self.execute_mattermost_approval_card(project_id, &target, &body_text)
+                let card = build_mattermost_approval_card(&card_input);
+                self.execute_mattermost_approval_card(project_id, &target, &card.text, &card.props)
                     .await
             }
             "email" => {
+                let body_text = build_approval_email_body(&card_input);
                 let subject = format!("[{risk_level} Risk Approval] {title}");
                 if let Some(mail_service) = &self.mail_service {
                     let mut vars = Map::new();
@@ -1369,6 +1584,7 @@ impl LiveIntegrationBackend {
         project_id: &str,
         channel_target: &str,
         text: &str,
+        props: &Value,
     ) -> Result<Value, WorkflowError> {
         let auth_record = match &self.workspace_auth {
             Some(loader) => loader.load_auth_record(project_id, "Mattermost").await?,
@@ -1459,6 +1675,7 @@ impl LiveIntegrationBackend {
         let payload = serde_json::to_vec(&json!({
             "channel_id": channel_id,
             "message": fit_text_to_length(text, MATTERMOST_MAX_MESSAGE_CHARS),
+            "props": props,
         }))
         .map_err(|err| WorkflowError::Internal(err.to_string()))?;
 
@@ -1602,139 +1819,6 @@ impl IntegrationBackend for LiveIntegrationBackend {
             }
         }
     }
-}
-
-/// Builds Microsoft Teams' Workflows-compatible Adaptive Card envelope (matching Node's
-/// `MicrosoftTeams/SendMessageToChannel.ts`).
-pub fn build_teams_workflow_adaptive_card(title: Option<&str>, text: &str) -> Value {
-    let mut body = Vec::new();
-    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
-        body.push(json!({
-            "type": "TextBlock",
-            "weight": "Bolder",
-            "size": "Medium",
-            "wrap": true,
-            "text": t,
-        }));
-    }
-    body.push(json!({
-        "type": "TextBlock",
-        "wrap": true,
-        "text": text,
-    }));
-    json!({
-        "type": "message",
-        "attachments": [
-            {
-                "contentType": "application/vnd.microsoft.card.adaptive",
-                "contentUrl": null,
-                "content": {
-                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
-                    "msteams": {
-                        "width": "Full",
-                    },
-                    "type": "AdaptiveCard",
-                    "version": "1.2",
-                    "body": body,
-                }
-            }
-        ]
-    })
-}
-
-/// Fits `text` within `max_chars` characters, appending an ellipsis note when truncated
-/// (matching Node's `MessageFit.fitTextToLength` for Discord 2,000 & Mattermost 16,383 limits).
-pub fn fit_text_to_length(text: &str, max_chars: usize) -> String {
-    let char_count = text.chars().count();
-    if char_count <= max_chars {
-        return text.to_owned();
-    }
-    let suffix = "… (truncated)";
-    let suffix_chars = suffix.chars().count();
-    if max_chars <= suffix_chars {
-        return text.chars().take(max_chars).collect();
-    }
-    let head: String = text.chars().take(max_chars - suffix_chars).collect();
-    format!("{head}{suffix}")
-}
-
-fn resolve_teams_channel_id(
-    misc: Option<&Map<String, Value>>,
-    team_id: &str,
-    channel_name: &str,
-) -> Option<String> {
-    let target_lower = channel_name.trim().to_ascii_lowercase();
-    let misc = misc?;
-    if let Some(team) = misc
-        .get("availableTeams")
-        .and_then(Value::as_object)
-        .and_then(|teams| teams.get(team_id))
-        .and_then(Value::as_object)
-    {
-        if let Some(channels) = team.get("channels").and_then(Value::as_object) {
-            for (cid, cname) in channels {
-                if cid == channel_name
-                    || cname
-                        .as_str()
-                        .is_some_and(|n| n.trim().to_ascii_lowercase() == target_lower)
-                {
-                    return Some(cid.clone());
-                }
-            }
-        }
-        if let Some(channels) = team.get("channels").and_then(Value::as_array) {
-            for ch in channels {
-                let cid = ch.get("id").and_then(Value::as_str);
-                let cname = ch
-                    .get("name")
-                    .or_else(|| ch.get("displayName"))
-                    .and_then(Value::as_str);
-                if cid == Some(channel_name)
-                    || cname.is_some_and(|n| n.trim().to_ascii_lowercase() == target_lower)
-                {
-                    return cid.map(ToString::to_string);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn parse_mattermost_credentials(
-    auth_token: &str,
-    misc_data: Option<&Value>,
-) -> Option<(String, String, Option<String>)> {
-    let token_json = serde_json::from_str::<Value>(auth_token).ok();
-    let read_field = |key: &str| -> Option<String> {
-        token_json
-            .as_ref()
-            .and_then(|v| v.get(key))
-            .or_else(|| misc_data.and_then(|v| v.get(key)))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    let server = read_field("serverUrl")?.trim_end_matches('/').to_owned();
-    if server.is_empty() {
-        return None;
-    }
-    let bot_token = token_json
-        .as_ref()
-        .and_then(|v| {
-            v.get("botToken")
-                .or_else(|| v.get("accessToken"))
-                .or_else(|| v.get("token"))
-        })
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            let t = auth_token.trim();
-            (!t.is_empty()).then(|| t.to_owned())
-        })?;
-    Some((server, bot_token, read_field("teamId")))
 }
 
 fn optional_str(args: &Map<String, Value>, keys: &[&str]) -> Option<String> {

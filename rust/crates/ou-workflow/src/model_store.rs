@@ -149,7 +149,7 @@ impl PgBaseModelStore {
                     false,
                 )
                 .await
-                .map_err(stored)?
+                .map_err(stored_db)?
                 .rows;
             let read = rows.len();
             let ids: Vec<Uuid> = rows.iter().filter_map(row_id).collect();
@@ -516,13 +516,17 @@ impl BaseModelStore for PgBaseModelStore {
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        select: Option<&Map<String, Value>>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
         let table = table_of(table_name)?;
         let (_, props) = Self::caller(principal)?;
-        let select = self.readable_columns(table, &props);
+        let effective_select = match select {
+            Some(requested) => normalize_requested_select(requested),
+            None => self.readable_columns(table, &props),
+        };
         let rows = self
-            .reachable_rows(table, &props, query, &select, limit)
+            .reachable_rows(table, &props, query, &effective_select, limit)
             .await?;
         Ok(rows.into_iter().map(Value::Object).collect())
     }
@@ -685,6 +689,46 @@ impl BaseModelStore for PgBaseModelStore {
 /// A failure of the database, or its refusal, as a step reports it.
 fn stored(error: impl std::fmt::Display) -> WorkflowError {
     WorkflowError::BadData(error.to_string())
+}
+
+/// Maps `DbError` preserving `NotAuthorized` for RBAC refusals on columns and nested relations.
+fn stored_db(error: ou_db_pg::DbError) -> WorkflowError {
+    match error {
+        ou_db_pg::DbError::NotAuthorized(msg) => WorkflowError::NotAuthorized(msg),
+        other => WorkflowError::BadData(other.to_string()),
+    }
+}
+
+/// Normalizes a caller-supplied `select` map for `PgService::find_by`, converting string
+/// `"true"`/`"false"` booleans recursively, dropping `false`/`null` entries, and always
+/// selecting `"_id"` so private-record reachability filtering has each row's ID.
+fn normalize_requested_select(requested: &Map<String, Value>) -> Map<String, Value> {
+    fn normalize_value(val: &Value) -> Option<Value> {
+        match val {
+            Value::Bool(false) => None,
+            Value::Object(map) => {
+                if map.is_empty() {
+                    return Some(Value::Bool(true));
+                }
+                let mut nested = Map::new();
+                for (k, v) in map {
+                    if let Some(norm) = normalize_value(v) {
+                        nested.insert(k.clone(), norm);
+                    }
+                }
+                (!nested.is_empty()).then_some(Value::Object(nested))
+            }
+            _ => Some(Value::Bool(true)),
+        }
+    }
+    let mut out = Map::new();
+    out.insert("_id".to_string(), Value::Bool(true));
+    for (k, v) in requested {
+        if let Some(norm) = normalize_value(v) {
+            out.insert(k.clone(), norm);
+        }
+    }
+    out
 }
 
 /// The table a step names, as the schema has it.

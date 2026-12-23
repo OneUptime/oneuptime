@@ -167,6 +167,7 @@ fn success(output: &str) -> RunnerJobResult {
     RunnerJobResult {
         success: true,
         output: output.to_string(),
+        structured_output: None,
         exit_code: Some(0),
         error_message: None,
     }
@@ -176,6 +177,7 @@ fn failure(error_message: Option<&str>, exit_code: Option<i32>) -> RunnerJobResu
     RunnerJobResult {
         success: false,
         output: "partial output".to_string(),
+        structured_output: None,
         exit_code,
         error_message: error_message.map(str::to_string),
     }
@@ -380,6 +382,7 @@ async fn a_runner_steps_output_is_kept_as_node_keeps_it() -> TestResult {
             RunnerJobResult {
                 success: true,
                 output: "x".repeat(60_000),
+                structured_output: None,
                 exit_code: Some(0),
                 error_message: Some("a warning on stderr".to_string()),
             },

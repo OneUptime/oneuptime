@@ -393,7 +393,7 @@ async fn read_snapshot_from_model_store(
     svc_query.insert("_id".to_string(), Value::String(query.service_id.clone()));
     let services = ctx
         .model_store
-        .find_many("Service", ctx.principal, &svc_query, 1)
+        .find_many("Service", ctx.principal, &svc_query, None, 1)
         .await
         .map_err(|e| format!("Could not read Service {}: {e}", query.service_id))?;
     let Some(service) = services.first() else {
@@ -417,7 +417,7 @@ async fn read_snapshot_from_model_store(
         );
         let mon_rows = ctx
             .model_store
-            .find_many("Monitor", ctx.principal, &mon_query, 100)
+            .find_many("Monitor", ctx.principal, &mon_query, None, 100)
             .await
             .unwrap_or_default();
         for mon in mon_rows {
@@ -455,7 +455,13 @@ async fn read_snapshot_from_model_store(
         );
         let slo_rows = ctx
             .model_store
-            .find_many("ServiceLevelObjective", ctx.principal, &slo_query, 100)
+            .find_many(
+                "ServiceLevelObjective",
+                ctx.principal,
+                &slo_query,
+                None,
+                100,
+            )
             .await
             .unwrap_or_default();
         for slo in slo_rows {

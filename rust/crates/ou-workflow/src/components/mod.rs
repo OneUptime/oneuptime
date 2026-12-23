@@ -134,8 +134,23 @@ pub struct ComponentDescriptor {
     pub sensitive_argument_ids: Vec<String>,
     /// Return-value field IDs whose values are sensitive and carried via `SensitiveValues`.
     pub sensitive_return_value_ids: Vec<String>,
+    /// Argument IDs that accept empty substitution when a referenced path has no value
+    /// (`takesEmptyValues` in `EmptyValues.ts`: non-table components whose argument input type
+    /// is in `SETTINGS_THAT_TAKE_EMPTY_VALUES`).
+    #[serde(default)]
+    pub empty_value_argument_ids: Vec<String>,
     /// Backing PostgreSQL table name for dynamic BaseModel components.
     pub table_name: Option<String>,
+}
+
+impl ComponentDescriptor {
+    /// Whether `arg_id` on this component resolves empty/null references to blank text
+    /// (`takesEmptyValues` in `EmptyValues.ts`). BaseModel steps (`table_name.is_some()`) and
+    /// non-text/URL/JavaScript/number/ID settings keep unresolved references as literal text so
+    /// database steps stop via `assert_ids_are_resolved` rather than matching `null`.
+    pub fn takes_empty_values(&self, arg_id: &str) -> bool {
+        self.table_name.is_none() && self.empty_value_argument_ids.iter().any(|id| id == arg_id)
+    }
 }
 
 /// Result returned by executing one workflow component.
@@ -356,12 +371,15 @@ pub trait BaseModelStore: Send + Sync + Debug {
     ) -> Result<Value, WorkflowError>;
 
     /// Finds records in `table_name` matching `query` in the run's project, as the run's
-    /// caller (excluding private records).
+    /// caller (excluding private records). When `select` is `Some`, loads the requested
+    /// scalar columns and relation sub-selects (`m2o`/`m2m`) subject to per-column RBAC;
+    /// when `None`, loads all readable scalar columns.
     async fn find_many(
         &self,
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        select: Option<&Map<String, Value>>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError>;
 
@@ -422,7 +440,7 @@ pub trait BaseModelStore: Send + Sync + Debug {
         } = req;
         let fetch_limit = skip.saturating_add(limit);
         let found = self
-            .find_many(table_name, principal, query, fetch_limit)
+            .find_many(table_name, principal, query, None, fetch_limit)
             .await?;
         let mut updated = Vec::new();
         for rec in found.into_iter().skip(skip).take(limit) {

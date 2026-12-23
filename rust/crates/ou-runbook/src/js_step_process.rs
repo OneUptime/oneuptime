@@ -299,6 +299,7 @@ fn failed_step(message: String) -> RunnerJobResult {
     RunnerJobResult {
         success: false,
         output: String::new(),
+        structured_output: None,
         exit_code: None,
         error_message: Some(message),
     }
@@ -674,6 +675,7 @@ async fn read_channel(
                 read.result = Some(RunnerJobResult {
                     success,
                     output,
+                    structured_output: None,
                     exit_code: None,
                     error_message,
                 });
@@ -1035,6 +1037,7 @@ mod tests {
                 result: Some(RunnerJobResult {
                     success: true,
                     output: "ok".to_string(),
+                    structured_output: None,
                     exit_code: None,
                     error_message: None,
                 }),

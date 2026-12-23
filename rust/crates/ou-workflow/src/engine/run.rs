@@ -8,9 +8,10 @@ use crate::engine::{
     count_workflow_component, kept_trigger_values, QueuedWorkflowJob, WorkflowEngine,
     DRY_RUN_STARTED_LINE, NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE,
     WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE, WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE,
-    WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
+    WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE, WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE,
+    WORKFLOW_TURNED_OFF_MESSAGE,
 };
-use crate::principal::RunPrincipal;
+use crate::principal::{RunAsKind, RunPrincipal};
 use crate::redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
     redact_secrets_from_json, redact_secrets_from_string, redact_sensitive_fields, SensitiveValues,
@@ -186,6 +187,28 @@ impl WorkflowEngine {
         }
         .map(str::to_string);
 
+        // Only a person's test run starts a workflow that is turned off
+        // (QueueWorkflow refuses everything else before a run exists).
+        // Checked before blocked-project and trial gates so an archived or
+        // turned-off workflow gives its own answer first (RunWorkflow.ts).
+        if cancellation.is_none() && !workflow.is_enabled && !req.is_test_run && !is_resume {
+            return Err(WorkflowError::BadData(
+                WORKFLOW_TURNED_OFF_MESSAGE.to_string(),
+            ));
+        }
+
+        // A project a master admin blocked runs nothing until it is unblocked:
+        // stops queued runs, scheduled firings, and runs waking from Sleep or
+        // RequestApproval (`RunWorkflow.stopRunOfBlockedProject`).
+        let is_blocked_cancellation = cancellation.is_none()
+            && !workflow.project_id.is_empty()
+            && self.store.is_project_blocked(&workflow.project_id).await?;
+        let cancellation = if is_blocked_cancellation {
+            Some(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE.to_string())
+        } else {
+            cancellation
+        };
+
         // A workflow with a step that runs code or calls out is held back from a trial without
         // a card (`ou_db_pg::trial_features`) - saved before that was asked, or queued before
         // the card was removed. It does not start, and its log says what would let it.
@@ -211,9 +234,13 @@ impl WorkflowEngine {
         if let Some(message) = cancellation {
             *cancelled = true;
             // Node skips a scheduled run, which has no log, without writing one.
-            let mut log = existing_log
-                .cloned()
-                .ok_or_else(|| WorkflowError::BadData(message.clone()))?;
+            let mut log = existing_log.cloned().ok_or_else(|| {
+                if is_blocked_cancellation {
+                    WorkflowError::ProjectBlocked(message.clone())
+                } else {
+                    WorkflowError::BadData(message.clone())
+                }
+            })?;
             log.logs = [log.logs.as_str(), message.as_str()]
                 .into_iter()
                 .filter(|text| !text.is_empty())
@@ -226,14 +253,6 @@ impl WorkflowEngine {
             log.resume_at = None;
             self.store.save_log(log.clone()).await?;
             return Ok(PreflightOutcome::ReturnLog(Box::new(log)));
-        }
-
-        // Only a person's test run starts a workflow that is turned off
-        // (QueueWorkflow refuses everything else before a run exists).
-        if !workflow.is_enabled && !req.is_test_run && !is_resume {
-            return Err(WorkflowError::BadData(
-                WORKFLOW_TURNED_OFF_MESSAGE.to_string(),
-            ));
         }
 
         Ok(PreflightOutcome::Proceed { is_resume })
@@ -354,6 +373,15 @@ impl<'a> WorkflowRunState<'a> {
                     .and_then(|l| l.started_by_user_id.clone())
             }),
             run_as: workflow.run_as.clone(),
+            run_as_given_by_user_id: existing_log
+                .as_ref()
+                .and_then(|l| l.run_as_given_by_user_id.clone()),
+            run_as_given_by_api_key_id: existing_log
+                .as_ref()
+                .and_then(|l| l.run_as_given_by_api_key_id.clone()),
+            run_as_given_by_api_key_name: existing_log
+                .as_ref()
+                .and_then(|l| l.run_as_given_by_api_key_name.clone()),
             is_test_run: req.is_test_run,
             is_dry_run: req.is_dry_run,
         };
@@ -472,7 +500,11 @@ impl<'a> WorkflowRunState<'a> {
         let finished_now = Utc::now();
         self.log_record.workflow_status = WorkflowStatus::Error;
         self.log_record.logs = capped_logs;
-        self.log_record.step_trace = std::mem::take(&mut self.step_trace);
+        self.log_record.step_trace = redact_step_trace(
+            &self.step_trace,
+            &self.sensitive_values,
+            &all_redaction_texts,
+        );
         self.log_record.updated_at = finished_now;
         self.log_record.resume_data = None;
         self.log_record.resume_at = None;
@@ -507,6 +539,41 @@ impl<'a> WorkflowRunState<'a> {
         };
 
         let run_as_audit = resolved_grant.audit();
+        // Record resolved Run-As & giver audit columns on the run's WorkflowLog
+        // (`RunWorkflow.recordStartupAndRunAs`, #9695 / #9765).
+        self.log_record.run_as = match resolved_grant.run_as {
+            RunAsKind::Default => crate::types::WorkflowRunAs::Default,
+            RunAsKind::ProjectOwner => crate::types::WorkflowRunAs::ProjectOwner,
+            RunAsKind::CustomRole => {
+                let perms = match &self.workflow.run_as {
+                    crate::types::WorkflowRunAs::CustomRole { permissions, .. } => {
+                        permissions.clone()
+                    }
+                    _ => std::collections::BTreeSet::new(),
+                };
+                crate::types::WorkflowRunAs::CustomRole {
+                    role_id: resolved_grant.custom_role_id.clone().unwrap_or_default(),
+                    role_name: run_as_audit.custom_role_name.clone(),
+                    permissions: perms,
+                }
+            }
+        };
+        let is_given_by_api_key = run_as_audit.given_by_api_key_id.is_some();
+        self.log_record.run_as_given_by_user_id = if is_given_by_api_key {
+            None
+        } else {
+            run_as_audit.given_by_user_id.clone()
+        };
+        self.log_record.run_as_given_by_api_key_id = run_as_audit.given_by_api_key_id.clone();
+        self.log_record.run_as_given_by_api_key_name = if is_given_by_api_key {
+            run_as_audit.given_by_name.clone()
+        } else {
+            None
+        };
+        if resolved_grant.is_raised() {
+            self.engine.store.save_log(self.log_record.clone()).await?;
+        }
+
         let (plan, is_subscription_unpaid) = match resolved_plan {
             Some(project_plan) => (Some(project_plan.plan), project_plan.is_subscription_unpaid),
             None => (None, false),
@@ -594,8 +661,10 @@ impl<'a> WorkflowRunState<'a> {
                 Err(err) => {
                     self.record_step_error(
                         node,
+                        desc,
                         resolved.resolved_args,
                         &resolved.step_warnings,
+                        &resolved.empty_opts.recorded_empty_paths,
                         step_logs,
                         err,
                     );
@@ -648,11 +717,16 @@ impl<'a> WorkflowRunState<'a> {
         let mut step_warnings: Vec<WorkflowStepTraceWarning> = Vec::new();
         for (arg_id, raw_val) in &node.arguments {
             let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
+            let takes_empty = desc.takes_empty_values(arg_id);
             let rendered = TemplateEngine::render_value(
                 &storage_obj,
                 raw_val,
                 is_json_arg,
-                Some(&mut empty_opts),
+                if takes_empty {
+                    Some(&mut empty_opts)
+                } else {
+                    None
+                },
             );
             // `logUnresolvedReferences`: a reference that went in and came out unchanged
             // was left as literal text, which the run says out loud - in its log and on
@@ -1008,7 +1082,11 @@ impl<'a> WorkflowRunState<'a> {
         let suspended_now = Utc::now();
         self.log_record.workflow_status = WorkflowStatus::Waiting;
         self.log_record.logs = capped_logs;
-        self.log_record.step_trace = self.step_trace.clone();
+        self.log_record.step_trace = redact_step_trace(
+            &self.step_trace,
+            &self.sensitive_values,
+            all_redaction_texts,
+        );
         self.log_record.resume_data = Some(resume_json);
         self.log_record.resume_at = Some(resume_at);
         self.log_record.updated_at = suspended_now;
@@ -1050,16 +1128,33 @@ impl<'a> WorkflowRunState<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_step_error(
         &mut self,
         node: &WorkflowNode,
+        desc: &ComponentDescriptor,
         resolved_args: Map<String, Value>,
         step_warnings: &[WorkflowStepTraceWarning],
+        recorded_empty_paths: &[String],
         step_logs: Vec<String>,
         err: WorkflowError,
     ) {
         self.raw_logs.extend(step_logs);
+        let sens_arg_ids: Vec<&str> = desc
+            .sensitive_argument_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
+        let redacted_args = redact_secrets_from_json(
+            &self
+                .sensitive_values
+                .redact_carried_values(&redact_sensitive_fields(
+                    &Value::Object(resolved_args),
+                    &sens_arg_ids,
+                )),
+            &all_redaction_texts,
+        );
         let redacted_err = redact_secrets_from_string(&err.to_string(), &all_redaction_texts);
         self.raw_logs
             .push(format!("Step '{}' failed: {redacted_err}", node.id));
@@ -1068,12 +1163,13 @@ impl<'a> WorkflowRunState<'a> {
             component_id: node.component_id.clone(),
             status: "Error".to_string(),
             execute_port: "error".to_string(),
-            arguments: redact_secrets_from_json(
-                &Value::Object(resolved_args),
+            arguments: redacted_args,
+            return_values: json!({ "error": redacted_err }),
+            warnings: step_warnings_with_empty_values(
+                step_warnings,
+                recorded_empty_paths,
                 &all_redaction_texts,
             ),
-            return_values: json!({ "error": redacted_err }),
-            warnings: redact_warnings(step_warnings, &all_redaction_texts),
             error_message: Some(redacted_err),
             finished_at: Utc::now(),
         });
@@ -1099,7 +1195,8 @@ impl<'a> WorkflowRunState<'a> {
             return Ok(self.log_record);
         }
 
-        // Apply final redaction + 512 KiB head+tail truncation across all logs and traces.
+        // Apply final redaction + 512 KiB head+tail truncation across all logs and traces
+        // (`RunWorkflow.ts` second-pass `redactWorkflowStepTrace` before persistence).
         let all_redaction_texts = combine_redaction_texts(&self.secrets, &self.sensitive_values);
         let joined_logs = self.raw_logs.join("\n");
         let redacted_logs = redact_secrets_from_string(&joined_logs, &all_redaction_texts);
@@ -1108,7 +1205,11 @@ impl<'a> WorkflowRunState<'a> {
         let finished_now = Utc::now();
         self.log_record.workflow_status = self.final_status;
         self.log_record.logs = capped_logs;
-        self.log_record.step_trace = self.step_trace;
+        self.log_record.step_trace = redact_step_trace(
+            &self.step_trace,
+            &self.sensitive_values,
+            &all_redaction_texts,
+        );
         self.log_record.updated_at = finished_now;
         self.log_record.resume_data = None;
         self.log_record.resume_at = None;
@@ -1117,6 +1218,39 @@ impl<'a> WorkflowRunState<'a> {
         self.engine.store.save_log(self.log_record.clone()).await?;
         Ok(self.log_record)
     }
+}
+
+/// Second-pass redaction over every trace entry before persistence (`redactWorkflowStepTrace`),
+/// protecting traces restored from a suspended run and any values marked sensitive or refreshed
+/// later in the run.
+fn redact_step_trace(
+    entries: &[WorkflowStepTraceEntry],
+    sensitive_values: &SensitiveValues,
+    redaction_texts: &[String],
+) -> Vec<WorkflowStepTraceEntry> {
+    entries
+        .iter()
+        .map(|entry| WorkflowStepTraceEntry {
+            node_id: entry.node_id.clone(),
+            component_id: entry.component_id.clone(),
+            status: entry.status.clone(),
+            execute_port: entry.execute_port.clone(),
+            arguments: redact_secrets_from_json(
+                &sensitive_values.redact_carried_values(&entry.arguments),
+                redaction_texts,
+            ),
+            return_values: redact_secrets_from_json(
+                &sensitive_values.redact_carried_values(&entry.return_values),
+                redaction_texts,
+            ),
+            warnings: redact_warnings(&entry.warnings, redaction_texts),
+            error_message: entry
+                .error_message
+                .as_deref()
+                .map(|m| redact_secrets_from_string(m, redaction_texts)),
+            finished_at: entry.finished_at,
+        })
+        .collect()
 }
 
 /// Queues the steps a port leads to, each once: a step already waiting in

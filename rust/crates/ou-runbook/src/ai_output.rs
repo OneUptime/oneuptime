@@ -130,6 +130,7 @@ mod tests {
         RunnerJobResult {
             success: false,
             output: output.to_string(),
+            structured_output: None,
             exit_code: Some(1),
             error_message: error_message.map(str::to_string),
         }

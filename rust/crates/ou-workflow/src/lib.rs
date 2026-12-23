@@ -5,6 +5,7 @@
 pub mod api;
 mod api_step;
 mod approval;
+pub mod approval_cards;
 pub mod approval_storage;
 mod base_model;
 pub mod builder;
@@ -53,6 +54,13 @@ pub use api::{
     AuthenticatedMember, HuntressDeliveryStore, RunByHandAsk, WebhookHandshakeAnswer,
     WorkflowState, HUNTRESS_MAX_BODY_BYTES, PUBLIC_WEBHOOK_MAX_BODY_BYTES,
     SIGNED_WEBHOOK_TRIGGER_IDS,
+};
+pub use approval_cards::{
+    build_mattermost_approval_card, build_slack_approval_card, build_teams_approval_card,
+    sign_unified_approval_action_payload, verify_unified_approval_action_payload,
+    MattermostApprovalCard, SlackApprovalCard, VerifiedApprovalActionPayload,
+    WorkflowApprovalCardInput, UNIFIED_APPROVAL_APPROVE_ACTION_ID,
+    UNIFIED_APPROVAL_DISMISS_ACTION_ID,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use approval_storage::InMemoryApprovalStorage;

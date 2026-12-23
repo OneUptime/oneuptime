@@ -1531,6 +1531,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         RunnerJobResult {
             success: true,
             output: String::new(),
+            structured_output: None,
             exit_code: Some(0),
             error_message: None,
         },
@@ -1716,6 +1717,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
                 RunnerJobResult {
                     success: true,
                     output: String::new(),
+                    structured_output: None,
                     exit_code: Some(0),
                     error_message: None,
                 },

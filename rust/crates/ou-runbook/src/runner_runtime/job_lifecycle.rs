@@ -167,6 +167,7 @@ async fn run_step(
         Some(message) => RunnerJobResult {
             success: false,
             output: String::new(),
+            structured_output: None,
             exit_code: None,
             error_message: Some(message),
         },

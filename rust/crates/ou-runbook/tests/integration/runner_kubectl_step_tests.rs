@@ -80,6 +80,7 @@ fn failed(output: &str, exit_code: Option<i32>, message: &str) -> RunnerJobResul
     RunnerJobResult {
         success: false,
         output: output.to_string(),
+        structured_output: None,
         exit_code,
         error_message: Some(message.to_string()),
     }
@@ -126,6 +127,7 @@ async fn a_kubectl_step_reports_each_stream_apart() -> TestResult {
         RunnerJobResult {
             success: true,
             output: "[stdout]\npods\n\n[stderr]\nwarning\n".to_string(),
+            structured_output: None,
             exit_code: Some(0),
             error_message: None,
         }
@@ -325,6 +327,7 @@ async fn a_kubectl_step_reaches_the_cluster_its_credential_names_with_nothing_of
         RunnerJobResult {
             success: true,
             output: "[stdout]\nok\n".to_string(),
+            structured_output: None,
             exit_code: Some(0),
             error_message: None,
         }

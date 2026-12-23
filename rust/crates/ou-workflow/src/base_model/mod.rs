@@ -250,11 +250,15 @@ impl Table {
                     })
                 })
                 .map(|(key, value)| {
+                    let nested_select = select.and_then(|s| s.get(&key)).and_then(Value::as_object);
                     let value = match (self.relation(&key), value) {
                         (Some((related, true)), Value::Array(items)) if !items.is_empty() => items
                             .into_iter()
-                            .map(|item| related.model(item, None))
+                            .map(|item| related.model(item, nested_select))
                             .collect(),
+                        (Some((related, false)), Value::Object(obj)) if nested_select.is_some() => {
+                            related.model(Value::Object(obj), nested_select)
+                        }
                         (_, value) => value,
                     };
                     (key, value)
@@ -336,9 +340,9 @@ fn is_object_id_column(table: Table, key: &str) -> bool {
     }
     table.descriptor.columns().iter().any(|col| {
         col.name == key
-            && col
-                .column_type
-                .is_some_and(|t| t.eq_ignore_ascii_case("ObjectID"))
+            && (col.column_type.is_some_and(|t| {
+                t.eq_ignore_ascii_case("Object ID") || t.eq_ignore_ascii_case("ObjectID")
+            }) || col.sql_type.eq_ignore_ascii_case("uuid"))
     })
 }
 
@@ -774,6 +778,23 @@ fn stop(
     err(message)
 }
 
+/// Converts string `"true"` / `"false"` values inside a workflow `select` object into
+/// booleans recursively so nested relation sub-selects work identically to top-level keys.
+fn normalize_select_booleans(select: Map<String, Value>) -> Map<String, Value> {
+    select
+        .into_iter()
+        .map(|(key, value)| {
+            let normalized = match value {
+                Value::String(ref s) if s == "true" => Value::Bool(true),
+                Value::String(ref s) if s == "false" => Value::Bool(false),
+                Value::Object(nested) => Value::Object(normalize_select_booleans(nested)),
+                other => other,
+            };
+            (key, normalized)
+        })
+        .collect()
+}
+
 /// `OnTriggerBaseModel.run`: the record the event carried, or, when the
 /// trigger names fields to pass on, those fields read again from the
 /// store. A private record (or one that is part of one) stops the run.
@@ -828,18 +849,11 @@ async fn run_trigger(
                 }
                 other => other.clone(),
             };
-            // "true" and "false" written as text are read as true and false.
-            let select = entries_of(select)
-                .into_iter()
-                .map(|(key, value)| match value.as_str() {
-                    Some("true") => (key, Value::Bool(true)),
-                    Some("false") => (key, Value::Bool(false)),
-                    _ => (key, value),
-                })
-                .collect();
+            // "true" and "false" written as text are read as true and false (including nested).
+            let select = normalize_select_booleans(entries_of(select));
             let select = normalize_keys(select, table);
             let found = store
-                .find_many(table.name(), principal, &by_id(json!(id)), 1)
+                .find_many(table.name(), principal, &by_id(json!(id)), Some(&select), 1)
                 .await?;
             let Some(record) = found.into_iter().next() else {
                 let not_found = if PRIVATE_RECORD_TABLES.contains(&table.name()) {
@@ -939,6 +953,7 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
             json_argument_ids: json_args.iter().map(|s| (*s).to_string()).collect(),
             sensitive_argument_ids: Vec::new(),
             sensitive_return_value_ids: Vec::new(),
+            empty_value_argument_ids: Vec::new(),
             table_name: Some(table.table_name.to_string()),
         });
     };

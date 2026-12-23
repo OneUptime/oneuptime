@@ -112,6 +112,7 @@ fn result() -> RunnerJobResult {
     RunnerJobResult {
         success: true,
         output: "done".to_string(),
+        structured_output: None,
         exit_code: Some(0),
         error_message: None,
     }

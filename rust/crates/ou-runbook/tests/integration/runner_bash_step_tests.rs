@@ -57,6 +57,7 @@ fn failed(output: &str, exit_code: Option<i32>, message: &str) -> RunnerJobResul
     RunnerJobResult {
         success: false,
         output: output.to_string(),
+        structured_output: None,
         exit_code,
         error_message: Some(message.to_string()),
     }
@@ -76,6 +77,7 @@ async fn a_bash_step_reports_what_it_printed_on_each_stream_apart() -> TestResul
         RunnerJobResult {
             success: true,
             output: "[stdout]\nout\n\n[stderr]\nerr\n".to_string(),
+            structured_output: None,
             exit_code: Some(0),
             error_message: None,
         }

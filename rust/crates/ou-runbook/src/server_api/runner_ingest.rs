@@ -361,6 +361,19 @@ pub(super) async fn job_result_response(
                     .get_job(job_id)
                     .map(|j| j.resolved_secret_values)
                     .unwrap_or_default();
+                // Re-resolve RunbookVariable & ExternalMcpServer secrets directly from PostgreSQL
+                // so a replica that did not originate the claim still scrubs every secret
+                // (`RunnerJobService.getSecretValuesGivenToJob`, `A4-T6-08`).
+                match store.load_secret_values_for_job(&job).await {
+                    Ok(reloaded) => hidden.extend(reloaded),
+                    Err(err) => {
+                        tracing::warn!(
+                            job_id = %job_id,
+                            error = %err,
+                            "failed to reload secret values from PostgreSQL for job result redaction"
+                        );
+                    }
+                }
                 hidden.push(owner_key.to_string());
                 result.output =
                     redact_secret_values(&result.output.replace('\0', "\u{FFFD}"), &hidden);
@@ -736,6 +749,7 @@ pub(super) async fn fail_claimed_job(
     let mut result = RunnerJobResult {
         success: false,
         output: String::new(),
+        structured_output: None,
         exit_code: None,
         error_message: Some(message),
     };

@@ -568,7 +568,7 @@ async fn run_page_with_model_store(
             q.insert("_id".to_string(), Value::String(incident_id.clone()));
             let found = ctx
                 .model_store
-                .find_many("Incident", ctx.principal, &q, 1)
+                .find_many("Incident", ctx.principal, &q, None, 1)
                 .await?;
             if found.is_empty() {
                 return Ok(OnCallPageResult {
@@ -592,7 +592,7 @@ async fn run_page_with_model_store(
             q.insert("_id".to_string(), Value::String(alert_id.clone()));
             let found = ctx
                 .model_store
-                .find_many("Alert", ctx.principal, &q, 1)
+                .find_many("Alert", ctx.principal, &q, None, 1)
                 .await?;
             if found.is_empty() {
                 return Ok(OnCallPageResult {
@@ -660,7 +660,7 @@ async fn run_page_with_model_store(
                 q.insert("teamId".to_string(), Value::String(team_id.clone()));
                 let members = ctx
                     .model_store
-                    .find_many("TeamMember", ctx.principal, &q, 1000)
+                    .find_many("TeamMember", ctx.principal, &q, None, 1000)
                     .await
                     .unwrap_or_default();
                 for m in members {
@@ -709,7 +709,13 @@ async fn run_page_with_model_store(
                 );
                 let layer_users = ctx
                     .model_store
-                    .find_many("OnCallDutyPolicyScheduleLayerUser", ctx.principal, &q, 100)
+                    .find_many(
+                        "OnCallDutyPolicyScheduleLayerUser",
+                        ctx.principal,
+                        &q,
+                        None,
+                        100,
+                    )
                     .await
                     .unwrap_or_default();
                 for lu in layer_users {
@@ -748,63 +754,100 @@ async fn run_page_with_model_store(
             })
         }
         PageTargetKind::OnCallPolicies => {
-            let mut started_ids = Vec::new();
-            for policy_id in &request.target_ids {
-                let mut q = Map::new();
-                q.insert("_id".to_string(), Value::String(policy_id.clone()));
-                let found = ctx
-                    .model_store
-                    .find_many("OnCallDutyPolicy", ctx.principal, &q, 1)
-                    .await
-                    .unwrap_or_default();
-                if found.is_empty() {
-                    continue;
-                }
-                let mut log_data = Map::new();
-                log_data.insert(
-                    "projectId".to_string(),
-                    Value::String(request.project_id.clone()),
-                );
-                log_data.insert(
-                    "onCallDutyPolicyId".to_string(),
-                    Value::String(policy_id.clone()),
-                );
-                log_data.insert("status".to_string(), Value::String("Scheduled".to_string()));
-                if let Some(ref aid) = alert_id {
-                    log_data.insert("triggeredByAlertId".to_string(), Value::String(aid.clone()));
-                }
-                if let Some(ref iid) = incident_id {
-                    log_data.insert(
-                        "triggeredByIncidentId".to_string(),
-                        Value::String(iid.clone()),
-                    );
-                }
-                let _ = ctx
-                    .model_store
-                    .create_one("OnCallDutyPolicyExecutionLog", ctx.principal, log_data)
-                    .await;
-                started_ids.push(policy_id.clone());
-            }
-            let succeeded = !started_ids.is_empty();
-            let summary = if succeeded {
-                format!(
-                    "Started {} on-call policy(ies){observer_suffix} for {record_label}.",
-                    started_ids.len()
-                )
-            } else {
-                format!("No on-call policy could be started for {record_label}.")
-            };
-            Ok(OnCallPageResult {
-                succeeded,
-                error: (!succeeded).then(|| summary.clone()),
-                summary,
-                paged_users: Vec::new(),
-                started_policy_ids: started_ids,
+            page_on_call_policies(
+                &request,
+                ctx,
                 alert_id,
                 incident_id,
-            })
+                observer_suffix,
+                &record_label,
+            )
+            .await
         }
     }
+}
+
+async fn page_on_call_policies(
+    request: &OnCallPageRequest,
+    ctx: &mut ComponentRunContext<'_>,
+    alert_id: Option<String>,
+    incident_id: Option<String>,
+    observer_suffix: &str,
+    record_label: &str,
+) -> Result<OnCallPageResult, WorkflowError> {
+    let mut started_ids = Vec::new();
+    let mut errors = Vec::new();
+    for policy_id in &request.target_ids {
+        let mut q = Map::new();
+        q.insert("_id".to_string(), Value::String(policy_id.clone()));
+        let found = match ctx
+            .model_store
+            .find_many("OnCallDutyPolicy", ctx.principal, &q, None, 1)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                let msg = format!("Failed to look up on-call policy {policy_id}: {err}");
+                ctx.logs.push(msg.clone());
+                errors.push(msg);
+                continue;
+            }
+        };
+        if found.is_empty() {
+            continue;
+        }
+        let mut log_data = Map::new();
+        log_data.insert(
+            "projectId".to_string(),
+            Value::String(request.project_id.clone()),
+        );
+        log_data.insert(
+            "onCallDutyPolicyId".to_string(),
+            Value::String(policy_id.clone()),
+        );
+        log_data.insert("status".to_string(), Value::String("Scheduled".to_string()));
+        if let Some(ref aid) = alert_id {
+            log_data.insert("triggeredByAlertId".to_string(), Value::String(aid.clone()));
+        }
+        if let Some(ref iid) = incident_id {
+            log_data.insert(
+                "triggeredByIncidentId".to_string(),
+                Value::String(iid.clone()),
+            );
+        }
+        match ctx
+            .model_store
+            .create_one("OnCallDutyPolicyExecutionLog", ctx.principal, log_data)
+            .await
+        {
+            Ok(_) => started_ids.push(policy_id.clone()),
+            Err(err) => {
+                let msg = format!("Failed to start on-call policy {policy_id}: {err}");
+                ctx.logs.push(msg.clone());
+                errors.push(msg);
+            }
+        }
+    }
+    let succeeded = !started_ids.is_empty();
+    let summary = if succeeded {
+        format!(
+            "Started {} on-call policy(ies){observer_suffix} for {record_label}.",
+            started_ids.len()
+        )
+    } else if !errors.is_empty() {
+        errors.join("; ")
+    } else {
+        format!("No on-call policy could be started for {record_label}.")
+    };
+    Ok(OnCallPageResult {
+        succeeded,
+        error: (!succeeded).then(|| summary.clone()),
+        summary,
+        paged_users: Vec::new(),
+        started_policy_ids: started_ids,
+        alert_id,
+        incident_id,
+    })
 }
 
 // ============================================================================
@@ -1129,7 +1172,7 @@ async fn start_runbook_with_model_store(
     q.insert("_id".to_string(), Value::String(req.runbook_id.clone()));
     let found = ctx
         .model_store
-        .find_many("Runbook", ctx.principal, &q, 1)
+        .find_many("Runbook", ctx.principal, &q, None, 1)
         .await?;
     let Some(runbook) = found.first() else {
         return Ok(RunbookStartResult {
@@ -1634,6 +1677,7 @@ fn validate_basic_json_schema(value: &Value, schema: &Value) -> Result<(), Strin
 mod tests {
     use super::*;
     use crate::components::BaseModelStore;
+    use crate::principal::RunPrincipal;
     use crate::test_step_context::StepHarness;
     use std::sync::Arc;
 
@@ -1787,6 +1831,7 @@ mod tests {
                     .as_object()
                     .cloned()
                     .unwrap_or_default(),
+                None,
                 1,
             )
             .await
@@ -1834,5 +1879,122 @@ mod tests {
             json!({ "action": "escalate" })
         );
         assert_eq!(out.return_values["provider"], json!("OpenAI"));
+    }
+
+    /// Regression for A4-T8-13 [ou-workflow]: `run_page_with_model_store` (`OnCallPolicies`)
+    /// must NOT swallow `create_one("OnCallDutyPolicyExecutionLog")` errors or claim the policy
+    /// was started when creation fails.
+    #[tokio::test]
+    async fn page_on_call_policy_surfaces_create_one_error_without_pushing_started_id() {
+        #[derive(Debug)]
+        struct FailingCreatePolicyStore {
+            policy_id: String,
+            project_id: String,
+        }
+
+        #[async_trait]
+        impl BaseModelStore for FailingCreatePolicyStore {
+            async fn is_private_record(&self, _table_name: &str, _record_id: &str) -> bool {
+                false
+            }
+            async fn create_one(
+                &self,
+                table_name: &str,
+                _principal: &RunPrincipal,
+                _data: Map<String, Value>,
+            ) -> Result<Value, WorkflowError> {
+                if table_name == "OnCallDutyPolicyExecutionLog" {
+                    return Err(WorkflowError::NotAuthorized(
+                        "Missing CreateOnCallDutyPolicyExecutionLog permission".to_string(),
+                    ));
+                }
+                Ok(json!({ "_id": Uuid::new_v4().to_string() }))
+            }
+            async fn find_many(
+                &self,
+                table_name: &str,
+                _principal: &RunPrincipal,
+                _query: &Map<String, Value>,
+                _select: Option<&Map<String, Value>>,
+                _limit: usize,
+            ) -> Result<Vec<Value>, WorkflowError> {
+                if table_name == "OnCallDutyPolicy" {
+                    return Ok(vec![json!({
+                        "_id": self.policy_id,
+                        "projectId": self.project_id,
+                        "name": "Primary On-Call"
+                    })]);
+                }
+                Ok(Vec::new())
+            }
+            async fn update_many(
+                &self,
+                _table_name: &str,
+                _principal: &RunPrincipal,
+                _query: &Map<String, Value>,
+                _data: &Map<String, Value>,
+                _limit: usize,
+            ) -> Result<Vec<Value>, WorkflowError> {
+                Ok(Vec::new())
+            }
+            async fn delete_many(
+                &self,
+                _table_name: &str,
+                _principal: &RunPrincipal,
+                _query: &Map<String, Value>,
+                _limit: usize,
+            ) -> Result<usize, WorkflowError> {
+                Ok(0)
+            }
+        }
+
+        let mut harness = StepHarness::new();
+        let policy_id = Uuid::new_v4().to_string();
+        let failing_store: Arc<dyn BaseModelStore> = Arc::new(FailingCreatePolicyStore {
+            policy_id: policy_id.clone(),
+            project_id: harness.principal.project_id.clone(),
+        });
+        let args = json!({
+            "on-call-policies": [policy_id],
+            "about": "new-alert",
+            "title": "SEV-1",
+            "message": "Wake primary"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let mut ctx = harness.context();
+        ctx.model_store = failing_store;
+        let out = run_on_call_page_step("page-on-call-policy", &args, None, &mut ctx)
+            .await
+            .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "error": e.to_string() })));
+        assert_eq!(out.execute_port, "error");
+        let err_text = out.return_values["error"].as_str().unwrap_or_default();
+        assert!(
+            err_text.contains("Missing CreateOnCallDutyPolicyExecutionLog permission"),
+            "expected surfaced create_one error, got: {err_text}"
+        );
+
+        let direct_req = OnCallPageRequest {
+            project_id: ctx.project_id.to_string(),
+            workflow_id: "wf-1".to_string(),
+            target_kind: PageTargetKind::OnCallPolicies,
+            target_ids: vec![policy_id],
+            target_emails: Vec::new(),
+            unreadable_targets: Vec::new(),
+            about: OnCallPageAbout::NewAlert {
+                title: "SEV-1".to_string(),
+                message: Some("Wake primary".to_string()),
+                alert_severity: None,
+            },
+            page_as: OnCallPageAs::Responders,
+        };
+        let direct = run_page_with_model_store(direct_req, &mut ctx).await;
+        assert!(matches!(
+            direct,
+            Ok(ref r) if !r.succeeded
+                && r.started_policy_ids.is_empty()
+                && r.error.as_deref().is_some_and(|e| e.contains("Missing CreateOnCallDutyPolicyExecutionLog permission"))
+        ));
     }
 }

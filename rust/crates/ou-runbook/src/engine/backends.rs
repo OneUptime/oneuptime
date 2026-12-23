@@ -176,6 +176,18 @@ pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
     ) -> RunnerJobResult {
         self.execute_ai_step(step, inputs).await
     }
+    /// Executes an agentic AI step with full execution context plus trigger type and trigger
+    /// metadata (`AIStepExecutor.ts`, `A4-T6-11`).
+    async fn execute_ai_step_with_trigger(
+        &self,
+        ctx: &AiStepExecutionContext<'_>,
+        _trigger_type: RunbookTriggerType,
+        _trigger_details: Option<&str>,
+        step: &RunbookStep,
+        inputs: &Map<String, Value>,
+    ) -> RunnerJobResult {
+        self.execute_ai_step_with_context(ctx, step, inputs).await
+    }
 }
 
 /// The most of an answer an HTTP step reads (10 MiB), Node's
@@ -218,6 +230,7 @@ pub(super) fn failed_step_result(error_message: String) -> RunnerJobResult {
     RunnerJobResult {
         success: false,
         output: String::new(),
+        structured_output: None,
         exit_code: None,
         error_message: Some(error_message),
     }
@@ -529,6 +542,7 @@ impl DefaultWorkerStepExecutor {
         Ok(RunnerJobResult {
             success: (200..400).contains(&status),
             output,
+            structured_output: None,
             exit_code: None,
             error_message: (!(200..400).contains(&status)).then(|| format!("HTTP {status}")),
         })
@@ -578,6 +592,7 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
                 "inputKeys": inputs.keys().collect::<Vec<_>>(),
             })
             .to_string(),
+            structured_output: None,
             exit_code: None,
             error_message: None,
         }

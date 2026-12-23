@@ -470,6 +470,9 @@ mod tests {
             completed_at: Some(now),
             started_by_user_id: None,
             run_as: WorkflowRunAs::Default,
+            run_as_given_by_user_id: None,
+            run_as_given_by_api_key_id: None,
+            run_as_given_by_api_key_name: None,
             is_test_run: false,
             is_dry_run: false,
         }

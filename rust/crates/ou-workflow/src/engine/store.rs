@@ -442,6 +442,9 @@ pub async fn enqueue_workflow_run(
                 completed_at: Some(now),
                 started_by_user_id: request.started_by_user_id.clone(),
                 run_as: wf.run_as.clone(),
+                run_as_given_by_user_id: None,
+                run_as_given_by_api_key_id: None,
+                run_as_given_by_api_key_name: None,
                 is_test_run: request.is_test_run,
                 is_dry_run: request.is_dry_run,
             })
@@ -474,6 +477,9 @@ pub async fn enqueue_workflow_run(
             completed_at: None,
             started_by_user_id: request.started_by_user_id.clone(),
             run_as: wf.run_as.clone(),
+            run_as_given_by_user_id: None,
+            run_as_given_by_api_key_id: None,
+            run_as_given_by_api_key_name: None,
             is_test_run: request.is_test_run,
             is_dry_run: request.is_dry_run,
         })
