@@ -9,9 +9,9 @@ use super::{
     unreadable_status_pages_message,
 };
 use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
-use ou_model_hooks::column_value::to_stored_boolean;
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::feed::GRAY_500;
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
@@ -95,7 +95,10 @@ fn recorded_status_page_ids(value: Option<&Value>) -> Option<Vec<String>> {
     Some(status_page_ids(value))
 }
 
-fn value_after_update<'a>(written: Option<&'a Value>, stored: Option<&'a Value>) -> Option<&'a Value> {
+fn value_after_update<'a>(
+    written: Option<&'a Value>,
+    stored: Option<&'a Value>,
+) -> Option<&'a Value> {
     written.or(stored)
 }
 
@@ -248,10 +251,8 @@ pub(super) async fn apply_status_page_scope_to_update_with_notifications(
             update_by.data.get("isVisibleOnStatusPage"),
             incident.get("isVisibleOnStatusPage"),
         );
-        let private_after = value_after_update(
-            update_by.data.get("isPrivate"),
-            incident.get("isPrivate"),
-        );
+        let private_after =
+            value_after_update(update_by.data.get("isPrivate"), incident.get("isPrivate"));
 
         let action = decide_added_pages_action(
             &added_pages,
@@ -291,9 +292,12 @@ pub(super) async fn apply_status_page_scope_to_update_with_notifications(
         && decisions
             .iter()
             .any(|d| d.action == AddedPagesAction::Queue)
-        && decisions
-            .iter()
-            .all(|d| matches!(d.action, AddedPagesAction::Queue | AddedPagesAction::AlreadyQueued))
+        && decisions.iter().all(|d| {
+            matches!(
+                d.action,
+                AddedPagesAction::Queue | AddedPagesAction::AlreadyQueued
+            )
+        })
     {
         let seeded: Vec<&Vec<String>> = decisions
             .iter()
@@ -497,8 +501,8 @@ async fn requeue_created_notification_if_added_pages_were_missed(
     {
         return;
     }
-    let recorded = recorded_status_page_ids(row.get("statusPagesNotifiedOnCreation"))
-        .unwrap_or_default();
+    let recorded =
+        recorded_status_page_ids(row.get("statusPagesNotifiedOnCreation")).unwrap_or_default();
     let missed = change
         .added_status_page_ids
         .iter()

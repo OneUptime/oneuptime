@@ -73,8 +73,11 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         let event_id = id_of(&created, "_id");
 
         if !project_id.is_empty() {
-            invalidate_maintenance_suppression_projects(self.cache.as_ref(), &[project_id.as_str()])
-                .await;
+            invalidate_maintenance_suppression_projects(
+                self.cache.as_ref(),
+                &[project_id.as_str()],
+            )
+            .await;
         }
 
         if !project_id.is_empty() && !event_id.is_empty() {

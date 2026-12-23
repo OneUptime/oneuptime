@@ -412,7 +412,11 @@ impl ModelHooks for TimelineHooks {
             .iter()
             .filter_map(|row| {
                 let row_id = Uuid::parse_str(&id_of(row, "_id")).ok()?;
-                Some((row_id, id_of(row, "projectId"), id_of(row, names.record_column)))
+                Some((
+                    row_id,
+                    id_of(row, "projectId"),
+                    id_of(row, names.record_column),
+                ))
             })
             .collect();
         Ok(OnUpdate::with_carry_forward(
@@ -720,8 +724,11 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
                 .await?;
         }
         if !project_id.is_empty() {
-            invalidate_maintenance_suppression_projects(self.cache.as_ref(), &[project_id.as_str()])
-                .await;
+            invalidate_maintenance_suppression_projects(
+                self.cache.as_ref(),
+                &[project_id.as_str()],
+            )
+            .await;
         }
 
         let side_effects = if let Some(carried) = held {

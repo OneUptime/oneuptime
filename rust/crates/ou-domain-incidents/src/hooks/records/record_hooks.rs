@@ -739,9 +739,8 @@ impl RecordHooks {
                     .push(rec_id);
             }
             if sev_written {
-                if let Some(after_sev_str) = read_consistent(data, &sev_keys, "Severity")
-                    .ok()
-                    .flatten()
+                if let Some(after_sev_str) =
+                    read_consistent(data, &sev_keys, "Severity").ok().flatten()
                 {
                     let changed = before_row.is_none_or(|row| {
                         !id_of(row, sev_keys[0]).eq_ignore_ascii_case(&after_sev_str)

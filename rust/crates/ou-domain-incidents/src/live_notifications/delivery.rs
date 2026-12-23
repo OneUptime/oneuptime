@@ -1064,7 +1064,11 @@ impl LiveNotificationDispatcher {
             } else if let Some(id) = page.alert_episode_id {
                 ("on-call.alertEpisode.created", "alertEpisode", id)
             } else {
-                ("on-call.incident.created", "incident", page.execution_log_id)
+                (
+                    "on-call.incident.created",
+                    "incident",
+                    page.execution_log_id,
+                )
             };
 
             let policy_ref = match page.policy_id {
@@ -1101,27 +1105,25 @@ impl LiveNotificationDispatcher {
                 }
                 None => None,
             };
-            let team_ref: Option<CustomChannelReference> = sqlx::query_as::<_, (Uuid, Option<String>)>(
-                r#"SELECT t."_id", t."name"
+            let team_ref: Option<CustomChannelReference> =
+                sqlx::query_as::<_, (Uuid, Option<String>)>(
+                    r#"SELECT t."_id", t."name"
                    FROM "OnCallDutyPolicyExecutionLogTimeline" lt
                    JOIN "Team" t ON t."_id" = lt."alertSentToTeamId" AND t."deletedAt" IS NULL
                    WHERE lt."_id" = $1 AND lt."deletedAt" IS NULL"#,
-            )
-            .bind(page.execution_log_timeline_id)
-            .fetch_optional(&self.pool)
-            .await
-            .ok()
-            .flatten()
-            .map(|(tid, tname)| CustomChannelReference {
-                id: tid.to_string(),
-                name: tname.unwrap_or_default(),
-            });
+                )
+                .bind(page.execution_log_timeline_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .map(|(tid, tname)| CustomChannelReference {
+                    id: tid.to_string(),
+                    name: tname.unwrap_or_default(),
+                });
 
-            let action_token = sign_custom_channel_action_token(
-                &ctx.signing_key,
-                &ctx.timeline_id_str,
-                ctx.now,
-            );
+            let action_token =
+                sign_custom_channel_action_token(&ctx.signing_key, &ctx.timeline_id_str, ctx.now);
             let build_action_url = |action: &str| {
                 let mut url = format!(
                     "{}/api/custom-notification-channel/page/{}/{}",
