@@ -55,7 +55,14 @@ const SLOTS = {
   style: "__OU_PAGE_STYLE__",
   bootstrap: "__OU_PAGE_BOOTSTRAP__",
   formDomainPageTitle: "__OU_FORM_DOMAIN_PAGE_TITLE__",
+  productName: "__OU_PRODUCT_NAME__",
+  productDescription: "__OU_PRODUCT_DESCRIPTION__",
+  productFaviconUrl: "__OU_PRODUCT_FAVICON_URL__",
 };
+
+const DEFAULT_PRODUCT_NAME = "OneUptime";
+const DEFAULT_PRODUCT_DESCRIPTION =
+  "OneUptime - the complete open-source observability platform.";
 
 /*
  * A theme's class name is rendered as this, and the attribute it lands in
@@ -305,17 +312,28 @@ const publicDashboard = {
   },
 };
 
+const markProductDescription = (page, where) => {
+  return markOnce(
+    page,
+    `<meta name="description" content="${SLOTS.productName}">`,
+    `<meta name="description" content="${SLOTS.productDescription}">`,
+    where,
+  );
+};
+
 // The sign-in app's page for a form on its own domain (serveFormDomainPage).
 const formDomainPage = {
-  variables: () => {
+  variables: (withFavicon) => {
     return {
       enableGoogleTagManager: false,
       isFormDomainPage: true,
       formDomainPageTitle: SLOTS.formDomainPageTitle,
+      ...(withFavicon ? { productFaviconUrl: SLOTS.productFaviconUrl } : {}),
     };
   },
-  samples: () => {
+  samples: (withFavicon) => {
     const title = `Feedback "form" <live> & 'more'`;
+    const faviconUrl = "/api/file/brand-icon?a=1&b='2'";
     return [
       {
         variables: () => {
@@ -323,22 +341,81 @@ const formDomainPage = {
             enableGoogleTagManager: false,
             isFormDomainPage: true,
             formDomainPageTitle: title,
+            ...(withFavicon ? { productFaviconUrl: faviconUrl } : {}),
           };
         },
-        values: { [SLOTS.formDomainPageTitle]: escape(title) },
+        values: {
+          [SLOTS.formDomainPageTitle]: escape(title),
+          ...(withFavicon
+            ? { [SLOTS.productFaviconUrl]: escape(faviconUrl) }
+            : {}),
+        },
       },
     ];
   },
+};
+
+const brandingSamples = (mode) => {
+  const renamed = `Acme "Ops" <HQ> & 'Co'`;
+  const faviconUrl = "/api/file/brand-icon?a=1&b='2'";
+  if (mode === "branded") {
+    return [
+      {
+        variables: () => {
+          return {
+            productName: renamed,
+            productFaviconUrl: "",
+          };
+        },
+        values: {
+          [SLOTS.productName]: escape(renamed),
+          [SLOTS.productDescription]: escape(renamed),
+        },
+      },
+    ];
+  }
+  if (mode === "favicon") {
+    return [
+      {
+        variables: () => {
+          return {
+            productName: renamed,
+            productFaviconUrl: faviconUrl,
+          };
+        },
+        values: {
+          [SLOTS.productName]: escape(renamed),
+          [SLOTS.productDescription]: escape(renamed),
+          [SLOTS.productFaviconUrl]: escape(faviconUrl),
+        },
+      },
+      {
+        variables: () => {
+          return {
+            productName: DEFAULT_PRODUCT_NAME,
+            productFaviconUrl: faviconUrl,
+          };
+        },
+        values: {
+          [SLOTS.productName]: escape(DEFAULT_PRODUCT_NAME),
+          [SLOTS.productDescription]: escape(DEFAULT_PRODUCT_DESCRIPTION),
+          [SLOTS.productFaviconUrl]: escape(faviconUrl),
+        },
+      },
+    ];
+  }
+  return [];
 };
 
 const frontends = [
   {
     routePrefix: "/accounts",
     folder: "Accounts",
+    brandable: true,
     formDomainPage: formDomainPage,
   },
-  { routePrefix: "/dashboard", folder: "Dashboard" },
-  { routePrefix: "/admin", folder: "AdminDashboard" },
+  { routePrefix: "/dashboard", folder: "Dashboard", brandable: true },
+  { routePrefix: "/admin", folder: "AdminDashboard", brandable: true },
   { routePrefix: "/status-page", folder: "StatusPage", page: statusPage },
   {
     routePrefix: "/public-dashboard",
@@ -347,13 +424,20 @@ const frontends = [
   },
 ];
 
-// ou_app::frontend::page::PageVariant::file / tailwind_file
+// ou_app::frontend::page::PageVariant::file / branded_file / favicon_file / tailwind_file
 const pageFile = (variant) => {
-  return `index${variant.tagManager ? ".gtm" : ""}${variant.noindex ? ".noindex" : ""}${variant.bootstrap ? ".bootstrap" : ""}${variant.tailwindRuntime ? ".tailwind" : ""}.html`;
+  const brandingSuffix =
+    variant.branding === "favicon"
+      ? ".favicon"
+      : variant.branding === "branded"
+        ? ".branded"
+        : "";
+  return `index${variant.tagManager ? ".gtm" : ""}${variant.noindex ? ".noindex" : ""}${variant.bootstrap ? ".bootstrap" : ""}${brandingSuffix}${variant.tailwindRuntime ? ".tailwind" : ""}.html`;
 };
 
-// ou_app::frontend::page::FORM_DOMAIN_PAGE_FILE
+// ou_app::frontend::page::FORM_DOMAIN_PAGE_FILE / FORM_DOMAIN_FAVICON_PAGE_FILE
 const FORM_DOMAIN_PAGE_FILE = "index.form.html";
+const FORM_DOMAIN_FAVICON_PAGE_FILE = "index.form.favicon.html";
 
 const render = (viewPath, variables) => {
   return new Promise((resolve, reject) => {
@@ -428,60 +512,87 @@ const renderFrontend = async (frontend) => {
     : [{ noindex: false, bootstrap: false }];
   const tailwindModes =
     frontend.folder === "StatusPage" ? [false, true] : [false];
+  const brandingModes = frontend.brandable
+    ? ["default", "branded", "favicon"]
+    : ["default"];
   for (const tagManager of [false, true]) {
     for (const tailwindRuntime of tailwindModes) {
-      for (const variant of variants) {
-        const pageVariant = {
-          tagManager: tagManager,
-          tailwindRuntime: tailwindRuntime,
-          ...variant,
-        };
-        const pageVariables = {
-          enableGoogleTagManager: tagManager,
-          ...variables,
-          ...(tailwindRuntime ? { tailwindStylesheetHref: null } : {}),
-        };
-        const where = `${viewPath} (${pageFile(pageVariant)})`;
-        const html = await renderMarkedPage({
-          viewPath: viewPath,
-          variables: pageVariables,
-          markers: pageKind ? pageKind.variables(variant) : {},
-          mark: pageKind
-            ? pageKind.mark
-            : (page) => {
-                return page;
-              },
-          samples: pageKind
-            ? pageKind.samples().map((sample) => {
-                return {
-                  variables: () => {
-                    return sample.variables(variant);
-                  },
-                  values: sample.values,
-                };
-              })
-            : [],
-          where: where,
-        });
-        write(pageFile(pageVariant), html);
+      for (const branding of brandingModes) {
+        for (const variant of variants) {
+          const pageVariant = {
+            tagManager: tagManager,
+            tailwindRuntime: tailwindRuntime,
+            branding: branding,
+            ...variant,
+          };
+          const pageVariables = {
+            enableGoogleTagManager: tagManager,
+            ...variables,
+            ...(tailwindRuntime ? { tailwindStylesheetHref: null } : {}),
+          };
+          const brandingMarkers =
+            branding === "favicon"
+              ? {
+                  productName: SLOTS.productName,
+                  productFaviconUrl: SLOTS.productFaviconUrl,
+                }
+              : branding === "branded"
+                ? {
+                    productName: SLOTS.productName,
+                    productFaviconUrl: "",
+                  }
+                : {};
+          const where = `${viewPath} (${pageFile(pageVariant)})`;
+          const html = await renderMarkedPage({
+            viewPath: viewPath,
+            variables: pageVariables,
+            markers: {
+              ...(pageKind ? pageKind.variables(variant) : {}),
+              ...brandingMarkers,
+            },
+            mark: (page, targetWhere) => {
+              const step = pageKind ? pageKind.mark(page, targetWhere) : page;
+              return branding !== "default"
+                ? markProductDescription(step, targetWhere)
+                : step;
+            },
+            samples: pageKind
+              ? pageKind.samples().map((sample) => {
+                  return {
+                    variables: () => {
+                      return sample.variables(variant);
+                    },
+                    values: sample.values,
+                  };
+                })
+              : brandingSamples(branding),
+            where: where,
+          });
+          write(pageFile(pageVariant), html);
+        }
       }
     }
   }
   if (frontend.formDomainPage) {
     const formPage = frontend.formDomainPage;
-    write(
-      FORM_DOMAIN_PAGE_FILE,
-      await renderMarkedPage({
-        viewPath: viewPath,
-        variables: variables,
-        markers: formPage.variables(),
-        mark: (page) => {
-          return page;
-        },
-        samples: formPage.samples(),
-        where: `${viewPath} (${FORM_DOMAIN_PAGE_FILE})`,
-      }),
-    );
+    for (const [file, withFavicon] of [
+      [FORM_DOMAIN_PAGE_FILE, false],
+      [FORM_DOMAIN_FAVICON_PAGE_FILE, true],
+    ]) {
+      write(
+        file,
+        await renderMarkedPage({
+          viewPath: viewPath,
+          variables: variables,
+          markers: formPage.variables(withFavicon),
+          mark: (page) => {
+            return page;
+          },
+          samples: formPage.samples(withFavicon),
+          where: `${viewPath} (${file})`,
+        }),
+      );
+    }
   }
   // eslint-disable-next-line no-console
   console.log(

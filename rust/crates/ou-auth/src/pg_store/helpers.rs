@@ -691,16 +691,18 @@ impl PgIdentityStore {
         Ok(found)
     }
 
-    pub(super) async fn is_pg_private_session_sso_valid(
+    pub(super) async fn is_pg_private_sign_in_sso_valid(
         &self,
         kind: PrivateResourceKind,
-        session: &PrivateSessionRecord,
+        resource_id: &str,
+        sso_binding: Option<&PrivateSsoBinding>,
+        issued_at: DateTime<Utc>,
     ) -> Result<bool, AuthError> {
         let tables = private_tables(kind);
-        let Some(resource_uuid) = id_of(&session.resource_id) else {
+        let Some(resource_uuid) = id_of(resource_id) else {
             return Ok(false);
         };
-        match session.sso_binding.as_ref() {
+        match sso_binding {
             Some(binding) => {
                 let Some(provider_uuid) = id_of(&binding.provider_id) else {
                     return Ok(false);
@@ -729,7 +731,7 @@ impl PgIdentityStore {
                 if !is_enabled {
                     return Ok(false);
                 }
-                if sign_ins_ended_at.is_some_and(|ended| ended > session.created_at) {
+                if sign_ins_ended_at.is_some_and(|ended| ended > issued_at) {
                     return Ok(false);
                 }
                 Ok(true)
@@ -737,15 +739,26 @@ impl PgIdentityStore {
             // One no provider signed in counts while the resource does not require single
             // sign-on, however else it signs its users in, and while it is there.
             None => {
-                let details = <Self as IdentityStore>::find_private_resource_details(
-                    self,
-                    kind,
-                    &session.resource_id,
-                )
-                .await?;
+                let details =
+                    <Self as IdentityStore>::find_private_resource_details(self, kind, resource_id)
+                        .await?;
                 Ok(details.is_some_and(|details| details.config.allow_password_sign_in))
             }
         }
+    }
+
+    pub(super) async fn is_pg_private_session_sso_valid(
+        &self,
+        kind: PrivateResourceKind,
+        session: &PrivateSessionRecord,
+    ) -> Result<bool, AuthError> {
+        self.is_pg_private_sign_in_sso_valid(
+            kind,
+            &session.resource_id,
+            session.sso_binding.as_ref(),
+            session.created_at,
+        )
+        .await
     }
 }
 

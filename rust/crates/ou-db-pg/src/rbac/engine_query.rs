@@ -30,6 +30,17 @@ impl RbacEngine {
         self
     }
 
+    /// Attaches live server-wide product switches (`ServerProducts`, #7479).
+    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
+        self.server_products = Some(server_products);
+        self
+    }
+
+    /// Returns the attached [`ServerProducts`] switches, if configured.
+    pub fn server_products(&self) -> Option<&ServerProducts> {
+        self.server_products.as_ref()
+    }
+
     /// Converts an authorization refusal into `401 NotAuthenticated` for anonymous callers.
     pub(super) fn deny(&self, props: &InteractionProps, message: String) -> DbError {
         if props.is_anonymous() {
@@ -215,6 +226,21 @@ impl RbacEngine {
         )))
     }
 
+    /// Enforces `DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite`: a read-only
+    /// credential can never write, even for a master admin (bypassed only by `is_root`).
+    pub(crate) fn assert_credential_can_write(
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<(), DbError> {
+        if !props.is_root && props.is_read_only_credential && op.is_write() {
+            return Err(DbError::NotAuthorized(
+                "This credential has read-only access and cannot perform write operations."
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks `PublicPermission` (anonymous login gate & read-only credential write block).
     pub fn check_public_and_credential_rules(
         &self,
@@ -222,14 +248,9 @@ impl RbacEngine {
         props: &InteractionProps,
         op: DatabaseRequestType,
     ) -> Result<(), DbError> {
+        Self::assert_credential_can_write(props, op)?;
         if props.is_root || props.is_master_admin {
             return Ok(());
-        }
-        if props.is_read_only_credential && op.is_write() {
-            return Err(DbError::NotAuthorized(
-                "This credential has read-only access and cannot perform write operations."
-                    .to_string(),
-            ));
         }
         // Node's condition (PublicPermission.isRefusedAsNotSignedIn): no
         // person (no userId), and no project principal without one either:
@@ -392,6 +413,10 @@ impl RbacEngine {
         op: DatabaseRequestType,
         update_data: Option<&Map<String, Value>>,
     ) -> Result<RbacQueryResult, DbError> {
+        // Read-only credential gate applies ahead of every other check, including master admin
+        // (bypassed only by internal root).
+        Self::assert_credential_can_write(props, op)?;
+
         // Edition gate applies to master admin too (bypassed only by root).
         self.check_edition_permissions(table, props, op, update_data)?;
 
@@ -683,9 +708,17 @@ impl RbacEngine {
         // 2. UserPermission self-scope (CurrentUser)
         self.apply_current_user_scope(table, props, op, &held, &mut query)?;
 
+        let is_read_pinned_to_caller = is_held_to_caller(table, &query, props);
+
         // 3. QueryPermission (every queried column/relation, including tenant `projectId`, must be
         //    readable and unblocked; a blocked owner is refused here with `query on - projectId`)
-        self.check_query_columns_permission(table, &query, props, &held)?;
+        self.check_query_columns_permission_inner(
+            table,
+            &query,
+            props,
+            &held,
+            is_read_pinned_to_caller,
+        )?;
         // A person's contact details only in their own rows, and no relation of a relation.
         check_owner_only_columns(table, &query, raw_select, raw_sort, props)?;
         if let Some(select) = raw_select {
@@ -723,7 +756,7 @@ impl RbacEngine {
 
         // SelectPermission & per-record column withholding
         let withholding = if let Some(sel) = raw_select {
-            self.check_select_permission(table, sel, props, &held)?
+            self.check_select_permission_inner(table, sel, props, &held, is_read_pinned_to_caller)?
         } else {
             self.compute_default_owner_only_withholding(table, props)
         };
@@ -732,7 +765,7 @@ impl RbacEngine {
         // the read reaches (Node's `checkSortOnColumnsKeptToOwners` and
         // `checkSortOnColumnsKeptToLabels`).
         if let Some(sort) = raw_sort {
-            self.check_sort_permission(table, sort, props, &held)?;
+            self.check_sort_permission_inner(table, sort, props, &held, is_read_pinned_to_caller)?;
             if op == DatabaseRequestType::Read {
                 if let Some(refusal) = kept_columns::sort_refusal(table, sort, props, &held) {
                     return Err(self.deny(props, refusal));

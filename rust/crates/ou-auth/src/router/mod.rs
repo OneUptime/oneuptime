@@ -213,6 +213,15 @@ pub trait UserCreatedObserver: Send + Sync + std::fmt::Debug {
     async fn on_user_created(&self, event: CreatedUserEvent);
 }
 
+/// Optional source of the server's custom single sign-on invitation refusal
+/// message (`HelpAndSupportSettings.inviteMessage`, #10865).
+#[async_trait]
+pub trait SsoInviteMessageSource: Send + Sync + std::fmt::Debug {
+    /// Returns the server's custom invite message when configured, or `None`
+    /// to show the default refusal sentence.
+    async fn custom_invite_message(&self) -> Option<String>;
+}
+
 /// Shared state passed to all Identity Axum handlers.
 #[derive(Debug, Clone)]
 pub struct IdentityAppState {
@@ -271,6 +280,9 @@ pub struct IdentityAppState {
     /// Optional observer notified in the background whenever a new user account is created
     /// (`NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`, #14691).
     pub user_created_observer: Option<Arc<dyn UserCreatedObserver>>,
+    /// Optional source of the server's custom SSO invite refusal message
+    /// (`HelpAndSupportSettings.inviteMessage`, #10865).
+    pub sso_invite_message_source: Option<Arc<dyn SsoInviteMessageSource>>,
 }
 
 impl IdentityAppState {
@@ -302,7 +314,27 @@ impl IdentityAppState {
             instance_saml_signing_key: Arc::default(),
             failed_sign_ins: None,
             user_created_observer: None,
+            sso_invite_message_source: None,
         })
+    }
+
+    /// The same state, reading the server's custom SSO invite refusal message
+    /// from `source` (`HelpAndSupportSettings.inviteMessage`, #10865).
+    pub fn with_sso_invite_message_source(
+        mut self,
+        source: Arc<dyn SsoInviteMessageSource>,
+    ) -> Self {
+        self.sso_invite_message_source = Some(source);
+        self
+    }
+
+    /// Returns the normalized custom SSO invite message when configured, or
+    /// `None` when unset or blank.
+    pub(crate) async fn custom_sso_invite_message(&self) -> Option<String> {
+        let source = self.sso_invite_message_source.as_ref()?;
+        let raw = source.custom_invite_message().await?;
+        let normalized = message_page::normalize_invite_message(&raw);
+        (!normalized.is_empty()).then_some(normalized)
     }
 
     /// The same state, notifying `observer` in the background whenever a new user account is created.

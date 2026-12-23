@@ -17,7 +17,10 @@ use ou_db_pg::server_products::{
     ServerProducts, ServerProductsOff, ServerProductsPreset, ServerProductsSettings,
     OFF_PRODUCTS_CACHE_TTL_MS, PRODUCT_RECORD_TABLES, TELEMETRY_INGESTION_PRODUCTS,
 };
-use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, DbError, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
+    UpdateBy,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -27,6 +30,7 @@ use std::io;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tracing::subscriber::DefaultGuard;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -593,5 +597,180 @@ async fn the_environment_is_read_as_nodes_environment_config_reads_it() -> TestR
     assert_eq!(products.off().await, ServerProductsOff::new());
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].message.contains("DISABLE_TELEMETRY_INGESTION"));
+    Ok(())
+}
+
+/// `A4-T8-01`: `PgService::with_server_products` refuses non-root create, update, delete, and
+/// `move_in_list` on switched-off product tables (even for `is_master_admin`), while permitting
+/// reads and `is_root` writes.
+#[tokio::test]
+async fn pg_service_enforces_product_write_refusal_on_switched_off_tables() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    save(&pool, Some(json!({ "off": ["monitors", "incidents"] }))).await?;
+
+    let state_table = find_table("IncidentState").ok_or("IncidentState")?;
+    let products = ServerProducts::new(service(&pool), "", false);
+    let gated = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    )
+    .with_server_products(products);
+
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ($1, 'ProdGate', $2, 1, NOW(), NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("prodgate-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // Seed two IncidentStates via root (root bypasses ProductWriteRefusal).
+    let root = InteractionProps::root();
+    let state1 = gated
+        .create(
+            state_table,
+            json!({
+                "projectId": project_id,
+                "name": "Investigating",
+                "color": "#ff0000",
+                "order": 1
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let state1_id: Uuid = state1.record["_id"].as_str().ok_or("state1 _id")?.parse()?;
+    let state2 = gated
+        .create(
+            state_table,
+            json!({
+                "projectId": project_id,
+                "name": "Identified",
+                "color": "#ffaa00",
+                "order": 2
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let state2_id: Uuid = state2.record["_id"].as_str().ok_or("state2 _id")?.parse()?;
+
+    let master_admin = InteractionProps {
+        is_master_admin: true,
+        tenant_id: Some(project_id.to_string()),
+        ..InteractionProps::default()
+    };
+
+    // Reads still succeed when product is off.
+    let found = gated
+        .find_by(
+            state_table,
+            json!({ "projectId": project_id })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            None,
+            None,
+            0,
+            10,
+            &master_admin,
+            false,
+        )
+        .await?;
+    assert_eq!(found.rows.len(), 2);
+
+    let expected_msg = product_off_message(OffProduct {
+        product: ProductKey::Incidents,
+        reason: ServerProductOffReason::SwitchedOff,
+    });
+
+    // Create refused even for master admin.
+    let create_err = gated
+        .create(
+            state_table,
+            json!({
+                "projectId": project_id,
+                "name": "Resolved",
+                "color": "#00ff00",
+                "order": 3
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &master_admin,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected create refusal")?;
+    assert!(
+        matches!(create_err, DbError::Forbidden(_)),
+        "{create_err:?}"
+    );
+    assert_eq!(create_err.to_string(), expected_msg);
+
+    // Update refused even for master admin.
+    let update_err = gated
+        .update_by(
+            state_table,
+            UpdateBy::new(
+                json!({ "_id": state1_id })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                json!({ "name": "Changed" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                master_admin.clone(),
+            ),
+        )
+        .await
+        .err()
+        .ok_or("expected update refusal")?;
+    assert!(
+        matches!(update_err, DbError::Forbidden(_)),
+        "{update_err:?}"
+    );
+    assert_eq!(update_err.to_string(), expected_msg);
+
+    // move_in_list refused even for master admin.
+    let move_err = gated
+        .move_in_list(state_table, state2_id, state1_id, &master_admin)
+        .await
+        .err()
+        .ok_or("expected move_in_list refusal")?;
+    assert!(matches!(move_err, DbError::Forbidden(_)), "{move_err:?}");
+    assert_eq!(move_err.to_string(), expected_msg);
+
+    // Delete refused even for master admin.
+    let delete_err = gated
+        .delete_by(
+            state_table,
+            DeleteBy::new(
+                json!({ "_id": state1_id })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                master_admin.clone(),
+            ),
+        )
+        .await
+        .err()
+        .ok_or("expected delete refusal")?;
+    assert!(
+        matches!(delete_err, DbError::Forbidden(_)),
+        "{delete_err:?}"
+    );
+    assert_eq!(delete_err.to_string(), expected_msg);
+
     Ok(())
 }

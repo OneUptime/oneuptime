@@ -3454,3 +3454,322 @@ fn engine_columns_write_covers_composite_filters_nested_selects_withholding_and_
 
     Ok(())
 }
+
+/// Regression tests for Audit Round 4 RBAC findings in `ou-db-pg`:
+/// - `A4-T1-02`: Depth-2 relation filter RBAC bypass on scalar, null, array, operator, and nested values
+/// - `A4-T1-03`: Withholding `CREDENTIAL_SETTINGS` non-label columns from `UserType::Workflow` through relations
+/// - `A4-T1-09`: Preserving `CurrentUser` permission on non-`User` related columns when outer query is pinned
+/// - `A4-T8-12`: Enforcing `is_read_only_credential` ahead of `is_master_admin`
+/// - `A4-T1-01`: Stripping `User` account dates in `without_unreadable_columns` through relations
+#[test]
+fn audit4_rbac_regressions_depth2_workflow_current_user_readonly_and_user_dates(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+
+    // --- A4-T1-02: Depth-2 relation filter RBAC across ALL value shapes ---
+    let ai_agent_owner_team = find_table("AIAgentOwnerTeam").ok_or("AIAgentOwnerTeam")?;
+    let team_and_agent_reader = user_with_perms(
+        P1,
+        vec![
+            UserPermission::allow("ReadAIAgentOwnerTeam"),
+            UserPermission::allow("ReadProjectAIAgent"),
+        ],
+    );
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let restricted_values = [
+        ("bare uuid", json!(U1)),
+        ("null", Value::Null),
+        ("array", json!([U1])),
+        ("operator", json!({ "_type": "EqualTo", "value": U1 })),
+        ("is_null_op", json!({ "_type": "IsNull" })),
+        ("nested_obj", json!({ "_id": U1 })),
+    ];
+    for (shape, val) in restricted_values {
+        let query = object(json!({
+            "aiAgent": { "createdByUser": val }
+        }));
+        let err = rbac
+            .check_query_permissions(
+                ai_agent_owner_team,
+                &query,
+                None,
+                None,
+                &team_and_agent_reader,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or_else(|| {
+                format!("depth-2 restricted relation must be refused for shape {shape}")
+            })?;
+        assert!(matches!(err, DbError::NotAuthorized(_)), "{shape}: {err:?}");
+        // ProjectOwner holds the inner relation permission and is allowed.
+        rbac.check_query_permissions(
+            ai_agent_owner_team,
+            &query,
+            None,
+            None,
+            &owner,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+    }
+
+    // --- A4-T1-03: Withhold CREDENTIAL_SETTINGS non-label columns from UserType::Workflow ---
+    let status_page = find_table("StatusPage").ok_or("StatusPage")?;
+    let mut workflow_owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    workflow_owner.user_type = UserType::Workflow;
+
+    // Non-label column (`hostname`) on `ProjectSMTPConfig` through `StatusPage.smtpConfig` refused for Workflow
+    for (label, sel, qry, srt) in [
+        (
+            "select",
+            Some(object(json!({ "smtpConfig": { "hostname": true } }))),
+            object(json!({})),
+            None,
+        ),
+        (
+            "filter",
+            None,
+            object(json!({ "smtpConfig": { "hostname": "smtp.example.com" } })),
+            None,
+        ),
+        (
+            "sort",
+            None,
+            object(json!({})),
+            Some(object(json!({ "smtpConfig": { "hostname": "ASC" } }))),
+        ),
+    ] {
+        let err = rbac
+            .check_query_permissions(
+                status_page,
+                &qry,
+                sel.as_ref(),
+                srt.as_ref(),
+                &workflow_owner,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or_else(|| {
+                format!("Workflow {label} on CREDENTIAL_SETTINGS non-label must fail")
+            })?;
+        if label == "select" {
+            assert!(matches!(err, DbError::BadData(_)), "{label}: {err:?}");
+        } else {
+            assert!(matches!(err, DbError::NotAuthorized(_)), "{label}: {err:?}");
+        }
+    }
+    // Label column (`name`) on `ProjectSMTPConfig` remains readable for Workflow
+    rbac.check_query_permissions(
+        status_page,
+        &object(json!({})),
+        Some(&object(
+            json!({ "smtpConfig": { "_id": true, "name": true } }),
+        )),
+        None,
+        &workflow_owner,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    // `without_unreadable_columns` strips `hostname` for Workflow while keeping `name`
+    let pruned = rbac.without_unreadable_columns(
+        status_page,
+        &object(
+            json!({ "_id": true, "smtpConfig": { "_id": true, "name": true, "hostname": true } }),
+        ),
+        &workflow_owner,
+    );
+    let smtp_sel = pruned
+        .get("smtpConfig")
+        .and_then(Value::as_object)
+        .ok_or("smtpConfig select")?;
+    assert!(smtp_sel.contains_key("name"));
+    assert!(!smtp_sel.contains_key("hostname"));
+    // Non-workflow ProjectOwner can still filter and sort on `hostname` through `smtpConfig`
+    rbac.check_query_permissions(
+        status_page,
+        &object(json!({ "smtpConfig": { "hostname": "smtp.example.com" } })),
+        None,
+        Some(&object(json!({ "smtpConfig": { "hostname": "ASC" } }))),
+        &owner,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+
+    // --- A4-T1-09: Preserve CurrentUser on non-User related columns when outer query is pinned ---
+    // ProjectOwner can read every user's UserNotificationRule (so `apply_current_user_scope` does
+    // NOT auto-pin the query): unpinned reads MUST strip `CurrentUser` on `userEmail`, while a
+    // query explicitly pinned to `userId = U1` MUST preserve `CurrentUser` on non-User `userEmail`
+    // (and STILL strip it on `User`).
+    let notif_rule = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+    let caller_props = InteractionProps {
+        user_id: Some(U1.to_string()),
+        tenant_id: Some(P1.to_string()),
+        user_type: UserType::User,
+        user_global_access_permission: Some(UserGlobalAccessPermission {
+            project_ids: vec![P1.to_string()],
+            global_permissions: vec!["User".to_string(), "CurrentUser".to_string()],
+        }),
+        user_tenant_access_permission: {
+            let mut m = HashMap::new();
+            m.insert(
+                P1.to_string(),
+                UserTenantAccessPermission {
+                    permissions: vec![UserPermission::allow("ProjectOwner")],
+                    ..UserTenantAccessPermission::default()
+                },
+            );
+            m
+        },
+        ..InteractionProps::default()
+    };
+    // Outer query pinned to caller's userId -> CurrentUser preserved on non-User `userEmail`,
+    // so filtering and sorting on CurrentUser-only `isVerified` succeeds!
+    rbac.check_query_permissions(
+        notif_rule,
+        &object(json!({ "userId": U1, "userEmail": { "isVerified": true } })),
+        None,
+        Some(&object(json!({ "userEmail": { "isVerified": "ASC" } }))),
+        &caller_props,
+        DatabaseRequestType::Read,
+        None,
+    )?;
+    // Outer query NOT pinned to caller -> CurrentUser stripped on `userEmail`, so `isVerified` is refused.
+    let unpinned_err = rbac
+        .check_query_permissions(
+            notif_rule,
+            &object(json!({ "userEmail": { "isVerified": true } })),
+            None,
+            None,
+            &caller_props,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("unpinned filter on CurrentUser-only related column must fail")?;
+    assert!(
+        matches!(unpinned_err, DbError::NotAuthorized(_)),
+        "{unpinned_err:?}"
+    );
+    let unpinned_sort_err = rbac
+        .check_query_permissions(
+            notif_rule,
+            &object(json!({})),
+            None,
+            Some(&object(json!({ "userEmail": { "isVerified": "ASC" } }))),
+            &caller_props,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or("unpinned sort on CurrentUser-only related column must fail")?;
+    assert!(
+        matches!(unpinned_sort_err, DbError::NotAuthorized(_)),
+        "{unpinned_sort_err:?}"
+    );
+    // On `User` itself, `CurrentUser` is STILL stripped even when outer query IS pinned to caller
+    // (`User.companyName` is CurrentUser-only and never queryable/sortable through a relation).
+    let user_rel_err = rbac
+        .check_query_permissions(
+            notif_rule,
+            &object(json!({ "userId": U1, "user": { "companyName": "Acme" } })),
+            None,
+            None,
+            &caller_props,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .err()
+        .ok_or(
+            "CurrentUser-only User column through relation must stay refused even when pinned",
+        )?;
+    assert!(
+        matches!(user_rel_err, DbError::NotAuthorized(_)),
+        "{user_rel_err:?}"
+    );
+
+    // --- A4-T8-12: is_read_only_credential enforced ahead of is_master_admin ---
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let ro_master = InteractionProps {
+        is_master_admin: true,
+        is_read_only_credential: true,
+        ..InteractionProps::default()
+    };
+    let ro_root = InteractionProps {
+        is_root: true,
+        is_read_only_credential: true,
+        ..InteractionProps::default()
+    };
+    // Reads allowed
+    rbac.check_public_and_credential_rules(monitor, &ro_master, DatabaseRequestType::Read)?;
+    // Writes refused even for is_master_admin
+    for op in [
+        DatabaseRequestType::Create,
+        DatabaseRequestType::Update,
+        DatabaseRequestType::Delete,
+    ] {
+        let err = rbac
+            .check_public_and_credential_rules(monitor, &ro_master, op)
+            .err()
+            .ok_or("read-only master admin write must fail")?;
+        assert!(matches!(err, DbError::NotAuthorized(_)), "{op:?}: {err:?}");
+    }
+    let create_err = rbac
+        .check_create_permission(
+            monitor,
+            &object(json!({ "name": "x" })),
+            &ro_master,
+            Vec::new(),
+        )
+        .err()
+        .ok_or("read-only master admin create must fail")?;
+    assert!(matches!(create_err, DbError::NotAuthorized(_)));
+    let update_err = rbac
+        .check_query_permissions(
+            monitor,
+            &object(json!({})),
+            None,
+            None,
+            &ro_master,
+            DatabaseRequestType::Update,
+            None,
+        )
+        .err()
+        .ok_or("read-only master admin update must fail")?;
+    assert!(matches!(update_err, DbError::NotAuthorized(_)));
+    // Root still bypasses
+    rbac.check_public_and_credential_rules(monitor, &ro_root, DatabaseRequestType::Create)?;
+
+    // --- A4-T1-01: without_unreadable_columns strips User account dates through relation ---
+    let team_member = find_table("TeamMember").ok_or("TeamMember")?;
+    let pruned_tm = rbac.without_unreadable_columns(
+        team_member,
+        &object(json!({
+            "_id": true,
+            "user": {
+                "_id": true,
+                "name": true,
+                "createdAt": true,
+                "updatedAt": true,
+                "deletedAt": true,
+                "version": true
+            }
+        })),
+        &owner,
+    );
+    let user_sel = pruned_tm
+        .get("user")
+        .and_then(Value::as_object)
+        .ok_or("user select")?;
+    assert!(user_sel.contains_key("name"));
+    for date_col in ["createdAt", "updatedAt", "deletedAt", "version"] {
+        assert!(
+            !user_sel.contains_key(date_col),
+            "{date_col} must be stripped from related User select"
+        );
+    }
+
+    Ok(())
+}

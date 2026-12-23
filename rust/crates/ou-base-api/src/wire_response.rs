@@ -123,9 +123,15 @@ fn wire_kind_for(table_name: &str, col: &PgColumnDescriptor) -> Option<WireKind>
         return None;
     }
 
-    // Columns whose `@TableColumn({ type })` is `Number` or `SmallPositiveNumber`,
+    // Columns whose `@TableColumn({ type })` is `Number`, `SmallPositiveNumber`, or `ShortText`,
     // but whose model property uses a typed `DatabaseProperty` class on the wire.
     match (table_name, col.name) {
+        ("GlobalConfig", "smtpHost") | ("ProjectSMTPConfig", "hostname") => {
+            return Some(WireKind::String("Hostname"));
+        }
+        ("PromoCode", "userEmail") => {
+            return Some(WireKind::String("Email"));
+        }
         ("GlobalConfig", "smtpPort") | ("ProjectSMTPConfig", "port") => {
             return Some(WireKind::Number("Port"));
         }
@@ -167,6 +173,7 @@ fn is_plain_string_column(table_name: &str, column_name: &str) -> bool {
             "DeletedProject",
             "projectDeletedByUserName" | "projectCreatedByUserName"
         ) | ("ExternalMcpServer", "url" | "oauthTokenUrl")
+            | ("GlobalConfig", "smtpTokenUrl")
             | ("LlmProvider", "baseUrl")
             | (
                 "MarketplaceSubscription",
@@ -174,6 +181,7 @@ fn is_plain_string_column(table_name: &str, column_name: &str) -> bool {
             )
             | ("OpenSourceDeployment", "email" | "companyPhoneNumber")
             | ("ProjectSCIMLog", "affectedUserEmail")
+            | ("ProjectSMTPConfig", "tokenUrl")
             | ("StatusPageSCIMLog", "affectedUserEmail")
             | ("User", "newUnverifiedTemporaryEmail")
             | ("VercelMarketplaceInstallation", "contactEmail")
@@ -449,6 +457,59 @@ mod tests {
                     let _ = wire_kind_for(t.table_name, col);
                 }
             }
+        }
+    }
+
+    /// `A4-T1-05`: `GlobalConfig`, `ProjectSMTPConfig`, and `PromoCode` typed wrapping parity.
+    #[test]
+    fn encodes_global_config_project_smtp_config_and_promo_code_wire_kinds() {
+        if let Some(global_cfg) = find_pg_table("GlobalConfig") {
+            let encoded = encode_row_for_wire(
+                global_cfg,
+                row_of(json!({
+                    "smtpHost": "smtp.example.com",
+                    "smtpTokenUrl": "https://login.microsoftonline.com/tenant/oauth2/v2.0/token"
+                })),
+            );
+            assert_eq!(
+                encoded["smtpHost"],
+                json!({ "_type": "Hostname", "value": "smtp.example.com" })
+            );
+            assert_eq!(
+                encoded["smtpTokenUrl"],
+                json!("https://login.microsoftonline.com/tenant/oauth2/v2.0/token")
+            );
+        }
+
+        if let Some(project_smtp) = find_pg_table("ProjectSMTPConfig") {
+            let encoded = encode_row_for_wire(
+                project_smtp,
+                row_of(json!({
+                    "hostname": "mail.example.org",
+                    "tokenUrl": "https://oauth2.googleapis.com/token"
+                })),
+            );
+            assert_eq!(
+                encoded["hostname"],
+                json!({ "_type": "Hostname", "value": "mail.example.org" })
+            );
+            assert_eq!(
+                encoded["tokenUrl"],
+                json!("https://oauth2.googleapis.com/token")
+            );
+        }
+
+        if let Some(promo_code) = find_pg_table("PromoCode") {
+            let encoded = encode_row_for_wire(
+                promo_code,
+                row_of(json!({
+                    "userEmail": "founder@example.com"
+                })),
+            );
+            assert_eq!(
+                encoded["userEmail"],
+                json!({ "_type": "Email", "value": "founder@example.com" })
+            );
         }
     }
 }

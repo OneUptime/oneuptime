@@ -489,7 +489,10 @@ impl FrontendHost {
             }
             FormDomainPageAnswer::Page => {}
         }
-        let page = self.site(Frontend::Accounts)?.form_page.as_ref()?;
+        let branding = self.feeds.branding.current_branding().await;
+        let page = self
+            .site(Frontend::Accounts)?
+            .form_page_for_branding(branding.as_ref())?;
         let client_ip = self.public_pages.client_ip.resolve(request, peer);
         let form_name = self
             .public_pages
@@ -498,7 +501,7 @@ impl FrontendHost {
             .await;
         let title = form_domain_page_title(hostname, form_name.as_deref());
         let mut response = self
-            .render(page, |slot, html| {
+            .render_with_env_and_branding(false, page, branding.as_ref(), |slot, html| {
                 if slot == Slot::FormDomainPageTitle {
                     write_escaped(html, &title);
                 }

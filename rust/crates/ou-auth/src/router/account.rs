@@ -199,19 +199,33 @@ pub(super) async fn handle_signup(
             state.store.update_user(&read, &unclaimed).await?;
             let saved = unclaimed;
             if account.profile.has_values() {
-                let _ = state
+                state
                     .store
                     .update_user_signup_profile(&saved.id, &account.profile)
-                    .await;
+                    .await?;
             }
-            let _ = state.store.revoke_all_sessions(&saved.id).await;
+            state.store.revoke_all_sessions(&saved.id).await?;
             if let Some(project_id) = invitation_project_id {
-                let _ = state
+                if let Err(error) = state
                     .store
                     .accept_project_invitations_for_user(project_id, &saved.id)
-                    .await;
+                    .await
+                {
+                    tracing::error!(
+                        user_id = %saved.id,
+                        %project_id,
+                        %error,
+                        "Failed to accept project invitations for claimed account."
+                    );
+                }
             }
-            let _ = state.store.on_email_verified(&saved.id).await;
+            if let Err(error) = state.store.on_email_verified(&saved.id).await {
+                tracing::error!(
+                    user_id = %saved.id,
+                    %error,
+                    "Failed to run email-verified hook for claimed account."
+                );
+            }
             let device = extract_device_info(&headers, Some(&body));
             return sign_up_answer(&state, &saved, &headers, &meta, device).await;
         }

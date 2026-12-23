@@ -58,6 +58,8 @@ pub(super) struct MemState {
     pub(super) is_session_revocation_down: bool,
     pub(super) is_account_store_down: bool,
     pub(super) is_backup_code_store_down: bool,
+    pub(super) is_signup_profile_store_down: bool,
+    pub(super) is_invitation_accept_down: bool,
 }
 
 /// Saves `user` as a new account, with the visitor attribution its sign-up
@@ -115,26 +117,27 @@ impl InMemoryIdentityStore {
             .insert(provider_id.to_string(), ended_at);
     }
 
-    pub(super) fn is_private_session_sso_valid(
+    pub(super) fn is_private_sign_in_sso_valid_inner(
         inner: &MemState,
-        session: &PrivateSessionRecord,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        sso_binding: Option<&PrivateSsoBinding>,
+        issued_at: DateTime<Utc>,
     ) -> bool {
-        match session.sso_binding.as_ref() {
+        match sso_binding {
             Some(binding) => {
                 let enabled = match binding.method {
                     PrivateSsoMethod::Saml => inner
                         .saml_providers
                         .get(&binding.provider_id)
                         .is_some_and(|p| {
-                            p.is_enabled
-                                && p.owner_id.as_deref() == Some(session.resource_id.as_str())
+                            p.is_enabled && p.owner_id.as_deref() == Some(resource_id)
                         }),
                     PrivateSsoMethod::Oidc => inner
                         .oidc_providers
                         .get(&binding.provider_id)
                         .is_some_and(|p| {
-                            p.is_enabled
-                                && p.owner_id.as_deref() == Some(session.resource_id.as_str())
+                            p.is_enabled && p.owner_id.as_deref() == Some(resource_id)
                         }),
                 };
                 if !enabled {
@@ -142,7 +145,7 @@ impl InMemoryIdentityStore {
                 }
                 if let Some(&ended_at) = inner.provider_sign_ins_ended_at.get(&binding.provider_id)
                 {
-                    if ended_at > session.created_at {
+                    if ended_at > issued_at {
                         return false;
                     }
                 }
@@ -151,7 +154,7 @@ impl InMemoryIdentityStore {
             None => {
                 if let Some(details) = inner
                     .private_resources
-                    .get(&(session.kind, session.resource_id.clone()))
+                    .get(&(kind, resource_id.to_string()))
                 {
                     if !details.config.allow_password_sign_in {
                         return false;
@@ -160,6 +163,19 @@ impl InMemoryIdentityStore {
                 true
             }
         }
+    }
+
+    pub(super) fn is_private_session_sso_valid(
+        inner: &MemState,
+        session: &PrivateSessionRecord,
+    ) -> bool {
+        Self::is_private_sign_in_sso_valid_inner(
+            inner,
+            session.kind,
+            &session.resource_id,
+            session.sso_binding.as_ref(),
+            session.created_at,
+        )
     }
 
     /// Updates global auth settings.
@@ -336,6 +352,16 @@ impl InMemoryIdentityStore {
     /// (for tests of what is answered without the count).
     pub fn simulate_backup_code_outage(&self, is_down: bool) {
         self.inner.write().is_backup_code_store_down = is_down;
+    }
+
+    /// Makes saving an account's sign-up profile fail until turned off again.
+    pub fn simulate_signup_profile_outage(&self, is_down: bool) {
+        self.inner.write().is_signup_profile_store_down = is_down;
+    }
+
+    /// Makes accepting pending project invitations fail until turned off again.
+    pub fn simulate_invitation_accept_outage(&self, is_down: bool) {
+        self.inner.write().is_invitation_accept_down = is_down;
     }
 
     /// Removes an account and nothing else that names it (for tests of

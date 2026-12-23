@@ -253,7 +253,10 @@ fn is_credential_setting(table: &PgTableDescriptor) -> bool {
 /// Whether `props` is a workflow's step and `table` a setting that holds credentials (Node's
 /// `isReadWithheldFromWorkflow`): whoever may edit a workflow decides what its steps name, so no
 /// step is lent the read of one.
-fn is_withheld_from_workflow(table: &PgTableDescriptor, props: &InteractionProps) -> bool {
+pub(crate) fn is_withheld_from_workflow(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+) -> bool {
     props.user_type == UserType::Workflow && is_credential_setting(table)
 }
 

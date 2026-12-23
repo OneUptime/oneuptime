@@ -796,7 +796,27 @@ fn sort_value_sql(
     let join_column = rel.join_column.ok_or_else(unknown)?;
     let target = relation_target(rel)?;
     let sub = binder.next_alias("srt");
-    let value = sort_value_sql(target, &sub, rest, column, props, binder)?;
+    let value = if rest.is_empty()
+        && target.table_name == crate::pending_invitee_profiles::USER_TABLE_NAME
+        && crate::pending_invitee_profiles::COLUMNS_ORDERED_AS_SHOWN.contains(&column)
+        && !crate::pending_invitee_profiles::sees_every_profile(props)
+    {
+        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, None, None) {
+            let preferred_project_id =
+                crate::pending_invitee_profiles::reader_project_id(props, None, None);
+            crate::pending_invitee_profiles::ordered_value_sql(
+                &sub,
+                column,
+                reader,
+                preferred_project_id,
+                binder,
+            )?
+        } else {
+            sort_value_sql(target, &sub, rest, column, props, binder)?
+        }
+    } else {
+        sort_value_sql(target, &sub, rest, column, props, binder)?
+    };
     let mut conditions = vec![format!(
         "{sub}.\"_id\" = {alias}.{}",
         quote_ident(join_column)?
@@ -3435,6 +3455,99 @@ mod tests {
             "{}",
             inv_compiled.sql
         );
+        Ok(())
+    }
+
+    /// `A4-T1-06`: `MultiSearch` resolves `@VirtualColumn` SQL expressions instead of emitting raw
+    /// physical column references.
+    #[test]
+    fn multi_search_resolves_virtual_column_sql_expressions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let inv = find_pg_table("InventoryItem").ok_or("InventoryItem")?;
+        let props = InteractionProps::root();
+        let mut binder = ParamBinder::new();
+        let sql = compile_branches_where(
+            inv,
+            "t0",
+            &[branch(json!({
+                "search": {
+                    "_type": "MultiSearch",
+                    "value": "dc-west",
+                    "fields": ["entityType", "placementDatacenter"]
+                }
+            }))],
+            &props,
+            false,
+            &mut binder,
+        )?;
+        assert!(
+            sql.contains("CAST(t0.\"entityType\" AS TEXT) ILIKE"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("vcenter.datacenter.name"),
+            "virtual column SQL expression must be expanded inside MultiSearch: {sql}"
+        );
+        assert!(
+            !sql.contains("t0.\"placementDatacenter\""),
+            "raw physical reference to virtual column must never be emitted: {sql}"
+        );
+        Ok(())
+    }
+
+    /// `A4-T1-07`: `parse_timestamp` / timestamp binding accepts `datetime-local`, offset-less ISO,
+    /// space-separated timestamps (with and without offset), date-only, and RFC3339, interpreting
+    /// offset-less values as UTC while rejecting malformed strings.
+    #[test]
+    fn timestamp_binding_accepts_datetime_local_offsetless_iso_and_space_formats(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let props = InteractionProps::root();
+        let cases = [
+            ("2026-06-15T14:30", "2026-06-15T14:30:00+00:00"),
+            ("2026-06-15T14:30:45", "2026-06-15T14:30:45+00:00"),
+            ("2026-06-15T14:30:45.123", "2026-06-15T14:30:45.123+00:00"),
+            ("2026-06-15 14:30", "2026-06-15T14:30:00+00:00"),
+            ("2026-06-15 14:30:45.5", "2026-06-15T14:30:45.500+00:00"),
+            ("2026-06-15 16:30:45+02:00", "2026-06-15T14:30:45+00:00"),
+            ("2026-06-15 16:30+02:00", "2026-06-15T14:30:00+00:00"),
+            ("2026-06-15T14:30:00Z", "2026-06-15T14:30:00+00:00"),
+            ("2026-06-15", "2026-06-15T00:00:00+00:00"),
+        ];
+        for (input, expected_rfc3339) in cases {
+            let mut binder = ParamBinder::new();
+            let _sql = compile_branches_where(
+                incident,
+                "t0",
+                &[branch(json!({ "createdAt": input }))],
+                &props,
+                false,
+                &mut binder,
+            )?;
+            let params = binder.into_params();
+            let bound = params
+                .iter()
+                .find_map(|p| match p {
+                    SqlParam::Timestamp(dt) => Some(*dt),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("expected Timestamp param for {input}"))?;
+            let expected =
+                chrono::DateTime::parse_from_rfc3339(expected_rfc3339)?.with_timezone(&chrono::Utc);
+            assert_eq!(bound, expected, "input={input}");
+        }
+
+        // Malformed timestamp string must still be rejected.
+        let mut bad_binder = ParamBinder::new();
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({ "createdAt": "not-a-timestamp" }))],
+            &props,
+            false,
+            &mut bad_binder,
+        )
+        .is_err());
         Ok(())
     }
 }

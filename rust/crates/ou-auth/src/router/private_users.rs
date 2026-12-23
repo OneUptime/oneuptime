@@ -47,6 +47,7 @@ pub(super) async fn issue_private_sso_login_code_redirect(
     let payload = json!({
         "userId": user.id,
         "ssoBinding": sso_binding,
+        "issuedAt": Utc::now().to_rfc3339(),
     })
     .to_string();
     state
@@ -135,13 +136,21 @@ pub(super) async fn sign_in_resource(
     let client_ip = meta.client_ip.as_deref();
     if !ip_allowlist_allows(&details.ip_allowlist, client_ip) {
         return Err(AuthError::Forbidden(match (kind, client_ip) {
+            (PrivateResourceKind::StatusPage, Some(ip)) => {
+                format!("Your IP address {ip} is blocked from accessing this status page.")
+            }
+            (PrivateResourceKind::StatusPage, None) => {
+                "Unable to verify IP address for status page access.".to_string()
+            }
             (PrivateResourceKind::Dashboard, Some(ip)) => {
                 format!("Your IP address {ip} is blocked from accessing this dashboard.")
             }
             (PrivateResourceKind::Dashboard, None) => {
                 "Unable to verify IP address for dashboard access.".to_string()
             }
-            _ => "This form can only be opened from an allowed network.".to_string(),
+            (PrivateResourceKind::Form, _) => {
+                "This form can only be opened from an allowed network.".to_string()
+            }
         }));
     }
     if !details.config.require_sign_in || details.has_master_password {
@@ -941,24 +950,47 @@ pub(super) async fn private_exchange_code_common(
         .ok_or_else(|| {
             AuthError::BadData("This sign-in link is not valid or has expired.".to_string())
         })?;
-    let (user_id, sso_binding) = if let Ok(parsed) = serde_json::from_str::<Value>(&stored_payload)
-    {
-        if let Some(uid) = parsed.get("userId").and_then(Value::as_str) {
-            let binding = parsed
-                .get("ssoBinding")
-                .and_then(|value| serde_json::from_value::<PrivateSsoBinding>(value.clone()).ok());
-            (uid.to_string(), binding)
+    let (user_id, sso_binding, issued_at) =
+        if let Ok(parsed) = serde_json::from_str::<Value>(&stored_payload) {
+            if let Some(uid) = parsed.get("userId").and_then(Value::as_str) {
+                let binding = parsed.get("ssoBinding").and_then(|value| {
+                    serde_json::from_value::<PrivateSsoBinding>(value.clone()).ok()
+                });
+                let issued_at = parsed
+                    .get("issuedAt")
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(Utc::now);
+                (uid.to_string(), binding, issued_at)
+            } else {
+                (stored_payload, None, Utc::now())
+            }
         } else {
-            (stored_payload, None)
-        }
-    } else {
-        (stored_payload, None)
-    };
+            (stored_payload, None, Utc::now())
+        };
     let user = state
         .store
         .find_private_user_by_id(kind, &user_id)
         .await?
         .ok_or_else(|| AuthError::NotFound("Private user not found.".to_string()))?;
+    if user.resource_id != resource_id {
+        return Err(AuthError::BadData(
+            "Sign-in code is invalid or expired.".to_string(),
+        ));
+    }
+    // Verify the SSO provider that issued the login code is still enabled and has
+    // not ended sign-ins, and that non-SSO codes are refused on SSO-required resources
+    // (`StatusPageAuthentication.ts:399-445`).
+    if !state
+        .store
+        .is_private_sign_in_sso_valid(kind, resource_id, sso_binding.as_ref(), issued_at)
+        .await?
+    {
+        return Err(AuthError::BadData(
+            "Sign-in code is invalid or expired.".to_string(),
+        ));
+    }
     issue_private_session_response(
         state,
         kind,

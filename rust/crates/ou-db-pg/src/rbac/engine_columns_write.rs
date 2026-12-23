@@ -12,6 +12,24 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
     ) -> Result<(), DbError> {
+        let is_read_pinned_to_caller = is_held_to_caller(table, query, props);
+        self.check_query_columns_permission_inner(
+            table,
+            query,
+            props,
+            held,
+            is_read_pinned_to_caller,
+        )
+    }
+
+    pub(super) fn check_query_columns_permission_inner(
+        &self,
+        table: &PgTableDescriptor,
+        query: &Map<String, Value>,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+        is_read_pinned_to_caller: bool,
+    ) -> Result<(), DbError> {
         let retired = sanitize_retired_query(table, query);
 
         for (key, val) in &retired.query {
@@ -36,7 +54,13 @@ impl RbacEngine {
                         if let Some(groups) = val.get("groups").and_then(Value::as_array) {
                             for g in groups {
                                 if let Some(gmap) = g.as_object() {
-                                    self.check_query_columns_permission(table, gmap, props, held)?;
+                                    self.check_query_columns_permission_inner(
+                                        table,
+                                        gmap,
+                                        props,
+                                        held,
+                                        is_read_pinned_to_caller,
+                                    )?;
                                 }
                             }
                         }
@@ -108,6 +132,7 @@ impl RbacEngine {
                             nested,
                             props,
                             held,
+                            is_read_pinned_to_caller,
                         )?;
                     }
                 }
@@ -166,7 +191,7 @@ impl RbacEngine {
                 let Some(col) = find_column(owner_table, column) else {
                     continue;
                 };
-                if !self.can_read_related_column(owner_table, col, held) {
+                if !self.can_read_related_column(owner_table, col, held, props, false) {
                     let why = self.none_read_reason_sentence(owner_table, held);
                     let perms = Self::related_column_filter_permissions(owner_table, col);
                     return Err(self.deny(
@@ -187,6 +212,7 @@ impl RbacEngine {
 
     /// Node's `QueryPermission.checkRelationFilterPermission`: validates filter keys inside a
     /// nested relation predicate (`{ rel: { innerKey: ... } }`) using `RelationReadersUtil`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_relation_filter_columns(
         &self,
         _outer: &PgTableDescriptor,
@@ -195,10 +221,16 @@ impl RbacEngine {
         nested: &Map<String, Value>,
         props: &InteractionProps,
         held: &HeldPermissions,
+        is_read_pinned_to_caller: bool,
     ) -> Result<(), DbError> {
         let retired = sanitize_retired_query(target, nested);
         for (inner_key, inner_val) in &retired.query {
             if let Some(col) = find_column(target, inner_key) {
+                if let Some(refusal) =
+                    kept_columns::kept_to_owners_column_refusal(target, col, props, held)
+                {
+                    return Err(self.deny(props, refusal));
+                }
                 if col.secret || col.hashed || col.encrypted || col.shown_once {
                     return Err(self.deny(
                         props,
@@ -208,13 +240,17 @@ impl RbacEngine {
                         ),
                     ));
                 }
+                pending_invitee_profiles::assert_may_read_through_relation(
+                    target, col.name, props,
+                )?;
                 if is_excluded_for_read_with_props(col.name, props) {
                     continue;
                 }
                 if is_read_by_every_reader_of_relation(col) {
                     continue;
                 }
-                if !self.can_read_related_column(target, col, held) {
+                if !self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
+                {
                     let why = self.none_read_reason_sentence(target, held);
                     let perms = Self::related_column_filter_permissions(target, col);
                     return Err(self.deny(
@@ -229,6 +265,31 @@ impl RbacEngine {
                     ));
                 }
             } else if let Some(inner_rel) = find_relation(target, inner_key) {
+                if let Some(refusal) =
+                    kept_columns::kept_to_owners_relation_refusal(target, inner_rel, props, held)
+                {
+                    return Err(self.deny(props, refusal));
+                }
+                if !self.can_read_related_relation(
+                    target,
+                    inner_rel,
+                    held,
+                    props,
+                    is_read_pinned_to_caller,
+                ) {
+                    let why = self.none_read_reason_sentence(target, held);
+                    let perms = Self::related_relation_filter_permissions(target, inner_rel);
+                    return Err(self.deny(
+                        props,
+                        relation_query_refusal(
+                            inner_rel.property_name,
+                            target.singular_name,
+                            relation_name,
+                            &perms,
+                            why.as_deref(),
+                        ),
+                    ));
+                }
                 if let (Some(inner_target), Some(inner_nested)) =
                     (target_table_of(inner_rel), inner_val.as_object())
                 {
@@ -240,6 +301,7 @@ impl RbacEngine {
                             inner_nested,
                             props,
                             held,
+                            is_read_pinned_to_caller,
                         )?;
                     }
                 }
@@ -303,16 +365,19 @@ impl RbacEngine {
 
     /// Resolves the permissions counted when reading, filtering, or ordering by a column or
     /// relation of `target` through a relation (`RelationReadersUtil.canReadRelatedColumn` /
-    /// `PendingInviteeProfiles`).
+    /// `PendingInviteeProfiles.getPermissionsNotCountedThroughRelation`).
     fn related_read_permissions(
         target: &PgTableDescriptor,
         mut perms: Vec<&'static str>,
         has_declared_access_control: bool,
+        is_read_pinned_to_caller: bool,
     ) -> Vec<&'static str> {
         if perms.is_empty() && !has_declared_access_control {
             perms = target.read_permissions().to_vec();
         }
-        if current_user_column(target.table_name).is_some() {
+        if target.table_name == pending_invitee_profiles::USER_TABLE_NAME
+            || (current_user_column(target.table_name).is_some() && !is_read_pinned_to_caller)
+        {
             perms.retain(|&p| p != "CurrentUser");
         }
         perms
@@ -326,15 +391,27 @@ impl RbacEngine {
         perms: Vec<&'static str>,
         has_declared_access_control: bool,
         held: &HeldPermissions,
+        props: &InteractionProps,
+        is_read_pinned_to_caller: bool,
     ) -> bool {
+        if crate::named_records::is_withheld_from_workflow(target, props) {
+            return false;
+        }
         if self.none_read_reason_sentence(target, held).is_some() {
             return false;
         }
         let mut table_perms: Vec<&'static str> = target.read_permissions().to_vec();
-        if current_user_column(target.table_name).is_some() {
+        if target.table_name == pending_invitee_profiles::USER_TABLE_NAME
+            || (current_user_column(target.table_name).is_some() && !is_read_pinned_to_caller)
+        {
             table_perms.retain(|&p| p != "CurrentUser");
         }
-        let read_perms = Self::related_read_permissions(target, perms, has_declared_access_control);
+        let read_perms = Self::related_read_permissions(
+            target,
+            perms,
+            has_declared_access_control,
+            is_read_pinned_to_caller,
+        );
         if read_perms.is_empty() {
             return false;
         }
@@ -358,10 +435,11 @@ impl RbacEngine {
             target,
             effective_column_permissions(target, col, DatabaseRequestType::Read),
             col.has_declared_access_control(),
+            false,
         )
     }
 
-    /// Permissions counted when traversing a nested relation on `target` in a sort.
+    /// Permissions counted when traversing a nested relation on `target` in a filter or sort.
     fn related_relation_filter_permissions(
         target: &PgTableDescriptor,
         rel: &PgRelationDescriptor,
@@ -370,37 +448,46 @@ impl RbacEngine {
             target,
             effective_relation_permissions(target, rel, DatabaseRequestType::Read),
             rel.has_declared_access_control(),
+            false,
         )
     }
 
-    /// Node's `RelationReadersUtil.canReadRelatedColumn`: whether `held` may read `col` of
+    /// Node's `QueryPermission.mayReadRelatedColumnByItsOwnRead`: whether `held` may read `col` of
     /// `target` through a relation by its own read list.
     pub(super) fn can_read_related_column(
         &self,
         target: &PgTableDescriptor,
         col: &PgColumnDescriptor,
         held: &HeldPermissions,
+        props: &InteractionProps,
+        is_read_pinned_to_caller: bool,
     ) -> bool {
         self.can_read_related_permissions(
             target,
             effective_column_permissions(target, col, DatabaseRequestType::Read),
             col.has_declared_access_control(),
             held,
+            props,
+            is_read_pinned_to_caller,
         )
     }
 
-    /// Whether `held` may traverse `rel` on `target` in a nested sort (`SortValidator`).
+    /// Whether `held` may traverse `rel` on `target` in a nested filter or sort.
     fn can_read_related_relation(
         &self,
         target: &PgTableDescriptor,
         rel: &PgRelationDescriptor,
         held: &HeldPermissions,
+        props: &InteractionProps,
+        is_read_pinned_to_caller: bool,
     ) -> bool {
         self.can_read_related_permissions(
             target,
             effective_relation_permissions(target, rel, DatabaseRequestType::Read),
             rel.has_declared_access_control(),
             held,
+            props,
+            is_read_pinned_to_caller,
         )
     }
 
@@ -448,6 +535,17 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
     ) -> Result<ColumnWithholdingPlan, DbError> {
+        self.check_select_permission_inner(table, select, props, held, false)
+    }
+
+    pub(super) fn check_select_permission_inner(
+        &self,
+        table: &PgTableDescriptor,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+        is_read_pinned_to_caller: bool,
+    ) -> Result<ColumnWithholdingPlan, DbError> {
         let mut plan = ColumnWithholdingPlan {
             caller_user_id: props.user_id.clone(),
             ..ColumnWithholdingPlan::default()
@@ -478,6 +576,7 @@ impl RbacEngine {
                         nested,
                         props,
                         held,
+                        is_read_pinned_to_caller,
                     )?;
                 }
                 continue;
@@ -566,6 +665,7 @@ impl RbacEngine {
     /// - Allows every reader of the relation to read `can_read_on_relation_query` columns whose
     ///   `relation_readers` is not `"column-readers"`, without checking target table permissions.
     /// - Enforces the column's own read permissions on `relation_readers == Some("column-readers")`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_relation_select_columns(
         &self,
         outer: &PgTableDescriptor,
@@ -574,6 +674,7 @@ impl RbacEngine {
         nested: &Map<String, Value>,
         props: &InteractionProps,
         held: &HeldPermissions,
+        is_read_pinned_to_caller: bool,
     ) -> Result<(), DbError> {
         for (inner_key, inner_val) in nested {
             if inner_val == &Value::Bool(false)
@@ -605,6 +706,7 @@ impl RbacEngine {
                         deeper,
                         props,
                         held,
+                        is_read_pinned_to_caller,
                     )?;
                 }
                 continue;
@@ -612,6 +714,7 @@ impl RbacEngine {
             let Some(col) = find_column(target, inner_key) else {
                 continue;
             };
+            pending_invitee_profiles::assert_may_read_through_relation(target, col.name, props)?;
             if is_excluded_for_read_with_props(col.name, props) {
                 continue;
             }
@@ -624,7 +727,9 @@ impl RbacEngine {
             if is_read_by_every_reader_of_relation(col) {
                 continue;
             }
-            if is_held_to_its_own_read(col) && !self.can_read_related_column(target, col, held) {
+            if is_held_to_its_own_read(col)
+                && !self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller)
+            {
                 let why = self.none_read_reason_sentence(target, held);
                 let perms = Self::related_column_filter_permissions(target, col);
                 return Err(self.deny(
@@ -723,6 +828,11 @@ impl RbacEngine {
     ) -> Map<String, Value> {
         let mut filtered = Map::new();
         for (key, val) in nested {
+            if !pending_invitee_profiles::sees_every_profile(props)
+                && pending_invitee_profiles::is_account_date_column(target.table_name, key)
+            {
+                continue;
+            }
             if is_excluded_for_read_with_props(key, props) || is_retired_column(target, key) {
                 filtered.insert(key.clone(), val.clone());
                 continue;
@@ -757,7 +867,7 @@ impl RbacEngine {
                 }
                 if is_read_by_every_reader_of_relation(col)
                     || (is_held_to_its_own_read(col)
-                        && self.can_read_related_column(target, col, held))
+                        && self.can_read_related_column(target, col, held, props, false))
                 {
                     filtered.insert(key.clone(), val.clone());
                 }
@@ -773,6 +883,17 @@ impl RbacEngine {
         sort: &Map<String, Value>,
         props: &InteractionProps,
         held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        self.check_sort_permission_inner(table, sort, props, held, false)
+    }
+
+    pub(super) fn check_sort_permission_inner(
+        &self,
+        table: &PgTableDescriptor,
+        sort: &Map<String, Value>,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+        is_read_pinned_to_caller: bool,
     ) -> Result<(), DbError> {
         crate::record_privacy::check_relation_sort(table, sort, props)?;
         for (key, order) in sort {
@@ -798,7 +919,14 @@ impl RbacEngine {
                     if let (Some(target), Some(fields), "many-to-one") =
                         (target_table_of(rel), order.as_object(), rel.relation_type)
                     {
-                        self.check_relation_sort_columns(target, key, fields, props, held)?;
+                        self.check_relation_sort_columns(
+                            target,
+                            key,
+                            fields,
+                            props,
+                            held,
+                            is_read_pinned_to_caller,
+                        )?;
                     }
                 }
                 continue;
@@ -842,13 +970,20 @@ impl RbacEngine {
         fields: &Map<String, Value>,
         props: &InteractionProps,
         held: &HeldPermissions,
+        is_read_pinned_to_caller: bool,
     ) -> Result<(), DbError> {
         for (field, order) in fields {
             if is_retired_column(target, field) {
                 continue;
             }
             if let Some(rel) = find_relation(target, field) {
-                if !self.can_read_related_relation(target, rel, held) {
+                if !self.can_read_related_relation(
+                    target,
+                    rel,
+                    held,
+                    props,
+                    is_read_pinned_to_caller,
+                ) {
                     let why = self.none_read_reason_sentence(target, held);
                     let perms = Self::related_relation_filter_permissions(target, rel);
                     return Err(self.deny(
@@ -866,7 +1001,14 @@ impl RbacEngine {
                     (target_table_of(rel), order.as_object(), rel.relation_type)
                 {
                     let path = format!("{relation_path}.{field}");
-                    self.check_relation_sort_columns(inner, &path, deeper, props, held)?;
+                    self.check_relation_sort_columns(
+                        inner,
+                        &path,
+                        deeper,
+                        props,
+                        held,
+                        is_read_pinned_to_caller,
+                    )?;
                 }
                 continue;
             }
@@ -882,12 +1024,13 @@ impl RbacEngine {
                     ),
                 ));
             }
+            pending_invitee_profiles::assert_may_read_through_relation(target, col.name, props)?;
             if is_excluded_for_read_with_props(col.name, props)
                 || is_read_by_every_reader_of_relation(col)
             {
                 continue;
             }
-            if !self.can_read_related_column(target, col, held) {
+            if !self.can_read_related_column(target, col, held, props, is_read_pinned_to_caller) {
                 let why = self.none_read_reason_sentence(target, held);
                 let perms = Self::related_column_filter_permissions(target, col);
                 return Err(self.deny(
@@ -929,6 +1072,7 @@ impl RbacEngine {
         props: &InteractionProps,
         initial_fields_left_out: Vec<String>,
     ) -> Result<RbacCreateResult, DbError> {
+        Self::assert_credential_can_write(props, DatabaseRequestType::Create)?;
         self.check_edition_permissions(table, props, DatabaseRequestType::Create, Some(raw_data))?;
 
         let mut fields_left_out = initial_fields_left_out;
@@ -1099,6 +1243,7 @@ impl RbacEngine {
         lists: impl Iterator<Item = &'a str>,
         props: &InteractionProps,
     ) -> Result<(), DbError> {
+        Self::assert_credential_can_write(props, DatabaseRequestType::Update)?;
         if props.is_root || props.is_master_admin {
             return Ok(());
         }

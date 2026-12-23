@@ -113,6 +113,9 @@ pub enum ScopePredicate {
     /// What every reader of a subject may read of the rows (`read_audience`): a run of
     /// OneUptime's own whose writing all of them read reads only those.
     ReadAudience(crate::read_audience::AudienceCondition),
+    /// Excludes `User` rows whose accounts only have pending (unaccepted) invitations in the
+    /// reader's projects (`PendingInviteeProfiles.getNotPendingCondition`).
+    NotPendingInvitee(crate::pending_invitee_profiles::ProfileReader),
     /// All listed columns on the current table are `NULL` (Node's
     /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
     AllColumnsNull(Vec<String>),
@@ -413,6 +416,9 @@ impl ScopePredicate {
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::AiRun(condition) => condition.compile(alias, binder),
             Self::ReadAudience(condition) => condition.compile(alias, binder),
+            Self::NotPendingInvitee(reader) => Ok(
+                crate::pending_invitee_profiles::not_pending_sql(alias, *reader, binder),
+            ),
             Self::Or(items) => {
                 if items.is_empty() {
                     return Ok("FALSE".to_string());
@@ -635,6 +641,25 @@ fn compile_field_predicate(
         }
     }
 
+    if opts.in_nested_relation
+        && table.table_name == crate::pending_invitee_profiles::USER_TABLE_NAME
+        && col.name == crate::pending_invitee_profiles::ADDRESS_COLUMN
+        && !val.is_null()
+        && !crate::pending_invitee_profiles::sees_every_profile(props)
+    {
+        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, None, None) {
+            let preferred_project_id =
+                crate::pending_invitee_profiles::reader_project_id(props, None, None);
+            let shown_expr = crate::pending_invitee_profiles::shown_address_sql(
+                alias,
+                reader,
+                preferred_project_id,
+                binder,
+            );
+            return compile_scalar_expr_filter(&shown_expr, col, val, binder);
+        }
+    }
+
     compile_scalar_column_filter(table.table_name, alias, col, val, binder)
 }
 
@@ -683,10 +708,8 @@ fn compile_multi_search(
                 table.table_name
             ))
         })?;
-        let qcol = quote_ident(col.name)?;
-        parts.push(format!(
-            "CAST({alias}.{qcol} AS TEXT) ILIKE {p} ESCAPE '\\'"
-        ));
+        let col_expr = column_expr_sql(table.table_name, col.name, alias)?;
+        parts.push(format!("CAST({col_expr} AS TEXT) ILIKE {p} ESCAPE '\\'"));
     }
     Ok(format!("({})", parts.join(" OR ")))
 }
@@ -979,6 +1002,14 @@ fn related_branch(
         props,
         opts.project,
     ));
+    if target.table_name == crate::pending_invitee_profiles::USER_TABLE_NAME
+        && !crate::pending_invitee_profiles::sees_every_profile(props)
+        && crate::pending_invitee_profiles::filter_targets_profile_columns(filter)
+    {
+        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, None, None) {
+            scope_predicates.push(ScopePredicate::NotPendingInvitee(reader));
+        }
+    }
     ScopedQueryBranch {
         query: filter.clone(),
         scope_predicates,
@@ -1478,7 +1509,15 @@ fn compile_scalar_column_filter(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let col_ref = column_expr_sql(table_name, col.name, alias)?;
+    compile_scalar_expr_filter(&col_ref, col, val, binder)
+}
 
+fn compile_scalar_expr_filter(
+    col_ref: &str,
+    col: &PgColumnDescriptor,
+    val: &Value,
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
     if val.is_null() {
         return Ok(format!("{col_ref} IS NULL"));
     }

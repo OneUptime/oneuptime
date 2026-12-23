@@ -5,6 +5,7 @@ mod account_links;
 mod account_writes;
 mod attempt_limits;
 mod attribution_and_mobile_social;
+mod audit4_regressions;
 mod captcha;
 mod client_bodies;
 mod common;

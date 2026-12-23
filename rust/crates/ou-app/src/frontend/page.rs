@@ -52,11 +52,17 @@ pub enum Slot {
     Bootstrap,
     /// The title of a form's page on its own domain (`formDomainPageTitle`).
     FormDomainPageTitle,
+    /// The installation's product name (`productName`, defaults to `"OneUptime"`).
+    ProductName,
+    /// The installation's meta description (custom product name when renamed, otherwise default).
+    ProductDescription,
+    /// The installation's custom browser tab favicon URL (`productFaviconUrl`).
+    ProductFaviconUrl,
 }
 
 impl Slot {
     /// Every slot.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Environment,
         Self::Title,
         Self::Description,
@@ -71,6 +77,9 @@ impl Slot {
         Self::Style,
         Self::Bootstrap,
         Self::FormDomainPageTitle,
+        Self::ProductName,
+        Self::ProductDescription,
+        Self::ProductFaviconUrl,
     ];
 
     /// The marker the image's page holds in its place (render-pages.js's
@@ -91,9 +100,16 @@ impl Slot {
             Self::Style => "__OU_PAGE_STYLE__",
             Self::Bootstrap => "__OU_PAGE_BOOTSTRAP__",
             Self::FormDomainPageTitle => "__OU_FORM_DOMAIN_PAGE_TITLE__",
+            Self::ProductName => "__OU_PRODUCT_NAME__",
+            Self::ProductDescription => "__OU_PRODUCT_DESCRIPTION__",
+            Self::ProductFaviconUrl => "__OU_PRODUCT_FAVICON_URL__",
         }
     }
 }
+
+/// Default meta description rendered when the installation uses the default product name.
+pub const DEFAULT_PRODUCT_DESCRIPTION: &str =
+    "OneUptime - the complete open-source observability platform.";
 
 /// A piece of a page: text sent as it is, or a slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +248,28 @@ impl PageVariant {
         )
     }
 
+    /// The variant rendered with custom product branding (renamed, default favicons):
+    /// `index[.gtm].branded.html`.
+    pub fn branded_file(self) -> String {
+        format!(
+            "index{}{}{}.branded.html",
+            if self.tag_manager { ".gtm" } else { "" },
+            if self.noindex { ".noindex" } else { "" },
+            if self.bootstrap { ".bootstrap" } else { "" },
+        )
+    }
+
+    /// The variant rendered with a custom product favicon (and optional custom name):
+    /// `index[.gtm].favicon.html`.
+    pub fn favicon_file(self) -> String {
+        format!(
+            "index{}{}{}.favicon.html",
+            if self.tag_manager { ".gtm" } else { "" },
+            if self.noindex { ".noindex" } else { "" },
+            if self.bootstrap { ".bootstrap" } else { "" },
+        )
+    }
+
     /// This variant, then the ones with fewer of its parts, for an image
     /// without it: without Tag Manager first, then without the bootstrap,
     /// then without the robots tag.
@@ -256,6 +294,9 @@ impl PageVariant {
 /// The Accounts frontend's page for a form on its own domain: rendered
 /// without Tag Manager, as Node renders it (`serveFormDomainPage`).
 pub const FORM_DOMAIN_PAGE_FILE: &str = "index.form.html";
+
+/// The Accounts frontend's form-domain page rendered with a custom installation favicon slot.
+pub const FORM_DOMAIN_FAVICON_PAGE_FILE: &str = "index.form.favicon.html";
 
 /// Writes `text` as EJS's `<%= %>` writes it (`escapeXML`): `&`, `<`, `>`,
 /// `"` and `'` as entities.

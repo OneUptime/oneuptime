@@ -616,7 +616,7 @@ impl PgIdentityStore {
                           (NOT sp."isArchived" AND f."_id" IS NOT NULL) AS "isLogoServed",
                           sp."smtpConfigId",
                           NULL::uuid AS "shareKey",
-                          NULL::text AS "ipWhitelist"
+                          sp."ipWhitelist"
                    FROM "StatusPage" sp
                    LEFT JOIN "File" f
                      ON f."_id" = sp."logoFileId"

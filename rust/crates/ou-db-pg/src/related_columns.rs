@@ -42,7 +42,7 @@ use uuid::Uuid;
 /// the column saying whose a row is, and that user is the caller (Node's
 /// `isQueryPinnedToCurrentUser`). An operator - every user but one, any of a list - never does,
 /// nor does a caller who is no user.
-fn is_held_to_caller(
+pub(crate) fn is_held_to_caller(
     table: &PgTableDescriptor,
     query: &Map<String, Value>,
     props: &InteractionProps,

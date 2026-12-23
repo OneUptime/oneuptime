@@ -357,6 +357,20 @@ pub(super) fn parse_count_up_to(
     }
 }
 
+async fn assert_product_is_on(
+    state: &BaseApiState,
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root {
+        return Ok(());
+    }
+    if let Some(products) = state.service.server_products() {
+        products.assert_record_table_is_on(table.table_name).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn handle_create(
     state: &BaseApiState,
     table: &'static PgTableDescriptor,
@@ -374,6 +388,9 @@ pub(super) async fn handle_create(
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
+    if let Err(e) = assert_product_is_on(state, table, &props).await {
+        return error_response(&e, req_id.as_deref());
+    }
     if let (Some(gate), Some(headers)) = (state.create_gate.as_ref(), gate_headers.as_ref()) {
         if let Err(refusal) = gate.before_create(table, &props, headers).await {
             let mut answer = error_response(&refusal.error, req_id.as_deref());
@@ -735,6 +752,9 @@ pub(super) async fn handle_update_item(
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
+    if let Err(e) = assert_product_is_on(state, table, &props).await {
+        return error_response(&e, req_id.as_deref());
+    }
 
     let data_ref = body.get("data").and_then(Value::as_object);
     let list_changes = match parse_list_changes(table, &body, data_ref) {
@@ -818,6 +838,9 @@ pub(super) async fn handle_delete_item(
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
+    if let Err(e) = assert_product_is_on(state, table, &props).await {
+        return error_response(&e, req_id.as_deref());
+    }
 
     let mut delete_by = DeleteBy::by_id(id, props.clone());
     if let Some(misc) = misc_data_props {
@@ -1036,6 +1059,9 @@ pub(super) async fn handle_move_item(
     };
     if let Err(refusal) = require_user_authentication(&props) {
         return refusal_response(&refusal, req_id.as_deref());
+    }
+    if let Err(e) = assert_product_is_on(state, table, &props).await {
+        return error_response(&e, req_id.as_deref());
     }
     if props.normalized_tenant_id().is_none() && !props.is_master_admin {
         return error_response(

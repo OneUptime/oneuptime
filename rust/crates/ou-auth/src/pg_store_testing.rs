@@ -869,8 +869,8 @@ impl PgIdentityStore {
                     r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "pageTitle", "slug",
                        "isPublicStatusPage", "requireSsoForLogin", "enableMagicLinkLogin",
                        "isArchived", "enableMasterPassword", "masterPassword", "logoFileId",
-                       "smtpConfigId", "version", "createdAt", "updatedAt")
-                       VALUES ($1, $12, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, now(), now())
+                       "smtpConfigId", "ipWhitelist", "version", "createdAt", "updatedAt")
+                       VALUES ($1, $12, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $13, 1, now(), now())
                        ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                        "pageTitle" = EXCLUDED."pageTitle",
                        "isPublicStatusPage" = EXCLUDED."isPublicStatusPage",
@@ -880,7 +880,8 @@ impl PgIdentityStore {
                        "enableMasterPassword" = EXCLUDED."enableMasterPassword",
                        "masterPassword" = EXCLUDED."masterPassword",
                        "logoFileId" = EXCLUDED."logoFileId",
-                       "smtpConfigId" = EXCLUDED."smtpConfigId""#,
+                       "smtpConfigId" = EXCLUDED."smtpConfigId",
+                       "ipWhitelist" = EXCLUDED."ipWhitelist""#,
                 )
                 .bind(id)
                 .bind(name)
@@ -894,6 +895,7 @@ impl PgIdentityStore {
                 .bind(logo_file_id)
                 .bind(smtp_config_id)
                 .bind(project)
+                .bind(ip_whitelist)
                 .execute(&self.pool)
                 .await
                 .map_err(failed)?;

@@ -183,9 +183,14 @@ impl IdentityStore for InMemoryIdentityStore {
         user_id: &str,
         profile: &SignUpProfile,
     ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        if inner.is_signup_profile_store_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The sign-up profile could not be saved.".to_string(),
+            ));
+        }
         if profile.has_values() {
-            self.inner
-                .write()
+            inner
                 .user_signup_profiles
                 .insert(user_id.to_string(), profile.clone());
         }
@@ -517,6 +522,11 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
         let mut guard = self.inner.write();
+        if guard.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
+        }
         let mut count = 0;
         for s in guard.sessions.values_mut() {
             if s.user_id == user_id && !s.is_revoked {
@@ -815,6 +825,11 @@ impl IdentityStore for InMemoryIdentityStore {
         user_id: &str,
     ) -> Result<usize, AuthError> {
         let mut guard = self.inner.write();
+        if guard.is_invitation_accept_down {
+            return Err(AuthError::ServiceUnavailable(
+                "Project invitations could not be accepted.".to_string(),
+            ));
+        }
         let Some(email) = guard.users.get(user_id).map(|u| u.email.to_lowercase()) else {
             return Ok(0);
         };
@@ -1415,6 +1430,23 @@ impl IdentityStore for InMemoryIdentityStore {
             .private_sessions
             .insert(rec.id.clone(), rec.clone());
         Ok(rec)
+    }
+
+    async fn is_private_sign_in_sso_valid(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        sso_binding: Option<&PrivateSsoBinding>,
+        issued_at: DateTime<Utc>,
+    ) -> Result<bool, AuthError> {
+        let inner = self.inner.read();
+        Ok(Self::is_private_sign_in_sso_valid_inner(
+            &inner,
+            kind,
+            resource_id,
+            sso_binding,
+            issued_at,
+        ))
     }
 
     async fn find_live_private_session(
