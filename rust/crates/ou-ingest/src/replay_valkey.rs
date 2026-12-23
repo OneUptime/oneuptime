@@ -18,6 +18,18 @@ pub const DAILY_PROJECT_BYTE_KEY_PREFIX: &str = "replay:rate:bytes:";
 /// The monthly byte counter's prefix: project, application and UTC month
 /// follow (`MONTHLY_APP_BYTE_KEY_PREFIX`).
 pub const MONTHLY_APP_BYTE_KEY_PREFIX: &str = "replay:rate:bytes-month:";
+/// Per-application refusal counter hash prefix (`REFUSAL_KEY_PREFIX`).
+pub const REFUSAL_COUNTER_KEY_PREFIX: &str = "replay:refusals:";
+/// Per-application worker-drop counter hash prefix (`DROP_KEY_PREFIX`).
+pub const DROP_COUNTER_KEY_PREFIX: &str = "replay:drops:";
+/// Retention TTL (48 hours) for daily session replay health counter hashes
+/// (`SESSION_REPLAY_HEALTH_COUNTER_TTL_SECONDS`).
+pub const HEALTH_COUNTER_TTL_SECONDS: u64 = 48 * 60 * 60;
+/// Shared refusal bucket for requests whose application could not be proven
+/// (`UNRESOLVED_APPLICATION_COUNTER_SCOPE`).
+pub const UNRESOLVED_APPLICATION_COUNTER_SCOPE: &str = "(unresolved-application)";
+/// Maximum reason length written into a health counter hash field (`MAX_REASON_LENGTH`).
+const MAX_HEALTH_COUNTER_REASON_LEN: usize = 64;
 /// A target's prefix: project and digest follow (`TARGET_KEY_PREFIX`).
 pub const TARGET_KEY_PREFIX: &str = "session-replay:target:";
 /// The set of a project's erased sessions: the project follows
@@ -97,7 +109,23 @@ pub trait ReplayValkey: Send + Sync + fmt::Debug {
         members: &[String],
         seconds: u64,
     ) -> Result<Vec<bool>, ValkeyError>;
+    /// `HINCRBY key field by` with `EXPIRE key seconds` (`SessionReplayHealthCounters`).
+    /// Default implementation falls back to `increment("{key}:{field}", by, seconds)` so
+    /// non-Valkey single-node implementations (like `CacheReplayValkey`) work out of the box.
+    async fn increment_hash_field(
+        &self,
+        key: &str,
+        field: &str,
+        by: i64,
+        seconds: u64,
+    ) -> Result<i64, ValkeyError> {
+        self.increment(&format!("{key}:{field}"), by, seconds).await
+    }
 }
+
+/// Increments a hash field and refreshes the hash's TTL in one round trip
+/// (matching Node's pipelined `HINCRBY` + `EXPIRE` in `SessionReplayHealthCounters`).
+const HASH_INCREMENT_SCRIPT: &str = "local total = redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2]); redis.call('EXPIRE', KEYS[1], ARGV[3]); return total";
 
 /// Counts and sets the expiry in one step, as Node does
 /// (`ATOMIC_INCRBY_WITH_EXPIRE_SCRIPT`), so a server that dies in between
@@ -302,6 +330,24 @@ impl ReplayValkey for ValkeyReplay {
             .await?;
         Ok(added.into_iter().map(|count| count == 1).collect())
     }
+
+    async fn increment_hash_field(
+        &self,
+        key: &str,
+        field: &str,
+        by: i64,
+        seconds: u64,
+    ) -> Result<i64, ValkeyError> {
+        let total: i64 = self
+            .connected()?
+            .eval(
+                HASH_INCREMENT_SCRIPT,
+                key,
+                vec![field.to_string(), by.to_string(), seconds.to_string()],
+            )
+            .await?;
+        Ok(total)
+    }
 }
 
 /// The rules of [`ReplayValkey::charge`]'s script on a store this process
@@ -356,7 +402,15 @@ pub async fn charge_in_process(
 pub struct InMemoryReplayValkey {
     values: parking_lot::Mutex<HashMap<String, String>>,
     sets: parking_lot::Mutex<HashMap<String, HashSet<String>>>,
+    hashes: parking_lot::Mutex<HashMap<String, HashMap<String, i64>>>,
     charging: tokio::sync::Mutex<()>,
+}
+
+impl InMemoryReplayValkey {
+    /// Returns a snapshot of all hash fields stored under `key` (for tests).
+    pub fn hash_entries(&self, key: &str) -> HashMap<String, i64> {
+        self.hashes.lock().get(key).cloned().unwrap_or_default()
+    }
 }
 
 #[async_trait]
@@ -377,7 +431,10 @@ impl ReplayValkey for InMemoryReplayValkey {
     async fn delete(&self, key: &str) -> Result<u64, ValkeyError> {
         let value = self.values.lock().remove(key);
         let set = self.sets.lock().remove(key);
-        Ok(u64::from(value.is_some() || set.is_some()))
+        let hash = self.hashes.lock().remove(key);
+        Ok(u64::from(
+            value.is_some() || set.is_some() || hash.is_some(),
+        ))
     }
 
     async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError> {
@@ -409,6 +466,93 @@ impl ReplayValkey for InMemoryReplayValkey {
         let mut sets = self.sets.lock();
         let set = sets.entry(key.to_string()).or_default();
         Ok(members.iter().map(|m| set.insert(m.clone())).collect())
+    }
+
+    async fn increment_hash_field(
+        &self,
+        key: &str,
+        field: &str,
+        by: i64,
+        _: u64,
+    ) -> Result<i64, ValkeyError> {
+        let mut hashes = self.hashes.lock();
+        let entry = hashes
+            .entry(key.to_string())
+            .or_default()
+            .entry(field.to_string())
+            .or_insert(0);
+        *entry = entry.saturating_add(by);
+        Ok(*entry)
+    }
+}
+
+/// Per-application refusal counter hash key (`SessionReplayHealthCounters.getRefusalCounterKey`).
+pub fn refusal_counter_key(project_id: &str, app_identifier: &str, now: DateTime<Utc>) -> String {
+    format!(
+        "{REFUSAL_COUNTER_KEY_PREFIX}{project_id}:{}:{}",
+        app_identifier.trim().to_ascii_lowercase(),
+        now.format("%Y-%m-%d")
+    )
+}
+
+/// Per-application worker-drop counter hash key (`SessionReplayHealthCounters.getDropCounterKey`).
+pub fn drop_counter_key(project_id: &str, app_identifier: &str, now: DateTime<Utc>) -> String {
+    format!(
+        "{DROP_COUNTER_KEY_PREFIX}{project_id}:{}:{}",
+        app_identifier.trim().to_ascii_lowercase(),
+        now.format("%Y-%m-%d")
+    )
+}
+
+/// Best-effort increment of a session replay refusal counter in Valkey/cache
+/// (`SessionReplayHealthCounters.recordRefusal`). Never fails the request.
+pub async fn record_health_refusal(
+    valkey: &dyn ReplayValkey,
+    project_id: &str,
+    app_identifier: &str,
+    reason: &str,
+    now: DateTime<Utc>,
+) {
+    let trimmed: String = reason
+        .trim()
+        .chars()
+        .take(MAX_HEALTH_COUNTER_REASON_LEN)
+        .collect();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = refusal_counter_key(project_id, app_identifier, now);
+    if let Err(err) = valkey
+        .increment_hash_field(&key, &trimmed, 1, HEALTH_COUNTER_TTL_SECONDS)
+        .await
+    {
+        tracing::debug!("SessionReplayHealthCounters: refusal counter write failed: {err}");
+    }
+}
+
+/// Best-effort increment of a session replay drop counter in Valkey/cache
+/// (`SessionReplayHealthCounters.recordDrop`). Never fails the request.
+pub async fn record_health_drop(
+    valkey: &dyn ReplayValkey,
+    project_id: &str,
+    app_identifier: &str,
+    reason: &str,
+    now: DateTime<Utc>,
+) {
+    let trimmed: String = reason
+        .trim()
+        .chars()
+        .take(MAX_HEALTH_COUNTER_REASON_LEN)
+        .collect();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = drop_counter_key(project_id, app_identifier, now);
+    if let Err(err) = valkey
+        .increment_hash_field(&key, &trimmed, 1, HEALTH_COUNTER_TTL_SECONDS)
+        .await
+    {
+        tracing::debug!("SessionReplayHealthCounters: drop counter write failed: {err}");
     }
 }
 

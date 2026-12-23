@@ -443,6 +443,28 @@ pub(super) async fn answer_chunk(
     )
     .await;
 
+    // Record every non-accepted gate decision (including partial-accept `session-chunk-cap`)
+    // under the proven application scope (`SessionReplayIngestService.resolveRefusalCounterScope`).
+    if decision.reason != "accepted" {
+        if let Some(valkey) = state.valkey.as_deref() {
+            let scope = if decision.policy.is_some()
+                || decision.policy_refusal == Some("application-not-enabled")
+            {
+                app_id
+            } else {
+                UNRESOLVED_APPLICATION_COUNTER_SCOPE
+            };
+            record_health_refusal(
+                valkey,
+                &key_policy.project_id,
+                scope,
+                decision.reason,
+                received_at,
+            )
+            .await;
+        }
+    }
+
     // An accepted decision always holds its application's policy.
     let accepted = match (decision.outcome, &decision.policy) {
         (GateOutcome::Accepted, Some(policy)) => policy.clone(),
@@ -480,6 +502,16 @@ pub(super) async fn answer_chunk(
             )
             .await
         {
+            if let Some(valkey) = state.valkey.as_deref() {
+                record_health_refusal(
+                    valkey,
+                    &key_policy.project_id,
+                    app_id,
+                    limit_decision.reason,
+                    received_at,
+                )
+                .await;
+            }
             // A session cut off by a byte budget is sealed "budget" by the
             // finalizer, which cannot see budgets: leave it a hint. Best effort.
             if matches!(
@@ -487,27 +519,7 @@ pub(super) async fn answer_chunk(
                 BUDGET_EXHAUSTED_DISABLED_REASON | "app-monthly-budget-exhausted"
             ) {
                 if let Some(valkey) = state.valkey.as_deref() {
-                    let mut hinted: Vec<&str> = Vec::new();
-                    for frame in &staged {
-                        let session_id = frame.envelope.session_id.as_str();
-                        if session_id.is_empty() || hinted.contains(&session_id) {
-                            continue;
-                        }
-                        hinted.push(session_id);
-                        let key = format!(
-                            "{SEAL_HINT_KEY_PREFIX}{}:{session_id}",
-                            key_policy.project_id
-                        );
-                        if let Err(err) = valkey
-                            .set_if_absent(&key, "budget", SESSION_SIDECAR_TTL_SECONDS)
-                            .await
-                        {
-                            tracing::warn!(
-                                "SessionReplayIngestService: could not record the budget seal hint for project {}: {err}",
-                                key_policy.project_id
-                            );
-                        }
-                    }
+                    record_budget_seal_hints(valkey, &key_policy.project_id, &staged).await;
                 }
             }
             return match limit_decision.outcome {
@@ -550,6 +562,14 @@ pub(super) async fn answer_chunk(
                 Ok(false) => {}
                 Ok(true) => {
                     record_replay_drop("session-erased");
+                    record_health_drop(
+                        valkey,
+                        &key_policy.project_id,
+                        app_id,
+                        "session-erased",
+                        received_at,
+                    )
+                    .await;
                     continue;
                 }
                 Err(_) => {
@@ -580,6 +600,16 @@ pub(super) async fn answer_chunk(
         // A chunk the rules could not read whole is dropped, and counts nothing.
         if matches!(stored, Ok(None)) {
             record_replay_drop("scrub-incomplete");
+            if let Some(valkey) = state.valkey.as_deref() {
+                record_health_drop(
+                    valkey,
+                    &key_policy.project_id,
+                    app_id,
+                    "scrub-incomplete",
+                    received_at,
+                )
+                .await;
+            }
             continue;
         }
         if stored.is_err() {
@@ -600,6 +630,30 @@ pub(super) async fn answer_chunk(
 
     state.mark_application_alive(&accepted.rum_application_id);
     send_chunk_directive(StatusCode::ACCEPTED, &decision)
+}
+
+async fn record_budget_seal_hints(
+    valkey: &dyn crate::replay_valkey::ReplayValkey,
+    project_id: &str,
+    staged: &[&ParsedSessionReplayFrame],
+) {
+    let mut hinted: Vec<&str> = Vec::new();
+    for frame in staged {
+        let session_id = frame.envelope.session_id.as_str();
+        if session_id.is_empty() || hinted.contains(&session_id) {
+            continue;
+        }
+        hinted.push(session_id);
+        let key = format!("{SEAL_HINT_KEY_PREFIX}{project_id}:{session_id}");
+        if let Err(err) = valkey
+            .set_if_absent(&key, "budget", SESSION_SIDECAR_TTL_SECONDS)
+            .await
+        {
+            tracing::warn!(
+                "SessionReplayIngestService: could not record the budget seal hint for project {project_id}: {err}"
+            );
+        }
+    }
 }
 
 /// Counts the session in each of the application's own signals the chunk

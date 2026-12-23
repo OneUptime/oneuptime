@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -809,12 +809,30 @@ async fn a_failing_request_is_retried_then_failed_and_its_owners_told() -> TestR
     Ok(())
 }
 
+struct FailingErasureCache;
+
+#[async_trait]
+impl CacheBackend for FailingErasureCache {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("cache unavailable".to_string()))
+    }
+    async fn set(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: std::time::Duration,
+    ) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache unavailable".to_string()))
+    }
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache unavailable".to_string()))
+    }
+}
+
 #[tokio::test]
-async fn without_valkey_nothing_is_erased_and_the_request_waits() -> TestResult {
+async fn without_valkey_local_cache_erases_and_failing_cache_waits() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (_chdb, ch) =
-        ou_testkit::or_skip!(clickhouse_with(&["RumSessionV1", "RumSessionChunkV1"]).await?);
-    let job = ProcessSessionErasureRequests::new(deps(&pool).with_clickhouse(ch.clone()));
+    let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(ERASURE_TABLES).await?);
     let project = seed_project(&pool).await?;
     let application = seed_application(&pool, project).await?;
     insert(
@@ -825,20 +843,57 @@ async fn without_valkey_nothing_is_erased_and_the_request_waits() -> TestResult 
     .await?;
     let request =
         request_erasure(&pool, project, None, "BySessionId", Some("s1"), None, None).await?;
-    run_job(&job, PROCESS_SESSION_ERASURE_REQUESTS, JobDeadline::none()).await??;
+
+    // 1. Failing cache backend: fails closed and request waits in Pending.
+    let failing_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let failing_deps =
+        ExecutorDeps::new(pool.clone(), failing_service, Arc::new(FailingErasureCache))
+            .with_clickhouse(ch.clone());
+    let failing_job = ProcessSessionErasureRequests::new(failing_deps);
+    run_job(
+        &failing_job,
+        PROCESS_SESSION_ERASURE_REQUESTS,
+        JobDeadline::none(),
+    )
+    .await??;
     let (status, attempts, sessions, _, _, reason) = request_state(&pool, request).await?;
-    assert_eq!(
-        (status.as_str(), attempts, sessions, reason.as_deref()),
-        (
-            "Pending",
-            1,
-            0,
-            Some("Redis is not connected; cannot read the session replay erasure tombstones")
-        )
+    assert_eq!(status, "Pending");
+    assert_eq!(attempts, 1);
+    assert_eq!(sessions, 0);
+    assert!(
+        reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("cache unavailable"),
+        "{reason:?}"
     );
     assert_eq!(
         count(&ch, "RumSessionV1", &of_session(project, "s1")).await?,
         1
+    );
+
+    // 2. Zero-Valkey single-node install (`deps.cache` = `LocalCacheBackend`):
+    //    writes tombstones to `deps.cache` and completes erasure (`A4-T4-07`).
+    let local_deps = deps(&pool).with_clickhouse(ch.clone());
+    let local_cache = Arc::clone(&local_deps.cache);
+    let local_job = ProcessSessionErasureRequests::new(local_deps);
+    run_job(
+        &local_job,
+        PROCESS_SESSION_ERASURE_REQUESTS,
+        JobDeadline::none(),
+    )
+    .await??;
+    let (status, _, sessions, _, _, _) = request_state(&pool, request).await?;
+    assert_eq!(status, "Completed");
+    assert_eq!(sessions, 1);
+    assert_eq!(
+        local_cache
+            .get(&format!("{}:s1", erased_sessions_key(&project.to_string())))
+            .await?,
+        Some("1".to_string())
     );
     Ok(())
 }

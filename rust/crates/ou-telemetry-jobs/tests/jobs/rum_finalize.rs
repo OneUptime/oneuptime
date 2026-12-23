@@ -9,8 +9,9 @@
 //! `SessionReplayFinalizerClickhouse.test.ts`, `FinalizeSessionsAggregates.test.ts`).
 
 use crate::common::{clickhouse_with, deps, AnyError, TestResult};
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, CacheError, ValkeyCacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
@@ -328,26 +329,84 @@ async fn sessions_are_sealed_under_nodes_reasons_with_their_traces_and_exception
     Ok(())
 }
 
+struct FailingCache;
+
+#[async_trait]
+impl CacheBackend for FailingCache {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("cache unavailable".to_string()))
+    }
+    async fn set(
+        &self,
+        _key: &str,
+        _value: String,
+        _ttl: std::time::Duration,
+    ) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache unavailable".to_string()))
+    }
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Backend("cache unavailable".to_string()))
+    }
+}
+
 #[tokio::test]
-async fn without_valkey_a_session_is_not_sealed_unchecked() -> TestResult {
+async fn without_valkey_zero_valkey_uses_local_cache_and_failing_cache_fails_closed() -> TestResult
+{
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let (_chdb, ch) =
         ou_testkit::or_skip!(clickhouse_with(&["RumSessionV1", "RumSessionChunkV1"]).await?);
-    let deps = deps(&pool).with_clickhouse(ch.clone());
     let project = Uuid::new_v4();
     let now = Utc::now();
+
+    // 1. Failing cache backend: fails closed — session is NOT sealed unchecked.
+    let failing_service = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let failing_deps = ExecutorDeps::new(pool.clone(), failing_service, Arc::new(FailingCache))
+        .with_clickhouse(ch.clone());
     record(
         &ch,
         project,
         Uuid::new_v4(),
-        "quiet",
+        "quiet-fail-closed",
         now - Duration::minutes(60),
         &[("t1", 0, false)],
         now - Duration::minutes(20),
         json!({"endTime": ch_time(now - Duration::minutes(20))}),
     )
     .await?;
-    run(&deps, "Rum:FinalizeSessions").await?;
-    assert!(!is_finalized(&header(&ch, project, "quiet").await?));
+    run(&failing_deps, "Rum:FinalizeSessions").await?;
+    assert!(!is_finalized(
+        &header(&ch, project, "quiet-fail-closed").await?
+    ));
+
+    // 2. Zero-Valkey single-node install (`deps.cache` = `LocalCacheBackend`):
+    //    honors tombstones in `deps.cache` and seals non-erased sessions (`A4-T4-07`).
+    let local_deps = deps(&pool).with_clickhouse(ch.clone());
+    record(
+        &ch,
+        project,
+        Uuid::new_v4(),
+        "quiet-erased",
+        now - Duration::minutes(60),
+        &[("t1", 0, false)],
+        now - Duration::minutes(20),
+        json!({"endTime": ch_time(now - Duration::minutes(20))}),
+    )
+    .await?;
+    local_deps
+        .cache
+        .set(
+            &format!("replay:erased:{project}:quiet-erased"),
+            "1".to_string(),
+            std::time::Duration::from_secs(600),
+        )
+        .await?;
+    run(&local_deps, "Rum:FinalizeSessions").await?;
+    assert!(is_finalized(
+        &header(&ch, project, "quiet-fail-closed").await?
+    ));
+    assert!(!is_finalized(&header(&ch, project, "quiet-erased").await?));
     Ok(())
 }

@@ -19,6 +19,7 @@ use ou_telemetry::otlp_codec::{
     SummaryDataPoint, FLAG_NO_RECORDED_VALUE,
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1808,7 +1809,7 @@ fn otlp_codec_profile_protobuf_unknown_fields_and_missing_function_fallback() ->
         None,
         &ctx,
     );
-    assert_eq!(samps[0].stacktrace[0], "0xdead");
+    assert_eq!(samps[0].stacktrace[0], "<unknown>");
 
     // 2. Unknown fields inside OtlpResource, AnyValue::Array, AnyValue::KvList, KeyValue
     let mut arr_pb = ProtoWriter::new();
@@ -2308,7 +2309,8 @@ fn profile_rows_skip_indexes_past_the_dictionary() {
     let (row, samples, _) = profile_to_rows(&prof, &dict, None, None, &sample_ctx());
     assert!(row.attributes.is_empty());
     assert_eq!(samples.len(), 1);
-    assert!(samples[0].stacktrace.is_empty());
+    assert_eq!(samples[0].stacktrace, vec!["<unknown>".to_string()]);
+    assert_eq!(samples[0].frame_types, vec!["unknown".to_string()]);
     assert!(samples[0].labels.is_empty());
 }
 
@@ -2410,5 +2412,359 @@ fn values_nested_past_what_protobufjs_reads_are_refused_not_followed(
         .and_then(|l| l.body.as_ref())
         .ok_or("the record keeps its body")?;
     assert_eq!(array_depth(body), 48);
+    Ok(())
+}
+
+#[test]
+fn a4_t4_10_profile_values_frame_types_hash_separator_lines_and_correlation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dict = ProfilesDictionary {
+        string_table: vec![
+            String::new(),               // 0
+            "cpu".into(),                // 1
+            "nanoseconds".into(),        // 2
+            "handleRequest".into(),      // 3
+            "server.rs".into(),          // 4
+            "profile.frame.type".into(), // 5
+            "go".into(),                 // 6
+            "trace_id".into(),           // 7
+            "span_id".into(),            // 8
+            "resource.trace.id".into(),  // 9
+        ],
+        attribute_table: vec![
+            ProfileKeyValueAndUnit::default(), // 0: sentinel
+            ProfileKeyValueAndUnit {
+                key_strindex: 5,
+                value: Some(AnyValue::String("go".into())),
+                unit_strindex: 0,
+            },
+            ProfileKeyValueAndUnit {
+                key_strindex: 7,
+                value: Some(AnyValue::String("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into())),
+                unit_strindex: 0,
+            },
+            ProfileKeyValueAndUnit {
+                key_strindex: 8,
+                value: Some(AnyValue::String("bbbbbbbbbbbbbbbb".into())),
+                unit_strindex: 0,
+            },
+            ProfileKeyValueAndUnit {
+                key_strindex: 9,
+                value: Some(AnyValue::String("cccccccccccccccccccccccccccccccc".into())),
+                unit_strindex: 0,
+            },
+        ],
+        function_table: vec![
+            ProfileFunction::default(), // 0: empty name -> "<unknown>"
+            ProfileFunction {
+                name_strindex: 3,
+                system_name_strindex: 0,
+                filename_strindex: 4,
+                start_line: 10,
+            },
+        ],
+        location_table: vec![
+            // 0: line == 0 omits `:0`, carries explicit `profile.frame.type = "go"`
+            ProfileLocation {
+                mapping_index: 0,
+                address: 0,
+                lines: vec![ProfileLine {
+                    function_index: 1,
+                    line: 0,
+                    column: 0,
+                }],
+                attribute_indices: vec![1],
+            },
+            // 1: empty lines with address == 0 still emits "0x0" and defaults frame_type to "unknown"
+            ProfileLocation {
+                mapping_index: 0,
+                address: 0,
+                lines: vec![],
+                attribute_indices: vec![],
+            },
+            // 2: positive line emits ":42" and empty function name emits "<unknown>"
+            ProfileLocation {
+                mapping_index: 0,
+                address: 0x1234,
+                lines: vec![
+                    ProfileLine {
+                        function_index: 1,
+                        line: 42,
+                        column: 0,
+                    },
+                    ProfileLine {
+                        function_index: 0,
+                        line: 5,
+                        column: 0,
+                    },
+                ],
+                attribute_indices: vec![],
+            },
+        ],
+        stack_table: vec![ProfileStack {
+            location_indices: vec![0, 1, 2],
+        }],
+        link_table: vec![
+            ProfileLink::default(), // 0: sentinel
+            // 1: all-zero hex IDs must be rejected
+            ProfileLink {
+                trace_id: "00000000000000000000000000000000".into(),
+                span_id: "0000000000000000".into(),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let prof = OtlpProfile {
+        sample_type: Some(ProfileValueType {
+            type_strindex: 1,
+            unit_strindex: 2,
+        }),
+        samples: vec![
+            // Empty values + 3 timestamps -> value == 3; all-zero link falls back to labels
+            OtlpProfileSample {
+                stack_index: 0,
+                link_index: 1,
+                attribute_indices: vec![2, 3],
+                values: vec![],
+                timestamps_unix_nano: vec![10, 20, 30],
+            },
+            // Empty values + empty timestamps -> value == 1
+            OtlpProfileSample {
+                stack_index: 0,
+                link_index: 0,
+                attribute_indices: vec![],
+                values: vec![],
+                timestamps_unix_nano: vec![],
+            },
+        ],
+        ..Default::default()
+    };
+
+    let (p_row, s_rows, st_rows) = profile_to_rows(&prof, &dict, None, None, &sample_ctx());
+    assert_eq!(s_rows.len(), 2);
+    assert_eq!(s_rows[0].value, 3);
+    assert_eq!(s_rows[1].value, 1);
+
+    let expected_frames = vec![
+        "handleRequest@server.rs".to_string(),
+        "0x0".to_string(),
+        "handleRequest@server.rs:42".to_string(),
+        "<unknown>".to_string(),
+    ];
+    let expected_types = vec![
+        "go".to_string(),
+        "unknown".to_string(),
+        "unknown".to_string(),
+        "unknown".to_string(),
+    ];
+    let expected_hash = hex::encode(Sha256::digest(expected_frames.join("|").as_bytes()));
+    assert_eq!(s_rows[0].stacktrace, expected_frames);
+    assert_eq!(s_rows[0].frame_types, expected_types);
+    assert_eq!(s_rows[0].stacktrace_hash, expected_hash);
+    assert_eq!(st_rows.len(), 1);
+    assert_eq!(st_rows[0].stacktrace_hash, expected_hash);
+
+    // All-zero link rejected -> fell back to sample labels & propagated to profile
+    assert_eq!(
+        s_rows[0].trace_id.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(s_rows[0].span_id.as_deref(), Some("bbbbbbbbbbbbbbbb"));
+    assert_eq!(
+        p_row.trace_id.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(p_row.span_id.as_deref(), Some("bbbbbbbbbbbbbbbb"));
+
+    // Profile-level fallback to profile attributes when no sample or link provides IDs
+    let prof_attr_fallback = OtlpProfile {
+        attribute_indices: vec![4],
+        samples: vec![OtlpProfileSample {
+            stack_index: 0,
+            link_index: 1,
+            values: vec![5],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (p2, s2, _) = profile_to_rows(&prof_attr_fallback, &dict, None, None, &sample_ctx());
+    assert_eq!(s2[0].trace_id, None);
+    assert_eq!(
+        p2.trace_id.as_deref(),
+        Some("cccccccccccccccccccccccccccccccc")
+    );
+    Ok(())
+}
+
+#[test]
+fn a4_t4_11_non_finite_floats_filtered_in_protobuf_and_json_metrics(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Direct protobuf/struct metric rows with NaN / +/-Inf across all point types
+    let ctx = sample_ctx();
+    let gauge = OtlpMetric {
+        name: "g.nan".into(),
+        data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+            value: Some(NumberValue::Double(f64::NAN)),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    let g_rows = metric_to_rows(&gauge, None, None, &ctx);
+    assert_eq!(g_rows[0].value, None);
+
+    let hist = OtlpMetric {
+        name: "h.nonfinite".into(),
+        data: OtlpMetricData::Histogram {
+            aggregation_temporality: 2,
+            data_points: vec![HistogramDataPoint {
+                count: 3,
+                sum: Some(f64::INFINITY),
+                min: Some(f64::NEG_INFINITY),
+                max: Some(f64::NAN),
+                bucket_counts: vec![1, 2],
+                explicit_bounds: vec![0.1, f64::NAN, f64::INFINITY, 1.0, f64::NEG_INFINITY],
+                ..Default::default()
+            }],
+        },
+        ..Default::default()
+    };
+    let h_rows = metric_to_rows(&hist, None, None, &ctx);
+    assert_eq!(h_rows[0].sum, None);
+    assert_eq!(h_rows[0].value, None);
+    assert_eq!(h_rows[0].min, None);
+    assert_eq!(h_rows[0].max, None);
+    assert_eq!(h_rows[0].explicit_bounds, vec![0.1, 1.0]);
+    let h_json = serde_json::to_string(&h_rows[0])?;
+    assert!(!h_json.contains("[0.1,null"));
+
+    let summary = OtlpMetric {
+        name: "s.nonfinite".into(),
+        data: OtlpMetricData::Summary(vec![SummaryDataPoint {
+            count: 4,
+            sum: f64::NAN,
+            quantile_values: vec![
+                QuantileValue {
+                    quantile: 0.5,
+                    value: 10.0,
+                },
+                QuantileValue {
+                    quantile: 0.9,
+                    value: f64::NAN,
+                },
+                QuantileValue {
+                    quantile: f64::INFINITY,
+                    value: 20.0,
+                },
+                QuantileValue {
+                    quantile: 0.99,
+                    value: 42.0,
+                },
+            ],
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    let s_rows = metric_to_rows(&summary, None, None, &ctx);
+    assert_eq!(s_rows[0].sum, None);
+    assert_eq!(s_rows[0].value, None);
+    assert_eq!(s_rows[0].summary_quantiles, vec![0.5, 0.99]);
+    assert_eq!(s_rows[0].summary_values, vec![10.0, 42.0]);
+
+    // 2. OTLP/JSON with stringified "NaN"/"Infinity"/"-Infinity" AND proto3-elided zeros
+    let payload = serde_json::json!({
+        "resourceMetrics": [{
+            "scopeMetrics": [{
+                "metrics": [
+                    {
+                        "name": "json.hist",
+                        "histogram": {
+                            "dataPoints": [{
+                                "count": "2",
+                                "sum": "Infinity",
+                                "min": "-Infinity",
+                                "max": "NaN",
+                                "bucketCounts": ["1", "1"],
+                                "explicitBounds": [0.25, "NaN", "Infinity", 0.5]
+                            }]
+                        }
+                    },
+                    {
+                        "name": "json.summary",
+                        "summary": {
+                            "dataPoints": [{
+                                "count": "2",
+                                "sum": "NaN",
+                                "quantileValues": [
+                                    { "quantile": 0.5, "value": "NaN" },
+                                    { "quantile": 0.0 },
+                                    { "quantile": 0.95, "value": 12.5 }
+                                ]
+                            }]
+                        }
+                    }
+                ]
+            }]
+        }]
+    });
+    let decoded = decode_metrics_json(&serde_json::to_vec(&payload)?)?;
+    let m0 = &decoded.resource_metrics[0].scope_metrics[0].metrics[0];
+    let r0 = metric_to_rows(m0, None, None, &ctx);
+    assert_eq!(r0[0].sum, None);
+    assert_eq!(r0[0].min, None);
+    assert_eq!(r0[0].max, None);
+    assert_eq!(r0[0].explicit_bounds, vec![0.25, 0.5]);
+
+    let m1 = &decoded.resource_metrics[0].scope_metrics[0].metrics[1];
+    let r1 = metric_to_rows(m1, None, None, &ctx);
+    assert_eq!(r1[0].sum, None);
+    assert_eq!(r1[0].summary_quantiles, vec![0.0, 0.95]);
+    assert_eq!(r1[0].summary_values, vec![0.0, 12.5]);
+    Ok(())
+}
+
+#[test]
+fn a4_t4_15_otlp_json_parses_all_25_severity_number_enum_names(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cases = [
+        ("SEVERITY_NUMBER_UNSPECIFIED", 0),
+        ("SEVERITY_NUMBER_TRACE", 1),
+        ("SEVERITY_NUMBER_TRACE2", 2),
+        ("SEVERITY_NUMBER_TRACE3", 3),
+        ("SEVERITY_NUMBER_TRACE4", 4),
+        ("SEVERITY_NUMBER_DEBUG", 5),
+        ("SEVERITY_NUMBER_DEBUG2", 6),
+        ("SEVERITY_NUMBER_DEBUG3", 7),
+        ("SEVERITY_NUMBER_DEBUG4", 8),
+        ("SEVERITY_NUMBER_INFO", 9),
+        ("SEVERITY_NUMBER_INFO2", 10),
+        ("SEVERITY_NUMBER_INFO3", 11),
+        ("SEVERITY_NUMBER_INFO4", 12),
+        ("SEVERITY_NUMBER_WARN", 13),
+        ("SEVERITY_NUMBER_WARN2", 14),
+        ("SEVERITY_NUMBER_WARN3", 15),
+        ("SEVERITY_NUMBER_WARN4", 16),
+        ("SEVERITY_NUMBER_ERROR", 17),
+        ("SEVERITY_NUMBER_ERROR2", 18),
+        ("SEVERITY_NUMBER_ERROR3", 19),
+        ("SEVERITY_NUMBER_ERROR4", 20),
+        ("SEVERITY_NUMBER_FATAL", 21),
+        ("SEVERITY_NUMBER_FATAL2", 22),
+        ("SEVERITY_NUMBER_FATAL3", 23),
+        ("SEVERITY_NUMBER_FATAL4", 24),
+    ];
+    let records: Vec<serde_json::Value> = cases
+        .iter()
+        .map(|(name, _)| serde_json::json!({ "severityNumber": name }))
+        .collect();
+    let payload = serde_json::json!({
+        "resourceLogs": [{ "scopeLogs": [{ "logRecords": records }] }]
+    });
+    let decoded = decode_logs_json(&serde_json::to_vec(&payload)?)?;
+    let got = &decoded.resource_logs[0].scope_logs[0].log_records;
+    assert_eq!(got.len(), cases.len());
+    for (rec, (name, expected)) in got.iter().zip(cases.iter()) {
+        assert_eq!(rec.severity_number, *expected, "enum {name}");
+    }
     Ok(())
 }

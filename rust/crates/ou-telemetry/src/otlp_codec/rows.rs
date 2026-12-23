@@ -962,7 +962,7 @@ pub fn metric_to_rows(
                     value: if stale {
                         None
                     } else {
-                        dp.value.map(NumberValue::as_f64)
+                        finite_f64(dp.value.map(NumberValue::as_f64))
                     },
                     min: None,
                     max: None,
@@ -1019,7 +1019,7 @@ pub fn metric_to_rows(
                     value: if stale {
                         None
                     } else {
-                        dp.value.map(NumberValue::as_f64)
+                        finite_f64(dp.value.map(NumberValue::as_f64))
                     },
                     min: None,
                     max: None,
@@ -1071,16 +1071,21 @@ pub fn metric_to_rows(
                     scalar_entity_keys: ctx.scalar_entity_keys.clone(),
                     is_monotonic: None,
                     count: if stale { None } else { Some(dp.count) },
-                    sum: if stale { None } else { dp.sum },
-                    value: if stale { None } else { dp.sum },
-                    min: if stale { None } else { dp.min },
-                    max: if stale { None } else { dp.max },
+                    sum: if stale { None } else { finite_f64(dp.sum) },
+                    value: if stale { None } else { finite_f64(dp.sum) },
+                    min: if stale { None } else { finite_f64(dp.min) },
+                    max: if stale { None } else { finite_f64(dp.max) },
                     bucket_counts: if stale {
                         Vec::new()
                     } else {
                         dp.bucket_counts.clone()
                     },
-                    explicit_bounds: dp.explicit_bounds.clone(),
+                    explicit_bounds: dp
+                        .explicit_bounds
+                        .iter()
+                        .copied()
+                        .filter(|b| b.is_finite())
+                        .collect(),
                     scale: Some(0),
                     zero_count: Some(0),
                     positive_offset: Some(0),
@@ -1127,10 +1132,10 @@ pub fn metric_to_rows(
                     scalar_entity_keys: ctx.scalar_entity_keys.clone(),
                     is_monotonic: None,
                     count: if stale { None } else { Some(dp.count) },
-                    sum: if stale { None } else { dp.sum },
-                    value: if stale { None } else { dp.sum },
-                    min: if stale { None } else { dp.min },
-                    max: if stale { None } else { dp.max },
+                    sum: if stale { None } else { finite_f64(dp.sum) },
+                    value: if stale { None } else { finite_f64(dp.sum) },
+                    min: if stale { None } else { finite_f64(dp.min) },
+                    max: if stale { None } else { finite_f64(dp.max) },
                     bucket_counts: Vec::new(),
                     explicit_bounds: Vec::new(),
                     scale: Some(dp.scale),
@@ -1156,62 +1161,147 @@ pub fn metric_to_rows(
             }
         }
         OtlpMetricData::Summary(pts) => {
-            for dp in pts {
-                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
-                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-                let attr_keys = attrs.keys().cloned().collect();
-                let quantiles: Vec<f64> = dp.quantile_values.iter().map(|q| q.quantile).collect();
-                let values: Vec<f64> = if stale {
-                    Vec::new()
-                } else {
-                    dp.quantile_values.iter().map(|q| q.value).collect()
-                };
-                rows.push(MetricItemV3 {
-                    id: Uuid::now_v7().to_string(),
-                    created_at: created_at.clone(),
-                    project_id: ctx.project_id.clone(),
-                    primary_entity_id: ctx.primary_entity_id.clone(),
-                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                    name: metric.name.clone(),
-                    aggregation_temporality: None,
-                    metric_point_type: Some("Summary".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                    start_time: (dp.start_time_unix_nano > 0)
-                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
-                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                        .then_some(dp.start_time_unix_nano),
-                    attributes: attrs,
-                    attribute_keys: attr_keys,
-                    monitor_step_id: String::new(),
-                    entity_keys: ctx.entity_keys.clone(),
-                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
-                    is_monotonic: None,
-                    count: if stale { None } else { Some(dp.count) },
-                    sum: if stale { None } else { Some(dp.sum) },
-                    value: if stale { None } else { Some(dp.sum) },
-                    min: None,
-                    max: None,
-                    bucket_counts: Vec::new(),
-                    explicit_bounds: Vec::new(),
-                    scale: Some(0),
-                    zero_count: Some(0),
-                    positive_offset: Some(0),
-                    positive_bucket_counts: Vec::new(),
-                    negative_offset: Some(0),
-                    negative_bucket_counts: Vec::new(),
-                    summary_quantiles: quantiles,
-                    summary_values: values,
-                    trace_id: None,
-                    span_id: None,
-                    retention_date: retention_date.clone(),
-                });
-            }
+            append_summary_metric_rows(
+                &mut rows,
+                pts,
+                metric,
+                resource,
+                scope,
+                ctx,
+                &created_at,
+                &retention_date,
+            );
         }
     }
 
     rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_summary_metric_rows(
+    rows: &mut Vec<MetricItemV3>,
+    pts: &[SummaryDataPoint],
+    metric: &OtlpMetric,
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    ctx: &RowMaterializeContext,
+    created_at: &str,
+    retention_date: &str,
+) {
+    for dp in pts {
+        let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+        let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+        merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+        let attr_keys = attrs.keys().cloned().collect();
+        let mut quantiles = Vec::with_capacity(dp.quantile_values.len());
+        let mut values = Vec::with_capacity(if stale { 0 } else { dp.quantile_values.len() });
+        for qv in &dp.quantile_values {
+            if !qv.quantile.is_finite() {
+                continue;
+            }
+            if stale {
+                quantiles.push(qv.quantile);
+            } else if qv.value.is_finite() {
+                quantiles.push(qv.quantile);
+                values.push(qv.value);
+            }
+        }
+        rows.push(MetricItemV3 {
+            id: Uuid::now_v7().to_string(),
+            created_at: created_at.to_string(),
+            project_id: ctx.project_id.clone(),
+            primary_entity_id: ctx.primary_entity_id.clone(),
+            primary_entity_type: Some(ctx.primary_entity_type.clone()),
+            name: metric.name.clone(),
+            aggregation_temporality: None,
+            metric_point_type: Some("Summary".to_string()),
+            time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+            start_time: (dp.start_time_unix_nano > 0)
+                .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+            time_unix_nano: dp.time_unix_nano,
+            start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
+            attributes: attrs,
+            attribute_keys: attr_keys,
+            monitor_step_id: String::new(),
+            entity_keys: ctx.entity_keys.clone(),
+            scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+            is_monotonic: None,
+            count: if stale { None } else { Some(dp.count) },
+            sum: if stale {
+                None
+            } else {
+                finite_f64(Some(dp.sum))
+            },
+            value: if stale {
+                None
+            } else {
+                finite_f64(Some(dp.sum))
+            },
+            min: None,
+            max: None,
+            bucket_counts: Vec::new(),
+            explicit_bounds: Vec::new(),
+            scale: Some(0),
+            zero_count: Some(0),
+            positive_offset: Some(0),
+            positive_bucket_counts: Vec::new(),
+            negative_offset: Some(0),
+            negative_bucket_counts: Vec::new(),
+            summary_quantiles: quantiles,
+            summary_values: values,
+            trace_id: None,
+            span_id: None,
+            retention_date: retention_date.to_string(),
+        });
+    }
+}
+
+const PROFILE_STACK_FRAME_SEPARATOR: &str = "|";
+
+const PROFILE_TRACE_ID_KEYS: &[&str] = &[
+    "trace_id",
+    "traceId",
+    "trace.id",
+    "profile.trace_id",
+    "profile.traceId",
+    "resource.trace_id",
+    "resource.traceId",
+    "resource.trace.id",
+];
+
+const PROFILE_SPAN_ID_KEYS: &[&str] = &[
+    "span_id",
+    "spanId",
+    "span.id",
+    "profile.span_id",
+    "profile.spanId",
+    "resource.span_id",
+    "resource.spanId",
+    "resource.span.id",
+];
+
+fn finite_f64(value: Option<f64>) -> Option<f64> {
+    value.filter(|v| v.is_finite())
+}
+
+fn is_empty_hex_id(value: &str) -> bool {
+    value.is_empty() || value.bytes().all(|b| b == b'0')
+}
+
+fn non_empty_hex_id(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!is_empty_hex_id(trimmed)).then(|| trimmed.to_string())
+}
+
+fn find_profile_correlation_id(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Option<String> {
+    for &key in keys {
+        if let Some(raw) = attrs.get(key) {
+            if let Some(id) = non_empty_hex_id(raw) {
+                return Some(id);
+            }
+        }
+    }
+    None
 }
 
 /// Converts an `OtlpProfile` plus shared `ProfilesDictionary` into
@@ -1298,36 +1388,69 @@ pub fn profile_to_rows(
             .and_then(|i| dict.stack_table.get(i))
         {
             for &loc_idx in &stack.location_indices {
-                if let Some(loc) = usize::try_from(loc_idx)
+                let Some(loc) = usize::try_from(loc_idx)
                     .ok()
                     .and_then(|i| dict.location_table.get(i))
-                {
-                    if loc.lines.is_empty() && loc.address > 0 {
-                        stacktrace.push(format!("0x{:x}", loc.address));
-                        frame_types.push("native".to_string());
+                else {
+                    stacktrace.push("<unknown>".to_string());
+                    frame_types.push("unknown".to_string());
+                    continue;
+                };
+
+                let mut loc_frame_type = "unknown".to_string();
+                for &attr_idx in &loc.attribute_indices {
+                    if let Some(kv) = usize::try_from(attr_idx)
+                        .ok()
+                        .and_then(|i| dict.attribute_table.get(i))
+                    {
+                        if str_at(kv.key_strindex) != "profile.frame.type" {
+                            continue;
+                        }
+                        if let Some(AnyValue::String(s)) = kv.value.as_ref() {
+                            if !s.is_empty() {
+                                loc_frame_type = s.clone();
+                            }
+                        }
+                        break;
                     }
+                }
+
+                if loc.lines.is_empty() {
+                    stacktrace.push(format!("0x{:x}", loc.address));
+                    frame_types.push(loc_frame_type);
+                } else {
                     for line in &loc.lines {
-                        let func_name = usize::try_from(line.function_index)
+                        let (func_name, file_name) = usize::try_from(line.function_index)
                             .ok()
                             .and_then(|fi| dict.function_table.get(fi))
                             .map(|f| {
                                 let name = str_at(f.name_strindex);
-                                let file = str_at(f.filename_strindex);
-                                if file.is_empty() {
-                                    name
+                                let func = if name.is_empty() {
+                                    "<unknown>".to_string()
                                 } else {
-                                    format!("{name}@{file}:{}", line.line)
-                                }
+                                    name
+                                };
+                                (func, str_at(f.filename_strindex))
                             })
-                            .unwrap_or_else(|| format!("0x{:x}", loc.address));
-                        stacktrace.push(func_name);
-                        frame_types.push("native".to_string());
+                            .unwrap_or_else(|| ("<unknown>".to_string(), String::new()));
+
+                        let mut frame = func_name;
+                        if !file_name.is_empty() {
+                            frame.push('@');
+                            frame.push_str(&file_name);
+                            if line.line > 0 {
+                                frame.push(':');
+                                frame.push_str(&line.line.to_string());
+                            }
+                        }
+                        stacktrace.push(frame);
+                        frame_types.push(loc_frame_type.clone());
                     }
                 }
             }
         }
 
-        let joined = stacktrace.join("\n");
+        let joined = stacktrace.join(PROFILE_STACK_FRAME_SEPARATOR);
         let stacktrace_hash = hex::encode(Sha256::digest(joined.as_bytes()));
         if seen_stacks.insert(stacktrace_hash.clone()) {
             stack_rows.push(ProfileStackV1 {
@@ -1336,22 +1459,6 @@ pub fn profile_to_rows(
                 stacktrace: stacktrace.clone(),
                 retention_date: retention_date.clone(),
             });
-        }
-
-        let (trace_id, span_id) = usize::try_from(sample.link_index)
-            .ok()
-            .filter(|&i| i > 0)
-            .and_then(|i| dict.link_table.get(i))
-            .map(|l| {
-                (
-                    (!l.trace_id.is_empty()).then(|| l.trace_id.clone()),
-                    (!l.span_id.is_empty()).then(|| l.span_id.clone()),
-                )
-            })
-            .unwrap_or((None, None));
-        if first_trace_id.is_none() && trace_id.is_some() {
-            first_trace_id = trace_id.clone();
-            first_span_id = span_id.clone();
         }
 
         let mut labels = BTreeMap::new();
@@ -1373,18 +1480,34 @@ pub fn profile_to_rows(
             }
         }
 
+        let (mut trace_id, mut span_id) = usize::try_from(sample.link_index)
+            .ok()
+            .filter(|&i| i > 0)
+            .and_then(|i| dict.link_table.get(i))
+            .map(|l| (non_empty_hex_id(&l.trace_id), non_empty_hex_id(&l.span_id)))
+            .unwrap_or((None, None));
+        if trace_id.is_none() {
+            trace_id = find_profile_correlation_id(&labels, PROFILE_TRACE_ID_KEYS);
+        }
+        if span_id.is_none() {
+            span_id = find_profile_correlation_id(&labels, PROFILE_SPAN_ID_KEYS);
+        }
+        if first_trace_id.is_none() && trace_id.is_some() {
+            first_trace_id = trace_id.clone();
+            first_span_id = span_id.clone();
+        }
+
         let sample_ts = sample
             .timestamps_unix_nano
             .first()
             .copied()
             .filter(|&t| t > 0)
             .unwrap_or(start_nano);
-        let value = sample
-            .values
-            .first()
-            .copied()
-            .map(|v| v.max(0) as u64)
-            .unwrap_or(0);
+        let value = if let Some(&v) = sample.values.first() {
+            v.max(0) as u64
+        } else {
+            sample.timestamps_unix_nano.len().max(1) as u64
+        };
 
         sample_rows.push(ProfileSampleItemV3 {
             id: Uuid::now_v7().to_string(),
@@ -1409,6 +1532,26 @@ pub fn profile_to_rows(
         });
     }
 
+    let mut profile_trace_id = first_trace_id;
+    let mut profile_span_id = first_span_id;
+    if profile_trace_id.is_none() {
+        for link in dict.link_table.iter().skip(1) {
+            let candidate_trace = non_empty_hex_id(&link.trace_id);
+            let candidate_span = non_empty_hex_id(&link.span_id);
+            if candidate_trace.is_some() || candidate_span.is_some() {
+                profile_trace_id = candidate_trace;
+                profile_span_id = candidate_span;
+                break;
+            }
+        }
+    }
+    if profile_trace_id.is_none() {
+        profile_trace_id = find_profile_correlation_id(&attributes, PROFILE_TRACE_ID_KEYS);
+    }
+    if profile_span_id.is_none() {
+        profile_span_id = find_profile_correlation_id(&attributes, PROFILE_SPAN_ID_KEYS);
+    }
+
     let profile_row = ProfileItemV3 {
         id: Uuid::now_v7().to_string(),
         created_at,
@@ -1416,8 +1559,8 @@ pub fn profile_to_rows(
         primary_entity_id: ctx.primary_entity_id.clone(),
         primary_entity_type: Some(ctx.primary_entity_type.clone()),
         profile_id,
-        trace_id: first_trace_id,
-        span_id: first_span_id,
+        trace_id: profile_trace_id,
+        span_id: profile_span_id,
         start_time: format_ch_datetime64(start_nano, ctx.now),
         end_time: format_ch_datetime64(end_nano, ctx.now),
         start_time_unix_nano: start_nano,

@@ -35,10 +35,18 @@ pub(super) fn json_i64(v: Option<&JsonValue>) -> i64 {
 }
 
 pub(super) fn json_f64_opt(v: Option<&JsonValue>) -> Option<f64> {
-    match v {
+    let parsed = match v {
         Some(JsonValue::Number(n)) => n.as_f64(),
         Some(JsonValue::String(s)) => s.trim().parse::<f64>().ok(),
         _ => None,
+    };
+    parsed.filter(|f| f.is_finite())
+}
+
+pub(super) fn json_proto3_f64_opt(v: Option<&JsonValue>) -> Option<f64> {
+    match v {
+        None | Some(JsonValue::Null) => Some(0.0),
+        other => json_f64_opt(other),
     }
 }
 
@@ -253,12 +261,31 @@ pub(super) fn parse_severity_number_json(v: Option<&JsonValue>) -> i32 {
     match v {
         Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
         Some(JsonValue::String(s)) => match s.as_str() {
+            "SEVERITY_NUMBER_UNSPECIFIED" => 0,
             "SEVERITY_NUMBER_TRACE" => 1,
+            "SEVERITY_NUMBER_TRACE2" => 2,
+            "SEVERITY_NUMBER_TRACE3" => 3,
+            "SEVERITY_NUMBER_TRACE4" => 4,
             "SEVERITY_NUMBER_DEBUG" => 5,
+            "SEVERITY_NUMBER_DEBUG2" => 6,
+            "SEVERITY_NUMBER_DEBUG3" => 7,
+            "SEVERITY_NUMBER_DEBUG4" => 8,
             "SEVERITY_NUMBER_INFO" => 9,
+            "SEVERITY_NUMBER_INFO2" => 10,
+            "SEVERITY_NUMBER_INFO3" => 11,
+            "SEVERITY_NUMBER_INFO4" => 12,
             "SEVERITY_NUMBER_WARN" => 13,
+            "SEVERITY_NUMBER_WARN2" => 14,
+            "SEVERITY_NUMBER_WARN3" => 15,
+            "SEVERITY_NUMBER_WARN4" => 16,
             "SEVERITY_NUMBER_ERROR" => 17,
+            "SEVERITY_NUMBER_ERROR2" => 18,
+            "SEVERITY_NUMBER_ERROR3" => 19,
+            "SEVERITY_NUMBER_ERROR4" => 20,
             "SEVERITY_NUMBER_FATAL" => 21,
+            "SEVERITY_NUMBER_FATAL2" => 22,
+            "SEVERITY_NUMBER_FATAL3" => 23,
+            "SEVERITY_NUMBER_FATAL4" => 24,
             other => other.parse::<i32>().unwrap_or(0),
         },
         _ => 0,
@@ -734,7 +761,8 @@ pub fn decode_metrics_json(bytes: &[u8]) -> Result<OtlpMetricsRequest, CodecErro
                                                     "time_unix_nano",
                                                 )),
                                                 count: json_u64(po.get("count")),
-                                                sum: json_f64_opt(po.get("sum")).unwrap_or(0.0),
+                                                sum: json_proto3_f64_opt(po.get("sum"))
+                                                    .unwrap_or(f64::NAN),
                                                 quantile_values: json_get(
                                                     po,
                                                     "quantileValues",
@@ -744,13 +772,14 @@ pub fn decode_metrics_json(bytes: &[u8]) -> Result<OtlpMetricsRequest, CodecErro
                                                 .map(|a| {
                                                     a.iter()
                                                         .filter_map(JsonValue::as_object)
-                                                        .map(|qo| QuantileValue {
-                                                            quantile: json_f64_opt(
+                                                        .filter_map(|qo| {
+                                                            let quantile = json_proto3_f64_opt(
                                                                 qo.get("quantile"),
-                                                            )
-                                                            .unwrap_or(0.0),
-                                                            value: json_f64_opt(qo.get("value"))
-                                                                .unwrap_or(0.0),
+                                                            )?;
+                                                            let value = json_proto3_f64_opt(
+                                                                qo.get("value"),
+                                                            )?;
+                                                            Some(QuantileValue { quantile, value })
                                                         })
                                                         .collect()
                                                 })

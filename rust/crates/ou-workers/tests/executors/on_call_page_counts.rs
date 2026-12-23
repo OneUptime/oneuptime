@@ -475,13 +475,14 @@ async fn a_page_to_a_custom_channel_is_sent_only_while_custom_channels_are_activ
             .fetch_one(&pool)
             .await?;
     assert_eq!(sent_status, "Sent");
-    // Only the page that went is in the project's webhook log.
+    // Custom channel pages MUST NOT write into project "WebhookLog" (A4-T5-11: avoids
+    // leaking installation admin host/response details into project-scoped webhook logs).
     let logged: i64 =
         sqlx::query_scalar(r#"SELECT count(*) FROM "WebhookLog" WHERE "projectId" = $1"#)
             .bind(project_id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(logged, 1);
+    assert_eq!(logged, 0);
 
     let read = counted(&valkey, &ledger, &prefix, |read| {
         let pages = &read.on_call_pages_last_hour;
@@ -600,5 +601,155 @@ async fn a_page_to_a_custom_channel_labels_its_channel_id_and_name() -> TestResu
     ];
     assert_eq!(SEND_COUNT.sum_of(&sent_labels), 1.0);
     assert_eq!(SEND_DURATION.count_of(&sent_labels), 1);
+    Ok(())
+}
+
+/// `A4-T5-11`: `send_custom_channel_page` loads the full `CustomNotificationChannel`
+/// config, delivers via `ou_notifications::custom_channel::send_custom_channel`, records
+/// `deliveryHealth` on success/failure, honors `isEnabled = false`, and NEVER inserts
+/// into project `"WebhookLog"`.
+#[tokio::test]
+async fn a4_t5_11_custom_channel_page_records_delivery_health_and_never_leaks_webhook_log(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (service, posted) = channel_service().await?;
+    let channel_url = format!("{service}/channel/admin-secret-path");
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "https://oneuptime.example.com",
+    )
+    .with_enterprise_features(Arc::new(EveryFeature))
+    .with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'CC Health', $1) RETURNING _id"#,
+    )
+    .bind(format!("cc-health-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    // Seed enabled CustomNotificationChannel row (HTTP)
+    let channel_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CustomNotificationChannel" (
+               "version", "name", "transport", "webhookUrl", "secret", "isEnabled"
+           ) VALUES (1, 'Ops Custom Pager', 'http', $1, 'sec-123', TRUE)
+           RETURNING "_id""#,
+    )
+    .bind(&channel_url)
+    .fetch_one(&pool)
+    .await?;
+
+    let tl_ok = sending_page(&pool, "customNotificationChannelId").await?;
+    let out = dispatcher
+        .send_custom_channel_page(
+            "http://ignored-fallback.invalid",
+            None,
+            Some("on-call.incident.created"),
+            &json!({ "eventType": "on-call.incident.created", "title": "CPU high" }),
+            &NotificationAbout {
+                project_id: Some(project_id),
+                user_on_call_log_timeline_id: Some(tl_ok),
+                custom_channel: CustomChannelIdentity::of(channel_id.to_string(), None),
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(out.sent, "{out:?}");
+    assert_eq!(*posted.lock(), ["/channel/admin-secret-path"]);
+    assert!(
+        !out.status_message.contains("admin-secret-path"),
+        "status message must not leak URL: {}",
+        out.status_message
+    );
+
+    // 1. deliveryHealth is recorded as working (`lastSucceededAt` set, `failingSince` null)
+    let health_ok: Option<serde_json::Value> = sqlx::query_scalar(
+        r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE "_id" = $1"#,
+    )
+    .bind(channel_id)
+    .fetch_one(&pool)
+    .await?;
+    let health_ok = health_ok.ok_or("deliveryHealth must be populated")?;
+    assert!(health_ok
+        .get("lastSucceededAt")
+        .and_then(|v| v.as_str())
+        .is_some());
+    assert!(health_ok.get("failingSince").is_none_or(|v| v.is_null()));
+
+    // 2. Failing delivery (unroutable URL) records `failingSince` + `failure` in deliveryHealth
+    sqlx::query(
+        r#"UPDATE "CustomNotificationChannel" SET "webhookUrl" = 'http://127.0.0.1:1/down' WHERE "_id" = $1"#,
+    )
+    .bind(channel_id)
+    .execute(&pool)
+    .await?;
+    let tl_err = sending_page(&pool, "customNotificationChannelId").await?;
+    let out_err = dispatcher
+        .send_custom_channel_page(
+            &channel_url,
+            None,
+            Some("on-call.incident.created"),
+            &json!({ "title": "Down" }),
+            &NotificationAbout {
+                project_id: Some(project_id),
+                user_on_call_log_timeline_id: Some(tl_err),
+                custom_channel: CustomChannelIdentity::of(channel_id.to_string(), None),
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(!out_err.sent);
+    let health_err: Option<serde_json::Value> = sqlx::query_scalar(
+        r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE "_id" = $1"#,
+    )
+    .bind(channel_id)
+    .fetch_one(&pool)
+    .await?;
+    let health_err = health_err.ok_or("deliveryHealth must record failure")?;
+    assert!(health_err
+        .get("failingSince")
+        .and_then(|v| v.as_str())
+        .is_some());
+    assert!(health_err.get("failure").and_then(|v| v.as_str()).is_some());
+
+    // 3. Disabled channel returns NotSent without dialing
+    sqlx::query(r#"UPDATE "CustomNotificationChannel" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(channel_id)
+        .execute(&pool)
+        .await?;
+    let tl_off = sending_page(&pool, "customNotificationChannelId").await?;
+    let out_off = dispatcher
+        .send_custom_channel_page(
+            &channel_url,
+            None,
+            Some("on-call.incident.created"),
+            &json!({ "title": "Disabled" }),
+            &NotificationAbout {
+                project_id: Some(project_id),
+                user_on_call_log_timeline_id: Some(tl_off),
+                custom_channel: CustomChannelIdentity::of(channel_id.to_string(), None),
+                ..NotificationAbout::default()
+            },
+        )
+        .await;
+    assert!(!out_off.sent);
+    assert!(
+        out_off.status_message.contains("is turned off"),
+        "{}",
+        out_off.status_message
+    );
+
+    // 4. ZERO project WebhookLog rows leaked across all 3 custom channel attempts!
+    let leaked_logs: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "WebhookLog" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(leaked_logs, 0);
     Ok(())
 }

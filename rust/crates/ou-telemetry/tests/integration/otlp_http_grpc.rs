@@ -47,7 +47,8 @@ use ou_telemetry::otlp_http::{
     ProjectPipelineConfig,
 };
 use ou_telemetry::pipelines::{
-    InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
+    DropFilterAction, DropFilterRule, InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget,
+    ScrubPatternType, ScrubRule, SpanStatusMapping, TracePipeline, TracePipelineProcessor,
 };
 use ou_telemetry::service_resolution::{
     ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
@@ -2581,5 +2582,166 @@ async fn each_refused_otlp_request_is_counted_by_its_reason() -> TestResult {
     assert_eq!(rejected("traces", "grpc", "queue_shed"), 1.0);
     assert_eq!(rejected("all", "otel-traces", "queue-backlogged"), 1.0);
     handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t4_03_llm_enrichment_runs_before_trace_drop_filters_and_recomputes_post_scrub_and_pipeline(
+) -> TestResult {
+    let h = TestHarness::new()?;
+    let drop_openai = DropFilterRule {
+        id: "df-drop-openai".into(),
+        name: "drop openai llm spans".into(),
+        filter_query: "isLlmSpan = 'true' AND llmSystem = 'openai'".into(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order: 1,
+    };
+    let status_remap_pipeline = TracePipeline {
+        id: "tp-remap-anthropic".into(),
+        name: "mark anthropic ok".into(),
+        filter_query: "isLlmSpan = 'true' AND llmSystem = 'anthropic'".into(),
+        sort_order: 1,
+        processors: vec![TracePipelineProcessor::StatusRemapper {
+            source_key: "http.response.status_code".into(),
+            mappings: vec![SpanStatusMapping {
+                match_value: "200".into(),
+                status_code: 1,
+                status_message: Some("recovered".into()),
+            }],
+        }],
+    };
+    h.pipeline_cfg.set_config(
+        "proj-1",
+        ProjectPipelineConfig {
+            trace_drop_filters: vec![drop_openai],
+            trace_pipelines: vec![status_remap_pipeline],
+            ..ProjectPipelineConfig::default()
+        },
+    );
+    h.scrub_store.set_trace_rules(
+        "proj-1",
+        vec![ScrubRule {
+            id: "sr-email".into(),
+            name: "redact emails".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::All,
+            sort_order: 1,
+            service_id: None,
+            attribute_keys: Vec::new(),
+        }],
+    );
+
+    let req = OtlpTracesRequest {
+        resource_spans: vec![ResourceSpans {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("ai-svc".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            schema_url: String::new(),
+            scope_spans: vec![ScopeSpans {
+                scope: None,
+                schema_url: String::new(),
+                spans: vec![
+                    // Dropped by `isLlmSpan = 'true' AND llmSystem = 'openai'`
+                    OtlpSpan {
+                        trace_id: "11111111111111111111111111111111".into(),
+                        span_id: "1111111111111111".into(),
+                        name: "openai-chat".into(),
+                        kind: 3,
+                        start_time_unix_nano: 1_700_000_000_000_000_000,
+                        end_time_unix_nano: 1_700_000_000_100_000_000,
+                        attributes: vec![
+                            KeyValue {
+                                key: "gen_ai.system".into(),
+                                value: AnyValue::String("openai".into()),
+                            },
+                            KeyValue {
+                                key: "gen_ai.request.model".into(),
+                                value: AnyValue::String("gpt-4o".into()),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    // Kept; prompt email is scrubbed AND status 2 -> 1 clears "failed" llmIssues
+                    OtlpSpan {
+                        trace_id: "22222222222222222222222222222222".into(),
+                        span_id: "2222222222222222".into(),
+                        name: "anthropic-chat".into(),
+                        kind: 3,
+                        status_code: 2,
+                        start_time_unix_nano: 1_700_000_000_000_000_000,
+                        end_time_unix_nano: 1_700_000_000_100_000_000,
+                        attributes: vec![
+                            KeyValue {
+                                key: "gen_ai.system".into(),
+                                value: AnyValue::String("anthropic".into()),
+                            },
+                            KeyValue {
+                                key: "gen_ai.request.model".into(),
+                                value: AnyValue::String("claude-sonnet-4".into()),
+                            },
+                            KeyValue {
+                                key: "gen_ai.prompt.0.role".into(),
+                                value: AnyValue::String("user".into()),
+                            },
+                            KeyValue {
+                                key: "gen_ai.prompt.0.content".into(),
+                                value: AnyValue::String("Email alice@example.com please".into()),
+                            },
+                            KeyValue {
+                                key: "http.response.status_code".into(),
+                                value: AnyValue::String("200".into()),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                ],
+            }],
+        }],
+    };
+
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/traces")
+                .header("content-type", "application/x-protobuf")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .body(Body::from(encode_traces_protobuf(&req)))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Flush WAL and verify only the Anthropic span survived, with scrubbed preview and remapped issues
+    h.wal.flush_all_to_wal().await?;
+    let wal = LocalDiskWal::open(WalConfig::new(h.dir.path().join("wal")))?;
+    let mut stored_spans = Vec::new();
+    for rec in wal.read_pending().await? {
+        if rec.table == "SpanItemV3" {
+            for line in std::str::from_utf8(&rec.payload)?.lines() {
+                if !line.trim().is_empty() {
+                    stored_spans.push(serde_json::from_str::<serde_json::Value>(line)?);
+                }
+            }
+        }
+    }
+    assert_eq!(stored_spans.len(), 1, "openai span must have been dropped");
+    let kept = &stored_spans[0];
+    assert_eq!(kept["llmSystem"], "anthropic");
+    assert_eq!(kept["statusCode"], 1);
+    assert_eq!(kept["llmIssues"], serde_json::json!([]));
+    let preview = kept["llmUserMessagePreview"].as_str().unwrap_or("");
+    assert!(
+        !preview.contains("alice@example.com"),
+        "preview must reflect post-scrub prompt: {preview}"
+    );
+    assert!(preview.contains("[REDACTED]"), "{preview}");
     Ok(())
 }

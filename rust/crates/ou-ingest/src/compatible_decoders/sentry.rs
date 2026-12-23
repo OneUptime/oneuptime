@@ -4,17 +4,21 @@ use crate::otlp_bridge::{datetime_to_unix_nano, kv_double, kv_str};
 use chrono::{DateTime, Utc};
 use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
-    InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpResource, OtlpSpan,
-    OtlpSpanEvent, OtlpTracesRequest, ResourceLogs, ResourceSpans, ScopeLogs, ScopeSpans,
+    InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpProfile, OtlpProfileSample,
+    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest, ProfileFunction,
+    ProfileKeyValueAndUnit, ProfileLine, ProfileLink, ProfileLocation, ProfileStack,
+    ProfileValueType, ProfilesDictionary, ResourceLogs, ResourceProfiles, ResourceSpans, ScopeLogs,
+    ScopeProfiles, ScopeSpans,
 };
 use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 // ============================================================================
-// 4. Sentry Full OTLP Translator (Errors, Transactions + Child Spans, Logs, Check-ins, Feedback)
+// 4. Sentry Full OTLP Translator (Errors, Transactions + Child Spans, Logs, Check-ins, Feedback, Spans, Profiles)
 // ============================================================================
 
-/// Result of translating a Sentry envelope or `/store` event into OTLP traces and logs.
+/// Result of translating a Sentry envelope or `/store` event into OTLP traces, logs, and profiles.
 #[derive(Debug, Default)]
 pub struct DecodedSentryPayload {
     /// Envelope/event ID returned in `{"id": "..."}` (if any).
@@ -23,6 +27,10 @@ pub struct DecodedSentryPayload {
     pub traces: OtlpTracesRequest,
     /// Translated OTLP logs (message events, Sentry log items, cron check-ins, user feedback).
     pub logs: OtlpLogsRequest,
+    /// Translated OTLP profiles (`profile` and `profile_chunk` envelope items).
+    pub profiles: OtlpProfilesRequest,
+    /// Map of transaction `event_id` -> `(trace_id, root_span_id)` for profile correlation.
+    pub(crate) transaction_spans: HashMap<String, (String, String)>,
 }
 
 /// Normalizes a hex ID (stripping hyphens, lowercasing, zero-padding to `len`).
@@ -349,6 +357,14 @@ fn translate_sentry_transaction(
     }
 
     let mut spans = Vec::new();
+    if let Some(tx_id) = tx
+        .get("event_id")
+        .and_then(Value::as_str)
+        .and_then(|s| normalize_hex_id(s, 32))
+    {
+        out.transaction_spans
+            .insert(tx_id, (trace_id.clone(), root_span_id.clone()));
+    }
     spans.push(OtlpSpan {
         trace_id: trace_id.clone(),
         span_id: root_span_id.clone(),
@@ -607,6 +623,694 @@ pub fn translate_sentry_feedback(
         event_name: "sentry.feedback".to_string(),
     };
     push_sentry_logs(out, resource, vec![record]);
+}
+
+fn sentry_root_span_kind(op: &str) -> i32 {
+    let lower = op.to_ascii_lowercase();
+    if lower.starts_with("queue.process") || lower.starts_with("messaging.receive") {
+        5
+    } else {
+        2
+    }
+}
+
+fn sentry_child_span_kind(op: &str) -> i32 {
+    let lower = op.to_ascii_lowercase();
+    if lower.starts_with("http.client")
+        || lower.starts_with("db")
+        || lower.starts_with("cache")
+        || lower.starts_with("rpc.client")
+    {
+        3
+    } else if lower.starts_with("queue.publish") || lower.starts_with("messaging.publish") {
+        4
+    } else if lower.starts_with("queue.process") || lower.starts_with("messaging.receive") {
+        5
+    } else if lower.starts_with("http.server") {
+        2
+    } else {
+        1
+    }
+}
+
+fn sentry_typed_value(typed: Option<&Value>, key: &str) -> Option<String> {
+    let entry = typed?.as_object()?.get(key)?;
+    let val = entry.get("value").unwrap_or(entry);
+    val.as_str()
+        .map(ToString::to_string)
+        .or_else(|| (!val.is_null()).then(|| val.to_string()))
+}
+
+fn sentry_typed_attrs(typed: Option<&Value>) -> Vec<KeyValue> {
+    let Some(obj) = typed.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut attrs = Vec::with_capacity(obj.len());
+    for (k, entry) in obj {
+        let val = entry.get("value").unwrap_or(entry);
+        if let Some(s) = val.as_str() {
+            attrs.push(kv_str(k, s));
+        } else if let Some(b) = val.as_bool() {
+            attrs.push(KeyValue {
+                key: k.clone(),
+                value: AnyValue::Bool(b),
+            });
+        } else if let Some(i) = val.as_i64() {
+            attrs.push(KeyValue {
+                key: k.clone(),
+                value: AnyValue::Int(i),
+            });
+        } else if let Some(f) = val.as_f64() {
+            attrs.push(kv_double(k, f));
+        } else if !val.is_null() {
+            attrs.push(kv_str(k, val.to_string()));
+        }
+    }
+    attrs
+}
+
+fn sentry_typed_resource(typed: Option<&Value>, env_hdr: Option<&Value>) -> OtlpResource {
+    let mut base = sentry_service_resource(&Value::Null, env_hdr);
+    if !base.attributes.iter().any(|kv| kv.key == "service.name") {
+        if let Some(svc) = sentry_typed_value(typed, "service.name")
+            .or_else(|| sentry_typed_value(typed, "sentry.sdk.name"))
+            .filter(|s| !s.trim().is_empty())
+        {
+            base.attributes.push(kv_str("service.name", svc));
+        }
+    }
+    if let Some(rel) = sentry_typed_value(typed, "sentry.release").filter(|s| !s.trim().is_empty())
+    {
+        if !base.attributes.iter().any(|kv| kv.key == "service.version") {
+            base.attributes.push(kv_str("service.version", rel));
+        }
+    }
+    if let Some(env) =
+        sentry_typed_value(typed, "sentry.environment").filter(|s| !s.trim().is_empty())
+    {
+        if !base
+            .attributes
+            .iter()
+            .any(|kv| kv.key == "deployment.environment")
+        {
+            base.attributes.push(kv_str("deployment.environment", env));
+        }
+    }
+    base
+}
+
+fn sentry_timestamp_ns_opt(value: Option<&Value>) -> Option<u64> {
+    let ts = sentry_timestamp_ns(value, 0);
+    (ts > 0).then_some(ts)
+}
+
+/// Translates Sentry envelope standalone `"span"` items (both single-span v1 and
+/// batched `{"items": [...]}` v2 formats, matching Node `SentryEnvelope.translateSpanItem`).
+pub fn translate_sentry_span_item(
+    payload: &Value,
+    env_hdr: Option<&Value>,
+    _now: DateTime<Utc>,
+    out: &mut DecodedSentryPayload,
+) {
+    if let Some(items) = payload.get("items").and_then(Value::as_array) {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let (Some(span_id), Some(trace_id), Some(start_ns), Some(end_ns)) = (
+                obj.get("span_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| normalize_hex_id(s, 16)),
+                obj.get("trace_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| normalize_hex_id(s, 32)),
+                sentry_timestamp_ns_opt(obj.get("start_timestamp")),
+                sentry_timestamp_ns_opt(obj.get("end_timestamp").or_else(|| obj.get("timestamp"))),
+            ) else {
+                continue;
+            };
+            let parent_span_id = obj
+                .get("parent_span_id")
+                .and_then(Value::as_str)
+                .and_then(|s| normalize_hex_id(s, 16))
+                .filter(|p| p != &span_id)
+                .unwrap_or_default();
+            let typed = obj.get("attributes");
+            let op = sentry_typed_value(typed, "sentry.op").unwrap_or_default();
+            let name = obj
+                .get("name")
+                .or_else(|| obj.get("description"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .or_else(|| (!op.is_empty()).then(|| op.clone()))
+                .unwrap_or_else(|| "span".to_string());
+            let kind = if obj.get("is_segment").and_then(Value::as_bool) == Some(true) {
+                sentry_root_span_kind(&op)
+            } else {
+                sentry_child_span_kind(&op)
+            };
+            let status_code = obj
+                .get("status")
+                .and_then(Value::as_str)
+                .map(sentry_span_status)
+                .unwrap_or(0);
+            push_sentry_spans(
+                out,
+                sentry_typed_resource(typed, env_hdr),
+                vec![OtlpSpan {
+                    trace_id,
+                    span_id,
+                    trace_state: String::new(),
+                    parent_span_id,
+                    flags: 0,
+                    name,
+                    kind,
+                    start_time_unix_nano: start_ns,
+                    end_time_unix_nano: end_ns.max(start_ns),
+                    attributes: sentry_typed_attrs(typed),
+                    dropped_attributes_count: 0,
+                    events: Vec::new(),
+                    links: Vec::new(),
+                    status_code,
+                    status_message: String::new(),
+                }],
+            );
+        }
+        return;
+    }
+
+    let (Some(span_id), Some(trace_id), Some(start_ns), Some(end_ns)) = (
+        payload
+            .get("span_id")
+            .and_then(Value::as_str)
+            .and_then(|s| normalize_hex_id(s, 16)),
+        payload
+            .get("trace_id")
+            .and_then(Value::as_str)
+            .and_then(|s| normalize_hex_id(s, 32)),
+        sentry_timestamp_ns_opt(payload.get("start_timestamp")),
+        sentry_timestamp_ns_opt(
+            payload
+                .get("end_timestamp")
+                .or_else(|| payload.get("timestamp")),
+        ),
+    ) else {
+        return;
+    };
+    let parent_span_id = payload
+        .get("parent_span_id")
+        .and_then(Value::as_str)
+        .and_then(|s| normalize_hex_id(s, 16))
+        .filter(|p| p != &span_id)
+        .unwrap_or_default();
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or("");
+    let name = payload
+        .get("description")
+        .or_else(|| payload.get("name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .or_else(|| (!op.is_empty()).then(|| op.to_string()))
+        .unwrap_or_else(|| "sentry.span".to_string());
+    let status_code = payload
+        .get("status")
+        .and_then(Value::as_str)
+        .map(sentry_span_status)
+        .unwrap_or(0);
+    let mut attrs = Vec::new();
+    if !op.is_empty() {
+        attrs.push(kv_str("sentry.op", op));
+    }
+    if let Some(data) = payload.get("data").and_then(Value::as_object) {
+        attrs.extend(json_map_to_key_values(data));
+    }
+    push_sentry_spans(
+        out,
+        sentry_service_resource(payload, env_hdr),
+        vec![OtlpSpan {
+            trace_id,
+            span_id,
+            trace_state: String::new(),
+            parent_span_id,
+            flags: 0,
+            name,
+            kind: sentry_child_span_kind(op),
+            start_time_unix_nano: start_ns,
+            end_time_unix_nano: end_ns.max(start_ns),
+            attributes: attrs,
+            dropped_attributes_count: 0,
+            events: Vec::new(),
+            links: Vec::new(),
+            status_code,
+            status_message: String::new(),
+        }],
+    );
+}
+
+const DEFAULT_SENTRY_PROFILE_INTERVAL_NS: u64 = 10_000_000;
+
+fn sentry_frame_type_for_platform(platform: &str) -> &'static str {
+    match platform.trim().to_ascii_lowercase().as_str() {
+        "python" => "python",
+        "node" | "javascript" => "javascript",
+        "go" => "go",
+        "ruby" => "ruby",
+        "php" => "php",
+        "java" | "kotlin" => "jvm",
+        "dotnet" | "csharp" => "dotnet",
+        "cocoa" | "c" | "cpp" | "rust" | "native" => "native",
+        _ => "",
+    }
+}
+
+fn sentry_scalar_str(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn sentry_non_neg_usize(value: Option<&Value>) -> Option<usize> {
+    match value {
+        Some(Value::Number(n)) => n.as_u64().and_then(|u| usize::try_from(u).ok()),
+        Some(Value::String(s)) => s.trim().parse::<usize>().ok(),
+        _ => None,
+    }
+}
+
+fn sentry_non_neg_u64(value: Option<&Value>) -> Option<u64> {
+    match value {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+fn sentry_sample_interval_ns(samples: &[(String, usize, u64)]) -> u64 {
+    let mut by_thread: HashMap<&str, Vec<u64>> = HashMap::new();
+    for (thread, _, ts) in samples {
+        by_thread.entry(thread.as_str()).or_default().push(*ts);
+    }
+    let mut gaps = Vec::new();
+    for times in by_thread.values_mut() {
+        times.sort_unstable();
+        for pair in times.windows(2) {
+            if pair[1] > pair[0] {
+                gaps.push(pair[1] - pair[0]);
+            }
+        }
+    }
+    if gaps.is_empty() {
+        return DEFAULT_SENTRY_PROFILE_INTERVAL_NS;
+    }
+    gaps.sort_unstable();
+    let median = gaps[gaps.len() / 2];
+    if (100_000..=1_000_000_000).contains(&median) {
+        median
+    } else {
+        DEFAULT_SENTRY_PROFILE_INTERVAL_NS
+    }
+}
+
+struct SentryProfileDictBuilder<'a> {
+    dict: &'a mut ProfilesDictionary,
+    string_indexes: HashMap<String, i32>,
+    attr_indexes: HashMap<(String, String), i32>,
+    fn_indexes: HashMap<(String, String), i32>,
+    loc_of_frame: HashMap<usize, i32>,
+    stack_of_sentry: HashMap<usize, i32>,
+}
+
+impl<'a> SentryProfileDictBuilder<'a> {
+    fn new(dict: &'a mut ProfilesDictionary) -> Self {
+        if dict.string_table.is_empty() {
+            dict.string_table.push(String::new());
+        }
+        if dict.attribute_table.is_empty() {
+            dict.attribute_table.push(ProfileKeyValueAndUnit::default());
+        }
+        if dict.link_table.is_empty() {
+            dict.link_table.push(ProfileLink::default());
+        }
+        let string_indexes = dict
+            .string_table
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i as i32))
+            .collect();
+        Self {
+            dict,
+            string_indexes,
+            attr_indexes: HashMap::new(),
+            fn_indexes: HashMap::new(),
+            loc_of_frame: HashMap::new(),
+            stack_of_sentry: HashMap::new(),
+        }
+    }
+
+    fn intern_str(&mut self, text: &str) -> i32 {
+        if let Some(&idx) = self.string_indexes.get(text) {
+            return idx;
+        }
+        let idx = self.dict.string_table.len() as i32;
+        self.dict.string_table.push(text.to_string());
+        self.string_indexes.insert(text.to_string(), idx);
+        idx
+    }
+
+    fn intern_attr(&mut self, key: &str, value: &str) -> i32 {
+        let pair = (key.to_string(), value.to_string());
+        if let Some(&idx) = self.attr_indexes.get(&pair) {
+            return idx;
+        }
+        let key_strindex = self.intern_str(key);
+        let idx = self.dict.attribute_table.len() as i32;
+        self.dict.attribute_table.push(ProfileKeyValueAndUnit {
+            key_strindex,
+            value: Some(AnyValue::String(value.to_string())),
+            unit_strindex: 0,
+        });
+        self.attr_indexes.insert(pair, idx);
+        idx
+    }
+
+    fn location_of(&mut self, frame_idx: usize, frames: &[Value], platform: &str) -> i32 {
+        if let Some(&li) = self.loc_of_frame.get(&frame_idx) {
+            return li;
+        }
+        let fobj = frames.get(frame_idx).and_then(Value::as_object);
+        let fname = fobj
+            .and_then(|f| {
+                f.get("function")
+                    .or_else(|| f.get("instruction_addr"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("<unknown>");
+        let file = fobj
+            .and_then(|f| {
+                f.get("filename")
+                    .or_else(|| f.get("abs_path"))
+                    .or_else(|| f.get("module"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .unwrap_or("");
+        let fn_key = (fname.to_string(), file.to_string());
+        let fn_idx = if let Some(&idx) = self.fn_indexes.get(&fn_key) {
+            idx
+        } else {
+            let name_strindex = self.intern_str(fname);
+            let filename_strindex = self.intern_str(file);
+            let idx = self.dict.function_table.len() as i32;
+            self.dict.function_table.push(ProfileFunction {
+                name_strindex,
+                system_name_strindex: 0,
+                filename_strindex,
+                start_line: 0,
+            });
+            self.fn_indexes.insert(fn_key, idx);
+            idx
+        };
+        let lineno = fobj
+            .and_then(|f| sentry_non_neg_u64(f.get("lineno")))
+            .unwrap_or(0) as i64;
+        let frame_plat = fobj
+            .and_then(|f| f.get("platform"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(platform);
+        let frame_type = sentry_frame_type_for_platform(frame_plat);
+        let mut loc_attrs = Vec::new();
+        if !frame_type.is_empty() {
+            loc_attrs.push(self.intern_attr("profile.frame.type", frame_type));
+        }
+        let li = self.dict.location_table.len() as i32;
+        self.dict.location_table.push(ProfileLocation {
+            mapping_index: 0,
+            address: 0,
+            lines: vec![ProfileLine {
+                function_index: fn_idx,
+                line: lineno,
+                column: 0,
+            }],
+            attribute_indices: loc_attrs,
+        });
+        self.loc_of_frame.insert(frame_idx, li);
+        li
+    }
+
+    fn stack_of(
+        &mut self,
+        sentry_stack_id: usize,
+        stacks: &[Value],
+        frames: &[Value],
+        platform: &str,
+    ) -> i32 {
+        if let Some(&idx) = self.stack_of_sentry.get(&sentry_stack_id) {
+            return idx;
+        }
+        let mut location_indices = Vec::new();
+        if let Some(frame_indices) = stacks.get(sentry_stack_id).and_then(Value::as_array) {
+            for fi_val in frame_indices {
+                if let Some(fi) = sentry_non_neg_usize(Some(fi_val)) {
+                    if fi < frames.len() {
+                        location_indices.push(self.location_of(fi, frames, platform));
+                    }
+                }
+            }
+        }
+        let idx = self.dict.stack_table.len() as i32;
+        self.dict
+            .stack_table
+            .push(ProfileStack { location_indices });
+        self.stack_of_sentry.insert(sentry_stack_id, idx);
+        idx
+    }
+}
+
+/// Translates a Sentry envelope `"profile"` (v1) or `"profile_chunk"` (v2) item into
+/// an OTLP `OtlpProfile` entry on `out.profiles` (matching Node `SentryEnvelope.translateProfile`).
+pub fn translate_sentry_profile_item(
+    payload: &Value,
+    is_chunk: bool,
+    env_hdr: Option<&Value>,
+    now: DateTime<Utc>,
+    out: &mut DecodedSentryPayload,
+) {
+    let Some(profile_obj) = payload.get("profile").and_then(Value::as_object) else {
+        return;
+    };
+    let (Some(samples_arr), Some(stacks_arr)) = (
+        profile_obj.get("samples").and_then(Value::as_array),
+        profile_obj.get("stacks").and_then(Value::as_array),
+    ) else {
+        return;
+    };
+    let frames_arr = profile_obj
+        .get("frames")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let threads = profile_obj
+        .get("thread_metadata")
+        .and_then(Value::as_object);
+    let platform = payload
+        .get("platform")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let base_ns = sentry_timestamp_ns(payload.get("timestamp"), datetime_to_unix_nano(now));
+
+    let mut read_samples: Vec<(String, usize, u64)> = Vec::new();
+    for sample in samples_arr {
+        let Some(sobj) = sample.as_object() else {
+            continue;
+        };
+        let Some(stack_id) = sentry_non_neg_usize(sobj.get("stack_id")) else {
+            continue;
+        };
+        if stack_id >= stacks_arr.len() {
+            continue;
+        }
+        let ts = if is_chunk {
+            sentry_timestamp_ns_opt(sobj.get("timestamp"))
+        } else {
+            sentry_non_neg_u64(sobj.get("elapsed_since_start_ns"))
+                .map(|elapsed| base_ns.saturating_add(elapsed))
+        };
+        if let Some(ts) = ts {
+            read_samples.push((sentry_scalar_str(sobj.get("thread_id")), stack_id, ts));
+        }
+    }
+    if read_samples.is_empty() {
+        return;
+    }
+
+    let interval = sentry_sample_interval_ns(&read_samples);
+    let tx_obj = payload
+        .get("transaction")
+        .and_then(Value::as_object)
+        .or_else(|| {
+            payload
+                .get("transactions")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_object)
+        });
+    let tx_id = tx_obj
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_str)
+        .and_then(|s| normalize_hex_id(s, 32));
+    let tx_trace_id = tx_obj
+        .and_then(|t| t.get("trace_id"))
+        .and_then(Value::as_str)
+        .and_then(|s| normalize_hex_id(s, 32));
+    let root_tx = tx_id
+        .as_ref()
+        .and_then(|id| out.transaction_spans.get(id))
+        .cloned();
+    let link_trace_id = tx_trace_id
+        .clone()
+        .or_else(|| root_tx.as_ref().map(|(t, _)| t.clone()));
+    let link_span_id = root_tx
+        .filter(|(t, _)| tx_trace_id.as_ref().is_none_or(|tx_t| tx_t == t))
+        .map(|(_, s)| s)
+        .unwrap_or_default();
+    let active_thread = tx_obj
+        .map(|t| sentry_scalar_str(t.get("active_thread_id")))
+        .unwrap_or_default();
+
+    let mut groups: BTreeMap<(String, usize), (u64, u64)> = BTreeMap::new();
+    let mut start_ns = read_samples[0].2;
+    let mut end_ns = read_samples[0].2;
+    for (thread, stack_id, ts) in &read_samples {
+        start_ns = start_ns.min(*ts);
+        end_ns = end_ns.max(*ts);
+        groups
+            .entry((thread.clone(), *stack_id))
+            .and_modify(|(cnt, first)| {
+                *cnt += 1;
+                *first = (*first).min(*ts);
+            })
+            .or_insert((1, *ts));
+    }
+
+    let mut builder = SentryProfileDictBuilder::new(&mut out.profiles.dictionary);
+    let link_index = if let Some(ref tid) = link_trace_id {
+        let idx = builder.dict.link_table.len() as i32;
+        builder.dict.link_table.push(ProfileLink {
+            trace_id: tid.clone(),
+            span_id: link_span_id,
+        });
+        idx
+    } else {
+        0
+    };
+
+    let mut otlp_samples = Vec::with_capacity(groups.len());
+    for ((thread, sentry_stack_id), (count, first_ts)) in groups {
+        let stack_index = builder.stack_of(sentry_stack_id, stacks_arr, frames_arr, &platform);
+        let mut sample_attr_indices = Vec::new();
+        if !thread.is_empty() {
+            sample_attr_indices.push(builder.intern_attr("thread.id", &thread));
+            if let Some(tname) = threads
+                .and_then(|tm| tm.get(&thread))
+                .and_then(|t| t.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                sample_attr_indices.push(builder.intern_attr("thread.name", tname));
+            }
+        }
+        let sample_link_idx =
+            if link_index > 0 && (active_thread.is_empty() || active_thread == thread) {
+                link_index
+            } else {
+                0
+            };
+        otlp_samples.push(OtlpProfileSample {
+            stack_index,
+            attribute_indices: sample_attr_indices,
+            link_index: sample_link_idx,
+            values: vec![count as i64],
+            timestamps_unix_nano: vec![first_ts],
+        });
+    }
+
+    let mut prof_attr_indices = Vec::new();
+    if let Some(tx_name) = tx_obj
+        .and_then(|t| t.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        prof_attr_indices.push(builder.intern_attr("sentry.transaction.name", tx_name));
+    }
+    if let Some(ref tid) = tx_id {
+        prof_attr_indices.push(builder.intern_attr("sentry.transaction.id", tid));
+    }
+    if let Some(prof_id_attr) = payload
+        .get("profiler_id")
+        .and_then(Value::as_str)
+        .and_then(|s| normalize_hex_id(s, 32))
+    {
+        prof_attr_indices.push(builder.intern_attr("sentry.profiler_id", &prof_id_attr));
+    }
+    if !platform.is_empty() {
+        prof_attr_indices.push(builder.intern_attr("sentry.platform", &platform));
+    }
+
+    let samples_type_idx = builder.intern_str("samples");
+    let count_unit_idx = builder.intern_str("count");
+    let wall_type_idx = builder.intern_str("wall");
+    let ns_unit_idx = builder.intern_str("nanoseconds");
+    let profile_id = payload
+        .get(if is_chunk { "chunk_id" } else { "event_id" })
+        .and_then(Value::as_str)
+        .and_then(|s| normalize_hex_id(s, 32))
+        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    let resource = sentry_service_resource(payload, env_hdr);
+
+    out.profiles.resource_profiles.push(ResourceProfiles {
+        resource: (!resource.attributes.is_empty()).then_some(resource),
+        scope_profiles: vec![ScopeProfiles {
+            scope: Some(InstrumentationScope {
+                name: "oneuptime-sentry".to_string(),
+                ..InstrumentationScope::default()
+            }),
+            profiles: vec![OtlpProfile {
+                sample_type: Some(ProfileValueType {
+                    type_strindex: samples_type_idx,
+                    unit_strindex: count_unit_idx,
+                }),
+                samples: otlp_samples,
+                time_unix_nano: start_ns,
+                duration_nano: end_ns.saturating_add(interval).saturating_sub(start_ns),
+                period_type: Some(ProfileValueType {
+                    type_strindex: wall_type_idx,
+                    unit_strindex: ns_unit_idx,
+                }),
+                period: interval as i64,
+                profile_id,
+                dropped_attributes_count: 0,
+                original_payload_format: if is_chunk {
+                    "sentry.profile_chunk".to_string()
+                } else {
+                    "sentry.profile".to_string()
+                },
+                attribute_indices: prof_attr_indices,
+            }],
+            schema_url: String::new(),
+        }],
+        schema_url: String::new(),
+    });
 }
 
 fn push_sentry_spans(out: &mut DecodedSentryPayload, resource: OtlpResource, spans: Vec<OtlpSpan>) {

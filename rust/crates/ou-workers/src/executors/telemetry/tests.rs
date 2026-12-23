@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::{ClickHouseReadEndpoint, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::{json, Map, Value};
@@ -99,7 +99,15 @@ fn build_gauge_metric_row_full_sets_valid_retention_entity_and_string_attributes
     );
 
     assert_eq!(row["name"], "recorded.error_rate");
-    assert_eq!(row["unit"], "%");
+    assert!(
+        row.get("unit").is_none(),
+        "MetricItemV3 has no `unit` column: {row}"
+    );
+    assert!(row["count"].is_null(), "gauge count must be null: {row}");
+    assert!(row["sum"].is_null(), "gauge sum must be null: {row}");
+    assert!(row["min"].is_null(), "gauge min must be null: {row}");
+    assert!(row["max"].is_null(), "gauge max must be null: {row}");
+    assert_eq!(row["value"], 0.05);
     assert_eq!(row["primaryEntityId"], entity_id.to_string());
     assert_eq!(row["primaryEntityType"], "OpenTelemetry");
     assert_eq!(row["retentionDate"], "2026-05-31 12:00:00");
@@ -1238,13 +1246,37 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
         blob_store.put(k, Bytes::copy_from_slice(v)).await?;
     }
 
-    // A. Fail-closed check: WITHOUT Valkey, materialize & reconcile refuse to write
-    //    and mark `CronRunReport` partial failure!
-    let no_valkey_exec = TelemetryExecutor::new(
-        test_deps(pool.clone())
-            .with_clickhouse(ch.clone())
-            .with_blob_store(blob_store.clone()),
-    );
+    // A. Fail-closed check: when the tombstone store fails (no Valkey and cache backend errors),
+    //    materialize & reconcile refuse to write and mark `CronRunReport` partial failure!
+    struct FailingTombstoneCache;
+    #[async_trait::async_trait]
+    impl CacheBackend for FailingTombstoneCache {
+        async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend(
+                "tombstone store unreachable".into(),
+            ))
+        }
+        async fn set(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: std::time::Duration,
+        ) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend(
+                "tombstone store unreachable".into(),
+            ))
+        }
+        async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend(
+                "tombstone store unreachable".into(),
+            ))
+        }
+    }
+    let mut no_valkey_deps = test_deps(pool.clone())
+        .with_clickhouse(ch.clone())
+        .with_blob_store(blob_store.clone());
+    no_valkey_deps.cache = Arc::new(FailingTombstoneCache);
+    let no_valkey_exec = TelemetryExecutor::new(no_valkey_deps);
     let mat_spec = find_job_spec("Rum:MaterializePinnedSessions", false).ok_or("mat spec")?;
     let rec_spec = find_job_spec("Rum:ReconcilePinnedCopies", false).ok_or("rec spec")?;
     let no_vk_mat_ctx = WorkerJobContext::new(
@@ -1783,5 +1815,218 @@ async fn r3_t6_13_live_clickhouse_log_and_trace_recording_rules_match_mixed_case
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn a4_t4_06_trace_error_count_uses_count_if_without_forcing_where_filter() {
+    let (expr, force_errors) = ch_trace_agg_expr("ErrorCount");
+    assert_eq!(expr, "toFloat64(countIf(statusCode = 2))");
+    assert!(
+        !force_errors,
+        "ErrorCount must NOT put statusCode = 2 in WHERE (would drop 0-error buckets)"
+    );
+}
+
+#[tokio::test]
+async fn a4_t4_06_live_trace_error_count_emits_zero_and_log_numeric_filters_non_finite(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_chdb, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = Uuid::new_v4();
+    let now = Utc::now();
+    let bucket_ts = now - ChronoDuration::minutes(2);
+    let bucket_start =
+        DateTime::from_timestamp((bucket_ts.timestamp() / 60) * 60, 0).ok_or("bucket start")?;
+    let bucket_end = bucket_start + ChronoDuration::minutes(1);
+    let ts_str = (bucket_start + ChronoDuration::seconds(15))
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string();
+    let retention = (now + ChronoDuration::days(7))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    // 1. Trace bucket with ONLY OK spans (0 errors): `A / B` where A = ErrorCount, B = Count -> 0.0!
+    let span_rows = format!(
+        "{}\n{}\n",
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts_str,
+            "projectId": project_id.to_string(),
+            "primaryEntityId": Uuid::nil().to_string(),
+            "primaryEntityType": "Service",
+            "startTime": ts_str,
+            "endTime": ts_str,
+            "startTimeUnixNano": 1_000_000_000u64,
+            "endTimeUnixNano": 1_010_000_000u64,
+            "durationUnixNano": 10_000_000u64,
+            "traceId": "11111111111111111111111111111111",
+            "spanId": "1111111111111111",
+            "name": "GET /health",
+            "kind": "SPAN_KIND_SERVER",
+            "statusCode": 1,
+            "attributes": {},
+            "attributeKeys": [],
+            "retentionDate": retention,
+        }),
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts_str,
+            "projectId": project_id.to_string(),
+            "primaryEntityId": Uuid::nil().to_string(),
+            "primaryEntityType": "Service",
+            "startTime": ts_str,
+            "endTime": ts_str,
+            "startTimeUnixNano": 1_000_000_000u64,
+            "endTimeUnixNano": 1_020_000_000u64,
+            "durationUnixNano": 20_000_000u64,
+            "traceId": "22222222222222222222222222222222",
+            "spanId": "2222222222222222",
+            "name": "GET /health",
+            "kind": "SPAN_KIND_SERVER",
+            "statusCode": 1,
+            "attributes": {},
+            "attributeKeys": [],
+            "retentionDate": retention,
+        })
+    );
+    ch.insert_json_each_row_bytes("SpanItemV3", span_rows.as_bytes())
+        .await?;
+
+    let trace_def = json!({
+        "expression": "A / B",
+        "sources": [
+            { "alias": "A", "aggregationType": "ErrorCount" },
+            { "alias": "B", "aggregationType": "Count" }
+        ]
+    });
+    let trace_ctx = RecordingRuleEvalContext {
+        project_id,
+        rule_id: Uuid::new_v4(),
+        output_name: "svc.error_rate",
+        def: Some(&trace_def),
+        window_start: bucket_start,
+        window_end: bucket_end,
+        retention_days: 15,
+    };
+    let (trace_rows, _) = recording_rules::evaluate_metric_or_trace_recording_rule(
+        &ch,
+        RecordingRuleSource::Traces,
+        &trace_ctx,
+    )
+    .await
+    .map_err(|e| format!("trace rule failed: {e}"))?;
+    assert_eq!(trace_rows.len(), 1, "0-error bucket must still emit 0.0");
+    assert_eq!(trace_rows[0]["value"], json!(0.0));
+    assert!(trace_rows[0]["count"].is_null());
+    assert!(trace_rows[0]["sum"].is_null());
+    assert!(trace_rows[0].get("unit").is_none());
+
+    // 2. Log numeric recording rule ignores "nan" / "inf" values via `isFinite(...)`!
+    let log_rows = format!(
+        "{}\n{}\n{}\n",
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts_str,
+            "projectId": project_id.to_string(),
+            "primaryEntityId": Uuid::nil().to_string(),
+            "primaryEntityType": "Service",
+            "time": ts_str,
+            "timeUnixNano": 1_000_000_000u64,
+            "severityText": "Information",
+            "severityNumber": 9,
+            "body": "ok",
+            "attributes": { "latency_ms": "25.5" },
+            "attributeKeys": ["latency_ms"],
+            "retentionDate": retention,
+        }),
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts_str,
+            "projectId": project_id.to_string(),
+            "primaryEntityId": Uuid::nil().to_string(),
+            "primaryEntityType": "Service",
+            "time": ts_str,
+            "timeUnixNano": 1_000_000_001u64,
+            "severityText": "Information",
+            "severityNumber": 9,
+            "body": "nan-val",
+            "attributes": { "latency_ms": "nan" },
+            "attributeKeys": ["latency_ms"],
+            "retentionDate": retention,
+        }),
+        json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": ts_str,
+            "projectId": project_id.to_string(),
+            "primaryEntityId": Uuid::nil().to_string(),
+            "primaryEntityType": "Service",
+            "time": ts_str,
+            "timeUnixNano": 1_000_000_002u64,
+            "severityText": "Information",
+            "severityNumber": 9,
+            "body": "inf-val",
+            "attributes": { "latency_ms": "inf" },
+            "attributeKeys": ["latency_ms"],
+            "retentionDate": retention,
+        })
+    );
+    ch.insert_json_each_row_bytes("LogItemV3", log_rows.as_bytes())
+        .await?;
+
+    let log_def = json!({
+        "aggregationType": "Sum",
+        "valueAttribute": "latency_ms",
+    });
+    let log_ctx = RecordingRuleEvalContext {
+        project_id,
+        rule_id: Uuid::new_v4(),
+        output_name: "log.latency_sum",
+        def: Some(&log_def),
+        window_start: bucket_start,
+        window_end: bucket_end,
+        retention_days: 15,
+    };
+    let (derived_log_rows, _) = recording_rules::evaluate_log_recording_rule(&ch, &log_ctx)
+        .await
+        .map_err(|e| format!("log rule failed: {e}"))?;
+    assert_eq!(derived_log_rows.len(), 1);
+    assert_eq!(derived_log_rows[0]["value"], json!(25.5));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t4_07_is_session_erased_falls_back_to_local_cache_on_zero_valkey_install(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let svc = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    ));
+    let local = Arc::new(ou_cache::LocalCacheBackend::new(128));
+    let deps = ExecutorDeps::new(pool, svc, local.clone());
+    assert!(deps.valkey.is_none());
+
+    assert!(!product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-1").await?);
+
+    // Per-member tombstone key (matching `CacheReplayValkey::add_members`)
+    local
+        .set(
+            "replay:erased:proj-a:sess-1",
+            "1".to_string(),
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    assert!(product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-1").await?);
+
+    // JSON set index key
+    local
+        .set(
+            "replay:erased:proj-a",
+            serde_json::to_string(&vec!["sess-2"])?,
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    assert!(product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-2").await?);
+    assert!(!product_analytics_and_rum::is_session_erased(&deps, "proj-a", "sess-3").await?);
     Ok(())
 }

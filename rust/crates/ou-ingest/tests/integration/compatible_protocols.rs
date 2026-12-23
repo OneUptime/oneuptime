@@ -2486,3 +2486,198 @@ async fn sentry_live_pg_without_otlp_covers_traces_logs_pinned_service_and_splun
     assert_eq!(st_sen_off, StatusCode::OK);
     Ok(())
 }
+
+/// `A4-T4-14`: Sentry envelope `span` (single v1 + batched v2 `items[]`), `profile` (v1
+/// correlated with transaction even when ordered before it), and `profile_chunk` (v2)
+/// items translate into OTLP spans and profiles and persist to `SpanItemV3` / `ProfileItemV3`.
+#[tokio::test]
+async fn a4_t4_14_sentry_envelope_translates_span_profile_and_profile_chunk_items() -> TestResult {
+    let (_logged, _guard) = crate::logged::Logged::start();
+    let project_id = Uuid::new_v4().to_string();
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k-sentry-a4",
+        &project_id,
+        "sentry-a4-key",
+    ));
+    let app = compatible::router(state);
+
+    let trace_id = "11223344556677889900aabbccddeeff";
+    let root_span_id = "1122334455667788";
+    let child_span_id = "aabbccdd11223344";
+    let tx_event_id = "abcdef0123456789abcdef0123456789";
+
+    // Build an envelope where:
+    // 1. v1 `profile` appears BEFORE its matching `transaction` (deferred correlation!)
+    // 2. `transaction` provides `(trace_id, span_id)` for `tx_event_id`
+    // 3. standalone v1 `span` item
+    // 4. batched v2 `span` item (`{"items": [...]}`)
+    // 5. v2 `profile_chunk` item with Python platform frames and timestamps
+    let v1_profile = json!({
+        "platform": "node",
+        "timestamp": "2026-03-01T12:00:00Z",
+        "transaction": {
+            "id": tx_event_id,
+            "name": "GET /checkout"
+        },
+        "profile": {
+            "frames": [
+                { "function": "handleCheckout", "filename": "checkout.ts", "lineno": 42 },
+                { "function": "chargeCard", "filename": "pay.ts", "lineno": 19 }
+            ],
+            "stacks": [[0, 1]],
+            "samples": [
+                { "stack_id": 0, "thread_id": "0", "elapsed_since_start_ns": "1000000" },
+                { "stack_id": 0, "thread_id": "0", "elapsed_since_start_ns": "11000000" }
+            ]
+        }
+    });
+    let tx_item = json!({
+        "event_id": tx_event_id,
+        "type": "transaction",
+        "transaction": "GET /checkout",
+        "start_timestamp": 1_772_366_400.0,
+        "timestamp": 1_772_366_400.5,
+        "contexts": {
+            "trace": {
+                "trace_id": trace_id,
+                "span_id": root_span_id,
+                "op": "http.server"
+            }
+        }
+    });
+    let single_span = json!({
+        "trace_id": trace_id,
+        "span_id": child_span_id,
+        "parent_span_id": root_span_id,
+        "op": "db.query",
+        "description": "SELECT * FROM orders",
+        "status": "ok",
+        "start_timestamp": 1_772_366_400.1,
+        "timestamp": 1_772_366_400.25,
+        "data": { "db.system": "postgresql" }
+    });
+    let batched_spans = json!({
+        "items": [
+            {
+                "trace_id": trace_id,
+                "span_id": "9988776655443322",
+                "parent_span_id": root_span_id,
+                "op": "cache.get",
+                "description": "GET cart:42",
+                "status": "internal_error",
+                "start_timestamp": 1_772_366_400.26,
+                "timestamp": 1_772_366_400.30
+            }
+        ]
+    });
+    let profile_chunk = json!({
+        "platform": "python",
+        "profiler_id": "prof-chunk-1",
+        "chunk_id": "chunk-1",
+        "profile": {
+            "frames": [
+                { "function": "compute_tax", "filename": "tax.py", "lineno": 77 }
+            ],
+            "stacks": [[0]],
+            "samples": [
+                { "stack_id": 0, "thread_id": "t1", "timestamp": 1_772_366_400.10 },
+                { "stack_id": 0, "thread_id": "t1", "timestamp": 1_772_366_400.12 }
+            ]
+        }
+    });
+
+    let envelope = format!(
+        "{{\"event_id\":\"{tx_event_id}\",\"sent_at\":\"2026-03-01T12:00:01Z\"}}\n\
+         {{\"type\":\"profile\"}}\n{v1_profile}\n\
+         {{\"type\":\"transaction\"}}\n{tx_item}\n\
+         {{\"type\":\"span\"}}\n{single_span}\n\
+         {{\"type\":\"span\"}}\n{batched_spans}\n\
+         {{\"type\":\"profile_chunk\"}}\n{profile_chunk}\n"
+    );
+
+    let (status, _, body) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/sentry/api/1/envelope")
+            .header(
+                "x-sentry-auth",
+                "Sentry sentry_version=7, sentry_key=sentry-a4-key",
+            )
+            .body(Body::from(envelope))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    // Verify spans: 1 transaction root + 1 standalone v1 span + 1 batched v2 span = 3 spans!
+    let span_rows = buffer.rows_for_table("SpanItemV3");
+    assert_eq!(
+        span_rows.len(),
+        3,
+        "expected tx + single span + batched span, got: {span_rows:?}"
+    );
+    let span_ids: Vec<&str> = span_rows
+        .iter()
+        .filter_map(|r| r.get("spanId").and_then(Value::as_str))
+        .collect();
+    assert!(span_ids.contains(&root_span_id), "{span_ids:?}");
+    assert!(span_ids.contains(&child_span_id), "{span_ids:?}");
+    assert!(span_ids.contains(&"9988776655443322"), "{span_ids:?}");
+    let err_span = span_rows
+        .iter()
+        .find(|r| r.get("spanId").and_then(Value::as_str) == Some("9988776655443322"))
+        .ok_or("batched error span")?;
+    assert_eq!(err_span["statusCode"], json!(2));
+
+    // Verify profiles: both v1 `profile` AND v2 `profile_chunk` persisted to `ProfileItemV3` & `ProfileSampleItemV3`!
+    let profile_headers = buffer.rows_for_table("ProfileItemV3");
+    assert!(
+        profile_headers.len() >= 2,
+        "expected v1 profile + v2 profile_chunk headers, got: {profile_headers:?}"
+    );
+    let profile_rows = buffer.rows_for_table("ProfileSampleItemV3");
+    assert!(
+        profile_rows.len() >= 2,
+        "expected v1 profile + v2 profile_chunk samples, got: {profile_rows:?}"
+    );
+    let v1_row = profile_rows
+        .iter()
+        .find(|r| {
+            r.get("stacktrace")
+                .and_then(Value::as_array)
+                .is_some_and(|st| {
+                    st.iter()
+                        .any(|f| f.as_str().unwrap_or("").contains("handleCheckout"))
+                })
+        })
+        .ok_or("v1 profile sample row")?;
+    assert_eq!(
+        v1_row["traceId"],
+        json!(trace_id),
+        "v1 profile appearing before transaction must still correlate traceId: {v1_row}"
+    );
+    assert_eq!(
+        v1_row["spanId"],
+        json!(root_span_id),
+        "v1 profile appearing before transaction must still correlate spanId: {v1_row}"
+    );
+
+    let v2_row = profile_rows
+        .iter()
+        .find(|r| {
+            r.get("stacktrace")
+                .and_then(Value::as_array)
+                .is_some_and(|st| {
+                    st.iter()
+                        .any(|f| f.as_str().unwrap_or("").contains("compute_tax"))
+                })
+        })
+        .ok_or("v2 profile_chunk sample row")?;
+    assert_eq!(v2_row["frameTypes"], json!(["python"]));
+    assert!(
+        v2_row["value"].as_i64().unwrap_or(0) > 0,
+        "profile_chunk sample must have positive interval value: {v2_row}"
+    );
+    Ok(())
+}

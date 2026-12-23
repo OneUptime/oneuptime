@@ -2,6 +2,8 @@
 
 use super::*;
 
+const SESSION_PAGES_SQL: &str = "if(empty(paPages), [''], paPages)";
+
 pub(super) fn zero_period_dto() -> Value {
     json!({
         "activeUsers": 0,
@@ -20,118 +22,268 @@ pub(super) fn zero_period_dto() -> Value {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn append_folded_sessions<F>(
+    stmt: &mut Statement,
+    db: &str,
+    pa: &PaScope,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    extra_columns: &[&str],
+    extra_where: Option<F>,
+    having: Option<&str>,
+) where
+    F: FnOnce(&mut Statement),
+{
+    stmt.push_sql(&format!(
+        "SELECT sessionId AS paSessionId, startTime AS paStartTime, \
+         max(identifiedUserKey) AS paUserKey, max(visitorId) AS paVisitorId, \
+         {FOLDED_PERSON_KEY_SQL} AS paPersonKey"
+    ));
+    for col in extra_columns {
+        stmt.push_sql(", ");
+        stmt.push_sql(col);
+    }
+    stmt.push_sql(" FROM ");
+    stmt.push_identifier(db);
+    stmt.push_sql(".RumProductAnalyticsSessionV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, pa.project_id.clone());
+    append_pa_app_filter(stmt, pa);
+    stmt.push_sql(" AND startTime >= ");
+    push_dt64(stmt, start);
+    stmt.push_sql(" AND startTime <= ");
+    push_dt64(stmt, end);
+    if let Some(append_where) = extra_where {
+        append_where(stmt);
+    }
+    stmt.push_sql(" GROUP BY sessionId, startTime");
+    if let Some(having_clause) = having {
+        stmt.push_sql(" HAVING ");
+        stmt.push_sql(having_clause);
+    }
+}
+
+fn append_known_before(
+    stmt: &mut Statement,
+    db: &str,
+    pa: &PaScope,
+    before: DateTime<Utc>,
+    range_start: DateTime<Utc>,
+    range_end: DateTime<Utc>,
+) {
+    stmt.push_sql("SELECT personKey AS paPersonKey, firstSeen AS paSeen, 0 AS paInRange FROM ");
+    stmt.push_identifier(db);
+    stmt.push_sql(".RumProductAnalyticsUserV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, pa.project_id.clone());
+    append_pa_app_filter(stmt, pa);
+    stmt.push_sql(" AND month <= toStartOfMonth(");
+    push_dt64(stmt, before);
+    stmt.push_sql(") AND firstSeen < ");
+    push_dt64(stmt, before);
+    stmt.push_sql(" AND personKey GLOBAL IN (SELECT paPersonKey FROM (");
+    append_folded_sessions::<fn(&mut Statement)>(
+        stmt,
+        db,
+        pa,
+        range_start,
+        range_end,
+        &[],
+        None,
+        None,
+    );
+    stmt.push_sql(") WHERE paPersonKey != '')");
+}
+
+fn append_people_of_range(
+    stmt: &mut Statement,
+    db: &str,
+    pa: &PaScope,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    time_zone: Option<&str>,
+) {
+    stmt.push_sql("SELECT paPersonKey, min(paSeen) AS paFirstSeen");
+    if let Some(tz) = time_zone {
+        stmt.push_sql(", groupUniqArrayIf(toDate(paSeen, ");
+        stmt.push_text_param(tz, ParamOptions::plain());
+        stmt.push_sql("), paInRange = 1) AS paDays");
+    }
+    stmt.push_sql(" FROM (SELECT paPersonKey, paStartTime AS paSeen, 1 AS paInRange FROM (");
+    append_folded_sessions::<fn(&mut Statement)>(stmt, db, pa, start, end, &[], None, None);
+    stmt.push_sql(") WHERE paPersonKey != '' UNION ALL ");
+    append_known_before(stmt, db, pa, start, start, end);
+    stmt.push_sql(") GROUP BY paPersonKey HAVING max(paInRange) = 1");
+}
+
 pub(super) async fn query_period_summary(
     st: &AnalyticsApiState,
     pa: &PaScope,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<Value, AnalyticsApiError> {
-    // Aggregate session metrics from `RumProductAnalyticsSessionV1` (FINAL/GROUP BY merge)
-    // and fall back cleanly to 0s when empty.
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT \
-           uniqExactIf({PERSON_KEY_EXPR}, identifiedUserKey != '' OR visitorId != '') AS activeUsers, \
-           uniqExactIf(identifiedUserKey, identifiedUserKey != '') AS signedInUsers, \
-           uniqExactIf(visitorId, identifiedUserKey = '' AND visitorId != '') AS anonymousUsers, \
-           count() AS sessions, \
-           countIf(identifiedUserKey != '') AS signedInSessions, \
-           countIf(isFinalized = 1) AS finishedSessions, \
-           toFloat64(coalesce(quantileExact(0.5)(durationMs), 0)) AS medianSessionMs, \
-           toFloat64(coalesce(avg(pageCount), 0)) AS averagePagesPerSession, \
-           countIf(errorCount > 0) AS errorSessions, \
-           countIf(frustrationCount > 0) AS frustratedSessions, \
-           countIf(durationMs < 10000) AS len0, \
-           countIf(durationMs >= 10000 AND durationMs < 30000) AS len1, \
-           countIf(durationMs >= 30000 AND durationMs < 60000) AS len2, \
-           countIf(durationMs >= 60000 AND durationMs < 180000) AS len3, \
-           countIf(durationMs >= 180000 AND durationMs < 600000) AS len4, \
-           countIf(durationMs >= 600000 AND durationMs < 1800000) AS len5, \
-           countIf(durationMs >= 1800000) AS len6 \
-         FROM (SELECT \
-           sessionId, \
-           max(durationMs) AS durationMs, \
-           max(pageCount) AS pageCount, \
-           max(errorCount) AS errorCount, \
-           max(frustrationCount) AS frustrationCount, \
-           max(identifiedUserKey) AS identifiedUserKey, \
-           max(visitorId) AS visitorId, \
-           max(isFinalized) AS isFinalized \
-         FROM "
+    let db = st.client.database();
+
+    // Intersect active-in-range personKeys with historical RumProductAnalyticsUserV1 rows
+    // so newUsers/returningUsers always match activeUsers (RumProductAnalyticsReadService.getPeriod).
+    let mut users_stmt = Statement::from_sql(
+        "SELECT toFloat64(count()) AS paActiveUsers, \
+         toFloat64(countIf(startsWith(paPersonKey, 'u:'))) AS paSignedInUsers, \
+         toFloat64(countIf(paFirstSeen >= ",
+    );
+    push_dt64(&mut users_stmt, start);
+    users_stmt.push_sql(")) AS paNewUsers FROM (");
+    append_people_of_range(&mut users_stmt, db, pa, start, end, None);
+    users_stmt.push_sql(")");
+
+    let length_cols: Vec<String> = SESSION_LENGTH_BUCKETS
+        .iter()
+        .enumerate()
+        .map(|(idx, (from_ms, to_ms))| match to_ms {
+            Some(upper) => format!(
+                "toFloat64(countIf(paFinished AND paDurationMs >= {from_ms} AND paDurationMs < {upper})) AS paLength{idx}"
+            ),
+            None => format!(
+                "toFloat64(countIf(paFinished AND paDurationMs >= {from_ms})) AS paLength{idx}"
+            ),
+        })
+        .collect();
+
+    let mut sessions_stmt = Statement::from_sql(format!(
+        "SELECT toFloat64(count()) AS paSessions, \
+         toFloat64(countIf(paUserKey != '')) AS paSignedInSessions, \
+         toFloat64(countIf(paFinished)) AS paFinishedSessions, \
+         toFloat64(ifNotFinite(quantileIf(0.5)(paDurationMs, paFinished), 0)) AS paMedianSessionMs, \
+         toFloat64(ifNotFinite(avgIf(paPageCount, paFinished), 0)) AS paAveragePages, \
+         toFloat64(countIf(paErrorCount > 0)) AS paErrorSessions, \
+         toFloat64(countIf(paFrustrationCount > 0)) AS paFrustratedSessions, \
+         {} FROM (",
+        length_cols.join(", ")
     ));
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsSessionV1 WHERE projectId = ");
+    append_folded_sessions::<fn(&mut Statement)>(
+        &mut sessions_stmt,
+        db,
+        pa,
+        start,
+        end,
+        &[
+            "max(durationMs) AS paDurationMs",
+            "max(pageCount) AS paPageCount",
+            "max(errorCount) AS paErrorCount",
+            "max(frustrationCount) AS paFrustrationCount",
+            "max(isFinalized) AS paFinished",
+        ],
+        None,
+        None,
+    );
+    sessions_stmt.push_sql(")");
+
+    let qs = QuerySettings::interactive();
+    let (user_rows, session_rows) = tokio::try_join!(
+        st.client.query_statement_json_values(&users_stmt, &qs),
+        st.client.query_statement_json_values(&sessions_stmt, &qs),
+    )?;
+
+    let user_row = user_rows.first().and_then(Value::as_object);
+    let session_row = session_rows.first().and_then(Value::as_object);
+    if user_row.is_none() && session_row.is_none() {
+        return Ok(zero_period_dto());
+    }
+
+    let active_users = json_to_u64(user_row.and_then(|o| o.get("paActiveUsers")));
+    let signed_in_users = json_to_u64(user_row.and_then(|o| o.get("paSignedInUsers")));
+    let new_users = json_to_u64(user_row.and_then(|o| o.get("paNewUsers")));
+    let session_lengths: Vec<u64> = (0..SESSION_LENGTH_BUCKETS.len())
+        .map(|idx| {
+            let key = format!("paLength{idx}");
+            json_to_u64(session_row.and_then(|o| o.get(&key)))
+        })
+        .collect();
+
+    Ok(json!({
+        "activeUsers": active_users,
+        "signedInUsers": signed_in_users,
+        "anonymousUsers": active_users.saturating_sub(signed_in_users),
+        "newUsers": new_users,
+        "returningUsers": active_users.saturating_sub(new_users),
+        "sessions": json_to_u64(session_row.and_then(|o| o.get("paSessions"))),
+        "signedInSessions": json_to_u64(session_row.and_then(|o| o.get("paSignedInSessions"))),
+        "finishedSessions": json_to_u64(session_row.and_then(|o| o.get("paFinishedSessions"))),
+        "medianSessionMs": json_to_f64(session_row.and_then(|o| o.get("paMedianSessionMs"))).round() as i64,
+        "averagePagesPerSession": json_to_f64(session_row.and_then(|o| o.get("paAveragePages"))),
+        "errorSessions": json_to_u64(session_row.and_then(|o| o.get("paErrorSessions"))),
+        "frustratedSessions": json_to_u64(session_row.and_then(|o| o.get("paFrustratedSessions"))),
+        "sessionLengths": session_lengths,
+    }))
+}
+
+async fn query_history_totals(
+    st: &AnalyticsApiState,
+    pa: &PaScope,
+    dormant_before: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(u64, u64), AnalyticsApiError> {
+    let db = st.client.database();
+    let mut stmt = Statement::from_sql(
+        "SELECT toFloat64(count()) AS paTotalUsers, toFloat64(countIf(paLastSeen < ",
+    );
+    push_dt64(&mut stmt, dormant_before);
+    stmt.push_sql(
+        ")) AS paDormantUsers FROM (SELECT paPersonKey, max(paSeen) AS paLastSeen FROM \
+         (SELECT personKey AS paPersonKey, lastSeen AS paSeen FROM ",
+    );
+    stmt.push_identifier(db);
+    stmt.push_sql(".RumProductAnalyticsUserV1 WHERE projectId = ");
     stmt.push_param(ChParamType::String, pa.project_id.clone());
     append_pa_app_filter(&mut stmt, pa);
-    stmt.push_sql(" AND startTime >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    stmt.push_sql(" AND startTime <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    stmt.push_sql(" GROUP BY projectId, rumApplicationId, startTime, sessionId)");
+    stmt.push_sql(" UNION ALL SELECT paPersonKey, paStartTime AS paSeen FROM (");
+    append_folded_sessions::<fn(&mut Statement)>(
+        &mut stmt,
+        db,
+        pa,
+        dormant_before,
+        now,
+        &[],
+        None,
+        None,
+    );
+    stmt.push_sql(") WHERE paPersonKey != '') GROUP BY paPersonKey)");
 
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    let Some(obj) = rows.first().and_then(Value::as_object) else {
-        return Ok(zero_period_dto());
-    };
-    let active = json_to_u64(obj.get("activeUsers"));
-
-    // New vs returning from `RumProductAnalyticsUserV1` (firstSeen inside [start, end]).
-    let mut new_stmt = Statement::from_sql("SELECT countIf(firstSeen >= ");
-    new_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    new_stmt.push_sql(" AND firstSeen <= ");
-    new_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    new_stmt.push_sql(") AS newUsers, countIf(firstSeen < ");
-    new_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    new_stmt.push_sql(") AS returningUsers FROM (SELECT personKey, min(firstSeen) AS firstSeen, max(lastSeen) AS lastSeen FROM ");
-    new_stmt.push_identifier(st.client.database());
-    new_stmt.push_sql(".RumProductAnalyticsUserV1 WHERE projectId = ");
-    new_stmt.push_param(ChParamType::String, pa.project_id.clone());
-    append_pa_app_filter(&mut new_stmt, pa);
-    new_stmt.push_sql(" GROUP BY personKey HAVING lastSeen >= ");
-    new_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    new_stmt.push_sql(" AND firstSeen <= ");
-    new_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    new_stmt.push_sql(")");
-
-    let urows = st
-        .client
-        .query_statement_json_values(&new_stmt, &QuerySettings::interactive())
-        .await?;
-    let (new_users, returning_users) = urows
+    Ok(rows
         .first()
         .map(|r| {
             (
-                json_to_u64(r.get("newUsers")),
-                json_to_u64(r.get("returningUsers")),
+                json_to_u64(r.get("paTotalUsers")),
+                json_to_u64(r.get("paDormantUsers")),
             )
         })
-        .unwrap_or((active, 0));
+        .unwrap_or((0, 0)))
+}
 
-    Ok(json!({
-        "activeUsers": active,
-        "signedInUsers": json_to_u64(obj.get("signedInUsers")),
-        "anonymousUsers": json_to_u64(obj.get("anonymousUsers")),
-        "newUsers": new_users,
-        "returningUsers": returning_users,
-        "sessions": json_to_u64(obj.get("sessions")),
-        "signedInSessions": json_to_u64(obj.get("signedInSessions")),
-        "finishedSessions": json_to_u64(obj.get("finishedSessions")),
-        "medianSessionMs": json_to_f64(obj.get("medianSessionMs")).round() as i64,
-        "averagePagesPerSession": (json_to_f64(obj.get("averagePagesPerSession")) * 100.0).round() / 100.0,
-        "errorSessions": json_to_u64(obj.get("errorSessions")),
-        "frustratedSessions": json_to_u64(obj.get("frustratedSessions")),
-        "sessionLengths": [
-            json_to_u64(obj.get("len0")),
-            json_to_u64(obj.get("len1")),
-            json_to_u64(obj.get("len2")),
-            json_to_u64(obj.get("len3")),
-            json_to_u64(obj.get("len4")),
-            json_to_u64(obj.get("len5")),
-            json_to_u64(obj.get("len6")),
-        ],
-    }))
+async fn query_session_data_started_at(
+    st: &AnalyticsApiState,
+    pa: &PaScope,
+) -> Result<Option<i64>, AnalyticsApiError> {
+    let db = st.client.database();
+    let mut stmt =
+        Statement::from_sql("SELECT toFloat64(toUnixTimestamp64Milli(startTime)) AS paFirst FROM ");
+    stmt.push_identifier(db);
+    stmt.push_sql(".RumProductAnalyticsSessionV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, pa.project_id.clone());
+    append_pa_app_filter(&mut stmt, pa);
+    stmt.push_sql(" ORDER BY startTime ASC LIMIT 1");
+
+    let rows = st
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+    Ok(rows
+        .first()
+        .and_then(|r| json_to_i64(r.get("paFirst")))
+        .filter(|&ms| ms > 0))
 }
 
 /// `POST /telemetry/rum/product-analytics/summary`
@@ -147,46 +299,18 @@ pub async fn rum_pa_summary(
         .and_then(Value::as_i64)
         .filter(|d| matches!(d, 7 | 14 | 30 | 60 | 90))
         .unwrap_or(30);
+    let now = Utc::now();
+    let dormant_before = now - ChronoDuration::days(dormant_days);
     let span = pa.end - pa.start;
-    let prev_end = pa.start;
+    let prev_end = pa.start - ChronoDuration::milliseconds(1);
     let prev_start = prev_end - span;
 
-    let current = query_period_summary(&st, &pa, pa.start, pa.end).await?;
-    let previous = query_period_summary(&st, &pa, prev_start, prev_end).await?;
-
-    let dormant_cutoff = Utc::now() - ChronoDuration::days(dormant_days);
-    let mut totals_stmt = Statement::from_sql("SELECT count() AS totalUsers, countIf(lastSeen < ");
-    totals_stmt.push_param(
-        ChParamType::DateTime,
-        format_clickhouse_datetime(dormant_cutoff),
-    );
-    totals_stmt.push_sql(
-        ") AS dormantUsers, toUnixTimestamp64Milli(min(firstSeen)) AS dataStartedAt \
-         FROM (SELECT personKey, min(firstSeen) AS firstSeen, max(lastSeen) AS lastSeen FROM ",
-    );
-    totals_stmt.push_identifier(st.client.database());
-    totals_stmt.push_sql(".RumProductAnalyticsUserV1 WHERE projectId = ");
-    totals_stmt.push_param(ChParamType::String, pa.project_id.clone());
-    append_pa_app_filter(&mut totals_stmt, &pa);
-    totals_stmt.push_sql(" GROUP BY personKey)");
-
-    let rows = st
-        .client
-        .query_statement_json_values(&totals_stmt, &QuerySettings::interactive())
-        .await?;
-    let (total_users, dormant_users, data_started_at) = rows
-        .first()
-        .map(|r| {
-            let tot = json_to_u64(r.get("totalUsers"));
-            let dorm = json_to_u64(r.get("dormantUsers"));
-            let started = if tot > 0 {
-                json_to_i64(r.get("dataStartedAt")).filter(|&ms| ms > 0)
-            } else {
-                None
-            };
-            (tot, dorm, started)
-        })
-        .unwrap_or((0, 0, None));
+    let (current, previous, (total_users, dormant_users), data_started_at) = tokio::try_join!(
+        query_period_summary(&st, &pa, pa.start, pa.end),
+        query_period_summary(&st, &pa, prev_start, prev_end),
+        query_history_totals(&st, &pa, dormant_before, now),
+        query_session_data_started_at(&st, &pa),
+    )?;
 
     Ok((
         StatusCode::OK,
@@ -212,50 +336,185 @@ pub async fn rum_pa_trend(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let span_secs = (pa.end - pa.start).num_seconds().max(60);
-    let bucket_mins: u64 = if span_secs <= 24 * 3600 { 60 } else { 1440 };
+    let time_zone = resolve_pa_timezone(&pa.body)?;
+    let db = st.client.database();
 
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval(startTime, INTERVAL {bucket_mins} MINUTE) AS bucket, \
-         uniqExactIf({PERSON_KEY_EXPR}, identifiedUserKey != '' OR visitorId != '') AS users, \
-         count() AS sessions \
-         FROM (SELECT startTime, sessionId, max(identifiedUserKey) AS identifiedUserKey, max(visitorId) AS visitorId FROM "
+    let monthly_lookback = PRODUCT_ANALYTICS_MONTHLY_WINDOW_DAYS - 1;
+    let weekly_lookback = PRODUCT_ANALYTICS_WEEKLY_WINDOW_DAYS - 1;
+    let scan_start = pa.start - ChronoDuration::days(monthly_lookback + 1);
+
+    let push_day_expr = |stmt: &mut Statement, dt: DateTime<Utc>| {
+        stmt.push_sql("toDate(");
+        push_dt64(stmt, dt);
+        stmt.push_sql(", ");
+        stmt.push_text_param(&time_zone, ParamOptions::plain());
+        stmt.push_sql(")");
+    };
+
+    // 1. Dense daily / weekly (7d) / monthly (30d) active users over RANGE windows.
+    let mut active_stmt = Statement::from_sql(format!(
+        "SELECT toString(paDay) AS paDayText, paDaily, paWeekly, paMonthly FROM \
+         (SELECT paDay, toFloat64(finalizeAggregation(paDayState)) AS paDaily, \
+          toFloat64(uniqMerge(paDayState) OVER (ORDER BY paDay ASC RANGE BETWEEN {weekly_lookback} PRECEDING AND CURRENT ROW)) AS paWeekly, \
+          toFloat64(uniqMerge(paDayState) OVER (ORDER BY paDay ASC RANGE BETWEEN {monthly_lookback} PRECEDING AND CURRENT ROW)) AS paMonthly \
+          FROM (SELECT paDay, uniqMergeState(paState) AS paDayState FROM \
+          (SELECT toDate(paStartTime, "
     ));
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, pa.project_id.clone());
-    append_pa_app_filter(&mut stmt, &pa);
-    stmt.push_sql(" AND startTime >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(pa.start));
-    stmt.push_sql(" AND startTime <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(pa.end));
-    stmt.push_sql(
-        " GROUP BY projectId, rumApplicationId, startTime, sessionId) \
-         GROUP BY bucket ORDER BY bucket ASC LIMIT 1000",
+    active_stmt.push_text_param(&time_zone, ParamOptions::plain());
+    active_stmt.push_sql(") AS paDay, uniqState(paPersonKey) AS paState FROM (");
+    append_folded_sessions::<fn(&mut Statement)>(
+        &mut active_stmt,
+        db,
+        &pa,
+        scan_start,
+        pa.end,
+        &[],
+        None,
+        None,
     );
+    active_stmt.push_sql(") WHERE paPersonKey != '' GROUP BY paDay UNION ALL SELECT ");
+    push_day_expr(&mut active_stmt, pa.start);
+    active_stmt.push_sql(&format!(
+        " - {monthly_lookback} + number AS paDay, uniqStateIf('', 0) AS paState \
+         FROM numbers(toUInt64(greatest(0, dateDiff('day', "
+    ));
+    push_day_expr(&mut active_stmt, pa.start);
+    active_stmt.push_sql(&format!(" - {monthly_lookback}, "));
+    push_day_expr(&mut active_stmt, pa.end);
+    active_stmt.push_sql(")) + 1)) GROUP BY paDay) GROUP BY paDay)) WHERE paDay >= ");
+    push_day_expr(&mut active_stmt, pa.start);
+    active_stmt.push_sql(" ORDER BY paDay ASC");
 
-    let rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
-    let buckets: Vec<Value> = rows
+    // 2. Daily new vs returning users (matched against full person history).
+    let mut newcomers_stmt = Statement::from_sql(
+        "SELECT toString(paDay) AS paDayText, toFloat64(count()) AS paActive, \
+         toFloat64(countIf(toDate(paFirstSeen, ",
+    );
+    newcomers_stmt.push_text_param(&time_zone, ParamOptions::plain());
+    newcomers_stmt.push_sql(") = paDay)) AS paNew FROM (");
+    append_people_of_range(
+        &mut newcomers_stmt,
+        db,
+        &pa,
+        pa.start,
+        pa.end,
+        Some(&time_zone),
+    );
+    newcomers_stmt.push_sql(") ARRAY JOIN paDays AS paDay GROUP BY paDay");
+
+    // 3. Daily sessions broken down by deviceType.
+    let mut devices_stmt = Statement::from_sql("SELECT toString(toDate(paStartTime, ");
+    devices_stmt.push_text_param(&time_zone, ParamOptions::plain());
+    devices_stmt.push_sql(")) AS paDayText, paDevice, toFloat64(count()) AS paSessions FROM (");
+    append_folded_sessions::<fn(&mut Statement)>(
+        &mut devices_stmt,
+        db,
+        &pa,
+        pa.start,
+        pa.end,
+        &["max(deviceType) AS paDevice"],
+        None,
+        None,
+    );
+    devices_stmt.push_sql(") GROUP BY paDayText, paDevice");
+
+    let qs = QuerySettings::interactive();
+    let (active_rows, newcomer_rows, device_rows) = tokio::try_join!(
+        st.client.query_statement_json_values(&active_stmt, &qs),
+        st.client.query_statement_json_values(&newcomers_stmt, &qs),
+        st.client.query_statement_json_values(&devices_stmt, &qs),
+    )?;
+
+    struct TrendDayAcc {
+        day: String,
+        active_users: u64,
+        weekly_active_users: u64,
+        monthly_active_users: u64,
+        new_users: u64,
+        returning_users: u64,
+        sessions: u64,
+        desktop_sessions: u64,
+        mobile_sessions: u64,
+        tablet_sessions: u64,
+        other_sessions: u64,
+    }
+
+    let mut days: Vec<TrendDayAcc> = active_rows
         .iter()
         .filter_map(Value::as_object)
-        .map(|o| {
-            let time = o
-                .get("bucket")
-                .and_then(|v| parse_datetime_value(v).ok())
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_else(|| {
-                    o.get("bucket")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string()
-                });
+        .map(|o| TrendDayAcc {
+            day: o
+                .get("paDayText")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            active_users: json_to_u64(o.get("paDaily")),
+            weekly_active_users: json_to_u64(o.get("paWeekly")),
+            monthly_active_users: json_to_u64(o.get("paMonthly")),
+            new_users: 0,
+            returning_users: 0,
+            sessions: 0,
+            desktop_sessions: 0,
+            mobile_sessions: 0,
+            tablet_sessions: 0,
+            other_sessions: 0,
+        })
+        .collect();
+
+    let mut idx_by_day: HashMap<String, usize> = HashMap::with_capacity(days.len());
+    for (idx, d) in days.iter().enumerate() {
+        idx_by_day.insert(d.day.clone(), idx);
+    }
+
+    for row in newcomer_rows.iter().filter_map(Value::as_object) {
+        let day_key = row.get("paDayText").and_then(Value::as_str).unwrap_or("");
+        if let Some(&idx) = idx_by_day.get(day_key) {
+            let new_u = json_to_u64(row.get("paNew"));
+            let act_u = json_to_u64(row.get("paActive"));
+            days[idx].new_users = new_u;
+            days[idx].returning_users = act_u.saturating_sub(new_u);
+        }
+    }
+
+    for row in device_rows.iter().filter_map(Value::as_object) {
+        let day_key = row.get("paDayText").and_then(Value::as_str).unwrap_or("");
+        let Some(&idx) = idx_by_day.get(day_key) else {
+            continue;
+        };
+        let count = json_to_u64(row.get("paSessions"));
+        let device = row.get("paDevice").and_then(Value::as_str).unwrap_or("");
+        days[idx].sessions = days[idx].sessions.saturating_add(count);
+        match device {
+            "desktop" => {
+                days[idx].desktop_sessions = days[idx].desktop_sessions.saturating_add(count);
+            }
+            "mobile" => {
+                days[idx].mobile_sessions = days[idx].mobile_sessions.saturating_add(count);
+            }
+            "tablet" => {
+                days[idx].tablet_sessions = days[idx].tablet_sessions.saturating_add(count);
+            }
+            _ => {
+                days[idx].other_sessions = days[idx].other_sessions.saturating_add(count);
+            }
+        }
+    }
+
+    let days_json: Vec<Value> = days
+        .into_iter()
+        .map(|d| {
             json!({
-                "time": time,
-                "users": json_to_u64(o.get("users")),
-                "sessions": json_to_u64(o.get("sessions")),
+                "day": d.day,
+                "activeUsers": d.active_users,
+                "weeklyActiveUsers": d.weekly_active_users,
+                "monthlyActiveUsers": d.monthly_active_users,
+                "newUsers": d.new_users,
+                "returningUsers": d.returning_users,
+                "sessions": d.sessions,
+                "desktopSessions": d.desktop_sessions,
+                "mobileSessions": d.mobile_sessions,
+                "tabletSessions": d.tablet_sessions,
+                "otherSessions": d.other_sessions,
             })
         })
         .collect();
@@ -263,8 +522,8 @@ pub async fn rum_pa_trend(
     Ok((
         StatusCode::OK,
         Json(json!({
-            "buckets": buckets,
-            "bucketSizeInMinutes": bucket_mins,
+            "timeZone": time_zone,
+            "days": days_json,
         })),
     )
         .into_response())
@@ -286,14 +545,14 @@ pub async fn rum_pa_breakdown(
         .filter(|s| !s.is_empty())
         .unwrap_or("deviceType");
 
-    let (select_dim, is_pages_array) = match dimension {
-        "deviceType" => ("max(deviceType)", false),
-        "browser" | "browserName" => ("max(browserName)", false),
-        "operatingSystem" | "osName" => ("max(osName)", false),
-        "country" | "countryCode" => ("max(countryCode)", false),
-        "appVersion" => ("max(appVersion)", false),
-        "entryPage" => ("max(entryPage)", false),
-        "page" => ("groupUniqArrayArray(pages)", true),
+    let (canonical_dim, select_dim, is_page, is_entry_page) = match dimension {
+        "deviceType" => ("deviceType", "max(deviceType)", false, false),
+        "browser" | "browserName" => ("browser", "max(browserName)", false, false),
+        "operatingSystem" | "osName" => ("operatingSystem", "max(osName)", false, false),
+        "country" | "countryCode" => ("country", "max(countryCode)", false, false),
+        "appVersion" => ("appVersion", "max(appVersion)", false, false),
+        "entryPage" => ("entryPage", "max(entryPage)", false, true),
+        "page" => ("page", "groupUniqArrayArray(pages)", true, false),
         other => {
             return Err(AnalyticsApiError::BadData(format!(
                 "Unsupported product analytics breakdown dimension: {other}"
@@ -301,64 +560,128 @@ pub async fn rum_pa_breakdown(
         }
     };
 
-    let limit: usize = 50;
-    let dim_outer = if is_pages_array {
-        "arrayJoin(dimVal)"
+    let db = st.client.database();
+    let limit = PRODUCT_ANALYTICS_BREAKDOWN_LIMIT;
+    let col_alias = if is_page {
+        format!("{select_dim} AS paPages")
     } else {
-        "dimVal"
+        format!("{select_dim} AS paValue")
     };
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT {dim_outer} AS value, \
-         uniqExactIf({PERSON_KEY_EXPR}, identifiedUserKey != '' OR visitorId != '') AS users, \
-         count() AS sessions \
-         FROM (SELECT sessionId, {select_dim} AS dimVal, \
-           max(identifiedUserKey) AS identifiedUserKey, max(visitorId) AS visitorId FROM "
-    ));
-    stmt.push_identifier(st.client.database());
-    stmt.push_sql(".RumProductAnalyticsSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, pa.project_id.clone());
-    append_pa_app_filter(&mut stmt, &pa);
-    stmt.push_sql(" AND startTime >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(pa.start));
-    stmt.push_sql(" AND startTime <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(pa.end));
+
+    let mut stmt = if is_page {
+        let mut s = Statement::from_sql(format!(
+            "SELECT min(paPageName) AS paLabel, \
+             toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, \
+             toFloat64(count()) AS paSessions, \
+             toFloat64(countIf(paFirstPage)) AS paAllSessions \
+             FROM (SELECT paSessionId, paStartTime, paPersonKey, \
+             {} AS paKey, min(paPage) AS paPageName, min(paPagePosition) = 1 AS paFirstPage FROM (",
+            path_spelling_key_sql("paPage")
+        ));
+        append_folded_sessions::<fn(&mut Statement)>(
+            &mut s,
+            db,
+            &pa,
+            pa.start,
+            pa.end,
+            &[col_alias.as_str()],
+            None,
+            None,
+        );
+        s.push_sql(&format!(
+            ") ARRAY JOIN {} AS paPage, arrayEnumerate({SESSION_PAGES_SQL}) AS paPagePosition \
+             GROUP BY paSessionId, paStartTime, paPersonKey, paKey) GROUP BY paKey",
+            pages_of_urls_sql(SESSION_PAGES_SQL)
+        ));
+        s
+    } else if is_entry_page {
+        let mut s = Statement::from_sql(
+            "SELECT min(paValue) AS paLabel, \
+             toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, \
+             toFloat64(count()) AS paSessions FROM (",
+        );
+        append_folded_sessions::<fn(&mut Statement)>(
+            &mut s,
+            db,
+            &pa,
+            pa.start,
+            pa.end,
+            &[col_alias.as_str()],
+            None,
+            None,
+        );
+        s.push_sql(&format!(") GROUP BY {}", path_spelling_key_sql("paValue")));
+        s
+    } else {
+        let mut s = Statement::from_sql(
+            "SELECT paValue, \
+             toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, \
+             toFloat64(count()) AS paSessions FROM (",
+        );
+        append_folded_sessions::<fn(&mut Statement)>(
+            &mut s,
+            db,
+            &pa,
+            pa.start,
+            pa.end,
+            &[col_alias.as_str()],
+            None,
+            None,
+        );
+        s.push_sql(") GROUP BY paValue");
+        s
+    };
+
+    let order_col = if is_page || is_entry_page {
+        "paLabel"
+    } else {
+        "paValue"
+    };
     stmt.push_sql(&format!(
-        " GROUP BY projectId, rumApplicationId, startTime, sessionId) \
-         WHERE value != '' GROUP BY value ORDER BY users DESC, sessions DESC LIMIT {}",
+        " WITH TOTALS ORDER BY paUsers DESC, paSessions DESC, {order_col} ASC LIMIT {}",
         limit + 1
     ));
 
-    let mut rows = st
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await?;
+    let (mut rows, totals) =
+        query_rows_and_totals(&st, stmt, &QuerySettings::interactive()).await?;
     let has_more = rows.len() > limit;
     if has_more {
         rows.truncate(limit);
     }
 
-    let mut total_users: u64 = 0;
-    let mut total_sessions: u64 = 0;
     let items: Vec<Value> = rows
         .iter()
         .filter_map(Value::as_object)
         .map(|o| {
-            let users = json_to_u64(o.get("users"));
-            let sessions = json_to_u64(o.get("sessions"));
-            total_users = total_users.saturating_add(users);
-            total_sessions = total_sessions.saturating_add(sessions);
+            let value = if is_page || is_entry_page {
+                normalize_pa_page(o.get("paLabel").and_then(Value::as_str).unwrap_or(""))
+            } else {
+                o.get("paValue")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
             json!({
-                "value": o.get("value").and_then(Value::as_str).unwrap_or(""),
-                "users": users,
-                "sessions": sessions,
+                "value": value,
+                "users": json_to_u64(o.get("paUsers")),
+                "sessions": json_to_u64(o.get("paSessions")),
             })
         })
         .collect();
 
+    let total_users = json_to_u64(totals.as_ref().and_then(|t| t.get("paUsers")));
+    let total_sessions = json_to_u64(totals.as_ref().and_then(|t| {
+        t.get(if is_page {
+            "paAllSessions"
+        } else {
+            "paSessions"
+        })
+    }));
+
     Ok((
         StatusCode::OK,
         Json(json!({
-            "dimension": dimension,
+            "dimension": canonical_dim,
             "rows": items,
             "hasMore": has_more,
             "totalUsers": total_users,
@@ -453,9 +776,9 @@ pub async fn rum_pa_people(
             stmt.push_param(ChParamType::String, pa.project_id.clone());
             append_pa_app_filter(stmt, &pa);
             stmt.push_sql(" AND startTime >= ");
-            stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(win_start));
+            push_dt64(stmt, win_start);
             stmt.push_sql(" AND startTime <= ");
-            stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(win_end));
+            push_dt64(stmt, win_end);
             stmt.push_sql(
                 " GROUP BY projectId, rumApplicationId, startTime, sessionId) \
              WHERE paPersonKey != '' GROUP BY paPersonKey",
@@ -514,11 +837,11 @@ pub async fn rum_pa_people(
     match filter {
         "new" => {
             stmt.push_sql(" HAVING paActive = 1 AND min(paFirst) >= ");
-            stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(pa.start));
+            push_dt64(&mut stmt, pa.start);
         }
         "returning" => {
             stmt.push_sql(" HAVING paActive = 1 AND min(paFirst) < ");
-            stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(pa.start));
+            push_dt64(&mut stmt, pa.start);
         }
         "signed-in" => {
             stmt.push_sql(" HAVING paActive = 1 AND startsWith(paPersonKey, 'u:')");
@@ -528,10 +851,7 @@ pub async fn rum_pa_people(
         }
         "dormant" => {
             stmt.push_sql(" HAVING max(paLast) < ");
-            stmt.push_param(
-                ChParamType::DateTime,
-                format_clickhouse_datetime(dormant_cutoff),
-            );
+            push_dt64(&mut stmt, dormant_cutoff);
         }
         "all" => {}
         _ => {
@@ -660,104 +980,152 @@ pub async fn rum_pa_person(
         .unwrap_or(0)
         .min(10_000);
     let include_label = can_read_identified_user_label(&st, &pa).await?;
+    let db = st.client.database();
+    let now = Utc::now();
 
-    let mut user_stmt = Statement::from_sql(
-        "SELECT personKey, \
-         toUnixTimestamp64Milli(min(firstSeen)) AS firstSeenAt, \
-         toUnixTimestamp64Milli(max(lastSeen)) AS lastSeenAt, \
-         uniqMerge(sessions) AS totalSessions, \
-         argMaxMerge(deviceType) AS deviceType, \
-         argMaxMerge(countryCode) AS countryCode FROM ",
+    let (kind, id) = if let Some(rest) = person_key.strip_prefix("u:") {
+        ("identified", rest.to_string())
+    } else if let Some(rest) = person_key.strip_prefix("v:") {
+        ("visitor", rest.to_string())
+    } else {
+        ("visitor", person_key.clone())
+    };
+    let is_identified = kind == "identified";
+
+    let append_sessions_of_person = |stmt: &mut Statement, columns: &[&str]| {
+        let id_clone = id.clone();
+        append_folded_sessions(
+            stmt,
+            db,
+            &pa,
+            DateTime::<Utc>::UNIX_EPOCH,
+            now,
+            columns,
+            Some(move |s: &mut Statement| {
+                if is_identified {
+                    s.push_sql(" AND identifiedUserKey = ");
+                } else {
+                    s.push_sql(" AND visitorId = ");
+                }
+                s.push_text_param(&id_clone, ParamOptions::plain());
+            }),
+            if is_identified {
+                None
+            } else {
+                Some("paUserKey = ''")
+            },
+        );
+    };
+
+    // Union historical RumProductAnalyticsUserV1 with live RumProductAnalyticsSessionV1
+    // so a live-only person still returns non-null `person` (RumProductAnalyticsReadService.getPerson).
+    let mut summary_stmt = Statement::from_sql(
+        "SELECT toFloat64(toUnixTimestamp64Milli(min(paFirst))) AS paFirstSeenAt, \
+         toFloat64(toUnixTimestamp64Milli(max(paLast))) AS paLastSeenAt, \
+         toFloat64(max(paCount)) AS paTotalSessions, \
+         argMax(paDevice, paLast) AS paDeviceType, \
+         argMax(paCountry, paLast) AS paCountryCode, \
+         toFloat64(count()) AS paParts FROM (\
+         SELECT min(firstSeen) AS paFirst, max(lastSeen) AS paLast, \
+         toFloat64(uniqMerge(sessions)) AS paCount, \
+         argMaxMerge(deviceType) AS paDevice, \
+         argMaxMerge(countryCode) AS paCountry FROM ",
     );
-    user_stmt.push_identifier(st.client.database());
-    user_stmt.push_sql(".RumProductAnalyticsUserV1 WHERE projectId = ");
-    user_stmt.push_param(ChParamType::String, pa.project_id.clone());
-    append_pa_app_filter(&mut user_stmt, &pa);
-    user_stmt.push_sql(" AND personKey = ");
-    user_stmt.push_text_param(&person_key, ParamOptions::plain());
-    user_stmt.push_sql(" GROUP BY personKey LIMIT 1");
+    summary_stmt.push_identifier(db);
+    summary_stmt.push_sql(".RumProductAnalyticsUserV1 WHERE projectId = ");
+    summary_stmt.push_param(ChParamType::String, pa.project_id.clone());
+    append_pa_app_filter(&mut summary_stmt, &pa);
+    summary_stmt.push_sql(" AND personKey = ");
+    summary_stmt.push_text_param(&person_key, ParamOptions::plain());
+    summary_stmt.push_sql(
+        " HAVING count() > 0 UNION ALL \
+         SELECT min(paStartTime) AS paFirst, max(paStartTime) AS paLast, \
+         toFloat64(count()) AS paCount, \
+         argMax(paSessionDevice, paStartTime) AS paDevice, \
+         argMax(paSessionCountry, paStartTime) AS paCountry FROM (",
+    );
+    append_sessions_of_person(
+        &mut summary_stmt,
+        &[
+            "max(deviceType) AS paSessionDevice",
+            "max(countryCode) AS paSessionCountry",
+        ],
+    );
+    summary_stmt.push_sql(") HAVING count() > 0)");
 
-    let user_rows = st
-        .client
-        .query_statement_json_values(&user_stmt, &QuerySettings::interactive())
-        .await?;
-
-    let mut person_json = user_rows.first().and_then(Value::as_object).map(|o| {
-        let (kind, ident, vis) = if let Some(rest) = person_key.strip_prefix("u:") {
-            ("identified", rest, "")
-        } else if let Some(rest) = person_key.strip_prefix("v:") {
-            ("visitor", "", rest)
-        } else {
-            ("visitor", "", person_key.as_str())
-        };
-        let total = json_to_u64(o.get("totalSessions"));
-        json!({
-            "personKey": person_key,
-            "kind": kind,
-            "identifiedUserKey": ident,
-            "visitorId": vis,
-            "firstSeenAt": json_to_i64(o.get("firstSeenAt")).unwrap_or(0),
-            "lastSeenAt": json_to_i64(o.get("lastSeenAt")).unwrap_or(0),
-            "sessionsInRange": 0,
-            "totalSessions": total,
-            "deviceType": o.get("deviceType").and_then(Value::as_str).unwrap_or(""),
-            "countryCode": o.get("countryCode").and_then(Value::as_str).unwrap_or(""),
-            "isNew": false,
-        })
-    });
-    if include_label {
-        if let Some(Value::Object(ref mut obj)) = person_json {
-            if obj.get("kind").and_then(Value::as_str) == Some("identified") {
-                let ident = obj
-                    .get("identifiedUserKey")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let labels =
-                    fetch_identified_user_labels(&st, &pa, std::slice::from_ref(&ident)).await?;
-                let label = labels.get(&ident).map(String::as_str).unwrap_or("");
-                obj.insert("identifiedUserLabel".into(), json!(label));
-            }
-        }
-    }
-
+    let page_list_col = format!(
+        "arrayDistinct({}) AS paPageList",
+        pages_of_urls_sql("groupUniqArrayArray(pages)")
+    );
     let mut sess_stmt = Statement::from_sql(
-        "SELECT sessionId, \
-         toUnixTimestamp64Milli(startTime) AS startedAt, \
-         max(durationMs) AS durationMs, \
-         max(pageCount) AS pageCount, \
-         max(entryPage) AS entryPage, \
-         groupUniqArrayArray(pages) AS pages, \
-         max(deviceType) AS deviceType, \
-         max(browserName) AS browserName, \
-         max(osName) AS osName, \
-         max(countryCode) AS countryCode, \
-         max(appVersion) AS appVersion, \
-         max(errorCount) AS errorCount, \
-         max(frustrationCount) AS frustrationCount, \
-         max(isFinalized) AS isFinalized, \
-         toUInt8(max(replayRetentionDate) >= now()) AS isReplayKept \
-         FROM ",
+        "SELECT paSessionId, \
+         toFloat64(toUnixTimestamp64Milli(paStartTime)) AS paStartedAt, \
+         toFloat64(paDurationMs) AS paDuration, \
+         toFloat64(paPageCount) AS paPages, \
+         paEntryPage, paPageList, paDevice, paBrowser, paOs, paCountry, paAppVersion, \
+         toFloat64(paErrorCount) AS paErrors, \
+         toFloat64(paFrustrationCount) AS paFrustration, \
+         paFinished, paReplayRetention >= now() AS paReplayKept FROM (",
     );
-    sess_stmt.push_identifier(st.client.database());
-    sess_stmt.push_sql(".RumProductAnalyticsSessionV1 WHERE projectId = ");
-    sess_stmt.push_param(ChParamType::String, pa.project_id.clone());
-    append_pa_app_filter(&mut sess_stmt, &pa);
-    sess_stmt.push_sql(
-        " GROUP BY projectId, rumApplicationId, startTime, sessionId \
-         HAVING if(max(identifiedUserKey) != '', concat('u:', max(identifiedUserKey)), concat('v:', max(visitorId))) = ",
+    append_sessions_of_person(
+        &mut sess_stmt,
+        &[
+            "max(durationMs) AS paDurationMs",
+            "max(pageCount) AS paPageCount",
+            "max(entryPage) AS paEntryPage",
+            page_list_col.as_str(),
+            "max(deviceType) AS paDevice",
+            "max(browserName) AS paBrowser",
+            "max(osName) AS paOs",
+            "max(countryCode) AS paCountry",
+            "max(appVersion) AS paAppVersion",
+            "max(errorCount) AS paErrorCount",
+            "max(frustrationCount) AS paFrustrationCount",
+            "max(isFinalized) AS paFinished",
+            "max(replayRetentionDate) AS paReplayRetention",
+        ],
     );
-    sess_stmt.push_text_param(&person_key, ParamOptions::plain());
     sess_stmt.push_sql(&format!(
-        " ORDER BY startTime DESC LIMIT {} OFFSET {}",
+        ") ORDER BY paStartTime DESC, paSessionId DESC LIMIT {} OFFSET {}",
         limit + 1,
         offset
     ));
 
-    let mut sess_rows = st
-        .client
-        .query_statement_json_values(&sess_stmt, &QuerySettings::interactive())
-        .await?;
+    let qs = QuerySettings::interactive();
+    let (summary_rows, mut sess_rows) = tokio::try_join!(
+        st.client.query_statement_json_values(&summary_stmt, &qs),
+        st.client.query_statement_json_values(&sess_stmt, &qs),
+    )?;
+
+    let summary_row = summary_rows.first().and_then(Value::as_object);
+    let known_at_all = json_to_u64(summary_row.and_then(|o| o.get("paParts"))) > 0;
+    let mut person_json = if known_at_all {
+        let o = summary_row;
+        Some(json!({
+            "personKey": person_key,
+            "kind": kind,
+            "identifiedUserKey": if is_identified { id.as_str() } else { "" },
+            "visitorId": if is_identified { "" } else { id.as_str() },
+            "firstSeenAt": json_to_i64(o.and_then(|m| m.get("paFirstSeenAt"))).unwrap_or(0),
+            "lastSeenAt": json_to_i64(o.and_then(|m| m.get("paLastSeenAt"))).unwrap_or(0),
+            "sessionsInRange": 0,
+            "totalSessions": json_to_u64(o.and_then(|m| m.get("paTotalSessions"))),
+            "deviceType": o.and_then(|m| m.get("paDeviceType")).and_then(Value::as_str).unwrap_or(""),
+            "countryCode": o.and_then(|m| m.get("paCountryCode")).and_then(Value::as_str).unwrap_or(""),
+            "isNew": false,
+        }))
+    } else {
+        None
+    };
+
+    if include_label && is_identified {
+        if let Some(Value::Object(ref mut obj)) = person_json {
+            let labels = fetch_identified_user_labels(&st, &pa, std::slice::from_ref(&id)).await?;
+            let label = labels.get(&id).map(String::as_str).unwrap_or("");
+            obj.insert("identifiedUserLabel".into(), json!(label));
+        }
+    }
+
     let has_more = sess_rows.len() > limit;
     if has_more {
         sess_rows.truncate(limit);
@@ -767,22 +1135,34 @@ pub async fn rum_pa_person(
         .iter()
         .filter_map(Value::as_object)
         .map(|o| {
+            let pages: Vec<String> = o
+                .get("paPageList")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(normalize_pa_page)
+                        .collect::<BTreeSet<String>>()
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default();
             json!({
-                "sessionId": o.get("sessionId").and_then(Value::as_str).unwrap_or(""),
-                "startedAt": json_to_i64(o.get("startedAt")).unwrap_or(0),
-                "durationMs": json_to_i64(o.get("durationMs")).unwrap_or(0),
-                "pageCount": json_to_u64(o.get("pageCount")),
-                "entryPage": o.get("entryPage").and_then(Value::as_str).unwrap_or(""),
-                "pages": o.get("pages").cloned().unwrap_or_else(|| json!([])),
-                "deviceType": o.get("deviceType").and_then(Value::as_str).unwrap_or(""),
-                "browserName": o.get("browserName").and_then(Value::as_str).unwrap_or(""),
-                "osName": o.get("osName").and_then(Value::as_str).unwrap_or(""),
-                "countryCode": o.get("countryCode").and_then(Value::as_str).unwrap_or(""),
-                "appVersion": o.get("appVersion").and_then(Value::as_str).unwrap_or(""),
-                "errorCount": json_to_u64(o.get("errorCount")),
-                "frustrationCount": json_to_u64(o.get("frustrationCount")),
-                "isFinished": json_to_u64(o.get("isFinalized")) > 0 || o.get("isFinalized").and_then(Value::as_bool).unwrap_or(false),
-                "isReplayKept": json_to_u64(o.get("isReplayKept")) > 0,
+                "sessionId": o.get("paSessionId").and_then(Value::as_str).unwrap_or(""),
+                "startedAt": json_to_i64(o.get("paStartedAt")).unwrap_or(0),
+                "durationMs": json_to_i64(o.get("paDuration")).unwrap_or(0),
+                "pageCount": json_to_u64(o.get("paPages")),
+                "entryPage": normalize_pa_page(o.get("paEntryPage").and_then(Value::as_str).unwrap_or("")),
+                "pages": pages,
+                "deviceType": o.get("paDevice").and_then(Value::as_str).unwrap_or(""),
+                "browserName": o.get("paBrowser").and_then(Value::as_str).unwrap_or(""),
+                "osName": o.get("paOs").and_then(Value::as_str).unwrap_or(""),
+                "countryCode": o.get("paCountry").and_then(Value::as_str).unwrap_or(""),
+                "appVersion": o.get("paAppVersion").and_then(Value::as_str).unwrap_or(""),
+                "errorCount": json_to_u64(o.get("paErrors")),
+                "frustrationCount": json_to_u64(o.get("paFrustration")),
+                "isFinished": json_to_u64(o.get("paFinished")) > 0 || o.get("paFinished").and_then(Value::as_bool).unwrap_or(false),
+                "isReplayKept": json_to_u64(o.get("paReplayKept")) > 0 || o.get("paReplayKept").and_then(Value::as_bool).unwrap_or(false),
             })
         })
         .collect();

@@ -13,6 +13,7 @@
 
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_config::{js, EnvSource};
 use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_stored_value};
@@ -30,9 +31,9 @@ use ou_delivery_ledger::{
 };
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_notifications::custom_channel::{
-    ssrf_policy_from_webhook_env, CustomChannelConfig, MqttChannelConfig,
-    CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
-    DEFAULT_MQTT_TOPIC_TEMPLATE,
+    record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
+    CustomChannelConfig, MqttChannelConfig, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
+    DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, EmailAbout};
@@ -684,11 +685,11 @@ impl ChannelDispatcher {
         custom_channels_are_active(self.enterprise_features.as_ref())
     }
 
-    /// Sends an on-call page to a custom channel, as [`Self::send_webhook`] sends it - while
-    /// custom channels are active. While they are not, nothing is sent and nothing is logged as
-    /// a webhook: the page's notification says why ([`CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE`]) and
-    /// is counted as not sent, never as failed (Node's
-    /// `CustomNotificationChannelDeliveryService.send`).
+    /// Sends an on-call page to a custom channel via `ou_notifications::custom_channel`
+    /// (`send_custom_channel` + `record_custom_channel_health`), supporting both HTTP and
+    /// MQTT transports, updating `CustomNotificationChannel.deliveryHealth`, and NEVER
+    /// leaking admin host/response details into project `"WebhookLog"` (`A4-T5-11`, matching
+    /// Node's `CustomChannelSender.ts` and `CustomChannelHealth.ts`).
     pub async fn send_custom_channel_page(
         &self,
         webhook_url: &str,
@@ -717,15 +718,151 @@ impl ChannelDispatcher {
                 cost_cents: 0,
             };
         }
-        self.send_webhook_on(
-            DeliveryChannel::CustomChannel,
-            webhook_url,
-            secret,
-            event_type,
+
+        let channel_id_opt = about
+            .custom_channel
+            .as_ref()
+            .and_then(|cc| Uuid::parse_str(cc.id.as_str()).ok());
+        let db_row = if let Some(cid) = channel_id_opt {
+            sqlx::query(
+                r#"SELECT "name", "transport", "webhookUrl", "secret", "isEnabled",
+                          "deliveryHealth", "mqttBrokerUrl", "mqttTopicTemplate",
+                          "mqttQos", "mqttRetain", "mqttClientIdPrefix",
+                          "mqttUsername", "mqttPassword",
+                          "mqttCaCertPem", "mqttClientCertPem", "mqttClientKeyPem"
+                   FROM "CustomNotificationChannel"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(cid)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+
+        let (cfg, record_health) = if let (Some(cid), Some(row)) = (channel_id_opt, db_row) {
+            let channel_name = row
+                .try_get::<Option<String>, _>("name")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "the custom channel".to_string());
+            if row.try_get::<Option<bool>, _>("isEnabled").ok().flatten() == Some(false) {
+                let msg = format!(
+                    "Not sent: {channel_name} is turned off. Your administrator can turn it on in the Admin Dashboard, under Settings > Notifications > Custom Channels."
+                );
+                let mut delivery = self.start_delivery(DeliveryChannel::CustomChannel, about);
+                if about
+                    .custom_channel
+                    .as_ref()
+                    .and_then(|c| c.name.as_deref())
+                    .is_none()
+                {
+                    delivery = delivery.to_custom_channel(CustomChannelIdentity::of(
+                        cid.to_string(),
+                        Some(channel_name.as_str()),
+                    ));
+                }
+                self.record_not_sent(&mut delivery, about.user_on_call_log_timeline_id, &msg)
+                    .await;
+                delivery.end_untimed(DeliveryOutcome::NotSent);
+                return ChannelDeliveryOutcome {
+                    sent: false,
+                    log_status: "Error".to_string(),
+                    status_message: msg,
+                    provider_id: None,
+                    cost_cents: 0,
+                };
+            }
+            let cfg = self.custom_channel_config_from_row(cid, &row);
+            let prev_health = cfg.delivery_health.clone();
+            (cfg, Some((cid, prev_health)))
+        } else {
+            let name = about
+                .custom_channel
+                .as_ref()
+                .and_then(|cc| cc.name.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Custom Channel".to_string());
+            let cfg = CustomChannelConfig {
+                id: channel_id_opt,
+                name,
+                transport: "http".to_string(),
+                webhook_url: (!webhook_url.trim().is_empty()).then(|| webhook_url.to_string()),
+                secret: secret
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToString::to_string),
+                delivery_health: None,
+                mqtt: None,
+            };
+            (cfg, None)
+        };
+
+        let mut delivery = self
+            .start_delivery(DeliveryChannel::CustomChannel, about)
+            .via(DeliveryProvider::CustomChannel)
+            .on_settings(DeliveryConfig::Server);
+        if let Some(cid) = channel_id_opt {
+            if about
+                .custom_channel
+                .as_ref()
+                .and_then(|c| c.name.as_deref())
+                .is_none()
+                && !cfg.name.trim().is_empty()
+            {
+                delivery = delivery.to_custom_channel(CustomChannelIdentity::of(
+                    cid.to_string(),
+                    Some(cfg.name.as_str()),
+                ));
+            }
+        }
+
+        let cc_delivery = send_custom_channel(
+            &self.webhook_ssrf_policy,
+            &cfg,
+            event_type.unwrap_or("on-call.page"),
             payload,
-            about,
+            Some([Duration::from_millis(50), Duration::from_millis(100)]),
         )
-        .await
+        .await;
+
+        if let Some((cid, prev_health)) = record_health {
+            record_custom_channel_health(
+                &self.pool,
+                cid,
+                prev_health.as_ref(),
+                &cc_delivery,
+                Utc::now(),
+            )
+            .await;
+        }
+
+        if let Some(tid) = about.user_on_call_log_timeline_id {
+            let tl_status = if cc_delivery.delivered {
+                "Sent"
+            } else {
+                "Error"
+            };
+            let _ = self
+                .record_send_result(tid, tl_status, &cc_delivery.status_message)
+                .await;
+        }
+
+        delivery.end_as_sent(cc_delivery.delivered);
+        ChannelDeliveryOutcome {
+            sent: cc_delivery.delivered,
+            log_status: if cc_delivery.delivered {
+                "Success".to_string()
+            } else {
+                "Error".to_string()
+            },
+            status_message: cc_delivery.status_message,
+            provider_id: cc_delivery.mqtt_topic,
+            cost_cents: 0,
+        }
     }
 
     /// Tells `observer` of each send result this dispatcher writes on an on-call page's

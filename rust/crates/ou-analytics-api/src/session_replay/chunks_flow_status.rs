@@ -1158,31 +1158,48 @@ pub(crate) async fn rum_replay_ingest_status(
         }
     }
 
-    // Read daily project and monthly application byte counters from cache/Valkey.
-    let day_key = format!(
-        "session-replay:bytes:{project_id}:{}",
-        now.format("%Y-%m-%d")
-    );
-    let project_bytes_used_today: Option<u64> = match state.cache.backend().get(&day_key).await {
-        Ok(Some(v)) => v.trim().parse::<u64>().ok(),
-        Ok(None) => Some(0),
-        Err(_) => None,
-    };
+    // Read daily project and monthly application byte counters from cache/Valkey
+    // using the canonical `SessionReplayUsage` keys (`A4-T4-08`).
+    let day_key = format!("replay:rate:bytes:{project_id}:{}", now.format("%Y-%m-%d"));
+    let project_bytes_used_today: Option<i64> =
+        read_replay_byte_counter(state.cache.backend().as_ref(), &day_key).await;
 
-    let application_bytes_used_this_month: Option<u64> =
+    let application_bytes_used_this_month: Option<i64> =
         if let Some(ref app_id) = rum_application_id {
             let month_key = format!(
-                "session-replay:app-bytes:{project_id}:{app_id}:{}",
+                "replay:rate:bytes-month:{project_id}:{app_id}:{}",
                 now.format("%Y-%m")
             );
-            match state.cache.backend().get(&month_key).await {
-                Ok(Some(v)) => v.trim().parse::<u64>().ok(),
-                Ok(None) => Some(0),
-                Err(_) => None,
-            }
+            read_replay_byte_counter(state.cache.backend().as_ref(), &month_key).await
         } else {
             Some(0)
         };
+
+    // Read 24h refusal and drop counters summed over today's and yesterday's UTC buckets
+    // (`SessionReplayHealthCounters.readRefusalsLast24h` & `readDropsLast24h`).
+    let (refusals_last_24h, drops_last_24h) = if cfg.app_identifier.trim().is_empty() {
+        (None, None)
+    } else {
+        let refusals = read_replay_health_counts(
+            state.cache.backend().as_ref(),
+            "replay:refusals:",
+            &project_id,
+            &cfg.app_identifier,
+            now,
+            true,
+        )
+        .await;
+        let drops = read_replay_health_counts(
+            state.cache.backend().as_ref(),
+            "replay:drops:",
+            &project_id,
+            &cfg.app_identifier,
+            now,
+            false,
+        )
+        .await;
+        (refusals, drops)
+    };
 
     let fmt_opt_dt =
         |dt: Option<DateTime<Utc>>| dt.map(|d| d.to_rfc3339_opts(SecondsFormat::Millis, true));
@@ -1210,12 +1227,110 @@ pub(crate) async fn rum_replay_ingest_status(
             "lastSessionStartedAt": last_session_started_at,
             "sessionsLast24h": sessions_last_24h,
             "playableSessionsLast24h": playable_sessions_last_24h,
-            "refusalsLast24h": [],
-            "dropsLast24h": [],
+            "refusalsLast24h": refusals_last_24h,
+            "dropsLast24h": drops_last_24h,
             "recorderCapabilities": recorder_capabilities,
         })),
     )
         .into_response())
+}
+
+/// Closed refusal reason vocabulary (`SessionReplayHealth.ts`).
+const SESSION_REPLAY_REFUSAL_REASONS: &[&str] = &[
+    "ingest-disabled",
+    "instance-not-offering-replay",
+    "policy-unavailable",
+    "not-enabled",
+    "origin-not-allowed",
+    "session-chunk-cap",
+    "not-sampled",
+    "rate-limited",
+    "rate-counter-unavailable",
+    "budget-exhausted",
+    "budget-counter-unavailable",
+    "app-monthly-budget-exhausted",
+    "consent-required",
+];
+
+/// Drop reasons queried on zero-Valkey single-node `LocalCacheBackend` installs
+/// (Valkey installs read every field dynamically via `HGETALL`).
+const SESSION_REPLAY_KNOWN_DROP_REASONS: &[&str] = &["session-erased", "scrub-incomplete"];
+
+async fn read_replay_byte_counter(cache: &dyn ou_cache::CacheBackend, key: &str) -> Option<i64> {
+    match cache.get(key).await {
+        Ok(Some(v)) => Some(v.trim().parse::<i64>().unwrap_or(0)),
+        Ok(None) => Some(0),
+        Err(_) => None,
+    }
+}
+
+async fn read_replay_health_counts(
+    cache: &dyn ou_cache::CacheBackend,
+    key_prefix: &str,
+    project_id: &str,
+    app_identifier: &str,
+    now: DateTime<Utc>,
+    filter_known_refusals: bool,
+) -> Option<Vec<Value>> {
+    let scope = format!(
+        "{project_id}:{}",
+        app_identifier.trim().to_ascii_lowercase()
+    );
+    let today_key = format!("{key_prefix}{scope}:{}", now.format("%Y-%m-%d"));
+    let yesterday_key = format!(
+        "{key_prefix}{scope}:{}",
+        (now - ChronoDuration::days(1)).format("%Y-%m-%d")
+    );
+    let mut totals: HashMap<String, i64> = HashMap::new();
+
+    if let Some(valkey) = cache.as_valkey() {
+        for key in [&today_key, &yesterday_key] {
+            let entries = valkey.hash_entries(key).await.ok()?;
+            for (reason, raw_count) in entries {
+                if let Ok(n) = raw_count.trim().parse::<i64>() {
+                    if n > 0 {
+                        *totals.entry(reason).or_insert(0) += n;
+                    }
+                }
+            }
+        }
+    } else {
+        let candidates = if filter_known_refusals {
+            SESSION_REPLAY_REFUSAL_REASONS
+        } else {
+            SESSION_REPLAY_KNOWN_DROP_REASONS
+        };
+        for key in [&today_key, &yesterday_key] {
+            for &reason in candidates {
+                let raw = cache.get(&format!("{key}:{reason}")).await.ok()?;
+                if let Some(v) = raw {
+                    if let Ok(n) = v.trim().parse::<i64>() {
+                        if n > 0 {
+                            *totals.entry(reason.to_string()).or_insert(0) += n;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pairs: Vec<(String, i64)> = totals
+        .into_iter()
+        .filter(|(reason, count)| {
+            *count > 0
+                && !reason.is_empty()
+                && (!filter_known_refusals
+                    || SESSION_REPLAY_REFUSAL_REASONS.contains(&reason.as_str()))
+        })
+        .collect();
+    pairs.sort_by(|(ra, ca), (rb, cb)| cb.cmp(ca).then_with(|| ra.cmp(rb)));
+
+    Some(
+        pairs
+            .into_iter()
+            .map(|(reason, count)| json!({ "reason": reason, "count": count }))
+            .collect(),
+    )
 }
 
 /// `POST /telemetry/rum/session-replay/summaries`

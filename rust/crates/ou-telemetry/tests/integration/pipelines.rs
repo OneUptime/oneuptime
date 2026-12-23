@@ -18,8 +18,8 @@ use ou_telemetry::pipelines::{
     LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
     LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
     MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
-    PipelineRuleCache, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
-    ScrubSidecars, SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping,
+    PipelineRuleCache, RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
+    ScrubRule, ScrubSidecars, SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping,
     TraceDropFilterService, TracePipeline, TracePipelineProcessor, TracePipelineService,
     TraceScrubRuleService, SCRUB_REDACTED_TEXT,
 };
@@ -5414,4 +5414,97 @@ fn metric_pipeline_regex_uses_js_linear_regexp_with_lookarounds_and_other_readin
             );
         }
     }
+}
+
+#[test]
+fn a4_t4_03_row_field_lookup_exposes_all_log_span_and_llm_fields() {
+    let mut log = make_log("hello", "Information", 9, &[("fallback_key", "from-attr")]);
+    log.project_id = "proj-42".into();
+    log.primary_entity_id = "svc-logs".into();
+    log.primary_entity_type = Some("Service".into());
+    assert_eq!(log.get_field("projectId"), "proj-42");
+    assert_eq!(log.get_field("primaryEntityId"), "svc-logs");
+    assert_eq!(log.get_field("primaryEntityType"), "Service");
+
+    // When an Option field is None, fall back to attributes (Node `getRowFieldValue` parity)
+    log.primary_entity_type = None;
+    log.attributes
+        .insert("primaryEntityType".into(), "AttrEntity".into());
+    assert_eq!(log.get_field("primaryEntityType"), "AttrEntity");
+    assert!(evaluate_filter(
+        &log,
+        &compile_filter("primaryEntityId = 'svc-logs'", false)
+    ));
+
+    let mut span = make_span(
+        "chat gpt-4o",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "openai"),
+            ("gen_ai.operation.name", "chat"),
+            ("gen_ai.request.model", "gpt-4o"),
+            ("gen_ai.response.model", "gpt-4o-2024-08-06"),
+            ("gen_ai.usage.input_tokens", "100"),
+            ("gen_ai.usage.output_tokens", "50"),
+            ("gen_ai.conversation.id", "conv-9"),
+            ("user.id", "emp-7"),
+            ("user.email", "emp7@example.com"),
+            ("team.id", "platform"),
+            ("gen_ai.prompt.0.role", "user"),
+            ("gen_ai.prompt.0.content", "Explain Rust lifetimes"),
+        ],
+    );
+    span.project_id = "proj-42".into();
+    span.primary_entity_id = "svc-ai".into();
+    span.primary_entity_type = Some("Service".into());
+    span.has_exception = true;
+    span.is_root_span = true;
+    span.is_entry_span = true;
+    span.trace_state = Some("vendor=1".into());
+    span.status_code = Some(2);
+    LlmModelPriceService::enrich_span(&mut span, &[]);
+
+    assert_eq!(span.get_field("projectId"), "proj-42");
+    assert_eq!(span.get_field("primaryEntityId"), "svc-ai");
+    assert_eq!(span.get_field("primaryEntityType"), "Service");
+    assert_eq!(span.get_field("hasException"), "true");
+    assert_eq!(span.get_field("isRootSpan"), "true");
+    assert_eq!(span.get_field("isEntrySpan"), "true");
+    assert_eq!(span.get_field("traceState"), "vendor=1");
+    assert_eq!(span.get_field("isLlmSpan"), "true");
+    assert_eq!(span.get_field("llmSystem"), "openai");
+    assert_eq!(span.get_field("llmOperation"), "chat");
+    assert_eq!(span.get_field("llmRequestModel"), "gpt-4o");
+    assert_eq!(span.get_field("llmResponseModel"), "gpt-4o-2024-08-06");
+    assert_eq!(span.get_field("llmInputTokens"), "100");
+    assert_eq!(span.get_field("llmOutputTokens"), "50");
+    assert_eq!(span.get_field("llmTotalTokens"), "150");
+    assert_eq!(span.get_field("llmConversationId"), "conv-9");
+    assert_eq!(span.get_field("llmUserId"), "emp-7");
+    assert_eq!(span.get_field("llmUserEmail"), "emp7@example.com");
+    assert_eq!(span.get_field("llmTeam"), "platform");
+    assert_eq!(span.get_field("llmCallKind"), "answer");
+    assert_eq!(span.get_field("llmIssues"), "failed");
+    assert_eq!(
+        span.get_field("llmUserMessagePreview"),
+        "Explain Rust lifetimes"
+    );
+    assert!(span.get_field("llmCost").parse::<f64>().unwrap_or(0.0) > 0.0);
+
+    // Filter evaluation on boolean + LLM fields
+    let drop_llm = TraceDropFilterService::compile(vec![DropFilterRule {
+        id: "df-llm".into(),
+        name: "drop openai error roots".into(),
+        filter_query:
+            "primaryEntityId = 'svc-ai' AND hasException = 'true' AND isRootSpan = 'true' AND isLlmSpan = 'true' AND llmSystem = 'openai'"
+                .into(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order: 1,
+    }]);
+    assert!(TraceDropFilterService::should_drop_span(
+        &span,
+        &drop_llm,
+        || 0.5
+    ));
 }

@@ -366,7 +366,9 @@ pub(super) async fn enforce_product_analytics_retention(
 }
 
 /// Whether erasure tombstoned the session (`replay:erased:<projectId>`,
-/// `isSessionErased`); an error when Valkey cannot answer, as Node's throws.
+/// `isSessionErased`): reads Valkey when configured (failing closed if
+/// disconnected) and falls back to `deps.cache` (`LocalCacheBackend`) on
+/// zero-Valkey single-node installs (matching `CacheReplayValkey`).
 pub(super) async fn is_session_erased(
     deps: &ExecutorDeps,
     project_id: &str,
@@ -375,31 +377,53 @@ pub(super) async fn is_session_erased(
     if session_id.is_empty() {
         return Ok(false);
     }
-    let Some(client) = deps
-        .valkey
-        .as_ref()
-        .map(|valkey| valkey.client())
-        .filter(|client| fred::interfaces::ClientLike::is_connected(*client))
-    else {
-        return Err(
-            "Redis is not connected; cannot check the session replay erasure tombstone".to_string(),
-        );
-    };
-    let member: i64 = fred::interfaces::ClientLike::custom(
-        client,
-        fred::types::CustomCommand::new_static(
-            "SISMEMBER",
-            fred::types::ClusterHash::FirstKey,
-            false,
-        ),
-        vec![
-            format!("replay:erased:{project_id}"),
-            session_id.to_string(),
-        ],
-    )
-    .await
-    .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?;
-    Ok(member == 1)
+    let key = format!("replay:erased:{project_id}");
+    if let Some(valkey) = deps.valkey.as_deref().or_else(|| deps.cache.as_valkey()) {
+        let client = valkey.client();
+        if !fred::interfaces::ClientLike::is_connected(client) {
+            return Err(
+                "Redis is not connected; cannot check the session replay erasure tombstone"
+                    .to_string(),
+            );
+        }
+        let member: i64 = fred::interfaces::ClientLike::custom(
+            client,
+            fred::types::CustomCommand::new_static(
+                "SISMEMBER",
+                fred::types::ClusterHash::FirstKey,
+                false,
+            ),
+            vec![key, session_id.to_string()],
+        )
+        .await
+        .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?;
+        return Ok(member == 1);
+    }
+
+    // Zero-Valkey single-node fallback via `deps.cache` (matching `CacheReplayValkey`).
+    let member_key = format!("{key}:{session_id}");
+    if deps
+        .cache
+        .get(&member_key)
+        .await
+        .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    if let Some(raw) = deps
+        .cache
+        .get(&key)
+        .await
+        .map_err(|err| format!("Session replay erasure tombstone lookup failed: {err}"))?
+    {
+        if let Ok(members) = serde_json::from_str::<Vec<String>>(&raw) {
+            if members.iter().any(|m| m == session_id) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

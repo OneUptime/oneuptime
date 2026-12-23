@@ -811,20 +811,15 @@ pub(super) async fn prom_label_values(
                 attributes['resource.host.name'])) AS val FROM ",
         );
     } else {
-        let dot_variant = label_name.replace('_', ".");
-        if dot_variant != label_name {
-            stmt.push_sql("SELECT DISTINCT if(attributes[");
-            stmt.push_text_param(&label_name, ParamOptions::plain());
-            stmt.push_sql("] != '', attributes[");
-            stmt.push_text_param(&label_name, ParamOptions::plain());
-            stmt.push_sql("], attributes[");
-            stmt.push_text_param(&dot_variant, ParamOptions::plain());
-            stmt.push_sql("]) AS val FROM ");
-        } else {
-            stmt.push_sql("SELECT DISTINCT attributes[");
-            stmt.push_text_param(&label_name, ParamOptions::plain());
-            stmt.push_sql("] AS val FROM ");
-        }
+        stmt.push_sql("SELECT DISTINCT if(attributes[");
+        stmt.push_text_param(&label_name, ParamOptions::plain());
+        stmt.push_sql("] != '', attributes[");
+        stmt.push_text_param(&label_name, ParamOptions::plain());
+        stmt.push_sql(
+            "], arrayFirst((v, k) -> v != '' AND replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_') = ",
+        );
+        stmt.push_text_param(&label_name, ParamOptions::plain());
+        stmt.push_sql(", mapValues(attributes), mapKeys(attributes))) AS val FROM ");
     }
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");

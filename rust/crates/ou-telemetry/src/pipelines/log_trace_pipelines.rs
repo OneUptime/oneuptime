@@ -879,6 +879,12 @@ impl TracePipelineService {
         pipelines: &[TracePipeline],
         price_overrides: &[LlmModelPrice],
     ) {
+        // Ensure LLM fields are populated before pipeline filters evaluate when
+        // callers invoke `process_span` without a prior `enrich_span` pass.
+        if !pipelines.is_empty() && !span.is_llm_span && is_llm_span_attributes(&span.attributes) {
+            LlmModelPriceService::enrich_span(span, price_overrides);
+        }
+
         let mut ordered: Vec<&TracePipeline> = pipelines.iter().collect();
         ordered.sort_by_key(|p| p.sort_order);
 
