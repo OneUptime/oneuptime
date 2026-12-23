@@ -903,14 +903,14 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
             const id2 = setTimeout(() => { fired.push("cancelled"); }, 5);
             clearTimeout(id2);
             await sleep(20);
-            return { fired, id1Ok: id1 >= 1 };
+            return { fired, id1Type: typeof id1 };
             "#,
             SandboxOptions::default(),
         )
         .await;
     assert_eq!(timer_res.script_error, None, "{timer_res:?}");
     assert_eq!(timer_res.return_value["fired"], json!(["t1"]));
-    assert_eq!(timer_res.return_value["id1Ok"], json!(true));
+    assert_eq!(timer_res.return_value["id1Type"], json!("object"));
 
     // Timers past VMRunner's cap are dropped without a word.
     let too_many_timers = runner

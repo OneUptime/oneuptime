@@ -612,7 +612,7 @@ async fn final_edge_cases_across_members_values_expressions_and_backtracker() {
             let asyncErrName = "";
             try { await (async () => null.x)(); } catch (e) { asyncErrName = e.name; }
             let genErrMsg = "";
-            try { (function* () { throw new Error("gen-throw"); })(); } catch (e) { genErrMsg = e.message; }
+            try { (function* () { throw new Error("gen-throw"); })().next(); } catch (e) { genErrMsg = e.message; }
             let nullIdxCall = "";
             try { null["foo"](); } catch (e) { nullIdxCall = e.name; }
             const objProtoCall = ({ a: 1 }).toString();

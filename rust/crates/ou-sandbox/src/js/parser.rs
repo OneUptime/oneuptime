@@ -3,8 +3,8 @@
 use crate::error::SandboxError;
 use crate::js::ast::{
     ArrayItem, ArrayPatternItem, AssignOp, BinOp, BindingPattern, ClassDef, ClassField,
-    ClassMember, Expr, FnDef, MemberKind, ObjEntry, ObjectPatternItem, Param, Stmt, SwitchCase,
-    TemplatePart, UnaryOp, VarKind,
+    ClassMember, Expr, FnDef, MemberKind, ObjEntry, ObjectPatternItem, Param, PropertyKey, Stmt,
+    SwitchCase, TemplatePart, UnaryOp, VarKind,
 };
 use crate::js::eval::{invalid_assignment_target, is_valid_assignment_target};
 use crate::js::lexer::{tokenize, TokenKind, Tokens};
@@ -14,24 +14,42 @@ use std::sync::Arc;
 /// Maximum nesting depth the parser accepts.
 pub const MAX_PARSE_DEPTH: usize = 256;
 
-/// Parses ECMAScript source text into a sequence of statements.
+/// What a function is, which decides what `await`, `yield` and `return` mean
+/// in it.
+#[derive(Debug, Clone, Copy, Default)]
+struct FunctionKind {
+    is_arrow: bool,
+    is_async: bool,
+    is_generator: bool,
+}
+
+/// Parses a script, which runs as the body of an `async` function does.
 pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
-    let Tokens {
-        kinds,
-        line_breaks,
-        spans,
-    } = tokenize(source)?;
-    let mut parser = Parser {
+    parse_statements(
         source,
-        tokens: kinds,
-        line_breaks,
-        spans,
-        pos: 0,
-        depth: 0,
-        loops: 0,
-        switches: 0,
-        labels: Vec::new(),
+        FunctionKind {
+            is_async: true,
+            ..FunctionKind::default()
+        },
+    )
+}
+
+/// Parses the body of a function (`new Function(..., body)`).
+pub fn parse_body(source: &str) -> Result<Vec<Stmt>, SandboxError> {
+    parse_statements(source, FunctionKind::default())
+}
+
+/// Parses the body of a generator of the engine's own.
+pub fn parse_generator_body(source: &str) -> Result<Vec<Stmt>, SandboxError> {
+    let kind = FunctionKind {
+        is_generator: true,
+        ..FunctionKind::default()
     };
+    parse_statements(source, kind)
+}
+
+fn parse_statements(source: &str, function: FunctionKind) -> Result<Vec<Stmt>, SandboxError> {
+    let mut parser = Parser::new(source, 0, function)?;
     let mut stmts = Vec::new();
     while !parser.at_eof() {
         if parser.eat(&TokenKind::Semi) {
@@ -45,55 +63,12 @@ pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
 /// Parses a `new Function(arg1, ..., body)` parameter list string into `Vec<Param>`.
 pub fn parse_param_list_str(params_src: &str) -> Result<Vec<Param>, SandboxError> {
     let wrapped = format!("({params_src})");
-    let Tokens {
-        kinds,
-        line_breaks,
-        spans,
-    } = tokenize(&wrapped)?;
-    let mut parser = Parser {
-        source: &wrapped,
-        tokens: kinds,
-        line_breaks,
-        spans,
-        pos: 0,
-        depth: 0,
-        loops: 0,
-        switches: 0,
-        labels: Vec::new(),
-    };
+    let mut parser = Parser::new(&wrapped, 0, FunctionKind::default())?;
     let params = parser.parse_params(false)?;
     if !parser.at_eof() {
         return Err(parser.peek().unexpected());
     }
     Ok(params)
-}
-
-/// Parses a template literal's `${...}` source at the nesting depth of the
-/// template it is in, so nested templates count towards `MAX_PARSE_DEPTH`.
-fn parse_expr_str(source: &str, depth: usize) -> Result<Expr, SandboxError> {
-    let Tokens {
-        kinds,
-        line_breaks,
-        spans,
-    } = tokenize(source)?;
-    let mut parser = Parser {
-        source,
-        tokens: kinds,
-        line_breaks,
-        spans,
-        pos: 0,
-        depth,
-        loops: 0,
-        switches: 0,
-        labels: Vec::new(),
-    };
-    let expr = parser.parse_expr()?;
-    if !parser.at_eof() {
-        return Err(SandboxError::SyntaxError(
-            "Missing } in template expression".to_string(),
-        ));
-    }
-    Ok(expr)
 }
 
 struct Parser<'a> {
@@ -106,9 +81,44 @@ struct Parser<'a> {
     loops: usize,
     switches: usize,
     labels: Vec<String>,
+    /// The function whose code is parsed.
+    function: FunctionKind,
 }
 
 impl<'a> Parser<'a> {
+    fn new(source: &'a str, depth: usize, function: FunctionKind) -> Result<Self, SandboxError> {
+        let Tokens {
+            kinds,
+            line_breaks,
+            spans,
+        } = tokenize(source)?;
+        Ok(Self {
+            source,
+            tokens: kinds,
+            line_breaks,
+            spans,
+            pos: 0,
+            depth,
+            loops: 0,
+            switches: 0,
+            labels: Vec::new(),
+            function,
+        })
+    }
+
+    /// Parses a template literal's `${...}` source at the nesting depth of the
+    /// template it is in, so nested templates count towards `MAX_PARSE_DEPTH`.
+    fn parse_template_expr(&self, source: &str) -> Result<Expr, SandboxError> {
+        let mut parser = Parser::new(source, self.depth, self.function)?;
+        let expr = parser.parse_expr()?;
+        if !parser.at_eof() {
+            return Err(SandboxError::SyntaxError(
+                "Missing } in template expression".to_string(),
+            ));
+        }
+        Ok(expr)
+    }
+
     fn peek(&self) -> &TokenKind {
         self.tokens.get(self.pos).unwrap_or(&TokenKind::Eof)
     }
@@ -258,7 +268,8 @@ impl<'a> Parser<'a> {
                 {
                     None
                 } else {
-                    Some(self.parse_expr()?)
+                    let value = self.parse_expr()?;
+                    Some(self.awaited_in_async_generator(value))
                 };
                 self.end_statement()?;
                 Ok(Stmt::Return(expr))
@@ -338,11 +349,25 @@ impl<'a> Parser<'a> {
                     body: Box::new(body?),
                 })
             }
+            // Nothing to do: `while (busy());`
+            TokenKind::Semi => {
+                self.bump();
+                Ok(Stmt::Declarations(Vec::new()))
+            }
             _ => {
                 let expr = self.parse_expr()?;
                 self.end_statement()?;
                 Ok(Stmt::Expr(expr))
             }
+        }
+    }
+
+    /// An async generator waits for what it hands out.
+    fn awaited_in_async_generator(&self, value: Expr) -> Expr {
+        if self.function.is_async && self.function.is_generator {
+            Expr::Await(Box::new(value))
+        } else {
+            value
         }
     }
 
@@ -553,21 +578,46 @@ impl<'a> Parser<'a> {
             ));
         }
         let name = self.expect_ident()?;
-        let params = self.parse_params(false)?;
-        let body = self.parse_function_body(Self::parse_block)?;
-        let source = self.slice_source(start_token);
-        Ok(Stmt::FnDecl {
-            name: name.clone(),
-            def: FnDef {
-                name: Some(name),
-                params: Arc::new(params),
-                body: Arc::new(body),
-                is_arrow: false,
-                is_async,
-                is_generator,
-                source,
-            },
-        })
+        let kind = FunctionKind {
+            is_async,
+            is_generator,
+            ..FunctionKind::default()
+        };
+        let def = self.parse_function(kind, start_token, Some(name.clone()))?;
+        Ok(Stmt::FnDecl { name, def })
+    }
+
+    /// Parses a function from its parameters on.
+    fn parse_function(
+        &mut self,
+        kind: FunctionKind,
+        start_token: usize,
+        name: Option<String>,
+    ) -> Result<FnDef, SandboxError> {
+        let outer = std::mem::replace(&mut self.function, kind);
+        let params = self.parse_params(false);
+        self.function = outer;
+        let body = self.parse_function_body(kind, Self::parse_block)?;
+        Ok(self.function_def(kind, start_token, name, params?, body))
+    }
+
+    fn function_def(
+        &self,
+        kind: FunctionKind,
+        start_token: usize,
+        name: Option<String>,
+        params: Vec<Param>,
+        body: Vec<Stmt>,
+    ) -> FnDef {
+        FnDef {
+            name,
+            params: Arc::new(params),
+            body: Arc::new(body),
+            is_arrow: kind.is_arrow,
+            is_async: kind.is_async,
+            is_generator: kind.is_generator,
+            source: self.slice_source(start_token),
+        }
     }
 
     fn parse_class(&mut self, require_name: bool) -> Result<ClassDef, SandboxError> {
@@ -599,7 +649,7 @@ impl<'a> Parser<'a> {
             // Static initialization block: `static { ... }`
             if self.is_contextual_ident("static") && matches!(self.peek_at(1), TokenKind::LBrace) {
                 self.bump();
-                let block = self.parse_function_body(Self::parse_block)?;
+                let block = self.parse_function_body(FunctionKind::default(), Self::parse_block)?;
                 static_blocks.push(block);
                 continue;
             }
@@ -673,18 +723,15 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            let params = self.parse_params(false)?;
-            let body = self.parse_function_body(Self::parse_block)?;
-            let fn_source = self.slice_source(member_start);
-            let func = FnDef {
-                name: (!member_name.is_empty()).then(|| member_name.clone()),
-                params: Arc::new(params),
-                body: Arc::new(body),
-                is_arrow: false,
-                is_async,
-                is_generator,
-                source: fn_source,
-            };
+            let func = self.parse_function(
+                FunctionKind {
+                    is_async,
+                    is_generator,
+                    ..FunctionKind::default()
+                },
+                member_start,
+                (!member_name.is_empty()).then(|| member_name.clone()),
+            )?;
             if !is_static
                 && computed_key.is_none()
                 && kind == MemberKind::Method
@@ -723,15 +770,17 @@ impl<'a> Parser<'a> {
 
     fn parse_function_body(
         &mut self,
+        kind: FunctionKind,
         parse: fn(&mut Self) -> Result<Vec<Stmt>, SandboxError>,
     ) -> Result<Vec<Stmt>, SandboxError> {
         let outer = (
             std::mem::take(&mut self.loops),
             std::mem::take(&mut self.switches),
             std::mem::take(&mut self.labels),
+            std::mem::replace(&mut self.function, kind),
         );
         let body = parse(self);
-        (self.loops, self.switches, self.labels) = outer;
+        (self.loops, self.switches, self.labels, self.function) = outer;
         body
     }
 
@@ -813,6 +862,11 @@ impl<'a> Parser<'a> {
     fn parse_for(&mut self) -> Result<Stmt, SandboxError> {
         self.expect(&TokenKind::For)?;
         let is_await = self.eat(&TokenKind::Await);
+        if is_await && !self.function.is_async {
+            return Err(SandboxError::SyntaxError(
+                "Unexpected reserved word".to_string(),
+            ));
+        }
         self.expect(&TokenKind::LParen)?;
 
         // `for [await] (const/let/var <name or pattern> of/in target)`
@@ -978,21 +1032,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_assignment_inner(&mut self) -> Result<Expr, SandboxError> {
-        if self.is_contextual_ident("yield")
-            && !matches!(
-                self.peek_at(1),
-                TokenKind::LParen
-                    | TokenKind::Dot
-                    | TokenKind::QuestionDot
-                    | TokenKind::LBracket
-                    | TokenKind::Eq
-                    | TokenKind::PlusEq
-                    | TokenKind::MinusEq
-                    | TokenKind::PlusPlus
-                    | TokenKind::MinusMinus
-                    | TokenKind::Colon
-            )
-        {
+        if self.function.is_generator && self.is_contextual_ident("yield") {
             self.bump();
             if self.line_break_before()
                 || matches!(
@@ -1003,6 +1043,7 @@ impl<'a> Parser<'a> {
                         | TokenKind::RBracket
                         | TokenKind::Comma
                         | TokenKind::Colon
+                        | TokenKind::In
                         | TokenKind::Eof
                 )
             {
@@ -1012,9 +1053,12 @@ impl<'a> Parser<'a> {
                 });
             }
             let delegate = self.eat(&TokenKind::Star);
-            let val = self.parse_assignment()?;
+            let mut value = self.parse_assignment()?;
+            if !delegate {
+                value = self.awaited_in_async_generator(value);
+            }
             return Ok(Expr::Yield {
-                value: Some(Box::new(val)),
+                value: Some(Box::new(value)),
                 delegate,
             });
         }
@@ -1102,43 +1146,45 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), TokenKind::Ident(_)) && matches!(self.peek_at(1), TokenKind::Arrow)
         {
             let name = self.expect_ident()?;
-            self.bump(); // =>
-            let body = self.parse_function_body(Self::parse_arrow_body)?;
-            let source = self.slice_source(saved);
-            return Ok(Some(Expr::Function(FnDef {
-                name: None,
-                params: Arc::new(vec![Param {
-                    pattern: BindingPattern::Ident(name),
-                    default: None,
-                    rest: false,
-                }]),
-                body: Arc::new(body),
-                is_arrow: true,
-                is_async,
-                is_generator: false,
-                source,
-            })));
+            let params = vec![Param {
+                pattern: BindingPattern::Ident(name),
+                default: None,
+                rest: false,
+            }];
+            return self.parse_arrow(is_async, saved, params).map(Some);
         }
 
         // Parenthesized params arrow: `(a, b = 1) => ...`
         if matches!(self.peek(), TokenKind::LParen) && self.paren_opens_arrow_params() {
             let params = self.parse_params(true)?;
-            self.expect(&TokenKind::Arrow)?;
-            let body = self.parse_function_body(Self::parse_arrow_body)?;
-            let source = self.slice_source(saved);
-            return Ok(Some(Expr::Function(FnDef {
-                name: None,
-                params: Arc::new(params),
-                body: Arc::new(body),
-                is_arrow: true,
-                is_async,
-                is_generator: false,
-                source,
-            })));
+            return self.parse_arrow(is_async, saved, params).map(Some);
         }
 
         self.pos = saved;
         Ok(None)
+    }
+
+    /// Parses an arrow function from its arrow on.
+    fn parse_arrow(
+        &mut self,
+        is_async: bool,
+        start_token: usize,
+        params: Vec<Param>,
+    ) -> Result<Expr, SandboxError> {
+        self.expect(&TokenKind::Arrow)?;
+        let kind = FunctionKind {
+            is_arrow: true,
+            is_async,
+            is_generator: false,
+        };
+        let body = self.parse_function_body(kind, Self::parse_arrow_body)?;
+        Ok(Expr::Function(self.function_def(
+            kind,
+            start_token,
+            None,
+            params,
+            body,
+        )))
     }
 
     fn paren_opens_arrow_params(&self) -> bool {
@@ -1223,7 +1269,24 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_binary_prec_inner(&mut self, min_prec: u8) -> Result<Expr, SandboxError> {
+        let starts_with_operator = matches!(
+            self.peek(),
+            TokenKind::Await
+                | TokenKind::Bang
+                | TokenKind::Minus
+                | TokenKind::Plus
+                | TokenKind::Tilde
+                | TokenKind::TypeOf
+                | TokenKind::Void
+                | TokenKind::Delete
+        );
         let mut left = self.parse_unary()?;
+        if starts_with_operator && matches!(self.peek(), TokenKind::StarStar) {
+            return Err(SandboxError::SyntaxError(
+                "Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence"
+                    .to_string(),
+            ));
+        }
         while let Some((op, prec, right_assoc)) = self.peek_binary_op() {
             if prec < min_prec {
                 break;
@@ -1250,6 +1313,12 @@ impl<'a> Parser<'a> {
     fn parse_unary_inner(&mut self) -> Result<Expr, SandboxError> {
         match self.peek() {
             TokenKind::Await => {
+                if !self.function.is_async {
+                    return Err(SandboxError::SyntaxError(
+                        "await is only valid in async functions and the top level bodies of modules"
+                            .to_string(),
+                    ));
+                }
                 self.bump();
                 Ok(Expr::Await(Box::new(self.parse_unary()?)))
             }
@@ -1428,7 +1497,7 @@ impl<'a> Parser<'a> {
                             cooked.push(c_text);
                             raw.push(r_text);
                             if let Some(expr_src) = expr_opt {
-                                exprs.push(parse_expr_str(&expr_src, self.depth)?);
+                                exprs.push(self.parse_template_expr(&expr_src)?);
                             }
                         }
                         expr = Expr::TaggedTemplate {
@@ -1507,7 +1576,7 @@ impl<'a> Parser<'a> {
                         parts.push(TemplatePart::Text(text));
                     }
                     if let Some(expr_src) = expr_opt {
-                        parts.push(TemplatePart::Expr(parse_expr_str(&expr_src, self.depth)?));
+                        parts.push(TemplatePart::Expr(self.parse_template_expr(&expr_src)?));
                     }
                 }
                 Ok(Expr::Template(parts))
@@ -1539,149 +1608,7 @@ impl<'a> Parser<'a> {
             TokenKind::LBrace => {
                 let mut entries = Vec::new();
                 while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
-                    let entry_start = self.pos;
-                    if self.eat(&TokenKind::Spread) {
-                        entries.push(ObjEntry::Spread(self.parse_assignment()?));
-                    } else if self.eat(&TokenKind::LBracket) {
-                        let key_expr = self.parse_expr()?;
-                        self.expect(&TokenKind::RBracket)?;
-                        if matches!(self.peek(), TokenKind::LParen) {
-                            let params = self.parse_params(false)?;
-                            let body = self.parse_function_body(Self::parse_block)?;
-                            let source = self.slice_source(entry_start);
-                            let func = Expr::Function(FnDef {
-                                name: None,
-                                params: Arc::new(params),
-                                body: Arc::new(body),
-                                is_arrow: false,
-                                is_async: false,
-                                is_generator: false,
-                                source,
-                            });
-                            entries.push(ObjEntry::ComputedProp(key_expr, func));
-                        } else {
-                            self.expect(&TokenKind::Colon)?;
-                            let val = self.parse_assignment()?;
-                            entries.push(ObjEntry::ComputedProp(key_expr, val));
-                        }
-                    } else if self.eat(&TokenKind::Star) {
-                        let key = self.parse_property_name()?;
-                        let params = self.parse_params(false)?;
-                        let body = self.parse_function_body(Self::parse_block)?;
-                        let source = self.slice_source(entry_start);
-                        entries.push(ObjEntry::Prop(
-                            key.clone(),
-                            Expr::Function(FnDef {
-                                name: Some(key),
-                                params: Arc::new(params),
-                                body: Arc::new(body),
-                                is_arrow: false,
-                                is_async: false,
-                                is_generator: true,
-                                source,
-                            }),
-                        ));
-                    } else if self.is_contextual_ident("get")
-                        && !matches!(
-                            self.peek_at(1),
-                            TokenKind::Colon
-                                | TokenKind::Comma
-                                | TokenKind::RBrace
-                                | TokenKind::LParen
-                        )
-                    {
-                        self.bump();
-                        let key = self.parse_property_name()?;
-                        let params = self.parse_params(false)?;
-                        let body = self.parse_function_body(Self::parse_block)?;
-                        let source = self.slice_source(entry_start);
-                        entries.push(ObjEntry::Getter(
-                            key.clone(),
-                            FnDef {
-                                name: Some(format!("get {key}")),
-                                params: Arc::new(params),
-                                body: Arc::new(body),
-                                is_arrow: false,
-                                is_async: false,
-                                is_generator: false,
-                                source,
-                            },
-                        ));
-                    } else if self.is_contextual_ident("set")
-                        && !matches!(
-                            self.peek_at(1),
-                            TokenKind::Colon
-                                | TokenKind::Comma
-                                | TokenKind::RBrace
-                                | TokenKind::LParen
-                        )
-                    {
-                        self.bump();
-                        let key = self.parse_property_name()?;
-                        let params = self.parse_params(false)?;
-                        let body = self.parse_function_body(Self::parse_block)?;
-                        let source = self.slice_source(entry_start);
-                        entries.push(ObjEntry::Setter(
-                            key.clone(),
-                            FnDef {
-                                name: Some(format!("set {key}")),
-                                params: Arc::new(params),
-                                body: Arc::new(body),
-                                is_arrow: false,
-                                is_async: false,
-                                is_generator: false,
-                                source,
-                            },
-                        ));
-                    } else if matches!(self.peek(), TokenKind::Async)
-                        && !matches!(
-                            self.peek_at(1),
-                            TokenKind::Colon
-                                | TokenKind::Comma
-                                | TokenKind::RBrace
-                                | TokenKind::LParen
-                        )
-                    {
-                        self.bump();
-                        let is_generator = self.eat(&TokenKind::Star);
-                        let key = self.parse_property_name()?;
-                        let params = self.parse_params(false)?;
-                        let body = self.parse_function_body(Self::parse_block)?;
-                        let source = self.slice_source(entry_start);
-                        entries.push(ObjEntry::Prop(
-                            key.clone(),
-                            Expr::Function(FnDef {
-                                name: Some(key),
-                                params: Arc::new(params),
-                                body: Arc::new(body),
-                                is_arrow: false,
-                                is_async: true,
-                                is_generator,
-                                source,
-                            }),
-                        ));
-                    } else {
-                        let key = self.parse_property_name()?;
-                        let value = if self.eat(&TokenKind::Colon) {
-                            self.parse_assignment()?
-                        } else if matches!(self.peek(), TokenKind::LParen) {
-                            let params = self.parse_params(false)?;
-                            let body = self.parse_function_body(Self::parse_block)?;
-                            let source = self.slice_source(entry_start);
-                            Expr::Function(FnDef {
-                                name: Some(key.clone()),
-                                params: Arc::new(params),
-                                body: Arc::new(body),
-                                is_arrow: false,
-                                is_async: false,
-                                is_generator: false,
-                                source,
-                            })
-                        } else {
-                            Expr::Ident(key.clone())
-                        };
-                        entries.push(ObjEntry::Prop(key, value));
-                    }
+                    entries.push(self.parse_object_entry()?);
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
@@ -1691,47 +1618,100 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Async if matches!(self.peek(), TokenKind::Function) => {
                 self.bump();
-                let is_generator = self.eat(&TokenKind::Star);
-                let name = if matches!(self.peek(), TokenKind::Ident(_)) {
-                    Some(self.expect_ident()?)
-                } else {
-                    None
-                };
-                let params = self.parse_params(false)?;
-                let body = self.parse_function_body(Self::parse_block)?;
-                let source = self.slice_source(start_token);
-                Ok(Expr::Function(FnDef {
-                    name,
-                    params: Arc::new(params),
-                    body: Arc::new(body),
-                    is_arrow: false,
-                    is_async: true,
-                    is_generator,
-                    source,
-                }))
+                self.parse_function_expr(true, start_token)
             }
-            TokenKind::Function => {
-                let is_generator = self.eat(&TokenKind::Star);
-                let name = if matches!(self.peek(), TokenKind::Ident(_)) {
-                    Some(self.expect_ident()?)
-                } else {
-                    None
-                };
-                let params = self.parse_params(false)?;
-                let body = self.parse_function_body(Self::parse_block)?;
-                let source = self.slice_source(start_token);
-                Ok(Expr::Function(FnDef {
-                    name,
-                    params: Arc::new(params),
-                    body: Arc::new(body),
-                    is_arrow: false,
-                    is_async: false,
-                    is_generator,
-                    source,
-                }))
-            }
+            TokenKind::Function => self.parse_function_expr(false, start_token),
             TokenKind::Async => Ok(Expr::Ident("async".to_string())),
             other => Err(other.unexpected()),
         }
+    }
+
+    /// Parses a function expression from what follows `function`.
+    fn parse_function_expr(
+        &mut self,
+        is_async: bool,
+        start_token: usize,
+    ) -> Result<Expr, SandboxError> {
+        let kind = FunctionKind {
+            is_async,
+            is_generator: self.eat(&TokenKind::Star),
+            ..FunctionKind::default()
+        };
+        let name = if matches!(self.peek(), TokenKind::Ident(_)) {
+            Some(self.expect_ident()?)
+        } else {
+            None
+        };
+        self.parse_function(kind, start_token, name)
+            .map(Expr::Function)
+    }
+
+    /// Whether the word that comes next says what kind of method follows it
+    /// (`get size() {}`), and is no name itself (`get: 1`, `get() {}`).
+    fn is_method_modifier(&self) -> bool {
+        !matches!(
+            self.peek_at(1),
+            TokenKind::Colon | TokenKind::Comma | TokenKind::RBrace | TokenKind::LParen
+        )
+    }
+
+    fn parse_object_entry(&mut self) -> Result<ObjEntry, SandboxError> {
+        let start = self.pos;
+        if self.eat(&TokenKind::Spread) {
+            return Ok(ObjEntry::Spread(self.parse_assignment()?));
+        }
+        for word in ["get", "set"] {
+            if self.is_contextual_ident(word) && self.is_method_modifier() {
+                self.bump();
+                let key = self.parse_entry_key()?;
+                let name = match &key {
+                    PropertyKey::Named(name) => Some(format!("{word} {name}")),
+                    PropertyKey::Computed(_) => None,
+                };
+                let def = self.parse_function(FunctionKind::default(), start, name)?;
+                return Ok(if word == "get" {
+                    ObjEntry::Getter(key, def)
+                } else {
+                    ObjEntry::Setter(key, def)
+                });
+            }
+        }
+        let is_async = matches!(self.peek(), TokenKind::Async) && self.is_method_modifier();
+        if is_async {
+            self.bump();
+        }
+        let kind = FunctionKind {
+            is_async,
+            is_generator: self.eat(&TokenKind::Star),
+            ..FunctionKind::default()
+        };
+        let key = self.parse_entry_key()?;
+        let is_method = is_async || kind.is_generator || matches!(self.peek(), TokenKind::LParen);
+        let value = if is_method {
+            let name = match &key {
+                PropertyKey::Named(name) => Some(name.clone()),
+                PropertyKey::Computed(_) => None,
+            };
+            Some(Expr::Function(self.parse_function(kind, start, name)?))
+        } else if self.eat(&TokenKind::Colon) {
+            Some(self.parse_assignment()?)
+        } else {
+            None
+        };
+        Ok(match (key, value) {
+            (PropertyKey::Named(name), Some(value)) => ObjEntry::Prop(name, value),
+            (PropertyKey::Named(name), None) => ObjEntry::Prop(name.clone(), Expr::Ident(name)),
+            (PropertyKey::Computed(key), Some(value)) => ObjEntry::ComputedProp(key, value),
+            (PropertyKey::Computed(_), None) => return Err(self.peek().unexpected()),
+        })
+    }
+
+    fn parse_entry_key(&mut self) -> Result<PropertyKey, SandboxError> {
+        if !self.eat(&TokenKind::LBracket) {
+            return self.parse_property_name().map(PropertyKey::Named);
+        }
+        let key = self.parse_expr()?;
+        self.expect(&TokenKind::RBracket)?;
+        Ok(PropertyKey::Computed(key))
     }
 }

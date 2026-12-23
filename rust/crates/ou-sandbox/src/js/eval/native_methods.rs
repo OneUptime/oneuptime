@@ -65,7 +65,9 @@ impl Evaluator {
             | NativeHandle::BufferNs
             | NativeHandle::IntlNs
             | NativeHandle::IntlFormat(_)
-            | NativeHandle::Generator(_) => {
+            | NativeHandle::Iterator(_)
+            | NativeHandle::Generator(_)
+            | NativeHandle::AsyncGenerator(_) => {
                 self.call_binary_intl_or_gen_method(handle, method, args, depth, callee)
                     .await
             }
@@ -752,7 +754,9 @@ impl Evaluator {
                     }
                     source => {
                         let unread = not_iterable_value(&source);
-                        self.iterated(source)?.ok_or(unread)?
+                        self.iterated_async(source, false, depth + 1)
+                            .await?
+                            .ok_or(unread)?
                     }
                 };
                 let mut out = JsObjectData::new();
@@ -876,6 +880,13 @@ impl Evaluator {
                             ));
                         }
                     };
+                    let is_cyclic = matches!(&proto, ObjectProto::Custom(proto)
+                        if SharedCell::ptr_eq(proto, cell) || proto.inherits_from(cell));
+                    if is_cyclic {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Cyclic __proto__ value".to_string(),
+                        ));
+                    }
                     cell.edit(|d| d.proto = proto);
                 }
                 Ok(obj)
@@ -978,11 +989,15 @@ impl Evaluator {
                 if let Some(map_fn) = &map_fn {
                     callback(Some(map_fn))?;
                 }
-                let items: Vec<JsValue> = match source {
-                    JsValue::Null | JsValue::Undefined => {
-                        return Err(not_iterable_value(&source));
-                    }
-                    JsValue::Object(cell) => {
+                if matches!(source, JsValue::Null | JsValue::Undefined) {
+                    return Err(not_iterable_value(&source));
+                }
+                let iterated = self
+                    .iterated_async(source.clone(), false, depth + 1)
+                    .await?;
+                let items: Vec<JsValue> = match (iterated, source) {
+                    (Some(items), _) => items,
+                    (None, JsValue::Object(cell)) => {
                         let length = cell.get("length").as_ref().map_or(0.0, JsValue::to_number);
                         let length = if length > 0.0 { length.floor() } else { 0.0 };
                         if length > 4_294_967_295.0 {
@@ -998,7 +1013,7 @@ impl Evaluator {
                             .map(|index| cell.get(&index.to_string()).unwrap_or(JsValue::Undefined))
                             .collect()
                     }
-                    other => self.iterated(other)?.unwrap_or_default(),
+                    _ => Vec::new(),
                 };
                 match map_fn {
                     Some(map_fn) => {

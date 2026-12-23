@@ -3,26 +3,28 @@
 pub(super) use crate::crypto_host::Hasher;
 pub(super) use crate::error::SandboxError;
 pub(super) use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
-pub(super) use crate::http_bridge::{HttpBridgeResponse, SanitizedAxiosConfig};
 pub(super) use crate::js::ast::{ClassField, Param, Stmt};
 pub(super) use crate::js::date;
 pub(super) use crate::js::heap::{
-    self, ArrayBufferCell, JsArrayData, JsObjectData, MapCell, ObjectProto, SetCell, Shared,
-    SharedCell, Tracked, WeakMapCell, WeakSetCell, BINDING_BYTES, OBJECT_ENTRY_BYTES,
+    self, ArrayBufferCell, Charged, JsArrayData, JsObjectData, MapCell, ObjectProto, SetCell,
+    Shared, SharedCell, Tracked, BINDING_BYTES, OBJECT_ENTRY_BYTES,
 };
 pub(super) use crate::js::json;
 pub(super) use crate::js::regexp::JsRegExp;
 pub(super) use parking_lot::Mutex;
 pub(super) use serde_json::{Map, Number, Value};
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
+pub(super) use std::cell::RefCell;
+pub(super) use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 pub(super) use std::mem::size_of;
-pub(super) use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) use std::sync::{Arc, OnceLock, Weak};
-pub(super) use std::time::Instant;
 
+mod coroutines;
 mod js_value;
+mod table;
 
+pub use coroutines::*;
 pub use js_value::*;
+pub use table::*;
 
 /// Internal prefix used to store Symbol-keyed properties inside `JsObjectData`
 /// while filtering them out of string-key enumerations (`Object.keys`, `JSON.stringify`, etc.).
@@ -44,75 +46,110 @@ pub struct JsSymbol {
     pub global_key: Option<String>,
 }
 
-static NEXT_SYMBOL_ID: AtomicU64 = AtomicU64::new(1);
+/// Names of the symbols that every script has (`Symbol.iterator` and so on),
+/// each one's id being its place here.
+pub const WELL_KNOWN_SYMBOLS: [&str; 13] = [
+    "asyncIterator",
+    "hasInstance",
+    "isConcatSpreadable",
+    "iterator",
+    "match",
+    "matchAll",
+    "replace",
+    "search",
+    "species",
+    "split",
+    "toPrimitive",
+    "toStringTag",
+    "unscopables",
+];
 
-fn global_symbol_registry() -> &'static Mutex<HashMap<String, Arc<JsSymbol>>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<JsSymbol>>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+/// The symbols of a run. An object keeps a symbol's id in place of the
+/// symbol, so each one is kept as long as the run lasts.
+struct Symbols {
+    by_id: Vec<Arc<JsSymbol>>,
+    by_key: HashMap<String, Arc<JsSymbol>>,
 }
 
-fn symbol_id_registry() -> &'static Mutex<HashMap<u64, Arc<JsSymbol>>> {
-    static BY_ID: OnceLock<Mutex<HashMap<u64, Arc<JsSymbol>>>> = OnceLock::new();
-    BY_ID.get_or_init(|| Mutex::new(HashMap::new()))
+impl Default for Symbols {
+    fn default() -> Self {
+        let mut symbols = Self {
+            by_id: Vec::new(),
+            by_key: HashMap::new(),
+        };
+        for name in WELL_KNOWN_SYMBOLS {
+            symbols.add(Some(format!("Symbol.{name}")), None);
+        }
+        symbols
+    }
 }
 
-fn well_known_symbol_registry() -> &'static Mutex<HashMap<&'static str, Arc<JsSymbol>>> {
-    static WELL_KNOWN: OnceLock<Mutex<HashMap<&'static str, Arc<JsSymbol>>>> = OnceLock::new();
-    WELL_KNOWN.get_or_init(|| Mutex::new(HashMap::new()))
+impl Symbols {
+    fn add(&mut self, description: Option<String>, global_key: Option<String>) -> Arc<JsSymbol> {
+        let symbol = Arc::new(JsSymbol {
+            id: self.by_id.len() as u64,
+            description,
+            global_key,
+        });
+        self.by_id.push(Arc::clone(&symbol));
+        symbol
+    }
+}
+
+thread_local! {
+    /// A run has a thread of its own, and so symbols of its own.
+    static SYMBOLS: RefCell<Symbols> = RefCell::new(Symbols::default());
 }
 
 impl JsSymbol {
     /// Creates a fresh unique symbol with optional description.
     pub fn new(description: Option<String>) -> Arc<Self> {
-        let id = NEXT_SYMBOL_ID.fetch_add(1, Ordering::Relaxed);
-        let sym = Arc::new(Self {
-            id,
-            description,
-            global_key: None,
-        });
-        symbol_id_registry().lock().insert(id, Arc::clone(&sym));
-        sym
+        Self::charge(description.as_deref());
+        SYMBOLS.with(|symbols| symbols.borrow_mut().add(description, None))
     }
 
-    /// Looks up or creates a symbol in the global `Symbol.for(key)` registry.
+    /// The symbol `Symbol.for(key)` gives, the same for each call.
     pub fn for_key(key: &str) -> Arc<Self> {
-        let mut reg = global_symbol_registry().lock();
-        if let Some(existing) = reg.get(key) {
-            return Arc::clone(existing);
-        }
-        let id = NEXT_SYMBOL_ID.fetch_add(1, Ordering::Relaxed);
-        let sym = Arc::new(Self {
-            id,
-            description: Some(key.to_string()),
-            global_key: Some(key.to_string()),
-        });
-        reg.insert(key.to_string(), Arc::clone(&sym));
-        symbol_id_registry().lock().insert(id, Arc::clone(&sym));
-        sym
+        SYMBOLS.with(|symbols| {
+            let mut symbols = symbols.borrow_mut();
+            if let Some(known) = symbols.by_key.get(key) {
+                return Arc::clone(known);
+            }
+            Self::charge(Some(key));
+            let symbol = symbols.add(Some(key.to_string()), Some(key.to_string()));
+            symbols.by_key.insert(key.to_string(), Arc::clone(&symbol));
+            symbol
+        })
     }
 
-    /// Returns a well-known symbol (`Symbol.iterator`, `Symbol.toStringTag`, etc.).
-    pub fn well_known(name: &'static str) -> Arc<Self> {
-        let mut reg = well_known_symbol_registry().lock();
-        if let Some(existing) = reg.get(name) {
-            return Arc::clone(existing);
-        }
-        let id = NEXT_SYMBOL_ID.fetch_add(1, Ordering::Relaxed);
-        let sym = Arc::new(Self {
-            id,
-            description: Some(format!("Symbol.{name}")),
-            global_key: None,
-        });
-        reg.insert(name, Arc::clone(&sym));
-        symbol_id_registry().lock().insert(id, Arc::clone(&sym));
-        sym
+    /// Charges what the run keeps of a symbol.
+    fn charge(description: Option<&str>) {
+        let text = description.map_or(0, str::len).saturating_mul(2);
+        heap::charge(size_of::<Self>().saturating_mul(2).saturating_add(text));
+    }
+
+    /// Returns a well-known symbol (`Symbol.iterator`, `Symbol.toStringTag`, etc.),
+    /// if `name` is one of [`WELL_KNOWN_SYMBOLS`].
+    pub fn well_known(name: &str) -> Option<Arc<Self>> {
+        let id = WELL_KNOWN_SYMBOLS.iter().position(|known| *known == name)?;
+        SYMBOLS.with(|symbols| symbols.borrow().by_id.get(id).cloned())
+    }
+
+    /// Property key of a well-known symbol.
+    pub fn well_known_key(name: &str) -> String {
+        Self::well_known(name).map_or_else(String::new, |symbol| symbol.property_key())
+    }
+
+    /// The name of the well-known symbol that `key` is the property key of.
+    pub fn well_known_name(key: &str) -> Option<&'static str> {
+        let id = key.strip_prefix(SYMBOL_KEY_PREFIX)?.parse::<usize>().ok()?;
+        WELL_KNOWN_SYMBOLS.get(id).copied()
     }
 
     /// Resolves an internal symbol property key back to its `JsSymbol`.
     pub fn from_property_key(key: &str) -> Option<Arc<Self>> {
-        let id_str = key.strip_prefix(SYMBOL_KEY_PREFIX)?;
-        let id = id_str.parse::<u64>().ok()?;
-        symbol_id_registry().lock().get(&id).cloned()
+        let id = key.strip_prefix(SYMBOL_KEY_PREFIX)?.parse::<usize>().ok()?;
+        SYMBOLS.with(|symbols| symbols.borrow().by_id.get(id).cloned())
     }
 
     /// Internal property key used to store this symbol on a `JsObjectData`.
@@ -309,19 +346,35 @@ pub struct ProxyData {
     pub target: JsValue,
     /// Trap handler object (`get`, `set`, `has`, `deleteProperty`, `ownKeys`, `apply`, `construct`).
     pub handler: JsValue,
+    levels: usize,
+    _charged: Charged,
 }
 
-/// Collected state of an ECMAScript generator iterator (`function*`).
-#[derive(Debug)]
-pub struct GeneratorData {
-    /// Yielded values in sequence.
-    pub items: Vec<JsValue>,
-    /// Next unread index into `items`.
-    pub index: usize,
-    /// Final return value once exhausted.
-    pub return_value: JsValue,
-    /// Whether the generator has completed.
-    pub done: bool,
+impl ProxyData {
+    /// A proxy for `target`. A proxy of a proxy is followed to the last one,
+    /// so there are no more of them than a value has levels.
+    pub fn new(target: JsValue, handler: JsValue) -> Result<Arc<Self>, SandboxError> {
+        let levels = match &target {
+            JsValue::Native(NativeHandle::Proxy(inner)) => inner.levels + 1,
+            _ => 1,
+        };
+        if levels > MAX_VALUE_DEPTH {
+            return Err(nesting_too_deep());
+        }
+        Ok(Arc::new(Self {
+            target,
+            handler,
+            levels,
+            _charged: Charged::new(size_of::<Self>()),
+        }))
+    }
+}
+
+impl Drop for ProxyData {
+    fn drop(&mut self) {
+        heap::let_go_of(std::mem::replace(&mut self.target, JsValue::Undefined));
+        heap::let_go_of(std::mem::replace(&mut self.handler, JsValue::Undefined));
+    }
 }
 
 /// Configured `Intl.DateTimeFormat` or `Intl.NumberFormat` instance.
@@ -344,21 +397,6 @@ pub enum IntlFormatter {
         maximum_fraction_digits: Option<usize>,
         use_grouping: bool,
     },
-}
-
-/// In-flight background HTTP request owned by a deferred `Promise`.
-#[derive(Debug)]
-pub struct PendingHttpOp {
-    /// Completed bridge result written by the spawned task.
-    pub result: Arc<Mutex<Option<Result<HttpBridgeResponse, SandboxError>>>>,
-    /// Wakes an `await` waiting directly on this promise.
-    pub notify: Arc<tokio::sync::Notify>,
-    /// Handle to abort the background HTTP task if the run ends early.
-    pub abort: tokio::task::AbortHandle,
-    /// Sanitized request config needed to decode the response.
-    pub sanitized: SanitizedAxiosConfig,
-    /// JS `config` object exposed on response / AxiosError.
-    pub response_config: JsValue,
 }
 
 /// Bytes a Uint8Array's byte costs as an entry of the JSON object written
@@ -384,6 +422,9 @@ pub struct EnvFrame {
 impl Drop for EnvFrame {
     fn drop(&mut self) {
         heap::release(self.charged);
+        if self.vars.values().any(JsValue::may_hold_a_cell) {
+            heap::let_go(heap::Held::Named(std::mem::take(&mut self.vars)));
+        }
     }
 }
 
@@ -895,9 +936,40 @@ pub struct JsClass {
     pub closure: Arc<Mutex<EnvFrame>>,
     /// Original source text slice for `String(MyClass)`.
     pub source: Option<Arc<String>>,
+    /// How many classes it goes back to its first ancestor.
+    pub levels: usize,
+    /// What the class costs beside its functions.
+    pub charged: Charged,
+}
+
+impl Drop for JsClass {
+    fn drop(&mut self) {
+        let_go_of_class(self.super_class.take());
+    }
+}
+
+/// Lets go of the class another one extends.
+fn let_go_of_class(class: Option<SuperClass>) {
+    if let Some(SuperClass::User(class)) = class {
+        heap::let_go_of(JsValue::Class(class));
+    }
 }
 
 impl JsClass {
+    /// How many classes a class that extends `super_class` goes back to its
+    /// first ancestor. Its methods are looked for in each of them, so there
+    /// are no more than a value has levels.
+    pub fn levels_with(super_class: Option<&SuperClass>) -> Result<usize, SandboxError> {
+        let levels = match super_class {
+            Some(SuperClass::User(parent)) => parent.levels + 1,
+            _ => 1,
+        };
+        if levels > MAX_VALUE_DEPTH {
+            return Err(nesting_too_deep());
+        }
+        Ok(levels)
+    }
+
     /// Looks up an instance method along this class's prototype chain.
     pub fn find_method(&self, name: &str) -> Option<Arc<JsFunction>> {
         if let Some(m) = self.methods.get(name) {
@@ -981,9 +1053,57 @@ pub struct JsFunction {
     pub prototype_obj: Option<SharedCell<JsObjectData>>,
     /// Lazily allocated custom own properties set on this function (`fn.prop = x`).
     pub props: Arc<OnceLock<SharedCell<JsObjectData>>>,
+    /// What the function costs beside the scope it closes over.
+    pub charged: Charged,
+}
+
+impl Drop for JsFunction {
+    fn drop(&mut self) {
+        if let Some(value) = self.bound_this.take() {
+            heap::let_go_of(value);
+        }
+        heap::let_go_of_values(std::mem::take(&mut self.bound_args));
+        let_go_of_class(self.super_class.take());
+    }
 }
 
 impl JsFunction {
+    /// Charges what a function costs that has `bytes` of its own (its name,
+    /// the arguments it is bound to).
+    pub fn charge(bytes: usize) -> Charged {
+        Charged::new(size_of::<Self>().saturating_add(bytes))
+    }
+
+    /// A function of the engine's own, written in JavaScript.
+    pub fn of_the_engine(
+        name: &str,
+        params: Arc<Vec<Param>>,
+        body: Arc<Vec<Stmt>>,
+        closure: Arc<Mutex<EnvFrame>>,
+    ) -> Self {
+        Self {
+            name: Some(name.to_string()),
+            params,
+            body,
+            closure,
+            is_arrow: false,
+            is_async: false,
+            is_generator: false,
+            source: None,
+            bound_this: None,
+            bound_args: Vec::new(),
+            super_class: None,
+            prototype_obj: None,
+            props: Arc::new(OnceLock::new()),
+            charged: Self::charge(name.len()),
+        }
+    }
+
+    /// This function as a value of the script.
+    pub fn into_value(self) -> JsValue {
+        JsValue::Function(Arc::new(self))
+    }
+
     /// Returns the function's own property bag, allocating it on first write.
     pub fn own_props(&self) -> &SharedCell<JsObjectData> {
         self.props
@@ -993,112 +1113,5 @@ impl JsFunction {
     /// Returns the function's own property bag if any custom property was set.
     pub fn props_if_init(&self) -> Option<&SharedCell<JsObjectData>> {
         self.props.get()
-    }
-}
-
-/// Reaction registered via `.then(onFulfilled, onRejected)` / `.catch` / `.finally`.
-#[derive(Debug, Clone)]
-pub struct PromiseReaction {
-    /// Callback invoked on fulfillment.
-    pub on_fulfilled: Option<JsValue>,
-    /// Callback invoked on rejection.
-    pub on_rejected: Option<JsValue>,
-    /// Derived promise settled by this reaction.
-    pub target: Arc<Mutex<PromiseState>>,
-}
-
-/// Deferred host operation carried inside a `Promise` until awaited or chained.
-#[derive(Debug)]
-pub enum DeferredPromiseOp {
-    /// `sleep(ms)` registered with `timer_id` firing at `fire_at`.
-    Sleep {
-        /// Registered host timer id.
-        timer_id: u64,
-        /// Target wake instant.
-        fire_at: Instant,
-    },
-    /// In-flight concurrent HTTP request spawned by `axios`.
-    Http(Box<PendingHttpOp>),
-}
-
-/// State machine of a JavaScript `Promise`.
-#[derive(Debug)]
-pub enum PromiseState {
-    /// Waiting to be settled by `resolve`/`reject`.
-    Pending {
-        /// Attached `.then`/`.catch`/`.finally` reactions.
-        reactions: Vec<PromiseReaction>,
-    },
-    /// Deferred host async operation (such as `sleep(ms)`).
-    Deferred {
-        /// The host op to execute once awaited.
-        op: Option<DeferredPromiseOp>,
-        /// Reactions attached before the op ran.
-        reactions: Vec<PromiseReaction>,
-    },
-    /// Fulfilled with `value`.
-    Fulfilled(JsValue),
-    /// Rejected with `value` (plus optional original host `SandboxError`).
-    Rejected {
-        /// Rejection value passed to `catch` / `onRejected`.
-        value: JsValue,
-        /// Original host error if rejection came from a host capability.
-        host_error: Option<SandboxError>,
-    },
-}
-
-impl PromiseState {
-    /// Creates a new pending promise cell registered for cycle cleanup.
-    pub fn new_pending() -> Arc<Mutex<Self>> {
-        let arc = Arc::new(Mutex::new(Self::Pending {
-            reactions: Vec::new(),
-        }));
-        heap::register_promise_cell(&arc);
-        arc
-    }
-
-    /// Creates a fulfilled promise cell.
-    pub fn new_fulfilled(value: JsValue) -> Arc<Mutex<Self>> {
-        let arc = Arc::new(Mutex::new(Self::Fulfilled(value)));
-        heap::register_promise_cell(&arc);
-        arc
-    }
-
-    /// Creates a rejected promise cell.
-    pub fn new_rejected(value: JsValue, host_error: Option<SandboxError>) -> Arc<Mutex<Self>> {
-        let arc = Arc::new(Mutex::new(Self::Rejected { value, host_error }));
-        heap::register_promise_cell(&arc);
-        arc
-    }
-
-    /// Creates a deferred host-op promise cell.
-    pub fn new_deferred(op: DeferredPromiseOp) -> Arc<Mutex<Self>> {
-        let arc = Arc::new(Mutex::new(Self::Deferred {
-            op: Some(op),
-            reactions: Vec::new(),
-        }));
-        heap::register_promise_cell(&arc);
-        arc
-    }
-
-    /// Breaks reference cycles when the sandbox run drops.
-    pub fn clear_for_drop(&mut self) -> Vec<JsValue> {
-        let old = std::mem::replace(self, Self::Fulfilled(JsValue::Undefined));
-        match old {
-            Self::Pending { reactions } | Self::Deferred { reactions, .. } => {
-                let mut vals = Vec::new();
-                for r in reactions {
-                    if let Some(v) = r.on_fulfilled {
-                        vals.push(v);
-                    }
-                    if let Some(v) = r.on_rejected {
-                        vals.push(v);
-                    }
-                }
-                vals
-            }
-            Self::Fulfilled(v) => vec![v],
-            Self::Rejected { value, .. } => vec![value],
-        }
     }
 }

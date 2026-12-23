@@ -48,6 +48,10 @@ pub enum SandboxError {
     /// Invalid sandbox configuration or parameter.
     #[error("{0}")]
     InvalidConfiguration(String),
+    /// A generator was told to `return`: ends its body, through its `finally`
+    /// blocks. No run fails with it.
+    #[error("The generator returned")]
+    GeneratorReturned,
 }
 
 /// Sanitizes an error message crossing out of the sandbox as VMRunner's

@@ -1,5 +1,6 @@
-//! Function/method call dispatch, constructors, class instantiation, and primitive/promise methods.
+//! Function/method call dispatch, constructors, class instantiation, and primitive methods.
 
+use super::event_loop::TimerAction;
 use super::*;
 
 impl Evaluator {
@@ -237,7 +238,10 @@ impl Evaluator {
                 )));
             }
             let key = self.eval_expr(index, Arc::clone(&env), depth).await?;
-            let key_str = key.to_property_key();
+            let mut key_str = key.to_property_key();
+            if let Some(method) = method_of_symbol(&target, &key_str) {
+                key_str = method.to_string();
+            }
             // For arrays indexed by number (e.g. `arr[0]()`), fetch element and call directly.
             if let JsValue::Array(_) = &target {
                 if array_index(&key).is_some() {
@@ -330,24 +334,7 @@ impl Evaluator {
             "isPrototypeOf" => {
                 let other = args.first().unwrap_or(&JsValue::Undefined);
                 let is_proto = match other {
-                    JsValue::Object(other_cell) => {
-                        let mut cursor = other_cell.clone();
-                        let mut found = false;
-                        for _ in 0..64 {
-                            let next = match &cursor.lock().proto {
-                                ObjectProto::Custom(p) => {
-                                    if SharedCell::ptr_eq(p, cell) {
-                                        found = true;
-                                        break;
-                                    }
-                                    p.clone()
-                                }
-                                _ => break,
-                            };
-                            cursor = next;
-                        }
-                        found
-                    }
+                    JsValue::Object(other_cell) => other_cell.inherits_from(cell),
                     _ => false,
                 };
                 Some(JsValue::Bool(is_proto))
@@ -432,16 +419,23 @@ impl Evaluator {
                     self.call_value(&p.target, this_val, args, depth + 1, callee)
                         .await
                 }
-                JsValue::Native(NativeHandle::PromiseResolve(promise)) => {
-                    let val = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                    self.settle_promise_fulfilled(promise, val);
+                JsValue::Native(NativeHandle::PromiseResolve(resolver)) => {
+                    let value = args.into_iter().next().unwrap_or(JsValue::Undefined);
+                    if let Some(promise) = resolver.first_use() {
+                        self.resolve(promise, value, depth + 1).await?;
+                    }
                     Ok(JsValue::Undefined)
                 }
-                JsValue::Native(NativeHandle::PromiseReject(promise)) => {
-                    let val = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                    self.settle_promise_rejected(promise, val, None);
+                JsValue::Native(NativeHandle::PromiseReject(resolver)) => {
+                    let reason = args.into_iter().next().unwrap_or(JsValue::Undefined);
+                    if let Some(promise) = resolver.first_use() {
+                        self.settle(promise, Err(Rejection::new(reason)));
+                    }
                     Ok(JsValue::Undefined)
                 }
+                JsValue::Native(NativeHandle::PromiseNs) => Err(SandboxError::RuntimeError(
+                    "TypeError: Promise constructor cannot be invoked without 'new'".to_string(),
+                )),
                 JsValue::Native(NativeHandle::BuiltinFn(name)) => {
                     self.call_builtin_fn(*name, args, depth).await
                 }
@@ -526,7 +520,7 @@ impl Evaluator {
             }
         };
         let params = parse_param_list_str(&params_src)?;
-        let body = parse_program(&body_src)?;
+        let body = parse_body(&body_src)?;
         let root_env = self
             .root_env
             .lock()
@@ -548,6 +542,7 @@ impl Evaluator {
             super_class: None,
             prototype_obj: Some(SharedCell::new_object(JsObjectData::new())),
             props: Arc::new(OnceLock::new()),
+            charged: JsFunction::charge(params_src.len().saturating_add(body_src.len())),
         });
         Ok(JsValue::Function(func))
     }
@@ -690,147 +685,10 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         match JsValue::Native(handle) {
-            JsValue::Native(NativeHandle::MapNs) => {
-                let mut entries: Vec<(JsValue, JsValue)> = Vec::new();
-                if let Some(src) = args
-                    .into_iter()
-                    .next()
-                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
-                {
-                    let items = self
-                        .iterated_async(src, false, depth + 1)
-                        .await?
-                        .ok_or_else(|| {
-                            SandboxError::RuntimeError(
-                                "TypeError: Map constructor argument is not iterable".to_string(),
-                            )
-                        })?;
-                    for pair in items {
-                        self.host.check_budget(1)?;
-                        let k = self
-                            .get_index_async(&pair, &JsValue::Number(0.0), depth + 1)
-                            .await?;
-                        let v = self
-                            .get_index_async(&pair, &JsValue::Number(1.0), depth + 1)
-                            .await?;
-                        if let Some(idx) =
-                            self.find_in_slice(&entries, |(ek, _)| ek.same_value_zero(&k))?
-                        {
-                            entries[idx].1 = v;
-                        } else {
-                            let needed = entries
-                                .len()
-                                .saturating_add(1)
-                                .saturating_mul(size_of::<(JsValue, JsValue)>());
-                            self.host.memory.ensure_room(needed)?;
-                            entries.push((k, v));
-                        }
-                    }
-                }
-                let cell = self.alloc_map_cell(entries)?;
-                Ok(JsValue::Native(NativeHandle::Map(cell)))
-            }
-            JsValue::Native(NativeHandle::SetNs) => {
-                let mut values: Vec<JsValue> = Vec::new();
-                if let Some(src) = args
-                    .into_iter()
-                    .next()
-                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
-                {
-                    let items = self
-                        .iterated_async(src, false, depth + 1)
-                        .await?
-                        .ok_or_else(|| {
-                            SandboxError::RuntimeError(
-                                "TypeError: Set constructor argument is not iterable".to_string(),
-                            )
-                        })?;
-                    for item in items {
-                        self.host.check_budget(1)?;
-                        if self
-                            .find_in_slice(&values, |v| v.same_value_zero(&item))?
-                            .is_none()
-                        {
-                            let needed = values
-                                .len()
-                                .saturating_add(1)
-                                .saturating_mul(size_of::<JsValue>());
-                            self.host.memory.ensure_room(needed)?;
-                            values.push(item);
-                        }
-                    }
-                }
-                let cell = self.alloc_set_cell(values)?;
-                Ok(JsValue::Native(NativeHandle::Set(cell)))
-            }
-            JsValue::Native(NativeHandle::WeakMapNs) => {
-                let mut entries: Vec<(usize, JsValue)> = Vec::new();
-                if let Some(src) = args
-                    .into_iter()
-                    .next()
-                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
-                {
-                    if let Some(items) = self.iterated_async(src, false, depth + 1).await? {
-                        for pair in items {
-                            self.host.check_budget(1)?;
-                            let k = self
-                                .get_index_async(&pair, &JsValue::Number(0.0), depth + 1)
-                                .await?;
-                            let v = self
-                                .get_index_async(&pair, &JsValue::Number(1.0), depth + 1)
-                                .await?;
-                            let Some(addr) = k.object_identity_addr() else {
-                                return Err(SandboxError::RuntimeError(
-                                    "TypeError: Invalid value used as weak map key".to_string(),
-                                ));
-                            };
-                            if let Some(idx) =
-                                self.find_in_slice(&entries, |(ek, _)| *ek == addr)?
-                            {
-                                entries[idx].1 = v;
-                            } else {
-                                let needed = entries
-                                    .len()
-                                    .saturating_add(1)
-                                    .saturating_mul(size_of::<(usize, JsValue)>());
-                                self.host.memory.ensure_room(needed)?;
-                                entries.push((addr, v));
-                            }
-                        }
-                    }
-                }
-                let cell = self.alloc_weak_map_cell(entries)?;
-                Ok(JsValue::Native(NativeHandle::WeakMap(cell)))
-            }
-            JsValue::Native(NativeHandle::WeakSetNs) => {
-                let mut values: Vec<usize> = Vec::new();
-                if let Some(src) = args
-                    .into_iter()
-                    .next()
-                    .filter(|v| !matches!(v, JsValue::Undefined | JsValue::Null))
-                {
-                    if let Some(items) = self.iterated_async(src, false, depth + 1).await? {
-                        for item in items {
-                            self.host.check_budget(1)?;
-                            let Some(addr) = item.object_identity_addr() else {
-                                return Err(SandboxError::RuntimeError(
-                                    "TypeError: Invalid value used in weak set".to_string(),
-                                ));
-                            };
-                            if self.find_in_slice(&values, |ek| *ek == addr)?.is_none() {
-                                let needed = values
-                                    .len()
-                                    .saturating_add(1)
-                                    .saturating_mul(size_of::<usize>());
-                                self.host.memory.ensure_room(needed)?;
-                                values.push(addr);
-                            }
-                        }
-                    }
-                }
-                let cell = self.alloc_weak_set_cell(values)?;
-                Ok(JsValue::Native(NativeHandle::WeakSet(cell)))
-            }
+            JsValue::Native(NativeHandle::MapNs) => self.construct_map(false, args, depth).await,
+            JsValue::Native(NativeHandle::WeakMapNs) => self.construct_map(true, args, depth).await,
+            JsValue::Native(NativeHandle::SetNs) => self.construct_set(false, args, depth).await,
+            JsValue::Native(NativeHandle::WeakSetNs) => self.construct_set(true, args, depth).await,
             JsValue::Native(NativeHandle::ArrayBufferNs) => {
                 let len = args.first().map_or(0.0, JsValue::to_number);
                 if !len.is_finite() || len < 0.0 || len > 128.0 * 1024.0 * 1024.0 {
@@ -892,20 +750,7 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         match JsValue::Native(handle) {
-            JsValue::Native(NativeHandle::ProxyNs) => {
-                let target_obj = args.first().cloned().unwrap_or(JsValue::Undefined);
-                let handler_obj = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                if !target_obj.is_object() || !handler_obj.is_object() {
-                    return Err(SandboxError::RuntimeError(
-                        "TypeError: Cannot create proxy with a non-object as target or handler"
-                            .to_string(),
-                    ));
-                }
-                Ok(JsValue::Native(NativeHandle::Proxy(Arc::new(ProxyData {
-                    target: target_obj,
-                    handler: handler_obj,
-                }))))
-            }
+            JsValue::Native(NativeHandle::ProxyNs) => native_runtime::new_proxy(args),
             JsValue::Native(NativeHandle::Proxy(p)) => {
                 let trap = self
                     .get_property_async(&p.handler, "construct", depth + 1)
@@ -951,34 +796,7 @@ impl Evaluator {
             }
             JsValue::Native(NativeHandle::PromiseNs) => {
                 let executor = args.into_iter().next().unwrap_or(JsValue::Undefined);
-                if !executor.is_function() {
-                    return Err(SandboxError::RuntimeError(format!(
-                        "TypeError: Promise resolver {} is not a function",
-                        executor.to_js_string()
-                    )));
-                }
-                let promise = PromiseState::new_pending();
-                let resolve_fn =
-                    JsValue::Native(NativeHandle::PromiseResolve(Arc::clone(&promise)));
-                let reject_fn = JsValue::Native(NativeHandle::PromiseReject(Arc::clone(&promise)));
-                match self
-                    .call_value(
-                        &executor,
-                        JsValue::Undefined,
-                        vec![resolve_fn, reject_fn],
-                        depth + 1,
-                        Callee::Callback(&executor),
-                    )
-                    .await
-                {
-                    Ok(_) => {}
-                    Err(err) if is_catchable(&err) => {
-                        let val = self.caught_from_error(&err);
-                        self.settle_promise_rejected(&promise, val, Some(err));
-                    }
-                    Err(fatal) => return Err(fatal),
-                }
-                Ok(JsValue::Promise(promise))
+                self.construct_promise(executor, depth + 1).await
             }
             _ => Err(SandboxError::RuntimeError(
                 "TypeError: constructor mismatch".to_string(),
@@ -995,9 +813,7 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
             if class.super_class.is_none() {
                 self.init_instance_fields(class, &instance, depth + 1)
                     .await?;
@@ -1119,134 +935,146 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
-            let fn_env = EnvFrame::function_child(Arc::clone(&func.closure));
-            let effective_this = func.bound_this.clone().unwrap_or(this_val);
-            if !func.is_arrow {
-                EnvFrame::define(&fn_env, "this".to_string(), effective_this)?;
-                EnvFrame::define(
-                    &fn_env,
-                    "__new_target__".to_string(),
-                    new_target.unwrap_or(JsValue::Undefined),
-                )?;
-                if let Some(cls) = current_class {
-                    EnvFrame::define(
-                        &fn_env,
-                        "__current_class__".to_string(),
-                        JsValue::Class(cls),
-                    )?;
+            self.check_depth(depth)?;
+            let scope = EnvFrame::function_child(Arc::clone(&func.closure));
+            let bound = self
+                .bind_call(
+                    func,
+                    &scope,
+                    this_val,
+                    args,
+                    new_target,
+                    current_class,
+                    depth,
+                )
+                .await;
+            if func.is_async && !func.is_generator {
+                let promise = JsPromise::pending();
+                match bound {
+                    Ok(()) => {
+                        self.start_async(func, scope, Arc::clone(&promise), depth)
+                            .await?;
+                    }
+                    Err(error) => self.settle(&promise, Err(self.rejection(error)?)),
                 }
-                if let Some(super_cls) = &func.super_class {
-                    let super_val = match super_cls {
-                        SuperClass::User(parent) => JsValue::Class(Arc::clone(parent)),
-                        SuperClass::Error(name) => {
-                            JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(name)))
-                        }
-                    };
-                    EnvFrame::define(&fn_env, "__super__".to_string(), super_val)?;
-                }
+                return Ok(JsValue::Promise(promise));
             }
-
-            let all_args: Vec<JsValue> = if func.bound_args.is_empty() {
-                args
-            } else {
-                let mut combined = Vec::with_capacity(func.bound_args.len() + args.len());
-                combined.extend(func.bound_args.iter().cloned());
-                combined.extend(args);
-                combined
-            };
-
-            if !func.is_arrow {
-                EnvFrame::define(
-                    &fn_env,
-                    "arguments".to_string(),
-                    JsValue::array(all_args.clone()),
-                )?;
+            bound?;
+            if func.is_generator {
+                return self.new_generator(func, scope, depth);
             }
+            let ended = self.exec_block(&func.body, scope, depth + 1).await;
+            self.call_result(ended)
+        })
+    }
 
-            let mut arg_iter = all_args.into_iter();
-            for param in func.params.iter() {
-                if param.rest {
-                    let rest_arr = JsValue::array(arg_iter.collect());
-                    self.bind_pattern(
-                        &param.pattern,
-                        rest_arr,
-                        None,
-                        Some(VarKind::Let),
-                        &fn_env,
-                        depth + 1,
-                    )
-                    .await?;
-                    break;
-                }
-                let val = match arg_iter.next() {
-                    Some(v) if !matches!(v, JsValue::Undefined) => v,
-                    _ => match &param.default {
-                        Some(def) => self.eval_expr(def, Arc::clone(&fn_env), depth + 1).await?,
-                        None => JsValue::Undefined,
-                    },
+    /// Runs the body of an `async` function until it first waits. `promise`
+    /// settles as the body ends.
+    async fn start_async(
+        &self,
+        func: &JsFunction,
+        scope: Arc<Mutex<EnvFrame>>,
+        promise: Arc<JsPromise>,
+        depth: usize,
+    ) -> Result<(), SandboxError> {
+        let evaluator = self.shared()?;
+        let body = Arc::clone(&func.body);
+        let code = Code::new(async move {
+            let ended = evaluator.exec_block(&body, scope, depth + 1).await;
+            let ended = evaluator.call_result(ended);
+            evaluator.settle_with(&promise, ended, depth + 1).await?;
+            Ok(JsValue::Undefined)
+        });
+        let lift = self.lift.load(Relaxed);
+        self.run_coroutine(self.coroutine(code, depth), lift).await
+    }
+
+    /// Declares in `scope` what a call of `func` gives its body: `this`, the
+    /// arguments, and its own variables and functions.
+    #[allow(clippy::too_many_arguments)]
+    async fn bind_call(
+        &self,
+        func: &JsFunction,
+        scope: &Arc<Mutex<EnvFrame>>,
+        this_val: JsValue,
+        args: Vec<JsValue>,
+        new_target: Option<JsValue>,
+        current_class: Option<Arc<JsClass>>,
+        depth: usize,
+    ) -> Result<(), SandboxError> {
+        let effective_this = func.bound_this.clone().unwrap_or(this_val);
+        if !func.is_arrow {
+            EnvFrame::define(scope, "this".to_string(), effective_this)?;
+            EnvFrame::define(
+                scope,
+                "__new_target__".to_string(),
+                new_target.unwrap_or(JsValue::Undefined),
+            )?;
+            if let Some(cls) = current_class {
+                EnvFrame::define(scope, "__current_class__".to_string(), JsValue::Class(cls))?;
+            }
+            if let Some(super_cls) = &func.super_class {
+                let super_val = match super_cls {
+                    SuperClass::User(parent) => JsValue::Class(Arc::clone(parent)),
+                    SuperClass::Error(name) => {
+                        JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(name)))
+                    }
                 };
+                EnvFrame::define(scope, "__super__".to_string(), super_val)?;
+            }
+        }
+
+        let all_args: Vec<JsValue> = if func.bound_args.is_empty() {
+            args
+        } else {
+            let mut combined = Vec::with_capacity(func.bound_args.len() + args.len());
+            combined.extend(func.bound_args.iter().cloned());
+            combined.extend(args);
+            combined
+        };
+
+        if !func.is_arrow {
+            EnvFrame::define(
+                scope,
+                "arguments".to_string(),
+                JsValue::array(all_args.clone()),
+            )?;
+        }
+
+        let mut arg_iter = all_args.into_iter();
+        for param in func.params.iter() {
+            if param.rest {
+                let rest_arr = JsValue::array(arg_iter.collect());
                 self.bind_pattern(
                     &param.pattern,
-                    val,
+                    rest_arr,
                     None,
                     Some(VarKind::Let),
-                    &fn_env,
+                    scope,
                     depth + 1,
                 )
                 .await?;
+                break;
             }
+            let val = match arg_iter.next() {
+                Some(v) if !matches!(v, JsValue::Undefined) => v,
+                _ => match &param.default {
+                    Some(def) => self.eval_expr(def, Arc::clone(scope), depth + 1).await?,
+                    None => JsValue::Undefined,
+                },
+            };
+            self.bind_pattern(
+                &param.pattern,
+                val,
+                None,
+                Some(VarKind::Let),
+                scope,
+                depth + 1,
+            )
+            .await?;
+        }
 
-            self.hoist_scope_declarations(&func.body, &fn_env)?;
-            if func.is_generator {
-                self.yield_stack.lock().push(Vec::new());
-                let outcome = self.exec_block(&func.body, fn_env, depth + 1).await;
-                let items = self.yield_stack.lock().pop().unwrap_or_default();
-                let return_value = match outcome? {
-                    ControlFlow::Return(v) => v,
-                    ControlFlow::Throw(err) => return Err(self.throw_value(err)),
-                    _ => JsValue::Undefined,
-                };
-                return Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value,
-                        done: false,
-                    }),
-                ))));
-            }
-
-            let outcome = self.exec_block(&func.body, fn_env, depth + 1).await;
-
-            if func.is_async {
-                return match outcome {
-                    Ok(ControlFlow::Return(JsValue::Promise(p))) => Ok(JsValue::Promise(p)),
-                    Ok(ControlFlow::Return(v)) => {
-                        Ok(JsValue::Promise(PromiseState::new_fulfilled(v)))
-                    }
-                    Ok(ControlFlow::Throw(err)) => {
-                        Ok(JsValue::Promise(PromiseState::new_rejected(err, None)))
-                    }
-                    Ok(_) => Ok(JsValue::Promise(PromiseState::new_fulfilled(
-                        JsValue::Undefined,
-                    ))),
-                    Err(err) if is_catchable(&err) => {
-                        let val = self.caught_from_error(&err);
-                        Ok(JsValue::Promise(PromiseState::new_rejected(val, Some(err))))
-                    }
-                    Err(fatal) => Err(fatal),
-                };
-            }
-
-            match outcome? {
-                ControlFlow::Return(v) => Ok(v),
-                ControlFlow::Throw(err) => Err(self.throw_value(err)),
-                _ => Ok(JsValue::Undefined),
-            }
-        })
+        self.hoist_scope_declarations(&func.body, scope)
     }
 
     pub(super) async fn call_builtin_fn(
@@ -1264,42 +1092,46 @@ impl Evaluator {
                     ));
                 };
                 let delay = self.timer_delay(args.next().as_ref());
-                let args: Vec<JsValue> = args.collect();
                 let Ok(id) = self.host.timers.register(delay) else {
                     return Ok(JsValue::Number(0.0));
                 };
-                self.pending_timers.lock().push(ScheduledTimer {
+                let handle = JsValue::empty_object();
+                self.timers.lock().push(ScheduledTimer {
                     id,
                     fire_at: Instant::now() + delay,
-                    callback: cb,
-                    args,
+                    action: TimerAction::Call {
+                        callback: cb,
+                        args: args.collect(),
+                        handle: handle.clone(),
+                    },
                 });
-                Ok(JsValue::Number(id as f64))
+                Ok(handle)
             }
             Builtin::ClearTimeout => {
-                if let Some(id_val) = args.first() {
-                    let id = id_val.to_number();
-                    if id.is_finite() && id >= 0.0 {
-                        let id_u64 = id as u64;
-                        self.host.timers.clear(id_u64);
-                        self.pending_timers.lock().retain(|t| t.id != id_u64);
-                    }
+                let given = args.into_iter().next().unwrap_or(JsValue::Undefined);
+                let mut timers = self.timers.lock();
+                let found = timers.iter().position(|timer| {
+                    matches!(&timer.action, TimerAction::Call { handle, .. } if handle.strict_eq(&given))
+                });
+                let cleared = found.map(|index| timers.remove(index));
+                drop(timers);
+                if let Some(timer) = cleared {
+                    self.host.timers.clear(timer.id);
                 }
                 Ok(JsValue::Undefined)
             }
             Builtin::Sleep => {
                 let delay = self.timer_delay(args.first());
-                let timer_id = match self.host.timers.register(delay) {
-                    Ok(id) => id,
-                    Err(err) => {
-                        let val = self.caught_from_error(&err);
-                        return Ok(JsValue::Promise(PromiseState::new_rejected(val, Some(err))));
-                    }
-                };
-                let fire_at = Instant::now() + delay;
-                Ok(JsValue::Promise(PromiseState::new_deferred(
-                    DeferredPromiseOp::Sleep { timer_id, fire_at },
-                )))
+                let promise = JsPromise::pending();
+                match self.host.timers.register(delay) {
+                    Ok(id) => self.timers.lock().push(ScheduledTimer {
+                        id,
+                        fire_at: Instant::now() + delay,
+                        action: TimerAction::Wake(Arc::clone(&promise)),
+                    }),
+                    Err(error) => self.settle(&promise, Err(self.rejection(error)?)),
+                }
+                Ok(JsValue::Promise(promise))
             }
             Builtin::Number => match args.first() {
                 None => Ok(JsValue::Number(0.0)),
@@ -1614,8 +1446,15 @@ impl Evaluator {
                 let bound_this = iter.next().unwrap_or(JsValue::Undefined);
                 let mut bound_args = func.bound_args.clone();
                 bound_args.extend(iter);
+                let name = func.name.as_ref().map(|name| format!("bound {name}"));
+                let charged = JsFunction::charge(
+                    bound_args
+                        .len()
+                        .saturating_mul(size_of::<JsValue>())
+                        .saturating_add(name.as_ref().map_or(0, String::len)),
+                );
                 let bound = Arc::new(JsFunction {
-                    name: func.name.as_ref().map(|n| format!("bound {n}")),
+                    name,
                     params: Arc::clone(&func.params),
                     body: Arc::clone(&func.body),
                     closure: Arc::clone(&func.closure),
@@ -1628,6 +1467,7 @@ impl Evaluator {
                     super_class: func.super_class.clone(),
                     prototype_obj: None,
                     props: Arc::new(OnceLock::new()),
+                    charged,
                 });
                 Ok(JsValue::Function(bound))
             }
@@ -1660,127 +1500,5 @@ impl Evaluator {
             "toString" => Ok(JsValue::string(re.to_js_string())),
             _ => Err(callee.not_a_function()),
         }
-    }
-
-    pub(super) fn call_promise_method(
-        &self,
-        promise: &Arc<Mutex<PromiseState>>,
-        method: &str,
-        args: Vec<JsValue>,
-        callee: Callee<'_>,
-    ) -> Result<JsValue, SandboxError> {
-        match method {
-            "then" => {
-                let on_fulfilled = args.first().cloned().filter(JsValue::is_function);
-                let on_rejected = args.get(1).cloned().filter(JsValue::is_function);
-                Ok(self.attach_promise_reaction(promise, on_fulfilled, on_rejected))
-            }
-            "catch" => {
-                let on_rejected = args.first().cloned().filter(JsValue::is_function);
-                Ok(self.attach_promise_reaction(promise, None, on_rejected))
-            }
-            "finally" => {
-                let on_finally = args.first().cloned().filter(JsValue::is_function);
-                match on_finally {
-                    Some(cb) => Ok(self.attach_promise_finally(promise, cb)),
-                    None => Ok(self.attach_promise_reaction(promise, None, None)),
-                }
-            }
-            _ => Err(callee.not_a_function()),
-        }
-    }
-
-    pub(super) fn attach_promise_reaction(
-        &self,
-        promise: &Arc<Mutex<PromiseState>>,
-        on_fulfilled: Option<JsValue>,
-        on_rejected: Option<JsValue>,
-    ) -> JsValue {
-        let target = PromiseState::new_pending();
-        let reaction = PromiseReaction {
-            on_fulfilled,
-            on_rejected,
-            target: Arc::clone(&target),
-        };
-        let immediate = {
-            let mut state = promise.lock();
-            match &mut *state {
-                PromiseState::Pending { reactions } | PromiseState::Deferred { reactions, .. } => {
-                    reactions.push(reaction);
-                    None
-                }
-                PromiseState::Fulfilled(v) => Some((true, v.clone(), None, reaction)),
-                PromiseState::Rejected { value, host_error } => {
-                    Some((false, value.clone(), host_error.clone(), reaction))
-                }
-            }
-        };
-        if let Some((is_fulfilled, value, host_error, reaction)) = immediate {
-            self.microtasks.lock().push_back(Microtask {
-                reaction,
-                is_fulfilled,
-                value,
-                host_error,
-            });
-        }
-        JsValue::Promise(target)
-    }
-
-    pub(super) fn attach_promise_finally(
-        &self,
-        promise: &Arc<Mutex<PromiseState>>,
-        on_finally: JsValue,
-    ) -> JsValue {
-        // Wrap `on_finally` in two tiny user closures that preserve the original
-        // fulfilled value or rethrow the original rejection.
-        let env = EnvFrame::function_child(
-            self.root_env
-                .lock()
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .unwrap_or_else(EnvFrame::root),
-        );
-        let _ = EnvFrame::define(&env, "__cb".to_string(), on_finally);
-        let on_ful_stmts = parse_program("await __cb(); return __v;").unwrap_or_default();
-        let on_rej_stmts = parse_program("await __cb(); throw __e;").unwrap_or_default();
-        let on_ful = JsValue::Function(Arc::new(JsFunction {
-            name: None,
-            params: Arc::new(vec![Param {
-                pattern: BindingPattern::Ident("__v".to_string()),
-                default: None,
-                rest: false,
-            }]),
-            body: Arc::new(on_ful_stmts),
-            closure: self.closure_over(&env),
-            is_arrow: true,
-            is_async: true,
-            is_generator: false,
-            source: None,
-            bound_this: None,
-            bound_args: Vec::new(),
-            super_class: None,
-            prototype_obj: None,
-            props: Arc::new(OnceLock::new()),
-        }));
-        let on_rej = JsValue::Function(Arc::new(JsFunction {
-            name: None,
-            params: Arc::new(vec![Param {
-                pattern: BindingPattern::Ident("__e".to_string()),
-                default: None,
-                rest: false,
-            }]),
-            body: Arc::new(on_rej_stmts),
-            closure: self.closure_over(&env),
-            is_arrow: true,
-            is_async: true,
-            is_generator: false,
-            source: None,
-            bound_this: None,
-            bound_args: Vec::new(),
-            super_class: None,
-            prototype_obj: None,
-            props: Arc::new(OnceLock::new()),
-        }));
-        self.attach_promise_reaction(promise, Some(on_ful), Some(on_rej))
     }
 }

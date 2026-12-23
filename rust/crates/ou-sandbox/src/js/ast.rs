@@ -283,11 +283,20 @@ pub enum ObjEntry {
     /// Computed property `[keyExpr]: value`.
     ComputedProp(Expr, Expr),
     /// Getter `get key() { ... }`.
-    Getter(String, FnDef),
+    Getter(PropertyKey, FnDef),
     /// Setter `set key(v) { ... }`.
-    Setter(String, FnDef),
+    Setter(PropertyKey, FnDef),
     /// Spread entry `...expr`.
     Spread(Expr),
+}
+
+/// Name of a method in an object literal.
+#[derive(Debug, Clone)]
+pub enum PropertyKey {
+    /// `key`
+    Named(String),
+    /// `[keyExpr]`
+    Computed(Expr),
 }
 
 /// Array literal element (`expr`, `...spread`, or elided hole).

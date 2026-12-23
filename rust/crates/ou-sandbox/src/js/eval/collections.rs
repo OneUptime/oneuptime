@@ -32,88 +32,121 @@ impl Evaluator {
         Ok(cell)
     }
 
-    /// Wraps `entries` in a tracked, cycle-broken `MapCell` after verifying memory budget.
-    pub(super) fn alloc_map_cell(
+    /// Sets the value of `key` in a `Map` or a `Set`.
+    pub(super) fn set_entry<V>(
         &self,
-        entries: Vec<(JsValue, JsValue)>,
-    ) -> Result<MapCell, SandboxError> {
-        let bytes = entries
-            .capacity()
-            .saturating_mul(size_of::<(JsValue, JsValue)>())
-            .saturating_add(Tracked::<Vec<(JsValue, JsValue)>>::HOLDER_BYTES);
-        self.host.memory.ensure_room(bytes)?;
-        let cell = heap::new_map_cell(entries);
-        self.host.memory.check()?;
-        Ok(cell)
+        cell: &Mutex<Tracked<EntryTable<V>>>,
+        key: JsValue,
+        value: V,
+    ) -> Result<(), SandboxError>
+    where
+        EntryTable<V>: Footprint,
+    {
+        self.check_key(&key)?;
+        let mut table = cell.lock();
+        self.host.memory.ensure_room(table.growth())?;
+        let previous = table.edit(|table| table.insert(key, value));
+        drop(table);
+        drop(previous);
+        self.host.memory.check()
     }
 
-    /// Wraps `values` in a tracked, cycle-broken `SetCell` after verifying memory budget.
-    pub(super) fn alloc_set_cell(&self, values: Vec<JsValue>) -> Result<SetCell, SandboxError> {
-        let bytes = values
-            .capacity()
-            .saturating_mul(size_of::<JsValue>())
-            .saturating_add(Tracked::<Vec<JsValue>>::HOLDER_BYTES);
-        self.host.memory.ensure_room(bytes)?;
-        let cell = heap::new_set_cell(values);
-        self.host.memory.check()?;
-        Ok(cell)
+    /// Deletes the entry of `key`. Gives whether there was one.
+    fn delete_entry<V>(
+        &self,
+        cell: &Mutex<Tracked<EntryTable<V>>>,
+        key: &JsValue,
+    ) -> Result<bool, SandboxError>
+    where
+        EntryTable<V>: Footprint,
+    {
+        self.check_key(key)?;
+        let removed = cell.lock().edit(|table| table.remove(key));
+        Ok(removed.is_some())
     }
 
-    /// Wraps `entries` in a tracked, cycle-broken `WeakMapCell` after verifying memory budget.
-    pub(super) fn alloc_weak_map_cell(
-        &self,
-        entries: Vec<(usize, JsValue)>,
-    ) -> Result<WeakMapCell, SandboxError> {
-        let bytes = entries
-            .capacity()
-            .saturating_mul(size_of::<(usize, JsValue)>())
-            .saturating_add(Tracked::<Vec<(usize, JsValue)>>::HOLDER_BYTES);
-        self.host.memory.ensure_room(bytes)?;
-        let cell = heap::new_weak_map_cell(entries);
-        self.host.memory.check()?;
-        Ok(cell)
+    /// Charges what it takes to look up `key`.
+    fn check_key(&self, key: &JsValue) -> Result<(), SandboxError> {
+        const BYTES_PER_STEP: usize = 64;
+        let bytes = match key {
+            JsValue::String(text) => text.len(),
+            JsValue::Bytes(bytes) => bytes.len(),
+            _ => 0,
+        };
+        self.host.check_budget((1 + bytes / BYTES_PER_STEP) as u64)
     }
 
-    /// Wraps `values` in a tracked `WeakSetCell` after verifying memory budget.
-    pub(super) fn alloc_weak_set_cell(
+    /// The items a collection is made of, given its constructor's arguments.
+    pub(super) async fn items_for(
         &self,
-        values: Vec<usize>,
-    ) -> Result<WeakSetCell, SandboxError> {
-        let bytes = values
-            .capacity()
-            .saturating_mul(size_of::<usize>())
-            .saturating_add(Tracked::<Vec<usize>>::HOLDER_BYTES);
-        self.host.memory.ensure_room(bytes)?;
-        let cell = heap::new_weak_set_cell(values);
-        self.host.memory.check()?;
-        Ok(cell)
+        args: Vec<JsValue>,
+        depth: usize,
+    ) -> Result<Vec<JsValue>, SandboxError> {
+        let Some(source) = args
+            .into_iter()
+            .next()
+            .filter(|source| !matches!(source, JsValue::Undefined | JsValue::Null))
+        else {
+            return Ok(Vec::new());
+        };
+        let items = self
+            .iterated_async(source.clone(), false, depth + 1)
+            .await?;
+        items.ok_or_else(|| not_iterable_value(&source))
     }
 
-    /// Linearly searches `slice` while charging fuel proportional to the elements visited
-    /// (preventing quadratic CPU stalls under the fuel cap).
-    pub(super) fn find_in_slice<T>(
+    /// `new Map(entries)`, or `new WeakMap(entries)`.
+    pub(super) async fn construct_map(
         &self,
-        slice: &[T],
-        mut predicate: impl FnMut(&T) -> bool,
-    ) -> Result<Option<usize>, SandboxError> {
-        let mut pending: u64 = 0;
-        for (idx, item) in slice.iter().enumerate() {
-            pending += 1;
-            if pending >= 64 {
-                self.host.check_budget(pending)?;
-                pending = 0;
+        is_weak: bool,
+        args: Vec<JsValue>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        let cell = heap::new_map_cell();
+        for entry in self.items_for(args, depth).await? {
+            if !entry.is_object() {
+                return Err(SandboxError::RuntimeError(format!(
+                    "TypeError: Iterator value {} is not an entry object",
+                    entry.to_js_string()
+                )));
             }
-            if predicate(item) {
-                if pending > 0 {
-                    self.host.check_budget(pending)?;
-                }
-                return Ok(Some(idx));
+            let key = self
+                .get_index_async(&entry, &JsValue::Number(0.0), depth + 1)
+                .await?;
+            let value = self
+                .get_index_async(&entry, &JsValue::Number(1.0), depth + 1)
+                .await?;
+            if is_weak {
+                check_weak_key(&key)?;
             }
+            self.set_entry(&cell, key, value)?;
         }
-        if pending > 0 {
-            self.host.check_budget(pending)?;
+        Ok(JsValue::Native(if is_weak {
+            NativeHandle::WeakMap(cell)
+        } else {
+            NativeHandle::Map(cell)
+        }))
+    }
+
+    /// `new Set(values)`, or `new WeakSet(values)`.
+    pub(super) async fn construct_set(
+        &self,
+        is_weak: bool,
+        args: Vec<JsValue>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        let cell = heap::new_set_cell();
+        for value in self.items_for(args, depth).await? {
+            if is_weak {
+                check_weak_value(&value)?;
+            }
+            self.set_entry(&cell, value, ())?;
         }
-        Ok(None)
+        Ok(JsValue::Native(if is_weak {
+            NativeHandle::WeakSet(cell)
+        } else {
+            NativeHandle::Set(cell)
+        }))
     }
 
     /// Charges fuel proportional to `count` scanned items in bounded chunks of 64.
@@ -128,319 +161,221 @@ impl Evaluator {
 
     pub(super) async fn call_map_method(
         &self,
-        entries_cell: &MapCell,
+        cell: &MapCell,
         method: &str,
         args: Vec<JsValue>,
         depth: usize,
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
-        match method {
+        let first = args.first().unwrap_or(&JsValue::Undefined);
+        Ok(match method {
             "get" => {
-                let key = args.first().unwrap_or(&JsValue::Undefined);
-                let guard = entries_cell.lock();
-                let found = self.find_in_slice(&guard, |(k, _)| k.same_value_zero(key))?;
-                let val = found
-                    .and_then(|idx| guard.get(idx))
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or(JsValue::Undefined);
-                Ok(val)
+                self.check_key(first)?;
+                cell.lock()
+                    .get(first)
+                    .cloned()
+                    .unwrap_or(JsValue::Undefined)
             }
             "has" => {
-                let key = args.first().unwrap_or(&JsValue::Undefined);
-                let guard = entries_cell.lock();
-                let found = self.find_in_slice(&guard, |(k, _)| k.same_value_zero(key))?;
-                Ok(JsValue::Bool(found.is_some()))
+                self.check_key(first)?;
+                JsValue::Bool(cell.lock().contains_key(first))
             }
             "set" => {
-                let key = args.first().cloned().unwrap_or(JsValue::Undefined);
-                let val = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                {
-                    let mut guard = entries_cell.lock();
-                    if let Some(idx) =
-                        self.find_in_slice(&guard, |(k, _)| k.same_value_zero(&key))?
-                    {
-                        guard.edit(|entries| entries[idx].1 = val);
-                    } else {
-                        if guard.len() == guard.capacity() {
-                            let growth =
-                                guard
-                                    .capacity()
-                                    .max(4)
-                                    .saturating_mul(size_of::<(JsValue, JsValue)>());
-                            self.host.memory.ensure_room(growth)?;
-                        }
-                        guard.edit(|entries| entries.push((key, val)));
-                    }
-                }
-                self.host.memory.check()?;
-                Ok(JsValue::Native(NativeHandle::Map(Arc::clone(entries_cell))))
+                let value = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                self.set_entry(cell, first.clone(), value)?;
+                JsValue::Native(NativeHandle::Map(Arc::clone(cell)))
             }
-            "delete" => {
-                let key = args.first().unwrap_or(&JsValue::Undefined);
-                let mut guard = entries_cell.lock();
-                let before = guard.len();
-                if let Some(idx) = self.find_in_slice(&guard, |(k, _)| k.same_value_zero(key))? {
-                    guard.edit(|entries| {
-                        entries.remove(idx);
-                    });
-                }
-                Ok(JsValue::Bool(guard.len() < before))
-            }
+            "delete" => JsValue::Bool(self.delete_entry(cell, first)?),
             "clear" => {
-                let dropped = entries_cell.lock().edit(std::mem::take);
+                let dropped = cell.lock().edit(EntryTable::clear);
                 drop(dropped);
-                Ok(JsValue::Undefined)
+                JsValue::Undefined
             }
-            "keys" => {
-                let guard = entries_cell.lock();
-                self.charge_scan_count(guard.len())?;
-                self.host
-                    .memory
-                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
-                let items: Vec<JsValue> = guard.iter().map(|(k, _)| k.clone()).collect();
-                drop(guard);
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
-            "values" => {
-                let guard = entries_cell.lock();
-                self.charge_scan_count(guard.len())?;
-                self.host
-                    .memory
-                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
-                let items: Vec<JsValue> = guard.iter().map(|(_, v)| v.clone()).collect();
-                drop(guard);
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
-            "entries" => {
-                let guard = entries_cell.lock();
-                self.charge_scan_count(guard.len())?;
-                self.host.memory.ensure_room(
-                    guard
-                        .len()
-                        .saturating_mul(size_of::<JsValue>().saturating_mul(3)),
-                )?;
-                let items: Vec<JsValue> = guard
-                    .iter()
-                    .map(|(k, v)| JsValue::array(vec![k.clone(), v.clone()]))
-                    .collect();
-                drop(guard);
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
+            "keys" => ListIterator::over_map(cell, Part::Keys).into_value(),
+            "values" => ListIterator::over_map(cell, Part::Values).into_value(),
+            "entries" => ListIterator::over_map(cell, Part::Entries).into_value(),
             "forEach" => {
-                let cb = callback(args.first())?.clone();
-                let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let snapshot = entries_cell.lock().to_vec();
-                let map_val = JsValue::Native(NativeHandle::Map(Arc::clone(entries_cell)));
-                for (k, v) in snapshot {
+                let callback = callback(args.first())?.clone();
+                let this = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                let mut cursor = Cursor::default();
+                loop {
                     self.host.check_budget(1)?;
-                    let _ = self
-                        .call_value(
-                            &cb,
-                            this_arg.clone(),
-                            vec![v, k, map_val.clone()],
-                            depth + 1,
-                            Callee::Callback(&cb),
-                        )
-                        .await?;
+                    let next = cell
+                        .lock()
+                        .next(&mut cursor)
+                        .map(|(key, value)| (key.clone(), value.clone()));
+                    let Some((key, value)) = next else {
+                        return Ok(JsValue::Undefined);
+                    };
+                    let map = JsValue::Native(NativeHandle::Map(Arc::clone(cell)));
+                    self.call_value(
+                        &callback,
+                        this.clone(),
+                        vec![value, key, map],
+                        depth + 1,
+                        Callee::Callback(&callback),
+                    )
+                    .await?;
                 }
-                Ok(JsValue::Undefined)
             }
-            _ => Err(callee.not_a_function()),
-        }
+            _ => return Err(callee.not_a_function()),
+        })
     }
 
     pub(super) async fn call_set_method(
         &self,
-        values_cell: &SetCell,
+        cell: &SetCell,
         method: &str,
         args: Vec<JsValue>,
         depth: usize,
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
-        match method {
+        let first = args.first().unwrap_or(&JsValue::Undefined);
+        Ok(match method {
             "has" => {
-                let val = args.first().unwrap_or(&JsValue::Undefined);
-                let guard = values_cell.lock();
-                let found = self.find_in_slice(&guard, |v| v.same_value_zero(val))?;
-                Ok(JsValue::Bool(found.is_some()))
+                self.check_key(first)?;
+                JsValue::Bool(cell.lock().contains_key(first))
             }
             "add" => {
-                let val = args.first().cloned().unwrap_or(JsValue::Undefined);
-                {
-                    let mut guard = values_cell.lock();
-                    if self
-                        .find_in_slice(&guard, |v| v.same_value_zero(&val))?
-                        .is_none()
-                    {
-                        if guard.len() == guard.capacity() {
-                            let growth =
-                                guard.capacity().max(4).saturating_mul(size_of::<JsValue>());
-                            self.host.memory.ensure_room(growth)?;
-                        }
-                        guard.edit(|values| values.push(val));
-                    }
-                }
-                self.host.memory.check()?;
-                Ok(JsValue::Native(NativeHandle::Set(Arc::clone(values_cell))))
+                self.set_entry(cell, first.clone(), ())?;
+                JsValue::Native(NativeHandle::Set(Arc::clone(cell)))
             }
-            "delete" => {
-                let val = args.first().unwrap_or(&JsValue::Undefined);
-                let mut guard = values_cell.lock();
-                let before = guard.len();
-                if let Some(idx) = self.find_in_slice(&guard, |v| v.same_value_zero(val))? {
-                    guard.edit(|values| {
-                        values.remove(idx);
-                    });
-                }
-                Ok(JsValue::Bool(guard.len() < before))
-            }
+            "delete" => JsValue::Bool(self.delete_entry(cell, first)?),
             "clear" => {
-                let dropped = values_cell.lock().edit(std::mem::take);
+                let dropped = cell.lock().edit(EntryTable::clear);
                 drop(dropped);
-                Ok(JsValue::Undefined)
+                JsValue::Undefined
             }
-            "keys" | "values" => {
-                let guard = values_cell.lock();
-                self.charge_scan_count(guard.len())?;
-                self.host
-                    .memory
-                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
-                let items = guard.to_vec();
-                drop(guard);
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
-            "entries" => {
-                let guard = values_cell.lock();
-                self.charge_scan_count(guard.len())?;
-                self.host.memory.ensure_room(
-                    guard
-                        .len()
-                        .saturating_mul(size_of::<JsValue>().saturating_mul(3)),
-                )?;
-                let items: Vec<JsValue> = guard
-                    .iter()
-                    .map(|v| JsValue::array(vec![v.clone(), v.clone()]))
-                    .collect();
-                drop(guard);
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
+            "keys" | "values" => ListIterator::over_set(cell, Part::Values).into_value(),
+            "entries" => ListIterator::over_set(cell, Part::Entries).into_value(),
             "forEach" => {
-                let cb = callback(args.first())?.clone();
-                let this_arg = args.get(1).cloned().unwrap_or(JsValue::Undefined);
-                let snapshot = values_cell.lock().to_vec();
-                let set_val = JsValue::Native(NativeHandle::Set(Arc::clone(values_cell)));
-                for v in snapshot {
+                let callback = callback(args.first())?.clone();
+                let this = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                let mut cursor = Cursor::default();
+                loop {
                     self.host.check_budget(1)?;
-                    let _ = self
-                        .call_value(
-                            &cb,
-                            this_arg.clone(),
-                            vec![v.clone(), v, set_val.clone()],
-                            depth + 1,
-                            Callee::Callback(&cb),
-                        )
-                        .await?;
+                    let next = cell
+                        .lock()
+                        .next(&mut cursor)
+                        .map(|(value, ())| value.clone());
+                    let Some(value) = next else {
+                        return Ok(JsValue::Undefined);
+                    };
+                    let set = JsValue::Native(NativeHandle::Set(Arc::clone(cell)));
+                    self.call_value(
+                        &callback,
+                        this.clone(),
+                        vec![value.clone(), value, set],
+                        depth + 1,
+                        Callee::Callback(&callback),
+                    )
+                    .await?;
                 }
-                Ok(JsValue::Undefined)
             }
-            "union" | "intersection" | "difference" => {
-                let other = args.first().cloned().unwrap_or(JsValue::Undefined);
-                let other_items = self
-                    .iterated_async(other, false, depth + 1)
+            "union"
+            | "intersection"
+            | "difference"
+            | "symmetricDifference"
+            | "isSubsetOf"
+            | "isSupersetOf"
+            | "isDisjointFrom" => {
+                self.compare_sets(cell, method, first.clone(), depth)
                     .await?
-                    .unwrap_or_default();
-                let mine = values_cell.lock().to_vec();
-                let mut out: Vec<JsValue> = Vec::new();
-                match method {
-                    "union" => {
-                        for v in mine.into_iter().chain(other_items) {
-                            self.host.check_budget(1)?;
-                            if self
-                                .find_in_slice(&out, |x| x.same_value_zero(&v))?
-                                .is_none()
-                            {
-                                let needed = out
-                                    .len()
-                                    .saturating_add(1)
-                                    .saturating_mul(size_of::<JsValue>());
-                                self.host.memory.ensure_room(needed)?;
-                                out.push(v);
-                            }
-                        }
-                    }
-                    "intersection" => {
-                        for v in mine {
-                            self.host.check_budget(1)?;
-                            if self
-                                .find_in_slice(&other_items, |x| x.same_value_zero(&v))?
-                                .is_some()
-                            {
-                                let needed = out
-                                    .len()
-                                    .saturating_add(1)
-                                    .saturating_mul(size_of::<JsValue>());
-                                self.host.memory.ensure_room(needed)?;
-                                out.push(v);
-                            }
-                        }
-                    }
-                    _ => {
-                        for v in mine {
-                            self.host.check_budget(1)?;
-                            if self
-                                .find_in_slice(&other_items, |x| x.same_value_zero(&v))?
-                                .is_none()
-                            {
-                                let needed = out
-                                    .len()
-                                    .saturating_add(1)
-                                    .saturating_mul(size_of::<JsValue>());
-                                self.host.memory.ensure_room(needed)?;
-                                out.push(v);
-                            }
-                        }
-                    }
-                }
-                let cell = self.alloc_set_cell(out)?;
-                Ok(JsValue::Native(NativeHandle::Set(cell)))
             }
-            _ => Err(callee.not_a_function()),
+            _ => return Err(callee.not_a_function()),
+        })
+    }
+
+    /// The methods of a `Set` that take another one, or what can be gone
+    /// through like one.
+    async fn compare_sets(
+        &self,
+        cell: &SetCell,
+        method: &str,
+        other: JsValue,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        let others = heap::new_set_cell();
+        let values = match &other {
+            JsValue::Native(NativeHandle::Map(map)) => {
+                Some(ListIterator::over_map(map, Part::Keys).collect())
+            }
+            _ => self.iterated_async(other.clone(), false, depth + 1).await?,
+        };
+        let Some(values) = values else {
+            return Err(SandboxError::RuntimeError(format!(
+                "TypeError: {} is not iterable",
+                other.to_js_string()
+            )));
+        };
+        for value in values {
+            self.set_entry(&others, value, ())?;
         }
+        let mine: Vec<JsValue> = ListIterator::over_set(cell, Part::Values).collect();
+        let theirs: Vec<JsValue> = ListIterator::over_set(&others, Part::Values).collect();
+        self.charge_scan_count(mine.len().saturating_add(theirs.len()))?;
+        let is_mine = |value: &JsValue| cell.lock().contains_key(value);
+        let is_theirs = |value: &JsValue| others.lock().contains_key(value);
+        let kept: Vec<JsValue> = match method {
+            "isSubsetOf" => return Ok(JsValue::Bool(mine.iter().all(is_theirs))),
+            "isSupersetOf" => return Ok(JsValue::Bool(theirs.iter().all(is_mine))),
+            "isDisjointFrom" => return Ok(JsValue::Bool(!mine.iter().any(is_theirs))),
+            "union" => mine.into_iter().chain(theirs).collect(),
+            "intersection" if mine.len() <= theirs.len() => {
+                mine.into_iter().filter(is_theirs).collect()
+            }
+            "intersection" => theirs.into_iter().filter(is_mine).collect(),
+            "difference" => mine.into_iter().filter(|value| !is_theirs(value)).collect(),
+            _ => {
+                let only_mine: Vec<JsValue> =
+                    mine.into_iter().filter(|value| !is_theirs(value)).collect();
+                let only_theirs = theirs.into_iter().filter(|value| !is_mine(value));
+                only_mine.into_iter().chain(only_theirs).collect()
+            }
+        };
+        let result = heap::new_set_cell();
+        for value in kept {
+            self.set_entry(&result, value, ())?;
+        }
+        Ok(JsValue::Native(NativeHandle::Set(result)))
+    }
+
+    /// The methods of a `WeakMap` and a `WeakSet`.
+    pub(super) fn call_weak_collection_method(
+        &self,
+        handle: &NativeHandle,
+        method: &str,
+        args: Vec<JsValue>,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        let first = args.first().unwrap_or(&JsValue::Undefined);
+        Ok(match (handle, method) {
+            (NativeHandle::WeakMap(cell), "get") => cell
+                .lock()
+                .get(first)
+                .cloned()
+                .unwrap_or(JsValue::Undefined),
+            (NativeHandle::WeakMap(cell), "has") => JsValue::Bool(cell.lock().contains_key(first)),
+            (NativeHandle::WeakSet(cell), "has") => JsValue::Bool(cell.lock().contains_key(first)),
+            (NativeHandle::WeakMap(cell), "delete") => {
+                JsValue::Bool(self.delete_entry(cell, first)?)
+            }
+            (NativeHandle::WeakSet(cell), "delete") => {
+                JsValue::Bool(self.delete_entry(cell, first)?)
+            }
+            (NativeHandle::WeakMap(cell), "set") => {
+                check_weak_key(first)?;
+                let value = args.get(1).cloned().unwrap_or(JsValue::Undefined);
+                self.set_entry(cell, first.clone(), value)?;
+                JsValue::Native(handle.clone())
+            }
+            (NativeHandle::WeakSet(cell), "add") => {
+                check_weak_value(first)?;
+                self.set_entry(cell, first.clone(), ())?;
+                JsValue::Native(handle.clone())
+            }
+            _ => return Err(callee.not_a_function()),
+        })
     }
 
     pub(super) async fn call_reflect_method(
@@ -712,6 +647,15 @@ impl Evaluator {
                         .collect()
                 };
                 self.typed_array_from_values(ta.kind, &vals)
+            }
+            "keys" | "values" | "entries" => {
+                let part = match method {
+                    "keys" => Part::Keys,
+                    "values" => Part::Values,
+                    _ => Part::Entries,
+                };
+                let list = JsValue::Native(NativeHandle::TypedArray(Arc::clone(ta)));
+                self.iterator_of_items(list, part)
             }
             "subarray" => {
                 let (start, end) = slice_bounds(ta.length, &args, true);
@@ -1279,6 +1223,26 @@ impl Evaluator {
     }
 }
 
+/// Refuses what no `WeakMap` takes for a key.
+fn check_weak_key(key: &JsValue) -> Result<(), SandboxError> {
+    if key.is_object() || matches!(key, JsValue::Symbol(_)) {
+        return Ok(());
+    }
+    Err(SandboxError::RuntimeError(
+        "TypeError: Invalid value used as weak map key".to_string(),
+    ))
+}
+
+/// Refuses what no `WeakSet` takes.
+fn check_weak_value(value: &JsValue) -> Result<(), SandboxError> {
+    if value.is_object() || matches!(value, JsValue::Symbol(_)) {
+        return Ok(());
+    }
+    Err(SandboxError::RuntimeError(
+        "TypeError: Invalid value used in weak set".to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1542,7 +1506,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn map_and_set_track_memory_break_cycles_and_charge_fuel_on_linear_scans() {
+    async fn map_and_set_track_memory_and_break_cycles() {
         // 1. Cyclic Map & Set holding ArrayBuffers must release all memory on teardown.
         let host_cycle = Arc::new(HostRuntime::new(
             5_000,
@@ -1613,44 +1577,5 @@ mod tests {
             "expected MemoryLimitExceeded when Set grows past 128 KiB, got {err_set:?}"
         );
         assert_eq!(host_set_mem.memory.current_bytes(), 0);
-
-        // 3. Linear scans on Map & Set must consume fuel proportionally (O(N^2) hits FuelExhausted).
-        let host_fuel_map = Arc::new(HostRuntime::new(
-            5_000,
-            50_000,
-            8 * 1024 * 1024,
-            SsrfPolicy::default(),
-            None,
-            None,
-        ));
-        let err_fuel_map = crate::js::execute_js(
-            "const m = new Map(); for (let i = 0; i < 600; i++) m.set(i, i); return m.size;",
-            &serde_json::json!({}),
-            Arc::clone(&host_fuel_map),
-        )
-        .await;
-        assert!(
-            matches!(err_fuel_map, Err(SandboxError::FuelExhausted { .. })),
-            "expected FuelExhausted on quadratic Map linear scans, got {err_fuel_map:?}"
-        );
-
-        let host_fuel_set = Arc::new(HostRuntime::new(
-            5_000,
-            50_000,
-            8 * 1024 * 1024,
-            SsrfPolicy::default(),
-            None,
-            None,
-        ));
-        let err_fuel_set = crate::js::execute_js(
-            "const s = new Set(); for (let i = 0; i < 600; i++) s.add(i); return s.size;",
-            &serde_json::json!({}),
-            Arc::clone(&host_fuel_set),
-        )
-        .await;
-        assert!(
-            matches!(err_fuel_set, Err(SandboxError::FuelExhausted { .. })),
-            "expected FuelExhausted on quadratic Set linear scans, got {err_fuel_set:?}"
-        );
     }
 }

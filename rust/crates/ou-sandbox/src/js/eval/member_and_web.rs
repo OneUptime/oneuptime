@@ -2,12 +2,30 @@
 
 use super::*;
 
+/// A function of the engine's own from its source.
+fn engine_function(
+    name: &str,
+    params: &str,
+    body: &str,
+    closure: Arc<Mutex<EnvFrame>>,
+) -> JsFunction {
+    JsFunction::of_the_engine(
+        name,
+        Arc::new(parse_param_list_str(params).unwrap_or_default()),
+        Arc::new(parse_body(body).unwrap_or_default()),
+        closure,
+    )
+}
+
 pub(super) fn native_member(handle: &NativeHandle, name: &str) -> JsValue {
     if let Some(value) = native_member_special_property(handle, name) {
         return value;
     }
     if let NativeHandle::Prototype(proto) = handle {
         return native_member_prototype(handle, *proto, name);
+    }
+    if is_iterator_method(handle, name) {
+        return JsValue::Native(NativeHandle::method(handle.clone(), name));
     }
     native_member_methods(handle, name)
 }
@@ -106,34 +124,17 @@ fn native_member_special_property(handle: &NativeHandle, name: &str) -> Option<J
     }
     // Well-known Symbol properties (`Symbol.iterator`, `Symbol.toStringTag`, etc.)
     if let NativeHandle::SymbolNs = handle {
-        match name {
-            "iterator" | "asyncIterator" | "toStringTag" | "hasInstance" | "toPrimitive"
-            | "species" | "isConcatSpreadable" | "match" | "replace" | "search" | "split" => {
-                let static_name: &'static str = match name {
-                    "iterator" => "iterator",
-                    "asyncIterator" => "asyncIterator",
-                    "toStringTag" => "toStringTag",
-                    "hasInstance" => "hasInstance",
-                    "toPrimitive" => "toPrimitive",
-                    "species" => "species",
-                    "isConcatSpreadable" => "isConcatSpreadable",
-                    "match" => "match",
-                    "replace" => "replace",
-                    "search" => "search",
-                    _ => "split",
-                };
-                return Some(JsValue::Symbol(JsSymbol::well_known(static_name)));
-            }
-            _ => {}
+        if let Some(symbol) = JsSymbol::well_known(name) {
+            return Some(JsValue::Symbol(symbol));
         }
     }
     // Value properties on native instances
     match handle {
         NativeHandle::Map(m) if name == "size" => {
-            return Some(JsValue::Number(m.lock().len() as f64));
+            return Some(JsValue::Number(m.lock().size() as f64));
         }
         NativeHandle::Set(s) if name == "size" => {
-            return Some(JsValue::Number(s.lock().len() as f64));
+            return Some(JsValue::Number(s.lock().size() as f64));
         }
         NativeHandle::ArrayBuffer(b) if name == "byteLength" => {
             return Some(JsValue::Number(b.lock().len() as f64));
@@ -388,7 +389,16 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
             "is",
         ],
         NativeHandle::ArrayNs => &["isArray", "from", "of"],
-        NativeHandle::PromiseNs => &["all", "allSettled", "race", "any", "resolve", "reject"],
+        NativeHandle::PromiseNs => &[
+            "all",
+            "allSettled",
+            "race",
+            "any",
+            "resolve",
+            "reject",
+            "withResolvers",
+            "try",
+        ],
         NativeHandle::DateNs => &["now", "parse", "UTC"],
         NativeHandle::Date(_) => &DATE_METHODS,
         NativeHandle::Map(_) => &[
@@ -406,6 +416,10 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
             "union",
             "intersection",
             "difference",
+            "symmetricDifference",
+            "isSubsetOf",
+            "isSupersetOf",
+            "isDisjointFrom",
         ],
         NativeHandle::WeakMap(_) => &["get", "set", "has", "delete"],
         NativeHandle::WeakSet(_) => &["add", "has", "delete"],
@@ -434,7 +448,7 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
         NativeHandle::TypedArrayNs(_) => &["from", "of"],
         NativeHandle::TypedArray(_) => &[
             "slice", "subarray", "set", "fill", "map", "filter", "reduce", "forEach", "indexOf",
-            "includes", "join", "toString", "at",
+            "includes", "join", "toString", "at", "keys", "values", "entries",
         ],
         NativeHandle::DataView(_) => &[
             "getInt8",
@@ -462,7 +476,6 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
             "isBuffer",
             "byteLength",
         ],
-        NativeHandle::Generator(_) => &["next", "return", "throw"],
         NativeHandle::NativeMethod(_)
         | NativeHandle::ValueMethod(_)
         | NativeHandle::BuiltinFn(_) => &["call", "apply", "bind", "toString"],
@@ -481,7 +494,10 @@ fn native_member_methods(handle: &NativeHandle, name: &str) -> JsValue {
         | NativeHandle::Proxy(_)
         | NativeHandle::Prototype(_)
         | NativeHandle::PromiseResolve(_)
-        | NativeHandle::PromiseReject(_) => &[],
+        | NativeHandle::PromiseReject(_)
+        | NativeHandle::Iterator(_)
+        | NativeHandle::Generator(_)
+        | NativeHandle::AsyncGenerator(_) => &[],
     };
     if methods.contains(&name) {
         JsValue::Native(NativeHandle::method(handle.clone(), name))
@@ -718,11 +734,17 @@ pub(super) fn object_to_string_tag(val: &JsValue) -> String {
         JsValue::String(_) => "[object String]".to_string(),
         JsValue::Array(_) => "[object Array]".to_string(),
         JsValue::Bytes(_) => "[object Uint8Array]".to_string(),
-        JsValue::Function(_) | JsValue::Class(_) => "[object Function]".to_string(),
+        JsValue::Function(func) => match (func.is_async, func.is_generator) {
+            (false, false) => "[object Function]".to_string(),
+            (true, false) => "[object AsyncFunction]".to_string(),
+            (false, true) => "[object GeneratorFunction]".to_string(),
+            (true, true) => "[object AsyncGeneratorFunction]".to_string(),
+        },
+        JsValue::Class(_) => "[object Function]".to_string(),
         JsValue::RegExp(_) => "[object RegExp]".to_string(),
         JsValue::Promise(_) => "[object Promise]".to_string(),
         JsValue::Object(cell) => {
-            let tag_key = JsSymbol::well_known("toStringTag").property_key();
+            let tag_key = JsSymbol::well_known_key("toStringTag");
             if let JsValue::String(tag) = read_object_property_sync(cell, &tag_key) {
                 return format!("[object {}]", tag.as_str());
             }
@@ -739,34 +761,33 @@ pub(super) fn object_to_string_tag(val: &JsValue) -> String {
         JsValue::Native(NativeHandle::ArrayBuffer(_)) => "[object ArrayBuffer]".to_string(),
         JsValue::Native(NativeHandle::DataView(_)) => "[object DataView]".to_string(),
         JsValue::Native(NativeHandle::TypedArray(ta)) => format!("[object {}]", ta.kind.name()),
-        JsValue::Native(NativeHandle::Generator(_)) => "[object Generator]".to_string(),
+        JsValue::Native(
+            handle @ (NativeHandle::Iterator(_)
+            | NativeHandle::Generator(_)
+            | NativeHandle::AsyncGenerator(_)),
+        ) => handle.printed(),
         JsValue::Native(NativeHandle::Math) => "[object Math]".to_string(),
         JsValue::Native(NativeHandle::Json) => "[object JSON]".to_string(),
         JsValue::Native(_) => "[object Object]".to_string(),
     }
 }
 
+/// The names `for…in` goes through: an object's own, then the inherited ones
+/// that no object before has.
 pub(super) fn enumerable_keys_in_chain(cell: &SharedCell<JsObjectData>) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut cursor = Some(cell.clone());
-    for _ in 0..64 {
-        let Some(cur) = cursor else {
-            break;
-        };
-        let next = {
-            let guard = cur.lock();
-            for k in guard.enumerable_keys_cloned() {
-                if !is_symbol_property_key(&k) && !keys.contains(&k) {
-                    keys.push(k);
-                }
-            }
-            match &guard.proto {
-                ObjectProto::Custom(p) => Some(p.clone()),
-                _ => None,
-            }
-        };
-        cursor = next;
-    }
+    let mut keys: Vec<String> = Vec::new();
+    let mut seen: Option<HashSet<String>> = None;
+    cell.find_in_chain(|object| {
+        let mut own = object.enumerable_keys_cloned();
+        own.retain(|key| !is_symbol_property_key(key));
+        if keys.is_empty() {
+            keys = own;
+        } else {
+            let seen = seen.get_or_insert_with(|| keys.iter().cloned().collect());
+            keys.extend(own.into_iter().filter(|key| seen.insert(key.clone())));
+        }
+        None::<()>
+    });
     keys
 }
 
@@ -1234,23 +1255,7 @@ pub(super) fn construct_url_search_params(args: &[JsValue]) -> Result<JsValue, S
         JsValue::Native(NativeHandle::BuiltinFn(Builtin::String)),
     );
     let make_method = |name: &str, params: &str, body: &str| -> JsValue {
-        let parsed_params = parse_param_list_str(params).unwrap_or_default();
-        let parsed_body = parse_program(body).unwrap_or_default();
-        JsValue::Function(Arc::new(JsFunction {
-            name: Some(name.to_string()),
-            params: Arc::new(parsed_params),
-            body: Arc::new(parsed_body),
-            closure: Arc::clone(&closure),
-            is_arrow: false,
-            is_async: false,
-            is_generator: false,
-            source: None,
-            bound_this: None,
-            bound_args: Vec::new(),
-            super_class: None,
-            prototype_obj: None,
-            props: Arc::new(OnceLock::new()),
-        }))
+        engine_function(name, params, body, Arc::clone(&closure)).into_value()
     };
     let mut data = JsObjectData::new();
     data.insert(
@@ -1332,23 +1337,13 @@ pub(super) fn construct_text_encoder() -> JsValue {
         "String".to_string(),
         JsValue::Native(NativeHandle::BuiltinFn(Builtin::String)),
     );
-    let encode_fn = JsValue::Function(Arc::new(JsFunction {
-        name: Some("encode".to_string()),
-        params: Arc::new(parse_param_list_str("input = ''").unwrap_or_default()),
-        body: Arc::new(
-            parse_program("return Buffer.from(String(input), 'utf8');").unwrap_or_default(),
-        ),
+    let encode_fn = engine_function(
+        "encode",
+        "input = ''",
+        "return Buffer.from(String(input), 'utf8');",
         closure,
-        is_arrow: false,
-        is_async: false,
-        is_generator: false,
-        source: None,
-        bound_this: None,
-        bound_args: Vec::new(),
-        super_class: None,
-        prototype_obj: None,
-        props: Arc::new(OnceLock::new()),
-    }));
+    )
+    .into_value();
     let mut data = JsObjectData::new();
     data.insert("encoding".to_string(), JsValue::string("utf-8"));
     data.insert("encode".to_string(), encode_fn);
@@ -1368,24 +1363,13 @@ pub(super) fn construct_text_decoder(args: &[JsValue]) -> JsValue {
         JsValue::Native(NativeHandle::BufferNs),
     );
     let _ = EnvFrame::define(&closure, "__enc".to_string(), JsValue::string(enc.clone()));
-    let decode_fn = JsValue::Function(Arc::new(JsFunction {
-        name: Some("decode".to_string()),
-        params: Arc::new(parse_param_list_str("input").unwrap_or_default()),
-        body: Arc::new(
-            parse_program("if (!input) return ''; return Buffer.decode(input, __enc);")
-                .unwrap_or_default(),
-        ),
+    let decode_fn = engine_function(
+        "decode",
+        "input",
+        "if (!input) return ''; return Buffer.decode(input, __enc);",
         closure,
-        is_arrow: false,
-        is_async: false,
-        is_generator: false,
-        source: None,
-        bound_this: None,
-        bound_args: Vec::new(),
-        super_class: None,
-        prototype_obj: None,
-        props: Arc::new(OnceLock::new()),
-    }));
+    )
+    .into_value();
     let mut data = JsObjectData::new();
     data.insert("encoding".to_string(), JsValue::string(enc));
     data.insert("decode".to_string(), decode_fn);

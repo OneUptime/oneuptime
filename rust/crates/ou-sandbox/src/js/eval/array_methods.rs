@@ -370,45 +370,9 @@ impl Evaluator {
                 flatten_into(&mut out, &arr, max_depth, 0, &self.host)?;
                 Ok(JsValue::array(out))
             }
-            "entries" => {
-                let items: Vec<JsValue> = cell
-                    .snapshot()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| JsValue::array(vec![JsValue::Number(i as f64), v]))
-                    .collect();
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
-            "keys" => {
-                let items: Vec<JsValue> =
-                    (0..cell.len()).map(|i| JsValue::Number(i as f64)).collect();
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
-            "values" => {
-                let items = cell.snapshot();
-                Ok(JsValue::Native(NativeHandle::Generator(Arc::new(
-                    Mutex::new(GeneratorData {
-                        items,
-                        index: 0,
-                        return_value: JsValue::Undefined,
-                        done: false,
-                    }),
-                ))))
-            }
+            "entries" => Ok(ListIterator::over_array(cell, Part::Entries).into_value()),
+            "keys" => Ok(ListIterator::over_array(cell, Part::Keys).into_value()),
+            "values" => Ok(ListIterator::over_array(cell, Part::Values).into_value()),
             _ => Err(callee.not_a_function()),
         }
     }
@@ -779,9 +743,7 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
             if let JsValue::Object(cell) = &value {
                 if has_property_in_chain(cell, "toJSON") {
                     let to_json_fn = self.get_property_async(&value, "toJSON", depth + 1).await?;
@@ -880,9 +842,7 @@ impl Evaluator {
         depth: usize,
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
             let key_val = JsValue::string(key);
             let val = self.get_index_async(holder, &key_val, depth + 1).await?;
             match &val {
