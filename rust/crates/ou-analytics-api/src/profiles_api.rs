@@ -1327,6 +1327,149 @@ pub(crate) async fn profile_types_of(
     Ok(json!({ "profileTypes": types }))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ProfileValueUnit {
+    Nanoseconds,
+    Bytes,
+    Count,
+}
+
+fn profile_value_unit(raw_type: &str, declared_unit: Option<&str>) -> ProfileValueUnit {
+    match raw_type.trim().to_ascii_lowercase().as_str() {
+        "cpu" | "process_cpu" | "cpu_time" | "wall" | "delay" | "lock_time" | "mutex" | "block"
+        | "contention" => ProfileValueUnit::Nanoseconds,
+        "inuse_space" | "heap" | "space" | "alloc_space" | "alloc_size" => ProfileValueUnit::Bytes,
+        "samples" | "inuse_objects" | "objects" | "alloc_objects" | "alloc_samples"
+        | "contentions" | "lock_count" | "goroutine" | "goroutines" => ProfileValueUnit::Count,
+        _ => match declared_unit
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "nanoseconds" | "nanosecond" | "ns" => ProfileValueUnit::Nanoseconds,
+            "bytes" | "byte" => ProfileValueUnit::Bytes,
+            _ => ProfileValueUnit::Count,
+        },
+    }
+}
+
+fn unit_preference(unit: ProfileValueUnit) -> u8 {
+    match unit {
+        ProfileValueUnit::Nanoseconds => 0,
+        ProfileValueUnit::Bytes => 1,
+        ProfileValueUnit::Count => 2,
+    }
+}
+
+/// Exact port of Node's `narrowProfileTypesToOneUnit` (`ProfileTypes.ts:395-445`):
+/// narrows `types` to the single measurement unit with the most samples in `activity`
+/// (breaking ties Nanoseconds > Bytes > Count) so sample counts are never added to nanoseconds.
+pub(crate) fn narrow_profile_types_to_one_unit(
+    types: &[String],
+    activity: &[(String, Option<String>, u64)],
+) -> Vec<String> {
+    let wanted: HashSet<&str> = types.iter().map(String::as_str).collect();
+    let mut by_unit: HashMap<ProfileValueUnit, (Vec<String>, u64)> = HashMap::new();
+    for (raw_type, unit, sample_count) in activity {
+        let trimmed = raw_type.trim();
+        if !wanted.contains(trimmed) || *sample_count == 0 {
+            continue;
+        }
+        let u = profile_value_unit(trimmed, unit.as_deref());
+        let entry = by_unit.entry(u).or_insert_with(|| (Vec::new(), 0));
+        if !entry.0.iter().any(|t| t == trimmed) {
+            entry.0.push(trimmed.to_string());
+        }
+        entry.1 = entry.1.saturating_add(*sample_count);
+    }
+
+    let mut best: Option<(ProfileValueUnit, Vec<String>, u64)> = None;
+    for (unit, (mut group_types, samples)) in by_unit {
+        let better = match &best {
+            None => true,
+            Some((best_unit, _, best_samples)) => {
+                samples > *best_samples
+                    || (samples == *best_samples
+                        && unit_preference(unit) < unit_preference(*best_unit))
+            }
+        };
+        if better {
+            group_types.sort();
+            best = Some((unit, group_types, samples));
+        }
+    }
+
+    match best {
+        Some((_, narrowed, _)) => narrowed,
+        None => types.to_vec(),
+    }
+}
+
+fn extract_profile_attribute_filters(body: &Map<String, Value>) -> Vec<(String, String)> {
+    let Some(obj) = body.get("attributes").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut filters = Vec::new();
+    for (k, v) in obj {
+        let key = k.trim();
+        if key.is_empty() || validate_attribute_key(key).is_err() {
+            continue;
+        }
+        let val = match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => continue,
+        };
+        filters.push((key.to_string(), val));
+    }
+    filters
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_profile_monitor_where(
+    stmt: &mut Statement,
+    project_id: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    service_filter: &TelemetryServiceFilter,
+    entity_keys: &[String],
+    attr_filters: &[(String, String)],
+    singular_profile_type: Option<&str>,
+    profile_types: &[String],
+) {
+    stmt.push_sql(" WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND startTime >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    stmt.push_sql(" AND startTime <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+    stmt.push_sql(" AND retentionDate >= now()");
+    service_filter.append_to_statement(stmt, "primaryEntityId");
+    if !entity_keys.is_empty() {
+        stmt.push_sql(" AND hasAny(entityKeys, ");
+        stmt.push_text_array_param(entity_keys, ParamOptions::plain());
+        stmt.push_sql(")");
+    }
+    for (k, v) in attr_filters {
+        stmt.push_sql(" AND ");
+        stmt.append(&rows_with_attribute(k));
+        stmt.push_sql(" AND attributes[");
+        stmt.push_text_param(k, ParamOptions::plain());
+        stmt.push_sql("] = ");
+        stmt.push_text_param(v, ParamOptions::plain());
+    }
+    if let Some(search_pt) = singular_profile_type {
+        stmt.push_sql(" AND positionCaseInsensitiveUTF8(profileType, ");
+        stmt.push_text_param(search_pt, ParamOptions::plain());
+        stmt.push_sql(") > 0");
+    } else if !profile_types.is_empty() {
+        stmt.push_sql(" AND profileType IN ");
+        stmt.push_text_array_param(profile_types, ParamOptions::plain());
+    }
+}
+
 /// `POST /telemetry/profiles/monitor-preview`
 pub async fn profiles_monitor_preview(
     State(st): State<Arc<AnalyticsApiState>>,
@@ -1348,23 +1491,27 @@ pub async fn profiles_monitor_preview(
     let requested = extract_opt_string_vec(&body, "telemetryServiceIds")
         .or_else(|| extract_opt_string_vec(&body, "serviceIds"));
     let service_filter = scope.to_service_filter(requested.as_deref(), None);
-    let profile_types = extract_profile_types(&body);
-    let function_name = opt_non_empty_str(&body, "functionName");
+    let entity_keys = extract_opt_string_vec(&body, "entityKeys").unwrap_or_default();
+    let attr_filters = extract_profile_attribute_filters(&body);
+    let singular_profile_type = opt_non_empty_str(&body, "profileType");
+    let profile_types = extract_opt_string_vec(&body, "profileTypes").unwrap_or_default();
+    let function_name =
+        opt_non_empty_str(&body, "functionName").map(|s| s.chars().take(500).collect::<String>());
 
     let mut stmt = Statement::from_sql("SELECT count() AS profileCount FROM ");
     stmt.push_identifier(st.client.database());
-    stmt.push_sql(".ProfileItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.clone());
-    stmt.push_sql(" AND startTime >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    stmt.push_sql(" AND startTime <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    stmt.push_sql(" AND retentionDate >= now()");
-    service_filter.append_to_statement(&mut stmt, "primaryEntityId");
-    if !profile_types.is_empty() {
-        stmt.push_sql(" AND profileType IN ");
-        stmt.push_text_array_param(&profile_types, ParamOptions::plain());
-    }
+    stmt.push_sql(".ProfileItemV3");
+    append_profile_monitor_where(
+        &mut stmt,
+        &project_id,
+        start,
+        end,
+        &service_filter,
+        &entity_keys,
+        &attr_filters,
+        singular_profile_type.as_deref(),
+        &profile_types,
+    );
 
     let rows = st
         .client
@@ -1376,28 +1523,130 @@ pub async fn profiles_monitor_preview(
         .unwrap_or(0);
 
     let function_share = if let Some(ref fn_name) = function_name {
-        let (groups, window_total, window_sample_count, _) = fetch_hydrated_stack_groups(
-            &st,
-            &SampleQueryFilter {
-                project_id: &project_id,
-                service_filter: &service_filter,
-                profile_id: None,
-                trace_id: None,
-                span_ids: &[],
-                start: Some(start),
-                end: Some(end),
-                profile_types: &profile_types,
-            },
-        )
-        .await?;
-        let funcs = aggregate_functions(&groups);
-        let matched_val: u64 = funcs
-            .iter()
-            .filter(|f| f.function_name == *fn_name || f.function_name.contains(fn_name.as_str()))
-            .map(|f| f.total_value)
-            .sum();
-        let share_percent = if window_total > 0 {
-            (((matched_val as f64) / (window_total as f64)) * 10_000.0).round() / 100.0
+        // Narrow multi-type selections to one unit (`ProfileMonitorShare.ts:95-102`).
+        let share_profile_types = if !profile_types.is_empty() && singular_profile_type.is_none() {
+            let mut act_stmt = Statement::from_sql(
+                "SELECT profileType, any(unit) AS unit, sum(sampleCount) AS sampleCount FROM ",
+            );
+            act_stmt.push_identifier(st.client.database());
+            act_stmt.push_sql(".ProfileItemV3 WHERE projectId = ");
+            act_stmt.push_param(ChParamType::String, project_id.clone());
+            act_stmt.push_sql(" AND startTime >= ");
+            act_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+            act_stmt.push_sql(" AND startTime <= ");
+            act_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+            act_stmt.push_sql(" AND retentionDate >= now()");
+            service_filter.append_to_statement(&mut act_stmt, "primaryEntityId");
+            act_stmt.push_sql(" GROUP BY profileType");
+            let act_rows = st
+                .client
+                .query_statement_json_values(&act_stmt, &QuerySettings::interactive())
+                .await?;
+            let activity: Vec<(String, Option<String>, u64)> = act_rows
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|o| {
+                    let pt = o
+                        .get("profileType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let u = o
+                        .get("unit")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let sc = json_to_u64(o.get("sampleCount"));
+                    (pt, u, sc)
+                })
+                .collect();
+            narrow_profile_types_to_one_unit(&profile_types, &activity)
+        } else {
+            profile_types.clone()
+        };
+
+        // Build Node's exact `buildStackShareQuery` (`ProfileAggregationService.ts:2419-2439,2665-2725`):
+        // - counts each matching stack ONCE (`sumIf(value, arrayExists(...))`)
+        // - matches case-insensitively on full frame string (function name OR file path)
+        // - hydrates frameless samples via `ProfileStackV1` (`appendFramesMatch`)
+        // - scopes samples to the exact same `ProfileItemV3` query (`entityKeys`, `attributes`, narrowed types)
+        let slack_start = start - ChronoDuration::minutes(10);
+        let slack_end = end + ChronoDuration::minutes(10);
+        let mut around = Statement::from_sql(" WHERE projectId = ");
+        around.push_param(ChParamType::String, project_id.clone());
+        around.push_sql(" AND time >= ");
+        around.push_param(
+            ChParamType::DateTime,
+            format_clickhouse_datetime(slack_start),
+        );
+        around.push_sql(" AND time <= ");
+        around.push_param(ChParamType::DateTime, format_clickhouse_datetime(slack_end));
+        around.push_sql(" AND retentionDate >= now()");
+
+        let mut frames_filter =
+            Statement::from_sql("arrayExists(x -> positionCaseInsensitiveUTF8(x, ");
+        frames_filter.push_text_param(fn_name, ParamOptions::plain());
+        frames_filter.push_sql(") > 0, stacktrace)");
+
+        let mut share_stmt = Statement::from_sql("SELECT toFloat64(sumIf(value, (");
+        share_stmt.append(&frames_filter);
+        share_stmt.push_sql(
+            " OR (empty(stacktrace) AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ",
+        );
+        share_stmt.push_identifier(st.client.database());
+        share_stmt.push_sql(".ProfileStackV1 WHERE projectId = ");
+        share_stmt.push_param(ChParamType::String, project_id.clone());
+        share_stmt.push_sql(" AND stacktraceHash GLOBAL IN (SELECT stacktraceHash FROM ");
+        share_stmt.push_identifier(st.client.database());
+        share_stmt.push_sql(".ProfileSampleItemV3");
+        share_stmt.append(&around);
+        share_stmt.push_sql(" AND empty(stacktrace) GROUP BY stacktraceHash) AND ");
+        share_stmt.append(&frames_filter);
+        share_stmt.push_sql(
+            " GROUP BY stacktraceHash))))) AS matchedValue, \
+            toFloat64(sum(value)) AS windowTotal, \
+            count() AS windowSampleCount FROM ",
+        );
+        share_stmt.push_identifier(st.client.database());
+        share_stmt.push_sql(".ProfileSampleItemV3");
+        share_stmt.append(&around);
+        share_stmt.push_sql(" AND profileId GLOBAL IN (SELECT profileId FROM ");
+        share_stmt.push_identifier(st.client.database());
+        share_stmt.push_sql(".ProfileItemV3");
+        append_profile_monitor_where(
+            &mut share_stmt,
+            &project_id,
+            start,
+            end,
+            &service_filter,
+            &entity_keys,
+            &attr_filters,
+            singular_profile_type.as_deref(),
+            &share_profile_types,
+        );
+        share_stmt.push_sql(")");
+
+        let share_rows = st
+            .client
+            .query_statement_json_values(&share_stmt, &QuerySettings::interactive())
+            .await?;
+        let row = share_rows.first().and_then(Value::as_object);
+        let read_f64 = |key: &str| -> f64 {
+            row.and_then(|o| o.get(key))
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                })
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0)
+        };
+        let matched_val = read_f64("matchedValue");
+        let window_total = read_f64("windowTotal");
+        let window_sample_count = row
+            .map(|o| json_to_u64(o.get("windowSampleCount")))
+            .unwrap_or(0);
+        let share_percent = if window_total > 0.0 {
+            (((matched_val / window_total) * 10_000.0).round() / 100.0).clamp(0.0, 100.0)
         } else {
             0.0
         };
