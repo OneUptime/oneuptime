@@ -231,11 +231,11 @@ impl ModelHooks for ScheduleHooks {
 
     /// Detects `timezone` changes before update so `on_update_success` can move every saved
     /// layer's wall-clock times (`startsAt`, `handOffTime`, `restrictionTimes`) cleanly into
-    /// the new timezone (`#14417` Finding 5).
+    /// the new timezone (`#14417` Finding 5, `A4-T2-09`).
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let Some(new_tz_str) = update_by
             .data
@@ -253,20 +253,11 @@ impl ModelHooks for ScheduleHooks {
         let select = object([("_id", json!(true)), ("timezone", json!(true))]);
         let existing = ctx
             .service
-            .find_by(
-                ctx.table,
-                update_by.query.clone(),
-                Some(&select),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &InteractionProps::root(),
-                false,
-            )
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
 
         let mut entries: Vec<(Uuid, Tz, Tz)> = Vec::new();
-        for row in existing.rows {
+        for row in existing {
             let Some(id_str) = row.get("_id").and_then(read_id) else {
                 continue;
             };
@@ -297,8 +288,11 @@ impl ModelHooks for ScheduleHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
         let Some(carried) = on_update
             .carry_forward
             .get::<ScheduleTimezoneChangeCarryForward>()
@@ -316,6 +310,9 @@ impl ModelHooks for ScheduleHooks {
         ]);
 
         for (sched_uuid, old_tz, new_tz) in carried.entries {
+            if !updated_ids.contains(&sched_uuid) {
+                continue;
+            }
             let layers = ctx
                 .service
                 .find_by(
@@ -520,7 +517,7 @@ pub(super) const MAX_HOLIDAY_CALENDARS_PER_PROJECT: u64 = 50;
 
 #[derive(Debug, Clone)]
 pub(super) struct HolidayCalendarLinkChangeCarryForward {
-    pub(super) calendar_ids: Vec<Uuid>,
+    pub(super) link_changed: bool,
 }
 
 pub(super) struct HolidayCalendarHooks {
@@ -579,9 +576,17 @@ impl ModelHooks for HolidayCalendarHooks {
 
     async fn on_before_update(
         &self,
-        ctx: HookContext<'_>,
+        _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        if let Some(name) = update_by
+            .data
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+        {
+            update_by.data.insert("name".to_string(), json!(name));
+        }
         if !update_by.data.contains_key("calendarUrl") {
             return Ok(OnUpdate::new(update_by));
         }
@@ -593,6 +598,8 @@ impl ModelHooks for HolidayCalendarHooks {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
+        // Derived/computed columns (`update: []`) are staged in `server_set_columns` so RBAC
+        // checks only the caller's payload and non-root calendar edits succeed (`A4-T2-01`).
         if let Some(raw_url) = maybe_url {
             let (normalized, host) = normalize_external_calendar_link(&raw_url)
                 .map_err(|e| DbError::BadData(e.to_string()))?;
@@ -600,18 +607,24 @@ impl ModelHooks for HolidayCalendarHooks {
                 .data
                 .insert("calendarUrl".to_string(), json!(normalized));
             update_by
-                .data
+                .server_set_columns
                 .insert("calendarHost".to_string(), json!(host));
             update_by
-                .data
+                .server_set_columns
+                .insert("lastReadAt".to_string(), Value::Null);
+            update_by
+                .server_set_columns
+                .insert("lastReadAttemptAt".to_string(), Value::Null);
+            update_by
+                .server_set_columns
                 .insert("lastReadError".to_string(), Value::Null);
             update_by
-                .data
+                .server_set_columns
                 .insert("lastReadHttpStatus".to_string(), Value::Null);
             update_by
-                .data
+                .server_set_columns
                 .insert("contentDigest".to_string(), Value::Null);
-            update_by.data.insert(
+            update_by.server_set_columns.insert(
                 "nextReadAt".to_string(),
                 json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
             );
@@ -620,46 +633,31 @@ impl ModelHooks for HolidayCalendarHooks {
                 .data
                 .insert("calendarUrl".to_string(), Value::Null);
             update_by
-                .data
+                .server_set_columns
                 .insert("calendarHost".to_string(), Value::Null);
-            update_by.data.insert("lastReadAt".to_string(), Value::Null);
             update_by
-                .data
+                .server_set_columns
+                .insert("lastReadAt".to_string(), Value::Null);
+            update_by
+                .server_set_columns
                 .insert("lastReadAttemptAt".to_string(), Value::Null);
             update_by
-                .data
+                .server_set_columns
                 .insert("lastReadError".to_string(), Value::Null);
             update_by
-                .data
+                .server_set_columns
                 .insert("lastReadHttpStatus".to_string(), Value::Null);
             update_by
-                .data
+                .server_set_columns
                 .insert("contentDigest".to_string(), Value::Null);
-            update_by.data.insert("nextReadAt".to_string(), Value::Null);
+            update_by
+                .server_set_columns
+                .insert("nextReadAt".to_string(), Value::Null);
         }
 
-        let matched = ctx
-            .service
-            .find_by(
-                ctx.table,
-                update_by.query.clone(),
-                Some(&object([("_id", json!(true))])),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?;
-        let calendar_ids: Vec<Uuid> = matched
-            .rows
-            .iter()
-            .filter_map(|r| r.get("_id").and_then(read_id))
-            .filter_map(|s| Uuid::parse_str(&s).ok())
-            .collect();
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(HolidayCalendarLinkChangeCarryForward { calendar_ids }),
+            CarryForward::new(HolidayCalendarLinkChangeCarryForward { link_changed: true }),
         ))
     }
 
@@ -667,17 +665,21 @@ impl ModelHooks for HolidayCalendarHooks {
         &self,
         _ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
         let Some(carried) = on_update
             .carry_forward
             .get::<HolidayCalendarLinkChangeCarryForward>()
-            .cloned()
+            .filter(|c| c.link_changed)
         else {
             return Ok(());
         };
+        let _ = carried;
         if let Some(ref pool) = self.postgres {
-            for cal_id in carried.calendar_ids {
+            for &cal_id in updated_ids {
                 // Only clear calendar-link-imported holidays; NEVER touch hand-typed ones!
                 if let Err(err) = sqlx::query(
                     r#"DELETE FROM "Holiday"
@@ -754,7 +756,7 @@ impl HolidayHooks {
 
 #[derive(Debug, Clone)]
 pub(super) struct HolidayCalendarIdsCarryForward {
-    pub(super) calendar_ids: Vec<Uuid>,
+    pub(super) entries: Vec<(Uuid, Uuid)>,
 }
 
 #[async_trait]
@@ -823,30 +825,22 @@ impl ModelHooks for HolidayHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        let select = object([
+            ("_id", json!(true)),
+            ("holidayCalendarId", json!(true)),
+            ("startsOn", json!(true)),
+            ("endsOn", json!(true)),
+            ("isFromCalendarLink", json!(true)),
+        ]);
         let rows = ctx
             .service
-            .find_by(
-                ctx.table,
-                update_by.query.clone(),
-                Some(&object([
-                    ("_id", json!(true)),
-                    ("holidayCalendarId", json!(true)),
-                    ("startsOn", json!(true)),
-                    ("endsOn", json!(true)),
-                    ("isFromCalendarLink", json!(true)),
-                ])),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &InteractionProps::root(),
-                false,
-            )
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
 
-        let mut calendar_ids = Vec::new();
-        for row in &rows.rows {
+        let mut entries = Vec::new();
+        for row in &rows {
             if !update_by.props.is_root && row.get("isFromCalendarLink") == Some(&Value::Bool(true))
             {
                 return refuse(
@@ -868,17 +862,20 @@ impl ModelHooks for HolidayHooks {
             if update_by.data.contains_key("startsOn") || update_by.data.contains_key("endsOn") {
                 validate_holiday_dates(starts, ends)?;
             }
-            if let Some(cid) = row
-                .get("holidayCalendarId")
-                .and_then(read_id)
-                .and_then(|s| Uuid::parse_str(&s).ok())
-            {
-                calendar_ids.push(cid);
+            if let (Some(row_id), Some(cid)) = (
+                row.get("_id")
+                    .and_then(read_id)
+                    .and_then(|s| Uuid::parse_str(&s).ok()),
+                row.get("holidayCalendarId")
+                    .and_then(read_id)
+                    .and_then(|s| Uuid::parse_str(&s).ok()),
+            ) {
+                entries.push((row_id, cid));
             }
         }
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(HolidayCalendarIdsCarryForward { calendar_ids }),
+            CarryForward::new(HolidayCalendarIdsCarryForward { entries }),
         ))
     }
 
@@ -886,13 +883,22 @@ impl ModelHooks for HolidayHooks {
         &self,
         _ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
         if let Some(carried) = on_update
             .carry_forward
             .get::<HolidayCalendarIdsCarryForward>()
         {
-            self.notify_schedules(&carried.calendar_ids).await;
+            let calendar_ids: Vec<Uuid> = carried
+                .entries
+                .iter()
+                .filter(|(row_id, _)| updated_ids.contains(row_id))
+                .map(|(_, cid)| *cid)
+                .collect();
+            self.notify_schedules(&calendar_ids).await;
         }
         Ok(())
     }
@@ -900,44 +906,39 @@ impl ModelHooks for HolidayHooks {
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
+        let select = object([
+            ("_id", json!(true)),
+            ("holidayCalendarId", json!(true)),
+            ("isFromCalendarLink", json!(true)),
+        ]);
         let rows = ctx
             .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&object([
-                    ("_id", json!(true)),
-                    ("holidayCalendarId", json!(true)),
-                    ("isFromCalendarLink", json!(true)),
-                ])),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &InteractionProps::root(),
-                false,
-            )
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        let mut calendar_ids = Vec::new();
-        for row in &rows.rows {
+        let mut entries = Vec::new();
+        for row in &rows {
             if !delete_by.props.is_root && row.get("isFromCalendarLink") == Some(&Value::Bool(true))
             {
                 return refuse(
                     "Holidays synced from a calendar link cannot be deleted directly. Remove the calendar link or update the linked calendar instead.",
                 );
             }
-            if let Some(cid) = row
-                .get("holidayCalendarId")
-                .and_then(read_id)
-                .and_then(|s| Uuid::parse_str(&s).ok())
-            {
-                calendar_ids.push(cid);
+            if let (Some(row_id), Some(cid)) = (
+                row.get("_id")
+                    .and_then(read_id)
+                    .and_then(|s| Uuid::parse_str(&s).ok()),
+                row.get("holidayCalendarId")
+                    .and_then(read_id)
+                    .and_then(|s| Uuid::parse_str(&s).ok()),
+            ) {
+                entries.push((row_id, cid));
             }
         }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(HolidayCalendarIdsCarryForward { calendar_ids }),
+            CarryForward::new(HolidayCalendarIdsCarryForward { entries }),
         ))
     }
 
@@ -945,13 +946,22 @@ impl ModelHooks for HolidayHooks {
         &self,
         _ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
         if let Some(carried) = on_delete
             .carry_forward
             .get::<HolidayCalendarIdsCarryForward>()
         {
-            self.notify_schedules(&carried.calendar_ids).await;
+            let calendar_ids: Vec<Uuid> = carried
+                .entries
+                .iter()
+                .filter(|(row_id, _)| deleted_ids.contains(row_id))
+                .map(|(_, cid)| *cid)
+                .collect();
+            self.notify_schedules(&calendar_ids).await;
         }
         Ok(())
     }
@@ -968,16 +978,58 @@ pub(super) struct DeletedTargetsCarryForward {
     pub(super) rows: Vec<PgRow>,
 }
 
-/// The hooks of an escalation rule's people, teams or schedules: their on-call time logs, and
+/// The hooks of an escalation rule's people, teams or schedules: their on-call time logs,
+/// schedule roster & `shiftConfigVersion` refresh, `OnDutyPoliciesCache` invalidation, and
 /// what their policy's feed and channels are told of them ([`rule_entries`]).
 pub(super) struct EscalationRuleTargetHooks {
     pub(super) kind: RuleTargetKind,
     pub(super) postgres: Option<PgPool>,
     /// What the policy's feed is written, and its channels told, with.
     pub(super) feeds: RecordFeeds,
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) teller: ScheduleChangeTellerRelay,
+    pub(super) dashboard_url: DashboardUrl,
+    pub(super) encryption_secret: String,
+    pub(super) previous_encryption_secret: Option<String>,
 }
 
 impl EscalationRuleTargetHooks {
+    /// Refreshes the attached/detached schedule's persisted roster (re-resolving policy-scoped
+    /// overrides via `single_attached_policy_id`) and bumps `shiftConfigVersion` (`A4-T2-08`).
+    pub(super) async fn refresh_schedule_on_attachment_change(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        schedule_id: Uuid,
+    ) {
+        let store = PgOnCallStore::new(
+            pool.clone(),
+            self.encryption_secret.clone(),
+            self.previous_encryption_secret.clone(),
+        );
+        let now = Utc::now();
+        if let Some(teller) = self.teller.get() {
+            teller
+                .tell(
+                    &store,
+                    self.dashboard_url.as_str(),
+                    project_id,
+                    schedule_id,
+                    &[],
+                    now,
+                )
+                .await;
+        } else if let Err(err) =
+            refresh_schedule_roster_and_bump_shift_config(pool, &store, schedule_id, now).await
+        {
+            error!(
+                schedule_id = %schedule_id,
+                project_id = %project_id,
+                error = %err,
+                "Failed refreshing schedule roster and shiftConfigVersion after escalation rule attachment change"
+            );
+        }
+    }
     /// A row of the table, read as OneUptime with what its policy is told of it.
     pub(super) async fn read_target(&self, ctx: HookContext<'_>, id: &str) -> Option<RuleTarget> {
         let found = ctx
@@ -1074,6 +1126,12 @@ impl EscalationRuleTargetHooks {
                 let Some(uid) = active_user else {
                     return true;
                 };
+                // A schedule row with `pageNextInRotation = true` pages the backup person, not
+                // whoever is currently on call: never open an on-call time log for them
+                // (`OnCallDutyPolicyEscalationRuleScheduleService.ts:323`, `A4-T2-08`).
+                if created.get("pageNextInRotation") == Some(&Value::Bool(true)) {
+                    return false;
+                }
                 open_policy_time_log_if_needed(
                     pool,
                     proj_id,
@@ -1096,6 +1154,11 @@ impl EscalationRuleTargetHooks {
         row: &PgRow,
         (proj_id, policy_id, rule_id): (Uuid, Uuid, Uuid),
     ) {
+        if kind == RuleTargetKind::Schedule
+            && row.get("pageNextInRotation") == Some(&Value::Bool(true))
+        {
+            return;
+        }
         let (column, _) = kind.columns();
         let Some(target_id) = row
             .get(column)
@@ -1111,6 +1174,8 @@ impl EscalationRuleTargetHooks {
                    WHERE "projectId" = $1
                      AND "onCallDutyPolicyId" = $2
                      AND "onCallDutyPolicyEscalationRuleId" = $3
+                     AND "teamId" IS NULL
+                     AND "onCallDutyPolicyScheduleId" IS NULL
                      AND "userId" = $4
                      AND "endsAt" IS NULL
                      AND "deletedAt" IS NULL"#,
@@ -1123,6 +1188,7 @@ impl EscalationRuleTargetHooks {
                      AND "onCallDutyPolicyId" = $2
                      AND "onCallDutyPolicyEscalationRuleId" = $3
                      AND "teamId" = $4
+                     AND "onCallDutyPolicyScheduleId" IS NULL
                      AND "endsAt" IS NULL
                      AND "deletedAt" IS NULL"#,
                 "team",
@@ -1134,6 +1200,7 @@ impl EscalationRuleTargetHooks {
                      AND "onCallDutyPolicyId" = $2
                      AND "onCallDutyPolicyEscalationRuleId" = $3
                      AND "onCallDutyPolicyScheduleId" = $4
+                     AND "teamId" IS NULL
                      AND "endsAt" IS NULL
                      AND "deletedAt" IS NULL"#,
                 "schedule",
@@ -1177,6 +1244,19 @@ impl ModelHooks for EscalationRuleTargetHooks {
         let Some(rule) = rule_of_row(&created) else {
             return Ok(created);
         };
+        if let Some(pool) = &self.postgres {
+            if self.kind == RuleTargetKind::Schedule {
+                if let Some(sched_id) = created
+                    .get("onCallDutyPolicyScheduleId")
+                    .and_then(read_id)
+                    .and_then(|s| Uuid::parse_str(&s).ok())
+                {
+                    self.refresh_schedule_on_attachment_change(pool, rule.0, sched_id)
+                        .await;
+                }
+            }
+        }
+        invalidate_on_duty_policies_projects(self.cache.as_ref(), &[rule.0.to_string()]).await;
         let is_nobody_on_call = match &self.postgres {
             Some(pool) => self.open_time_logs(pool, &created, rule).await,
             None => false,
@@ -1207,22 +1287,13 @@ impl ModelHooks for EscalationRuleTargetHooks {
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
+        let select = rule_entries::select(self.kind, ctx.table);
         let rows = ctx
             .service
-            .find_by(
-                ctx.table,
-                delete_by.query.clone(),
-                Some(&rule_entries::select(self.kind, ctx.table)),
-                None,
-                0,
-                LIMIT_PER_PROJECT,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?
-            .rows;
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(DeletedTargetsCarryForward { rows }),
@@ -1233,8 +1304,11 @@ impl ModelHooks for EscalationRuleTargetHooks {
         &self,
         ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
         let Some(carried) = on_delete
             .carry_forward
             .get::<DeletedTargetsCarryForward>()
@@ -1243,12 +1317,34 @@ impl ModelHooks for EscalationRuleTargetHooks {
             return Ok(());
         };
         let author = on_delete.delete_by.props.user_id.clone();
+        let mut invalidated_projects: Vec<String> = Vec::new();
         for row in &carried.rows {
+            let Some(row_id) = row
+                .get("_id")
+                .and_then(read_id)
+                .and_then(|s| Uuid::parse_str(&s).ok())
+            else {
+                continue;
+            };
+            if !deleted_ids.contains(&row_id) {
+                continue;
+            }
             let Some(rule) = rule_of_row(row) else {
                 continue;
             };
+            invalidated_projects.push(rule.0.to_string());
             if let Some(pool) = &self.postgres {
                 Self::close_time_logs(pool, self.kind, row, rule).await;
+                if self.kind == RuleTargetKind::Schedule {
+                    if let Some(sched_id) = row
+                        .get("onCallDutyPolicyScheduleId")
+                        .and_then(read_id)
+                        .and_then(|s| Uuid::parse_str(&s).ok())
+                    {
+                        self.refresh_schedule_on_attachment_change(pool, rule.0, sched_id)
+                            .await;
+                    }
+                }
             }
             if let Some(target) = RuleTarget::of(self.kind, row) {
                 rule_entries::tell(
@@ -1261,6 +1357,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
                 .await;
             }
         }
+        invalidate_on_duty_policies_projects(self.cache.as_ref(), &invalidated_projects).await;
         Ok(())
     }
 }
@@ -1274,18 +1371,27 @@ pub(super) async fn open_policy_time_log_if_needed(
     schedule_id: Option<Uuid>,
     user_id: Uuid,
 ) {
+    // Scope explicitly on `(onCallDutyPolicyEscalationRuleId, teamId, onCallDutyPolicyScheduleId)`
+    // using `IS NOT DISTINCT FROM` so direct-user, team, and schedule logs never dedup across
+    // distinct contexts (Node `OnCallDutyPolicyTimeLogService.ts:51-75`, `A4-T2-08`).
     let exists: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM "OnCallDutyPolicyTimeLog"
                WHERE "projectId" = $1
                  AND "onCallDutyPolicyId" = $2
-                 AND "userId" = $3
+                 AND "onCallDutyPolicyEscalationRuleId" IS NOT DISTINCT FROM $3
+                 AND "teamId" IS NOT DISTINCT FROM $4
+                 AND "onCallDutyPolicyScheduleId" IS NOT DISTINCT FROM $5
+                 AND "userId" = $6
                  AND "endsAt" IS NULL
                  AND "deletedAt" IS NULL
            )"#,
     )
     .bind(project_id)
     .bind(policy_id)
+    .bind(rule_id)
+    .bind(team_id)
+    .bind(schedule_id)
     .bind(user_id)
     .fetch_one(pool)
     .await

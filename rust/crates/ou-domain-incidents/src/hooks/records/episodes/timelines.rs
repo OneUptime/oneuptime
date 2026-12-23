@@ -315,13 +315,14 @@ impl ModelHooks for EpisodeTimelineHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        timeline_on_delete_success(
+        let _ = timeline_on_delete_success(
             ctx,
             on_delete,
             deleted_ids,
             self.episode.names().delete_spec(),
         )
-        .await
+        .await?;
+        Ok(())
     }
 }
 
@@ -341,9 +342,11 @@ pub(in crate::hooks::records) struct TimelineDeleteSpec {
 }
 
 /// What a state timeline row's delete carries from `on_before_delete` to `on_delete_success`:
-/// the parent record it belonged to and any preceding row whose `endsAt` must be re-stitched.
+/// the parent record it belonged to, its project, and any preceding row whose `endsAt` must be
+/// re-stitched.
 #[derive(Debug)]
 pub(in crate::hooks::records) struct TimelineDeleteCarry {
+    project_id: String,
     record_id: String,
     before_id: Option<Uuid>,
     before_ends_at: Option<Value>,
@@ -360,7 +363,7 @@ pub(in crate::hooks::records) async fn timeline_on_before_delete(
         return Ok(OnDelete::new(delete_by));
     }
 
-    let select = columns(&["_id", spec.record_column, "startsAt", "endsAt"]);
+    let select = columns(&["_id", "projectId", spec.record_column, "startsAt", "endsAt"]);
     let to_be_deleted = ctx
         .service
         .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
@@ -374,6 +377,7 @@ pub(in crate::hooks::records) async fn timeline_on_before_delete(
         return Ok(OnDelete::new(delete_by));
     };
 
+    let project_id = id_of(&row, "projectId");
     let record_id = id_of(&row, spec.record_column);
     if record_id.is_empty() {
         return Ok(OnDelete::new(delete_by));
@@ -455,6 +459,7 @@ pub(in crate::hooks::records) async fn timeline_on_before_delete(
     Ok(OnDelete::with_carry_forward(
         delete_by,
         CarryForward::new(TimelineDeleteCarry {
+            project_id,
             record_id,
             before_id,
             before_ends_at,
@@ -467,12 +472,12 @@ pub(in crate::hooks::records) async fn timeline_on_delete_success(
     on_delete: &mut OnDelete,
     deleted_ids: &[Uuid],
     spec: TimelineDeleteSpec,
-) -> Result<(), DbError> {
+) -> Result<Option<(String, String)>, DbError> {
     if deleted_ids.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(carry) = on_delete.carry_forward.take::<TimelineDeleteCarry>() else {
-        return Ok(());
+        return Ok(None);
     };
 
     if let (Some(before_id), Some(new_ends_at)) = (carry.before_id, carry.before_ends_at) {
@@ -547,7 +552,7 @@ pub(in crate::hooks::records) async fn timeline_on_delete_success(
         }
     }
 
-    Ok(())
+    Ok(Some((carry.project_id, carry.record_id)))
 }
 
 pub(in crate::hooks::records) const SCHEDULED_MAINTENANCE_DELETE_SPEC: TimelineDeleteSpec =

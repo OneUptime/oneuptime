@@ -12,6 +12,15 @@ pub(super) struct TimelineHooks {
     pub(super) project_llm: ou_ai::ProjectLlmRelay,
     pub(super) feeds: RecordFeeds,
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) analytics: Arc<dyn MeasurementAndAnalyticsSink>,
+}
+
+/// Carried from `on_before_update` to `on_update_success` on state timeline tables so
+/// measurement recomputation & cache invalidation run strictly for updated rows (`A4-T2-04`).
+#[derive(Debug)]
+struct TimelineUpdatedRows {
+    /// `(timeline_row_id, project_id, parent_record_id)`
+    rows: Vec<(Uuid, String, String)>,
 }
 
 /// What a timeline row's create carries from before its write to after: the rows either side
@@ -364,7 +373,95 @@ impl ModelHooks for TimelineHooks {
                 .start_video_calls_for_record(&ws_record_for_calls)
                 .await;
         }
+        // When `!had_before` no neighbour row was updated, so emit the initial measurement &
+        // analytics refresh here; when `had_before` is true, the neighbour update triggers
+        // `on_update_success` which emits the refresh once (matching Node `if (!movedANeighbour)`).
+        if !had_before {
+            if let (Ok(proj_uuid), Ok(rec_uuid)) =
+                (Uuid::parse_str(&proj_id_str), Uuid::parse_str(&rec_id_str))
+            {
+                let measured_kind = match self.record {
+                    Record::Incident => MeasuredRecordKind::Incident,
+                    Record::Alert => MeasuredRecordKind::Alert,
+                };
+                self.analytics
+                    .refresh_measurements_and_metrics(
+                        ctx.service,
+                        measured_kind,
+                        proj_uuid,
+                        &[rec_uuid],
+                    )
+                    .await;
+            }
+        }
         Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let names = self.record.names();
+        let select = columns(&["_id", "projectId", names.record_column]);
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let rows = matched
+            .iter()
+            .filter_map(|row| {
+                let row_id = Uuid::parse_str(&id_of(row, "_id")).ok()?;
+                Some((
+                    row_id,
+                    id_of(row, "projectId"),
+                    id_of(row, names.record_column),
+                ))
+            })
+            .collect();
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(TimelineUpdatedRows { rows }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carried) = on_update.carry_forward.take::<TimelineUpdatedRows>() else {
+            return Ok(());
+        };
+        let measured_kind = match self.record {
+            Record::Incident => MeasuredRecordKind::Incident,
+            Record::Alert => MeasuredRecordKind::Alert,
+        };
+        let mut by_project: std::collections::HashMap<Uuid, Vec<Uuid>> =
+            std::collections::HashMap::new();
+        for (row_id, project_id, record_id) in carried.rows {
+            if !updated_ids.contains(&row_id) {
+                continue;
+            }
+            if let (Ok(proj_uuid), Ok(rec_uuid)) =
+                (Uuid::parse_str(&project_id), Uuid::parse_str(&record_id))
+            {
+                let entry = by_project.entry(proj_uuid).or_default();
+                if !entry.contains(&rec_uuid) {
+                    entry.push(rec_uuid);
+                }
+            }
+        }
+        for (proj_uuid, rec_ids) in by_project {
+            self.analytics
+                .refresh_measurements_and_metrics(ctx.service, measured_kind, proj_uuid, &rec_ids)
+                .await;
+        }
+        Ok(())
     }
 
     async fn on_before_delete(
@@ -397,7 +494,7 @@ impl ModelHooks for TimelineHooks {
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let names = self.record.names();
-        timeline_on_delete_success(
+        let deleted = timeline_on_delete_success(
             ctx,
             on_delete,
             deleted_ids,
@@ -412,7 +509,26 @@ impl ModelHooks for TimelineHooks {
                 updates_resolved_at: false,
             },
         )
-        .await
+        .await?;
+        if let Some((project_id, record_id)) = deleted {
+            if let (Ok(proj_uuid), Ok(rec_uuid)) =
+                (Uuid::parse_str(&project_id), Uuid::parse_str(&record_id))
+            {
+                let measured_kind = match self.record {
+                    Record::Incident => MeasuredRecordKind::Incident,
+                    Record::Alert => MeasuredRecordKind::Alert,
+                };
+                self.analytics
+                    .refresh_measurements_and_metrics(
+                        ctx.service,
+                        measured_kind,
+                        proj_uuid,
+                        &[rec_uuid],
+                    )
+                    .await;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -421,10 +537,11 @@ impl ModelHooks for TimelineHooks {
 /// stitches neighbor `endsAt`/`startsAt`, keeps `ScheduledMaintenance.currentScheduledMaintenanceStateId`
 /// synchronized on create and delete, pauses/resumes monitors, clears before-event reminders,
 /// refreshes unresolved reminders, and refuses deleting the sole remaining state row.
-#[derive(Debug, Default)]
 pub(super) struct ScheduledMaintenanceStateTimelineHooks {
     pub(super) postgres: Option<PgPool>,
     pub(super) feeds: RecordFeeds,
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) analytics: Arc<dyn MeasurementAndAnalyticsSink>,
 }
 
 #[async_trait]
@@ -569,6 +686,13 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
         let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
 
+        let had_before = matches!(
+            &held,
+            Some(TimelineCreate {
+                before: Some(_),
+                ..
+            })
+        );
         if let Some(TimelineCreate {
             before: Some(before),
             after,
@@ -598,6 +722,13 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             ctx.service
                 .update_one_by(table("ScheduledMaintenance")?, record, state, &props)
                 .await?;
+        }
+        if !project_id.is_empty() {
+            invalidate_maintenance_suppression_projects(
+                self.cache.as_ref(),
+                &[project_id.as_str()],
+            )
+            .await;
         }
 
         let side_effects = if let Some(carried) = held {
@@ -655,8 +786,95 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             members_moved: 0,
         };
         self.feeds.tell_state_changed(ctx.service, change).await;
+        if !had_before {
+            if let (Ok(proj_uuid), Ok(ev_uuid)) =
+                (Uuid::parse_str(&project_id), Uuid::parse_str(&maint_id))
+            {
+                self.analytics
+                    .refresh_measurements_and_metrics(
+                        ctx.service,
+                        MeasuredRecordKind::ScheduledMaintenance,
+                        proj_uuid,
+                        &[ev_uuid],
+                    )
+                    .await;
+            }
+        }
 
         Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let select = columns(&["_id", "projectId", "scheduledMaintenanceId"]);
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let rows = matched
+            .iter()
+            .filter_map(|row| {
+                let row_id = Uuid::parse_str(&id_of(row, "_id")).ok()?;
+                Some((
+                    row_id,
+                    id_of(row, "projectId"),
+                    id_of(row, "scheduledMaintenanceId"),
+                ))
+            })
+            .collect();
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(TimelineUpdatedRows { rows }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carried) = on_update.carry_forward.take::<TimelineUpdatedRows>() else {
+            return Ok(());
+        };
+        let mut by_project: std::collections::HashMap<Uuid, Vec<Uuid>> =
+            std::collections::HashMap::new();
+        let mut invalidated_projects: Vec<String> = Vec::new();
+        for (row_id, project_id, event_id) in carried.rows {
+            if !updated_ids.contains(&row_id) {
+                continue;
+            }
+            if !project_id.is_empty() {
+                invalidated_projects.push(project_id.clone());
+            }
+            if let (Ok(proj_uuid), Ok(ev_uuid)) =
+                (Uuid::parse_str(&project_id), Uuid::parse_str(&event_id))
+            {
+                let entry = by_project.entry(proj_uuid).or_default();
+                if !entry.contains(&ev_uuid) {
+                    entry.push(ev_uuid);
+                }
+            }
+        }
+        invalidate_maintenance_suppression_projects(self.cache.as_ref(), &invalidated_projects)
+            .await;
+        for (proj_uuid, ev_ids) in by_project {
+            self.analytics
+                .refresh_measurements_and_metrics(
+                    ctx.service,
+                    MeasuredRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    &ev_ids,
+                )
+                .await;
+        }
+        Ok(())
     }
 
     async fn on_before_delete(
@@ -673,12 +891,37 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        timeline_on_delete_success(
+        let deleted = timeline_on_delete_success(
             ctx,
             on_delete,
             deleted_ids,
             SCHEDULED_MAINTENANCE_DELETE_SPEC,
         )
-        .await
+        .await?;
+        if let Some((project_id, event_id)) = deleted {
+            if !project_id.is_empty() {
+                invalidate_maintenance_suppression_projects(
+                    self.cache.as_ref(),
+                    &[project_id.as_str()],
+                )
+                .await;
+            }
+            if let (Ok(proj_uuid), Ok(ev_uuid)) =
+                (Uuid::parse_str(&project_id), Uuid::parse_str(&event_id))
+            {
+                if let Some(pool) = self.postgres.as_ref() {
+                    request_network_site_rollups_for_event(pool, proj_uuid, ev_uuid).await;
+                }
+                self.analytics
+                    .refresh_measurements_and_metrics(
+                        ctx.service,
+                        MeasuredRecordKind::ScheduledMaintenance,
+                        proj_uuid,
+                        &[ev_uuid],
+                    )
+                    .await;
+            }
+        }
+        Ok(())
     }
 }

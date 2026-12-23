@@ -46,7 +46,7 @@ use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_delivery_ledger::{CustomChannelIdentity, DeliveryChannel};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::{ssrf_policy_from_webhook_env, CustomChannelConfig};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail,
@@ -1442,6 +1442,7 @@ pub(crate) struct DispatchTargetMethod {
     pub(crate) extra: Option<String>,
     pub(crate) device_name: Option<String>,
     pub(crate) custom_channel_name: Option<String>,
+    pub(crate) custom_channel: Option<CustomChannelConfig>,
     pub(crate) secret: Option<String>,
     pub(crate) is_critical: bool,
     pub(crate) critical_sound: Option<String>,

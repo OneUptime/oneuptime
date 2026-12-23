@@ -62,7 +62,7 @@ fn unread(error: DomainError) -> DbError {
     DbError::Database(error.to_string())
 }
 
-/// What an update writes of the monitors its record holds.
+/// What an update writes of the monitors/sites its record holds.
 fn edit_of(update_by: &UpdateBy) -> MonitorEdit {
     let data = &update_by.data;
     MonitorEdit {
@@ -71,6 +71,11 @@ fn edit_of(update_by: &UpdateBy) -> MonitorEdit {
                 .list_changes
                 .as_ref()
                 .is_some_and(|lists| lists.contains_key("monitors")),
+        network_sites: data.contains_key("networkSites")
+            || update_by
+                .list_changes
+                .as_ref()
+                .is_some_and(|lists| lists.contains_key("networkSites")),
         status: is_present(data, &MONITOR_STATUS_KEYS),
         pause: data.contains_key("pauseMonitoring"),
     }
@@ -178,7 +183,7 @@ impl ModelHooks for EventEditHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let edit = edit_of(&update_by);
-        if !edit.monitors && !edit.status {
+        if !edit.monitors && !edit.network_sites && !edit.status {
             return Ok(OnUpdate::new(update_by));
         }
         let status = read_consistent(&update_by.data, &MONITOR_STATUS_KEYS, "Monitor Status")?

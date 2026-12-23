@@ -6,9 +6,13 @@ use super::{
     LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry, GLOBAL_CONFIG_ID,
 };
 use crate::call_keypad::{sign_keypad_token as sign_on_call_keypad_jwt, CallKeypadPrompt};
+use crate::custom_channel_actions::{
+    CUSTOM_CHANNEL_ACTION_TOKEN_PARAM, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
+};
 use crate::escalation::ON_CALL_PAGE_SENT_STATUS_MESSAGE;
 use crate::page_links::{
     acknowledge_page_url, call_gather_input_url, pass_on_page_url, sign_page_link_token,
+    PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS,
 };
 use crate::pg::pg_err;
 use crate::policy_runs::in_flight::level_in_flight;
@@ -18,7 +22,13 @@ use ou_config::escape::escape_html;
 use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
-use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
+use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_notifications::custom_channel::{
+    build_custom_channel_page_payload, build_custom_channel_test_payload,
+    record_custom_channel_health, send_custom_channel, CustomChannelActionLinks,
+    CustomChannelConfig, CustomChannelPageInput, CustomChannelPerson, CustomChannelRecord,
+    CustomChannelReference, CustomChannelTestInput,
+};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::PushDeliveryLevel;
 use ou_notifications::push_support::{
@@ -907,7 +917,7 @@ impl LiveNotificationDispatcher {
         }
     }
 
-    async fn deliver_webhook_or_custom_channel_page(
+    async fn deliver_webhook_page(
         &self,
         ctx: &MethodDeliveryContext<'_>,
         target: &DispatchTargetMethod,
@@ -945,33 +955,257 @@ impl LiveNotificationDispatcher {
             "isTestPage": page.is_test_page,
             "message": ctx.message,
         });
-        // A custom channel is sent to only while custom channels are active; otherwise
-        // the notification says why and nothing is sent.
-        let out = if target.channel == DispatchChannel::CustomChannel {
-            ctx.channel_dispatcher
-                .send_custom_channel_page(
-                    &target.destination,
-                    target.secret.as_deref(),
-                    Some(event_name),
-                    &payload,
-                    &ctx.about,
-                )
-                .await
-        } else {
-            ctx.channel_dispatcher
-                .send_webhook(
-                    &target.destination,
-                    target.secret.as_deref(),
-                    Some(event_name),
-                    &payload,
-                    &ctx.about,
-                )
-                .await
-        };
+        let out = ctx
+            .channel_dispatcher
+            .send_webhook(
+                &target.destination,
+                target.secret.as_deref(),
+                Some(event_name),
+                &payload,
+                &ctx.about,
+            )
+            .await;
         if out.sent {
             Ok(out.status_message)
         } else {
             Err(out.status_message)
+        }
+    }
+
+    /// Delivers an on-call page to an installation `CustomNotificationChannel` (HTTP or MQTT)
+    /// using the canonical v1 payload (`build_custom_channel_page_payload` /
+    /// `build_custom_channel_test_payload`), `send_custom_channel`, and
+    /// `record_custom_channel_health` — without writing into project `"WebhookLog"` (`A4-T5-11`).
+    async fn deliver_custom_channel_page(
+        &self,
+        ctx: &MethodDeliveryContext<'_>,
+        target: &DispatchTargetMethod,
+    ) -> Result<String, String> {
+        // Respect Enterprise license gating (records `NotSent` on timeline & ledger without
+        // contacting any endpoint or writing `"WebhookLog"`).
+        if !ctx.channel_dispatcher.custom_channels_are_active() {
+            let out = ctx
+                .channel_dispatcher
+                .send_custom_channel_page(
+                    &target.destination,
+                    target.secret.as_deref(),
+                    None,
+                    &json!({}),
+                    &ctx.about,
+                )
+                .await;
+            return Err(out.status_message);
+        }
+
+        let page = ctx.page;
+        let content = ctx.content;
+        let channel_name = target
+            .custom_channel_name
+            .as_deref()
+            .unwrap_or("")
+            .to_string();
+        let fallback_cfg = CustomChannelConfig {
+            id: Some(target.method_id),
+            name: channel_name.clone(),
+            transport: "http".to_string(),
+            webhook_url: Some(target.destination.clone()),
+            secret: target.secret.clone(),
+            delivery_health: None,
+            mqtt: None,
+        };
+        let channel_cfg = target.custom_channel.as_ref().unwrap_or(&fallback_cfg);
+
+        let channel_ref = CustomChannelReference {
+            id: target.method_id.to_string(),
+            name: channel_cfg.name.clone(),
+        };
+        let project_ref = CustomChannelReference {
+            id: page.project_id.to_string(),
+            name: content.project_name.clone(),
+        };
+
+        let user_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let user = CustomChannelPerson {
+            id: page.user_id.to_string(),
+            name: user_row
+                .as_ref()
+                .and_then(|(n, _)| n.clone())
+                .unwrap_or_default(),
+            email: user_row
+                .as_ref()
+                .and_then(|(_, e)| e.clone())
+                .unwrap_or_default(),
+        };
+
+        let (event_name, payload) = if page.is_test_page {
+            (
+                "test",
+                build_custom_channel_test_payload(&CustomChannelTestInput {
+                    sent_at: ctx.now,
+                    channel: channel_ref,
+                    project: Some(project_ref),
+                    user,
+                }),
+            )
+        } else {
+            let (event, record_type, record_id) = if let Some(id) = page.incident_id {
+                ("on-call.incident.created", "incident", id)
+            } else if let Some(id) = page.alert_id {
+                ("on-call.alert.created", "alert", id)
+            } else if let Some(id) = page.incident_episode_id {
+                ("on-call.incidentEpisode.created", "incidentEpisode", id)
+            } else if let Some(id) = page.alert_episode_id {
+                ("on-call.alertEpisode.created", "alertEpisode", id)
+            } else {
+                (
+                    "on-call.incident.created",
+                    "incident",
+                    page.execution_log_id,
+                )
+            };
+
+            let policy_ref = match page.policy_id {
+                Some(pid) => {
+                    let pname: Option<String> = sqlx::query_scalar(
+                        r#"SELECT "name" FROM "OnCallDutyPolicy" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(pid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    Some(CustomChannelReference {
+                        id: pid.to_string(),
+                        name: pname.unwrap_or_default(),
+                    })
+                }
+                None => None,
+            };
+            let rule_ref = match page.escalation_rule_id {
+                Some(rid) => {
+                    let rname: Option<String> = sqlx::query_scalar(
+                        r#"SELECT "name" FROM "OnCallDutyPolicyEscalationRule" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(rid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .ok()
+                    .flatten();
+                    Some(CustomChannelReference {
+                        id: rid.to_string(),
+                        name: rname.unwrap_or_default(),
+                    })
+                }
+                None => None,
+            };
+            let team_ref: Option<CustomChannelReference> =
+                sqlx::query_as::<_, (Uuid, Option<String>)>(
+                    r#"SELECT t."_id", t."name"
+                   FROM "OnCallDutyPolicyExecutionLogTimeline" lt
+                   JOIN "Team" t ON t."_id" = lt."alertSentToTeamId" AND t."deletedAt" IS NULL
+                   WHERE lt."_id" = $1 AND lt."deletedAt" IS NULL"#,
+                )
+                .bind(page.execution_log_timeline_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .map(|(tid, tname)| CustomChannelReference {
+                    id: tid.to_string(),
+                    name: tname.unwrap_or_default(),
+                });
+
+            let action_token =
+                sign_custom_channel_action_token(&ctx.signing_key, &ctx.timeline_id_str, ctx.now);
+            let build_action_url = |action: &str| {
+                let mut url = format!(
+                    "{}/api/custom-notification-channel/page/{}/{}",
+                    ctx.base_url, ctx.timeline_id_str, action
+                );
+                if let Some(ref tok) = action_token {
+                    url.push('?');
+                    url.push_str(CUSTOM_CHANNEL_ACTION_TOKEN_PARAM);
+                    url.push('=');
+                    url.push_str(tok);
+                }
+                url
+            };
+
+            let payload = build_custom_channel_page_payload(&CustomChannelPageInput {
+                event: event.to_string(),
+                notification_id: ctx.timeline_id_str.clone(),
+                sent_at: ctx.now,
+                channel: channel_ref,
+                title: ctx.clean_title.to_string(),
+                message: ctx.message.to_string(),
+                project: project_ref,
+                team: team_ref,
+                user,
+                record_type: record_type.to_string(),
+                record: CustomChannelRecord {
+                    id: record_id.to_string(),
+                    number: (!content.record_number.trim().is_empty())
+                        .then(|| content.record_number.clone()),
+                    title: content.record_title.clone(),
+                    description: content.record_description.clone(),
+                    severity: (!content.severity_name.trim().is_empty())
+                        .then(|| content.severity_name.clone()),
+                    state: (!content.state_name.trim().is_empty())
+                        .then(|| content.state_name.clone()),
+                    url: Some(ctx.view_link.clone()),
+                },
+                on_call_policy: policy_ref,
+                escalation_rule: rule_ref,
+                is_page_again: content.page_again_number.unwrap_or(0) > 0,
+                is_observer_page: content.is_observer_page,
+                actions: CustomChannelActionLinks {
+                    acknowledge: build_action_url("acknowledge"),
+                    escalate: build_action_url("escalate"),
+                    resolve: build_action_url("resolve"),
+                },
+            });
+            (event, payload)
+        };
+
+        let env = self
+            .env
+            .clone()
+            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        let ssrf_policy = self.effective_webhook_ssrf_policy(&env);
+        let mut delivery = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
+            .via(DeliveryProvider::CustomChannel)
+            .to_custom_channel(target.custom_channel_identity())
+            .on_call_page(true)
+            .for_project(Some(page.project_id));
+
+        let outcome =
+            send_custom_channel(&ssrf_policy, channel_cfg, event_name, &payload, None).await;
+
+        if let Some(failure) = outcome.failure {
+            delivery.set_failure_reason(Some(failure.as_str().to_string()));
+        }
+        delivery.end_as_sent(outcome.delivered);
+
+        record_custom_channel_health(
+            &self.pool,
+            target.method_id,
+            channel_cfg.delivery_health.as_ref(),
+            &outcome,
+            Utc::now(),
+        )
+        .await;
+
+        if outcome.delivered {
+            Ok(outcome.status_message)
+        } else {
+            Err(outcome.status_message)
         }
     }
 
@@ -1080,10 +1314,8 @@ impl LiveNotificationDispatcher {
             DispatchChannel::Slack
             | DispatchChannel::MicrosoftTeams
             | DispatchChannel::Mattermost => self.deliver_workspace_dm_page(&ctx, target).await,
-            DispatchChannel::Webhook | DispatchChannel::CustomChannel => {
-                self.deliver_webhook_or_custom_channel_page(&ctx, target)
-                    .await
-            }
+            DispatchChannel::Webhook => self.deliver_webhook_page(&ctx, target).await,
+            DispatchChannel::CustomChannel => self.deliver_custom_channel_page(&ctx, target).await,
         }
     }
 
@@ -1527,4 +1759,26 @@ pub(super) fn paged_record(page: &LoadedPageRow) -> Option<WorkspaceRecord> {
         event_type,
         id.to_string(),
     ))
+}
+
+/// Signs a 7-day `custom-channel-action` HS256 JWT naming `timeline_id` for the
+/// acknowledge/escalate/resolve action URLs embedded in v1 custom channel payloads
+/// (`CustomChannelActionToken.sign`, `A4-T5-11`).
+fn sign_custom_channel_action_token(
+    signing_key: &str,
+    timeline_id: &str,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    if signing_key.is_empty() || timeline_id.is_empty() {
+        return None;
+    }
+    let iat = now.timestamp();
+    let exp = iat.saturating_add(PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS);
+    let claims = json!({
+        "purpose": CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
+        "notification": timeline_id,
+        "iat": iat,
+        "exp": exp,
+    });
+    ou_crypto::sign_hs256_jwt(&claims, signing_key).ok()
 }

@@ -9,6 +9,10 @@ use crate::pg::pg_err;
 use crate::state::DomainError;
 use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
+use ou_notifications::custom_channel::{
+    CustomChannelConfig, MqttChannelConfig, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
+    DEFAULT_MQTT_TOPIC_TEMPLATE,
+};
 use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, FallbackChannelPolicy,
     NotificationChannel, UserNotificationMethod, UserRuleEvaluationPolicy, WorkspacePlatform,
@@ -63,6 +67,7 @@ async fn load_push_methods(
                 extra: Some(device_type),
                 device_name,
                 custom_channel_name: None,
+                custom_channel: None,
                 secret: None,
                 is_critical,
                 critical_sound: sound.filter(|s| !s.trim().is_empty()),
@@ -114,6 +119,7 @@ async fn load_admin_capable_methods(
                 extra: None,
                 device_name: None,
                 custom_channel_name: None,
+                custom_channel: None,
                 secret: None,
                 is_critical: false,
                 critical_sound: None,
@@ -168,6 +174,7 @@ async fn load_optional_dest_methods(
                 extra: None,
                 device_name: None,
                 custom_channel_name: None,
+                custom_channel: None,
                 secret: None,
                 is_critical: false,
                 critical_sound: None,
@@ -258,6 +265,7 @@ impl LiveNotificationDispatcher {
                 extra: None,
                 device_name: None,
                 custom_channel_name: None,
+                custom_channel: None,
                 secret: self.decrypt_secret(secret),
                 is_critical: false,
                 critical_sound: None,
@@ -267,38 +275,141 @@ impl LiveNotificationDispatcher {
             });
         }
 
-        // CustomNotificationChannel (enabled + pageEveryoneByDefault or referenced by a rule)
-        type CustomChannelRow = (Uuid, Option<String>, Option<String>, String, bool);
-        let custom_channels: Vec<CustomChannelRow> = sqlx::query_as(
-            r#"SELECT "_id", "name", "webhookUrl", "secret", "pageEveryoneByDefault"
-                   FROM "CustomNotificationChannel"
-                   WHERE "isEnabled" = true AND "deletedAt" IS NULL
-                   ORDER BY "name" ASC, "_id" ASC"#,
+        // CustomNotificationChannel (enabled + pageEveryoneByDefault or referenced by a rule).
+        // Loads full transport configuration including MQTT settings and deliveryHealth (`A4-T5-11`).
+        let custom_rows = sqlx::query(
+            r#"SELECT "_id", "name", "transport", "webhookUrl", "secret",
+                      "pageEveryoneByDefault", "deliveryHealth",
+                      "mqttBrokerUrl", "mqttTopicTemplate", "mqttQos", "mqttRetain",
+                      "mqttClientIdPrefix", "mqttUsername", "mqttPassword",
+                      "mqttClientCertPem", "mqttClientKeyPem", "mqttCaCertPem"
+               FROM "CustomNotificationChannel"
+               WHERE "isEnabled" = true AND "deletedAt" IS NULL
+               ORDER BY "name" ASC, "_id" ASC"#,
         )
         .fetch_all(&self.pool)
         .await
         .map_err(pg_err("live_notifications.loading"))?;
-        for (id, name, url, secret, pages_everyone) in custom_channels {
-            if let Some(url) = self.decrypt_secret(url) {
-                out.push(DispatchTargetMethod {
-                    channel: DispatchChannel::CustomChannel,
-                    method_id: id,
-                    destination: url,
-                    extra: Some(if pages_everyone {
-                        "everyone".to_string()
-                    } else {
-                        "explicit".to_string()
-                    }),
-                    device_name: None,
-                    custom_channel_name: name,
-                    secret: self.decrypt_secret(Some(secret)),
-                    is_critical: false,
-                    critical_sound: None,
-                    critical_volume: None,
-                    is_verified: true,
-                    added_by_admin: false,
-                });
-            }
+
+        for row in custom_rows {
+            let id: Uuid = row
+                .try_get("_id")
+                .map_err(pg_err("live_notifications.loading"))?;
+            let name_opt: Option<String> = row.try_get("name").ok().flatten();
+            let name = name_opt.clone().unwrap_or_default();
+            let transport_raw: String = row
+                .try_get::<Option<String>, _>("transport")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "http".to_string());
+            let pages_everyone: bool = row.try_get("pageEveryoneByDefault").unwrap_or(false);
+            let delivery_health: Option<serde_json::Value> =
+                row.try_get("deliveryHealth").ok().flatten();
+            let raw_secret: Option<String> = row.try_get("secret").ok().flatten();
+            let secret = self.decrypt_secret(raw_secret);
+            let is_mqtt = transport_raw.trim().eq_ignore_ascii_case("mqtt");
+
+            let (destination, cfg) = if is_mqtt {
+                let raw_broker: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
+                let Some(broker_url) = self.decrypt_secret(raw_broker) else {
+                    continue;
+                };
+                let topic_template = row
+                    .try_get::<Option<String>, _>("mqttTopicTemplate")
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| DEFAULT_MQTT_TOPIC_TEMPLATE.to_string());
+                let qos = row
+                    .try_get::<Option<i32>, _>("mqttQos")
+                    .ok()
+                    .flatten()
+                    .map(|q| q.clamp(0, 2) as u8)
+                    .unwrap_or(DEFAULT_MQTT_QOS);
+                let retain = row.try_get::<bool, _>("mqttRetain").unwrap_or(false);
+                let client_id_prefix = row
+                    .try_get::<Option<String>, _>("mqttClientIdPrefix")
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
+                let username = row
+                    .try_get::<Option<String>, _>("mqttUsername")
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let password = self.decrypt_secret(row.try_get("mqttPassword").ok().flatten());
+                let ca_cert_pem = self.decrypt_secret(row.try_get("mqttCaCertPem").ok().flatten());
+                let client_cert_pem =
+                    self.decrypt_secret(row.try_get("mqttClientCertPem").ok().flatten());
+                let client_key_pem =
+                    self.decrypt_secret(row.try_get("mqttClientKeyPem").ok().flatten());
+                let mqtt = MqttChannelConfig {
+                    broker_url: broker_url.clone(),
+                    topic_template,
+                    qos,
+                    retain,
+                    client_id_prefix,
+                    username,
+                    password,
+                    ca_cert_pem,
+                    client_cert_pem,
+                    client_key_pem,
+                };
+                (
+                    broker_url,
+                    CustomChannelConfig {
+                        id: Some(id),
+                        name,
+                        transport: "mqtt".to_string(),
+                        webhook_url: None,
+                        secret: secret.clone(),
+                        delivery_health,
+                        mqtt: Some(mqtt),
+                    },
+                )
+            } else {
+                let raw_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
+                let Some(url) = self.decrypt_secret(raw_url) else {
+                    continue;
+                };
+                (
+                    url.clone(),
+                    CustomChannelConfig {
+                        id: Some(id),
+                        name,
+                        transport: "http".to_string(),
+                        webhook_url: Some(url),
+                        secret: secret.clone(),
+                        delivery_health,
+                        mqtt: None,
+                    },
+                )
+            };
+
+            out.push(DispatchTargetMethod {
+                channel: DispatchChannel::CustomChannel,
+                method_id: id,
+                destination,
+                extra: Some(if pages_everyone {
+                    "everyone".to_string()
+                } else {
+                    "explicit".to_string()
+                }),
+                device_name: None,
+                custom_channel_name: name_opt,
+                custom_channel: Some(cfg),
+                secret,
+                is_critical: false,
+                critical_sound: None,
+                critical_volume: None,
+                is_verified: true,
+                added_by_admin: false,
+            });
         }
         Ok(())
     }

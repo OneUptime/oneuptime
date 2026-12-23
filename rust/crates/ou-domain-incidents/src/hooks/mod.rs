@@ -7,6 +7,7 @@
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`. Each domain keeps
 //! its hooks in its own module.
 
+mod analytics;
 mod calendar_feeds;
 mod episode_roles;
 mod escalation_rule_entries;
@@ -31,6 +32,10 @@ mod state_on_update;
 pub(crate) mod user_overrides;
 mod video_calls;
 
+pub use analytics::{
+    IncidentAnalyticsMilestone, MeasuredRecordKind, MeasurementAndAnalyticsSink,
+    NoopMeasurementAndAnalyticsSink,
+};
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub use episode_roles::{
     ALREADY_HOLDS_EPISODE_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
@@ -84,7 +89,7 @@ use crate::call_transcripts::CallTranscriptsRelay;
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -92,10 +97,34 @@ use ou_model_hooks::{js, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// Shared Valkey cache-generation namespace for ongoing maintenance monitor suppression
+/// (matches `ou_monitor::maintenance_suppression::MAINTENANCE_SUPPRESSION_NAMESPACE` and Node's
+/// `MonitorMaintenanceSuppression.CACHE_NAMESPACE`).
+pub const MAINTENANCE_SUPPRESSION_NAMESPACE: &str = "monitor-maintenance-suppression-generation";
+
+/// Shared Valkey cache-generation namespace for "which on-call policies a user is on duty for"
+/// (matches Node's `OnDutyPoliciesCache` namespace).
+pub const ON_DUTY_POLICIES_CACHE_NAMESPACE: &str = "on-duty-policies-generation";
+
+/// Valkey Pub/Sub channel matching `CacheGenerations.PUBSUB_CHANNEL`.
+const CACHE_GENERATIONS_PUBSUB_CHANNEL: &str = "oneuptime:cache-generations:bump";
+
+/// Default 24-hour TTL for per-project cache generation tokens (`GENERATION_TTL_SECONDS`).
+const CACHE_GENERATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Burst bucket window (seconds) for deduplicating `NetworkSite:RecomputeDueRollups` jobs.
+const NETWORK_SITE_ROLLUP_BURST_SECONDS: i64 = 15;
+
+/// Worker job name for rolling up network sites (`NetworkSiteRollupDue`).
+const NETWORK_SITE_ROLLUP_JOB: &str = "NetworkSite:RecomputeDueRollups";
 
 /// Optional live collaborative postmortem Markdown reader supplied by the app layer
 /// (reading live Yjs state + pending edits from `ou-realtime` before falling back to
@@ -110,7 +139,7 @@ pub type PostmortemMarkdownReader = Arc<
 const LIMIT_PER_PROJECT: u32 = 10_000;
 
 /// What these hooks need beside the service each write runs through.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct IncidentsHookDeps {
     /// Whether this server bills its projects (`BILLING_ENABLED`, Node's `IsBillingEnabled`):
@@ -148,6 +177,15 @@ pub struct IncidentsHookDeps {
     /// Shared cache (Valkey) where failed initial on-call run feed entries are remembered for
     /// worker retry (`OnCallRunStartedFeedPending`, `#15932`).
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Live measurement recomputation & ClickHouse built-in analytics sink (`A4-T2-04`).
+    /// Defaults to [`NoopMeasurementAndAnalyticsSink`].
+    pub measurement_and_analytics_sink: Arc<dyn MeasurementAndAnalyticsSink>,
+}
+
+impl Default for IncidentsHookDeps {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl fmt::Debug for IncidentsHookDeps {
@@ -180,6 +218,7 @@ impl IncidentsHookDeps {
             project_llm: ou_ai::ProjectLlmRelay::new(),
             call_transcripts: CallTranscriptsRelay::default(),
             cache: None,
+            measurement_and_analytics_sink: Arc::new(NoopMeasurementAndAnalyticsSink),
         }
     }
 
@@ -273,6 +312,17 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.cache = Some(cache);
+        self
+    }
+
+    /// These deps, emitting live measurement recomputation and ClickHouse analytics metric
+    /// updates through `sink` (`A4-T2-04`).
+    #[must_use]
+    pub fn with_measurement_and_analytics_sink(
+        mut self,
+        sink: Arc<dyn MeasurementAndAnalyticsSink>,
+    ) -> Self {
+        self.measurement_and_analytics_sink = sink;
         self
     }
 }
@@ -499,6 +549,169 @@ pub(crate) fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
             .and_then(|day| day.and_hms_opt(0, 0, 0))
     })
     .map(|at| at.and_utc())
+}
+
+/// Bumps a deduplicated set of lowercase project cache-generation keys in `namespace` and
+/// announces each new token on Valkey Pub/Sub when backed by Valkey (`CacheGenerations.bump`).
+/// Never fails a committed write: cache errors are logged and ignored.
+pub(crate) async fn bump_project_cache_generations<I, S>(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    namespace: &str,
+    project_ids: I,
+) where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let Some(cache) = cache else {
+        return;
+    };
+    let unique: BTreeSet<String> = project_ids
+        .into_iter()
+        .map(|id| id.as_ref().trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect();
+    for key in unique {
+        let token = Uuid::new_v4().to_string();
+        let full_key = format!("{namespace}-{key}");
+        if let Err(err) = cache
+            .set(&full_key, token.clone(), CACHE_GENERATION_TTL)
+            .await
+        {
+            tracing::warn!(
+                namespace,
+                project_id = %key,
+                error = %err,
+                "Failed writing cache generation token"
+            );
+            continue;
+        }
+        if let Some(valkey) = cache.as_valkey() {
+            let payload = json!([namespace, key, token]).to_string();
+            if let Err(err) = valkey
+                .publish(CACHE_GENERATIONS_PUBSUB_CHANNEL, payload)
+                .await
+            {
+                tracing::debug!(
+                    namespace,
+                    project_id = %key,
+                    error = %err,
+                    "Failed publishing cache generation bump (polling fallback still applies)"
+                );
+            }
+        }
+    }
+}
+
+/// Invalidates `MonitorMaintenanceSuppression` caches for `project_ids` (`A4-T2-10`).
+pub(crate) async fn invalidate_maintenance_suppression_projects<I, S>(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    project_ids: I,
+) where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    bump_project_cache_generations(cache, MAINTENANCE_SUPPRESSION_NAMESPACE, project_ids).await;
+}
+
+/// Invalidates `OnDutyPoliciesCache` for `project_ids` (`A4-T2-08`).
+pub(crate) async fn invalidate_on_duty_policies_projects<I, S>(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    project_ids: I,
+) where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    bump_project_cache_generations(cache, ON_DUTY_POLICIES_CACHE_NAMESPACE, project_ids).await;
+}
+
+/// Marks `site_ids` and their ancestor network sites due for immediate health rollup and
+/// enqueues `NetworkSite:RecomputeDueRollups` on `ou_jobs` (mirrors Node's
+/// `NetworkSiteService.requestRollupsForSitesAndAncestors` and
+/// `ScheduledMaintenanceStateTimelineService.recomputeNetworkSiteRollups`, `A4-T2-10`).
+pub(crate) async fn request_network_site_rollups(
+    pool: &PgPool,
+    project_id: Uuid,
+    site_ids: &[Uuid],
+) {
+    if site_ids.is_empty() {
+        return;
+    }
+    let marked = sqlx::query(
+        r#"WITH RECURSIVE chain AS (
+               SELECT s."_id", s."parentSiteId", 0 AS "level" FROM "NetworkSite" s
+               WHERE s."_id" = ANY($2) AND s."projectId" = $1 AND s."deletedAt" IS NULL
+             UNION
+               SELECT p."_id", p."parentSiteId", c."level" + 1 FROM "NetworkSite" p
+               JOIN chain c ON p."_id" = c."parentSiteId"
+               WHERE p."projectId" = $1 AND p."deletedAt" IS NULL AND c."level" < 64
+           )
+           UPDATE "NetworkSite" SET "nextRollupDueAt" = NOW()
+           WHERE "_id" IN (SELECT "_id" FROM chain)
+             AND ("nextRollupDueAt" IS NULL OR "nextRollupDueAt" > NOW())"#,
+    )
+    .bind(project_id)
+    .bind(site_ids)
+    .execute(pool)
+    .await;
+    if let Err(err) = marked {
+        tracing::error!(
+            project_id = %project_id,
+            error = %err,
+            "Failed marking NetworkSite rows due for rollup after ScheduledMaintenance change"
+        );
+        return;
+    }
+    let bucket = Utc::now().timestamp() / NETWORK_SITE_ROLLUP_BURST_SECONDS;
+    let payload = json!({
+        "jobName": NETWORK_SITE_ROLLUP_JOB,
+        "data": { "projectId": project_id.to_string() },
+    });
+    let idempotency_key = format!("network-site-rollup:{project_id}:{bucket}");
+    if let Err(err) = sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+           VALUES ('Worker', $1, 'queued', $2, NOW())
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(payload)
+    .bind(&idempotency_key)
+    .execute(pool)
+    .await
+    {
+        tracing::debug!(
+            project_id = %project_id,
+            error = %err,
+            "Could not enqueue NetworkSite:RecomputeDueRollups job; stale-rollup sweep will handle it"
+        );
+    }
+}
+
+/// Loads all `NetworkSite` IDs attached to `event_id` and requests rollups for them + ancestors.
+pub(crate) async fn request_network_site_rollups_for_event(
+    pool: &PgPool,
+    project_id: Uuid,
+    event_id: Uuid,
+) {
+    let site_ids: Vec<Uuid> = match sqlx::query_scalar(
+        r#"SELECT "networkSiteId"
+           FROM "ScheduledMaintenanceNetworkSite"
+           WHERE "scheduledMaintenanceId" = $1"#,
+    )
+    .bind(event_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                event_id = %event_id,
+                error = %err,
+                "Failed reading ScheduledMaintenanceNetworkSite rows for rollup recomputation"
+            );
+            return;
+        }
+    };
+    request_network_site_rollups(pool, project_id, &site_ids).await;
 }
 
 #[cfg(test)]

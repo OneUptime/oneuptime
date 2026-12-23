@@ -30,6 +30,25 @@ use crate::state::StateDefinition;
 /// added). The roles an incident rule gives on the episode it opens are its caller's to give,
 /// through the service, so that the episode's incidents are given them too
 /// (`IncidentEpisodeRoleMember`'s hooks).
+/// Options governing whether episode grouping may open or reopen an episode
+/// (Node's `GroupingOptions` in `Common/Utils/StartingStage.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PgGroupingOptions {
+    /// Whether this record may open a new episode or reopen a recently resolved one.
+    /// Records created already acknowledged (`StartingStage::Acknowledged`) set this to
+    /// `false` so they may join an open episode or wait in a minimum-count buffer, without
+    /// opening/reopening an episode that would page its own on-call policies.
+    pub may_open_episode: bool,
+}
+
+impl Default for PgGroupingOptions {
+    fn default() -> Self {
+        Self {
+            may_open_episode: true,
+        }
+    }
+}
+
 pub async fn group_record_in_postgres_with_options(
     service: &PgService,
     pool: &PgPool,
@@ -37,6 +56,31 @@ pub async fn group_record_in_postgres_with_options(
     kind: EpisodeKind,
     project_id: Uuid,
     record_id: Uuid,
+) -> Result<(GroupingOutcome, bool), DomainError> {
+    group_record_in_postgres_with_grouping_options(
+        service,
+        pool,
+        encryption_secret,
+        kind,
+        project_id,
+        record_id,
+        PgGroupingOptions::default(),
+    )
+    .await
+}
+
+/// Runs Node-parity episode grouping against PostgreSQL with explicit [`PgGroupingOptions`],
+/// returning `(outcome, suppress_record_notifications)` (`#14089`, `#14419` F7, `A4-T2-02`,
+/// `A4-T2-06`).
+#[allow(clippy::too_many_arguments)]
+pub async fn group_record_in_postgres_with_grouping_options(
+    service: &PgService,
+    pool: &PgPool,
+    encryption_secret: &str,
+    kind: EpisodeKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    options: PgGroupingOptions,
 ) -> Result<(GroupingOutcome, bool), DomainError> {
     let meta = PgEpisodeMeta::for_kind(kind);
 
@@ -184,13 +228,24 @@ pub async fn group_record_in_postgres_with_options(
         lock_guard.release().await;
         announce_members(service, pool, meta, project_id, ep_id, &added).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
+        let suppress = rule.suppress_alert_notifications && !added.is_empty();
         return Ok((
             GroupingOutcome::AddedToExistingEpisode {
                 episode_id: ep_id.to_string(),
                 rule_id: rule.id.to_string(),
             },
-            rule.suppress_alert_notifications,
+            suppress,
         ));
+    }
+
+    // 6a.5. No open episode to join and this record may not open or reopen one
+    //       (`StartingStage::Acknowledged`, `GroupingOptions.mayOpenEpisode === false`).
+    if !options.may_open_episode {
+        let outcome =
+            handle_cannot_open_episode_in_tx(&mut tx, meta, record_id, rule, &raw_node_key).await?;
+        tx.commit().await.map_err(pg_err("grouping"))?;
+        lock_guard.release().await;
+        return Ok((outcome, false));
     }
 
     // 6b. Reopen recently resolved matching episode if within reopenWindowMinutes: the record goes
@@ -234,13 +289,14 @@ pub async fn group_record_in_postgres_with_options(
         lock_guard.release().await;
         announce_members(service, pool, meta, project_id, ep_id, &added).await;
         tell_flapping(service, project_id, ep_id, rule, flapping).await;
+        let suppress = rule.suppress_alert_notifications && !added.is_empty();
         return Ok((
             GroupingOutcome::ReopenedEpisode {
                 episode_id: ep_id.to_string(),
                 rule_id: rule.id.to_string(),
                 is_flapping: flapping.is_flapping,
             },
-            rule.suppress_alert_notifications,
+            suppress,
         ));
     }
 
@@ -263,7 +319,9 @@ pub async fn group_record_in_postgres_with_options(
         PgWaitingBufferResult::Waiting(outcome) => {
             tx.commit().await.map_err(pg_err("grouping"))?;
             lock_guard.release().await;
-            return Ok((outcome, rule.suppress_alert_notifications));
+            // Never suppress individual paging/notifications while an alert waits in the
+            // grouping buffer (`AlertGroupingEngineService.ts:1084-1100`, `A4-T2-02`).
+            return Ok((outcome, false));
         }
         PgWaitingBufferResult::Ready(batch) => batch,
     };
@@ -583,6 +641,44 @@ struct PgWaitingBufferInput<'a> {
     subject: &'a RuleSubject,
     rec_extra: &'a PgRecordGroupingExtra,
     window_cutoff: Option<DateTime<Utc>>,
+}
+
+/// Handles a record that matched a rule with no open episode to join when
+/// `options.may_open_episode == false` (Node `AlertGroupingEngineService.ts:920-927`,
+/// `IncidentGroupingEngineService.ts:921-928`): if the rule waits for multiple records,
+/// stamp `groupingWaitKey` so a later open record counts it; never open or reopen an episode.
+async fn handle_cannot_open_episode_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    meta: PgEpisodeMeta,
+    record_id: Uuid,
+    rule: &PgGroupingRule,
+    raw_grouping_key: &str,
+) -> Result<GroupingOutcome, DomainError> {
+    let min_count = if rule.enable_minimum_count {
+        rule.minimum_count.max(1)
+    } else {
+        1
+    };
+    if min_count > 1 {
+        let wait_key = EpisodeGroupingKey::wait_key(&rule.id.to_string(), raw_grouping_key);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{rec_table}"
+               SET "groupingWaitKey" = $2, "updatedAt" = NOW(), "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            rec_table = meta.rec_table,
+        )))
+        .bind(record_id)
+        .bind(&wait_key)
+        .execute(&mut **tx)
+        .await
+        .map_err(pg_err("grouping"))?;
+        return Ok(GroupingOutcome::WaitingForMinimumCount {
+            rule_id: rule.id.to_string(),
+            buffered_count: 1,
+            minimum_count: min_count,
+        });
+    }
+    Ok(GroupingOutcome::NoRuleMatched)
 }
 
 async fn collect_pg_waiting_buffer_in_tx(

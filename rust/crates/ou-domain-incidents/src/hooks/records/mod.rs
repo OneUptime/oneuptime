@@ -11,6 +11,7 @@
 mod episodes;
 mod helpers;
 mod record_hooks;
+mod status_page_scope;
 #[cfg(test)]
 mod tests;
 mod timelines;
@@ -18,6 +19,7 @@ mod timelines;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
+use status_page_scope::*;
 use timelines::*;
 
 use super::episode_roles;
@@ -34,27 +36,30 @@ use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
 };
 use super::{
-    columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
-    now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
+    columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_project_member,
+    is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read, refuse,
+    request_network_site_rollups_for_event, table, IncidentAnalyticsMilestone, IncidentsHookDeps,
+    MeasuredRecordKind, MeasurementAndAnalyticsSink,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
-    group_record_in_postgres_with_options, GroupingOutcome, EPISODE_MEMBERS_ADDED_TOGETHER,
-    GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,
+    group_record_in_postgres_with_grouping_options, GroupingOutcome, PgGroupingOptions,
+    EPISODE_MEMBERS_ADDED_TOGETHER, GROUPING_RULE_ADDITIONS_KEY, GROUPING_RULE_REOPEN_KEY,
 };
 use crate::incidents_api::MAX_EPISODE_MEMBERS_PER_ADD;
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
 use crate::record_on_call::{
-    on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
+    apply_incident_on_call_rules_on_change, on_record_state_changed,
+    reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
     schedule_on_call_policies_for_record,
 };
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
-    evaluate_alert_incident_rules, on_incident_state_changed_sla, recalculate_sla_for_incident,
-    refresh_reminder_schedule, start_sla_for_incident, AlertIncidentRuleResult, ReminderRecordKind,
-    RuleRecordKind,
+    evaluate_alert_incident_rules, load_state_definitions, on_incident_state_changed_sla,
+    recalculate_sla_for_incident, refresh_reminder_schedule, start_sla_for_incident,
+    AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
 };
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
@@ -177,6 +182,7 @@ pub(super) fn register(
             project_llm: deps.project_llm.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            analytics: Arc::clone(&deps.measurement_and_analytics_sink),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -187,6 +193,7 @@ pub(super) fn register(
                 project_llm: deps.project_llm.clone(),
                 feeds: deps.feeds(),
                 cache: deps.cache.clone(),
+                analytics: Arc::clone(&deps.measurement_and_analytics_sink),
             }),
         )?;
     }
@@ -213,6 +220,8 @@ pub(super) fn register(
         Arc::new(ScheduledMaintenanceStateTimelineHooks {
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
+            cache: deps.cache.clone(),
+            analytics: Arc::clone(&deps.measurement_and_analytics_sink),
         }),
     )?;
     Ok(())
@@ -577,11 +586,14 @@ pub(super) fn hold_created_notification(data: &mut PgRow, column: &str) {
 
 /// Node's `EpisodeMembershipReference.refuseWriteMadeInProject`: a record joins an episode
 /// through the episode's members, never by a write of its own - unless OneUptime writes it
-/// (`isRoot`, in no project).
-pub(super) fn refuse_episode_written(names: &Names, create_by: &CreateBy) -> Result<(), DbError> {
-    let props = &create_by.props;
+/// (`isRoot`, in no project). Applies to both creates and updates (`A4-T2-18`).
+pub(super) fn refuse_episode_written(
+    names: &Names,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
     let is_server_write = props.is_root && props.tenant_id.is_none();
-    if !is_server_write && is_present(&create_by.data, &names.episode_keys) {
+    if !is_server_write && is_present(data, &names.episode_keys) {
         return refuse(names.episode_refusal);
     }
     Ok(())
@@ -793,6 +805,8 @@ pub(super) struct RecordHooks {
     feeds: RecordFeeds,
     /// Shared cache for remembering failed initial on-call run feed entries.
     cache: Option<Arc<dyn CacheBackend>>,
+    /// Live measurement recomputation & ClickHouse analytics sink (`A4-T2-04`).
+    analytics: Arc<dyn MeasurementAndAnalyticsSink>,
 }
 
 /// Counts an incident or an alert just created, which notifies people, for whoever runs OneUptime
@@ -899,10 +913,12 @@ pub(super) struct RecordUpdateCarry {
 }
 
 /// The incidents or alerts an update writes, as they were before it: what its feed entry compares
-/// them with ([`select_to_tell`]), and the project each is in.
+/// them with ([`select_to_tell`]), the project each is in, pre-update severity/labels/reminders
+/// values, and any status-page scope changes (`A4-T2-05`, `A4-T2-18`).
 #[derive(Debug, Clone)]
-pub(super) struct EditedRecords {
+struct EditedRecords {
     before: Vec<PgRow>,
+    scope_changes: std::collections::HashMap<String, StatusPageScopeCarry>,
 }
 
 /// Rows and episode IDs captured before an incident/alert delete so `on_delete_success` can

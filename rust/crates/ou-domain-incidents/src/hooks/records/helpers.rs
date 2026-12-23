@@ -5,21 +5,23 @@ use std::collections::HashMap;
 use super::*;
 
 impl RecordHooks {
-    /// `IncidentService.onBeforeUpdate` (`stripServiceOwnedScopeColumns` +
-    /// `applyStatusPageScopeToUpdate`, `#14443` Finding 8).
+    /// `IncidentService.onBeforeUpdate` (`StatusPageVisibility.normalizeWrite` +
+    /// `StatusPageVisibilityQuery.getRowWriteSql` + `stripServiceOwnedScopeColumns` +
+    /// `applyStatusPageScopeToUpdate`, `#14443` Finding 8, `A4-T2-03`, `A4-T2-18`).
     pub(super) async fn before_incident_update(
         &self,
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
-    ) -> Result<(), DbError> {
+    ) -> Result<HashMap<String, StatusPageScopeCarry>, DbError> {
+        apply_status_page_visibility_on_update(update_by);
         update_by.data.remove("isScopedToStatusPages");
         if !update_by.props.is_root {
             update_by.data.remove("statusPagesNotifiedOnCreation");
         }
         if update_by.data.contains_key("statusPages") {
-            apply_status_page_scope_to_update(ctx, update_by).await?;
+            return apply_status_page_scope_to_update_with_notifications(ctx, update_by).await;
         }
-        Ok(())
+        Ok(HashMap::new())
     }
     /// `IncidentService.onBeforeCreate`.
     pub(super) async fn before_incident(
@@ -29,7 +31,7 @@ impl RecordHooks {
     ) -> Result<Option<CarriedIncidentAlerts>, DbError> {
         let names = &INCIDENT;
         leave_out_screenshots(&mut create_by.data, "createdStateLog");
-        refuse_episode_written(names, create_by)?;
+        refuse_episode_written(names, &create_by.data, &create_by.props)?;
         let project_id = project_of_create(names, create_by)?;
         let is_root = create_by.props.is_root;
         let declared_by_hand = declared_by_hand(create_by.misc_data_props.get("declaredByHand"))?;
@@ -176,7 +178,7 @@ impl RecordHooks {
         let (data, misc) = (&create_by.data, &create_by.misc_data_props);
         check_owners_picked_on_create(ctx, names.owner_picks(), data, misc, &create_by.props)
             .await?;
-        refuse_episode_written(names, create_by)?;
+        refuse_episode_written(names, &create_by.data, &create_by.props)?;
         let project_id = project_of_create(names, create_by)?;
         let state_id = match read_consistent(&create_by.data, &names.state_keys, names.state_title)?
         {
@@ -807,67 +809,6 @@ pub(super) fn scope_to_status_pages(data: &mut PgRow, is_root: bool, scoped_to_n
         "isScopedToStatusPages".to_string(),
         json!(!ids.is_empty() || scoped_to_nothing),
     );
-}
-
-/// `IncidentService.applyStatusPageScopeToUpdate` (`#14443` Finding 8): when an update writes
-/// `Incident.statusPages`, preserves pages the caller cannot read, refuses pages the caller
-/// adds without read access, normalizes stubs, and recomputes `isScopedToStatusPages` from the
-/// resulting list.
-pub(super) async fn apply_status_page_scope_to_update(
-    ctx: HookContext<'_>,
-    update_by: &mut UpdateBy,
-) -> Result<(), DbError> {
-    let requested = status_page_ids(update_by.data.get("statusPages"));
-    let final_ids = if update_by.props.is_root {
-        requested
-    } else {
-        let select = object([("_id", json!(true)), ("statusPages", json!({"_id": true}))]);
-        let incidents = ctx
-            .service
-            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
-            .await?;
-
-        let held_by_incident: Vec<Vec<String>> = incidents
-            .iter()
-            .map(|incident| status_page_ids(incident.get("statusPages")))
-            .collect();
-
-        let hidden =
-            hidden_status_pages_for_update(ctx, &held_by_incident, &update_by.props).await?;
-
-        let mut merged = requested;
-        for id in hidden {
-            if !merged.contains(&id) {
-                merged.push(id);
-            }
-        }
-
-        let added = added_status_page_ids(&held_by_incident, &merged);
-        if !added.is_empty() {
-            let readable: HashSet<String> = readable_status_pages(ctx, &added, &update_by.props)
-                .await?
-                .into_iter()
-                .map(|id| id.to_lowercase())
-                .collect();
-            if added.iter().any(|page| !readable.contains(page)) {
-                return Err(DbError::NotAuthorized(unreadable_status_pages_message(
-                    "incident",
-                )));
-            }
-        }
-
-        merged
-    };
-
-    let stubs: Vec<Value> = final_ids.iter().map(|id| json!({"_id": id})).collect();
-    update_by
-        .data
-        .insert("statusPages".to_string(), Value::Array(stubs));
-    update_by.data.insert(
-        "isScopedToStatusPages".to_string(),
-        json!(!final_ids.is_empty()),
-    );
-    Ok(())
 }
 
 /// `IncidentService.getScopedStatusPageIdsHiddenFromCaller`: status pages already on the matched

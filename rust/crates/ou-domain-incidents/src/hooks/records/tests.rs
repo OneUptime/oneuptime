@@ -227,13 +227,13 @@ fn a_record_joins_an_episode_through_its_members_only() {
     for props in [member.clone(), root_in_project] {
         let create = CreateBy::new(episode.clone(), props);
         assert_eq!(
-            refuse_episode_written(&INCIDENT, &create).err(),
+            refuse_episode_written(&INCIDENT, &create.data, &create.props).err(),
             refused(INCIDENT.episode_refusal)
         );
     }
     let create = CreateBy::new(row(json!({"alertEpisode": {"_id": "e"}})), member.clone());
     assert_eq!(
-        refuse_episode_written(&ALERT, &create).err(),
+        refuse_episode_written(&ALERT, &create.data, &create.props).err(),
         refused(ALERT.episode_refusal)
     );
     for (data, props) in [
@@ -241,7 +241,7 @@ fn a_record_joins_an_episode_through_its_members_only() {
         (row(json!({})), member),
     ] {
         let create = CreateBy::new(data, props);
-        assert!(refuse_episode_written(&INCIDENT, &create).is_ok());
+        assert!(refuse_episode_written(&INCIDENT, &create.data, &create.props).is_ok());
     }
 }
 
