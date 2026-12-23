@@ -37,10 +37,7 @@ use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::evidence_redaction::{hide_secret_values, to_stored_check};
 use ou_monitor::grouping::{decide_for_matched_criteria, GroupingDecision};
-use ou_monitor::history::{
-    evaluate_over_time_filter, metric_name_for_filter, CriteriaInEffect,
-    InMemoryMonitorSeriesReader, SeriesSample,
-};
+use ou_monitor::history::{metric_name_for_filter, CriteriaInEffect};
 use ou_monitor::incoming_request_stores::{
     IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
     PendingRequestLimits,
@@ -92,7 +89,7 @@ use ou_network_events::syslog::vendor::SyslogDeviceIdentity;
 use ou_workers::catalog::DomainExecutorRegistry;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -298,7 +295,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
         assert!(!sum.criteria_results.is_empty());
     }
 
-    // --- history.rs: metric_name_for_filter & evaluate_over_time_filter operators + decimal rounding ---
+    // --- history.rs: metric_name_for_filter ---
     for co in [
         "CPU IO Wait (in %)",
         "Memory Usage (in %)",
@@ -309,46 +306,6 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
             metric_name_for_filter(&obj(json!({ "checkOn": co }))).is_some(),
             "missing metric name for {co}"
         );
-    }
-    let series_reader = InMemoryMonitorSeriesReader::new();
-    series_reader.push(
-        mid,
-        "oneuptime.monitor.response.time",
-        SeriesSample {
-            time: monday_noon - ChronoDuration::minutes(2),
-            value: 12.3456,
-            probe_id: None,
-        },
-        HashMap::new(),
-    );
-    series_reader.push(
-        mid,
-        "oneuptime.monitor.response.time",
-        SeriesSample {
-            time: monday_noon - ChronoDuration::minutes(1),
-            value: 12.3456,
-            probe_id: None,
-        },
-        HashMap::new(),
-    );
-    for ft in [
-        "Less Than Or Equal To",
-        "Equal To",
-        "Not Equal To",
-        "Greater Than Or Equal To",
-    ] {
-        let f = obj(json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": ft,
-            "value": 12.3456,
-            "eveluateOverTime": true,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 5,
-                "evaluateOverTimeType": "All Values"
-            }
-        }));
-        let _ =
-            evaluate_over_time_filter(&series_reader, pid, mid, &f, None, None, monday_noon).await;
     }
 
     // --- metric_formula syntax error branches ---

@@ -1,19 +1,15 @@
 //! Coverage tests for `history.rs`, `infra_scoping.rs`, `metric_formula.rs`,
 //! `monitor_metrics.rs`, and `metric_eval.rs` (Issue #16233).
 
-use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_ch::testing::{fresh_clickhouse, TestingError};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::testing::fresh_pool;
-use ou_monitor::criteria::{check_on, filter_type};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::history::{
-    check_window_coverage, evaluate_over_time_filter, evaluate_over_time_filter_detailed,
-    expected_interval_ms, judge_match_history_window, match_history_filter_key,
     metric_name_for_filter, to_recovery_criteria, ClickHouseMonitorSeriesReader, CriteriaInEffect,
-    MonitorSeriesReader, MonitorStepSeriesScope, OverTimeOutcome, SeriesSample, WindowAggregate,
-    CRITERIA_FILTER_KEY_ATTRIBUTE, CRITERIA_FILTER_MATCH_METRIC_NAME, MONITOR_METRIC_TABLE,
+    MonitorSeriesReader, MonitorStepSeriesScope, CRITERIA_FILTER_KEY_ATTRIBUTE,
+    CRITERIA_FILTER_MATCH_METRIC_NAME, MONITOR_METRIC_TABLE,
 };
 use ou_monitor::infra_scoping::{
     aggregation_bucket_seconds, build_scalar_metric_sql, compile_security_watchlist_clauses,
@@ -41,7 +37,6 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::Mutex;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
@@ -167,94 +162,16 @@ impl Drop for TestClickHouse {
     }
 }
 
-#[derive(Debug)]
-struct MockSeriesReader {
-    agg: Mutex<Result<WindowAggregate, String>>,
-    samples: Mutex<Result<Vec<SeriesSample>, String>>,
-}
-
-impl MockSeriesReader {
-    fn with_samples(samples: Vec<SeriesSample>) -> Self {
-        let count = samples.len() as u64;
-        let sum: f64 = samples.iter().map(|s| s.value).sum();
-        let avg = (count > 0).then(|| sum / count as f64);
-        let min = samples.iter().map(|s| s.value).reduce(f64::min);
-        let max = samples.iter().map(|s| s.value).reduce(f64::max);
-        let agg = WindowAggregate {
-            sample_count: count,
-            avg,
-            sum: (count > 0).then_some(sum),
-            min,
-            max,
-            percentile_value: max,
-            min_time: samples.first().map(|s| s.time),
-            max_time: samples.last().map(|s| s.time),
-        };
-        Self {
-            agg: Mutex::new(Ok(agg)),
-            samples: Mutex::new(Ok(samples)),
-        }
-    }
-
-    fn failing() -> Self {
-        Self {
-            agg: Mutex::new(Err("ch down".to_string())),
-            samples: Mutex::new(Err("ch down".to_string())),
-        }
-    }
-}
-
-#[async_trait]
-impl MonitorSeriesReader for MockSeriesReader {
-    async fn read_window_aggregate(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _metric_name: &str,
-        _window_start: DateTime<Utc>,
-        _window_end: DateTime<Utc>,
-        _step_scope: Option<&MonitorStepSeriesScope>,
-        _percentile: Option<f64>,
-        _extra_attributes: &[(String, String)],
-    ) -> Result<WindowAggregate, String> {
-        self.agg.lock().map_err(|_| "lock".to_string())?.clone()
-    }
-
-    async fn read_window_samples(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _metric_name: &str,
-        _window_start: DateTime<Utc>,
-        _window_end: DateTime<Utc>,
-        _step_scope: Option<&MonitorStepSeriesScope>,
-        _extra_attributes: &[(String, String)],
-    ) -> Result<Vec<SeriesSample>, String> {
-        self.samples.lock().map_err(|_| "lock".to_string())?.clone()
-    }
-
-    async fn record_match_history(
-        &self,
-        _project_id: Uuid,
-        _monitor_id: Uuid,
-        _probe_id: Option<Uuid>,
-        _step_id: Option<&str>,
-        _checks: &[(String, bool, DateTime<Utc>)],
-    ) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 fn as_obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
 // =================================================================================================
-// 1. history.rs: all EvaluateOverTime aggregations, match history, window coverage, CriteriaInEffect
+// 1. history.rs: series names, step scopes, CriteriaInEffect
 // =================================================================================================
 
 #[tokio::test]
-async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhouse() -> TestResult {
+async fn history_series_names_step_scopes_criteria_in_effect_and_clickhouse() -> TestResult {
     let now = Utc::now();
     let pid = Uuid::now_v7();
     let mid = Uuid::now_v7();
@@ -301,7 +218,7 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
         assert_eq!(m.is_some(), expected_some, "{filter_json}");
     }
 
-    // 2. MonitorStepSeriesScope single vs multi step + expected_interval_ms + check_window_coverage
+    // 2. MonitorStepSeriesScope single vs multi step
     let single = MonitorStepSeriesScope::for_step(
         "s1",
         &json!({"value": {"monitorStepsInstanceArray": [{}]}}),
@@ -313,477 +230,7 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
     );
     assert_eq!(multi.step_values(), vec!["s1"]);
 
-    assert_eq!(expected_interval_ms(Some("*/2 * * * *"), now, &[]), 120_000);
-    assert_eq!(
-        expected_interval_ms(None, now, &[1_000, 31_000, 61_000]),
-        30_000
-    );
-    assert_eq!(expected_interval_ms(None, now, &[]), 60_000);
-
-    let ws_ms = (now - ChronoDuration::minutes(10)).timestamp_millis();
-    let we_ms = now.timestamp_millis();
-    assert!(!check_window_coverage(ws_ms, we_ms, &[], 60_000).is_covered);
-    assert!(!check_window_coverage(ws_ms, we_ms, &[ws_ms + 30_000], 60_000).is_covered);
-    assert!(!check_window_coverage(ws_ms, we_ms, &[we_ms - 30_000], 60_000).is_covered);
-    assert!(
-        !check_window_coverage(ws_ms, we_ms, &[ws_ms + 10_000, we_ms - 10_000], 60_000).is_covered
-    );
-
-    // 3. EvaluateOverTime across ALL modes: Average, Sum, Maximum Value, Minimum Value, Percentile,
-    // All Values (covered + uncovered), Any Value, Count, Percentage, Status Changes, Previous Check, Unknown
-    let samples = vec![
-        SeriesSample {
-            time: now - ChronoDuration::minutes(9),
-            value: 100.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(7),
-            value: 250.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(5),
-            value: 100.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(3),
-            value: 300.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(1),
-            value: 450.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-    ];
-    let reader = MockSeriesReader::with_samples(samples.clone());
-    let empty_reader = MockSeriesReader::with_samples(vec![]);
-    let fail_reader = MockSeriesReader::failing();
-
-    // Missing checkOn / missing opts / window <= 0 / unknown metric / unknown over-time type
-    assert!(
-        evaluate_over_time_filter(&reader, pid, mid, &as_obj(json!({})), None, None, now)
-            .await
-            .is_none()
-    );
-    assert!(evaluate_over_time_filter(
-        &reader,
-        pid,
-        mid,
-        &as_obj(json!({"checkOn": "Response Time (in ms)"})),
-        None,
-        None,
-        now
-    )
-    .await
-    .is_none());
-    assert!(evaluate_over_time_filter(&reader, pid, mid, &as_obj(json!({"checkOn": "Response Time (in ms)", "evaluateOverTimeOptions": {"timeValueInMinutes": 0}})), None, None, now).await.is_none());
-    assert!(evaluate_over_time_filter(
-        &reader,
-        pid,
-        mid,
-        &as_obj(
-            json!({"checkOn": "Unknown", "evaluateOverTimeOptions": {"timeValueInMinutes": 10}})
-        ),
-        None,
-        None,
-        now
-    )
-    .await
-    .is_none());
-    assert!(evaluate_over_time_filter(&reader, pid, mid, &as_obj(json!({"checkOn": "Response Time (in ms)", "evaluateOverTimeOptions": {"timeValueInMinutes": 10, "evaluateOverTimeType": "Bogus"}})), None, None, now).await.is_none());
-
-    for (eot_type, ft, val, extra_opts) in [
-        ("Average", filter_type::GREATER_THAN, json!(200), json!({})),
-        ("Sum", filter_type::GREATER_THAN, json!(1000), json!({})),
-        (
-            "Maximum Value",
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            json!(450),
-            json!({}),
-        ),
-        (
-            "Minimum Value",
-            filter_type::EQUAL_TO,
-            json!(100),
-            json!({}),
-        ),
-        (
-            "Percentile",
-            filter_type::GREATER_THAN,
-            json!(400),
-            json!({"percentile": 95}),
-        ),
-        (
-            "All Values",
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            json!(100),
-            json!({}),
-        ),
-        (
-            "Any Value",
-            filter_type::GREATER_THAN,
-            json!(400),
-            json!({}),
-        ),
-        (
-            "Count",
-            filter_type::GREATER_THAN,
-            json!(200),
-            json!({"countFilterType": "Greater Than", "countValue": 2}),
-        ),
-        (
-            "Percentage",
-            filter_type::GREATER_THAN,
-            json!(200),
-            json!({"countFilterType": "Greater Than Or Equal To", "countValue": 50}),
-        ),
-        (
-            "Status Changes",
-            filter_type::GREATER_THAN,
-            json!(200),
-            json!({"countFilterType": "Greater Than Or Equal To", "countValue": 3}),
-        ),
-    ] {
-        let mut opts = as_obj(extra_opts);
-        opts.insert("timeValueInMinutes".to_string(), json!(10));
-        opts.insert("evaluateOverTimeType".to_string(), json!(eot_type));
-        let filter = as_obj(json!({
-            "checkOn": check_on::RESPONSE_TIME,
-            "filterType": ft,
-            "value": val,
-            "evaluateOverTimeOptions": opts
-        }));
-        let res = evaluate_over_time_filter_detailed(
-            &reader,
-            pid,
-            mid,
-            &filter,
-            Some("*/2 * * * *"),
-            Some(&single),
-            &[],
-            now,
-        )
-        .await;
-        assert!(
-            matches!(res, OverTimeOutcome::Data(Some(_))),
-            "{eot_type}: {res:?}"
-        );
-        // Error path on fail_reader
-        let err_res = evaluate_over_time_filter_detailed(
-            &fail_reader,
-            pid,
-            mid,
-            &filter,
-            None,
-            None,
-            &[],
-            now,
-        )
-        .await;
-        assert!(
-            matches!(err_res, OverTimeOutcome::Error(ref msg) if msg.contains("ch down")),
-            "{eot_type} fail: {err_res:?}"
-        );
-    }
-
-    // NoData policies (Trigger, Treat As Zero for numeric & boolean, Ignore) + Expires In Hours scale (x24)
-    for (check_on_str, ft, val, policy, expect_some) in [
-        (
-            check_on::RESPONSE_TIME,
-            filter_type::LESS_THAN,
-            json!(10),
-            "Trigger",
-            true,
-        ),
-        (
-            check_on::RESPONSE_TIME,
-            filter_type::LESS_THAN,
-            json!(10),
-            "Treat As Zero",
-            true,
-        ),
-        (
-            check_on::RESPONSE_TIME,
-            filter_type::LESS_THAN,
-            json!(10),
-            "Ignore",
-            false,
-        ),
-        (
-            check_on::IS_ONLINE,
-            filter_type::FALSE,
-            Value::Null,
-            "Treat As Zero",
-            true,
-        ),
-        (
-            check_on::EXPIRES_IN_HOURS,
-            filter_type::LESS_THAN,
-            json!(24),
-            "Trigger",
-            true,
-        ),
-    ] {
-        for eot in ["Average", "All Values", "Count", "Previous Check"] {
-            let filter = as_obj(json!({
-                "checkOn": check_on_str,
-                "filterType": ft,
-                "value": val,
-                "evaluateOverTimeOptions": {
-                    "timeValueInMinutes": 10,
-                    "evaluateOverTimeType": eot,
-                    "onNoDataPolicy": policy
-                }
-            }));
-            let res = evaluate_over_time_filter_detailed(
-                &empty_reader,
-                pid,
-                mid,
-                &filter,
-                None,
-                None,
-                &[],
-                now,
-            )
-            .await;
-            assert_eq!(
-                res.into_option().is_some(),
-                expect_some,
-                "{eot}/{policy}/{check_on_str}"
-            );
-        }
-    }
-
-    // Uncovered window on All Values -> NoData with Trigger
-    let sparse_reader = MockSeriesReader::with_samples(vec![SeriesSample {
-        time: now - ChronoDuration::minutes(1),
-        value: 500.0,
-        probe_id: None,
-    }]);
-    let uncovered = evaluate_over_time_filter_detailed(
-        &sparse_reader,
-        pid,
-        mid,
-        &as_obj(json!({
-            "checkOn": check_on::RESPONSE_TIME,
-            "filterType": filter_type::GREATER_THAN,
-            "value": 100,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 30,
-                "evaluateOverTimeType": "All Values",
-                "onNoDataPolicy": "Trigger"
-            }
-        })),
-        Some("* * * * *"),
-        None,
-        &[],
-        now,
-    )
-    .await;
-    assert!(matches!(uncovered, OverTimeOutcome::NoData(Some(_))));
-
-    // Previous Check: Node changeType Percentage & Absolute, legacy compareAsPercent, single sample TreatAsZero, boolean transition, prev==0 edge
-    for (opts, ft, val, rdr, expect_some) in [
-        (
-            json!({"changeType": "Percentage", "changeValue": 40}),
-            filter_type::GREATER_THAN,
-            Value::Null,
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Absolute", "changeValue": 100}),
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            Value::Null,
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Absolute", "changeValue": 0}),
-            filter_type::NOT_EQUAL_TO,
-            Value::Null,
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Absolute", "changeValue": 0}),
-            filter_type::EQUAL_TO,
-            Value::Null,
-            &reader,
-            false,
-        ),
-        (
-            json!({"compareAsPercent": true}),
-            filter_type::GREATER_THAN,
-            json!(25),
-            &reader,
-            true,
-        ),
-        (
-            json!({"compareAsPercent": false}),
-            filter_type::GREATER_THAN,
-            json!(100),
-            &reader,
-            true,
-        ),
-        (
-            json!({"changeType": "Percentage", "changeValue": 10, "onNoDataPolicy": "Treat As Zero"}),
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            Value::Null,
-            &sparse_reader,
-            true,
-        ),
-    ] {
-        let mut o = as_obj(opts);
-        o.insert("timeValueInMinutes".to_string(), json!(10));
-        o.insert("evaluateOverTimeType".to_string(), json!("Previous Check"));
-        let filter = as_obj(json!({
-            "checkOn": check_on::RESPONSE_TIME,
-            "filterType": ft,
-            "value": val,
-            "evaluateOverTimeOptions": o
-        }));
-        let res = evaluate_over_time_filter(rdr, pid, mid, &filter, None, None, now).await;
-        assert_eq!(res.is_some(), expect_some, "{filter:?}");
-    }
-    // Boolean Previous Check transition (online 1 -> offline 0)
-    let bool_reader = MockSeriesReader::with_samples(vec![
-        SeriesSample {
-            time: now - ChronoDuration::minutes(2),
-            value: 1.0,
-            probe_id: None,
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(1),
-            value: 0.0,
-            probe_id: None,
-        },
-    ]);
-    let bool_prev = evaluate_over_time_filter(
-        &bool_reader,
-        pid,
-        mid,
-        &as_obj(json!({
-            "checkOn": check_on::IS_ONLINE,
-            "filterType": filter_type::FALSE,
-            "evaluateOverTimeOptions": {"timeValueInMinutes": 10, "evaluateOverTimeType": "Previous Check"}
-        })),
-        None,
-        None,
-        now,
-    )
-    .await;
-    assert!(bool_prev.is_some());
-
-    // 4. Match-history filter key & judge_match_history_window (all paths: window<=0, Any Value fast/history, All Values gap/mismatch/covered, error)
-    let mh_filter = as_obj(json!({
-        "checkOn": "Response Body",
-        "filterType": "Contains",
-        "value": "error",
-        "extra": {"nested": [1, true, null, ""], "flag": false},
-        "evaluateOverTimeOptions": {"timeValueInMinutes": 5, "evaluateOverTimeType": "All Values"}
-    }));
-    let fkey = match_history_filter_key("step-1", &mh_filter);
-    assert_eq!(fkey.len(), 32);
-
-    // window <= 0
-    let zero_win = as_obj(
-        json!({"checkOn": "Response Body", "evaluateOverTimeOptions": {"timeValueInMinutes": 0}}),
-    );
-    assert!(
-        judge_match_history_window(&reader, pid, mid, None, &fkey, &zero_win, true, None, now)
-            .await
-            .is_some()
-    );
-    // Any Value fast path & history path
-    let any_f = as_obj(
-        json!({"checkOn": "Response Body", "evaluateOverTimeOptions": {"timeValueInMinutes": 5, "evaluateOverTimeType": "Any Value"}}),
-    );
-    assert!(
-        judge_match_history_window(&reader, pid, mid, None, &fkey, &any_f, true, None, now)
-            .await
-            .is_some()
-    );
-    let mh_reader = MockSeriesReader::with_samples(vec![
-        SeriesSample {
-            time: now - ChronoDuration::minutes(4),
-            value: 1.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(2),
-            value: 1.0,
-            probe_id: Some(probe_a.to_string()),
-        },
-        SeriesSample {
-            time: now - ChronoDuration::minutes(1),
-            value: 1.0,
-            probe_id: None,
-        },
-    ]);
-    assert!(judge_match_history_window(
-        &mh_reader,
-        pid,
-        mid,
-        Some(probe_a),
-        &fkey,
-        &any_f,
-        false,
-        Some("*/2 * * * *"),
-        now
-    )
-    .await
-    .is_some());
-    // All Values covered, error, and non-matching break
-    assert!(judge_match_history_window(
-        &mh_reader,
-        pid,
-        mid,
-        Some(probe_a),
-        &fkey,
-        &mh_filter,
-        true,
-        Some("*/2 * * * *"),
-        now
-    )
-    .await
-    .is_some());
-    assert!(judge_match_history_window(
-        &fail_reader,
-        pid,
-        mid,
-        None,
-        &fkey,
-        &mh_filter,
-        true,
-        None,
-        now
-    )
-    .await
-    .is_none());
-    let broken_mh = MockSeriesReader::with_samples(vec![SeriesSample {
-        time: now - ChronoDuration::minutes(4),
-        value: 0.0,
-        probe_id: None,
-    }]);
-    assert!(judge_match_history_window(
-        &broken_mh,
-        pid,
-        mid,
-        None,
-        &fkey,
-        &mh_filter,
-        true,
-        Some("* * * * *"),
-        now
-    )
-    .await
-    .is_none());
-
-    // 5. CriteriaInEffect in-memory + to_recovery_criteria
+    // 3. CriteriaInEffect in-memory + to_recovery_criteria
     let cie = CriteriaInEffect::from_open_with_series(
         Some("st-1".to_string()),
         vec!["c-open".to_string()],
@@ -811,7 +258,7 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
         Some("Any")
     );
 
-    // 6. Real ClickHouse round-trip for ClickHouseMonitorSeriesReader
+    // 4. Real ClickHouse round-trip for ClickHouseMonitorSeriesReader
     let Some(ch) = TestClickHouse::open().await? else {
         return Ok(());
     };
@@ -840,7 +287,11 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
             mid,
             Some(probe_a),
             Some("s1"),
-            &[(fkey.clone(), true, now - ChronoDuration::seconds(20))],
+            &[(
+                "a-filter".to_string(),
+                true,
+                now - ChronoDuration::seconds(20),
+            )],
         )
         .await?;
     let agg = ch_reader
@@ -864,7 +315,10 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
             now - ChronoDuration::minutes(5),
             now,
             None,
-            &[(CRITERIA_FILTER_KEY_ATTRIBUTE.to_string(), fkey)],
+            &[(
+                CRITERIA_FILTER_KEY_ATTRIBUTE.to_string(),
+                "a-filter".to_string(),
+            )],
         )
         .await?;
     assert_eq!(read_mh.len(), 1);

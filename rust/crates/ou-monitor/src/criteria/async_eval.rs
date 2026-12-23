@@ -22,7 +22,7 @@ pub struct AsyncJudgeContext<'a> {
 /// SNMP interface utilization anomaly baseline lookups, and all standard & extended checks.
 pub(super) async fn judge_filter_instantaneous(
     ctx: &AsyncJudgeContext<'_>,
-    step_scope: Option<&MonitorStepSeriesScope>,
+    step_scope: &MonitorStepSeriesScope,
     response: &Value,
     filter: &Map<String, Value>,
     criteria_already_in_effect: bool,
@@ -45,10 +45,7 @@ pub(super) async fn judge_filter_instantaneous(
     // Strip evaluateOverTime flags so the instantaneous check runs cleanly.
     let stripped_owned;
     let effective_filter = if is_judged_over_time(filter) {
-        let mut copy = filter.clone();
-        copy.remove("evaluateOverTime");
-        copy.remove("evaluateOverTimeOptions");
-        stripped_owned = copy;
+        stripped_owned = without_window(filter);
         &stripped_owned
     } else {
         filter
@@ -58,16 +55,12 @@ pub(super) async fn judge_filter_instantaneous(
         && check_on_str == check_on::IS_ONLINE
         && response.get("isOnline").and_then(Value::as_bool).is_none()
     {
-        let offline_minutes = if is_judged_over_time(filter) {
-            filter
-                .get("evaluateOverTimeOptions")
-                .and_then(|v| v.get("timeValueInMinutes"))
-                .and_then(|v| convert_to_number(Some(v)))
-                .filter(|&m| m > 0.0)
-                .unwrap_or(3.0)
-        } else {
-            3.0
-        };
+        // A window says how long the server may be silent, too.
+        let offline_minutes = Some(filter)
+            .filter(|filter| is_judged_over_time(filter))
+            .map(|filter| FilterWindow::of_filter(filter, ctx.monitor.monitor_type).minutes)
+            .filter(|minutes| *minutes > 0.0)
+            .unwrap_or(3.0);
         if let Some(received_at) = date_at(response.get("requestReceivedAt")) {
             let checked_at = date_at(response.get("timeNow")).unwrap_or(ctx.monitor.now);
             let silence = ReceivingSilence::measure(
@@ -173,7 +166,7 @@ pub(super) async fn judge_filter_instantaneous(
 /// utilization anomaly evaluation (`SnmpMonitorCriteria.ts:210-310`).
 async fn attach_snmp_interface_utilization_baselines(
     ctx: &AsyncJudgeContext<'_>,
-    step_scope: Option<&MonitorStepSeriesScope>,
+    step_scope: &MonitorStepSeriesScope,
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Option<Value> {
@@ -224,7 +217,7 @@ async fn attach_snmp_interface_utilization_baselines(
                 metric_names::SNMP_INTERFACE_UTILIZATION,
                 history_start,
                 judged_day_start,
-                step_scope,
+                Some(step_scope),
                 &extra,
             )
             .await
@@ -274,40 +267,11 @@ async fn attach_snmp_interface_utilization_baselines(
 /// series evaluation. Returns `None` for entity-scoped SNMP CheckOns when no specific
 /// entity is pinned (wildcard `*`, missing, or ambiguous), refusing unscoped aggregation
 /// across unrelated OIDs/interfaces/table cells (`MonitorMetricType.ts:175-260`).
-fn resolve_over_time_extra_attrs(
-    monitor_type_str: &str,
+pub(super) fn resolve_over_time_extra_attrs(
     check_on_str: &str,
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Option<Vec<(String, String)>> {
-    if monitor_type_str == monitor_type::SERVER
-        && check_on_str == extra_check_on::DISK_USAGE_PERCENT
-    {
-        let mut extra_attrs = Vec::new();
-        if let Some(wanted) = filter
-            .get("serverMonitorOptions")
-            .and_then(|v| v.get("diskPath"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "*")
-        {
-            let disks = response
-                .pointer("/basicInfrastructureMetrics/diskMetrics")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let resolved = find_disk_metric(disks, Some(wanted))
-                .and_then(|d| d.get("diskPath"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| to_agent_disk_path(Some(wanted)));
-            extra_attrs.push(("diskPath".to_string(), resolved));
-        }
-        return Some(extra_attrs);
-    }
-
     match check_on_str {
         extra_check_on::SNMP_OID_VALUE => {
             let wanted = filter
@@ -463,204 +427,44 @@ fn resolve_over_time_extra_attrs(
 pub(super) struct AsyncCriteriaEvalInput<'a> {
     pub(super) step_id: &'a str,
     pub(super) step_scope: &'a MonitorStepSeriesScope,
+    pub(super) check: &'a StepCheck,
     pub(super) response: &'a Value,
     pub(super) criteria: &'a Map<String, Value>,
     pub(super) criteria_already_in_effect: bool,
 }
 
-struct AsyncFilterEvalInput<'a> {
-    step_id: &'a str,
-    step_scope: &'a MonitorStepSeriesScope,
-    response: &'a Value,
-    filter: &'a Map<String, Value>,
-    criteria_already_in_effect: bool,
+/// What a check made of a criteria.
+pub(super) struct JudgedCriteria {
+    /// Why it is met, when it is.
+    pub(super) finding: Option<String>,
+    /// Its row of the monitor's log.
+    pub(super) result: MonitorEvaluationCriteriaResult,
+    /// Whether it might be met, had the checks its filters look back over been read.
+    pub(super) is_undecided: bool,
 }
 
-/// Evaluates one filter with full async support: JavaScript expressions (`ou-sandbox`),
-/// ClickHouse `EvaluateOverTime` series windows, `CriteriaFilterMatchHistory`, and
-/// instantaneous filters.
-async fn judge_filter_async(
-    ctx: &AsyncJudgeContext<'_>,
-    input: &AsyncFilterEvalInput<'_>,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
-) -> Result<Option<String>, NotJudged> {
-    let AsyncFilterEvalInput {
-        step_id,
-        step_scope,
-        response,
-        filter,
-        criteria_already_in_effect,
-    } = *input;
-    let check_on_str = text_of(filter, "checkOn");
-    let over_time = is_judged_over_time(filter);
-    // Server `Is Online` and Database `Database Is Online` are exempted from
-    // `evaluateOverTime` no-data suppression so an unreachable server or database
-    // whose window is still filling still trips offline (`DatabaseMonitorCriteria.ts:69-87`).
-    let is_online_exempt_from_no_data = (ctx.monitor.monitor_type == monitor_type::SERVER
-        && check_on_str == check_on::IS_ONLINE)
-        || (ctx.monitor.monitor_type == monitor_type::DATABASE
-            && check_on_str == extra_check_on::DATABASE_IS_ONLINE);
-
-    if over_time {
-        if has_match_history(ctx.monitor.monitor_type, check_on_str) {
-            let instant = judge_filter_instantaneous(
-                ctx,
-                Some(step_scope),
-                response,
-                filter,
-                criteria_already_in_effect,
-            )
-            .await?;
-            let matched = instant.is_some();
-            let fkey = match_history_filter_key(step_id, filter);
-            if seen_history_keys.insert(fkey.clone()) {
-                match_history_checks.push((fkey.clone(), matched, ctx.monitor.now));
-            }
-            if let Some(reader) = ctx.series_reader {
-                return Ok(judge_match_history_window(
-                    reader,
-                    ctx.project_id,
-                    ctx.monitor_id,
-                    ctx.probe_id,
-                    &fkey,
-                    filter,
-                    matched,
-                    ctx.monitoring_interval,
-                    ctx.monitor.now,
-                )
-                .await);
-            }
-            // No ClickHouse series reader attached: return instant result only if no window configured, else None.
-            return Ok(None);
+impl JudgedCriteria {
+    /// Takes in what the check made of the recovery condition of a criteria that is in effect,
+    /// and whose filters no longer match: until that is met, the criteria still is.
+    pub(super) fn take_in_recovery(&mut self, recovery: &Self) {
+        self.is_undecided = false;
+        if recovery.finding.is_some() {
+            self.result.message = describe_recovered(&recovery.result);
+            return;
         }
-
-        if metric_name_for_filter(filter).is_some() {
-            let is_dns_prev_check = check_on_str == extra_check_on::DNS_RECORD_VALUE
-                && filter
-                    .get("evaluateOverTimeOptions")
-                    .and_then(|o| o.get("evaluateOverTimeType"))
-                    .and_then(Value::as_str)
-                    == Some("Previous Check");
-            let current_dns_answer = if is_dns_prev_check {
-                let answer = response.get("dnsResponse").and_then(dns_answer_fingerprint);
-                if answer.is_none() {
-                    // Current DNS check got no answer: skip Previous Check comparison.
-                    return Ok(None);
-                }
-                answer
-            } else {
-                None
-            };
-
-            if let Some(extra_attrs) = resolve_over_time_extra_attrs(
-                ctx.monitor.monitor_type,
-                check_on_str,
-                response,
-                filter,
-            ) {
-                if let Some(reader) = ctx.series_reader {
-                    match evaluate_over_time_filter_with_context(
-                        reader,
-                        &OverTimeFilterRequest {
-                            project_id: ctx.project_id,
-                            monitor_id: ctx.monitor_id,
-                            filter,
-                            monitoring_interval: ctx.monitoring_interval,
-                            step_scope: Some(step_scope),
-                            extra_attributes: &extra_attrs,
-                            now: ctx.monitor.now,
-                            eval_ctx: OverTimeEvalContext {
-                                probe_id: ctx.probe_id,
-                                current_dns_answer,
-                            },
-                        },
-                    )
-                    .await
-                    {
-                        OverTimeOutcome::Data(res) => return Ok(res),
-                        OverTimeOutcome::NoData(no_data_res) => {
-                            if is_online_exempt_from_no_data {
-                                return judge_filter_instantaneous(
-                                    ctx,
-                                    Some(step_scope),
-                                    response,
-                                    filter,
-                                    criteria_already_in_effect,
-                                )
-                                .await;
-                            }
-                            return Ok(no_data_res);
-                        }
-                        OverTimeOutcome::Error(err) => {
-                            return Err(NotJudged(format!(
-                                "Over-time series query failed for {check_on_str}: {err}"
-                            )));
-                        }
-                    }
-                }
-                // No series reader attached: Server `Is Online` & Database `Database Is Online`
-                // still judge the current check instead of suppressing via NoDataPolicy.
-                if is_online_exempt_from_no_data {
-                    return judge_filter_instantaneous(
-                        ctx,
-                        Some(step_scope),
-                        response,
-                        filter,
-                        criteria_already_in_effect,
-                    )
-                    .await;
-                }
-                let opts = filter.get("evaluateOverTimeOptions");
-                let policy = opts
-                    .and_then(|o| o.get("onNoDataPolicy"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Ignore");
-                let mins = convert_to_number(opts.and_then(|o| o.get("timeValueInMinutes")))
-                    .map(|n| n.round() as i64)
-                    .unwrap_or(0);
-                if policy == "Trigger" {
-                    return Ok(Some(format!(
-                        "{check_on_str} has no data over the last {mins} minutes."
-                    )));
-                }
-                if is_dns_prev_check && policy == "Treat As Zero" {
-                    let ft = text_of(filter, "filterType");
-                    if matches!(ft, filter_type::NOT_EQUAL_TO | "Changed") {
-                        return Ok(Some(format!(
-                            "The DNS answer has no previous check in the last {mins} minutes (Treat As Zero)."
-                        )));
-                    }
-                }
-                return Ok(None);
-            }
-        }
+        let (finding, message) = describe_recovery_held(&recovery.result);
+        self.finding = Some(finding);
+        self.result.met = true;
+        self.result.message = message;
     }
-
-    judge_filter_instantaneous(
-        ctx,
-        Some(step_scope),
-        response,
-        filter,
-        criteria_already_in_effect,
-    )
-    .await
 }
 
-/// Evaluates all filters of `criteria` asynchronously, returning `(met_summary, criteria_result)`.
+/// Judges every filter of a criteria.
 pub(super) async fn judge_criteria_async(
     ctx: &AsyncJudgeContext<'_>,
     input: &AsyncCriteriaEvalInput<'_>,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
-) -> Result<(Option<String>, MonitorEvaluationCriteriaResult), NotJudged> {
-    let AsyncCriteriaEvalInput {
-        step_id,
-        step_scope,
-        response,
-        criteria,
-        criteria_already_in_effect,
-    } = *input;
+) -> Result<JudgedCriteria, NotJudged> {
+    let criteria = input.criteria;
     let filters: Vec<&Map<String, Value>> = criteria
         .get("filters")
         .and_then(Value::as_array)
@@ -675,31 +479,19 @@ pub(super) async fn judge_criteria_async(
 
     let mut filter_results = Vec::with_capacity(filters.len());
     let mut met_findings: Vec<String> = Vec::new();
+    let mut unread_count = 0;
     for filter in &filters {
-        let finding = judge_filter_async(
-            ctx,
-            &AsyncFilterEvalInput {
-                step_id,
-                step_scope,
-                response,
-                filter,
-                criteria_already_in_effect,
-            },
-            match_history_checks,
-            seen_history_keys,
-        )
-        .await?;
-        let is_met = finding.is_some();
-        let msg = finding.clone().unwrap_or_default();
-        if let Some(f) = finding {
-            met_findings.push(f);
+        let judgement = judge_filter_async(ctx, input, filter).await?;
+        unread_count += usize::from(judgement.is_unread);
+        if judgement.is_met {
+            met_findings.push(judgement.message.clone());
         }
         filter_results.push(MonitorEvaluationFilterResult {
             check_on: text_of(filter, "checkOn").to_string(),
             filter_type: text_of(filter, "filterType").to_string(),
             value: filter.get("value").cloned(),
-            met: is_met,
-            message: msg,
+            met: judgement.is_met,
+            message: judgement.message,
         });
     }
 
@@ -723,6 +515,10 @@ pub(super) async fn judge_criteria_async(
         )
     };
 
+    // With "Any", one more filter that is met is enough; with "All", every other one has to be.
+    let is_undecided = summary_text.is_none()
+        && unread_count > 0
+        && (filter_condition == "Any" || met_findings.len() + unread_count == filters.len());
     let result = MonitorEvaluationCriteriaResult {
         criteria_id: stored_id(criteria.get("id")),
         criteria_name: criteria
@@ -734,7 +530,11 @@ pub(super) async fn judge_criteria_async(
         message: summary_text.clone().unwrap_or_default(),
         filters: filter_results,
     };
-    Ok((summary_text, result))
+    Ok(JudgedCriteria {
+        finding: summary_text,
+        result,
+        is_undecided,
+    })
 }
 
 /// Full asynchronous step evaluator supporting all monitor types, ClickHouse
@@ -745,26 +545,26 @@ pub async fn judge_step_async(
     step: &Map<String, Value>,
     response: &Value,
 ) -> Result<(StepVerdict, MonitorEvaluationSummary), NotJudged> {
-    judge_step_async_inner(ctx, step, response, true).await
+    judge_step_async_inner(ctx, step, response, false).await
 }
 
-/// Read-only asynchronous step evaluator used when re-evaluating peer probes' stored
-/// `lastMonitoringLog` during multi-probe agreement (`MonitorResource.ts:4910-4922`):
-/// evaluates JS expressions, over-time series, and recovery holds without writing
-/// duplicate match-history rows.
+/// Judges a step on a check that was judged before, when it was made: another probe's last
+/// one, for what the probes agree on (`MonitorResource.ts:4910-4922`), or one the Test Monitor
+/// button made (`MonitorTestEvaluation.ts:91-106`). Its windows are the ones it had then, and
+/// nothing is kept of it.
 pub(crate) async fn judge_step_async_read_only(
     ctx: &AsyncJudgeContext<'_>,
     step: &Map<String, Value>,
     response: &Value,
 ) -> Result<(StepVerdict, MonitorEvaluationSummary), NotJudged> {
-    judge_step_async_inner(ctx, step, response, false).await
+    judge_step_async_inner(ctx, step, response, true).await
 }
 
 async fn judge_step_async_inner(
     ctx: &AsyncJudgeContext<'_>,
     step: &Map<String, Value>,
     response: &Value,
-    record_match_history: bool,
+    is_stored_check: bool,
 ) -> Result<(StepVerdict, MonitorEvaluationSummary), NotJudged> {
     let step_id = stored_id(step.get("id")).unwrap_or_else(|| "default".to_string());
     let step_scope = MonitorStepSeriesScope::for_step(&step_id, ctx.monitor_steps);
@@ -780,24 +580,30 @@ async fn judge_step_async_inner(
 
     let mut verdict = StepVerdict::default();
     let mut summary = MonitorEvaluationSummary::new(ctx.monitor.now);
-    let mut match_history_checks: Vec<(String, bool, DateTime<Utc>)> = Vec::new();
-    let mut seen_history_keys: HashSet<String> = HashSet::new();
+    let check = if is_stored_check {
+        StepCheck::read_back(ctx, response)
+    } else {
+        StepCheck::made_now(ctx, &step_id, &step_scope, &instances, response).await?
+    };
 
     // Check whether this evaluation runs in per-series mode:
     //   1. Server `*` wildcard disk fan-out (`#14430`)
     //   2. Metric / Infrastructure `seriesBreakdown` (`#14431`)
     //   3. Logs / Traces `groupBreakdown` or `resolvedByAttributes` (`#14431`)
     let per_series_handled = judge_step_per_series(
-        ctx,
-        step,
-        &step_id,
-        &step_scope,
-        &instances,
-        response,
-        &mut verdict,
-        &mut summary,
-        &mut match_history_checks,
-        &mut seen_history_keys,
+        &PerSeriesStepInput {
+            ctx,
+            step,
+            step_id: &step_id,
+            step_scope: &step_scope,
+            check: &check,
+            instances: &instances,
+            response,
+        },
+        &mut PerSeriesStepOut {
+            verdict: &mut verdict,
+            summary: &mut summary,
+        },
     )
     .await?;
 
@@ -830,78 +636,61 @@ async fn judge_step_async_inner(
             if judged_past_first
                 && (verdict.status_met.is_some() || !changes_monitor_status(criteria))
             {
-                // Still record match-history checks for unjudged enabled criteria so
-                // recovery on later checks is never missed in ClickHouse!
-                record_unjudged_match_history(
-                    ctx,
-                    &step_id,
-                    response,
-                    criteria,
-                    &mut match_history_checks,
-                    &mut seen_history_keys,
-                )
-                .await;
                 continue;
             }
 
             let criteria_already_in_effect = ctx
                 .criteria_in_effect
                 .is_some_and(|cie| cie.is_in_effect(criteria));
-            let (mut filters_met, mut crit_result) = judge_criteria_async(
+            let mut judged = judge_criteria_async(
                 ctx,
                 &AsyncCriteriaEvalInput {
                     step_id: &step_id,
                     step_scope: &step_scope,
+                    check: &check,
                     response,
                     criteria,
                     criteria_already_in_effect,
                 },
-                &mut match_history_checks,
-                &mut seen_history_keys,
             )
             .await?;
 
             // CriteriaRecovery: if trigger filters did NOT match, but this criteria is
             // currently in effect and has recoveryFilters, hold it until recoveryFilters match.
-            if filters_met.is_none()
+            if judged.finding.is_none()
                 && crate::retry_hints::has_recovery_condition(criteria)
                 && criteria_already_in_effect
             {
                 let recovery_criteria = to_recovery_criteria(criteria);
-                let (rec_met, rec_result) = judge_criteria_async(
+                let recovery = judge_criteria_async(
                     ctx,
                     &AsyncCriteriaEvalInput {
                         step_id: &step_id,
                         step_scope: &step_scope,
+                        check: &check,
                         response,
                         criteria: &recovery_criteria,
                         criteria_already_in_effect: false,
                     },
-                    &mut match_history_checks,
-                    &mut seen_history_keys,
                 )
                 .await?;
 
-                if rec_met.is_none() {
-                    let (held_rc, held_msg) = describe_recovery_held(&rec_result);
-                    crit_result.met = true;
-                    crit_result.message = held_msg;
-                    filters_met = Some(held_rc);
-                } else {
-                    crit_result.message = describe_recovered(&rec_result);
-                }
+                judged.take_in_recovery(&recovery);
             }
 
-            summary.criteria_results.push(crit_result);
-
-            let Some(filters_met) = filters_met else {
+            summary.criteria_results.push(judged.result);
+            let criteria_id = stored_id(criteria.get("id")).unwrap_or_default();
+            let Some(filters_met) = judged.finding else {
+                if judged.is_undecided {
+                    verdict.undecided_criteria_ids.push(criteria_id);
+                }
                 continue;
             };
 
             let context = request_context(ctx.monitor, step, response);
             let failure_cause = response.get("failureCause").and_then(Value::as_str);
             let met = MetCriteria {
-                criteria_id: stored_id(criteria.get("id")).unwrap_or_default(),
+                criteria_id,
                 criteria: (*criteria).clone(),
                 root_cause: render_root_cause(
                     criteria,
@@ -922,57 +711,6 @@ async fn judge_step_async_inner(
         }
     }
 
-    // Best-effort match-history persistence after evaluation.
-    if record_match_history && !match_history_checks.is_empty() {
-        if let Some(reader) = ctx.series_reader {
-            if let Err(err) = reader
-                .record_match_history(
-                    ctx.project_id,
-                    ctx.monitor_id,
-                    ctx.probe_id,
-                    Some(&step_id),
-                    &match_history_checks,
-                )
-                .await
-            {
-                tracing::debug!(error = %err, "failed to record criteria filter match history");
-            }
-        }
-    }
-
+    check.keep_matches(ctx, &step_id).await;
     Ok((verdict, summary))
-}
-
-pub(super) async fn record_unjudged_match_history(
-    ctx: &AsyncJudgeContext<'_>,
-    step_id: &str,
-    response: &Value,
-    criteria: &Map<String, Value>,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
-) {
-    if ctx.series_reader.is_none() {
-        return;
-    }
-    let filters = criteria
-        .get("filters")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object);
-    for filter in filters {
-        if is_judged_over_time(filter)
-            && has_match_history(ctx.monitor.monitor_type, text_of(filter, "checkOn"))
-        {
-            let fkey = match_history_filter_key(step_id, filter);
-            if seen_history_keys.insert(fkey.clone()) {
-                let matched = judge_filter_instantaneous(ctx, None, response, filter, false)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some();
-                match_history_checks.push((fkey, matched, ctx.monitor.now));
-            }
-        }
-    }
 }

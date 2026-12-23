@@ -238,7 +238,7 @@ pub(super) async fn judge_step_grouped_check(
             context: item.get("context").and_then(Value::as_object).cloned(),
             value: check.value_of(item),
         };
-        judge_series(input, out, check, &series, &mut view, &mut criteria).await?;
+        judge_series(input, check, &series, &mut view, &mut criteria).await?;
         rows.push(MonitorEvaluationSeriesRow {
             fingerprint: series.fingerprint,
             labels: labels_to_btree(&series.labels),
@@ -257,7 +257,6 @@ pub(super) async fn judge_step_grouped_check(
 /// Judges every criteria that is active on one series.
 async fn judge_series(
     input: &PerSeriesStepInput<'_>,
-    out: &mut PerSeriesStepOut<'_>,
     check: GroupedCheck,
     series: &CheckedSeries<'_>,
     view: &mut SeriesView,
@@ -272,10 +271,10 @@ async fn judge_series(
             stored_criteria: judged.criteria,
             fingerprint: &series.fingerprint,
         };
-        let (finding, result) = judge_criteria_with_recovery(input, out, &judged_series).await?;
-        let hit = finding.map(|finding| {
+        let on_series = judge_criteria_with_recovery(input, &judged_series).await?;
+        let hit = on_series.finding.as_ref().map(|finding| {
             let name = format_series_label_summary(&series.labels);
-            let finding = named_finding(check.heading(), &name, &finding);
+            let finding = named_finding(check.heading(), &name, finding);
             let context = request_context(input.ctx.monitor, input.step, response);
             SeriesHit {
                 fingerprint: series.fingerprint.clone(),
@@ -289,7 +288,7 @@ async fn judge_series(
                 ),
             }
         });
-        judged.add(result, hit);
+        judged.add(on_series, hit);
     }
     Ok(())
 }

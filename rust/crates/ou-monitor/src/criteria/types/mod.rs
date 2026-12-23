@@ -1221,12 +1221,13 @@ pub use infra_and_network::{
     to_agent_disk_path,
 };
 pub(crate) use infra_and_network::{
-    interface_matches_scope, row_index_of_scope, snmp_table_row_matches,
+    device_says_nothing_of, interface_matches_scope, is_only_missed, row_index_of_scope,
+    snmp_table_row_matches,
 };
 use telemetry::*;
 pub(crate) use telemetry::{
     every_series_times, extract_anomaly_options, is_anomaly_filter_type, judges_freshness,
-    waits_for_window, EVERY_SERIES_TIMES,
+    option_number, percentile_of, waits_for_window, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES,
 };
 
 #[cfg(test)]

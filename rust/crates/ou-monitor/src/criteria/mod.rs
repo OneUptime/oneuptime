@@ -11,7 +11,9 @@
 //!   Server, Incoming Email, Network Device, Probe Status, Telemetry, and Infrastructure;
 //!   re-exported at `crate::criteria_types` for backward compatibility).
 //! - `async_eval`: asynchronous evaluation adding `ou-sandbox` JavaScript expressions,
-//!   ClickHouse evaluate-over-time windows, match history, and recovery criteria.
+//!   and recovery criteria.
+//! - `over_time`: filters judged with the checks before: a window of them, how many of them
+//!   matched, or the one before.
 //! - `per_series`: judging every disk, port, table row, metric series and log or trace group on
 //!   its own.
 //!
@@ -24,10 +26,10 @@
 pub mod types;
 
 use self::types::{
-    every_series_times, extra_check_on, extract_anomaly_options, find_disk_metric,
-    interface_matches_scope, is_anomaly_filter_type, is_metric_backed_monitor_type, monitor_type,
-    normalize_snmp_oid, row_index_of_scope, snmp_table_row_matches, to_agent_disk_path,
-    EVERY_SERIES_TIMES,
+    device_says_nothing_of, every_series_times, extra_check_on, extract_anomaly_options,
+    find_disk_metric, interface_matches_scope, is_anomaly_filter_type,
+    is_metric_backed_monitor_type, is_only_missed, monitor_type, normalize_snmp_oid,
+    row_index_of_scope, snmp_table_row_matches, to_agent_disk_path, EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
 use crate::evaluation_summary::{
@@ -36,10 +38,12 @@ use crate::evaluation_summary::{
 };
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::history::{
-    describe_recovered, describe_recovery_held, evaluate_over_time_filter_with_context,
-    has_match_history, judge_match_history_window, match_history_filter_key,
-    metric_name_for_filter, to_recovery_criteria, CriteriaInEffect, MonitorSeriesReader,
-    MonitorStepSeriesScope, OverTimeEvalContext, OverTimeFilterRequest, OverTimeOutcome,
+    describe_minutes, describe_recovered, describe_recovery_held, has_match_history,
+    is_judged_check_by_check, judge_counted_checks, judge_match_history, judge_window,
+    match_history_filter_key, metric_name_for_filter, to_recovery_criteria, without_window,
+    CheckJudgement, CheckMatch, CriteriaInEffect, FilterWindow, InMemoryMonitorSeriesReader,
+    JudgedCheck, MonitorSeriesReader, MonitorStepSeriesScope, NoDataPolicy, OverTimeOutcome,
+    OverTimeType, PreviousCheckComparison, DISK_PATH_ATTRIBUTE,
 };
 use crate::infra_scoping::{metric_baseline_to_json, MAX_ANOMALY_WINDOW_DAYS};
 use crate::js_expression::evaluate_javascript_expression;
@@ -151,6 +155,10 @@ pub struct StepVerdict {
     /// When `Some(fps)` (Logs `resolvedByAttributes`), ONLY open records whose
     /// `seriesFingerprint` is in `fps` may auto-resolve; silence never auto-resolves.
     pub explicit_resolved_fingerprints: Option<Vec<String>>,
+    /// The criteria that were not met because the checks they look back over could not be read:
+    /// nobody knows whether they are, so what they opened and the status they set stay as they
+    /// are.
+    pub undecided_criteria_ids: Vec<String>,
 }
 
 /// The monitor a check is judged for, and when (certificate expiry is
@@ -1464,11 +1472,13 @@ pub async fn judge_incoming_request_filter_with_coverage(
 }
 
 mod async_eval;
+mod over_time;
 mod per_series;
 
 pub(crate) use async_eval::judge_step_async_read_only;
 use async_eval::*;
 pub use async_eval::{judge_step_async, AsyncJudgeContext};
+use over_time::*;
 use per_series::*;
 
 #[cfg(test)]

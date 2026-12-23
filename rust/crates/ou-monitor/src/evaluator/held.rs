@@ -208,13 +208,6 @@ impl PgMonitorEvaluator {
                 }
             }
 
-            let checked_at = parse_payload_timestamp(
-                response
-                    .get("monitoredAt")
-                    .or_else(|| response.get("checkedAt")),
-            )
-            .map(|dt| dt.timestamp_millis())
-            .unwrap_or_else(|| now.timestamp_millis());
             store
                 .set_verdicts(&[CompactProbeVerdict {
                     probe_id: probe_id_lower,
@@ -226,7 +219,8 @@ impl PgMonitorEvaluator {
                     status_criteria_id: current_status_id,
                     root_cause: verdict.first_met.as_ref().map(|m| m.root_cause.clone()),
                     status_root_cause: verdict.status_met.as_ref().map(|m| m.root_cause.clone()),
-                    checked_at,
+                    // The clock the check itself was stored by.
+                    checked_at: now.timestamp_millis(),
                 }])
                 .await;
         }

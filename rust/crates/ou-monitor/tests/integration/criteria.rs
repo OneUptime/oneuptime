@@ -521,8 +521,8 @@ impl MonitorSeriesReader for FailingSeriesReader {
 }
 
 #[tokio::test]
-async fn failing_series_reader_over_time_and_match_history_degrade_safely_without_panicking(
-) -> TestResult {
+async fn a_criteria_whose_window_cannot_be_read_is_not_met_and_said_to_be_undecided() -> TestResult
+{
     let now = node_ran_at()?;
     let reader = FailingSeriesReader;
     let project_id = Uuid::new_v4();
@@ -576,22 +576,16 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
         criteria_in_effect: None,
         receiving_coverage: None,
     };
-    let avg_err = judge_step_async(
-        &ctx,
-        &avg_step,
-        &json!({ "isOnline": true, "responseTimeInMs": 900.0 }),
-    )
-    .await
-    .err()
-    .ok_or("failing ClickHouse aggregate must return Err(NotJudged) instead of falling through")?;
-    assert!(
-        avg_err
-            .to_string()
-            .contains("simulated ClickHouse aggregate timeout"),
-        "unexpected error: {avg_err}"
+    let slow_and_up = json!({ "isOnline": true, "responseTimeInMs": 900.0 });
+    let (avg_verdict, avg_summary) = judge_step_async(&ctx, &avg_step, &slow_and_up).await?;
+    assert!(avg_verdict.first_met.is_none(), "{avg_verdict:?}");
+    assert_eq!(avg_verdict.undecided_criteria_ids, ["c-overtime-avg"]);
+    assert_eq!(
+        avg_summary.criteria_results[0].filters[0].message,
+        "The checks of the last 15 minutes could not be read, so Response Time (in ms) was not judged over them."
     );
 
-    // 2. Change-over-time filter when ClickHouse fails -> returns Err(NotJudged) cleanly.
+    // 2. A filter beside the previous check -> not met, and said to be undecided.
     let mut change_step = default_step("Website")?;
     change_step.insert(
         "monitorCriteria".to_string(),
@@ -606,13 +600,13 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
                         "filterCondition": "All",
                         "filters": [{
                             "checkOn": "Response Time (in ms)",
-                            "filterType": "Increased By Percent",
-                            "value": 50,
+                            "filterType": "Greater Than",
                             "evaluateOverTime": true,
                             "evaluateOverTimeOptions": {
                                 "timeValueInMinutes": 15,
-                                "evaluateOverTimeType": "Average",
-                                "baselinePeriod": "PreviousPeriod"
+                                "evaluateOverTimeType": "Previous Check",
+                                "changeType": "Percentage",
+                                "changeValue": 50
                             }
                         }]
                     }
@@ -620,19 +614,11 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
             }
         }),
     );
-    let change_err = judge_step_async(
-        &ctx,
-        &change_step,
-        &json!({ "isOnline": true, "responseTimeInMs": 1200.0 }),
-    )
-    .await
-    .err()
-    .ok_or("failing ClickHouse change-over-time must return Err(NotJudged)")?;
-    assert!(
-        change_err
-            .to_string()
-            .contains("simulated ClickHouse aggregate timeout"),
-        "unexpected error: {change_err}"
+    let (change_verdict, _) = judge_step_async(&ctx, &change_step, &slow_and_up).await?;
+    assert!(change_verdict.first_met.is_none(), "{change_verdict:?}");
+    assert_eq!(
+        change_verdict.undecided_criteria_ids,
+        ["c-change-over-time"]
     );
 
     // 3. Match-history ("For The Last") filter when both sample read & history write fail.
@@ -662,20 +648,10 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
             }
         }),
     );
-    let hist_err = judge_step_async(
-        &ctx,
-        &history_step,
-        &json!({ "isOnline": false, "responseTimeInMs": 0.0 }),
-    )
-    .await
-    .err()
-    .ok_or("failing ClickHouse window samples must return Err(NotJudged)")?;
-    assert!(
-        hist_err
-            .to_string()
-            .contains("simulated ClickHouse samples connection reset"),
-        "unexpected error: {hist_err}"
-    );
+    let down = json!({ "isOnline": false, "responseTimeInMs": 0.0 });
+    let (history_verdict, _) = judge_step_async(&ctx, &history_step, &down).await?;
+    assert!(history_verdict.first_met.is_none(), "{history_verdict:?}");
+    assert_eq!(history_verdict.undecided_criteria_ids, ["c-for-last"]);
 
     assert!(reader.write_monitor_metrics(&[]).await.is_err());
     Ok(())
@@ -939,8 +915,6 @@ impl MonitorSeriesReader for RecordingSeriesReader {
             min,
             max,
             percentile_value: max,
-            min_time: self.samples.first().map(|s| s.time),
-            max_time: self.samples.last().map(|s| s.time),
         })
     }
 

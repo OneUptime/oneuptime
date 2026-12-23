@@ -7,7 +7,7 @@ use super::*;
 /// Default forecast look-ahead horizon (`CriteriaFilter.DEFAULT_FORECAST_HORIZON_IN_HOURS`, 7 days).
 pub(crate) const DEFAULT_FORECAST_HORIZON_IN_HOURS: f64 = 168.0;
 /// Default percentile for `EvaluateOverTimeType.Percentile` (`CompareCriteria.ts`).
-const DEFAULT_METRIC_PERCENTILE: f64 = 95.0;
+pub(crate) const DEFAULT_PERCENTILE: f64 = 95.0;
 
 /// Extracted anomaly configuration from `metricMonitorOptions.anomalyDetection`
 /// (with fallback to legacy `anomalyOptions` / `anomalySensitivity` / `anomalyMethod`).
@@ -641,12 +641,12 @@ fn compare_window(filter: &Map<String, Value>, values: &[f64], threshold: f64) -
 
 /// The given percentile of the values, between the two closest ranks. One that is not between 0
 /// and 100 is read as the 95th (`CompareCriteria.getPercentileOf`).
-fn percentile_of(values: &[f64], percentile: Option<f64>) -> Option<f64> {
+pub(crate) fn percentile_of(values: &[f64], percentile: Option<f64>) -> Option<f64> {
     let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     sorted.sort_by(f64::total_cmp);
     let percentile = percentile
         .filter(|percentile| *percentile > 0.0 && *percentile < 100.0)
-        .unwrap_or(DEFAULT_METRIC_PERCENTILE);
+        .unwrap_or(DEFAULT_PERCENTILE);
     let rank = (percentile / 100.0) * sorted.len().checked_sub(1)? as f64;
     let lower = *sorted.get(rank.floor() as usize)?;
     let upper = *sorted.get(rank.ceil() as usize)?;
@@ -654,10 +654,10 @@ fn percentile_of(values: &[f64], percentile: Option<f64>) -> Option<f64> {
 }
 
 /// `Number(value)`: an option that may have been saved as text.
-fn option_number(value: Option<&Value>) -> Option<f64> {
+pub(crate) fn option_number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(number) => number.as_f64(),
-        Value::String(text) => text.trim().parse().ok(),
+        Value::String(text) => Some(ou_config::js::number(text)),
         _ => None,
     }
     .filter(|number| number.is_finite())

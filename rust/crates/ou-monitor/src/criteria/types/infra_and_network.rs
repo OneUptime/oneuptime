@@ -84,6 +84,12 @@ pub fn compute_disk_usage_percent(disk: &Value) -> Option<f64> {
     Some((used / total) * 100.0)
 }
 
+/// Whether a server's check is that its agent has not reported (`onlyCheckRequestReceivedAt`).
+/// What it carries is the last report, and says nothing of the server now.
+pub(crate) fn is_only_missed(response: &Value) -> bool {
+    response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
+}
+
 pub(super) fn judge_server_filter(
     response: &Value,
     filter: &Map<String, Value>,
@@ -116,8 +122,7 @@ pub(super) fn judge_server_filter(
         return cmp_bool(check_on, Some(is_online), ft);
     }
 
-    // Background silence-only sweeps carry no metrics/process snapshot (`ServerMonitorCriteria.ts:230`).
-    if response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true)) {
+    if is_only_missed(response) {
         return None;
     }
 
@@ -488,32 +493,16 @@ pub(super) fn cmp_table_cell(
     }
 }
 
-pub(super) fn judge_network_device_filter(
-    response: &Value,
-    filter: &Map<String, Value>,
-) -> Option<String> {
-    let check_on = text_of(filter, "checkOn");
-    let ft = text_of(filter, "filterType");
-    let threshold = filter.get("value");
-    let snmp = response.get("snmpResponse").filter(|v| !v.is_null());
-    let ping = response.get("pingResponse").filter(|v| !v.is_null());
-    let trap = response.get("snmpTrapResponse").filter(|v| !v.is_null());
-
-    // Event / check separation (`SnmpMonitorCriteria.ts:491-565`):
-    // SNMP traps are events, so ONLY trap conditions may match on a trap payload.
-    if trap.is_some()
-        && !matches!(
-            check_on,
-            extra_check_on::SNMP_TRAP_RECEIVED | extra_check_on::SNMP_TRAP_VARBIND
-        )
-    {
-        return None;
-    }
-
-    // Walk-dependent gate (`SnmpMonitorCriteria.ts:581-588`):
-    // If no SNMP walk ran (e.g. ping-only device or stale sweep), walk-dependent checks
-    // are NOT evaluated.
-    let is_walk_dependent = matches!(
+/// Whether a device's check says nothing of what `check_on` is about, nor lets the checks before
+/// it say it (`SnmpMonitorCriteria.ts:559-583`): a trap is an event of its own, and a poll that
+/// walked nothing - the device has no credentials, or was only pinged - knows nothing of a walk.
+pub(crate) fn device_says_nothing_of(response: &Value, check_on: &str) -> bool {
+    let has = |key: &str| response.get(key).is_some_and(|value| !value.is_null());
+    let is_of_trap = matches!(
+        check_on,
+        extra_check_on::SNMP_TRAP_RECEIVED | extra_check_on::SNMP_TRAP_VARBIND
+    );
+    let is_of_walk = matches!(
         check_on,
         extra_check_on::SNMP_WALK_SUCCEEDING
             | extra_check_on::SNMP_RESPONSE_TIME
@@ -534,7 +523,20 @@ pub(super) fn judge_network_device_filter(
             | extra_check_on::SNMP_TRANSCEIVER_READING
             | extra_check_on::SNMP_TRANSCEIVER_RX_DROP
     );
-    if is_walk_dependent && snmp.is_none() {
+    (has("snmpTrapResponse") && !is_of_trap) || (is_of_walk && !has("snmpResponse"))
+}
+
+pub(super) fn judge_network_device_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let snmp = response.get("snmpResponse").filter(|v| !v.is_null());
+    let ping = response.get("pingResponse").filter(|v| !v.is_null());
+    let trap = response.get("snmpTrapResponse").filter(|v| !v.is_null());
+    if device_says_nothing_of(response, check_on) {
         return None;
     }
 

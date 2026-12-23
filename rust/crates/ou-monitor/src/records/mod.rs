@@ -360,6 +360,14 @@ impl AutoResolveTemplates {
         templates
     }
 
+    /// Keeps what these criteria opened open, whatever their templates say.
+    pub(crate) fn keep_open(&mut self, criteria_ids: &[String]) {
+        for criteria_id in criteria_ids {
+            self.incidents.remove(criteria_id);
+            self.alerts.remove(criteria_id);
+        }
+    }
+
     fn of(&self, kind: RecordKind) -> &HashMap<String, Vec<Option<String>>> {
         match kind {
             RecordKind::Incident => &self.incidents,

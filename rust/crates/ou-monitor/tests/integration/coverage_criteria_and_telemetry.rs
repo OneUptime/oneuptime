@@ -2216,8 +2216,6 @@ impl MonitorSeriesReader for FakeSeriesReader {
             min: Some(min),
             max: Some(max),
             percentile_value: Some(max),
-            min_time: samples.first().map(|s| s.time),
-            max_time: samples.last().map(|s| s.time),
         })
     }
 
@@ -2659,6 +2657,7 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
     mh_reader.match_history.insert(
         fkey1,
         vec![
+            (now - ChronoDuration::minutes(5), true),
             (now - ChronoDuration::minutes(4), true),
             (now - ChronoDuration::minutes(2), true),
         ],
@@ -2697,7 +2696,10 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
         receiving_coverage: None,
     };
     let (v_api, _) = judge_step_async(&ctx_api, &api_step, &api_resp).await?;
-    assert!(v_api.first_met.is_some());
+    assert_eq!(
+        v_api.first_met.map(|met| met.criteria_id).as_deref(),
+        Some("c-mh1")
+    );
     // Both c-mh1 and unjudged c-mh2 recorded match history!
     assert_eq!(mh_reader.recorded.lock().map(|g| g.len()).unwrap_or(0), 2);
 

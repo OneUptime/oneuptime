@@ -239,62 +239,51 @@ struct JudgedSeries<'a> {
     fingerprint: &'a str,
 }
 
-/// Judges a criteria on one series: what it found when it is met, and its row of the monitor's
-/// log. A criteria with a recovery condition of its own that is in effect for the series stays
-/// met until that condition is.
+/// Judges a criteria on one series. A criteria with a recovery condition of its own that is in
+/// effect for the series stays met until that condition is.
 async fn judge_criteria_with_recovery(
     input: &PerSeriesStepInput<'_>,
-    out: &mut PerSeriesStepOut<'_>,
     series: &JudgedSeries<'_>,
-) -> Result<(Option<String>, MonitorEvaluationCriteriaResult), NotJudged> {
+) -> Result<JudgedCriteria, NotJudged> {
     let ctx = input.ctx;
     let criteria_already_in_effect = ctx.criteria_in_effect.is_some_and(|in_effect| {
         in_effect.is_in_effect_for_series(series.stored_criteria, Some(series.fingerprint))
     });
-    let (mut filters_met, mut crit_result) = judge_criteria_async(
+    let mut judged = judge_criteria_async(
         ctx,
         &AsyncCriteriaEvalInput {
             step_id: input.step_id,
             step_scope: input.step_scope,
+            check: input.check,
             response: series.response,
             criteria: series.criteria,
             criteria_already_in_effect,
         },
-        out.match_history_checks,
-        out.seen_history_keys,
     )
     .await?;
 
-    if filters_met.is_none()
+    if judged.finding.is_none()
         && crate::retry_hints::has_recovery_condition(series.stored_criteria)
         && criteria_already_in_effect
     {
         let recovery_criteria = to_recovery_criteria(series.criteria);
-        let (rec_met, rec_result) = judge_criteria_async(
+        let recovery = judge_criteria_async(
             ctx,
             &AsyncCriteriaEvalInput {
                 step_id: input.step_id,
                 step_scope: input.step_scope,
+                check: input.check,
                 response: series.response,
                 criteria: &recovery_criteria,
                 criteria_already_in_effect: false,
             },
-            out.match_history_checks,
-            out.seen_history_keys,
         )
         .await?;
 
-        if rec_met.is_none() {
-            let (held_rc, held_msg) = describe_recovery_held(&rec_result);
-            crit_result.met = true;
-            crit_result.message = held_msg;
-            filters_met = Some(held_rc);
-        } else {
-            crit_result.message = describe_recovered(&rec_result);
-        }
+        judged.take_in_recovery(&recovery);
     }
 
-    Ok((filters_met, crit_result))
+    Ok(judged)
 }
 
 /// A series that met a criteria, and why.
@@ -315,6 +304,8 @@ struct CriteriaOverSeries<'a> {
     /// it, or of the first one judged when none did.
     result: Option<MonitorEvaluationCriteriaResult>,
     hits: Vec<SeriesHit>,
+    /// Whether it might be met on a series whose checks could not be read.
+    is_undecided: bool,
 }
 
 /// The criteria of the step that are on, in their order.
@@ -332,18 +323,20 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
                 is_active,
                 result: (!is_active).then(|| skipped_inactive_criteria_result(criteria)),
                 hits: Vec::new(),
+                is_undecided: false,
             }
         })
         .collect()
 }
 
 impl CriteriaOverSeries<'_> {
-    /// Takes down what the criteria made of one more series.
-    fn add(&mut self, result: MonitorEvaluationCriteriaResult, hit: Option<SeriesHit>) {
+    /// Takes down what the criteria made of one more series: `hit` when the series met it.
+    fn add(&mut self, judged: JudgedCriteria, hit: Option<SeriesHit>) {
         if self.result.is_none() || (hit.is_some() && self.hits.is_empty()) {
-            self.result = Some(result);
+            self.result = Some(judged.result);
         }
         self.hits.extend(hit);
+        self.is_undecided |= judged.is_undecided;
     }
 
     /// Adds the criteria and the series that met it to the verdict. The criteria is copied once
@@ -351,6 +344,9 @@ impl CriteriaOverSeries<'_> {
     fn write_down(self, verdict: &mut StepVerdict, summary: &mut MonitorEvaluationSummary) {
         if self.is_active && !self.id.is_empty() {
             verdict.evaluated_criteria_ids.push(self.id.clone());
+        }
+        if self.is_undecided {
+            verdict.undecided_criteria_ids.push(self.id.clone());
         }
         summary.criteria_results.extend(self.result);
         let Some(first) = self.hits.first() else {
@@ -451,64 +447,42 @@ fn skipped_inactive_criteria_result(
     }
 }
 
-struct PerSeriesStepInput<'a> {
-    ctx: &'a AsyncJudgeContext<'a>,
-    step: &'a Map<String, Value>,
-    step_id: &'a str,
-    step_scope: &'a MonitorStepSeriesScope,
-    instances: &'a [&'a Map<String, Value>],
-    response: &'a Value,
+/// A step whose check is judged part by part.
+pub(super) struct PerSeriesStepInput<'a> {
+    pub(super) ctx: &'a AsyncJudgeContext<'a>,
+    pub(super) step: &'a Map<String, Value>,
+    pub(super) step_id: &'a str,
+    pub(super) step_scope: &'a MonitorStepSeriesScope,
+    pub(super) check: &'a StepCheck,
+    pub(super) instances: &'a [&'a Map<String, Value>],
+    pub(super) response: &'a Value,
 }
 
-struct PerSeriesStepOut<'a> {
-    verdict: &'a mut StepVerdict,
-    summary: &'a mut MonitorEvaluationSummary,
-    match_history_checks: &'a mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &'a mut HashSet<String>,
+pub(super) struct PerSeriesStepOut<'a> {
+    pub(super) verdict: &'a mut StepVerdict,
+    pub(super) summary: &'a mut MonitorEvaluationSummary,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `false` when the check has no parts a criteria names: nothing is judged then.
 pub(super) async fn judge_step_per_series(
-    ctx: &AsyncJudgeContext<'_>,
-    step: &Map<String, Value>,
-    step_id: &str,
-    step_scope: &MonitorStepSeriesScope,
-    instances: &[&Map<String, Value>],
-    response: &Value,
-    verdict: &mut StepVerdict,
-    summary: &mut MonitorEvaluationSummary,
-    match_history_checks: &mut Vec<(String, bool, DateTime<Utc>)>,
-    seen_history_keys: &mut HashSet<String>,
+    input: &PerSeriesStepInput<'_>,
+    out: &mut PerSeriesStepOut<'_>,
 ) -> Result<bool, NotJudged> {
-    let input = PerSeriesStepInput {
-        ctx,
-        step,
-        step_id,
-        step_scope,
-        instances,
-        response,
-    };
-    let mut out = PerSeriesStepOut {
-        verdict,
-        summary,
-        match_history_checks,
-        seen_history_keys,
-    };
-
+    let PerSeriesStepInput { ctx, response, .. } = *input;
     let is_server = ctx.monitor.monitor_type == monitor_type::SERVER
         && response.get("onlyCheckRequestReceivedAt") != Some(&Value::Bool(true));
-    if is_server && judge_step_part_by_part(&input, &mut out, disks_of_server).await? {
+    if is_server && judge_step_part_by_part(input, out, disks_of_server).await? {
         return Ok(true);
     }
 
     let is_walk_of_device = ctx.monitor.monitor_type == monitor_type::NETWORK_DEVICE
         && response.get("snmpTrapResponse").is_none_or(Value::is_null)
         && response.get("isStalePoll") != Some(&Value::Bool(true));
-    if is_walk_of_device && judge_step_part_by_part(&input, &mut out, parts_of_device).await? {
+    if is_walk_of_device && judge_step_part_by_part(input, out, parts_of_device).await? {
         return Ok(true);
     }
 
-    judge_step_grouped_check(&input, &mut out).await
+    judge_step_grouped_check(input, out).await
 }
 
 /// Judges each criteria on every part it names with "*", and on the monitor as a whole when it
@@ -546,9 +520,9 @@ async fn judge_step_part_by_part(
                 stored_criteria: judged.criteria,
                 fingerprint: &part.fingerprint,
             };
-            let (finding, result) = judge_criteria_with_recovery(input, out, &series).await?;
-            let root_cause = finding.map(|finding| {
-                let finding = named_finding(part.heading, &part.name, &finding);
+            let on_series = judge_criteria_with_recovery(input, &series).await?;
+            let root_cause = on_series.finding.as_ref().map(|finding| {
+                let finding = named_finding(part.heading, &part.name, finding);
                 render_root_cause(judged.criteria, &finding, context.as_ref(), failure_cause)
             });
             let hit = root_cause.map(|root_cause| SeriesHit {
@@ -557,7 +531,7 @@ async fn judge_step_part_by_part(
                 context: part.context,
                 root_cause,
             });
-            judged.add(result, hit);
+            judged.add(on_series, hit);
         }
     }
     write_down_series(input, out, criteria, rows);

@@ -14,8 +14,9 @@
 
 use crate::check_secret_values::{hide_in_check, secret_values_to_hide, HiddenSecretValues};
 use crate::criteria::{
-    check_on, filter_type, judge_step_async, stored_id, AsyncJudgeContext, JudgedMonitor,
-    MetCriteria, NotJudged, PerSeriesMatch, StepVerdict,
+    changes_monitor_status, check_on, filter_type, judge_step_async, judge_step_async_read_only,
+    stored_id, AsyncJudgeContext, JudgedMonitor, MetCriteria, NotJudged, PerSeriesMatch,
+    StepVerdict,
 };
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
@@ -1250,7 +1251,8 @@ impl PgMonitorEvaluator {
             criteria_in_effect: None,
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
-        let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
+        // A test is no check of the monitor's: its history stays as it is.
+        let (verdict, summary) = judge_step_async_read_only(&async_ctx, step, response).await?;
         let criteria_met_id = verdict
             .first_met
             .as_ref()

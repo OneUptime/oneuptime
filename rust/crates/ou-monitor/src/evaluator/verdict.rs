@@ -41,6 +41,10 @@ impl PgMonitorEvaluator {
                 .get("snmpTrapResponse")
                 .is_some_and(|v| !v.is_null());
         let (step_number, step_count) = step_position(&monitor.steps, step);
+        let hold_status =
+            hold_status || is_status_undecided(&criteria_list, &verdict, current.as_deref());
+        let mut templates = AutoResolveTemplates::of_steps(&monitor.steps);
+        templates.keep_open(&verdict.undecided_criteria_ids);
         let judged = Judged {
             monitor,
             monitor_id,
@@ -48,7 +52,7 @@ impl PgMonitorEvaluator {
             now,
             criteria: criteria_map,
             criteria_list,
-            templates: AutoResolveTemplates::of_steps(&monitor.steps),
+            templates,
             current,
             default_status: stored_id(monitor.steps.pointer("/value/defaultMonitorStatusId")),
             hold_status,

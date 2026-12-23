@@ -95,6 +95,7 @@ pub(super) fn build_agreed_verdict(
         first_met,
         status_met,
         met,
+        undecided_criteria_ids: reporting_verdict.undecided_criteria_ids.clone(),
         ..StepVerdict::default()
     }
 }
@@ -484,6 +485,25 @@ pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
                         && waits_for_window(f)
                 })
         })
+}
+
+/// Whether the monitor has its status from a criteria that could not be judged now. A criteria
+/// before that one decides on the status all the same.
+pub(super) fn is_status_undecided(
+    criteria: &[&Map<String, Value>],
+    verdict: &StepVerdict,
+    current_status: Option<&str>,
+) -> bool {
+    let deciding = verdict.status_met.as_ref();
+    criteria
+        .iter()
+        .map(|criteria| (stored_id(criteria.get("id")).unwrap_or_default(), criteria))
+        .take_while(|(id, _)| deciding.is_none_or(|deciding| deciding.criteria_id != *id))
+        .filter(|(id, criteria)| {
+            verdict.undecided_criteria_ids.contains(id) && changes_monitor_status(criteria)
+        })
+        .filter_map(|(_, criteria)| stored_id(criteria.get("monitorStatusId")))
+        .any(|status| same_id(current_status, &status))
 }
 
 /// Records structured outcome events and duration onto [`MonitorEvaluationSummary`].
