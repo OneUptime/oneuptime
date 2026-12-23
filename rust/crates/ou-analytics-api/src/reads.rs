@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use ou_db_ch::{ClickHouseClient, CountRequest, FindRequest, SortOrder, StatementGenerator};
+use ou_db_ch::{
+    count_in_answer, ClickHouseClient, CountRequest, FindRequest, SortOrder, StatementGenerator,
+};
 use ou_db_pg::InteractionProps;
 use ou_schema_ir::find_ch_table;
 use serde_json::{Map, Value};
@@ -171,15 +173,7 @@ pub async fn count_rows_as(
         Err(error) if error.is_timeout() && !exact => return Ok(0),
         Err(error) => return Err(error.into()),
     };
-    Ok(rows
-        .first()
-        .and_then(|row| row.get("count"))
-        .and_then(|count| {
-            count
-                .as_u64()
-                .or_else(|| count.as_str().and_then(|text| text.parse::<u64>().ok()))
-        })
-        .unwrap_or(0))
+    Ok(count_in_answer(&rows).unwrap_or(0))
 }
 
 /// The project and the profiles' read scope `props` reads `table` with, as the Profiler's

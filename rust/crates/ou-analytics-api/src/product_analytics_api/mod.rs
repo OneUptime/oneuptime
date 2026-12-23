@@ -15,10 +15,13 @@ pub use overview_and_people::{
 };
 
 pub(super) use crate::caller::RequestCaller;
-pub(super) use crate::scope::{held_permissions_for_caller, CallerContext, TelemetryServiceFilter};
+pub(super) use crate::session_replay::access::{
+    ReplayApplication, ReplayReader, ASK_FOR_SESSION_REPLAY_IDENTITY,
+    SESSION_REPLAY_LIST_PERMISSIONS,
+};
+pub(super) use crate::session_replay::body::read_object_id;
 pub(super) use crate::telemetry_api::{
-    authorize_guarded_caller, extract_opt_string_vec, json_to_f64, json_to_i64, json_to_u64,
-    validate_attribute_key,
+    json_to_f64, json_to_i64, json_to_u64, validate_attribute_key,
 };
 pub(super) use crate::{AnalyticsApiError, AnalyticsApiState};
 pub(super) use axum::extract::State;
@@ -30,13 +33,11 @@ pub(super) use ou_db_ch::{
     format_clickhouse_datetime64, parse_datetime_value, to_array_text,
     validate_and_canonicalize_timezone, ChParamType, ParamOptions, QuerySettings, Statement,
 };
-pub(super) use ou_db_pg::{PermissionScope, PlanType};
 pub(super) use ou_model_hooks::rum_pages;
-pub(super) use ou_wire::{copy_safe_json_value, ExceptionCode};
+pub(super) use ou_wire::copy_safe_json_value;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeSet, HashMap};
 pub(super) use std::sync::Arc;
-pub(super) use uuid::Uuid;
 
 /// ClickHouse expression computing canonical person key from folded `paUserKey` / `paVisitorId`.
 pub(super) const FOLDED_PERSON_KEY_SQL: &str =
@@ -255,14 +256,6 @@ pub(super) fn append_event_ref_condition(stmt: &mut Statement, event: &PaEventRe
     }
 }
 
-/// Narrower permissions required to read `identifiedUserLabel` (`SESSION_REPLAY_IDENTITY_PERMISSIONS`).
-pub(super) const SESSION_REPLAY_IDENTITY_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "RumAdmin",
-    "ReadRumSessionReplayIdentity",
-];
-
 pub(super) fn normalize_retention_months(value: Option<i32>) -> u64 {
     value
         .and_then(|v| u64::try_from(v).ok())
@@ -283,45 +276,12 @@ pub(super) fn product_analytics_max_range_days(retention_months: u64) -> i64 {
     }
 }
 
-/// Enforces `RumSession`'s Growth plan gate when `BILLING_ENABLED=true`
-/// (`assertSessionReplayPlan` in `TelemetryAPI.ts:6976-7000`).
-pub(super) fn assert_session_replay_plan(
-    state: &AnalyticsApiState,
-    caller: &CallerContext,
-) -> Result<(), AnalyticsApiError> {
-    if caller.is_root || caller.is_master_admin || !state.is_billing_enabled() {
-        return Ok(());
-    }
-    if let Some(ref props) = caller.interaction_props {
-        if props.is_subscription_unpaid {
-            return Err(AnalyticsApiError::Refused(
-                ExceptionCode::PaymentRequiredException,
-                "Your subscription is unpaid. Please update your billing information.".to_string(),
-            ));
-        }
-        if let Some(plan) = props.current_plan {
-            if plan.satisfies(PlanType::Growth) {
-                return Ok(());
-            }
-            return Err(AnalyticsApiError::Refused(
-                ExceptionCode::PaymentRequiredException,
-                "Please upgrade your plan to Growth to access session replay.".to_string(),
-            ));
-        }
-    }
-    if caller.tenant_id.is_some() {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "Unable to verify your project's billing plan.".to_string(),
-        ));
-    }
-    Ok(())
-}
-
+/// One product analytics request: who asks, the application they ask about and may read, and the
+/// time it covers.
 pub(super) struct PaScope {
-    caller: CallerContext,
+    reader: ReplayReader,
+    application: ReplayApplication,
     project_id: String,
-    rum_application_id: String,
-    service_filter: TelemetryServiceFilter,
     retention_months: u64,
     body: Map<String, Value>,
     start: DateTime<Utc>,
@@ -343,70 +303,26 @@ pub(super) fn read_optional_pa_time(
         .map_err(|_| AnalyticsApiError::BadData(format!("Invalid {key}")))
 }
 
+/// Lets in a caller who may list the sessions of the application the request names
+/// (`readProductAnalyticsRequest`): the same people whose visits these reads count.
 pub(super) async fn prepare_pa(
     st: &AnalyticsApiState,
     headers: &RequestCaller,
     raw_body: Value,
 ) -> Result<PaScope, AnalyticsApiError> {
-    let (caller, project_id, scope) = authorize_guarded_caller(
-        headers,
-        Some(&raw_body),
-        "RumProductAnalyticsEventV1",
-        "Invalid Project ID",
-    )
-    .await?;
-    assert_session_replay_plan(st, &caller)?;
-
+    let reader =
+        ReplayReader::admit(st, headers, &raw_body, SESSION_REPLAY_LIST_PERMISSIONS).await?;
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
-
-    let rum_app_id = body
-        .get("rumApplicationId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| {
-            extract_opt_string_vec(&body, "rumApplicationIds").and_then(|v| v.into_iter().next())
-        })
-        .ok_or_else(|| AnalyticsApiError::BadData("rumApplicationId is required".to_string()))?;
-
-    let app_uuid = Uuid::parse_str(&rum_app_id)
-        .map_err(|_| AnalyticsApiError::BadData("Invalid rumApplicationId".to_string()))?;
-    let canonical_app_id = app_uuid.to_string();
-
-    let service_filter =
-        scope.to_service_filter(Some(std::slice::from_ref(&canonical_app_id)), None);
-    if service_filter.denies_all() {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have access to session replays for this application.".to_string(),
-        ));
-    }
-
-    let retention_months = if let Some(pool) = st.pg_pool() {
-        let row: Option<(Option<i32>,)> = sqlx::query_as(
-            r#"SELECT "productAnalyticsRetentionInMonths"
-               FROM "RumApplication"
-               WHERE "_id" = $1::uuid
-                 AND "projectId" = $2::uuid
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
+    let application = reader
+        .application(
+            st,
+            &read_object_id(&body, "rumApplicationId")?,
+            SESSION_REPLAY_LIST_PERMISSIONS,
         )
-        .bind(&canonical_app_id)
-        .bind(&project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(format!("RumApplication lookup failed: {e}")))?;
-        let Some((configured_months,)) = row else {
-            // Same refusal as out-of-scope so non-existent / cross-project IDs cannot be probed.
-            return Err(AnalyticsApiError::NotAuthorized(
-                "You do not have access to session replays for this application.".to_string(),
-            ));
-        };
-        normalize_retention_months(configured_months)
-    } else {
-        DEFAULT_RETENTION_MONTHS
-    };
+        .await?;
+    let retention_months =
+        normalize_retention_months(application.product_analytics_retention_in_months);
 
     let now = Utc::now();
     let end = read_optional_pa_time(&body, "endTime")?.unwrap_or(now);
@@ -425,10 +341,9 @@ pub(super) async fn prepare_pa(
     }
 
     Ok(PaScope {
-        caller,
-        project_id,
-        rum_application_id: canonical_app_id,
-        service_filter,
+        project_id: reader.project_id().to_string(),
+        reader,
+        application,
         retention_months,
         body,
         start,
@@ -437,118 +352,8 @@ pub(super) async fn prepare_pa(
 }
 
 pub(super) fn append_pa_app_filter(stmt: &mut Statement, pa: &PaScope) {
-    pa.service_filter
-        .append_to_statement(stmt, "rumApplicationId");
     stmt.push_sql(" AND rumApplicationId = ");
-    stmt.push_param(ChParamType::String, pa.rum_application_id.clone());
-}
-
-/// Evaluates whether the caller may read raw `identifiedUserLabel` values for
-/// `pa.rum_application_id` (`canReadIdentifiedUserLabel` in `TelemetryAPI.ts:7317-7340`),
-/// honoring table-wide blocks, label-scoped blocks, label-scoped grants, and Owned grants.
-pub(super) async fn can_read_identified_user_label(
-    st: &AnalyticsApiState,
-    pa: &PaScope,
-) -> Result<bool, AnalyticsApiError> {
-    if pa.caller.is_root || pa.caller.is_master_admin {
-        return Ok(true);
-    }
-    let held = held_permissions_for_caller(&pa.caller, Some(&pa.project_id));
-    if SESSION_REPLAY_IDENTITY_PERMISSIONS
-        .iter()
-        .any(|p| held.blocked.contains(*p))
-    {
-        return Ok(false);
-    }
-    let allow_rows = held.matching_allow_rows(SESSION_REPLAY_IDENTITY_PERMISSIONS, None);
-    if allow_rows.is_empty() {
-        return Ok(false);
-    }
-    let blocked_labels: BTreeSet<String> = held
-        .matching_labelled_block_ids(SESSION_REPLAY_IDENTITY_PERMISSIONS, None)
-        .into_iter()
-        .map(|id| id.to_string().to_lowercase())
-        .collect();
-    let has_project_wide = allow_rows.iter().any(|row| row.is_project_wide());
-    if blocked_labels.is_empty() && has_project_wide {
-        return Ok(true);
-    }
-    let Some(pool) = st.pg_pool() else {
-        return Ok(false);
-    };
-
-    let app_labels: BTreeSet<String> = sqlx::query_scalar::<_, String>(
-        r#"SELECT j."labelId"::text
-           FROM "RumApplicationLabel" j
-           INNER JOIN "Label" l
-             ON l."_id" = j."labelId" AND l."deletedAt" IS NULL
-           WHERE j."rumApplicationId" = $1::uuid"#,
-    )
-    .bind(&pa.rum_application_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AnalyticsApiError::Internal(format!("RumApplicationLabel lookup failed: {e}")))?
-    .into_iter()
-    .map(|id| id.to_lowercase())
-    .collect();
-
-    if app_labels.iter().any(|id| blocked_labels.contains(id)) {
-        return Ok(false);
-    }
-    if has_project_wide {
-        return Ok(true);
-    }
-
-    let granted_labels: BTreeSet<String> = allow_rows
-        .iter()
-        .filter(|row| row.scope != Some(PermissionScope::Owned))
-        .flat_map(|row| row.label_ids.iter())
-        .map(|id| id.trim().to_lowercase())
-        .collect();
-    if app_labels.iter().any(|id| granted_labels.contains(id)) {
-        return Ok(true);
-    }
-
-    let owned_rows: Vec<_> = allow_rows
-        .iter()
-        .filter(|row| row.scope == Some(PermissionScope::Owned))
-        .collect();
-    if owned_rows.is_empty() {
-        return Ok(false);
-    }
-    let owned_team_ids: Vec<String> = owned_rows
-        .iter()
-        .filter_map(|row| row.team_id.as_deref())
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(ToString::to_string)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let is_owner: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-             SELECT 1 FROM "RumApplicationOwnerUser"
-             WHERE "projectId" = $1::uuid
-               AND "rumApplicationId" = $2::uuid
-               AND "userId" = $3::uuid
-               AND "deletedAt" IS NULL
-             UNION ALL
-             SELECT 1 FROM "RumApplicationOwnerTeam"
-             WHERE "projectId" = $1::uuid
-               AND "rumApplicationId" = $2::uuid
-               AND "teamId" = ANY($4::uuid[])
-               AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(&pa.project_id)
-    .bind(&pa.rum_application_id)
-    .bind(pa.caller.user_id.as_deref())
-    .bind(&owned_team_ids)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AnalyticsApiError::Internal(format!("RumApplication owner lookup failed: {e}")))?;
-
-    Ok(is_owner)
+    stmt.push_param(ChParamType::String, pa.application.id.clone());
 }
 
 pub(super) async fn fetch_identified_user_labels(

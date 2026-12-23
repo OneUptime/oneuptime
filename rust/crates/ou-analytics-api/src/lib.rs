@@ -135,6 +135,8 @@ pub struct AnalyticsApiState {
     is_billing_enabled: bool,
     /// Per-project daily byte budget for RUM session replay (`SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
     session_replay_daily_byte_limit: u64,
+    /// The metrics each project's catalogue lists, as PromQL's names are read by.
+    stored_metrics: promql_loki::StoredMetricsCache,
 }
 
 /// The caller resolver holds the secrets sessions are signed with: it is not printed.
@@ -171,6 +173,7 @@ impl AnalyticsApiState {
             realtime_emitter: None,
             is_billing_enabled,
             session_replay_daily_byte_limit,
+            stored_metrics: promql_loki::StoredMetricsCache::default(),
         }
     }
 

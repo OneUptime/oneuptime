@@ -1583,8 +1583,8 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
         .await?;
         assert_eq!(st_ro, StatusCode::UNPROCESSABLE_ENTITY);
 
-        // Missing RUM app -> 400
-        let (st_no_app, _) = send_json(
+        // An application that is not there is refused as one out of reach is
+        let (st_no_app, body_no_app) = send_json(
             &router,
             Method::POST,
             "/telemetry/rum/session-replay/target",
@@ -1596,7 +1596,11 @@ async fn live_turn2_pprof_trace_histogram_replay_rewrites_and_source_maps() -> T
             })),
         )
         .await?;
-        assert_eq!(st_no_app, StatusCode::BAD_REQUEST);
+        assert_eq!(st_no_app, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body_no_app.contains("You do not have access to session replays for this application."),
+            "{body_no_app}"
+        );
         Ok(())
     }
     .await;
@@ -2243,8 +2247,15 @@ async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branche
     // 2. MockClickHouse HTTP router covering replay list, manifest, chunks, user-flow,
     //    ingest-status, for-exception, views, target, and hashed-address-search error paths.
     let mock = MockClickHouse::start(|raw| {
-        if raw.contains("RumSessionV1") && raw.contains("retentionDate < now()") {
-            return (200, ndjson(&[json!({ "found": 1 })]));
+        if raw.contains("RumSessionV1") && raw.contains("expiredAtMs") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "sessionApp": RUM_APP_A,
+                    "startedAtMs": 1764583200000_i64,
+                    "expiredAtMs": 1765188000000_i64
+                })]),
+            );
         }
         if raw.contains("RumSessionV1") && raw.contains("sessionsLast24h") {
             return (
@@ -2393,6 +2404,8 @@ async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branche
             StatusCode::BAD_REQUEST,
         ),
     ] {
+        let mut payload = payload;
+        payload["rumApplicationId"] = json!(RUM_APP_A);
         let (st, body) = send_json(
             &router,
             Method::POST,
@@ -2429,7 +2442,7 @@ async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branche
             "/telemetry/rum/session-replay/list",
             &hdrs,
             Some(json!({
-                "rumApplicationIds": [RUM_APP_A, RUM_APP_B],
+                "rumApplicationId": RUM_APP_A,
                 "limit": 1,
                 "sortBy": sort_by,
                 "cursor": cursor,
@@ -2470,20 +2483,23 @@ async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branche
     )
     .await?;
     assert_eq!(st_exp, StatusCode::NOT_FOUND, "{body_exp}");
-    assert!(body_exp.contains("expired:"), "{body_exp}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_exp)?["message"],
+        "expired: This recording expired on 2025-12-08T10:00:00.000Z under the application's 7-day retention. Its session signals may still be available from logs, traces and exceptions."
+    );
 
     // /session-replay/user-flow across session/visitor/user scopes + /ingest-status
     for flow_payload in [
         json!({ "sessionId": "sess-flow" }),
-        json!({ "visitorId": "vis-1" }),
-        json!({ "identifiedUserKey": "uk-1" }),
+        json!({ "visitorId": "0123456789abcdef0123456789abcdef" }),
+        json!({ "identifiedUserKey": "ab".repeat(32) }),
     ] {
         let (st, body) = send_json(
             &router,
             Method::POST,
             "/telemetry/rum/session-replay/user-flow",
             &hdrs,
-            Some(flow_payload),
+            Some(json!({ "rumApplicationId": RUM_APP_A, "filters": flow_payload })),
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "{body}");
@@ -2506,8 +2522,8 @@ async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branche
             return (
                 200,
                 ndjson(&[
-                    json!({ "sessionId": "dup-sess", "sRumApplicationId": RUM_APP_A }),
-                    json!({ "sessionId": "dup-sess", "sRumApplicationId": RUM_APP_B }),
+                    json!({ "sessionApp": RUM_APP_A }),
+                    json!({ "sessionApp": RUM_APP_B }),
                 ]),
             );
         }
@@ -2933,13 +2949,13 @@ async fn session_replay_chunks_heartbeat_summaries_and_resolve_edge_branches() -
                 return (
                     200,
                     ndjson(&[
-                        json!({ "rumApplicationId": RUM_APP_A }),
-                        json!({ "rumApplicationId": RUM_APP_B }),
+                        json!({ "sessionApp": RUM_APP_A }),
+                        json!({ "sessionApp": RUM_APP_B }),
                     ]),
                 );
             }
             if raw.contains("ok-sess") {
-                return (200, ndjson(&[json!({ "rumApplicationId": RUM_APP_A })]));
+                return (200, ndjson(&[json!({ "sessionApp": RUM_APP_A })]));
             }
         }
         if raw.contains("RumSessionChunkV1") && raw.contains("SELECT chunkIndex, payload") {
@@ -3008,7 +3024,7 @@ async fn session_replay_chunks_heartbeat_summaries_and_resolve_edge_branches() -
     );
     assert!(!raw_bytes.is_empty());
 
-    // /session-replay/heartbeat: missing viewId -> 400, bad secondsWatched -> 400, valid no-PG -> 200
+    // /session-replay/heartbeat: missing viewId -> 400, bad secondsWatched -> 400, no such view -> 422
     for payload in [
         json!({}),
         json!({ "viewId": Uuid::new_v4().to_string(), "secondsWatched": "bad" }),
@@ -3031,22 +3047,18 @@ async fn session_replay_chunks_heartbeat_summaries_and_resolve_edge_branches() -
         Some(json!({ "viewId": Uuid::new_v4().to_string(), "secondsWatched": 44.0 })),
     )
     .await?;
-    assert_eq!(st_hb, StatusCode::OK, "{body_hb}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&body_hb)?["secondsWatched"],
-        30
-    );
+    assert_eq!(st_hb, StatusCode::UNPROCESSABLE_ENTITY, "{body_hb}");
 
     // /session-replay/summaries, /resolve, /users validation errors
     for (path, payload, expected) in [
         (
             "/telemetry/rum/session-replay/summaries",
-            json!({ "sessionIds": [] }),
-            StatusCode::OK,
+            json!({ "rumApplicationId": RUM_APP_A, "sessionIds": [] }),
+            StatusCode::BAD_REQUEST,
         ),
         (
             "/telemetry/rum/session-replay/summaries",
-            json!({ "sessionIds": (0..250).map(|i| format!("s-{i}")).collect::<Vec<_>>() }),
+            json!({ "rumApplicationId": RUM_APP_A, "sessionIds": (0..250).map(|i| format!("s-{i}")).collect::<Vec<_>>() }),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -3056,12 +3068,12 @@ async fn session_replay_chunks_heartbeat_summaries_and_resolve_edge_branches() -
         ),
         (
             "/telemetry/rum/session-replay/users",
-            json!({ "startTime": "2026-12-02T00:00:00Z", "endTime": "2026-12-01T00:00:00Z" }),
+            json!({ "rumApplicationId": RUM_APP_A, "startTime": "2026-12-02T00:00:00Z", "endTime": "2026-12-01T00:00:00Z" }),
             StatusCode::BAD_REQUEST,
         ),
         (
             "/telemetry/rum/session-replay/user-flow",
-            json!({ "startTime": "2026-12-02T00:00:00Z", "endTime": "2026-12-01T00:00:00Z" }),
+            json!({ "rumApplicationId": RUM_APP_A, "startTime": "2026-12-02T00:00:00Z", "endTime": "2026-12-01T00:00:00Z" }),
             StatusCode::BAD_REQUEST,
         ),
     ] {

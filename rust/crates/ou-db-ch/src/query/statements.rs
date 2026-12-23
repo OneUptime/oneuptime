@@ -953,8 +953,8 @@ impl<'a> StatementGenerator<'a> {
         Ok(Some((with_clause, bound_where, offset_expr)))
     }
 
-    /// Builds a `SELECT count() AS count` statement (`exact: true` -> `throw` +
-    /// no projection; default -> `break` + projections allowed).
+    /// Builds a `SELECT count()` statement (`exact: true` -> `throw` + no projection; default ->
+    /// `break` + projections allowed). [`count_in_answer`] reads its answer.
     pub fn to_count_statement(&self, req: &CountRequest) -> Result<CompiledQuery, ClickHouseError> {
         let where_stmt = self.to_where_statement(&req.query, None)?;
         let read_filter = self.read_filter_sql(None);
@@ -968,10 +968,11 @@ impl<'a> StatementGenerator<'a> {
             }
             stmt.push_sql("SELECT count(DISTINCT ");
             stmt.push_identifier(first_group);
-            stmt.push_sql(") AS count");
+            stmt.push_sql(")");
         } else {
-            stmt.push_sql("SELECT count() AS count");
+            stmt.push_sql("SELECT count()");
         }
+        stmt.push_sql(&format!(" AS {COUNT_RESULT}"));
 
         stmt.push_sql(" FROM ");
         stmt.push_identifier(&self.database);
@@ -986,7 +987,7 @@ impl<'a> StatementGenerator<'a> {
 
         Ok(CompiledQuery {
             statement: stmt,
-            columns: vec!["count".to_string()],
+            columns: vec![COUNT_RESULT.to_string()],
             settings,
         })
     }

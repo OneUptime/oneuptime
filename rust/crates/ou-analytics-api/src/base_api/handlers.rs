@@ -481,15 +481,7 @@ pub(super) async fn handle_count(
         Err(err) => return Err(RouteError::from(err)),
     };
 
-    let count = rows
-        .first()
-        .and_then(|r| r.get("count"))
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-        })
-        .unwrap_or(0);
-
+    let count = count_in_answer(&rows).unwrap_or(0);
     Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
 }
 

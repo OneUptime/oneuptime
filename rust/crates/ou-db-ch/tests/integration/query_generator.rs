@@ -70,7 +70,7 @@ fn all_35_schema_ir_tables_compile_find_count_exists_update_delete(
             group_by: vec![],
             exact: false,
         })?;
-        assert!(c1.statement.sql.contains("SELECT count() AS count"));
+        assert!(c1.statement.sql.contains("SELECT count() AS __count FROM"));
         assert!(c1.statement.sql.contains("timeout_overflow_mode = 'break'"));
 
         let c2 = gen.to_count_statement(&CountRequest {

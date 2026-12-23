@@ -51,7 +51,7 @@ pub use mutable_metric::{
 };
 pub use query::{
     append_attribute_filters, append_attribute_operator_filter, attribute_values_present,
-    build_bucket_timestamp_select_statement, column_type_to_param_type,
+    build_bucket_timestamp_select_statement, column_type_to_param_type, count_in_answer,
     granules_with_any_attribute_key, holds_postgres_query_operator, is_array_text_column,
     is_json_column, is_map_column, is_text_column, rows_with_attribute, to_attribute_operator,
     unwrap_wire_scalar, validate_and_canonicalize_timezone, wire_value_to_f64,

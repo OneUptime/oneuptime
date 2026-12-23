@@ -3,15 +3,30 @@
 //! evaluators, answer cache, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
 
 mod answer_cache;
+mod label_matchers;
 mod loki;
+mod matcher_sql;
+mod metric_catalog;
+mod metric_names;
+mod metric_rows;
+mod metric_sql;
 mod prom_http;
+mod prom_metadata;
 mod promql_eval;
 mod promql_eval_ops;
 mod promql_parser;
 
 use answer_cache::*;
+pub use label_matchers::anchor_promql_regex;
+use label_matchers::{compile_anchored_prom_regex, simple_regex_full_match};
 pub use loki::*;
+use matcher_sql::append_label_op_sql;
+pub(crate) use metric_catalog::StoredMetricsCache;
+pub use metric_names::{
+    attributes_to_promql_labels, to_promql_label_name, to_promql_metric_name, LabelMap,
+};
 use prom_http::*;
+use prom_metadata::{prom_label_values, prom_labels, prom_metadata, prom_series};
 pub use promql_eval::*;
 pub use promql_eval_ops::*;
 pub use promql_parser::*;
@@ -21,7 +36,7 @@ pub(super) use crate::compatible_query_limit::{
     CompatibleQueryApi, CompatibleQueryRefusal, COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
 };
 pub(super) use crate::scope::TelemetryServiceFilter;
-pub(super) use crate::telemetry_api::authorize_guarded_read;
+pub(super) use crate::telemetry_api::authorize_guarded_caller;
 pub(super) use crate::{attach_request_id, unexplained_failure, AnalyticsApiState};
 pub(super) use axum::body::Bytes;
 pub(super) use axum::extract::{Path, Query as AxumQuery, RawQuery, State};
@@ -31,8 +46,8 @@ pub(super) use axum::routing::get;
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 pub(super) use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, is_mutable_metric_name,
-    parse_datetime_str, ChParamType, ClickHouseError, ParamOptions, QuerySettings, Statement,
+    format_clickhouse_datetime64, parse_datetime_str, ChParamType, ClickHouseError, ParamOptions,
+    QuerySettings, Statement,
 };
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeMap, BTreeSet};

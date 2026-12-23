@@ -1,32 +1,31 @@
 //! Session replay chunks, heartbeat, user flow, ingest status, summaries, resolve, and users.
 
+use super::access::{
+    ReplayReader, ASK_FOR_SESSION_REPLAY_IDENTITY, SESSION_REPLAY_LIST_PERMISSIONS,
+    SESSION_REPLAY_PAYLOAD_PERMISSIONS, SESSION_REPLAY_RESOLVE_PERMISSIONS,
+    SESSION_REPLAY_SUMMARY_PERMISSIONS,
+};
+use super::body::{read_object_id, read_optional_object_id, read_session_id, read_session_ids};
 use super::*;
 
 /// `POST /telemetry/rum/session-replay/chunks`: returns the binary framed chunk stream
-/// `[u32 chunkIndex][u32 byteLength][UTF-8 JSON payload]` (`application/octet-stream`).
+/// `[u32 chunkIndex][u32 byteLength][UTF-8 JSON payload]` (`application/octet-stream`), to a
+/// reader who may watch the recordings of the application that captured the session.
 pub(crate) async fn rum_replay_chunks(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (caller, project_id, read_scope) = authorize_guarded_caller(
+    let reader = ReplayReader::admit(
+        &state,
         &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
+        &raw_body,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
     )
     .await?;
+    let body = body_of(&raw_body);
 
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_PAYLOAD_PERMISSIONS) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to view session replay recordings.".into(),
-        ));
-    }
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let session_id = read_session_id_required(&body)?;
+    let session_id = read_session_id(&body)?;
     let tab_id = body
         .get("tabId")
         .and_then(Value::as_str)
@@ -59,51 +58,15 @@ pub(crate) async fn rum_replay_chunks(
     }
     chunk_indexes.sort_unstable();
 
-    let requested_app_id = read_optional_uuid(&body, "rumApplicationId")?;
-    let requested_apps = requested_app_id.as_ref().map(|id| vec![id.clone()]);
-    let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
-
-    // Resolve authorized application from RumSessionV1.
-    let mut hdr_stmt = Statement::from_sql("SELECT rumApplicationId FROM ");
-    hdr_stmt.push_identifier(state.client.database());
-    hdr_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    hdr_stmt.push_param(ChParamType::String, project_id.clone());
-    hdr_stmt.push_sql(" AND sessionId = ");
-    hdr_stmt.push_text_param(&session_id, ParamOptions::plain());
-    hdr_stmt.push_sql(" AND retentionDate >= now()");
-    app_filter.append_to_statement(&mut hdr_stmt, "primaryEntityId");
-    if let Some(ref app_id) = requested_app_id {
-        hdr_stmt.push_sql(" AND rumApplicationId = ");
-        hdr_stmt.push_param(ChParamType::String, app_id.clone());
-    }
-    hdr_stmt.push_sql(" GROUP BY rumApplicationId LIMIT 2");
-
-    let hdr_rows = state
-        .client
-        .query_statement_json_values(&hdr_stmt, &QuerySettings::interactive())
+    let requested = read_optional_object_id(&body, "rumApplicationId")?;
+    let application = reader
+        .session_application(&state, &session_id, requested.as_deref())
         .await?;
-    if hdr_rows.len() > 1 && requested_app_id.is_none() {
-        return Err(AnalyticsApiError::BadData(
-            "Multiple RUM applications contain this sessionId; specify rumApplicationId.".into(),
-        ));
-    }
-    let Some(hdr_row) = hdr_rows.into_iter().next() else {
-        return Err(AnalyticsApiError::NotFound(
-            "not-found: Session replay not found.".into(),
-        ));
-    };
-    let resolved_app_id = hdr_row
-        .get("rumApplicationId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or(requested_app_id)
-        .unwrap_or_default();
 
     let stmt = build_replay_chunks_statement(
         state.client.database(),
-        &project_id,
-        &resolved_app_id,
+        reader.project_id(),
+        &application.id,
         &session_id,
         &tab_id,
         &chunk_indexes,
@@ -182,10 +145,8 @@ pub(crate) fn build_replay_chunks_statement(
     stmt.push_identifier(database);
     stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());
-    if !rum_application_id.is_empty() {
-        stmt.push_sql(" AND rumApplicationId = ");
-        stmt.push_param(ChParamType::String, rum_application_id.to_string());
-    }
+    stmt.push_sql(" AND rumApplicationId = ");
+    stmt.push_param(ChParamType::String, rum_application_id.to_string());
     stmt.push_sql(" AND sessionId = ");
     stmt.push_text_param(session_id, ParamOptions::plain());
     stmt.push_sql(" AND tabId = ");
@@ -251,100 +212,92 @@ pub(crate) fn encode_bounded_replay_chunk_rows(
 
 /// `POST /telemetry/rum/session-replay/heartbeat`: updates caller's own
 /// `RumSessionReplayView.secondsWatched` monotonically at 15-second cadence.
+///
+/// How long someone watched a recording is shown to others as a record of who saw it, so nobody
+/// may write anyone's but their own, and only while they may still watch it. Somebody else's view
+/// is refused in the words of one that does not exist.
 pub(crate) async fn rum_replay_heartbeat(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (caller, project_id, _read_scope) = authorize_guarded_caller(
+    let reader = ReplayReader::admit(
+        &state,
         &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
+        &raw_body,
+        SESSION_REPLAY_PAYLOAD_PERMISSIONS,
     )
     .await?;
+    let body = body_of(&raw_body);
 
-    if !caller_holds_any_unblocked(&caller, SESSION_REPLAY_PAYLOAD_PERMISSIONS) {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "You do not have permission to update session replay playback audit logs.".into(),
-        ));
-    }
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let view_id_str = read_required_uuid(&body, "viewId")?;
+    let view_id = read_object_id(&body, "viewId")?;
     let seconds_watched = body
         .get("secondsWatched")
         .and_then(Value::as_f64)
         .filter(|f| f.is_finite())
         .ok_or_else(|| AnalyticsApiError::BadData("secondsWatched must be a number".into()))?;
-
     let throttled = normalize_seconds_watched(seconds_watched);
 
-    let Some(pool) = state.pg_pool() else {
-        return Ok((StatusCode::OK, Json(json!({ "secondsWatched": throttled }))).into_response());
+    let no_such_view = || {
+        AnalyticsApiError::NotAuthorized(
+            "You do not have access to this session replay view.".into(),
+        )
+    };
+    let (Some(user_id), Some(pool), Ok(view_id), Ok(project_id)) = (
+        reader.user_id(),
+        state.pg_pool(),
+        Uuid::parse_str(&view_id),
+        Uuid::parse_str(reader.project_id()),
+    ) else {
+        return Err(no_such_view());
     };
 
-    let project_uuid = Uuid::parse_str(&project_id)
-        .map_err(|_| AnalyticsApiError::BadData("Invalid Project ID".into()))?;
-    let view_uuid = Uuid::parse_str(&view_id_str)
-        .map_err(|_| AnalyticsApiError::BadData("viewId must be a valid UUID".into()))?;
-
-    let caller_user_uuid = caller
-        .user_id
-        .as_deref()
-        .and_then(|s| Uuid::parse_str(s).ok());
-
-    let updated = if let Some(user_uuid) = caller_user_uuid {
-        sqlx::query(
-            r#"UPDATE "RumSessionReplayView"
-               SET "secondsWatched" = GREATEST("secondsWatched", $1),
-                   "updatedAt" = NOW()
-               WHERE _id = $2
-                 AND "projectId" = $3
-                 AND "viewedByUserId" = $4
-                 AND "deletedAt" IS NULL
-               RETURNING "secondsWatched""#,
+    let rum_application_id: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rumApplicationId"::text
+           FROM "RumSessionReplayView"
+           WHERE _id = $1
+             AND "projectId" = $2
+             AND "viewedByUserId" = $3
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(view_id)
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AnalyticsApiError::Internal(format!("RumSessionReplayView lookup failed: {e}")))?;
+    let rum_application_id = rum_application_id.ok_or_else(no_such_view)?;
+    reader
+        .application(
+            &state,
+            &rum_application_id,
+            SESSION_REPLAY_PAYLOAD_PERMISSIONS,
         )
-        .bind(throttled)
-        .bind(view_uuid)
-        .bind(project_uuid)
-        .bind(user_uuid)
-        .fetch_optional(pool)
-        .await
-    } else if caller.is_root || caller.is_master_admin {
-        sqlx::query(
-            r#"UPDATE "RumSessionReplayView"
-               SET "secondsWatched" = GREATEST("secondsWatched", $1),
-                   "updatedAt" = NOW()
-               WHERE _id = $2
-                 AND "projectId" = $3
-                 AND "deletedAt" IS NULL
-               RETURNING "secondsWatched""#,
-        )
-        .bind(throttled)
-        .bind(view_uuid)
-        .bind(project_uuid)
-        .fetch_optional(pool)
-        .await
-    } else {
-        return Err(AnalyticsApiError::NotFound(
-            "Session replay view not found.".into(),
-        ));
-    }
+        .await?;
+
+    let effective: Option<i32> = sqlx::query_scalar(
+        r#"UPDATE "RumSessionReplayView"
+           SET "secondsWatched" = GREATEST("secondsWatched", $1),
+               "updatedAt" = NOW()
+           WHERE _id = $2
+             AND "projectId" = $3
+             AND "viewedByUserId" = $4
+             AND "deletedAt" IS NULL
+           RETURNING "secondsWatched""#,
+    )
+    .bind(throttled)
+    .bind(view_id)
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
     .map_err(|e| AnalyticsApiError::Internal(format!("RumSessionReplayView update failed: {e}")))?;
-
-    let Some(row) = updated else {
-        return Err(AnalyticsApiError::NotFound(
-            "Session replay view not found.".into(),
-        ));
-    };
-    let effective: i32 = row.try_get("secondsWatched").unwrap_or(throttled);
+    let effective = effective.ok_or_else(no_such_view)?;
 
     Ok((StatusCode::OK, Json(json!({ "secondsWatched": effective }))).into_response())
 }
 
+/// Whose journeys a user flow is narrowed to.
 #[derive(Clone)]
 enum FlowScope {
     All,
@@ -371,29 +324,17 @@ pub(crate) async fn rum_replay_user_flow(
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (caller, project_id, read_scope) = authorize_guarded_caller(
-        &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
-    )
-    .await?;
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let requested_apps = extract_requested_app_ids(&body)?;
-    let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
-
-    let now = Utc::now();
-    let end = read_optional_datetime(&body, "endTime")?.unwrap_or(now);
-    let start = read_optional_datetime(&body, "startTime")?
-        .unwrap_or_else(|| end - ChronoDuration::days(7));
-    if start > end {
-        return Err(AnalyticsApiError::BadData(
-            "startTime must not be after endTime".into(),
-        ));
-    }
+    let reader =
+        ReplayReader::admit(&state, &headers, &raw_body, SESSION_REPLAY_LIST_PERMISSIONS).await?;
+    let body = body_of(&raw_body);
+    let application = reader
+        .application(
+            &state,
+            &read_object_id(&body, "rumApplicationId")?,
+            SESSION_REPLAY_LIST_PERMISSIONS,
+        )
+        .await?;
+    let (start, end) = read_window(&body)?;
 
     let max_sessions = body
         .get("maxSessions")
@@ -401,27 +342,31 @@ pub(crate) async fn rum_replay_user_flow(
         .map(|v| (v as usize).clamp(1, USER_FLOW_MAX_SESSIONS))
         .unwrap_or(USER_FLOW_DEFAULT_MAX_SESSIONS);
 
-    let include_identity = caller_holds_any_unblocked(&caller, SESSION_REPLAY_IDENTITY_PERMISSIONS);
-    let scope_filter = parse_flow_scope(&state, &project_id, &body, include_identity)?;
+    // Who a person is matters only to a read narrowed to one: a read over everyone names nobody.
+    let filters = body
+        .get("filters")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let named = named_flow_filters(&filters);
+    let include_identity =
+        !named.is_empty() && reader.can_read_identity(&state, &application).await?;
+    let scope_filter = read_flow_scope(
+        &state,
+        reader.project_id(),
+        &filters,
+        &named,
+        include_identity,
+    )?;
 
     let append_window_and_apps = |stmt: &mut Statement| {
-        stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.clone());
-        stmt.push_sql(" AND startTime >= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-        stmt.push_sql(" AND startTime <= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-        stmt.push_sql(" AND retentionDate >= now()");
-        app_filter.append_to_statement(stmt, "primaryEntityId");
-        if let Some(ref apps) = requested_apps {
-            if apps.len() == 1 {
-                stmt.push_sql(" AND rumApplicationId = ");
-                stmt.push_param(ChParamType::String, apps[0].clone());
-            } else if !apps.is_empty() {
-                stmt.push_sql(" AND rumApplicationId IN ");
-                stmt.push_param(ChParamType::ArrayString, to_array_text(apps));
-            }
-        }
+        push_sessions_started(
+            stmt,
+            &state,
+            reader.project_id(),
+            &application.id,
+            (start, end),
+        );
         if let FlowScope::Session(ref sid) = scope_filter {
             stmt.push_sql(" AND sessionId = ");
             stmt.push_text_param(sid, ParamOptions::plain());
@@ -443,7 +388,6 @@ pub(crate) async fn rum_replay_user_flow(
     // 1. Count total sessions in window matching scope.
     let mut cnt_stmt =
         Statement::from_sql("SELECT count() AS totalSessions FROM (SELECT sessionId FROM ");
-    cnt_stmt.push_identifier(state.client.database());
     append_window_and_apps(&mut cnt_stmt);
     cnt_stmt.push_sql(" GROUP BY sessionId");
     append_scope_having(&mut cnt_stmt);
@@ -482,7 +426,6 @@ pub(crate) async fn rum_replay_user_flow(
         hdr_stmt.push_sql(", argMax(identifiedUserLabel, version) AS flowIdentifiedUserLabel");
     }
     hdr_stmt.push_sql(" FROM ");
-    hdr_stmt.push_identifier(state.client.database());
     append_window_and_apps(&mut hdr_stmt);
     hdr_stmt.push_sql(" GROUP BY sessionId");
     append_scope_having(&mut hdr_stmt);
@@ -506,8 +449,7 @@ pub(crate) async fn rum_replay_user_flow(
 
     // 3. Fetch chunks for those sessions in batches of 2000 (works on single-node AND distributed ClickHouse).
     let chunks_by_session =
-        fetch_user_flow_chunks(&state, &project_id, requested_apps.as_deref(), &session_ids)
-            .await?;
+        fetch_user_flow_chunks(&state, reader.project_id(), &application.id, &session_ids).await?;
 
     let (page_dict, sessions_out, scope_dto) =
         assemble_user_flow_journeys(&hdr_rows, chunks_by_session, scope_filter, include_identity);
@@ -531,74 +473,90 @@ pub(crate) async fn rum_replay_user_flow(
         .into_response())
 }
 
-fn parse_flow_scope(
+/// What a user flow can be narrowed by, one at a time (`USER_FLOW_SCOPE_FILTERS`).
+const USER_FLOW_SCOPE_FILTERS: [&str; 4] = [
+    "identifiedUserRef",
+    "identifiedUserKey",
+    "visitorId",
+    "sessionId",
+];
+
+/// Those of [`USER_FLOW_SCOPE_FILTERS`] that `filters` names (`getUserFlowScopeFilters`).
+fn named_flow_filters(filters: &Map<String, Value>) -> Vec<&'static str> {
+    USER_FLOW_SCOPE_FILTERS
+        .into_iter()
+        .filter(|key| filters.get(*key).is_some_and(|value| !value.is_null()))
+        .collect()
+}
+
+/// Whether `value` is `length` lowercase hex digits, as user keys and visitor ids are.
+fn is_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whose journeys the request asks for (`readUserFlowScope`). The filter is the question here, so
+/// one that cannot be applied is refused, for a reader who may not look the person up too:
+/// everyone's journeys would otherwise be shown under one person's name.
+fn read_flow_scope(
     state: &AnalyticsApiState,
     project_id: &str,
-    body: &Map<String, Value>,
+    filters: &Map<String, Value>,
+    named: &[&'static str],
     include_identity: bool,
 ) -> Result<FlowScope, AnalyticsApiError> {
-    let filters = body
-        .get("filters")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    if let Some(sid) = filters
-        .get("sessionId")
-        .or_else(|| body.get("sessionId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Ok(FlowScope::Session(sid.to_string()))
-    } else if let Some(vid) = filters
-        .get("visitorId")
-        .or_else(|| body.get("visitorId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Ok(FlowScope::Visitor(vid.to_string()))
-    } else if let Some(uref) = filters
-        .get("identifiedUserRef")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !include_identity {
-            return Err(AnalyticsApiError::NotAuthorized(
-                "You do not have permission to filter user flows by end-user reference.".into(),
+    let bad = |message: String| Err(AnalyticsApiError::BadData(message));
+    let filter = match named {
+        [] => return Ok(FlowScope::All),
+        [only] => *only,
+        _ => {
+            return bad(format!(
+                "Narrow a user flow by one of {} at a time.",
+                USER_FLOW_SCOPE_FILTERS.join(", ")
             ));
         }
-        if !is_usable_user_ref(uref) {
-            return Err(AnalyticsApiError::BadData(
-                "identifiedUserRef must be a non-empty string of at most 512 characters.".into(),
-            ));
+    };
+    let text = filters.get(filter).and_then(Value::as_str);
+    match (filter, text) {
+        ("identifiedUserRef", Some(user_ref)) if is_usable_user_ref(user_ref) => {
+            if !include_identity {
+                return bad(format!(
+                    "Your role cannot read end-user identity, so it cannot look a user up by their reference. Pick them from the list of users instead. {ASK_FOR_SESSION_REPLAY_IDENTITY}"
+                ));
+            }
+            let previous = state.previous_encryption_secret();
+            Ok(FlowScope::User(build_identified_user_keys(
+                &state.encryption_secret(),
+                previous.as_deref(),
+                project_id,
+                user_ref,
+            )))
         }
-        let secret = state.encryption_secret();
-        let previous = state.previous_encryption_secret();
-        Ok(FlowScope::User(build_identified_user_keys(
-            &secret,
-            previous.as_deref(),
-            project_id,
-            uref,
-        )))
-    } else if let Some(ukey) = filters
-        .get("identifiedUserKey")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Ok(FlowScope::User(vec![ukey.to_string()]))
-    } else {
-        Ok(FlowScope::All)
+        ("identifiedUserRef", _) => {
+            bad("identifiedUserRef must be a non-empty string of at most 512 characters.".into())
+        }
+        ("identifiedUserKey", Some(user_key)) if is_lower_hex(user_key, 64) => {
+            Ok(FlowScope::User(vec![user_key.to_string()]))
+        }
+        ("identifiedUserKey", _) => {
+            bad("identifiedUserKey must be a 64-character lowercase hex key.".into())
+        }
+        ("visitorId", Some(visitor_id)) if is_lower_hex(visitor_id, 32) => {
+            Ok(FlowScope::Visitor(visitor_id.to_string()))
+        }
+        ("visitorId", _) => {
+            bad("visitorId must be a 32-character lowercase hex visitor id.".into())
+        }
+        _ => Ok(FlowScope::Session(read_session_id(filters)?)),
     }
 }
 
 async fn fetch_user_flow_chunks(
     state: &AnalyticsApiState,
     project_id: &str,
-    requested_apps: Option<&[String]>,
+    rum_application_id: &str,
     session_ids: &[String],
 ) -> Result<HashMap<String, Vec<FlowChunk>>, AnalyticsApiError> {
     let mut chunks_by_session: HashMap<String, Vec<FlowChunk>> = HashMap::new();
@@ -613,23 +571,17 @@ async fn fetch_user_flow_chunks(
              (rageClickCount + deadClickCount + errorClickCount + refreshRageCount + customSignalFrustrationCount) AS frustrationCount \
              FROM ",
         );
-        cstmt.push_identifier(state.client.database());
-        cstmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-        cstmt.push_param(ChParamType::String, project_id.to_string());
-        if let Some(apps) = requested_apps {
-            if apps.len() == 1 {
-                cstmt.push_sql(" AND rumApplicationId = ");
-                cstmt.push_param(ChParamType::String, apps[0].clone());
-            } else if !apps.is_empty() {
-                cstmt.push_sql(" AND rumApplicationId IN ");
-                cstmt.push_param(ChParamType::ArrayString, to_array_text(apps));
-            }
-        }
+        push_application_rows(
+            &mut cstmt,
+            state,
+            "RumSessionChunkV1",
+            project_id,
+            rum_application_id,
+        );
         cstmt.push_sql(" AND sessionId IN ");
         cstmt.push_param(ChParamType::ArrayString, to_array_text(&batch_vec));
         cstmt.push_sql(
-            " AND retentionDate >= now() \
-             ORDER BY version DESC \
+            " ORDER BY version DESC \
              LIMIT 1 BY sessionId, tabId, chunkIndex",
         );
 
@@ -916,19 +868,16 @@ impl Default for IngestAppConfig {
 async fn load_ingest_app_config(
     state: &AnalyticsApiState,
     project_id: &str,
-    rum_application_id: Option<&str>,
+    rum_application_id: &str,
 ) -> Result<IngestAppConfig, AnalyticsApiError> {
     let mut cfg = IngestAppConfig::default();
-    let (Some(pool), Ok(project_uuid), Some(app_id_str)) = (
+    let (Some(pool), Ok(project_uuid), Ok(app_uuid)) = (
         state.pg_pool(),
         Uuid::parse_str(project_id),
-        rum_application_id,
+        Uuid::parse_str(rum_application_id),
     ) else {
         return Ok(cfg);
     };
-
-    let app_uuid = Uuid::parse_str(app_id_str)
-        .map_err(|_| AnalyticsApiError::BadData("rumApplicationId must be a valid UUID".into()))?;
 
     let app_row = sqlx::query(
         r#"SELECT
@@ -1037,31 +986,28 @@ async fn load_ingest_app_config(
     Ok(cfg)
 }
 
-/// `POST /telemetry/rum/session-replay/ingest-status`: returns `SessionReplayIngestStatusResponseDto`.
+/// `POST /telemetry/rum/session-replay/ingest-status`: returns `SessionReplayIngestStatusResponseDto`
+/// of one application, to a reader who may list its sessions.
 pub(crate) async fn rum_replay_ingest_status(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (_caller, project_id, read_scope) = authorize_guarded_caller(
-        &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
-    )
-    .await?;
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let rum_application_id = read_optional_uuid(&body, "rumApplicationId")?;
-    let requested_apps = rum_application_id.as_ref().map(|id| vec![id.clone()]);
-    let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
+    let reader =
+        ReplayReader::admit(&state, &headers, &raw_body, SESSION_REPLAY_LIST_PERMISSIONS).await?;
+    let project_id = reader.project_id();
+    let body = body_of(&raw_body);
+    let application = reader
+        .application(
+            &state,
+            &read_object_id(&body, "rumApplicationId")?,
+            SESSION_REPLAY_LIST_PERMISSIONS,
+        )
+        .await?;
 
     let daily_byte_limit = state.session_replay_daily_byte_limit();
 
-    let mut cfg =
-        load_ingest_app_config(&state, &project_id, rum_application_id.as_deref()).await?;
+    let mut cfg = load_ingest_app_config(&state, project_id, &application.id).await?;
 
     // Query ClickHouse 24h activity summary.
     let now = Utc::now();
@@ -1081,17 +1027,15 @@ pub(crate) async fn rum_replay_ingest_status(
              argMax(attributes['recorder.capabilities'], version) AS sCapabilities \
            FROM ",
     );
-    act_stmt.push_identifier(state.client.database());
-    act_stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    act_stmt.push_param(ChParamType::String, project_id.clone());
+    push_application_rows(
+        &mut act_stmt,
+        &state,
+        "RumSessionV1",
+        project_id,
+        &application.id,
+    );
     act_stmt.push_sql(" AND startTime >= ");
     act_stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(since_24h));
-    act_stmt.push_sql(" AND retentionDate >= now()");
-    app_filter.append_to_statement(&mut act_stmt, "primaryEntityId");
-    if let Some(ref app_id) = rum_application_id {
-        act_stmt.push_sql(" AND rumApplicationId = ");
-        act_stmt.push_param(ChParamType::String, app_id.clone());
-    }
     act_stmt.push_sql(" GROUP BY sessionId)");
 
     let mut sessions_last_24h: Option<i64> = None;
@@ -1132,14 +1076,13 @@ pub(crate) async fn rum_replay_ingest_status(
     // Fallback: read newest chunk timestamp from ClickHouse so lastChunkReceivedAt is fresh
     // even before any asynchronous PG column update runs.
     let mut chunk_ts_stmt = Statement::from_sql("SELECT max(createdAt) AS latestChunkAt FROM ");
-    chunk_ts_stmt.push_identifier(state.client.database());
-    chunk_ts_stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
-    chunk_ts_stmt.push_param(ChParamType::String, project_id.clone());
-    chunk_ts_stmt.push_sql(" AND retentionDate >= now()");
-    if let Some(ref app_id) = rum_application_id {
-        chunk_ts_stmt.push_sql(" AND rumApplicationId = ");
-        chunk_ts_stmt.push_param(ChParamType::String, app_id.clone());
-    }
+    push_application_rows(
+        &mut chunk_ts_stmt,
+        &state,
+        "RumSessionChunkV1",
+        project_id,
+        &application.id,
+    );
     if let Ok(crows) = state
         .client
         .query_statement_json_values(&chunk_ts_stmt, &QuerySettings::interactive())
@@ -1164,16 +1107,13 @@ pub(crate) async fn rum_replay_ingest_status(
     let project_bytes_used_today: Option<i64> =
         read_replay_byte_counter(state.cache.backend().as_ref(), &day_key).await;
 
+    let month_key = format!(
+        "replay:rate:bytes-month:{project_id}:{}:{}",
+        application.id,
+        now.format("%Y-%m")
+    );
     let application_bytes_used_this_month: Option<i64> =
-        if let Some(ref app_id) = rum_application_id {
-            let month_key = format!(
-                "replay:rate:bytes-month:{project_id}:{app_id}:{}",
-                now.format("%Y-%m")
-            );
-            read_replay_byte_counter(state.cache.backend().as_ref(), &month_key).await
-        } else {
-            Some(0)
-        };
+        read_replay_byte_counter(state.cache.backend().as_ref(), &month_key).await;
 
     // Read 24h refusal and drop counters summed over today's and yesterday's UTC buckets
     // (`SessionReplayHealthCounters.readRefusalsLast24h` & `readDropsLast24h`).
@@ -1183,7 +1123,7 @@ pub(crate) async fn rum_replay_ingest_status(
         let refusals = read_replay_health_counts(
             state.cache.backend().as_ref(),
             "replay:refusals:",
-            &project_id,
+            project_id,
             &cfg.app_identifier,
             now,
             true,
@@ -1192,7 +1132,7 @@ pub(crate) async fn rum_replay_ingest_status(
         let drops = read_replay_health_counts(
             state.cache.backend().as_ref(),
             "replay:drops:",
-            &project_id,
+            project_id,
             &cfg.app_identifier,
             now,
             false,
@@ -1333,220 +1273,185 @@ async fn read_replay_health_counts(
     )
 }
 
-/// `POST /telemetry/rum/session-replay/summaries`
+/// `POST /telemetry/rum/session-replay/summaries`: what the sessions an audit page names were, by
+/// one application. A reader who may see who watched recordings, and not list the sessions, is
+/// answered with none rather than refused, so the audit page still opens for them.
 pub(crate) async fn rum_replay_summaries(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (_caller, project_id, read_scope) = authorize_guarded_caller(
+    let reader = ReplayReader::admit(
+        &state,
         &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
+        &raw_body,
+        SESSION_REPLAY_SUMMARY_PERMISSIONS,
     )
     .await?;
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let session_ids = read_opt_string_array(&body, "sessionIds").unwrap_or_default();
-    if session_ids.is_empty() {
-        return Ok((StatusCode::OK, Json(json!({ "summaries": [] }))).into_response());
+    let body = body_of(&raw_body);
+    let rum_application_id = read_object_id(&body, "rumApplicationId")?;
+    let session_ids = read_session_ids(&body)?;
+    let application = reader
+        .application(
+            &state,
+            &rum_application_id,
+            SESSION_REPLAY_SUMMARY_PERMISSIONS,
+        )
+        .await?;
+    if !reader.can_list_sessions(&state, &application).await? {
+        return Ok((StatusCode::OK, Json(json!({ "sessions": [] }))).into_response());
     }
-    if session_ids.len() > SESSION_REPLAY_SESSION_ID_BATCH_MAX {
-        return Err(AnalyticsApiError::BadData(format!(
-            "At most {SESSION_REPLAY_SESSION_ID_BATCH_MAX} sessionIds may be requested at once."
-        )));
-    }
-    if session_ids
-        .iter()
-        .any(|s| s.len() > SESSION_REPLAY_SESSION_ID_MAX_LENGTH)
-    {
-        return Err(AnalyticsApiError::BadData(format!(
-            "Each sessionId must be at most {SESSION_REPLAY_SESSION_ID_MAX_LENGTH} characters."
-        )));
-    }
-
-    let requested_apps = extract_requested_app_ids(&body)?;
-    let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
 
     let mut stmt = Statement::from_sql(
         "SELECT \
-         sessionId, rumApplicationId, \
+         sessionId, \
          argMax(startTime, version) AS sStartTime, \
-         argMax(endTime, version) AS sEndTime, \
          argMax(durationMs, version) AS sDurationMs, \
-         argMax(isFinalized, version) AS sIsFinalized, \
-         argMax(hasError, version) AS sHasError, \
-         argMax(errorCount, version) AS sErrorCount, \
-         argMax(rageClickCount, version) AS sRageClickCount, \
-         argMax(deadClickCount, version) AS sDeadClickCount, \
-         argMax(errorClickCount, version) AS sErrorClickCount, \
-         argMax(refreshRageCount, version) AS sRefreshRageCount, \
          argMax(entryUrl, version) AS sEntryUrl, \
          argMax(browserName, version) AS sBrowserName, \
+         argMax(browserVersion, version) AS sBrowserVersion, \
          argMax(osName, version) AS sOsName, \
-         argMax(deviceType, version) AS sDeviceType, \
-         argMax(maskingMode, version) AS sMaskingMode, \
-         argMax(triggerReason, version) AS sTriggerReason, \
-         argMax(chunkCount, version) AS sChunkCount \
+         argMax(deviceType, version) AS sDeviceType \
          FROM ",
     );
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
+    push_application_rows(
+        &mut stmt,
+        &state,
+        "RumSessionV1",
+        reader.project_id(),
+        &application.id,
+    );
     stmt.push_sql(" AND sessionId IN ");
     stmt.push_param(ChParamType::ArrayString, to_array_text(&session_ids));
-    stmt.push_sql(" AND retentionDate >= now()");
-    app_filter.append_to_statement(&mut stmt, "primaryEntityId");
-    if let Some(ref apps) = requested_apps {
-        if apps.len() == 1 {
-            stmt.push_sql(" AND rumApplicationId = ");
-            stmt.push_param(ChParamType::String, apps[0].clone());
-        } else if !apps.is_empty() {
-            stmt.push_sql(" AND rumApplicationId IN ");
-            stmt.push_param(ChParamType::ArrayString, to_array_text(apps));
-        }
-    }
-    stmt.push_sql(" GROUP BY sessionId, rumApplicationId");
+    stmt.push_sql(" GROUP BY sessionId");
 
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-
-    let summaries: Vec<Value> = rows
-        .into_iter()
-        .filter_map(|r| {
-            let obj = r.as_object()?;
-            let (start_iso, start_ms) = parse_ch_timestamp_ms(obj.get("sStartTime"));
-            let (end_iso, end_ms) = parse_ch_timestamp_ms(obj.get("sEndTime"));
-            Some(json!({
-                "sessionId": json_str(obj, "sessionId"),
-                "rumApplicationId": json_str(obj, "rumApplicationId"),
+    let mut summaries: HashMap<String, Value> = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|row| {
+            let session_id = json_str(row, "sessionId");
+            let (start_iso, start_ms) = parse_ch_timestamp_ms(row.get("sStartTime"));
+            let summary = json!({
+                "sessionId": session_id,
                 "startTime": start_iso,
-                "endTime": end_iso,
                 "startTimeUnixMs": start_ms,
-                "endTimeUnixMs": end_ms,
-                "durationMs": json_i64(obj, "sDurationMs"),
-                "isFinalized": json_bool(obj, "sIsFinalized"),
-                "hasError": json_bool(obj, "sHasError"),
-                "errorCount": json_i64(obj, "sErrorCount"),
-                "rageClickCount": json_i64(obj, "sRageClickCount"),
-                "deadClickCount": json_i64(obj, "sDeadClickCount"),
-                "errorClickCount": json_i64(obj, "sErrorClickCount"),
-                "refreshRageCount": json_i64(obj, "sRefreshRageCount"),
-                "entryUrl": json_str(obj, "sEntryUrl"),
-                "browserName": json_str(obj, "sBrowserName"),
-                "osName": json_str(obj, "sOsName"),
-                "deviceType": json_str(obj, "sDeviceType"),
-                "maskingMode": json_str(obj, "sMaskingMode"),
-                "triggerReason": json_str(obj, "sTriggerReason"),
-                "chunkCount": json_i64(obj, "sChunkCount"),
-            }))
+                "durationMs": json_i64(row, "sDurationMs"),
+                "entryUrl": json_str(row, "sEntryUrl"),
+                "browserName": json_str(row, "sBrowserName"),
+                "browserVersion": json_str(row, "sBrowserVersion"),
+                "osName": json_str(row, "sOsName"),
+                "deviceType": json_str(row, "sDeviceType"),
+            });
+            (session_id, summary)
         })
         .collect();
+    // In the order asked, leaving out those that are gone.
+    let sessions: Vec<Value> = session_ids
+        .iter()
+        .filter_map(|session_id| summaries.remove(session_id))
+        .collect();
 
-    Ok((StatusCode::OK, Json(json!({ "summaries": summaries }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "sessions": sessions }))).into_response())
 }
 
-/// `POST /telemetry/rum/session-replay/resolve`
+/// `POST /telemetry/rum/session-replay/resolve`: which application recorded each session a log
+/// line, a span or an exception names. Every reader of those may ask; only the sessions of the
+/// applications they may list are answered, and a reader who may list none gets an empty answer.
 pub(crate) async fn rum_replay_resolve(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (_caller, project_id, read_scope) = authorize_guarded_caller(
+    let reader = ReplayReader::admit(
+        &state,
         &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
+        &raw_body,
+        SESSION_REPLAY_RESOLVE_PERMISSIONS,
     )
     .await?;
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let (batch_mode, session_ids) = if let Some(arr) = read_opt_string_array(&body, "sessionIds") {
-        if arr.is_empty() {
-            return Ok((
-                StatusCode::OK,
-                Json(json!({ "sessions": [], "isApplicationScopeTruncated": false })),
-            )
-                .into_response());
-        }
-        if arr.len() > SESSION_REPLAY_SESSION_ID_BATCH_MAX {
-            return Err(AnalyticsApiError::BadData(format!(
-                "At most {SESSION_REPLAY_SESSION_ID_BATCH_MAX} sessionIds may be requested at once."
-            )));
-        }
-        (true, arr)
+    let body = body_of(&raw_body);
+    let asks_about_one = !body.contains_key("sessionIds") && body.contains_key("sessionId");
+    let session_ids = if asks_about_one {
+        vec![read_session_id(&body)?]
     } else {
-        let single = read_session_id_required(&body)?;
-        (false, vec![single])
+        read_session_ids(&body)?
     };
 
-    let app_filter = read_scope.to_service_filter(None, None);
+    let sessions = match reader.listable_applications(&state).await? {
+        Some(listable) => {
+            resolve_sessions(&state, reader.project_id(), &session_ids, &listable).await?
+        }
+        None => Vec::new(),
+    };
+
+    let mut answer = json!({
+        "sessions": sessions,
+        "isApplicationScopeTruncated": false,
+    });
+    if asks_about_one {
+        answer["session"] = sessions.first().cloned().unwrap_or(Value::Null);
+    }
+    Ok((StatusCode::OK, Json(answer)).into_response())
+}
+
+/// The application each of `session_ids` was recorded under, for those `listable` reaches
+/// (`SessionReplayReadService.resolveSessions`).
+///
+/// A browser makes the id up, so two applications can hold the same one, and there is no telling
+/// which a log line meant: such an id is left out. The project's applications are all counted
+/// before the reader's are picked out of them. Counted among the reader's alone, an id shared with
+/// an application they cannot see would look like it was theirs only.
+async fn resolve_sessions(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    session_ids: &[String],
+    listable: &TelemetryReadScope,
+) -> Result<Vec<Value>, AnalyticsApiError> {
     let mut stmt = Statement::from_sql(
-        "SELECT sessionId, rumApplicationId, argMax(startTime, version) AS sStartTime FROM ",
+        "SELECT sessionId, toString(rumApplicationId) AS sessionApp, \
+         argMax(startTime, version) AS sStartTime FROM ",
     );
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
+    stmt.push_param(ChParamType::String, project_id.to_string());
     stmt.push_sql(" AND sessionId IN ");
-    stmt.push_param(ChParamType::ArrayString, to_array_text(&session_ids));
-    stmt.push_sql(" AND retentionDate >= now()");
-    app_filter.append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" GROUP BY sessionId, rumApplicationId");
-
+    stmt.push_param(ChParamType::ArrayString, to_array_text(session_ids));
+    stmt.push_sql(" AND retentionDate >= now() GROUP BY sessionId, rumApplicationId");
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
 
-    // Drop ambiguous sessionIds recorded under >1 application (matches Node's SessionReplayReadService.resolveSessions).
-    let mut by_sid: HashMap<String, Vec<Value>> = HashMap::new();
-    for r in rows {
-        if let Some(obj) = r.as_object() {
-            let sid = json_str(obj, "sessionId");
-            let app_id = json_str(obj, "rumApplicationId");
-            let (start_iso, start_ms) = parse_ch_timestamp_ms(obj.get("sStartTime"));
-            by_sid.entry(sid.clone()).or_default().push(json!({
-                "sessionId": sid,
-                "rumApplicationId": app_id,
+    let mut by_session: HashMap<String, Vec<&Map<String, Value>>> = HashMap::new();
+    for row in rows.iter().filter_map(Value::as_object) {
+        by_session
+            .entry(json_str(row, "sessionId"))
+            .or_default()
+            .push(row);
+    }
+    Ok(session_ids
+        .iter()
+        .filter_map(|session_id| {
+            let [row] = by_session.get(session_id)?.as_slice() else {
+                return None;
+            };
+            let rum_application_id = json_str(row, "sessionApp");
+            if !listable.is_readable(&rum_application_id) {
+                return None;
+            }
+            let (start_iso, start_ms) = parse_ch_timestamp_ms(row.get("sStartTime"));
+            Some(json!({
+                "sessionId": session_id,
+                "rumApplicationId": rum_application_id,
                 "startTime": start_iso,
                 "startTimeUnixMs": start_ms,
-            }));
-        }
-    }
-
-    let resolved: Vec<Value> = by_sid
-        .into_values()
-        .filter_map(|mut entries| (entries.len() == 1).then(|| entries.remove(0)))
-        .collect();
-
-    if batch_mode {
-        Ok((
-            StatusCode::OK,
-            Json(json!({
-                "sessions": resolved,
-                "isApplicationScopeTruncated": false,
-            })),
-        )
-            .into_response())
-    } else {
-        let session = resolved.first().cloned().unwrap_or(Value::Null);
-        Ok((
-            StatusCode::OK,
-            Json(json!({
-                "session": session,
-                "sessions": resolved,
-                "isApplicationScopeTruncated": false,
-            })),
-        )
-            .into_response())
-    }
+            }))
+        })
+        .collect())
 }
 
 /// `POST /telemetry/rum/session-replay/users`: per-person session rollup (`SessionReplayUsersResponseDto`).
@@ -1555,29 +1460,17 @@ pub(crate) async fn rum_replay_users(
     headers: RequestCaller,
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let (caller, project_id, read_scope) = authorize_guarded_caller(
-        &headers,
-        Some(&raw_body),
-        "RumSessionV1",
-        "Invalid Project ID",
-    )
-    .await?;
-
-    let safe = copy_safe_json_value(&raw_body);
-    let body = safe.as_object().cloned().unwrap_or_default();
-
-    let requested_apps = extract_requested_app_ids(&body)?;
-    let app_filter = read_scope.to_service_filter(requested_apps.as_deref(), None);
-
-    let now = Utc::now();
-    let end = read_optional_datetime(&body, "endTime")?.unwrap_or(now);
-    let start = read_optional_datetime(&body, "startTime")?
-        .unwrap_or_else(|| end - ChronoDuration::days(7));
-    if start > end {
-        return Err(AnalyticsApiError::BadData(
-            "startTime must not be after endTime".into(),
-        ));
-    }
+    let reader =
+        ReplayReader::admit(&state, &headers, &raw_body, SESSION_REPLAY_LIST_PERMISSIONS).await?;
+    let body = body_of(&raw_body);
+    let application = reader
+        .application(
+            &state,
+            &read_object_id(&body, "rumApplicationId")?,
+            SESSION_REPLAY_LIST_PERMISSIONS,
+        )
+        .await?;
+    let (start, end) = read_window(&body)?;
 
     let limit = body
         .get("limit")
@@ -1585,7 +1478,7 @@ pub(crate) async fn rum_replay_users(
         .unwrap_or(50)
         .clamp(1, 200);
 
-    let include_identity = caller_holds_any_unblocked(&caller, SESSION_REPLAY_IDENTITY_PERMISSIONS);
+    let include_identity = reader.can_read_identity(&state, &application).await?;
 
     let cursor: Option<(i64, String)> = match body.get("cursor") {
         None | Some(Value::Null) => None,
@@ -1618,12 +1511,6 @@ pub(crate) async fn rum_replay_users(
         }
     };
 
-    let identity_inner = if include_identity {
-        ", argMax(identifiedUserLabel, version) AS sIdentifiedUserLabel, \
-         argMax(identifiedUserTraits, version) AS sIdentifiedUserTraits"
-    } else {
-        ""
-    };
     let identity_outer = if include_identity {
         ", argMax(sIdentifiedUserLabel, sStartTime) AS uLabel, \
          argMax(sIdentifiedUserTraits, sStartTime) AS uTraits"
@@ -1676,28 +1563,22 @@ pub(crate) async fn rum_replay_users(
              argMax(deviceType, version) AS sDeviceType, \
              argMax(countryCode, version) AS sCountryCode, \
              argMax(identifiedUserKey, version) AS sIdentifiedUserKey, \
-             argMax(visitorId, version) AS sVisitorId \
-             {identity_inner} \
-           FROM "
+             argMax(visitorId, version) AS sVisitorId"
     ));
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".RumSessionV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND startTime >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    stmt.push_sql(" AND startTime <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    stmt.push_sql(" AND retentionDate >= now()");
-    app_filter.append_to_statement(&mut stmt, "primaryEntityId");
-    if let Some(ref apps) = requested_apps {
-        if apps.len() == 1 {
-            stmt.push_sql(" AND rumApplicationId = ");
-            stmt.push_param(ChParamType::String, apps[0].clone());
-        } else if !apps.is_empty() {
-            stmt.push_sql(" AND rumApplicationId IN ");
-            stmt.push_param(ChParamType::ArrayString, to_array_text(apps));
-        }
+    if include_identity {
+        stmt.push_sql(
+            ", argMax(identifiedUserLabel, version) AS sIdentifiedUserLabel, \
+             argMax(identifiedUserTraits, version) AS sIdentifiedUserTraits",
+        );
     }
+    stmt.push_sql(" FROM ");
+    push_sessions_started(
+        &mut stmt,
+        &state,
+        reader.project_id(),
+        &application.id,
+        (start, end),
+    );
     stmt.push_sql(" GROUP BY sessionId) GROUP BY uGroupKey, uKind");
     if let Some((c_ts, ref c_gk)) = cursor {
         stmt.push_sql(&format!(

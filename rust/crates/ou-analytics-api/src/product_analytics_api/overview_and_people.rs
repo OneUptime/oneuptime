@@ -734,12 +734,11 @@ pub async fn rum_pa_people(
         .unwrap_or(0)
         .min(10_000);
 
-    let include_label = can_read_identified_user_label(&st, &pa).await?;
+    let include_label = pa.reader.can_read_identity(&st, &pa.application).await?;
     if !search.is_empty() && !include_label {
-        return Err(AnalyticsApiError::BadData(
-            "Your role cannot see who signed-in users are, so it cannot search them by name."
-                .to_string(),
-        ));
+        return Err(AnalyticsApiError::BadData(format!(
+            "Your role cannot see who signed-in users are, so it cannot search them by name. {ASK_FOR_SESSION_REPLAY_IDENTITY}"
+        )));
     }
 
     let db = st.client.database();
@@ -979,7 +978,7 @@ pub async fn rum_pa_person(
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(10_000);
-    let include_label = can_read_identified_user_label(&st, &pa).await?;
+    let include_label = pa.reader.can_read_identity(&st, &pa.application).await?;
     let db = st.client.database();
     let now = Utc::now();
 

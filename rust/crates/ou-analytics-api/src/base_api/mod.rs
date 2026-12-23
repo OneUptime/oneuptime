@@ -39,11 +39,11 @@ pub(super) use axum::routing::{get, post, put};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
-    format_clickhouse_datetime, is_distribution_point_type, is_mutable_metric_name,
-    parse_datetime_value, to_array_text, AggregateRequest, AggregationInterval, AggregationType,
-    ChParamType, ClickHouseError, CompiledQuery, CountRequest, FindRequest, LogProjectionRouter,
-    MetricRollupRouter, MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter,
-    Statement, StatementGenerator, TopKConfig,
+    count_in_answer, format_clickhouse_datetime, is_distribution_point_type,
+    is_mutable_metric_name, parse_datetime_value, to_array_text, AggregateRequest,
+    AggregationInterval, AggregationType, ChParamType, ClickHouseError, CompiledQuery,
+    CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter, MetricRoutingHints,
+    QuerySettings, SortOrder, SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
 };
 pub(super) use ou_db_pg::InteractionProps;
 pub(super) use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};

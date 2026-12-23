@@ -8,8 +8,9 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// Maximum length of one hex-encoded URL query parameter (100 KiB, well under
-/// ClickHouse's 128 KiB `http_max_field_value_size`).
+/// Maximum length of one parameter that is sent in pieces when it is longer: a
+/// hex-encoded text or a list of texts (100 KiB, well under ClickHouse's
+/// 128 KiB `http_max_field_value_size`).
 pub const MAX_HEX_PARAMETER_LENGTH: usize = 100 * 1024;
 
 /// Maximum number of glob patterns allowed in a single `Wildcard`/`NotWildcard`
@@ -512,6 +513,25 @@ pub fn to_hex_pieces_with_limit(text: &str, max_piece_len: usize) -> Vec<String>
     pieces
 }
 
+/// Cuts a list of texts into pieces that [`to_array_text`] writes in at most
+/// `max_piece_len` bytes each, as far as a single text allows.
+fn to_array_pieces_with_limit(texts: &[String], max_piece_len: usize) -> Vec<&[String]> {
+    let mut pieces = Vec::new();
+    let mut start = 0usize;
+    let mut piece_len = 0usize;
+    for (idx, text) in texts.iter().enumerate() {
+        let text_len = to_array_text(std::slice::from_ref(text)).len();
+        if idx > start && piece_len + text_len > max_piece_len {
+            pieces.push(&texts[start..idx]);
+            start = idx;
+            piece_len = 0;
+        }
+        piece_len += text_len;
+    }
+    pieces.push(&texts[start..]);
+    pieces
+}
+
 /// Encoding flags for a text or text-array SQL parameter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ParamOptions {
@@ -594,7 +614,8 @@ impl Statement {
         }
     }
 
-    /// Configures a custom hex chunk length (primarily for unit testing chunking).
+    /// Configures a custom length of the pieces long parameters are sent in (primarily for
+    /// unit testing them).
     pub fn with_max_hex_len(mut self, max_hex_len: usize) -> Self {
         self.max_hex_len = max_hex_len.max(2);
         self
@@ -676,7 +697,8 @@ impl Statement {
     }
 
     /// Appends an `Array(String)` parameter, automatically applying hex array
-    /// (`CAST(unhex(...), 'Array(String)')`) encoding when required.
+    /// (`CAST(unhex(...), 'Array(String)')`) encoding when required. A list too long for one
+    /// parameter is sent in several, which ClickHouse puts together before it reads a row.
     pub fn push_text_array_param(&mut self, values: &[String], opts: ParamOptions) -> &mut Self {
         let out_of_plan = opts.keep_out_of_plan || opts.read_by_index;
         let always_hex = opts.send_as_hex || out_of_plan;
@@ -695,7 +717,22 @@ impl Statement {
             return self;
         }
 
-        self.push_param(ChParamType::ArrayString, to_array_text(values))
+        let text = to_array_text(values);
+        if values.len() < 2 || text.len() <= self.max_hex_len {
+            return self.push_param(ChParamType::ArrayString, text);
+        }
+        self.sql.push_str("arrayConcat(");
+        for (idx, piece) in to_array_pieces_with_limit(values, self.max_hex_len)
+            .into_iter()
+            .enumerate()
+        {
+            if idx > 0 {
+                self.sql.push_str(", ");
+            }
+            self.push_param(ChParamType::ArrayString, to_array_text(piece));
+        }
+        self.sql.push(')');
+        self
     }
 
     /// Appends a plan-hidden `IN` set built from a subquery

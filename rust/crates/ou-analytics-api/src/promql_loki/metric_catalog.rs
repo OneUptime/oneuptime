@@ -1,0 +1,267 @@
+//! Which metrics a project has, and what their exporters declared of them (Node's
+//! `PromQLMetricCatalog.ts` and `PromQLMetricSeriesSource.listStoredMetrics`).
+//!
+//! PostgreSQL's catalogue (`MetricType`) lists them with their units, which their Prometheus
+//! names carry. It does not list every metric, so the names ClickHouse holds points under are
+//! asked for too, wherever a name may be one of those.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ou_db_ch::{is_mutable_metric_name, QuerySettings, Statement};
+use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_schema_ir::find_pg_table;
+use ou_telemetry::ttl_cache::TtlCache;
+use ou_wire::LIMIT_PER_PROJECT;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::metric_names::StoredMetric;
+use super::metric_sql::{append_names, Measurements, MetricSource, ReadWindow};
+use super::PromEvalError;
+use crate::audit_log_access::interaction_props_for_caller;
+use crate::scope::CallerContext;
+use crate::AnalyticsApiState;
+
+/// How long a project's catalogue is remembered (`STORED_METRICS_CACHE_MS`).
+const REMEMBERED_FOR: Duration = Duration::from_secs(60);
+
+/// How many projects' catalogues are remembered at once.
+const REMEMBERED_PROJECTS: usize = 1_000;
+
+/// Each project's catalogued metrics, remembered for a minute: every selector of every panel
+/// asks for them.
+#[derive(Debug, Clone)]
+pub(crate) struct StoredMetricsCache(Arc<Mutex<TtlCache<Arc<Vec<StoredMetric>>>>>);
+
+impl Default for StoredMetricsCache {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(TtlCache::new(REMEMBERED_PROJECTS))))
+    }
+}
+
+/// The metrics a project's catalogue lists, whoever asks: they only decide which rows to read,
+/// and the rows themselves are read through the caller's scope. None on an install without
+/// PostgreSQL.
+pub(in crate::promql_loki) async fn stored_metrics(
+    state: &AnalyticsApiState,
+    project_id: &str,
+) -> Result<Arc<Vec<StoredMetric>>, PromEvalError> {
+    let (Some(pool), Ok(project)) = (state.pg_pool(), Uuid::parse_str(project_id)) else {
+        return Ok(Arc::default());
+    };
+    let remembered = &state.stored_metrics.0;
+    if let Some(metrics) = remembered.lock().get(project_id, Instant::now()) {
+        return Ok(metrics);
+    }
+    let rows: Vec<(String, Option<String>, Option<bool>)> = sqlx::query_as(
+        r#"SELECT "name", "unit", "isMonotonic" FROM "MetricType"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "name" LIMIT $2"#,
+    )
+    .bind(project)
+    .bind(i64::from(LIMIT_PER_PROJECT))
+    .fetch_all(pool)
+    .await
+    .map_err(|error| PromEvalError::Internal(format!("MetricType: {error}")))?;
+    let metrics: Arc<Vec<StoredMetric>> = Arc::new(
+        rows.into_iter()
+            .filter(|(name, _, _)| !name.is_empty())
+            .map(|(name, unit, is_monotonic)| StoredMetric {
+                unit: unit.unwrap_or_default(),
+                is_monotonic: is_monotonic == Some(true),
+                ..StoredMetric::named(&name)
+            })
+            .collect(),
+    );
+    remembered.lock().set(
+        project_id,
+        Arc::clone(&metrics),
+        REMEMBERED_FOR,
+        Instant::now(),
+    );
+    Ok(metrics)
+}
+
+/// A metric as the catalogue describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::promql_loki) struct ListedMetric {
+    /// In lower case, as its points are stored under.
+    pub(in crate::promql_loki) name: String,
+    pub(in crate::promql_loki) description: String,
+    pub(in crate::promql_loki) unit: String,
+    pub(in crate::promql_loki) is_monotonic: Option<bool>,
+}
+
+impl ListedMetric {
+    /// The metric, as [`stored_metrics`] has it.
+    pub(in crate::promql_loki) fn stored(&self) -> StoredMetric {
+        StoredMetric {
+            unit: self.unit.clone(),
+            is_monotonic: self.is_monotonic == Some(true),
+            ..StoredMetric::named(&self.name)
+        }
+    }
+}
+
+/// The metrics of the catalogue `caller` may see, by name (`readCatalog`): none for someone who
+/// may read metrics but not their catalogue, and on an install without PostgreSQL.
+pub(in crate::promql_loki) async fn listed_metrics(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    project_id: &str,
+) -> Result<Vec<ListedMetric>, PromEvalError> {
+    let Some(pool) = state.pg_pool() else {
+        return Ok(Vec::new());
+    };
+    // A caller a resolver narrowed to some services without saying by which permissions: what the
+    // catalogue holds of the others is not theirs.
+    let is_narrowed =
+        caller.readable_resource_ids.is_some() || !caller.blocked_resource_ids.is_empty();
+    if caller.interaction_props.is_none() && is_narrowed {
+        return Ok(Vec::new());
+    }
+    let table = find_pg_table("MetricType")
+        .ok_or_else(|| PromEvalError::Internal("MetricType missing from Schema-IR".to_string()))?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let mut query = serde_json::Map::new();
+    query.insert("projectId".to_string(), json!(project_id));
+    let select = json!({ "name": true, "description": true, "unit": true, "isMonotonic": true });
+    let sort = json!({ "name": "ASC" });
+    let found = service
+        .find_by(
+            table,
+            query,
+            select.as_object(),
+            sort.as_object(),
+            0,
+            LIMIT_PER_PROJECT,
+            &interaction_props_for_caller(caller),
+            false,
+        )
+        .await;
+    let rows = match found {
+        Ok(found) => found.rows,
+        Err(DbError::NotAuthorized(_)) => return Ok(Vec::new()),
+        Err(DbError::QueryTimeout(message)) => return Err(PromEvalError::Timeout(message)),
+        Err(error) => return Err(PromEvalError::Internal(error.to_string())),
+    };
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let text = |column: &str| {
+                let value = row.get(column).and_then(Value::as_str);
+                value.unwrap_or_default().to_string()
+            };
+            ListedMetric {
+                name: text("name").to_lowercase(),
+                description: text("description"),
+                unit: text("unit"),
+                is_monotonic: row.get("isMonotonic").and_then(Value::as_bool),
+            }
+        })
+        .filter(|metric| !metric.name.is_empty())
+        .collect())
+}
+
+/// A metric ClickHouse holds points of, and what they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::promql_loki) struct HeldMetric {
+    pub(in crate::promql_loki) name: String,
+    /// `Gauge`, `Sum`, `Histogram`, ...: none where they were stored without one.
+    pub(in crate::promql_loki) point_type: Option<String>,
+    pub(in crate::promql_loki) is_monotonic: Option<bool>,
+}
+
+impl HeldMetric {
+    fn of(row: &Value) -> Option<Self> {
+        let text = |column: &str| {
+            let value = row.get(column).and_then(Value::as_str);
+            value.filter(|value| !value.is_empty())
+        };
+        Some(Self {
+            name: text("name")?.to_string(),
+            point_type: text("pointType").map(ToString::to_string),
+            is_monotonic: row.get("monotonic").and_then(Value::as_bool),
+        })
+    }
+
+    /// Whether it only ever goes up, as far as its points say: a sum does, unless it was sent as
+    /// one that goes down too.
+    pub(in crate::promql_loki) fn is_counter(&self) -> bool {
+        self.is_monotonic
+            .unwrap_or(self.point_type.as_deref() == Some("Sum"))
+    }
+}
+
+/// Metrics that nothing but their points tells of, each once: what they are in is not known.
+pub(in crate::promql_loki) fn unlisted_metrics(held: &[HeldMetric]) -> Vec<StoredMetric> {
+    let mut metrics: BTreeMap<&str, StoredMetric> = BTreeMap::new();
+    for metric in held {
+        let unlisted = metrics
+            .entry(&metric.name)
+            .or_insert_with(|| StoredMetric::named(&metric.name));
+        unlisted.is_monotonic |= metric.is_counter();
+    }
+    metrics.into_values().collect()
+}
+
+/// What a read answers that another one adds to: none of its own where that took too long, as
+/// long as enough `is_known` without it. Names, not an error (`readHistogramPointTypes`).
+pub(in crate::promql_loki) fn found_in_time<T: Default>(
+    found: Result<T, PromEvalError>,
+    is_known: bool,
+) -> Result<T, PromEvalError> {
+    match found {
+        Err(PromEvalError::Timeout(_)) if is_known => Ok(T::default()),
+        found => found,
+    }
+}
+
+/// The metrics with points in `window` that the caller may read, by name, less those in
+/// `except`: once for each type of point they are stored as.
+pub(in crate::promql_loki) async fn held_metrics(
+    source: &MetricSource<'_>,
+    window: ReadWindow,
+    except: &[StoredMetric],
+) -> Result<Vec<HeldMetric>, PromEvalError> {
+    let (mutable, others): (Vec<String>, Vec<String>) = except
+        .iter()
+        .map(|metric| metric.name.clone())
+        .partition(|name| is_mutable_metric_name(name));
+    let limit = LIMIT_PER_PROJECT;
+
+    let mut points = Statement::from_sql(
+        "SELECT name, metricPointType AS pointType, max(isMonotonic) AS monotonic FROM ",
+    );
+    source.append_points(&mut points, window);
+    append_names(&mut points, " AND name NOT IN ", &others);
+    points.push_sql(&format!(
+        " GROUP BY name, metricPointType ORDER BY name LIMIT {limit}"
+    ));
+
+    let mut latest =
+        Statement::from_sql("SELECT DISTINCT name, latestPointType AS pointType FROM ");
+    source.append_latest_points(&mut latest, window, Measurements::AllBut(&mutable));
+    latest.push_sql(&format!(" ORDER BY name LIMIT {limit}"));
+
+    let settings = QuerySettings::suggestion();
+    let (points, latest) = tokio::try_join!(
+        source.rows_of(&points, &settings),
+        source.rows_of(&latest, &settings)
+    )?;
+    // Each table answers for its own metrics alone.
+    let held = |rows: Vec<Value>, is_mutable: bool| {
+        rows.into_iter()
+            .filter_map(|row| HeldMetric::of(&row))
+            .filter(move |metric| is_mutable_metric_name(&metric.name) == is_mutable)
+    };
+    let mut metrics: Vec<HeldMetric> = held(points, false).chain(held(latest, true)).collect();
+    metrics.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(metrics)
+}

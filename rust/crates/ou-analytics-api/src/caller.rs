@@ -249,11 +249,21 @@ impl RequestCaller {
         table: &ChTableDescriptor,
         op: OperationKind,
     ) -> Result<CallerContext, AnalyticsApiError> {
-        let mut caller = self.callers.resolve_caller(&self.request, body).await?;
-        caller.is_billing_enabled = self.is_billing_enabled;
+        let caller = self.caller(body).await?;
         let mut scoped = self.callers.scope_to_table(caller, table, op).await?;
         scoped.is_billing_enabled = self.is_billing_enabled;
         Ok(scoped)
+    }
+
+    /// Who sent the request, with `body`, held to no table yet: for a route
+    /// that weighs a list of permissions of its own.
+    pub(crate) async fn caller(
+        &self,
+        body: Option<&Value>,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        let mut caller = self.callers.resolve_caller(&self.request, body).await?;
+        caller.is_billing_enabled = self.is_billing_enabled;
+        Ok(caller)
     }
 
     /// Underlying PostgreSQL pool if available from state or caller resolver.

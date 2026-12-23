@@ -362,7 +362,7 @@ impl MetricRollupRouter {
             }
         }
         let inner_where = gen.to_where_statement(&inner_query, None)?;
-        let outer_where = gen.to_where_statement(&outer_query, None)?;
+        let outer_where = gen.to_where_statement(&outer_query, Some("mutable_metric_latest"))?;
         let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate();
 
@@ -390,10 +390,10 @@ impl MetricRollupRouter {
         stmt.append(&inner_where);
         stmt.push_sql(
             " GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId\
-             ) AS mutable_metric_latest WHERE isDeleted = false",
+             ) AS mutable_metric_latest WHERE mutable_metric_latest.isDeleted = false",
         );
         stmt.append(&outer_where);
-        stmt.push_sql(" AND retentionDate >= now()");
+        stmt.push_sql(" AND mutable_metric_latest.retentionDate >= now()");
 
         if bucket_by_time || !req.group_by.is_empty() {
             stmt.push_sql(" GROUP BY ");

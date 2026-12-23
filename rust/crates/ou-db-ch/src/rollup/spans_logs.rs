@@ -98,7 +98,7 @@ impl SpanProjectionRouter {
 
         let (stmt, split_union) = match window {
             MvWindow::Direct { end_op } => {
-                let mut s = Statement::from_sql("SELECT count() AS count FROM ");
+                let mut s = Statement::from_sql(format!("SELECT count() AS {COUNT_RESULT} FROM "));
                 s.push_identifier(&self.database);
                 s.push_sql(".SpanItemV3 WHERE TRUE");
                 s.append(&non_time_where);
@@ -113,8 +113,9 @@ impl SpanProjectionRouter {
                 (s, false)
             }
             MvWindow::SplitUnion { split, edges } => {
-                let mut s =
-                    Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
+                let mut s = Statement::from_sql(format!(
+                    "SELECT sum(c) AS {COUNT_RESULT} FROM (SELECT count() AS c FROM "
+                ));
                 s.push_identifier(&self.database);
                 s.push_sql(".SpanItemV3 WHERE TRUE");
                 s.append(&non_time_where);
@@ -149,7 +150,7 @@ impl SpanProjectionRouter {
             target: SpanProjectionTarget::ProjHistByMinuteV2 { split_union },
             compiled: CompiledQuery {
                 statement: stmt,
-                columns: vec!["count".to_string()],
+                columns: vec![COUNT_RESULT.to_string()],
                 settings,
             },
         })
@@ -369,7 +370,7 @@ impl LogProjectionRouter {
 
         let (stmt, split_union) = match window {
             MvWindow::Direct { end_op } => {
-                let mut s = Statement::from_sql("SELECT count() AS count FROM ");
+                let mut s = Statement::from_sql(format!("SELECT count() AS {COUNT_RESULT} FROM "));
                 s.push_identifier(&self.database);
                 s.push_sql(".LogItemV3 WHERE TRUE");
                 s.append(&non_time_where);
@@ -386,8 +387,9 @@ impl LogProjectionRouter {
                 (s, false)
             }
             MvWindow::SplitUnion { split, edges } => {
-                let mut s =
-                    Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
+                let mut s = Statement::from_sql(format!(
+                    "SELECT sum(c) AS {COUNT_RESULT} FROM (SELECT count() AS c FROM "
+                ));
                 s.push_identifier(&self.database);
                 s.push_sql(".LogItemV3 WHERE TRUE");
                 s.append(&non_time_where);
@@ -422,7 +424,7 @@ impl LogProjectionRouter {
             target: LogProjectionTarget::ProjSeverityHistogramV2 { split_union },
             compiled: CompiledQuery {
                 statement: stmt,
-                columns: vec!["count".to_string()],
+                columns: vec![COUNT_RESULT.to_string()],
                 settings,
             },
         })

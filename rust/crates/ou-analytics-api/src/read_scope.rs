@@ -250,20 +250,20 @@ pub fn restricted_ai_services(connections: &[AiConnection]) -> Vec<String> {
         .collect()
 }
 
-/// What a caller's rows say about one operation, before anything is looked
-/// up (`ModelPermission.getReadGrants`).
+/// What a caller's rows say about a set of permissions, before anything is
+/// looked up (`ModelPermission.getReadGrants`).
 #[derive(Debug, Default)]
-struct ReadGrants {
-    /// Labels a block on one of the operation's permissions is limited to.
-    blocked_label_ids: Vec<String>,
+pub(crate) struct ReadGrants {
+    /// Labels a block on one of the permissions is limited to.
+    pub(crate) blocked_label_ids: Vec<String>,
     /// Whether a granting row reaches the whole project.
-    is_project_wide: bool,
+    pub(crate) is_project_wide: bool,
     /// Whether a granting row is limited to what the caller owns.
-    has_owned_grant: bool,
+    pub(crate) has_owned_grant: bool,
     /// The teams of those Owned rows.
-    owned_team_ids: Vec<String>,
+    pub(crate) owned_team_ids: Vec<String>,
     /// The labels of the granting rows not limited to what the caller owns.
-    granted_label_ids: Vec<String>,
+    pub(crate) granted_label_ids: Vec<String>,
 }
 
 /// The distinct labels of `rows`, sorted.
@@ -293,16 +293,30 @@ impl ReadGrants {
             }
         }
         let granting = granting_table_permissions(table, op, &permissions_of(held).1);
-        let blocks = held
+        Self::of_permissions(
+            held,
+            |permission| granting.iter().any(|p| p == permission),
+            |permission| blocking.iter().any(|p| p == permission),
+        )
+    }
+
+    /// What `held`'s rows grant under the permissions `grants` names, and take
+    /// away under those `blocks` names.
+    pub(crate) fn of_permissions(
+        held: &HeldPermissions,
+        grants: impl Fn(&str) -> bool,
+        blocks: impl Fn(&str) -> bool,
+    ) -> Self {
+        let blocking = held
             .rows
             .iter()
-            .filter(|row| row.is_block_row() && blocking.contains(&row.permission));
-        let grants: Vec<&UserPermission> = held
+            .filter(|row| row.is_block_row() && blocks(&row.permission));
+        let granting: Vec<&UserPermission> = held
             .rows
             .iter()
-            .filter(|row| !row.is_block_row() && granting.contains(&row.permission))
+            .filter(|row| !row.is_block_row() && grants(&row.permission))
             .collect();
-        let owned: Vec<&UserPermission> = grants
+        let owned: Vec<&UserPermission> = granting
             .iter()
             .copied()
             .filter(|row| row.scope == Some(PermissionScope::Owned))
@@ -314,12 +328,12 @@ impl ReadGrants {
             }
         }
         Self {
-            blocked_label_ids: labels_of(blocks),
-            is_project_wide: grants.iter().any(|row| row.is_project_wide()),
+            blocked_label_ids: labels_of(blocking),
+            is_project_wide: granting.iter().any(|row| row.is_project_wide()),
             has_owned_grant: !owned.is_empty(),
             owned_team_ids,
             granted_label_ids: labels_of(
-                grants
+                granting
                     .iter()
                     .copied()
                     .filter(|row| row.scope != Some(PermissionScope::Owned)),
@@ -328,35 +342,174 @@ impl ReadGrants {
     }
 }
 
-/// The kinds of resource with user/team owner tables that a table's rows can name: its parent
-/// model alone, or every kind that can own telemetry (`ModelPermission.getOwnerTypesOfRead`).
-fn owner_kinds(owned: &OwnedThroughSpec) -> Vec<&'static OwnerTableEntry> {
-    OwnerTableRegistry::ALL
-        .iter()
-        .filter(|entry| {
-            if owned.only_parent_models {
-                entry.table_name == owned.parent_model
-            } else {
-                entry.can_own_telemetry
-            }
-        })
-        .collect()
+/// The kinds of resource a caller's grants are looked up in.
+#[derive(Debug)]
+pub(crate) struct ResourceKinds {
+    /// Those with user/team owner tables.
+    owners: Vec<&'static OwnerTableEntry>,
+    /// Those whose rows carry labels.
+    labelled: Vec<LabelledTable>,
+    /// Whether what no resource owns, which carries the project's ID, is read
+    /// too: it belongs to the project, which an Owned grant reaches.
+    includes_project: bool,
 }
 
-/// The labelled resource tables a table's rows can name: its parent model alone (even when the
-/// parent model carries labels without user/team owner tables, such as `CloudAccount` for
-/// `CloudCostV1`), or every kind that can own telemetry.
-fn labelled_kinds(owned: &OwnedThroughSpec) -> Vec<LabelledTable> {
-    if owned.only_parent_models {
-        LabelledTable::for_table(owned.parent_model)
-            .into_iter()
-            .collect()
-    } else {
-        OwnerTableRegistry::ALL
+impl ResourceKinds {
+    /// Those a table's rows can name: its parent model alone (even when it carries labels
+    /// without user/team owner tables, such as `CloudAccount` for `CloudCostV1`), or every kind
+    /// that can own telemetry (`ModelPermission.getOwnerTypesOfRead`).
+    fn of_table(owned: &OwnedThroughSpec) -> Self {
+        if owned.only_parent_models {
+            return Self {
+                includes_project: owned.include_project_scope,
+                ..Self::only(owned.parent_model)
+            };
+        }
+        let owners: Vec<&'static OwnerTableEntry> = OwnerTableRegistry::ALL
             .iter()
             .filter(|entry| entry.can_own_telemetry)
-            .map(LabelledTable::from_owner)
-            .collect()
+            .collect();
+        Self {
+            labelled: owners
+                .iter()
+                .copied()
+                .map(LabelledTable::from_owner)
+                .collect(),
+            owners,
+            includes_project: owned.include_project_scope,
+        }
+    }
+
+    /// One kind of resource alone, such as `RumApplication`.
+    pub(crate) fn only(table_name: &str) -> Self {
+        Self {
+            owners: OwnerTableRegistry::ALL
+                .iter()
+                .filter(|entry| entry.table_name == table_name)
+                .collect(),
+            labelled: LabelledTable::for_table(table_name).into_iter().collect(),
+            includes_project: false,
+        }
+    }
+
+    /// The resources of these kinds in `project` that `user`, or one of `team_ids`, owns.
+    async fn owned_by(
+        &self,
+        store: &dyn ResourceScopeStore,
+        project: &str,
+        user: Option<&str>,
+        team_ids: &[String],
+    ) -> Result<BTreeSet<String>, AnalyticsApiError> {
+        let mut ids = BTreeSet::new();
+        for kind in &self.owners {
+            ids.extend(
+                store
+                    .owned_ids(kind, project, user, team_ids)
+                    .await
+                    .map_err(AnalyticsApiError::Internal)?,
+            );
+        }
+        Ok(ids)
+    }
+
+    /// The resources of these kinds in `project` that carry one of `label_ids`.
+    async fn labelled(
+        &self,
+        store: &dyn ResourceScopeStore,
+        project: &str,
+        label_ids: &[String],
+    ) -> Result<BTreeSet<String>, AnalyticsApiError> {
+        let mut ids = BTreeSet::new();
+        if label_ids.is_empty() {
+            return Ok(ids);
+        }
+        for kind in &self.labelled {
+            ids.extend(
+                store
+                    .labelled_ids(kind, project, label_ids)
+                    .await
+                    .map_err(AnalyticsApiError::Internal)?,
+            );
+        }
+        Ok(ids)
+    }
+
+    /// The resources of these kinds in `project` that `grants`, held by `user`, reach: a grant
+    /// over the whole project every one, a label grant those carrying its labels, an Owned grant
+    /// those `user` or the grant's own teams own - less those a block with labels takes away,
+    /// whatever else is held (`ModelPermission.getReadScope`).
+    pub(crate) async fn in_reach(
+        &self,
+        store: &dyn ResourceScopeStore,
+        project: &str,
+        user: Option<&str>,
+        grants: &ReadGrants,
+    ) -> Result<TelemetryReadScope, AnalyticsApiError> {
+        let blocked = self
+            .labelled(store, project, &grants.blocked_label_ids)
+            .await?;
+        if grants.is_project_wide {
+            return Ok(TelemetryReadScope {
+                readable_ids: None,
+                blocked_ids: blocked.into_iter().collect(),
+            });
+        }
+        let mut readable: BTreeSet<String> = BTreeSet::new();
+        if grants.has_owned_grant {
+            readable.extend(
+                self.owned_by(store, project, user, &grants.owned_team_ids)
+                    .await?,
+            );
+            if self.includes_project {
+                readable.insert(project.to_string());
+            }
+        }
+        readable.extend(
+            self.labelled(store, project, &grants.granted_label_ids)
+                .await?,
+        );
+        Ok(TelemetryReadScope {
+            readable_ids: Some(
+                readable
+                    .into_iter()
+                    .filter(|id| !blocked.contains(id))
+                    .collect(),
+            ),
+            blocked_ids: blocked.into_iter().collect(),
+        })
+    }
+
+    /// [`Self::in_reach`] for one resource whose labels are known: whether `grants`, held by
+    /// `user`, reach the resource `id` in `project` that carries `label_ids`. Who owns it is
+    /// looked up only when an Owned grant is all that could.
+    pub(crate) async fn reaches(
+        &self,
+        store: &dyn ResourceScopeStore,
+        (project, user): (&str, Option<&str>),
+        grants: &ReadGrants,
+        id: &str,
+        label_ids: &[String],
+    ) -> Result<bool, AnalyticsApiError> {
+        let carries_one_of = |labels: &[String]| {
+            labels.iter().any(|label| {
+                label_ids
+                    .iter()
+                    .any(|own| own.eq_ignore_ascii_case(label.trim()))
+            })
+        };
+        if carries_one_of(&grants.blocked_label_ids) {
+            return Ok(false);
+        }
+        if grants.is_project_wide || carries_one_of(&grants.granted_label_ids) {
+            return Ok(true);
+        }
+        if !grants.has_owned_grant {
+            return Ok(false);
+        }
+        let owned = self
+            .owned_by(store, project, user, &grants.owned_team_ids)
+            .await?;
+        Ok(owned.iter().any(|own| own.eq_ignore_ascii_case(id)))
     }
 }
 
@@ -628,53 +781,9 @@ impl ReadScopes {
         op: OperationKind,
     ) -> Result<TelemetryReadScope, AnalyticsApiError> {
         let grants = ReadGrants::of(held, table, op);
-        let owners = owner_kinds(owned);
-        let labels = labelled_kinds(owned);
-
-        let blocked = if grants.blocked_label_ids.is_empty() {
-            BTreeSet::new()
-        } else {
-            self.labelled(project, &labels, &grants.blocked_label_ids)
-                .await?
-        };
-        let scope = if grants.is_project_wide {
-            TelemetryReadScope {
-                readable_ids: None,
-                blocked_ids: blocked.into_iter().collect(),
-            }
-        } else {
-            let mut readable: BTreeSet<String> = BTreeSet::new();
-            if grants.has_owned_grant {
-                for kind in &owners {
-                    readable.extend(
-                        self.store
-                            .owned_ids(kind, project, user, &grants.owned_team_ids)
-                            .await
-                            .map_err(AnalyticsApiError::Internal)?,
-                    );
-                }
-                // Telemetry no resource owns carries the project's ID; it
-                // belongs to the project, which an Owned grant reaches.
-                if owned.include_project_scope {
-                    readable.insert(project.to_string());
-                }
-            }
-            if !grants.granted_label_ids.is_empty() {
-                readable.extend(
-                    self.labelled(project, &labels, &grants.granted_label_ids)
-                        .await?,
-                );
-            }
-            TelemetryReadScope {
-                readable_ids: Some(
-                    readable
-                        .into_iter()
-                        .filter(|id| !blocked.contains(id))
-                        .collect(),
-                ),
-                blocked_ids: blocked.into_iter().collect(),
-            }
-        };
+        let scope = ResourceKinds::of_table(owned)
+            .in_reach(self.store.as_ref(), project, user, &grants)
+            .await?;
 
         // What a company's people wrote to its AI tools is read by owners and
         // admins only (`LlmConversationPrivacy.restrictScope`).
@@ -682,25 +791,6 @@ impl ReadScopes {
             return Ok(scope.with_blocked_services(&self.restricted_ai_services(project).await?));
         }
         Ok(scope)
-    }
-
-    /// The resources of `kinds` in `project` that carry one of `label_ids`.
-    async fn labelled(
-        &self,
-        project: &str,
-        kinds: &[LabelledTable],
-        label_ids: &[String],
-    ) -> Result<BTreeSet<String>, AnalyticsApiError> {
-        let mut ids = BTreeSet::new();
-        for kind in kinds {
-            ids.extend(
-                self.store
-                    .labelled_ids(kind, project, label_ids)
-                    .await
-                    .map_err(AnalyticsApiError::Internal)?,
-            );
-        }
-        Ok(ids)
     }
 
     /// The project's services whose conversations only owners and admins

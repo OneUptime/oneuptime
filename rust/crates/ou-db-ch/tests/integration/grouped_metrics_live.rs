@@ -6,10 +6,12 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
-    AggregateRequest, AggregationInterval, AggregationType, ClickHouseClient, ClickHouseError,
-    LogProjectionRouter, MetricRollupRouter, MetricRoutingHints, TopKConfig, TopKRankBy,
+    replace_entity_mutable_metrics, AggregateRequest, AggregationInterval, AggregationType,
+    ClickHouseClient, ClickHouseError, LogProjectionRouter, MetricRollupRouter, MetricRouteTarget,
+    MetricRoutingHints, MutableMetricPoint, SortOrder, TopKConfig, TopKRankBy,
 };
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -444,5 +446,205 @@ async fn column_group_by_executes_safely_and_rejects_sqli_on_live_clickhouse() -
         Err(ClickHouseError::BadQuery(_))
     ));
 
+    Ok(())
+}
+
+/// What `request` answers from the measurements of incidents, each row as `minute value`, with
+/// the incident before it where the request groups by it. `table` is read in place of the
+/// Distributed one: the rows one server holds.
+async fn measured(
+    client: &ClickHouseClient,
+    request: &AggregateRequest,
+    table: Option<&str>,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let plan = MetricRollupRouter::new(client.database())
+        .route_aggregate(request, &MetricRoutingHints::default())?;
+    assert_eq!(plan.target, MetricRouteTarget::MutableMetric);
+    let mut statement = plan.compiled.statement;
+    if let Some(table) = table {
+        let read = format!(".{table} WHERE");
+        statement.sql = statement.sql.replace(".MutableMetricItem WHERE", &read);
+        assert!(statement.sql.contains(&read), "{}", statement.sql);
+    }
+    let rows = client
+        .query_statement_json_values(&statement, &plan.compiled.settings)
+        .await
+        .map_err(|error| format!("{error}\n{}", statement.sql))?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let of = row.get("primaryEntityId").and_then(Value::as_str);
+            let time = row["time"].as_str().and_then(|time| time.get(14..16));
+            format!(
+                "{}{} {}",
+                of.map(|id| format!("{id} ")).unwrap_or_default(),
+                time.unwrap_or("?"),
+                figure(&row["value"]).unwrap_or(f64::NAN)
+            )
+        })
+        .collect())
+}
+
+/// What incidents measured is written again when it changes, and taken back when it no longer
+/// holds. Whatever a chart asks, each measurement counts once, as it was last written and at the
+/// time it now has: before its rows are merged and after, and from one server's table as from
+/// the one over all of them.
+#[tokio::test]
+async fn a_measurement_written_again_counts_once_as_it_was_last_written() -> TestResult {
+    const MEASURED: &str = "oneuptime.incident.time-to-acknowledge";
+    let (_db, client) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["MutableMetricItem"]).await?
+    );
+    let start: DateTime<Utc> = START.parse()?;
+    let at = |minute: i64| start + Duration::minutes(minute);
+    let write = |project: &'static str, incident: &'static str, points: Vec<(&str, i64, f64)>| {
+        let points: Vec<MutableMetricPoint> = points
+            .into_iter()
+            .map(|(id, minute, value)| MutableMetricPoint {
+                name: MEASURED.to_owned(),
+                metric_point_id: id.to_owned(),
+                metric_point_type: "Gauge".to_owned(),
+                time: at(minute),
+                value,
+                attributes: BTreeMap::new(),
+            })
+            .collect();
+        let client = client.clone();
+        async move {
+            replace_entity_mutable_metrics(
+                &client,
+                project,
+                "Incident",
+                incident,
+                &[MEASURED.to_owned()],
+                &points,
+                365,
+            )
+            .await
+        }
+    };
+    write("p2", "inc-9", vec![("theirs", 30, 9999.0)]).await?;
+    write("p1", "inc-2", vec![("late", 50, 200.0)]).await?;
+    let first = vec![
+        ("moved", 5, 1000.0),
+        ("raised", 10, 5.0),
+        ("gone", 35, 700.0),
+    ];
+    write("p1", "inc-1", first).await?;
+    write(
+        "p1",
+        "inc-1",
+        vec![("moved", 30, 50.0), ("raised", 10, 10.0)],
+    )
+    .await?;
+
+    let request = |from: i64, to: i64, aggregation_type: AggregationType| {
+        let query = json!({
+            "projectId": "p1",
+            "name": MEASURED,
+            "time": {
+                "_type": "InBetween",
+                "startValue": at(from).to_rfc3339(),
+                "endValue": at(to).to_rfc3339(),
+            },
+        });
+        AggregateRequest {
+            query: query.as_object().cloned().unwrap_or_default(),
+            start_timestamp: at(from),
+            end_timestamp: at(to),
+            aggregation_type,
+            aggregate_column_name: "value".to_owned(),
+            aggregation_timestamp_column_name: "time".to_owned(),
+            aggregation_interval: Some(AggregationInterval::Total),
+            timezone: None,
+            group_by: Vec::new(),
+            group_by_attribute_keys: Vec::new(),
+            include_sample_attributes: false,
+            top_k: None,
+            sort: Vec::new(),
+            limit: 100,
+            skip: 0,
+        }
+    };
+    let hourly = |request: AggregateRequest| AggregateRequest {
+        aggregation_interval: Some(AggregationInterval::Hour),
+        ..request
+    };
+    let valued = |request: AggregateRequest, value: Value| {
+        let mut request = request;
+        request.query.insert("value".to_owned(), value);
+        request
+    };
+    let by_incident = |request: AggregateRequest| AggregateRequest {
+        group_by: vec!["primaryEntityId".to_owned()],
+        sort: vec![("value".to_owned(), SortOrder::Desc)],
+        ..request
+    };
+    use AggregationType::{Avg, Count, Max, Min, Sum, P50};
+    let asked: Vec<(&str, AggregateRequest, &[&str])> = vec![
+        ("all of it", request(0, 59, Sum), &["10 260"]),
+        ("how many", request(0, 59, Count), &["10 3"]),
+        // Where the moved one was, and what is measured no longer.
+        ("before it moved", request(0, 8, Sum), &[]),
+        ("what is gone", request(33, 40, Sum), &[]),
+        // A window that starts and ends within the hour.
+        ("a part, summed", request(20, 55, Sum), &["30 250"]),
+        ("a part, on average", request(20, 55, Avg), &["30 125"]),
+        ("the least of a part", request(20, 55, Min), &["30 50"]),
+        ("the most of a part", request(20, 55, Max), &["30 200"]),
+        ("the median of a part", request(20, 40, P50), &["30 50"]),
+        (
+            "a part by the hour",
+            hourly(request(20, 40, Sum)),
+            &["00 50"],
+        ),
+        (
+            "its end by the hour",
+            hourly(request(20, 55, Max)),
+            &["00 200"],
+        ),
+        // By what each measured, not by what they come to.
+        (
+            "those over a value",
+            valued(
+                request(0, 59, Sum),
+                json!({ "_type": "GreaterThan", "value": 40.0 }),
+            ),
+            &["30 250"],
+        ),
+        (
+            "those under a value, by the hour",
+            valued(
+                hourly(request(0, 59, Sum)),
+                json!({ "_type": "LessThan", "value": 60.0 }),
+            ),
+            &["00 60"],
+        ),
+        (
+            "by incident",
+            by_incident(request(0, 59, Sum)),
+            &["inc-2 50 200", "inc-1 10 60"],
+        ),
+        (
+            "a part by incident and hour",
+            by_incident(hourly(request(20, 55, Sum))),
+            &["inc-2 00 200", "inc-1 00 50"],
+        ),
+    ];
+    for merged in [false, true] {
+        if merged {
+            let merge = "OPTIMIZE TABLE MutableMetricItemLocal FINAL";
+            client.execute(merge).await?;
+        }
+        for table in [None, Some("MutableMetricItemLocal")] {
+            for (what, request, expected) in &asked {
+                assert_eq!(
+                    measured(&client, request, table).await?,
+                    *expected,
+                    "{what}, merged: {merged}, from {table:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }

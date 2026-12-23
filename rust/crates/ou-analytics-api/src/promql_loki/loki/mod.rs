@@ -41,13 +41,31 @@ mod tests {
         assert_eq!(label_name_of_attribute("123bad-key"), "_123bad_key");
         assert_eq!(to_logql_label_name("a.b-c"), "a_b_c");
 
-        assert_eq!(detect_logql_level(Some(13), Some("INFO")), Some("warn"));
-        assert_eq!(detect_logql_level(Some(17), None), Some("error"));
-        assert_eq!(detect_logql_level(Some(21), None), Some("fatal"));
-        assert_eq!(detect_logql_level(None, Some("WARNING")), Some("warn"));
-        assert_eq!(detect_logql_level(None, Some("CRITICAL")), Some("critical"));
-        assert_eq!(detect_logql_level(None, Some("ALERT")), Some("critical"));
-        assert_eq!(detect_logql_level(None, Some("EMERG")), Some("critical"));
+        for (number, text, level) in [
+            (Some(1), None, "trace"),
+            (Some(8), None, "debug"),
+            (Some(9), None, "info"),
+            (Some(13), Some("INFO"), "warn"),
+            (Some(17), None, "error"),
+            (Some(21), None, "fatal"),
+            (Some(24), None, "fatal"),
+            (None, Some("WARNING"), "warn"),
+            (Some(0), Some(" Err "), "error"),
+            (Some(25), Some("notice"), "info"),
+            (None, Some("CRITICAL"), "critical"),
+            (None, Some("ALERT"), "critical"),
+            (None, Some("EMERG"), "critical"),
+            // Neither a number nor a word Loki knows.
+            (None, Some("audit"), "unknown"),
+            (Some(0), Some(""), "unknown"),
+            (None, None, "unknown"),
+        ] {
+            assert_eq!(
+                detect_logql_level(number, text),
+                level,
+                "{number:?} {text:?}"
+            );
+        }
 
         // Own attribute overrides resource.* attribute with same sanitized name.
         let attrs = json!({

@@ -1,16 +1,12 @@
 use crate::common::{
     inlined_statement, ndjson, owner_headers, send_json, send_json_with_headers,
-    server_admin_headers, MockClickHouse, TEST_TENANT_ID,
+    server_admin_headers, MockClickHouse, TEST_TENANT_ID, TIMED_OUT,
 };
 use axum::http::{Method, StatusCode};
 use ou_analytics_api::audit_log_access::AUDIT_LOG_HIDDEN_VALUE;
 use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS_VERSION};
 use ou_schema_ir::ch_tables;
 use serde_json::{json, Value};
-
-/// ClickHouse's answer to a query it stopped at its `max_execution_time`, as
-/// the server sends it: ou-db-ch tells a timeout by its code and type, as Node does.
-const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
 
 #[test]
 fn csv_escaping_and_formatting() {
@@ -33,7 +29,7 @@ async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dy
 {
     let mock = MockClickHouse::start(|req| {
         if req.contains("SELECT count()") {
-            (200, ndjson(&[json!({"count": "42"})]))
+            (200, ndjson(&[json!({"__count": "42"})]))
         } else if req.contains("SELECT 1 as existsFlag") {
             (200, ndjson(&[json!({"existsFlag": 1})]))
         } else {
@@ -108,7 +104,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
             return (200, String::new());
         }
         if req.contains("SELECT count()") {
-            return (200, ndjson(&[json!({"count": "7"})]));
+            return (200, ndjson(&[json!({"__count": "7"})]));
         }
         if req.contains("SELECT 1 as existsFlag") {
             return (200, ndjson(&[json!({"existsFlag": 1})]));
@@ -918,7 +914,7 @@ async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
                 ]),
             );
         }
-        (200, ndjson(&[json!({"count": "4"})]))
+        (200, ndjson(&[json!({"__count": "4"})]))
     })
     .await?;
     let router = mock.router()?;
@@ -1566,7 +1562,7 @@ async fn exception_occurrences_are_counted_once_as_node_counts_them(
     const FIRST: &str = "44444444-4444-4444-4444-444444444444";
     let mock = MockClickHouse::start(|req| {
         if req.contains("SELECT count()") {
-            return (200, ndjson(&[json!({"count": "1"})]));
+            return (200, ndjson(&[json!({"__count": "1"})]));
         }
         (
             200,
@@ -1679,7 +1675,7 @@ async fn audit_log_entries_are_served_to_project_members_held_to_their_record_re
     const ENTRY: &str = "33333333-3333-3333-3333-333333333333";
     let mock = MockClickHouse::start(|req| {
         if req.contains("SELECT count()") {
-            return (200, ndjson(&[json!({"count": "1"})]));
+            return (200, ndjson(&[json!({"__count": "1"})]));
         }
         (
             200,
