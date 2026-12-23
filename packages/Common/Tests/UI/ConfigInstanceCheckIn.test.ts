@@ -97,7 +97,10 @@ describe("the daily check-in, as a page reads it", () => {
   test("the server hands the page both settings (env.js), as it reads them itself", () => {
     const repoRoot: string = path.resolve(COMMON_ROOT, "..", "..");
     const spaSource: string = fs.readFileSync(
-      path.join(repoRoot, "rust/crates/ou-frontend-host/src/spa.rs"),
+      path.join(
+        repoRoot,
+        "rust/crates/ou-frontend-host/src/spa/env_and_assets.rs",
+      ),
       "utf8",
     );
     const listStart: number = spaSource.indexOf(
