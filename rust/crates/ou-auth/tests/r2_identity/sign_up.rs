@@ -828,6 +828,47 @@ async fn self_hosted_with_configured_email_proves_address_by_email_except_first_
     Ok(())
 }
 
+/// A self-hosted server whose environment says how it sends email (`GLOBAL_EMAIL_*`), as Docker
+/// Compose and the Helm chart set it up, proves an address as one set up in the Admin Dashboard
+/// does: nobody signs in to an account at an address they do not hold.
+async fn self_hosted_with_email_set_by_environment_proves_address_by_email() -> TestResult {
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.environment = EnvSource::from_pairs([
+        ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.example.com"),
+        ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@example.com"),
+        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+    ]);
+    let app = App::with_config(config)?;
+
+    // The first account is the server's admin: signed in at once, and told it is ready.
+    let (status, _, first) = app
+        .post("/api/identity/signup", sign_up("admin@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["isMasterAdmin"], true);
+    let mail = app.outbox().await?;
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(
+        mail[0].subject,
+        "Welcome to OneUptime. Your account is ready."
+    );
+
+    // Everybody after it is not signed in until they follow the link sent to the address.
+    let (status, headers, second) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["_miscData"]["emailVerificationRequired"], true);
+    assert!(!headers.contains_key(header::SET_COOKIE), "{headers:?}");
+    let mail = app.outbox().await?;
+    assert_eq!(mail.len(), 2, "{mail:?}");
+    assert_eq!(mail[1].kind, AccountMailKind::SignUpWelcome);
+    assert!(!app.account("ada@example.com").await?.is_email_verified);
+    Ok(())
+}
+
 /// On a self-hosted server known to have no email set up, signing up with an
 /// unclaimed invited account's address refuses with Node's registration link
 /// message (`REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE`, #13938).
@@ -1074,6 +1115,7 @@ ou_auth::twin_tests!(
     a_link_is_resent_for_no_address_alone,
     a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing,
     self_hosted_with_configured_email_proves_address_by_email_except_first_admin,
+    self_hosted_with_email_set_by_environment_proves_address_by_email,
     self_hosted_without_email_refuses_unclaimed_account_with_registration_link_message,
     enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate_paths,
 );

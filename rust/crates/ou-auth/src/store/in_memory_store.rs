@@ -19,10 +19,9 @@ impl IdentityStore for InMemoryIdentityStore {
         if guard.settings.simulate_config_outage {
             return Ok(false);
         }
-        let env = ou_config::EnvSource::new();
         Ok(eval_can_send_email_publicly(
             guard.server_email_config.as_ref(),
-            &env,
+            &guard.environment,
         ))
     }
 
@@ -31,10 +30,9 @@ impl IdentityStore for InMemoryIdentityStore {
         if guard.settings.simulate_config_outage {
             return Ok(false);
         }
-        let env = ou_config::EnvSource::new();
         Ok(eval_is_email_known_not_set_up(
             guard.server_email_config.as_ref(),
-            &env,
+            &guard.environment,
         ))
     }
 

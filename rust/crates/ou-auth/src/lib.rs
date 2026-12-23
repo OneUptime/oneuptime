@@ -114,9 +114,14 @@ pub struct AuthConfig {
     pub microsoft_sign_in: Option<oidc::MicrosoftSignInConfig>,
     /// Optional SAML SP signing keypair (PKCS#8 DER private key + X.509 PEM certificate) for SLO.
     pub saml_signing_key: Option<saml::SamlSigningKey>,
+    /// The server's environment, for the settings no field above holds: how the server sends
+    /// email (`GLOBAL_EMAIL_*`), which decides whether a new account proves its address, and
+    /// the headers that say where a request comes from (`TRUSTED_GEO_*_HEADER`).
+    pub environment: EnvSource,
 }
 
-/// The encryption secrets are not printed; the keys and sign-in settings print only what is safe.
+/// The encryption secrets and the environment are not printed; the keys and sign-in settings print
+/// only what is safe.
 impl std::fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthConfig")
@@ -156,6 +161,7 @@ impl AuthConfig {
             google_sign_in: None,
             microsoft_sign_in: None,
             saml_signing_key: None,
+            environment: EnvSource::new(),
         }
     }
 

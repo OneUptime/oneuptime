@@ -36,6 +36,8 @@ fn sign_in_is_configured_from_node_s_environment() -> TestResult {
     ]);
     let key = operator_key();
     let auth = auth_config(&config(&env)?, &env, &key);
+    // How the server sends email and where requests come from are read from it when needed.
+    assert_eq!(auth.environment, env);
     assert_eq!(auth.protocol, HttpProtocol::Https);
     assert_eq!(auth.encryption_secret, "secret");
     assert_eq!(auth.previous_encryption_secret.as_deref(), Some(previous));
