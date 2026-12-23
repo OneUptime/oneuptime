@@ -1903,7 +1903,9 @@ async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks() -> Test
     .execute(pool)
     .await?;
 
-    // Alert 1 -> buffered in DB via groupingWaitKey, notifications suppressed.
+    // Alert 1 -> buffered in DB via groupingWaitKey; per Node parity (`A4-T2-02`), alerts waiting
+    // for `minimumAlertCount > 1` are NOT suppressed (so paging/notifications still fire if a 2nd
+    // alert never arrives).
     let a1_id = id_of(
         &service
             .create(
@@ -1938,11 +1940,12 @@ async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks() -> Test
     assert!(wait_key_1.is_some(), "alert 1 must be buffered in DB");
     assert!(ep_1.is_none());
     assert!(
-        notified_1 && held_1.is_none(),
-        "suppressAlertNotifications must hold off alert created notification"
+        !notified_1 && held_1.is_none(),
+        "waiting alert must release created notification hold rather than suppressing it (A4-T2-02)"
     );
 
-    // Alert 2 -> reaches minimumAlertCount=2, flushes BOTH alerts into new episode!
+    // Alert 2 -> reaches minimumAlertCount=2, flushes BOTH alerts into new episode, and IS
+    // suppressed because `grouped == true` and `suppressAlertNotifications == true`!
     let a2_id = id_of(
         &service
             .create(
@@ -1960,17 +1963,27 @@ async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks() -> Test
             .record,
     )?;
 
+    let (a2_ep, notified_2, held_2): (Option<Uuid>, bool, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT "alertEpisodeId",
+                      COALESCE("isOwnerNotifiedOfAlertCreation", FALSE),
+                      "createdNotificationHeldAt"
+               FROM "Alert" WHERE "_id" = $1"#,
+        )
+        .bind(a2_id)
+        .fetch_one(pool)
+        .await?;
+    assert!(
+        notified_2 && held_2.is_none(),
+        "grouped alert must suppress created notification when suppressAlertNotifications=true"
+    );
+
     let (a1_ep, a1_wait_after): (Option<Uuid>, Option<String>) = sqlx::query_as(
         r#"SELECT "alertEpisodeId", "groupingWaitKey" FROM "Alert" WHERE "_id" = $1"#,
     )
     .bind(a1_id)
     .fetch_one(pool)
     .await?;
-    let a2_ep: Option<Uuid> =
-        sqlx::query_scalar(r#"SELECT "alertEpisodeId" FROM "Alert" WHERE "_id" = $1"#)
-            .bind(a2_id)
-            .fetch_one(pool)
-            .await?;
     assert!(a1_ep.is_some());
     assert_eq!(a1_ep, a2_ep);
     assert!(a1_wait_after.is_none());

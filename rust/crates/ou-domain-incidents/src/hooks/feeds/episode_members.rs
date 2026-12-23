@@ -343,7 +343,10 @@ async fn update_record_episode_pointer_via_service(
             None => Value::Null,
         },
     );
-    let props = actor_root_props(project_id, caller);
+    // Server-owned mirror write (`isRoot: true, tenantId: None`) so `refuse_episode_written`
+    // (`A4-T2-18`) accepts it while still attributing the caller and firing `On Update` workflows.
+    let mut props = actor_root_props(project_id, caller);
+    props.tenant_id = None;
     let _ = service
         .update_by(table, UpdateBy::by_id(record_id, data, props))
         .await?;
