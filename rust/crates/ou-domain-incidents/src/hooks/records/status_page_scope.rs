@@ -9,7 +9,7 @@ use super::{
     unreadable_status_pages_message,
 };
 use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
-use ou_db_pg::boolean_value::to_stored_boolean;
+use ou_model_hooks::column_value::to_stored_boolean;
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::GRAY_500;
@@ -414,7 +414,7 @@ async fn build_status_page_scope_feed_markdown(
                     .iter()
                     .find(|p| id_of(p, "_id").eq_ignore_ascii_case(id));
                 match found {
-                    None => MarkdownText::trusted("- A deleted status page\n"),
+                    None => FeedMarkdown::template(&["- A deleted status page\n"], &[]),
                     Some(page) => {
                         let name = page
                             .get("name")
@@ -426,13 +426,14 @@ async fn build_status_page_scope_feed_markdown(
                         let link = format!("{base}/{project_id}/status-pages/{id}");
                         FeedMarkdown::template(
                             &["- [", "](", ")\n"],
-                            &[MarkdownArg::Plain(name), MarkdownArg::Url(&link)],
+                            &[MarkdownArg::Text(name), MarkdownArg::Text(&link)],
                         )
                     }
                 }
             })
             .collect();
-        FeedMarkdown::join(&lines, "")
+        let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
+        FeedMarkdown::join(&args, "")
     };
 
     let mut markdown = String::new();

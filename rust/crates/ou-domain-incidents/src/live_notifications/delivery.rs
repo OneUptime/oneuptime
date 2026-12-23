@@ -1172,7 +1172,11 @@ impl LiveNotificationDispatcher {
             (event, payload)
         };
 
-        let ssrf_policy = self.effective_webhook_ssrf_policy();
+        let env = self
+            .env
+            .clone()
+            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        let ssrf_policy = self.effective_webhook_ssrf_policy(&env);
         let mut delivery = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
             .via(DeliveryProvider::CustomChannel)
             .to_custom_channel(target.custom_channel_identity())
@@ -1183,7 +1187,7 @@ impl LiveNotificationDispatcher {
             send_custom_channel(&ssrf_policy, channel_cfg, event_name, &payload, None).await;
 
         if let Some(failure) = outcome.failure {
-            delivery.set_failure_reason(Some(failure.as_str()));
+            delivery.set_failure_reason(Some(failure.as_str().to_string()));
         }
         delivery.end_as_sent(outcome.delivered);
 

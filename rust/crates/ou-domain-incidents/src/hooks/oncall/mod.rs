@@ -1411,15 +1411,9 @@ impl ModelHooks for EscalationRuleHooks {
                     "OnCallDutyPolicyEscalationRuleTeam",
                 ] {
                     let tbl = table(child_table)?;
-                    ctx.service
-                        .delete_by(
-                            tbl,
-                            child_query.clone(),
-                            0,
-                            LIMIT_PER_PROJECT,
-                            &root_props,
-                        )
-                        .await?;
+                    let mut child_delete = DeleteBy::new(child_query.clone(), root_props.clone());
+                    child_delete.limit = LIMIT_PER_PROJECT;
+                    ctx.service.delete_by(tbl, child_delete).await?;
                 }
             }
         }

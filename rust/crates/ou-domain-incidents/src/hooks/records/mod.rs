@@ -916,9 +916,9 @@ pub(super) struct RecordUpdateCarry {
 /// them with ([`select_to_tell`]), the project each is in, pre-update severity/labels/reminders
 /// values, and any status-page scope changes (`A4-T2-05`, `A4-T2-18`).
 #[derive(Debug, Clone)]
-pub(super) struct EditedRecords {
-    pub(super) before: Vec<PgRow>,
-    pub(super) scope_changes: std::collections::HashMap<String, StatusPageScopeCarry>,
+struct EditedRecords {
+    before: Vec<PgRow>,
+    scope_changes: std::collections::HashMap<String, StatusPageScopeCarry>,
 }
 
 /// Rows and episode IDs captured before an incident/alert delete so `on_delete_success` can
