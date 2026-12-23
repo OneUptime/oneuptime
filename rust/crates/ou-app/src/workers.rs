@@ -700,7 +700,8 @@ pub async fn start_with_auth(
     }
     let app_cache = composition.datastores.app_cache();
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
-    let lock: Arc<dyn DistributedLock> = composition.datastores.distributed_lock();
+    // Monitors are judged and the admins alerted while Valkey is away too.
+    let lock: Arc<dyn DistributedLock> = composition.datastores.lock_while_away_too();
     let run_recorder: Arc<dyn ScheduledJobRunRecorder> = match &composition.datastores.cache {
         Some(valkey) => Arc::new(ValkeyRunRecorder::new(valkey.client().clone())),
         None => Arc::new(PgRunRecorder::new(pool.clone())),

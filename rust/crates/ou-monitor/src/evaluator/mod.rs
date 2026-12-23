@@ -40,8 +40,7 @@ use crate::incoming_request::{
 };
 use crate::json::truthy;
 use crate::lock_renewal::{
-    DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, ValkeyLockRenewer,
-    EVALUATION_LOCK_REFRESH_INTERVAL,
+    DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, EVALUATION_LOCK_REFRESH_INTERVAL,
 };
 use crate::maintenance_suppression::{
     is_every_breach_under_maintenance, record_monitor_suppressed, record_series_suppressed,
@@ -935,10 +934,8 @@ impl PgMonitorEvaluator {
         self
     }
 
-    /// Wires both Valkey background lease renewal ([`ValkeyLockRenewer`]) and
-    /// Valkey compact probe verdict caching ([`ValkeyProbeVerdictStore`]).
+    /// Wires Valkey's compact probe verdict caching ([`ValkeyProbeVerdictStore`]).
     pub fn with_valkey(mut self, client: ValkeyClient) -> Self {
-        self.lock_renewer = Some(Arc::new(ValkeyLockRenewer::new(client.clone())));
         self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client.clone())));
         self.valkey_client = Some(client);
         self

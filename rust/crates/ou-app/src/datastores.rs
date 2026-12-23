@@ -21,8 +21,8 @@ use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, DistributedLock,
-    FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease, PacedAttempt,
-    PubSubBackend, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
+    FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease, LockWhileAwayToo,
+    PacedAttempt, PubSubBackend, PubSubEvent, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
 use ou_config::{
     ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
@@ -52,6 +52,9 @@ pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
 /// Unified cache, atomic counter, distributed lock, and pub/sub backend active
 /// for this process: Valkey in multi-replica HA mode (`VALKEY_HOST` / `REDIS_HOST`),
 /// or [`LocalCacheBackend`] in single-node zero-Valkey mode.
+///
+/// It passes every operation on. One it leaves out would get the trait's own answer, that the
+/// backend cannot do it (#17180): `clippy::missing_trait_methods` refuses that.
 #[derive(Debug, Clone)]
 pub enum AppCache {
     /// Multi-replica HA Valkey.
@@ -67,6 +70,7 @@ impl AppCache {
     }
 }
 
+#[deny(clippy::missing_trait_methods)]
 #[async_trait]
 impl CacheBackend for AppCache {
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
@@ -98,6 +102,7 @@ impl CacheBackend for AppCache {
     }
 }
 
+#[deny(clippy::missing_trait_methods)]
 #[async_trait]
 impl AtomicCacheBackend for AppCache {
     async fn set_if_absent(
@@ -138,6 +143,44 @@ impl AtomicCacheBackend for AppCache {
         }
     }
 
+    async fn increment_with_expiry(&self, key: &str, ttl: Duration) -> Result<u64, CacheError> {
+        match self {
+            Self::Valkey(v) => v.increment_with_expiry(key, ttl).await,
+            Self::Local(l) => l.increment_with_expiry(key, ttl).await,
+        }
+    }
+
+    async fn increment_if_below(
+        &self,
+        key: &str,
+        limit: u64,
+        ttl: Duration,
+    ) -> Result<Option<u64>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.increment_if_below(key, limit, ttl).await,
+            Self::Local(l) => l.increment_if_below(key, limit, ttl).await,
+        }
+    }
+
+    async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.increment_if_exists(key).await,
+            Self::Local(l) => l.increment_if_exists(key).await,
+        }
+    }
+
+    async fn set_if_changed(
+        &self,
+        key: &str,
+        value: String,
+        ttl: Duration,
+    ) -> Result<bool, CacheError> {
+        match self {
+            Self::Valkey(v) => v.set_if_changed(key, value, ttl).await,
+            Self::Local(l) => l.set_if_changed(key, value, ttl).await,
+        }
+    }
+
     async fn start_paced_attempt(
         &self,
         key: &str,
@@ -163,6 +206,7 @@ impl AtomicCacheBackend for AppCache {
     }
 }
 
+#[deny(clippy::missing_trait_methods)]
 #[async_trait]
 impl DistributedLock for AppCache {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError> {
@@ -194,6 +238,7 @@ impl DistributedLock for AppCache {
     }
 }
 
+#[deny(clippy::missing_trait_methods)]
 #[async_trait]
 impl PubSubBackend for AppCache {
     async fn publish(&self, channel: &str, payload: String) -> Result<(), CacheError> {
@@ -218,6 +263,16 @@ impl PubSubBackend for AppCache {
         match self {
             Self::Valkey(v) => v.subscribe(channel).await,
             Self::Local(l) => l.subscribe(channel).await,
+        }
+    }
+
+    async fn subscribe_events(
+        &self,
+        channel: &str,
+    ) -> Result<mpsc::Receiver<PubSubEvent>, CacheError> {
+        match self {
+            Self::Valkey(v) => v.subscribe_events(channel).await,
+            Self::Local(l) => l.subscribe_events(channel).await,
         }
     }
 }
@@ -414,6 +469,15 @@ impl Datastores {
             Some(valkey) => Arc::clone(valkey) as Arc<dyn DistributedLock>,
             None => Arc::clone(&self.local_cache) as Arc<dyn DistributedLock>,
         }
+    }
+
+    /// As [`distributed_lock`](Self::distributed_lock), for work that must not stop while Valkey
+    /// is away: its locks are this process's own then, shared by all who ask here.
+    pub fn lock_while_away_too(&self) -> Arc<LockWhileAwayToo> {
+        Arc::new(LockWhileAwayToo::new(
+            self.distributed_lock(),
+            Arc::clone(&self.local_cache),
+        ))
     }
 
     /// Active [`PubSubBackend`]: Valkey in HA mode, [`LocalCacheBackend`] in single-node mode.

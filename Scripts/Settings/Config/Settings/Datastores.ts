@@ -956,7 +956,8 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "VALKEY_COMMAND_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long a command to Valkey may take. Unset or 0, no limit.",
+        "How long a command to Valkey may take while Valkey is connected; 0, no limit. OneUptime does not wait for a Valkey it has no connection to.",
+      defaultValue: "5000",
       min: 0,
     },
     {

@@ -707,12 +707,17 @@ fn node_tenant(node: &Value) -> Value {
 async fn permissions_and_teams_are_nodes() -> TestResult {
     let answers = answers()?;
     let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
-    // With Valkey, as Node keeps the sets; and without, as a server without one reads them.
+    // With Valkey, as Node keeps the sets; and without, as a server without one reads them, or
+    // one whose Valkey is away.
     let with_valkey = resolver_on(&pool, FixedClock::at(NOW_MS));
     let without_valkey =
         PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
             .with_clock(FixedClock::at(NOW_MS));
-    for resolver in [&with_valkey, &without_valkey] {
+    let valkey_away =
+        PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+            .with_clock(FixedClock::at(NOW_MS))
+            .with_shared_cache(Arc::new(Away));
+    for resolver in [&with_valkey, &without_valkey, &valkey_away] {
         permissions_and_teams_of(&answers, resolver).await?;
     }
     Ok(())
@@ -2347,6 +2352,42 @@ async fn permissions_changed_here_are_built_again_and_announced_as_node_does() -
 }
 
 /// A pool whose database never answers.
+/// A Valkey that is away.
+struct Away;
+
+#[async_trait]
+impl CacheBackend for Away {
+    async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Away("it is not connected".to_string()))
+    }
+
+    async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
+        Err(CacheError::Away("it is not connected".to_string()))
+    }
+
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::Away("it is not connected".to_string()))
+    }
+}
+
+/// Somebody added to a team, or taken out of one, while Valkey is away: the change is made and
+/// told, as what Valkey keeps of it is deleted before anything reads it again.
+#[tokio::test]
+async fn permissions_can_be_changed_while_valkey_is_away() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let published = Arc::new(Published::default());
+    let resolver = PgAuthResolver::with_signing_key(pool, settings(), SECRET.to_string())
+        .with_shared_cache(Arc::new(Away))
+        .with_announcements(published.clone());
+    resolver.refresh_permissions_in_project(ALICE, ACME).await?;
+    assert_eq!(published.messages()?.len(), 1);
+    resolver
+        .forget_permissions_in_projects(&[(ALICE, ACME)])
+        .await;
+    assert_eq!(published.messages()?.len(), 2);
+    Ok(())
+}
+
 async fn closed_pool() -> Result<PgPool, sqlx::Error> {
     let pool = PgPool::connect_lazy("postgres://nobody@localhost:1/none")?;
     pool.close().await;

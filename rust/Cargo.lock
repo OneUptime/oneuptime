@@ -3502,6 +3502,7 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "fred",
+ "futures",
  "moka",
  "ou-config",
  "ou-http-kit",

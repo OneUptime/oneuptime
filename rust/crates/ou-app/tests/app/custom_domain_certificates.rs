@@ -16,6 +16,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_admin::certificates::{CertificateRows, EncryptionSecrets, PgCertificateRows};
 use ou_admin::tls_certificates::{read_certificate_order_failure, TlsCertificateSettings};
 use ou_app::custom_domain_certificates::AcmeAuthority;
+use ou_app::datastores::AppCache;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
@@ -25,7 +26,8 @@ use ou_domain_core::custom_domain_certificates::domains::{
 };
 use ou_domain_core::custom_domain_certificates::jobs::{self, CertificateStep};
 use ou_domain_core::custom_domain_certificates::orders::{
-    failures_of, CertificateAuthority, CertificateOrders,
+    failures_of, CertificateAuthority, CertificateOrderError, CertificateOrderOutcome,
+    CertificateOrderReason, CertificateOrders, OrderCert, NEW_CERTIFICATE_ORDERS_PER_WINDOW,
 };
 use ou_domain_core::custom_domain_certificates::primary_host::ENSURE_PRIMARY_HOST_CERTIFICATE;
 use ou_domain_core::custom_domain_certificates::reach::{DnsLookup, DomainReach};
@@ -531,5 +533,59 @@ async fn hosts_name_is_proved_through_its_dns_provider_with_port_80_closed() -> 
             .await
             .is_none()
     );
+    Ok(())
+}
+
+/// A stand-in for Let's Encrypt, whose orders take from the installation's allowance.
+#[derive(Debug, Default)]
+struct LetsEncrypt {
+    orders: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl CertificateAuthority for LetsEncrypt {
+    fn is_lets_encrypt(&self) -> bool {
+        true
+    }
+
+    async fn order_and_store(&self, domain: &str) -> Result<(), CertificateOrderError> {
+        self.orders.lock().push(domain.to_string());
+        Ok(())
+    }
+}
+
+/// The dashboard's orders count with the cache the server hands them, which could not count:
+/// each was said to be one more than the installation may place, and none was placed (#17180).
+#[tokio::test]
+async fn a_certificate_asked_for_in_the_dashboard_is_ordered_within_the_allowance() -> TestResult {
+    // Such an order asks nothing of the database.
+    let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/none")?;
+    let cache = Arc::new(AppCache::Local(Arc::new(LocalCacheBackend::new(1_000))));
+    let lets_encrypt = Arc::new(LetsEncrypt::default());
+    let orders = CertificateOrders::new(
+        pool,
+        Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        Some(cache as Arc<dyn AtomicCacheBackend>),
+        Semaphore::in_process(),
+        Arc::clone(&lets_encrypt) as Arc<dyn CertificateAuthority>,
+    );
+    let mut outcomes = Vec::new();
+    for number in 0..=NEW_CERTIFICATE_ORDERS_PER_WINDOW {
+        let order = OrderCert {
+            domain: &format!("status-{number}.acme.test"),
+            reason: CertificateOrderReason::FirstCertificate,
+            validate_cname: None,
+            lock: None,
+            share: None,
+            deadline: None,
+        };
+        let outcome = orders.order_cert(order).await;
+        outcomes.push(outcome.map_err(|failure| failure.said())?);
+    }
+    assert_eq!(outcomes.pop(), Some(CertificateOrderOutcome::LimitReached));
+    assert!(outcomes
+        .iter()
+        .all(|outcome| *outcome == CertificateOrderOutcome::Ordered));
+    assert_eq!(lets_encrypt.orders.lock().len(), outcomes.len());
     Ok(())
 }

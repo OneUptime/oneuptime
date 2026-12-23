@@ -158,7 +158,8 @@ async fn the_datastores_that_answer_are_ready() -> TestResult {
         );
     }
 
-    // A Valkey whose check key holds a list answers the check with an error.
+    // A Valkey whose check key holds a list answers the check with an error. The server goes on
+    // without it, so it is ready all the same: Kubernetes would leave out every pod at once.
     let Some(valkey) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
         return Ok(());
     };
@@ -168,10 +169,10 @@ async fn the_datastores_that_answer_are_ready() -> TestResult {
     let wrong = Datastores::connect(&services.env(&[("VALKEY_DB", "13")]), LIMIT).await?;
     let health = Health::new(&wrong);
     health.check_now().await;
-    let refused = health.ready_check(&open)();
+    let ready = health.ready_check(&open)();
     let cache = get(&health.routes(), "/status/global-cache", &[]).await?;
     valkey_command(&valkey, &["DEL", key]).await?;
-    assert!(refused.is_err_and(|error| error.starts_with("Valkey is not ready: ")));
+    assert_eq!(ready, Ok(()));
     assert_eq!(cache.json()?["message"], "Global cache is not connected");
     Ok(())
 }

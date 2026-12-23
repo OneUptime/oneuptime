@@ -166,6 +166,15 @@ impl LocalCacheBackend {
     pub async fn run_pending_tasks(&self) {
         self.cache.run_pending_tasks().await;
     }
+
+    /// Whether the lock `key` is held here now.
+    pub(crate) fn is_locked(&self, key: &str) -> bool {
+        self.locks
+            .lock()
+            .entries
+            .get(key)
+            .is_some_and(|held| Instant::now() < held.expires_at)
+    }
 }
 
 #[async_trait]

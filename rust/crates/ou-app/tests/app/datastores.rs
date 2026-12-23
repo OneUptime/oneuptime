@@ -12,7 +12,8 @@ use ou_app::datastores::{
 use ou_app::health::check_postgres_with_tls;
 use ou_app::AppError;
 use ou_cache::{
-    AtomicCacheBackend, AttemptPace, LocalCacheBackend, PacedAttempt, ValkeyTimeouts, ValkeyTls,
+    AtomicCacheBackend, AttemptPace, CacheBackend, LocalCacheBackend, PacedAttempt, PubSubBackend,
+    PubSubEvent, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
 use ou_config::{ClickHouseSettings, ClickHouseTls, EnvSource, PostgresSettings, PostgresTls};
 use ou_http_kit::testing::{run_again, TestCa};
@@ -531,6 +532,52 @@ async fn app_cache_forwards_increment_with_expiry() -> TestResult {
             .await?,
         5
     );
+    Ok(())
+}
+
+/// Whatever a feature asks of the app's cache is answered by the cache the app has, and by no
+/// "not supported" of the trait: for want of a count, no certificate was ordered for a custom
+/// domain when its settings were saved (#17180).
+#[tokio::test]
+async fn app_cache_passes_every_count_and_every_event_on() -> TestResult {
+    let mut caches = vec![AppCache::Local(Arc::new(LocalCacheBackend::new(64)))];
+    if let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? {
+        let valkey = ValkeyCacheBackend::connect(&url).await?;
+        caches.push(AppCache::Valkey(Arc::new(valkey)));
+    }
+    let minute = Duration::from_secs(60);
+    for cache in caches {
+        let run = uuid::Uuid::new_v4();
+        let (limited, told) = (
+            format!("app-cache-test:{run}:limited"),
+            format!("app-cache-test:{run}:told"),
+        );
+        assert_eq!(cache.increment_if_exists(&limited).await?, None);
+        for counted in [Some(1), Some(2), None] {
+            assert_eq!(
+                cache.increment_if_below(&limited, 2, minute).await?,
+                counted
+            );
+        }
+        assert_eq!(cache.increment_if_exists(&limited).await?, Some(3));
+        for (value, is_news) in [("a", true), ("a", false), ("b", true)] {
+            assert_eq!(
+                cache
+                    .set_if_changed(&told, value.to_string(), minute)
+                    .await?,
+                is_news
+            );
+        }
+        for key in [&limited, &told] {
+            cache.delete(key).await?;
+        }
+
+        let channel = format!("app-cache-test:{run}");
+        let mut events = cache.subscribe_events(&channel).await?;
+        cache.publish(&channel, "heard".to_string()).await?;
+        let heard = tokio::time::timeout(Duration::from_secs(10), events.recv()).await?;
+        assert_eq!(heard, Some(PubSubEvent::Message("heard".to_string())));
+    }
     Ok(())
 }
 

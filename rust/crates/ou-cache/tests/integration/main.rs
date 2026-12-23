@@ -3,6 +3,7 @@
 mod cache_mode;
 mod failed_sign_ins;
 mod local_backend;
+mod outage;
 mod paced_attempts;
 mod redis_semaphore;
 mod renewable_lock;
