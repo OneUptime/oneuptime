@@ -521,6 +521,7 @@ impl Envelope<'_> {
         RunnerJobResult {
             success: false,
             output: output.text,
+            structured_output: None,
             exit_code: None,
             error_message: Some(message),
         }
@@ -543,12 +544,14 @@ impl Envelope<'_> {
             Some(message) => RunnerJobResult {
                 success: false,
                 output: output.text,
+                structured_output: None,
                 exit_code: None,
                 error_message: Some(message),
             },
             None => RunnerJobResult {
                 success: true,
                 output: output.text,
+                structured_output: None,
                 exit_code: Some(0),
                 error_message: None,
             },

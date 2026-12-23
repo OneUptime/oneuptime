@@ -86,6 +86,7 @@ fn result(success: bool) -> RunnerJobResult {
     RunnerJobResult {
         success,
         output: "out".to_string(),
+        structured_output: None,
         exit_code: Some(0),
         error_message: None,
     }

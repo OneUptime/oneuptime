@@ -599,6 +599,7 @@ impl PgRunbookStore {
             Some(RunnerJobResult {
                 success: status == RunnerJobStatus::Completed,
                 output: output.unwrap_or_default(),
+                structured_output: None,
                 exit_code,
                 error_message,
             })

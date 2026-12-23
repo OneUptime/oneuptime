@@ -111,6 +111,7 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
                 RunnerJobResult {
                     success: false,
                     output: printed.to_string(),
+                    structured_output: None,
                     exit_code: Some(1),
                     error_message: Some("hunter2 was refused".to_string()),
                 },
@@ -231,6 +232,7 @@ async fn the_server_stores_a_nul_a_runner_reports_as_u_fffd() -> TestResult {
                 RunnerJobResult {
                     success: false,
                     output: "log\u{0}line".to_string(),
+                    structured_output: None,
                     exit_code: Some(1),
                     error_message: Some("bad\u{0}".to_string()),
                 },

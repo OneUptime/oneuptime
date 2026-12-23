@@ -88,6 +88,7 @@ fn refused(message: &str) -> RunnerJobResult {
     RunnerJobResult {
         success: false,
         output: String::new(),
+        structured_output: None,
         exit_code: None,
         error_message: Some(message.to_string()),
     }
@@ -111,6 +112,7 @@ async fn a_kubectl_script_reads_the_kubeconfig_it_was_handed_from_a_private_file
         RunnerJobResult {
             success: true,
             output: "[stdout]\nran\n".to_string(),
+            structured_output: None,
             exit_code: Some(0),
             error_message: None,
         }

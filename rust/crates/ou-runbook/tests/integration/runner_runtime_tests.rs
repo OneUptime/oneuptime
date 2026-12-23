@@ -294,6 +294,7 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
         RunnerJobResult {
             success: true,
             output: "Return: web-01".to_string(),
+            structured_output: None,
             exit_code: None,
             error_message: None,
         }
@@ -477,12 +478,14 @@ async fn a_javascript_step_is_refused_and_returns_as_on_nodes_runner(
     let failed = |hint: &str, error: &str| RunnerJobResult {
         success: false,
         output: format!("{PRIVATE}{hint}\n{LOCAL}\n{PRIVATE}{hint}"),
+        structured_output: None,
         exit_code: None,
         error_message: Some(error.to_string()),
     };
     let returned = |output: &str| RunnerJobResult {
         success: true,
         output: output.to_string(),
+        structured_output: None,
         exit_code: None,
         error_message: None,
     };
@@ -555,6 +558,7 @@ async fn a_javascript_step_runs_and_holds_as_much_as_on_nodes_runner(
             RunnerJobResult {
                 success: true,
                 output: output.to_string(),
+                structured_output: None,
                 exit_code: None,
                 error_message: None,
             },
@@ -607,6 +611,7 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
             &RunnerJobResult {
                 success: true,
                 output: "ok".to_string(),
+                structured_output: None,
                 exit_code: Some(0),
                 error_message: None,
             },
@@ -919,6 +924,7 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
         RunnerJobResult {
             success: true,
             output: String::new(),
+            structured_output: None,
             exit_code: None,
             error_message: None,
         }

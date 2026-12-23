@@ -1405,6 +1405,7 @@ pub(super) fn parse_job_result_payload(body: &Value) -> RunnerJobResult {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        structured_output: None,
         exit_code: body
             .get("exitCode")
             .and_then(Value::as_i64)

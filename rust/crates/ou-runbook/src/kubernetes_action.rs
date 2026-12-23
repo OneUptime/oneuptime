@@ -51,6 +51,7 @@ pub(crate) async fn execute(
     RunnerJobResult {
         success,
         output,
+        structured_output: None,
         exit_code: None,
         error_message,
     }

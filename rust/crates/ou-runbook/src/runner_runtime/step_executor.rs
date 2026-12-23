@@ -157,6 +157,7 @@ pub fn javascript_step_outcome(result: SandboxResult) -> RunnerJobResult {
     RunnerJobResult {
         success: result.script_error.is_none(),
         output,
+        structured_output: None,
         exit_code: None,
         error_message: result.script_error,
     }
@@ -245,6 +246,7 @@ impl JsStepEvaluator for RunnerJsStepEvaluator {
         RunnerJobResult {
             success: false,
             output: String::new(),
+            structured_output: None,
             exit_code: None,
             error_message: Some(GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE.to_string()),
         }
@@ -738,6 +740,7 @@ impl RunnerStepExecutor {
             return RunnerJobResult {
                 success: false,
                 output: String::new(),
+                structured_output: None,
                 exit_code: None,
                 error_message: Some(refusal),
             };
@@ -797,6 +800,7 @@ impl RunnerStepExecutor {
         let failure = |message: String| RunnerJobResult {
             success: false,
             output: String::new(),
+            structured_output: None,
             exit_code: None,
             error_message: Some(message),
         };
@@ -877,6 +881,7 @@ impl RunnerStepExecutor {
                 return RunnerJobResult {
                     success: false,
                     output: String::new(),
+                    structured_output: None,
                     exit_code: None,
                     error_message: Some(spawn_error("bash", &err)),
                 };
@@ -901,6 +906,7 @@ impl RunnerStepExecutor {
             return RunnerJobResult {
                 success: false,
                 output,
+                structured_output: None,
                 exit_code: None,
                 error_message: Some(format!("Killed (timeout {}ms)", job.timeout_in_ms)),
             };
@@ -909,6 +915,7 @@ impl RunnerStepExecutor {
         RunnerJobResult {
             success,
             output,
+            structured_output: None,
             exit_code,
             error_message: (!success).then(|| format!("Exit code {}", exit_code_text(exit_code))),
         }
@@ -947,6 +954,7 @@ impl RunnerStepExecutor {
         let failure = |message: String| RunnerJobResult {
             success: false,
             output: String::new(),
+            structured_output: None,
             exit_code: None,
             error_message: Some(message),
         };
@@ -1066,6 +1074,7 @@ impl RunnerStepExecutor {
             return RunnerJobResult {
                 success: true,
                 output,
+                structured_output: None,
                 exit_code,
                 error_message: None,
             };
@@ -1161,6 +1170,7 @@ impl RunnerStepExecutor {
         let failure = |message: &str| RunnerJobResult {
             success: false,
             output: String::new(),
+            structured_output: None,
             exit_code: None,
             error_message: Some(message.to_string()),
         };
@@ -1211,6 +1221,7 @@ impl RunnerStepExecutor {
                 RunnerJobResult {
                     success,
                     output,
+                    structured_output: None,
                     exit_code: Some(run.exit_code),
                     error_message: (!success)
                         .then(|| format!("Command exited with code {}.", run.exit_code)),
@@ -1219,6 +1230,7 @@ impl RunnerStepExecutor {
             Err(failed) => RunnerJobResult {
                 success: false,
                 output: truncate_bytes(&failed.output, MAX_BASH_OUTPUT_BYTES),
+                structured_output: None,
                 exit_code: None,
                 error_message: Some(failed.message),
             },

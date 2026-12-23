@@ -62,6 +62,7 @@ impl RunbookExecutionEngine {
                 job.result = Some(RunnerJobResult {
                     success: false,
                     output: String::new(),
+                    structured_output: None,
                     exit_code: None,
                     error_message: Some("Runbook execution was cancelled.".to_string()),
                 });
@@ -722,6 +723,7 @@ pub(super) fn record_step_result(
         RunbookStepExecutionStatus::Failed
     };
     state.output = Some(result.output);
+    state.structured_output = result.structured_output;
     state.exit_code = result.exit_code;
     state.error_message = result.error_message;
     state.completed_at = Some(now);
@@ -735,6 +737,7 @@ pub(super) fn step_result_of_job(job: &RunnerJob) -> RunnerJobResult {
     let reported = job.result.clone().unwrap_or(RunnerJobResult {
         success: false,
         output: String::new(),
+        structured_output: None,
         exit_code: None,
         error_message: None,
     });
@@ -751,6 +754,7 @@ pub(super) fn step_result_of_job(job: &RunnerJob) -> RunnerJobResult {
     RunnerJobResult {
         success,
         output: truncate_step_output(&reported.output),
+        structured_output: reported.structured_output,
         exit_code: reported.exit_code,
         error_message,
     }

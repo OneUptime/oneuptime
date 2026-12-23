@@ -335,6 +335,7 @@ async fn an_agent_whose_run_was_cancelled_is_refused_and_its_result_ignored() ->
     let late = RunnerJobResult {
         success: true,
         output: "restarted anyway".to_string(),
+        structured_output: None,
         exit_code: Some(0),
         error_message: None,
     };
@@ -361,6 +362,7 @@ async fn an_agent_cannot_report_for_another_agents_job() -> TestResult {
     let forged = RunnerJobResult {
         success: true,
         output: "all good".to_string(),
+        structured_output: None,
         exit_code: Some(0),
         error_message: None,
     };
@@ -452,6 +454,7 @@ fn report(success: bool, output: &str) -> RunnerJobResult {
     RunnerJobResult {
         success,
         output: output.to_string(),
+        structured_output: None,
         exit_code: Some(if success { 0 } else { 1 }),
         error_message: None,
     }

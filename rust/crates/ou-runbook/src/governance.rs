@@ -342,6 +342,9 @@ pub struct RunnerJobResult {
     pub success: bool,
     /// Redacted output text.
     pub output: String,
+    /// Optional validated structured JSON output returned by an AI step (`structuredOutput`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<Value>,
     /// Optional process exit code.
     pub exit_code: Option<i32>,
     /// Optional redacted error message.

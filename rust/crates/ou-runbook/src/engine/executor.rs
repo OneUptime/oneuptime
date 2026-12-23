@@ -606,7 +606,13 @@ impl RunbookExecutionEngine {
                                 previous_steps: &exec.step_executions[..idx],
                             };
                             self.worker_executor
-                                .execute_ai_step_with_context(&ai_ctx, &step, &exec.inputs)
+                                .execute_ai_step_with_trigger(
+                                    &ai_ctx,
+                                    exec.trigger_type,
+                                    exec.trigger_details.as_deref(),
+                                    &step,
+                                    &exec.inputs,
+                                )
                                 .await
                         };
                         // A run cancelled while its step ran keeps its end:
@@ -626,6 +632,7 @@ impl RunbookExecutionEngine {
                         RunnerJobResult {
                             success: true,
                             output: String::new(),
+                            structured_output: None,
                             exit_code: None,
                             error_message: None,
                         }

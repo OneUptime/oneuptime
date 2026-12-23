@@ -749,6 +749,7 @@ pub(super) async fn fail_claimed_job(
     let mut result = RunnerJobResult {
         success: false,
         output: String::new(),
+        structured_output: None,
         exit_code: None,
         error_message: Some(message),
     };
