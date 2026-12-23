@@ -1585,3 +1585,204 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t2_15_code_repository_installation_binding_workflow_runner_and_connection_cleanup(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let project_uuid = Uuid::parse_str(&project_id)?;
+    let owner = member_props(&user_id, &project_id, &["ProjectOwner"]);
+    let repo_table = find_table("CodeRepository").ok_or("missing CodeRepository table")?;
+
+    // 1. Unbound gitHubAppInstallationId is rejected on create EVEN for root!
+    let unbound_create = create_row(
+        &svc,
+        "CodeRepository",
+        json!({
+            "projectId": project_id,
+            "name": "Unbound Repo",
+            "repositoryHostedAt": "GitHub",
+            "organizationName": "acme",
+            "repositoryName": "api",
+            "gitHubAppInstallationId": "999999",
+        }),
+        &InteractionProps::root(),
+    )
+    .await;
+    assert!(
+        matches!(unbound_create, Err(DbError::BadData(msg)) if msg.contains("not connected to this project")),
+        "Unbound installation must be refused even for root"
+    );
+
+    // Bind installation 123456 to the project, then create succeeds.
+    sqlx::query(r#"UPDATE "Project" SET "gitHubAppInstallationId" = '123456' WHERE "_id" = $1"#)
+        .bind(project_uuid)
+        .execute(&pool)
+        .await?;
+
+    let repo = create_row(
+        &svc,
+        "CodeRepository",
+        json!({
+            "projectId": project_id,
+            "name": "Bound Repo",
+            "repositoryHostedAt": "GitHub",
+            "organizationName": "acme",
+            "repositoryName": "api",
+            "gitHubAppInstallationId": "123456",
+        }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    let repo_uuid = Uuid::parse_str(&id_of(&repo)?)?;
+
+    // Updating to another unbound installation is rejected even for root; clearing to null succeeds.
+    let unbound_upd = svc
+        .update_by(
+            repo_table,
+            UpdateBy::by_id(
+                repo_uuid,
+                json!({ "gitHubAppInstallationId": "888888" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                InteractionProps::root(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(unbound_upd, Err(DbError::BadData(msg)) if msg.contains("not connected to this project")),
+        "Unbound installation on update must be refused even for root"
+    );
+    svc.update_by(
+        repo_table,
+        UpdateBy::by_id(
+            repo_uuid,
+            json!({ "gitHubAppInstallationId": null })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            InteractionProps::root(),
+        ),
+    )
+    .await?;
+
+    // 2. In-cluster Kubernetes agent Runner is refused on create & update.
+    let in_cluster_runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "hostInfo")
+           VALUES ($1, 1, $2, 'k8s-runner', 'k8s-runner', 'secret-runner-key-1', '{"kubernetes":{"inCluster":true}}'::jsonb)"#,
+    )
+    .bind(in_cluster_runner_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    let bad_runner_upd = svc
+        .update_by(
+            repo_table,
+            UpdateBy::by_id(
+                repo_uuid,
+                json!({ "runnerId": in_cluster_runner_id.to_string() })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(bad_runner_upd, Err(DbError::BadData(msg)) if msg.contains("in-cluster Runner")),
+        "In-cluster Runner must be refused"
+    );
+
+    // 3. Default-permissions Workflow is refused on update of command/runner columns (even clearing!).
+    let mut default_wf = member_props(&user_id, &project_id, &["ProjectAdmin"]);
+    default_wf.user_type = ou_db_pg::UserType::Workflow;
+    let wf_clear_cmd = svc
+        .update_by(
+            repo_table,
+            UpdateBy::by_id(
+                repo_uuid,
+                json!({ "setupCommand": null })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                default_wf.clone(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(wf_clear_cmd, Err(DbError::NotAuthorized(msg)) if msg.contains("default permissions")),
+        "Default workflow clearing setupCommand must be refused"
+    );
+    let wf_global_runner = svc
+        .update_by(
+            repo_table,
+            UpdateBy::by_id(
+                repo_uuid,
+                json!({ "isGlobalRunnerPicked": true })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                default_wf,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(wf_global_runner, Err(DbError::NotAuthorized(msg)) if msg.contains("default permissions")),
+        "Default workflow touching isGlobalRunnerPicked must be refused"
+    );
+
+    // Raised workflow (ProjectOwner) succeeds.
+    let mut raised_wf = member_props(&user_id, &project_id, &["ProjectOwner"]);
+    raised_wf.user_type = ou_db_pg::UserType::Workflow;
+    svc.update_by(
+        repo_table,
+        UpdateBy::by_id(
+            repo_uuid,
+            json!({ "buildCommand": "cargo build" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            raised_wf,
+        ),
+    )
+    .await?;
+
+    // 4. Deleting last repository referencing a CodeRepositoryConnection deletes the unused connection.
+    let conn_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepositoryConnection" ("_id", "version", "projectId", "provider", "hostUrl")
+           VALUES ($1, 1, $2, 'GitLab', 'https://gitlab.example.com')"#,
+    )
+    .bind(conn_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "codeRepositoryConnectionId" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(repo_uuid)
+    .bind(conn_id)
+    .execute(&pool)
+    .await?;
+
+    svc.delete_by(repo_table, DeleteBy::by_id(repo_uuid, owner))
+        .await?;
+
+    let conn_row: Option<Option<chrono::DateTime<chrono::Utc>>> = sqlx::query_scalar(
+        r#"SELECT "deletedAt" FROM "CodeRepositoryConnection" WHERE "_id" = $1"#,
+    )
+    .bind(conn_id)
+    .fetch_optional(&pool)
+    .await?;
+    assert!(
+        conn_row.is_none() || conn_row.flatten().is_some(),
+        "Unused CodeRepositoryConnection must be deleted when its last repository is deleted, got {conn_row:?}"
+    );
+
+    Ok(())
+}
