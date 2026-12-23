@@ -263,6 +263,13 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
         None
     }
 
+    /// Whether the installation's license lets it show its own name and logo
+    /// (Node's `WhiteLabelEntitlement.isWhiteLabelAllowed`): never without one
+    /// that says so.
+    fn is_white_label_allowed(&self) -> bool {
+        false
+    }
+
     /// The payment provider core's billing calls go to (Node's
     /// `getBillingProvider`), on the server's `context`, or `None` on a
     /// server without billing.

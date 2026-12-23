@@ -26,6 +26,12 @@ pub struct ProductBranding {
     pub logo_url: Option<String>,
     /// Optional custom dark-theme logo URL.
     pub dark_logo_url: Option<String>,
+    /// The website of the product's name, where one is set.
+    #[serde(default)]
+    pub website_url: Option<String>,
+    /// Whether mail programs show the logo: a PNG, JPEG or GIF.
+    #[serde(default)]
+    pub is_logo_email_safe: bool,
 }
 
 impl ProductBranding {
