@@ -16,6 +16,19 @@ use sqlx::Row;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+/// Mirrors Node's `SubscriptionStatusUtil.isSubscriptionActive` (`SubscriptionStatus.ts:44-63`, `A4-T3-10`):
+/// `None` (no subscription), `"active"`, `"trialing"`, and `"past_due"` are active;
+/// `"canceled"`, `"incomplete"`, `"incomplete_expired"`, `"unpaid"`, `"expired"`, `"paused"` are inactive.
+pub(crate) fn is_subscription_status_active(status: Option<&str>) -> bool {
+    let Some(raw) = status.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "active" | "trialing" | "past_due"
+    )
+}
+
 impl PgPlatformStore {
     fn decrypt_opt(&self, stored: Option<String>) -> Option<String> {
         stored
@@ -145,7 +158,7 @@ impl PgPlatformStore {
                       ), ARRAY[]::text[]) AS "resourceIds"
                FROM "StatusPageSubscriber" s
                WHERE s."statusPageId" = $1 AND s."deletedAt" IS NULL
-               ORDER BY s."createdAt" DESC, s."_id" ASC"#,
+               ORDER BY s."createdAt" ASC, s."_id" ASC"#,
         )
         .bind(page_uuid)
         .fetch_all(self.pool())
@@ -393,6 +406,7 @@ impl PgPlatformStore {
                       sp."subscriberEmailNotificationFooterText",
                       COALESCE(sp."enableEmailSubscribers", true) AS "enableEmailSubscribers",
                       COALESCE(sp."enableSmsSubscribers", false) AS "enableSmsSubscribers",
+                      COALESCE(p."enableSmsNotifications", true) AS "enableProjectSmsNotifications",
                       COALESCE(sp."enableSlackSubscribers", false) AS "enableSlackSubscribers",
                       COALESCE(sp."enableMicrosoftTeamsSubscribers", false) AS "enableMicrosoftTeamsSubscribers",
                       COALESCE(sp."enableWebhookSubscribers", false) AS "enableWebhookSubscribers",
@@ -400,11 +414,14 @@ impl PgPlatformStore {
                       sp."allowedSubscriberEmailDomains",
                       p."planName",
                       p."paymentProviderSubscriptionStatus",
+                      p."paymentProviderMeteredSubscriptionStatus",
                       (SELECT d."fullDomain"
                          FROM "StatusPageDomain" d
                         WHERE d."statusPageId" = sp."_id"
                           AND d."deletedAt" IS NULL
                           AND d."isCnameVerified" = true
+                          AND (COALESCE(d."isSslProvisioned", false) = true
+                               OR COALESCE(d."isCustomCertificate", false) = true)
                         ORDER BY d."createdAt" ASC
                         LIMIT 1) AS "customDomain",
                       (SELECT COUNT(*)::bigint
@@ -438,12 +455,18 @@ impl PgPlatformStore {
         let sub_status: Option<String> = row
             .try_get("paymentProviderSubscriptionStatus")
             .map_err(failed)?;
+        let metered_sub_status: Option<String> = row
+            .try_get("paymentProviderMeteredSubscriptionStatus")
+            .map_err(failed)?;
         let is_free_plan = plan_name
             .as_deref()
             .is_some_and(|p| p.eq_ignore_ascii_case("Free"));
-        let is_subscription_unpaid = sub_status
-            .as_deref()
-            .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "unpaid" | "past_due"));
+        // A4-T3-10 (`ProjectService.ts:6468-6475`, `SubscriptionStatus.ts:44-63`):
+        // NULL / active / trialing / past_due are active; canceled / incomplete /
+        // incomplete_expired / unpaid / expired / paused are inactive across both
+        // regular and metered subscriptions.
+        let is_subscription_unpaid = !is_subscription_status_active(sub_status.as_deref())
+            || !is_subscription_status_active(metered_sub_status.as_deref());
         let custom_domain: Option<String> = row.try_get("customDomain").map_err(failed)?;
         let id_str = id_text(&row, "_id").map_err(failed)?;
         let status_page_url = match custom_domain {
@@ -495,6 +518,9 @@ impl PgPlatformStore {
                 .filter(|language| !language.is_empty()),
             enable_email_subscribers: row.try_get("enableEmailSubscribers").map_err(failed)?,
             enable_sms_subscribers: row.try_get("enableSmsSubscribers").map_err(failed)?,
+            enable_project_sms_notifications: row
+                .try_get("enableProjectSmsNotifications")
+                .map_err(failed)?,
             enable_slack_subscribers: row.try_get("enableSlackSubscribers").map_err(failed)?,
             enable_microsoft_teams_subscribers: row
                 .try_get("enableMicrosoftTeamsSubscribers")

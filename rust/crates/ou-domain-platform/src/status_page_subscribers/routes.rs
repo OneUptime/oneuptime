@@ -167,9 +167,11 @@ pub(crate) async fn subscribe(
             }
         }
         SubscriberContact::Phone(num) => {
-            if !policy.enable_sms_subscribers {
+            // A4-T3-09 (`StatusPageSubscriberService.ts:865-895`): enforce both page
+            // `enableSmsSubscribers` and project `enableSmsNotifications` with a visitor-safe refusal.
+            if !policy.enable_sms_subscribers || !policy.enable_project_sms_notifications {
                 return Err(PlatformError::BadData(
-                    "SMS subscribers are not enabled for this status page.".to_string(),
+                    "SMS subscribers not enabled for this status page.".to_string(),
                 ));
             }
             if !is_valid_phone(num) {
@@ -641,9 +643,11 @@ impl ou_model_hooks::StatusPageSubscriberMessages for NewSubscriberMessages {
     }
 }
 
-/// `POST /status-page/manage-subscription/{statusPageId}`: finds matching active
-/// subscribers (capped at 20) and emails/sends their manage-subscription link
-/// while returning a constant generic response to prevent contact enumeration.
+/// `POST /status-page/manage-subscription/{statusPageId}`: finds matching
+/// subscribers (1 for email/phone/webhook, up to 20 for Slack/Teams workspace name,
+/// oldest-first, including unsubscribed rows so visitors can re-subscribe) and sends
+/// their manage-subscription link while returning a constant generic response to
+/// prevent contact enumeration (`StatusPageAPI.ts:4525-4725`, `A4-T3-20`).
 pub(crate) async fn manage_subscription(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -652,29 +656,6 @@ pub(crate) async fn manage_subscription(
 ) -> Result<Json<Value>, PlatformError> {
     let body = unwrap_data_envelope(&raw_body);
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
-    let email = read_opt_str(body, "subscriberEmail");
-    let phone = read_opt_str(body, "subscriberPhone");
-    let slack_ws = read_opt_str(body, "slackWorkspaceName");
-    let teams_ws = read_opt_str(body, "microsoftTeamsWorkspaceName");
-    let webhook = read_opt_str(body, "subscriberWebhook");
-
-    if email.is_none()
-        && phone.is_none()
-        && slack_ws.is_none()
-        && teams_ws.is_none()
-        && webhook.is_none()
-    {
-        return Err(PlatformError::BadData(
-            "subscriberEmail is required.".to_string(),
-        ));
-    }
-    if let Some(ref addr) = email {
-        if !is_valid_email(addr) {
-            return Err(PlatformError::BadData(
-                "subscriberEmail is required.".to_string(),
-            ));
-        }
-    }
 
     let policy = state
         .store
@@ -697,35 +678,128 @@ pub(crate) async fn manage_subscription(
 
     assert_status_page_subscriber_page_open(&policy)?;
 
-    // Enforce per-channel enablement flags matching Node `StatusPageAPI.ts:4440-4505`.
-    if email.is_some() && !policy.enable_email_subscribers {
+    // Inspect raw values of the 5 identifier fields matching JS `.filter(Boolean)` (`StatusPageAPI.ts:4512-4545`).
+    let is_js_truthy = |v: &Value| -> bool {
+        match v {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0 && !x.is_nan()),
+            Value::String(s) => !s.is_empty(),
+            Value::Array(_) | Value::Object(_) => true,
+        }
+    };
+    let raw_fields: [(&str, Option<&Value>); 5] = [
+        ("subscriberEmail", body.get("subscriberEmail")),
+        ("subscriberPhone", body.get("subscriberPhone")),
+        ("slackWorkspaceName", body.get("slackWorkspaceName")),
+        (
+            "microsoftTeamsWorkspaceName",
+            body.get("microsoftTeamsWorkspaceName"),
+        ),
+        ("subscriberWebhook", body.get("subscriberWebhook")),
+    ];
+
+    // Enforce per-channel enablement flags before lookup (`StatusPageAPI.ts:4440-4510`).
+    if raw_fields[0].1.is_some_and(is_js_truthy) && !policy.enable_email_subscribers {
         return Err(PlatformError::BadData(
             "Email subscribers not enabled for this status page.".to_string(),
         ));
     }
-    if phone.is_some() && !policy.enable_sms_subscribers {
+    if raw_fields[1].1.is_some_and(is_js_truthy) && !policy.enable_sms_subscribers {
         return Err(PlatformError::BadData(
             "SMS subscribers are not enabled for this status page.".to_string(),
         ));
     }
-    if (slack_ws.is_some() || read_opt_str(body, "slackIncomingWebhookUrl").is_some())
+    if (raw_fields[2].1.is_some_and(is_js_truthy)
+        || body
+            .get("slackIncomingWebhookUrl")
+            .is_some_and(is_js_truthy))
         && !policy.enable_slack_subscribers
     {
         return Err(PlatformError::BadData(
             "Slack subscribers not enabled for this status page.".to_string(),
         ));
     }
-    if (teams_ws.is_some() || read_opt_str(body, "microsoftTeamsIncomingWebhookUrl").is_some())
+    if (raw_fields[3].1.is_some_and(is_js_truthy)
+        || body
+            .get("microsoftTeamsIncomingWebhookUrl")
+            .is_some_and(is_js_truthy))
         && !policy.enable_microsoft_teams_subscribers
     {
         return Err(PlatformError::BadData(
             "Microsoft Teams subscribers not enabled for this status page.".to_string(),
         ));
     }
-    if webhook.is_some() && !policy.enable_webhook_subscribers {
+    if raw_fields[4].1.is_some_and(is_js_truthy) && !policy.enable_webhook_subscribers {
         return Err(PlatformError::BadData(
             "Webhook subscribers not enabled for this status page.".to_string(),
         ));
+    }
+
+    let present_identifiers: Vec<(&str, &Value)> = raw_fields
+        .into_iter()
+        .filter_map(|(k, v)| v.filter(|val| is_js_truthy(val)).map(|val| (k, val)))
+        .collect();
+    if present_identifiers.is_empty() {
+        return Err(PlatformError::BadData(
+            "Email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL is required to manage your subscription."
+                .to_string(),
+        ));
+    }
+    if present_identifiers.len() > 1 {
+        return Err(PlatformError::BadData(
+            "Please provide only one of email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL."
+                .to_string(),
+        ));
+    }
+    let (ident_key, ident_val) = present_identifiers[0];
+    let Some(raw_ident_str) = ident_val.as_str() else {
+        return Err(PlatformError::BadData(
+            "Email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL must be text."
+                .to_string(),
+        ));
+    };
+    let trimmed_ident = raw_ident_str.trim().to_string();
+    if trimmed_ident.is_empty() {
+        return Err(PlatformError::BadData(
+            "Email, phone, Slack workspace name, Microsoft Teams workspace name or webhook URL is required to manage your subscription."
+                .to_string(),
+        ));
+    }
+
+    let mut email: Option<String> = None;
+    let mut phone: Option<String> = None;
+    let mut slack_ws: Option<String> = None;
+    let mut teams_ws: Option<String> = None;
+    let mut webhook: Option<String> = None;
+    match ident_key {
+        "subscriberEmail" => {
+            if !is_valid_email(&trimmed_ident) {
+                return Err(PlatformError::BadData("Invalid email address.".to_string()));
+            }
+            email = Some(trimmed_ident);
+        }
+        "subscriberPhone" => {
+            if !is_valid_phone(&trimmed_ident) {
+                return Err(PlatformError::BadData("Invalid phone number.".to_string()));
+            }
+            phone = Some(trimmed_ident);
+        }
+        "slackWorkspaceName" => {
+            slack_ws = Some(trimmed_ident);
+        }
+        "microsoftTeamsWorkspaceName" => {
+            teams_ws = Some(trimmed_ident);
+        }
+        "subscriberWebhook" => {
+            let parsed_url = reqwest::Url::parse(&trimmed_ident)
+                .map_err(|_| PlatformError::BadData("Invalid webhook URL.".to_string()))?;
+            if !matches!(parsed_url.scheme(), "http" | "https") {
+                return Err(PlatformError::BadData("Invalid webhook URL.".to_string()));
+            }
+            webhook = Some(trimmed_ident);
+        }
+        _ => {}
     }
 
     // Rate-limit BEFORE looking up subscriptions so rate limits never reveal
@@ -756,10 +830,22 @@ pub(crate) async fn manage_subscription(
     )
     .await?;
 
-    let subscribers = state.store.list_subscribers_full(&page.id).await?;
+    // Include unsubscribed rows (so visitors can manage/resubscribe), sort oldest-first,
+    // and cap to 1 for single-contact channels (email/phone/webhook) or 20 for Slack/Teams
+    // workspace names (`StatusPageAPI.ts:4706-4725`, `A4-T3-20`).
+    let mut subscribers = state.store.list_subscribers_full(&page.id).await?;
+    subscribers.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.record.id.cmp(&b.record.id))
+    });
+    let max_matches = if email.is_some() || phone.is_some() || webhook.is_some() {
+        1
+    } else {
+        MAX_SUBSCRIBERS_PER_MANAGE_REQUEST
+    };
     let matched: Vec<StatusPageSubscriberFull> = subscribers
         .into_iter()
-        .filter(|sub| !sub.record.is_unsubscribed)
         .filter(|sub| {
             if let Some(ref e) = email {
                 sub.record
@@ -784,7 +870,7 @@ pub(crate) async fn manage_subscription(
                 false
             }
         })
-        .take(MAX_SUBSCRIBERS_PER_MANAGE_REQUEST)
+        .take(max_matches)
         .collect();
 
     let base_url = resolve_status_page_base_url(&state, &policy, &page.id);

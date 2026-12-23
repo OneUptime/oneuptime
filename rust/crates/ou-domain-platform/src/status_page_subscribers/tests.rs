@@ -1476,8 +1476,8 @@ async fn pg_subscribers_full_lifecycle_and_routes_work_against_live_pg(
     let sub_id = Uuid::new_v4();
 
     sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
-           VALUES ($1, 1, 'Sub Test Project', $2, NOW(), NOW())"#,
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableSmsNotifications", "createdAt", "updatedAt")
+           VALUES ($1, 1, 'Sub Test Project', $2, true, NOW(), NOW())"#,
     )
     .bind(project_id)
     .bind(format!("sub-proj-{}", project_id.simple()))

@@ -20,7 +20,7 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     AttachmentHolder, AttachmentOwner, FormRecord, PlatformConfig, PlatformDomainState,
     PlatformStore, ScheduledMaintenanceRecord, StatusPageContent, StatusPageDomainRecord,
-    StatusPageRecord, StatusPageSubscriberRecord, StoredFile,
+    StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberRecord, StoredFile,
 };
 use ou_domain_platform::status_pages_forms::{
     escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
@@ -131,6 +131,20 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         embedded_form_ids: vec![form_id.clone()],
         assets,
         ..StatusPageRecord::default()
+    });
+    store.seed_status_page_master_page(StatusPageMasterPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Acme & Co <Status>".to_string(),
+        page_description: Some("Live status & updates".to_string()),
+        is_public_status_page: true,
+        enable_master_password: true,
+        has_master_password: true,
+        show_announcements_on_status_page: true,
+        show_scheduled_maintenance_events_on_status_page: true,
+        allow_subscribers_to_choose_resources: true,
+        has_enabled_sso: 1,
+        ..StatusPageMasterPageRecord::default()
     });
     store.seed_status_page_content(
         &page_id,
