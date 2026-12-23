@@ -508,6 +508,7 @@ async fn async_js_expression_heartbeat_agreement_and_received_at_in_memory_tails
             current_verdict: &StepVerdict::default(),
             assigned_probes: &[],
             now,
+            async_ctx: None,
         },
         None,
     )

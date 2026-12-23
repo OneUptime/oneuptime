@@ -360,7 +360,7 @@ pub fn normalize_snmp_oid(oid: &str) -> String {
     oid.trim().trim_start_matches('.').to_string()
 }
 
-pub(super) fn interface_matches_scope(iface: &Value, scope: Option<&str>) -> bool {
+pub(crate) fn interface_matches_scope(iface: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
@@ -393,13 +393,13 @@ pub(super) fn interface_is_down(iface: &Value) -> Option<bool> {
         .map(|s| !s.eq_ignore_ascii_case("up"))
 }
 
-pub(super) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
+pub(crate) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
     let row_index = row.get("index").and_then(Value::as_str).unwrap_or("");
-    if let Some(idx_scope) = wanted.strip_prefix("index:") {
-        return row_index == idx_scope.trim();
+    if wanted.len() >= 6 && wanted[..6].eq_ignore_ascii_case("index:") {
+        return row_index == wanted[6..].trim();
     }
     let row_label = row.get("label").and_then(Value::as_str).unwrap_or("");
     row_label.eq_ignore_ascii_case(wanted) || row_index.eq_ignore_ascii_case(wanted)

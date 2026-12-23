@@ -23,8 +23,8 @@
 pub mod types;
 
 use self::types::{
-    extra_check_on, find_disk_metric, is_metric_backed_monitor_type, monitor_type,
-    to_agent_disk_path,
+    extra_check_on, find_disk_metric, interface_matches_scope, is_metric_backed_monitor_type,
+    monitor_type, normalize_snmp_oid, snmp_table_row_matches, to_agent_disk_path,
 };
 use crate::active_hours::is_criteria_active;
 use crate::evaluation_summary::{
@@ -1440,6 +1440,7 @@ mod async_eval;
 mod per_series;
 
 use async_eval::*;
+pub(crate) use async_eval::judge_step_async_read_only;
 pub use async_eval::{judge_step_async, AsyncJudgeContext};
 use per_series::*;
 
