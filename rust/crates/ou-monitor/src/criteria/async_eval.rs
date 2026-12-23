@@ -294,16 +294,16 @@ fn resolve_over_time_extra_attrs(
 
             let resolved_row_index = if let Some(idx) = explicit_row_index {
                 idx.to_string()
-            } else if let Some(scope) = row_scope {
+            } else {
+                let scope = row_scope?;
                 if scope.len() >= 6 && scope[..6].eq_ignore_ascii_case("index:") {
                     let stripped = scope[6..].trim();
                     if stripped.is_empty() {
                         return None;
                     }
                     stripped.to_string()
-                } else if let Some(rows) =
-                    snapshot.and_then(|s| s.get("rows").and_then(Value::as_array))
-                {
+                } else {
+                    let rows = snapshot.and_then(|s| s.get("rows").and_then(Value::as_array))?;
                     let matches: Vec<&Value> = rows
                         .iter()
                         .filter(|r| snmp_table_row_matches(r, Some(scope)))
@@ -317,11 +317,7 @@ fn resolve_over_time_extra_attrs(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())?
                         .to_string()
-                } else {
-                    return None;
                 }
-            } else {
-                return None;
             };
 
             Some(vec![

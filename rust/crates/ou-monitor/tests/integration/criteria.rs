@@ -895,10 +895,12 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
     Ok(())
 }
 
+type RecordedExtraAttrs = Vec<(String, Vec<(String, String)>)>;
+
 #[derive(Debug, Default)]
 struct RecordingSeriesReader {
     samples: Vec<SeriesSample>,
-    recorded_extra_attrs: parking_lot::Mutex<Vec<(String, Vec<(String, String)>)>>,
+    recorded_extra_attrs: parking_lot::Mutex<RecordedExtraAttrs>,
     match_history_writes: parking_lot::Mutex<usize>,
 }
 

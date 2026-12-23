@@ -897,22 +897,22 @@ fn assert_xml_is_safe_to_parse(body: &str) -> Result<(), ParsePayloadError> {
         let tag_start = cursor + rel_start;
         let rest = &body[tag_start..];
 
-        if rest.starts_with("<!--") {
-            cursor = match rest[4..].find("-->") {
+        if let Some(after) = rest.strip_prefix("<!--") {
+            cursor = match after.find("-->") {
                 Some(end) => tag_start + 4 + end + 3,
                 None => bytes.len(),
             };
             continue;
         }
-        if rest.starts_with("<![CDATA[") {
-            cursor = match rest[9..].find("]]>") {
+        if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            cursor = match after.find("]]>") {
                 Some(end) => tag_start + 9 + end + 3,
                 None => bytes.len(),
             };
             continue;
         }
-        if rest.starts_with("<?") {
-            cursor = match rest[2..].find("?>") {
+        if let Some(after) = rest.strip_prefix("<?") {
+            cursor = match after.find("?>") {
                 Some(end) => tag_start + 2 + end + 2,
                 None => bytes.len(),
             };
