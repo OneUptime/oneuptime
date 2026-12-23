@@ -13,14 +13,15 @@ use std::collections::{HashMap, HashSet};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, PgService};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auto_remediation::resource_type::AiResourceType;
 use crate::auto_remediation::suggestion::Subject;
 use crate::auto_remediation::target_access::{
-    get_cluster_statuses_for_subject, get_resource_statuses_for_subject, get_status_for_cluster,
-    get_status_for_resource, ClusterAiAccessStatus, ResourceAiAccessStatus,
+    get_cloud_accounts_of_resources, get_cluster_statuses_for_subject,
+    get_resource_statuses_for_subject, get_status_for_cluster, get_status_for_resource,
+    ClusterAiAccessStatus, ResourceAiAccessStatus,
 };
 use crate::toolbox::ai_resource_type_table;
 
@@ -260,14 +261,7 @@ async fn cloud_resource_page_statuses(
     pinned.tenant_id = Some(project_id.to_string());
     pinned.is_multi_tenant_request = false;
     let mut select = Map::new();
-    for col in [
-        "_id",
-        "name",
-        "providerResourceId",
-        "awsAccountId",
-        "azureSubscriptionId",
-        "googleCloudProjectId",
-    ] {
+    for col in ["_id", "name", "providerResourceId"] {
         select.insert(col.to_string(), Value::Bool(true));
     }
     let mut query = Map::new();
@@ -300,32 +294,16 @@ async fn cloud_resource_page_statuses(
         .unwrap_or(&provider_resource_id)
         .to_string();
 
-    // Also look up account columns directly in PG if PgService omitted nullable FK columns.
-    let acct_row = sqlx::query(
-        r#"SELECT "awsAccountId", "azureSubscriptionId", "googleCloudProjectId"
-           FROM "CloudResource"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(cloud_resource_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
+    let accounts = get_cloud_accounts_of_resources(pool, project_id, &[cloud_resource_id])
+        .await
+        .unwrap_or_default();
     let mut resources = Vec::new();
-    if let Some(acct_row) = acct_row {
-        for (col, rt) in [
-            ("awsAccountId", AiResourceType::AwsAccount),
-            ("azureSubscriptionId", AiResourceType::AzureSubscription),
-            ("googleCloudProjectId", AiResourceType::GoogleCloudProject),
-        ] {
-            if let Ok(Some(account_id)) = acct_row.try_get::<Option<Uuid>, _>(col) {
-                if let Ok(Some(status)) =
-                    get_status_for_resource(pool, project_id, rt, account_id, None).await
-                {
-                    resources.push(status);
-                }
+    for (rt, ids) in accounts {
+        for account_id in ids {
+            if let Ok(Some(status)) =
+                get_status_for_resource(pool, project_id, rt, account_id, None).await
+            {
+                resources.push(status);
             }
         }
     }
@@ -484,6 +462,10 @@ pub(crate) async fn resolve_page_infrastructure(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission};
+
     use super::*;
     use crate::auto_remediation::target_access::{AiAccessGap, GapBlocks, TargetRemediationMode};
 
@@ -558,13 +540,43 @@ mod tests {
             is_investigation_ready: false,
             is_remediation_ready: false,
         };
+        let ready_host = ResourceAiAccessStatus {
+            resource_type: AiResourceType::Host,
+            resource_id: Uuid::from_u128(3),
+            resource_name: "app-node-1".to_string(),
+            agent: None,
+            is_ai_investigation_enabled: true,
+            ai_remediation_mode: TargetRemediationMode::Disabled,
+            ai_command_allowlist: Vec::new(),
+            gaps: Vec::new(),
+            is_investigation_ready: true,
+            is_remediation_ready: false,
+        };
+        let offline_host = ResourceAiAccessStatus {
+            resource_type: AiResourceType::DockerHost,
+            resource_id: Uuid::from_u128(4),
+            resource_name: "docker-node-2".to_string(),
+            agent: None,
+            is_ai_investigation_enabled: true,
+            ai_remediation_mode: TargetRemediationMode::Disabled,
+            ai_command_allowlist: Vec::new(),
+            gaps: vec![AiAccessGap {
+                code: "agent_offline",
+                title: "Docker host agent is disconnected".to_string(),
+                description: "Offline".to_string(),
+                next_step: "Reconnect".to_string(),
+                blocks: GapBlocks::Both,
+            }],
+            is_investigation_ready: false,
+            is_remediation_ready: false,
+        };
         let cloud = PageCloudResource {
             name: "payments-db".to_string(),
             provider_resource_id: "arn:aws:rds:us-east-1:123:db:payments".to_string(),
         };
         let rendered = build_page_infrastructure_instructions(
             &[ready_cluster, offline_cluster],
-            &[],
+            &[ready_host, offline_host],
             Some(&cloud),
             true,
         )
@@ -572,11 +584,268 @@ mod tests {
         assert!(rendered.contains(PAGE_INFRASTRUCTURE_SECTION_HEADING));
         assert!(rendered.contains("prod-eks"));
         assert!(rendered.contains("run_kubectl"));
+        assert!(rendered.contains("app-node-1 (Host)"));
+        assert!(rendered.contains("run_infrastructure_command"));
         assert!(rendered.contains("payments-db"));
         assert!(rendered.contains(WITHOUT_ACCESS_SECTION_HEADING));
         assert!(rendered.contains("staging-eks"));
         assert!(rendered.contains("Kubernetes AI agent is disconnected"));
+        assert!(rendered.contains("DockerHost \"docker-node-2\""));
         assert!(rendered.contains(INFRASTRUCTURE_OUT_OF_VIEW_SECTION));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolve_page_infrastructure_covers_host_cloud_resource_alert_and_fallbacks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let owner_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+               VALUES ($1, 1, 'Infra Page Proj', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("infra-page-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, $2, 'Owner', $3)"#,
+        )
+        .bind(owner_id)
+        .bind(format!("owner-{}@example.test", owner_id.simple()))
+        .bind(format!("owner-{}", owner_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "isGlobalLlm")
+               VALUES ($1, 1, $2, 'OpenAI', 'openai', 'OpenAI', FALSE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let host_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "aiRemediationMode", "isAiInvestigationEnabled")
+               VALUES ($1, 1, $2, 'prod-host-1', 'prod-host-1', 'prod-host-1', 'Disabled', TRUE)"#,
+        )
+        .bind(host_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ResourceAiAgent" ("_id", "version", "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", "posture")
+               VALUES ($1, 1, $2, 'Host', $3, 'prod-host-1', 'connected', NOW(), '{"reachable":true,"allowWrites":false}'::jsonb)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(host_id)
+        .execute(&pool)
+        .await?;
+
+        let aws_id = Uuid::new_v4();
+        let cr_id = Uuid::new_v4();
+        let cr_no_acct = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
+               VALUES ($1, 1, $2, 'AWS Prod', 'AWS', '999888777666', 'Production', 'Disabled', TRUE, TRUE)"#,
+        )
+        .bind(aws_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ResourceAiAgent" ("_id", "version", "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", "posture")
+               VALUES ($1, 1, $2, 'AwsAccount', $3, '999888777666', 'connected', NOW(), '{"reachable":true,"allowWrites":false}'::jsonb)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(aws_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "resourceIdentifier", "providerResourceId", "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudRegion", "cloudResourceType")
+               VALUES ($1, 1, $2, 'checkout-ecs', 'checkout-ecs', 'arn:aws:ecs:us-east-1:999888777666:service/checkout', 'arn:aws:ecs:us-east-1:999888777666:service/checkout', 'resource', 'AWS', '999888777666', 'us-east-1', 'ecs-service')"#,
+        )
+        .bind(cr_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "resourceIdentifier", "providerResourceId", "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudRegion", "cloudResourceType")
+               VALUES ($1, 1, $2, 'orphan-ecs', 'orphan-ecs', 'arn:orphan', '', 'resource', 'AWS', '000000000000', 'us-east-1', 'ecs-service')"#,
+        )
+        .bind(cr_no_acct)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let alert_state_id = Uuid::new_v4();
+        let alert_sev_id = Uuid::new_v4();
+        let alert_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState")
+               VALUES ($1, 1, $2, 'Triggered', '#dc2626', 1, TRUE)"#,
+        )
+        .bind(alert_state_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Critical', 'crit', '#dc2626', 1)"#,
+        )
+        .bind(alert_sev_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId")
+               VALUES ($1, 1, $2, 'High CPU', $3, $4)"#,
+        )
+        .bind(alert_id)
+        .bind(project_id)
+        .bind(alert_state_id)
+        .bind(alert_sev_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "AlertHost" ("alertId", "hostId") VALUES ($1, $2)"#)
+            .bind(alert_id)
+            .bind(host_id)
+            .execute(&pool)
+            .await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let mut owner_props =
+            InteractionProps::for_user(owner_id.to_string(), Some(project_id.to_string()));
+        owner_props.user_tenant_access_permission.insert(
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let no_access_props =
+            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project_id.to_string()));
+
+        let mk_ctx = |kind: &str, entity_id: Option<String>, rt: Option<&str>| PageContext {
+            kind: kind.to_string(),
+            entity_id,
+            entity_title: None,
+            resource_type: rt.map(str::to_string),
+            subresource: None,
+            page: None,
+        };
+
+        // 1. Host resource page -> ready infrastructure access.
+        let host_access = resolve_page_infrastructure(
+            &pool,
+            &service,
+            project_id,
+            &owner_props,
+            &mk_ctx("Resource", Some(host_id.to_string()), Some("Host")),
+        )
+        .await;
+        assert!(host_access.has_infrastructure_access);
+        assert!(!host_access.has_cluster_access);
+        assert!(host_access
+            .instructions
+            .as_deref()
+            .unwrap_or("")
+            .contains("prod-host-1"));
+
+        // 2. CloudResource page -> resolves AwsAccount and includes cloud resource note.
+        let cr_access = resolve_page_infrastructure(
+            &pool,
+            &service,
+            project_id,
+            &owner_props,
+            &mk_ctx("Resource", Some(cr_id.to_string()), Some("CloudResource")),
+        )
+        .await;
+        assert!(cr_access.has_infrastructure_access);
+        assert!(cr_access
+            .instructions
+            .as_deref()
+            .unwrap_or("")
+            .contains("checkout-ecs"));
+
+        // 3. CloudResource without providerResourceId or unreadable -> default empty access.
+        let cr_empty = resolve_page_infrastructure(
+            &pool,
+            &service,
+            project_id,
+            &owner_props,
+            &mk_ctx(
+                "Resource",
+                Some(cr_no_acct.to_string()),
+                Some("CloudResource"),
+            ),
+        )
+        .await;
+        assert!(!cr_empty.has_infrastructure_access);
+        let cr_denied = resolve_page_infrastructure(
+            &pool,
+            &service,
+            project_id,
+            &no_access_props,
+            &mk_ctx("Resource", Some(cr_id.to_string()), Some("CloudResource")),
+        )
+        .await;
+        assert!(!cr_denied.has_infrastructure_access);
+
+        // 4. Alert page -> readable sees linked Host; unreadable gets empty default.
+        let alert_access = resolve_page_infrastructure(
+            &pool,
+            &service,
+            project_id,
+            &owner_props,
+            &mk_ctx("Alert", Some(alert_id.to_string()), None),
+        )
+        .await;
+        assert!(alert_access.has_infrastructure_access);
+        let alert_denied = resolve_page_infrastructure(
+            &pool,
+            &service,
+            project_id,
+            &no_access_props,
+            &mk_ctx("Alert", Some(alert_id.to_string()), None),
+        )
+        .await;
+        assert!(!alert_denied.has_infrastructure_access);
+
+        // 5. Edge cases: unknown resourceType, None resourceType, non-entity kind, missing entityId.
+        for ctx in [
+            mk_ctx("Resource", Some(host_id.to_string()), Some("StorageArray")),
+            mk_ctx("Resource", Some(host_id.to_string()), None),
+            mk_ctx("Home", Some(host_id.to_string()), None),
+            mk_ctx("Resource", None, Some("Host")),
+        ] {
+            let empty =
+                resolve_page_infrastructure(&pool, &service, project_id, &owner_props, &ctx).await;
+            assert!(!empty.has_cluster_access && !empty.has_infrastructure_access);
+            assert!(empty.instructions.is_none());
+        }
+        assert!(
+            viewer_readable_ids(&service, project_id, &owner_props, "Host", &[])
+                .await
+                .is_empty()
+        );
+        assert!(viewer_readable_ids(
+            &service,
+            project_id,
+            &owner_props,
+            "NoSuchTable",
+            &[host_id]
+        )
+        .await
+        .is_empty());
         Ok(())
     }
 }

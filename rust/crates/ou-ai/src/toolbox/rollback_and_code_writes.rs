@@ -856,3 +856,87 @@ impl PgClickHouseToolExecutor {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ch_timestamp_and_recorded_change_handle_formats_and_invalid_inputs() {
+        assert!(parse_ch_timestamp("").is_none());
+        assert!(parse_ch_timestamp("not-a-date").is_none());
+        assert!(parse_ch_timestamp("2026-01-15T10:20:30Z").is_some());
+        assert!(parse_ch_timestamp("2026-01-15 10:20:30.123").is_some());
+        assert!(parse_ch_timestamp("2026-01-15 10:20:30").is_some());
+        assert!(parse_ch_timestamp("2026-01-15T10:20:30").is_some());
+
+        let svc_id = Uuid::new_v4();
+        let valid = json!({
+            "_id": "chg-1",
+            "time": "2026-01-15 10:20:30.500",
+            "eventType": "deploy",
+            "title": "Deploy v2",
+            "primaryEntityId": svc_id.to_string(),
+            "attributes": { "k8s.deployment.name": "api" }
+        });
+        let parsed = parse_recorded_change(&valid);
+        assert!(parsed.is_some());
+        assert!(parse_recorded_change(&json!({ "_id": "chg-2", "time": "bad" })).is_none());
+    }
+
+    #[test]
+    fn parse_file_changes_and_branch_validation_enforce_limits_and_safety() {
+        assert!(parse_file_changes(&json!({})).is_err());
+        assert!(parse_file_changes(&json!({ "changes": [] })).is_err());
+        let too_many: Vec<Value> = (0..=MAX_FILES_PER_COMMIT)
+            .map(|i| json!({ "filePath": format!("f{i}.ts"), "content": "x" }))
+            .collect();
+        assert!(parse_file_changes(&json!({ "changes": too_many })).is_err());
+        assert!(parse_file_changes(&json!({ "changes": ["not-obj"] })).is_err());
+        assert!(
+            parse_file_changes(&json!({ "changes": [{ "filePath": "  ", "content": "x" }] }))
+                .is_err()
+        );
+        assert!(parse_file_changes(&json!({ "changes": [{ "filePath": "a.ts" }] })).is_err());
+        let huge = "a".repeat(MAX_FILE_BYTES + 1);
+        assert!(parse_file_changes(
+            &json!({ "changes": [{ "filePath": "a.ts", "content": huge }] })
+        )
+        .is_err());
+        assert!(parse_file_changes(&json!({
+            "changes": [{ "filePath": "../escape.ts", "content": "x" }]
+        }))
+        .is_err());
+        assert!(parse_file_changes(&json!({
+            "changes": [
+                { "filePath": "/src/a.ts", "content": "1" },
+                { "filePath": "src/a.ts", "content": "2" }
+            ]
+        }))
+        .is_err());
+        let ok = parse_file_changes(&json!({
+            "changes": [{ "filePath": "/src/ok.ts", "content": "export const ok = 1;\n" }]
+        }));
+        assert!(ok.is_ok());
+
+        for bad in [
+            "",
+            "a..b",
+            "has space",
+            "-flag",
+            "dir/",
+            "foo.lock",
+            "HEAD",
+            "main",
+            "master",
+            "develop",
+        ] {
+            assert!(
+                validate_non_protected_branch(bad, "develop").is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        assert!(validate_non_protected_branch("fix/incident-123", "main").is_ok());
+        assert_eq!(truncate_column_chars("abcdef", 3), "abc");
+    }
+}

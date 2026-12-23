@@ -1030,8 +1030,16 @@ pub(crate) async fn record_seen_for_tool_result(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::Arc;
+
+    use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
+    use ou_db_pg::{
+        InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+        UserTenantAccessPermission,
+    };
     use ou_workflow::builder::{build_graph_from_draft, read_workflow_draft};
+
+    use super::*;
 
     #[test]
     fn merge_graph_with_existing_preserves_secrets_omitted_args_and_positions() {
@@ -1236,6 +1244,344 @@ mod tests {
         assert!(
             check_code_files_unseen(&earlier, repo_id, "main", &["src/a.ts".to_string()]).is_some()
         );
+
+        // Left-out result records and invalid branch/path also require approval.
+        let mut left_out = merged;
+        left_out[0].from_left_out_result = Some(true);
+        assert!(
+            check_code_files_unseen(&left_out, repo_id, "main", &["src/a.ts".to_string()])
+                .is_some()
+        );
+        assert!(check_code_files_unseen(
+            &left_out,
+            repo_id,
+            "bad:branch",
+            &["src/a.ts".to_string()]
+        )
+        .is_some());
+        assert!(code_file_record_id(repo_id, "refs/heads/main", "/a/b.rs").is_some());
+        assert!(code_file_record_id(repo_id, "", "a.rs").is_none());
+        assert!(code_file_record_id(repo_id, "main", "   ").is_none());
+        assert!(covers_all_lines(&LinesShown {
+            line_count: 0,
+            ranges: Vec::new(),
+        }));
+        assert!(!covers_all_lines(&LinesShown {
+            line_count: 10,
+            ranges: vec![
+                LineRange { first: 1, last: 3 },
+                LineRange { first: 6, last: 10 }
+            ],
+        }));
+
+        // Empty workflow graph has nothing unseen; extract_records_seen_from_citations handles both
+        // single objects and arrays; merge_graph_with_existing handles None existing graph + new steps.
+        assert!(check_workflow_unseen_changes(&[], wid, 1, None).is_none());
+        let seen_same = workflow_record_seen(wid, 1, Some(&graph_v1));
+        assert!(check_workflow_unseen_changes(
+            std::slice::from_ref(&seen_same),
+            wid,
+            2,
+            Some(&graph_v1)
+        )
+        .is_none());
+        let cits = vec![
+            json!({ "id": "C1", "recordSeen": seen_same }),
+            json!({ "id": "C2", "recordSeen": [left_out[0]] }),
+            json!({ "id": "C3" }),
+        ];
+        assert_eq!(extract_records_seen_from_citations(&cits).len(), 2);
+
+        let no_existing_args = json!({
+            "steps": [
+                { "id": "start", "componentId": "manual" },
+                {
+                    "id": "n1",
+                    "componentId": "log",
+                    "arguments": { "value": "[hidden]", "extra": { "nested": [1, "[redacted-ip]"] } }
+                }
+            ],
+            "connections": [{ "from": "start", "to": "n1", "fromOutput": "success" }]
+        });
+        let draft_no_ex = read_workflow_draft(no_existing_args.as_object().unwrap_or(&Map::new()));
+        let mut idx = 0usize;
+        let mut next_id = || {
+            idx += 1;
+            format!("id-{idx}")
+        };
+        let raw_no_ex = build_graph_from_draft(&draft_no_ex, &mut next_id);
+        let stripped = merge_graph_with_existing(raw_no_ex, &draft_no_ex, None);
+        assert!(stripped["nodes"][1]["data"]["arguments"]
+            .get("value")
+            .is_none());
+        assert!(is_read_back_hidden(
+            &json!({ "k": "a [redacted-secret] b" })
+        ));
+
+        // Brand-new step + PlaceholderNode in existing graph + workflow_graph_parts edge cases.
+        let placeholder_graph = json!({
+            "nodes": [
+                { "id": "ph", "data": { "id": "ph", "nodeType": "PlaceholderNode" } },
+                { "id": "bad", "data": { "id": "" } }
+            ],
+            "edges": [
+                { "id": "e1", "source": "n1", "target": "n2" }
+            ]
+        });
+        assert!(workflow_graph_parts(Some(&placeholder_graph)).is_empty());
+        let raw_with_new = build_graph_from_draft(&draft_no_ex, &mut next_id);
+        let merged_new =
+            merge_graph_with_existing(raw_with_new, &draft_no_ex, Some(&placeholder_graph));
+        assert_eq!(merged_new["nodes"].as_array().map(Vec::len), Some(2));
+        assert!(canonical_json(&json!({"b": [2, 1], "a": true})).starts_with("{\"a\":true"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prepare_and_record_seen_cover_workflows_and_code_tools_live_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+               VALUES ($1, 1, 'Seen Proj', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("seen-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, $2, 'User', $3)"#,
+        )
+        .bind(user_id)
+        .bind(format!("u-{}@example.test", user_id.simple()))
+        .bind(format!("u-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let wf_id = Uuid::new_v4();
+        let wf2_id = Uuid::new_v4();
+        let graph = json!({
+            "nodes": [{
+                "id": "n1",
+                "data": { "id": "start", "metadataId": "manual", "arguments": {} }
+            }],
+            "edges": []
+        });
+        for (id, slug) in [(wf_id, "wf-1"), (wf2_id, "wf-2")] {
+            sqlx::query(
+                r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled", "graph", "graphRevision")
+                   VALUES ($1, 1, $2, $3, $3, TRUE, $4, 1)"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(slug)
+            .bind(&graph)
+            .execute(&pool)
+            .await?;
+        }
+
+        let repo_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName")
+               VALUES ($1, 1, $2, 'API', 'api', 'acme', 'api', 'GitHub', 'main')"#,
+        )
+        .bind(repo_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mut props =
+            InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+        props.user_tenant_access_permission.insert(
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let ctx = SetupActionContext {
+            project_id,
+            props,
+            service,
+            pool: pool.clone(),
+            language: Some("en"),
+            planned: Vec::new(),
+            billing_enabled: false,
+            products: None,
+            public_origin: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            is_outside_chat: false,
+            run_feed: OnCallRunFeedRelay::default(),
+            code_tasks: None,
+        };
+
+        // 1. query_workflows without includeSteps -> None; with includeSteps (list) -> array of 2.
+        assert!(
+            record_seen_for_tool_result("query_workflows", &Map::new(), "{}", Some(&ctx))
+                .await
+                .is_none()
+        );
+        let list_args = json!({ "includeSteps": true })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let list_seen =
+            record_seen_for_tool_result("query_workflows", &list_args, "{}", Some(&ctx))
+                .await
+                .ok_or("expected list recordSeen")?;
+        assert_eq!(list_seen.as_array().map(Vec::len), Some(2));
+
+        // 2. create_workflow extracts workflowId from result_text.
+        let created_seen = record_seen_for_tool_result(
+            "create_workflow",
+            &Map::new(),
+            &json!({ "workflowId": wf_id.to_string() }).to_string(),
+            Some(&ctx),
+        )
+        .await
+        .ok_or("expected create_workflow recordSeen")?;
+        assert_eq!(created_seen["recordId"], json!(wf_id.to_string()));
+
+        // 3. read_code_file auto-resolves single repository and captures lines_shown.
+        let read_args = json!({ "filePath": "src/lib.rs", "branchName": "feat/x" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let read_seen_val = record_seen_for_tool_result(
+            "read_code_file",
+            &read_args,
+            "file: src/lib.rs\nrepository: acme/api@feat/x\nshowing lines 1-20 of 20\n\n1: fn a() {}",
+            Some(&ctx),
+        )
+        .await
+        .ok_or("expected read_code_file recordSeen")?;
+        let read_seen: RecordSeen = serde_json::from_value(read_seen_val)?;
+
+        // 4. commit_code_to_branch: clean when seen whole on branch, forced-ask when unseen!
+        let mut commit_args = json!({
+            "branchName": "feat/x",
+            "changes": [{ "filePath": "src/lib.rs", "content": "fn b() {}" }]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let (force_seen, _) = prepare_record_seen_guard(
+            "commit_code_to_branch",
+            &mut commit_args,
+            &ctx,
+            &[read_seen],
+        )
+        .await;
+        assert!(!force_seen);
+        let (force_unseen, _) =
+            prepare_record_seen_guard("commit_code_to_branch", &mut commit_args, &ctx, &[]).await;
+        assert!(force_unseen);
+
+        // 5. record_seen_for_tool_result for commit_code_to_branch & open_code_pull_request.
+        let commit_seen =
+            record_seen_for_tool_result("commit_code_to_branch", &commit_args, "{}", Some(&ctx))
+                .await
+                .ok_or("expected commit recordSeen")?;
+        assert_eq!(commit_seen.as_array().map(Vec::len), Some(1));
+        let pr_seen = record_seen_for_tool_result(
+            "open_code_pull_request",
+            &commit_args,
+            &json!({ "branchName": "oneuptime-ai/fix-1" }).to_string(),
+            Some(&ctx),
+        )
+        .await
+        .ok_or("expected PR recordSeen")?;
+        assert_eq!(pr_seen.as_array().map(Vec::len), Some(1));
+
+        // 6. Edge cases: update_workflow without steps / invalid id / unknown tool / multi-repo unresolved.
+        let mut no_steps = json!({ "workflowId": wf_id.to_string(), "name": "Renamed" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            prepare_record_seen_guard("update_workflow", &mut no_steps, &ctx, &[]).await,
+            (false, None)
+        );
+        let mut bad_wf = json!({ "workflowId": "not-a-uuid", "steps": [] })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            prepare_record_seen_guard("update_workflow", &mut bad_wf, &ctx, &[]).await,
+            (false, None)
+        );
+        let mut empty_changes = Map::new();
+        assert_eq!(
+            prepare_record_seen_guard("open_code_pull_request", &mut empty_changes, &ctx, &[])
+                .await,
+            (false, None)
+        );
+        assert_eq!(
+            prepare_record_seen_guard("unknown_tool", &mut empty_changes, &ctx, &[]).await,
+            (false, None)
+        );
+        assert!(
+            record_seen_for_tool_result("unknown_tool", &Map::new(), "", Some(&ctx))
+                .await
+                .is_none()
+        );
+
+        // Add a second repo so auto-resolution without repositoryId fails closed to force_ask.
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName")
+               VALUES ($1, 1, $2, 'Web', 'web', 'acme', 'web', 'GitHub', 'main')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let (force_ambig, _) =
+            prepare_record_seen_guard("open_code_pull_request", &mut commit_args, &ctx, &[]).await;
+        assert!(force_ambig);
+        assert!(
+            record_seen_for_tool_result("open_code_pull_request", &Map::new(), "{}", None)
+                .await
+                .is_none()
+        );
+        let mut with_repo_id = json!({
+            "repositoryId": repo_id.to_string(),
+            "changes": [{ "filePath": "src/lib.rs", "content": "fn c() {}" }]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let (force_with_id, _) =
+            prepare_record_seen_guard("open_code_pull_request", &mut with_repo_id, &ctx, &[]).await;
+        assert!(force_with_id);
+        let single_wf = record_seen_for_tool_result(
+            "query_workflows",
+            json!({ "workflowId": wf_id.to_string() })
+                .as_object()
+                .unwrap_or(&Map::new()),
+            "{}",
+            Some(&ctx),
+        )
+        .await
+        .ok_or("expected single workflow recordSeen")?;
+        assert_eq!(single_wf["recordId"], json!(wf_id.to_string()));
+        assert!(record_seen_for_tool_result(
+            "query_workflows",
+            json!({ "workflowId": Uuid::new_v4().to_string() })
+                .as_object()
+                .unwrap_or(&Map::new()),
+            "{}",
+            Some(&ctx),
+        )
+        .await
+        .is_none());
+
         Ok(())
     }
 }

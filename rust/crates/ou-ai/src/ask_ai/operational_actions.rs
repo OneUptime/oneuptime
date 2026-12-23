@@ -175,7 +175,14 @@ fn extract_scrub_attribute_key(location: &str) -> Option<&str> {
     if trimmed.is_empty() {
         return None;
     }
-    for prefix in ["attributes.", "resourceAttributes.", "resource.", "events."] {
+    for prefix in [
+        "attributes.",
+        "logAttributes.",
+        "spanAttributes.",
+        "resourceAttributes.",
+        "resource.",
+        "events.",
+    ] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             let key = rest.trim();
             return (!key.is_empty()).then_some(key);
@@ -1036,6 +1043,13 @@ mod extra_tests;
 
 #[cfg(test)]
 mod tests {
+    use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
+    use ou_db_pg::{
+        InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+        UserTenantAccessPermission,
+    };
+    use uuid::Uuid;
+
     use super::*;
     use crate::setup_actions::ACTIONS;
     use crate::toolbox::ALL_AI_WRITE_TOOL_NAMES;
@@ -1129,5 +1143,204 @@ mod tests {
                 "save_data_security_rule schema missing {key}"
             );
         }
+    }
+
+    #[test]
+    fn extract_scrub_attribute_key_handles_all_telemetry_locations() {
+        assert_eq!(
+            extract_scrub_attribute_key("logAttributes.user.email"),
+            Some("user.email")
+        );
+        assert_eq!(
+            extract_scrub_attribute_key("spanAttributes.http.route"),
+            Some("http.route")
+        );
+        assert_eq!(
+            extract_scrub_attribute_key("resourceAttributes.service.name"),
+            Some("service.name")
+        );
+        assert_eq!(extract_scrub_attribute_key("body"), Some("body"));
+        assert_eq!(extract_scrub_attribute_key("name"), Some("name"));
+        assert_eq!(extract_scrub_attribute_key("   "), None);
+    }
+
+    #[tokio::test]
+    async fn scrub_finding_asks_in_every_mode_covers_dashboard_saved_view_rule_slo_and_traces(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+               VALUES ($1, 1, 'Scrub Cov', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("scrub-cov-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, $2, 'Owner', $3)"#,
+        )
+        .bind(user_id)
+        .bind(format!("s-{}@example.test", user_id.simple()))
+        .bind(format!("s-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mut props =
+            InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+        props.user_tenant_access_permission.insert(
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let ctx = SetupActionContext {
+            project_id,
+            props,
+            service,
+            pool: pool.clone(),
+            language: Some("en"),
+            planned: Vec::new(),
+            billing_enabled: false,
+            products: None,
+            public_origin: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            is_outside_chat: false,
+            run_feed: OnCallRunFeedRelay::default(),
+            code_tasks: None,
+        };
+
+        // Missing or unknown finding -> fail closed to true.
+        assert!(scrub_finding_asks_in_every_mode(&Map::new(), &ctx).await);
+        let mut unknown = Map::new();
+        unknown.insert(
+            "dataStoreFindingId".to_string(),
+            json!(Uuid::new_v4().to_string()),
+        );
+        assert!(scrub_finding_asks_in_every_mode(&unknown, &ctx).await);
+
+        let logs_store = Uuid::new_v4();
+        let traces_store = Uuid::new_v4();
+        for (sid, name, kind) in [
+            (logs_store, "Logs Store", "Logs"),
+            (traces_store, "Traces Store", "Traces"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "kind", "storeKey")
+                   VALUES ($1, 1, $2, $3, $4, $3)"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(name)
+            .bind(kind)
+            .execute(&pool)
+            .await?;
+        }
+
+        let log_finding = Uuid::new_v4();
+        let trace_body_finding = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DataStoreFinding" (
+                   "_id", "version", "projectId", "dataStoreId", "findingKey",
+                   "dataTypeId", "location", "confidence", "isScrubbed"
+               )
+               VALUES ($1, 1, $2, $3, 'fk-log', 'custom-id', 'logAttributes.custom.field', 0.9, FALSE),
+                      ($4, 1, $2, $5, 'fk-trace-body', 'custom-id', 'body', 0.9, FALSE)"#,
+        )
+        .bind(log_finding)
+        .bind(project_id)
+        .bind(logs_store)
+        .bind(trace_body_finding)
+        .bind(traces_store)
+        .execute(&pool)
+        .await?;
+
+        let args_for = |id: Uuid| {
+            let mut m = Map::new();
+            m.insert("dataStoreFindingId".to_string(), json!(id.to_string()));
+            m
+        };
+
+        // Clean Logs attribute and clean Traces body (no readers) -> false.
+        assert!(!scrub_finding_asks_in_every_mode(&args_for(log_finding), &ctx).await);
+        assert!(!scrub_finding_asks_in_every_mode(&args_for(trace_body_finding), &ctx).await);
+
+        // Dashboard reading `custom.field` -> true.
+        let dash_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Dashboard" ("_id", "version", "projectId", "name", "slug", "dashboardViewConfig")
+               VALUES ($1, 1, $2, 'Dash', 'dash', '{"query":"custom.field"}'::jsonb)"#,
+        )
+        .bind(dash_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        assert!(scrub_finding_asks_in_every_mode(&args_for(log_finding), &ctx).await);
+        sqlx::query(r#"UPDATE "Dashboard" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(dash_id)
+            .execute(&pool)
+            .await?;
+
+        // LogSavedView reading `custom.field` -> true.
+        let sv_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "LogSavedView" ("_id", "version", "projectId", "name", "query")
+               VALUES ($1, 1, $2, 'SV', '{"attr":"custom.field"}'::jsonb)"#,
+        )
+        .bind(sv_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        assert!(scrub_finding_asks_in_every_mode(&args_for(log_finding), &ctx).await);
+        sqlx::query(r#"UPDATE "LogSavedView" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(sv_id)
+            .execute(&pool)
+            .await?;
+
+        // LogRecordingRule referencing `custom.field` -> true.
+        let rr_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "LogRecordingRule" ("_id", "version", "projectId", "name", "outputMetricName", "definition")
+               VALUES ($1, 1, $2, 'RR', 'out_metric', '{"filter":"custom.field"}'::jsonb)"#,
+        )
+        .bind(rr_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        assert!(scrub_finding_asks_in_every_mode(&args_for(log_finding), &ctx).await);
+        sqlx::query(r#"UPDATE "LogRecordingRule" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(rr_id)
+            .execute(&pool)
+            .await?;
+
+        // Active Traces monitor blocks scrubbing `body` on Traces store -> true.
+        let mon_status_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+               VALUES ($1, 1, $2, 'Operational', 'operational', '#16a34a', TRUE, 1)"#,
+        )
+        .bind(mon_status_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, 'Trace Mon', 'trace-mon', 'Traces', $3)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(mon_status_id)
+        .execute(&pool)
+        .await?;
+        assert!(scrub_finding_asks_in_every_mode(&args_for(trace_body_finding), &ctx).await);
+
+        Ok(())
     }
 }
