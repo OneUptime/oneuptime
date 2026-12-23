@@ -17,6 +17,7 @@ use crate::criteria::{
     check_on, filter_type, judge_step_async, stored_id, AsyncJudgeContext, JudgedMonitor,
     MetCriteria, NotJudged, PerSeriesMatch, StepVerdict,
 };
+use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
     extra_check_on, is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
     waits_for_window,
@@ -1224,7 +1225,9 @@ impl PgMonitorEvaluator {
         response: &Value,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
-        let Some(step) = find_step_to_judge(monitor_steps, step_id) else {
+        let mut monitor_steps = monitor_steps.clone();
+        read_criteria_values(&mut monitor_steps);
+        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
             return Ok(json!({
                 "criteriaMetId": Value::Null,
                 "rootCause": Value::Null,
@@ -1242,7 +1245,7 @@ impl PgMonitorEvaluator {
             monitor_id,
             probe_id: id_in(response, "probeId"),
             monitoring_interval: None,
-            monitor_steps,
+            monitor_steps: &monitor_steps,
             keep_response_content: true,
             series_reader: self.series_reader.as_deref(),
             criteria_in_effect: None,

@@ -21,7 +21,7 @@ use crate::ingest_jobs::{IngestError, IngestJob};
 use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, PresentedKey};
 use crate::probe_behind::ProbeBehind;
 use crate::probe_store::{ACTIVE_SUBSCRIPTION_STATUSES, CONNECTED};
-use crate::records::criteria_of_steps;
+use crate::records::{criteria_of_steps, steps_of_row};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
@@ -338,10 +338,7 @@ impl CheckServerOnlineStatusExecutor {
 
         let mut candidates = Vec::new();
         for row in rows {
-            let steps: Value = row
-                .try_get::<Option<Value>, _>("monitorSteps")?
-                .unwrap_or(Value::Null);
-            if !should_process_server_monitor(&steps) {
+            if !should_process_server_monitor(&steps_of_row(&row)?) {
                 continue;
             }
             candidates.push(Candidate {
@@ -1763,9 +1760,7 @@ impl ProbeStatusMonitorEvaluator {
         let monitor = ProbeStatusMonitor {
             id: monitor_id,
             project_id: row.try_get("projectId")?,
-            steps: row
-                .try_get::<Option<Value>, _>("monitorSteps")?
-                .unwrap_or(Value::Null),
+            steps: steps_of_row(&row)?,
         };
         self.evaluate(&monitor, now).await
     }
@@ -1794,9 +1789,7 @@ impl ProbeStatusMonitorEvaluator {
                 Ok(ProbeStatusMonitor {
                     id: row.try_get("_id")?,
                     project_id: row.try_get("projectId")?,
-                    steps: row
-                        .try_get::<Option<Value>, _>("monitorSteps")?
-                        .unwrap_or(Value::Null),
+                    steps: steps_of_row(row)?,
                 })
             })
             .collect()

@@ -10,6 +10,7 @@ mod coverage_history_infra_formula;
 mod coverage_precision_push;
 mod coverage_snmp_and_probes;
 mod criteria;
+mod criteria_filter_values;
 mod edge;
 mod evaluator;
 mod incoming_jobs;

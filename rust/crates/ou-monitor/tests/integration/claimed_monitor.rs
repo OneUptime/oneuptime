@@ -3,7 +3,8 @@
 //! the values Node's own code gave for each row, run with ts-node).
 
 use ou_monitor::claimed_monitor::{
-    derive_probe_monitor_steps, monitor_for_probe, strip_criteria_for_probe, ClaimedMonitorRow,
+    derive_probe_monitor_steps, monitor_for_probe, read_test_steps, strip_criteria_for_probe,
+    ClaimedMonitorRow,
 };
 use serde_json::{json, Value};
 use std::error::Error;
@@ -194,6 +195,109 @@ fn a_dns_step_checks_dnssec_when_its_criteria_read_it() {
     );
 }
 
+/// Criteria written another way (#16968) give a probe what the same criteria in OneUptime's
+/// words do: a website whose criteria read the body is not asked with `HEAD`, which answers none.
+#[test]
+fn hints_are_made_of_the_values_criteria_mean() -> TestResult {
+    let steps = |criteria: Value| {
+        json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "defaultMonitorStatusId": "online",
+                "monitorStepsInstanceArray": [{"_type": "MonitorStep", "value": {
+                    "id": "a", "requestType": "GET",
+                    "monitorCriteria": {"_type": "MonitorCriteria", "value": {
+                        "monitorCriteriaInstanceArray": [
+                            {"_type": "MonitorCriteriaInstance", "value": criteria},
+                            {"_type": "MonitorCriteriaInstance", "value": {
+                                "filterCondition": "All",
+                                "filters": [{
+                                    "checkOn": "Response Status Code",
+                                    "filterType": "Greater Than Or Equal To", "value": 400,
+                                }],
+                                "changeMonitorStatus": true, "monitorStatusId": "offline",
+                            }}
+                        ]
+                    }}
+                }}]
+            }
+        })
+    };
+    let answered = |criteria: &Value, monitor_type: &str| {
+        monitor_for_probe(&ClaimedMonitorRow {
+            monitor_id: "m".to_string(),
+            monitor_type: Some(monitor_type.to_string()),
+            monitor_steps: Some(steps(criteria.clone())),
+            ..ClaimedMonitorRow::default()
+        })
+    };
+    let healthy_404 = |condition: &str, check_on: &str, filter_type: &str| {
+        json!({
+            "filterCondition": condition,
+            "filters": [
+                {"checkOn": check_on, "filterType": filter_type, "value": 404},
+                {"checkOn": check_on, "filterType": filter_type, "value": 410},
+            ],
+            "changeMonitorStatus": true, "monitorStatusId": "online",
+        })
+    };
+    let one_filter = |check_on: &str, filter_type: &str, value: Value| {
+        json!({"filterCondition": "All", "filters": [
+            {"checkOn": check_on, "filterType": filter_type, "value": value}
+        ]})
+    };
+    for (monitor_type, written, value, hint, expected) in [
+        (
+            "Website",
+            one_filter("ResponseBody", "contains", json!("ok")),
+            one_filter("Response Body", "Contains", json!("ok")),
+            "useHeadRequest",
+            json!(false),
+        ),
+        (
+            "API",
+            healthy_404("or", "response_status_code", "=="),
+            healthy_404("Any", "Response Status Code", "Equal To"),
+            "healthyErrorStatusCodes",
+            json!([[404, 404], [410, 410]]),
+        ),
+        (
+            "API",
+            one_filter("ResponseTimeInMs", ">", json!(500)),
+            one_filter("Response Time (in ms)", "Greater Than", json!(500)),
+            "retrySlowResponses",
+            json!(true),
+        ),
+        (
+            "DNS",
+            one_filter("dnssec is valid", "TRUE", Value::Null),
+            one_filter("DNSSEC Is Valid", "True", Value::Null),
+            "checkDnssec",
+            json!(true),
+        ),
+    ] {
+        let answer = answered(&written, monitor_type);
+        assert_eq!(answer, answered(&value, monitor_type), "{written}");
+        assert_eq!(
+            answer["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"][hint],
+            expected,
+            "{hint}"
+        );
+        assert_eq!(
+            derive_probe_monitor_steps(&steps(written.clone()), Some(monitor_type)),
+            derive_probe_monitor_steps(&steps(value.clone()), Some(monitor_type)),
+            "{written}"
+        );
+        // A monitor test's probe is handed its criteria.
+        assert_eq!(
+            read_test_steps(&steps(written.clone())),
+            read_test_steps(&steps(value)),
+            "{written}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn derives_nothing_from_what_is_not_steps() {
     assert!(derive_probe_monitor_steps(&json!({"value": 1}), Some("Port")).is_none());
@@ -208,7 +312,7 @@ fn hands_out_a_monitor_tests_steps_as_node_does() -> TestResult {
     let cases: Vec<Value> = serde_json::from_str(NODE_TEST_ANSWERS)?;
     for case in &cases {
         assert_eq!(
-            ou_monitor::claimed_monitor::read_test_steps(&case["stored"]),
+            read_test_steps(&case["stored"]),
             case["answer"]["monitorSteps"],
             "{}",
             case["name"]
@@ -238,7 +342,7 @@ fn reads_a_default_status_that_is_no_id_as_none() {
             ]
         }
     });
-    let read = ou_monitor::claimed_monitor::read_test_steps(&stored);
+    let read = read_test_steps(&stored);
     assert!(read["value"].get("defaultMonitorStatusId").is_none());
     let instances = &read["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]
         ["value"]["monitorCriteriaInstanceArray"];

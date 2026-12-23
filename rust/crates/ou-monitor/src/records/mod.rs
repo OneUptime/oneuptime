@@ -14,6 +14,7 @@
 //! and merges the owners of the network device its step watches.
 
 use crate::criteria::stored_id;
+use crate::criteria_filter_values::read_criteria_values;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evidence_redaction::to_stored_check;
 use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
@@ -290,6 +291,16 @@ impl ProjectStates {
                 .collect(),
         }
     }
+}
+
+/// The steps of `row`, a monitor's as they are stored in its `monitorSteps`, with the values of
+/// its criteria read ([`read_criteria_values`]); `Null` when it has none.
+pub(crate) fn steps_of_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
+    let mut steps = row
+        .try_get::<Option<Value>, _>("monitorSteps")?
+        .unwrap_or(Value::Null);
+    read_criteria_values(&mut steps);
+    Ok(steps)
 }
 
 /// Every criteria of every step (`MonitorAutoResolveTemplates.getCriteriaInstances`).

@@ -1,6 +1,6 @@
 use super::*;
 use crate::criteria_bands::band_key;
-use crate::records::{EmailReplyNote, OpenRecord};
+use crate::records::{steps_of_row, EmailReplyNote, OpenRecord};
 
 struct OpenCriteriaRecordsInput<'a> {
     criteria: &'a Map<String, Value>,
@@ -1523,9 +1523,7 @@ impl PgMonitorEvaluator {
                     .try_get::<Option<String>, _>("monitorType")?
                     .unwrap_or_default(),
             },
-            steps: row
-                .try_get::<Option<Value>, _>("monitorSteps")?
-                .unwrap_or(Value::Null),
+            steps: steps_of_row(&row)?,
             monitoring_interval: row.try_get("monitoringInterval")?,
             current_status: row.try_get("currentMonitorStatusId")?,
             first_measured_at: row.try_get("firstMeasuredAt")?,

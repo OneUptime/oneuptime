@@ -16,6 +16,7 @@ use crate::history::ClickHouseMonitorSeriesReader;
 use crate::infra_scoping::ch_quote;
 use crate::metric_formula::MetricPoint;
 use crate::monitor_log::ClickHouseMonitorLogWriter;
+use crate::records::steps_of_row;
 use crate::schedule::resolve_next_ping_at;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -282,9 +283,7 @@ impl TelemetryMonitorEvaluator {
         let mtype: String = row
             .try_get::<Option<String>, _>("monitorType")?
             .unwrap_or_default();
-        let steps: Value = row
-            .try_get::<Option<Value>, _>("monitorSteps")?
-            .unwrap_or(Value::Null);
+        let steps = steps_of_row(&row)?;
         let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
 
         let Some(step) = find_step_to_judge(&steps, None) else {
