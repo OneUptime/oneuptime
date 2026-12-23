@@ -5177,12 +5177,29 @@ async fn network_import_routes_runner_naming_and_site_rollups_work_end_to_end_on
     .execute(&pool)
     .await?;
     let label_rule_id = Uuid::new_v4();
+    let rule_label_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "NetworkDeviceLabelRule" ("_id", "version", "projectId", "name", "isEnabled")
-           VALUES ($1, 1, $2, 'Label All', true)"#,
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ($1, 1, $2, 'CoreSwitch', 'core-switch', '#2563eb')"#,
+    )
+    .bind(rule_label_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceLabelRule" ("_id", "version", "projectId", "name", "isEnabled", "networkDeviceNamePattern")
+           VALUES ($1, 1, $2, 'Label Core', true, 'core-*')"#,
     )
     .bind(label_rule_id)
     .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceLabelRuleLabelToAdd" ("networkDeviceLabelRuleId", "labelId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(label_rule_id)
+    .bind(rule_label_id)
     .execute(&pool)
     .await?;
 

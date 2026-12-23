@@ -4,6 +4,11 @@
 //! Docker Swarm, Proxmox, VMware, Ceph, Storage Array, XCP-ng & IoT Device inventory summaries;
 //! `CloudResourceAPI`, `CloudConnectionAPI`, and `ResourceAiAccessAPI`.
 
+mod ai_access;
+mod ai_access_org;
+mod ai_access_status;
+mod ai_access_types;
+mod ai_logs_insights;
 mod cloud;
 mod devices_and_sites;
 mod discovery_and_rules;
@@ -11,8 +16,9 @@ mod hosts_and_k8s;
 mod openstack_cloud;
 mod openstack_notices;
 mod openstack_projects;
+mod rbac;
+mod rule_runners;
 
-use hosts_and_k8s::*;
 use openstack_cloud::*;
 use openstack_projects::*;
 
@@ -34,10 +40,9 @@ use crate::network_controller_device_add::{
 use crate::network_import::model::ImportSource;
 use crate::network_import::routes::{assert_can_run_rule, NetworkWork};
 use crate::network_parity::{
-    has_appliance_reported_in_7d, host_log_file_name, ip_matches_cidr, matches_network_pattern,
-    parse_delete_empty_site_ids, query_host_log_session_lines_from_clickhouse,
-    query_usage_appliances_from_clickhouse, rank_and_filter_usage_appliances,
-    refile_appliance_traffic_in_clickhouse, request_network_site_rollups,
+    has_appliance_reported_in_7d, host_log_file_name, parse_delete_empty_site_ids,
+    query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
+    rank_and_filter_usage_appliances, refile_appliance_traffic_in_clickhouse,
     validate_appliance_serial, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
     NETWORK_SITE_DELETE_PERMISSIONS,
 };
@@ -48,14 +53,12 @@ use crate::openstack_reach::{
     ReachPart,
 };
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
-use crate::state::{
-    ConnectionTestContext, CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
-};
+use crate::state::{ConnectionTestContext, CoreDomainState, NetworkDiscoveryImportRecord};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,
-    assert_reads_project_records, assert_tenant_scoped, authenticate, no_store_json,
-    parse_json_object, parse_uuid, refused_as, secret_hint, DomainError,
+    assert_credential_can_write, assert_permitted_in_project, assert_reads_project_records,
+    assert_tenant_scoped, authenticate, no_store_json, parse_json_object, parse_uuid, refused_as,
+    DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -79,7 +82,6 @@ use ou_openstack::maintenance_part::read_maintenance_parts;
 use ou_openstack::project_notice::{
     count_not_told, notice_channel, NotToldReason, NoticeChannel as OpenStackNoticeChannel,
 };
-use rand::RngCore;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -391,59 +393,7 @@ async fn caller_sees(
     Ok(!found.rows.is_empty())
 }
 
-/// The kinds of resource an AI agent runs for (`AiResourceType`), each with its table.
-const RESOURCE_AI_TABLES: &[(&str, &str)] = &[
-    ("dockerhost", "DockerHost"),
-    ("podmanhost", "PodmanHost"),
-    ("dockerswarmcluster", "DockerSwarmCluster"),
-    ("proxmoxcluster", "ProxmoxCluster"),
-    ("vmwarevcenter", "VMwareVCenter"),
-    ("cephcluster", "CephCluster"),
-    ("databaseserver", "DatabaseServer"),
-    ("host", "Host"),
-    ("awsaccount", "CloudAccount"),
-    ("azuresubscription", "CloudAccount"),
-    ("googlecloudproject", "CloudAccount"),
-    ("cloudaccount", "CloudAccount"),
-    ("openstackcloud", "OpenStackCloud"),
-    ("xcpngpool", "XcpNgPool"),
-];
-
-/// The table of a kind of resource, whichever way the kind was spelled.
-fn resource_ai_table(resource_type: &str) -> Option<&'static str> {
-    let wanted = resource_type.replace(['-', '_', ' '], "").to_lowercase();
-    RESOURCE_AI_TABLES
-        .iter()
-        .find(|(kind, _)| *kind == wanted)
-        .map(|(_, table)| *table)
-}
-
-/// Refuses a caller who may not see the resource an AI agent runs for, or may not change it
-/// when they ask for what changes it (`ResourceAiAccessAPI`).
-async fn assert_can_reach_resource(
-    state: &CoreDomainState,
-    resource_type: &str,
-    resource_id: &str,
-    project_id: &str,
-    props: &InteractionProps,
-    op: DatabaseRequestType,
-) -> Result<(), DomainError> {
-    let table = resource_ai_table(resource_type).ok_or_else(|| {
-        DomainError::BadData("OneUptime runs no AI agent for this kind of resource.".to_string())
-    })?;
-    check_dynamic_model_permission(table, props, op)?;
-    assert_can_see(
-        state,
-        table,
-        resource_id,
-        project_id,
-        props,
-        "This resource was not found.",
-    )
-    .await
-}
-
-/// Refuses a person who may not hide discovered devices from the topology map, or show hidden
+/// Refuses a caller who may not hide discovered devices from the topology map, or show hidden
 /// ones again (`DiscoveredDevices.assertCanChangeMap`).
 fn assert_can_change_map(props: &InteractionProps, hides: bool) -> Result<(), DomainError> {
     let table = find_table("NetworkTopologySuppression")

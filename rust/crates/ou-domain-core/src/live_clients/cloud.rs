@@ -1127,13 +1127,9 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
                         "Cloud connection not found.".to_string(),
                     ));
                 };
-                let prov = payload
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or(stored_provider);
+                // Lock provider to the saved connection's provider whenever connectionId is
+                // given (#16547): never let caller-supplied JSON override stored_provider.
+                let prov = stored_provider;
                 let cfg = if incoming_config.is_empty() {
                     stored_cfg
                 } else {

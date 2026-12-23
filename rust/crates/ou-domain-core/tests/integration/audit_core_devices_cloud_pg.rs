@@ -578,7 +578,11 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     )
     .bind(conn_id)
     .bind(project_id)
-    .bind(json!({"roleArn": "arn:aws:iam::123456789012:role/ReadOnly"}))
+    .bind(json!({
+        "readScope": "organization",
+        "authMethod": "awsRole",
+        "roleArn": "arn:aws:iam::123456789012:role/ReadOnly"
+    }))
     .execute(&pool)
     .await?;
 
@@ -633,7 +637,7 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     assert_eq!(st, StatusCode::OK, "{rn}");
     assert_eq!(rn["queued"], true);
 
-    // 2. resource-ai-access/status (not-configured -> connected)
+    // 2. resource-ai-access/status (no agent -> connected)
     let (st, _, st_none) = send_json(
         &app,
         Method::POST,
@@ -644,16 +648,23 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{st_none}");
-    assert_eq!(st_none["status"], "not-configured");
+    assert_eq!(st_none["resourceType"], "AwsAccount");
+    assert!(st_none["agent"].is_null());
 
+    let res_agent_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ResourceAiAgent" ("_id", "version", "projectId", "resourceType", "resourceId", "agentVersion", "connectionStatus", "lastAliveAt", "lastRegisteredAt", "posture")
            VALUES ($1, 1, $2, 'AwsAccount', $3, '2.0.0', 'connected', now(), now(), $4)"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(res_agent_id)
     .bind(project_id)
     .bind(acct_id)
-    .bind(json!({"mode": "read-only"}))
+    .bind(json!({
+        "resourceType": "AwsAccount",
+        "resourceIdentifier": "123456789012",
+        "reachable": true,
+        "allowWrites": false
+    }))
     .execute(&pool)
     .await?;
 
@@ -667,8 +678,8 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{st_conn}");
-    assert_eq!(st_conn["connected"], true);
-    assert_eq!(st_conn["status"], "connected");
+    assert_eq!(st_conn["agent"]["isOnline"], true);
+    assert_eq!(st_conn["agent"]["connectionStatus"], "connected");
 
     // 3. resource-ai-access/agent-key (no-store + persists hash in CloudAccount.aiAgentKeys)
     let (st, hdrs, key_body) = send_json(
@@ -688,6 +699,7 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     assert!(key_body["agentKey"]
         .as_str()
         .is_some_and(|k| k.starts_with("ouca_")));
+    assert!(key_body["worksUntilConnectedBy"].is_string());
 
     // 4. resource-ai-access/organization + organization-keys + logs + test
     let (st, _, org_body) = send_json(
@@ -700,7 +712,14 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{org_body}");
+    assert_eq!(org_body["isOrganization"], true);
+    assert_eq!(org_body["managementAccountId"], "123456789012");
     assert_eq!(org_body["accounts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        org_body["accounts"][0]["cloudAccountId"],
+        acct_id.to_string()
+    );
+    assert_eq!(org_body["accounts"][0]["agent"], "connected");
 
     let (st, _, org_keys) = send_json(
         &app,
@@ -712,7 +731,9 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{org_keys}");
+    assert_eq!(org_keys["managementAccountId"], "123456789012");
     assert_eq!(org_keys["keys"].as_array().map(Vec::len), Some(1));
+    assert_eq!(org_keys["skipped"], json!([]));
 
     let (st, _, logs_body) = send_json(
         &app,
@@ -724,6 +745,41 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{logs_body}");
+    assert_eq!(logs_body["commandCounts"]["investigation"], 0);
+
+    let agent_pool = pool.clone();
+    let agent_task = tokio::spawn(async move {
+        for _ in 0..200 {
+            let rows: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "RunnerJob"
+                   WHERE "projectId" = $1
+                     AND "targetResourceAiAgentId" = $2
+                     AND "status" = 'Pending'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .bind(res_agent_id)
+            .fetch_all(&agent_pool)
+            .await
+            .unwrap_or_default();
+            if !rows.is_empty() {
+                for jid in rows {
+                    let _ = sqlx::query(
+                        r#"UPDATE "RunnerJob"
+                           SET "status" = 'Completed', "exitCode" = 0,
+                               "output" = 'Account: 123456789012',
+                               "claimedAt" = now(), "completedAt" = now(), "updatedAt" = now()
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(jid)
+                    .execute(&agent_pool)
+                    .await;
+                }
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    });
 
     let (st, _, test_body) = send_json(
         &app,
@@ -734,7 +790,10 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
         Some(json!({"resourceType": "AwsAccount", "resourceId": acct_id.to_string()})),
     )
     .await?;
+    let _ = agent_task.await;
     assert_eq!(st, StatusCode::OK, "{test_body}");
+    assert_eq!(test_body["ok"], true);
+    assert_eq!(test_body["results"][0]["command"], "cloud whoami");
 
     // 5. reset-agent revokes CloudAccount.aiAgentKeys and stamps aiAgentResetAt
     let (st, _, reset_body) = send_json(
@@ -747,7 +806,11 @@ async fn network_inventory_cloud_and_resource_ai_access_routes_work_end_to_end_o
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{reset_body}");
-    assert_eq!(reset_body["reset"], true);
+    assert_eq!(reset_body["ok"], true);
+    assert_eq!(
+        reset_body["status"]["agent"]["connectionStatus"],
+        "disconnected"
+    );
     let reset_keys: Option<Value> =
         sqlx::query_scalar(r#"SELECT "aiAgentKeys" FROM "CloudAccount" WHERE "_id" = $1"#)
             .bind(acct_id)

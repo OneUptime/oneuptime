@@ -205,6 +205,8 @@ async fn build_live_app(
                 UserPermission::allow("ReadHost"),
                 // A host's cloud machine is read as its reader, as Node's `vmOfHost` reads it.
                 UserPermission::allow("ReadCloudResource"),
+                // Latency matrix filters monitors through caller RBAC (`#16547`).
+                UserPermission::allow("ReadProjectMonitor"),
             ],
         ),
     ] {
@@ -1679,8 +1681,10 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "label rule run: {lrule_res}");
-    assert_eq!(lrule_res["devicesLabeled"], 1);
-    assert_eq!(lrule_res["labelsAttached"], 1);
+    // Under Node's RulePatternMatchUtil (regex-first, unanchored, case-insensitive),
+    // `east-*` matches both `sw-east-01` and `east-edge-nyc-55`.
+    assert_eq!(lrule_res["devicesLabeled"], 2);
+    assert_eq!(lrule_res["labelsAttached"], 2);
 
     // Recurring scan requeue + manual scan run both flip status to Pending!
     let requeued =

@@ -83,13 +83,9 @@ async fn resolve_device_management_inputs(
         Some(raw) => decrypt_secrets_text(raw, encryption_secret, previous_encryption_secret)?,
         None => Map::new(),
     };
-    let raw_provider = payload
-        .get("provider")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or(stored_provider.clone());
+    // Lock provider to the saved connection's provider whenever connectionId is given
+    // (#16547): never let caller-supplied JSON override stored_provider.
+    let raw_provider = stored_provider.clone();
     let stored_tenant_raw = str_field(&stored_cfg, "tenant");
     let incoming_tenant_raw = str_field(&incoming_cfg, "tenant");
     if !incoming_tenant_raw.is_empty() && !stored_tenant_raw.is_empty() {

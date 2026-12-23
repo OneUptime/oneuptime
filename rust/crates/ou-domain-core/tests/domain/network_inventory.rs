@@ -380,6 +380,8 @@ fn is_for_persons(uri: &str) -> bool {
         "/api/network-device-naming/",
         "/api/cloud-connection/",
         "/api/network-controller-connection/",
+        "/api/kubernetes-cluster/ai-access/",
+        "/api/resource-ai-access/",
     ]
     .iter()
     .any(|prefix| uri.starts_with(prefix))
@@ -2171,14 +2173,14 @@ async fn a_server_says_it_does_not_test_or_read_controllers_or_clouds_yet() -> T
                 .with_read_only_api_key()
                 .json(json!({ "clusterId": CLUSTER })),
             StatusCode::UNPROCESSABLE_ENTITY,
-            READ_ONLY,
+            NO_ACCESS,
         ),
         (
             fx.post(resource)
                 .by_owner()
                 .json(json!({ "resourceId": HOST_WEB })),
             StatusCode::BAD_REQUEST,
-            "resourceType is required.",
+            "resourceType is required and must be one of DockerHost, PodmanHost, DockerSwarmCluster, ProxmoxCluster, VMwareVCenter, CephCluster, DatabaseServer, Host, AwsAccount, AzureSubscription, GoogleCloudProject, OpenStackCloud, XcpNgPool.",
         ),
         (
             fx.post(controller_test).by_owner().json(json!({})),
@@ -2211,7 +2213,7 @@ async fn a_server_says_it_does_not_test_or_read_controllers_or_clouds_yet() -> T
         ),
         (
             fx.post(resource)
-                .with_api_key()
+                .by_owner()
                 .json(json!({ "resourceType": "Host", "resourceId": HOST_WEB })),
             StatusCode::BAD_REQUEST,
             AI_ACCESS_TEST_NOT_SERVED_MESSAGE,
@@ -2761,9 +2763,9 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
     let mut elsewhere = agent("kubernetes-cluster", OPENSTACK);
     elsewhere.project_id = OTHER_PROJECT.to_string();
     fx.store.insert_resource_ai_agent(elsewhere);
-    for (cluster, connected, status, resets) in [
-        (CLUSTER.to_uppercase(), true, "connected", 2),
-        (OPENSTACK.to_string(), false, "not-configured", 0),
+    for (cluster, online, access_method) in [
+        (CLUSTER.to_uppercase(), true, "in_cluster"),
+        (OPENSTACK.to_string(), false, "none"),
     ] {
         let reply = fx
             .post("/api/kubernetes-cluster/ai-access/status")
@@ -2773,12 +2775,17 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
             .await?;
         reply.assert_ok();
         assert_eq!(reply.json["clusterId"], cluster.to_lowercase());
-        assert_eq!(reply.json["connected"], connected);
-        assert_eq!(reply.json["status"], status);
-        assert_eq!(reply.json["resetCount"], resets);
-        assert!(reply.json.get("agentVersion").is_some());
-        assert!(reply.json.get("posture").is_some());
+        assert_eq!(reply.json["accessMethod"], access_method);
+        if online {
+            assert_eq!(reply.json["aiAgent"]["isOnline"], true);
+            assert_eq!(reply.json["aiAgent"]["connectionStatus"], "connected");
+            assert_eq!(reply.json["runner"]["kind"], "ai_agent");
+        } else {
+            assert!(reply.json["aiAgent"].is_null());
+            assert!(reply.json["runner"].is_null());
+        }
         assert!(reply.json["gaps"].is_array());
+        assert!(reply.json["evaluatedAt"].is_string());
     }
     let logs = fx
         .post("/api/kubernetes-cluster/ai-access/logs")
@@ -2788,7 +2795,12 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
         .await?;
     assert_eq!(
         logs.json,
-        json!({ "clusterId": CLUSTER, "investigations": [], "fixes": [] })
+        json!({
+            "clusterId": CLUSTER,
+            "investigations": [],
+            "fixes": [],
+            "commandCounts": { "investigation": 0, "remediation": 0 },
+        })
     );
     let insights = fx
         .post("/api/kubernetes-cluster/ai-access/insights")
@@ -2796,18 +2808,16 @@ async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?;
-    assert_eq!(
-        insights.json,
-        json!({ "clusterId": CLUSTER, "insights": [] })
-    );
+    assert_eq!(insights.json["windowInDays"], 30);
+    assert_eq!(insights.json["insights"], json!([]));
+    assert_eq!(insights.json["problems"], json!([]));
+    assert_eq!(insights.json["trend"].as_array().map(Vec::len), Some(30));
     Ok(())
 }
 
 /// A test runs commands through the resource's agent, as the cloud client
-/// runs them - always for the caller's own project: the client is told
-/// whose project the request is in, so a cluster or a resource of another
-/// project is never tested for the caller (Node reads the resource by
-/// project and id before it runs anything).
+/// runs them - always for the caller's own project and always for a signed-in
+/// human user (never an API key).
 #[tokio::test]
 async fn an_ai_access_test_is_run_in_the_callers_project() -> TestResult {
     let fx = Fixture::new()?;
@@ -2818,35 +2828,25 @@ async fn an_ai_access_test_is_run_in_the_callers_project() -> TestResult {
         .send()
         .await?;
     cluster.assert_ok();
-    assert_eq!(
-        cluster.json,
-        json!({ "clusterId": CLUSTER, "results": [{
-            "projectId": PROJECT,
-            "resourceType": "kubernetes-cluster",
-            "resourceId": CLUSTER,
-            "command": "status-check",
-            "exitCode": 0,
-            "output": "ok",
-        }] })
-    );
+    assert_eq!(cluster.json["ok"], true);
+    assert_eq!(cluster.json["results"][0]["command"], "status-check");
+    assert_eq!(cluster.json["results"][0]["succeeded"], true);
+    assert_eq!(cluster.json["results"][0]["exitCode"], 0);
+    assert_eq!(cluster.json["results"][0]["output"], "ok");
+    assert_eq!(cluster.json["status"]["clusterId"], CLUSTER);
+
     let resource = fx
         .post("/api/resource-ai-access/test")
-        .with_api_key()
+        .by_owner()
         .json(json!({ "resourceType": "Host", "resourceId": HOST_WEB }))
         .send()
         .await?;
     resource.assert_ok();
-    assert_eq!(
-        resource.json,
-        json!({ "resourceType": "host", "resourceId": HOST_WEB, "results": [{
-            "projectId": PROJECT,
-            "resourceType": "host",
-            "resourceId": HOST_WEB,
-            "command": "status-check",
-            "exitCode": 0,
-            "output": "ok",
-        }] })
-    );
+    assert_eq!(resource.json["ok"], true);
+    assert_eq!(resource.json["results"][0]["command"], "status-check");
+    assert_eq!(resource.json["results"][0]["succeeded"], true);
+    assert_eq!(resource.json["status"]["resourceType"], "Host");
+    assert_eq!(resource.json["status"]["resourceId"], HOST_WEB);
     Ok(())
 }
 
@@ -2854,23 +2854,27 @@ async fn an_ai_access_test_is_run_in_the_callers_project() -> TestResult {
 async fn the_cluster_ai_routes_need_the_clusters_id() -> TestResult {
     let fx = Fixture::new()?;
     for route in ["status", "test", "reset-agent", "logs", "insights"] {
-        for (body, message) in [
-            (json!({}), "clusterId is required."),
-            (json!({ "clusterId": 5 }), "clusterId is required."),
-            (json!({ "clusterId": "x" }), "Invalid clusterId."),
+        for body in [
+            json!({}),
+            json!({ "clusterId": 5 }),
+            json!({ "clusterId": "x" }),
         ] {
             let uri = format!("/api/kubernetes-cluster/ai-access/{route}");
             let reply = fx.post(&uri).by_owner().json(body).send().await?;
-            assert_refused(&reply, &uri, StatusCode::BAD_REQUEST, message);
+            assert_refused(
+                &reply,
+                &uri,
+                StatusCode::BAD_REQUEST,
+                "clusterId is required.",
+            );
         }
     }
     Ok(())
 }
 
-/// Resetting an AI agent and handing out agent keys take a signed-in user,
-/// as Node's (`getLoggedInProps` in `KubernetesClusterAiAccessAPI.ts` and
-/// `ResourceAiAccessAPI.ts`): an API key - even a project owner's - is
-/// refused, and no agent changes.
+/// ALL 13 AI access routes take a signed-in human user, as Node's (`getLoggedInProps`
+/// in `KubernetesClusterAiAccessAPI.ts` and `ResourceAiAccessAPI.ts`): an API key -
+/// even a project owner's - is refused, and no agent changes.
 #[tokio::test]
 async fn ai_agents_are_reset_and_keyed_by_signed_in_users_only() -> TestResult {
     let fx = Fixture::new()?;
@@ -2880,11 +2884,30 @@ async fn ai_agents_are_reset_and_keyed_by_signed_in_users_only() -> TestResult {
     let resource = json!({ "resourceType": "Host", "resourceId": HOST_WEB });
     for (uri, body) in [
         (
+            "/api/kubernetes-cluster/ai-access/status",
+            json!({ "clusterId": CLUSTER }),
+        ),
+        (
+            "/api/kubernetes-cluster/ai-access/test",
+            json!({ "clusterId": CLUSTER }),
+        ),
+        (
             "/api/kubernetes-cluster/ai-access/reset-agent",
             json!({ "clusterId": CLUSTER }),
         ),
+        (
+            "/api/kubernetes-cluster/ai-access/logs",
+            json!({ "clusterId": CLUSTER }),
+        ),
+        (
+            "/api/kubernetes-cluster/ai-access/insights",
+            json!({ "clusterId": CLUSTER }),
+        ),
+        ("/api/resource-ai-access/status", resource.clone()),
+        ("/api/resource-ai-access/test", resource.clone()),
         ("/api/resource-ai-access/reset-agent", resource.clone()),
         ("/api/resource-ai-access/agent-key", resource.clone()),
+        ("/api/resource-ai-access/organization", resource.clone()),
         (
             "/api/resource-ai-access/organization-agent-keys",
             resource.clone(),
@@ -2893,14 +2916,11 @@ async fn ai_agents_are_reset_and_keyed_by_signed_in_users_only() -> TestResult {
             "/api/resource-ai-access/organization-keys",
             resource.clone(),
         ),
+        ("/api/resource-ai-access/logs", resource.clone()),
+        ("/api/resource-ai-access/insights", resource.clone()),
     ] {
         let reply = fx.post(uri).with_api_key().json(body).send().await?;
-        assert_refused(
-            &reply,
-            uri,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "A logged-in user session is required.",
-        );
+        assert_refused(&reply, uri, StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
     }
     for (kind, id) in [("kubernetes-cluster", CLUSTER), ("host", HOST_WEB)] {
         let stored = fx
@@ -2922,7 +2942,7 @@ async fn ai_agents_are_reset_and_keyed_by_signed_in_users_only() -> TestResult {
 }
 
 /// Resetting a cluster's agent forgets its key and disconnects it, and
-/// counts the reset; it takes a project owner or admin.
+/// counts the reset; it takes a project owner, admin, or EditAutoRemediationRule.
 #[tokio::test]
 async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
     let fx = Fixture::new()?;
@@ -2935,9 +2955,12 @@ async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
+    assert_eq!(reply.json["ok"], true);
+    assert!(reply.json["message"].is_string());
+    assert_eq!(reply.json["status"]["aiAgent"]["isOnline"], false);
     assert_eq!(
-        reply.json,
-        json!({ "clusterId": CLUSTER, "reset": true, "resetCount": 3 })
+        reply.json["status"]["aiAgent"]["connectionStatus"],
+        "disconnected"
     );
     let stored = fx
         .store
@@ -2960,7 +2983,7 @@ async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Only Project Owners or Admins can reset the Kubernetes AI agent.",
+            "Only Project Owners, Project Admins, or roles with Edit Auto Remediation Rule can reset the Kubernetes AI agent.",
         );
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
     let admin = fx
@@ -2969,7 +2992,8 @@ async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
         .json(json!({ "clusterId": CLUSTER }))
         .send()
         .await?;
-    assert_eq!(admin.json["resetCount"], 4);
+    admin.assert_ok();
+    assert_eq!(admin.json["ok"], true);
     Ok(())
 }
 
@@ -3677,21 +3701,17 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
 #[tokio::test]
 async fn a_resources_ai_access_status_is_its_agents() -> TestResult {
     let fx = Fixture::new()?;
-    fx.store.insert_resource_ai_agent(agent("host", HOST_WEB));
-    for (body, id, connected, status, hint) in [
+    fx.store.insert_resource_ai_agent(agent("Host", HOST_WEB));
+    for (body, id, has_agent) in [
         (
             json!({ "resourceType": " Host ", "resourceId": HOST_WEB.to_uppercase() }),
             HOST_WEB,
             true,
-            "connected",
-            json!("9f3c"),
         ),
         (
             json!({ "resourceType": "Host", "resourceId": HOST_DB }),
             HOST_DB,
             false,
-            "not-configured",
-            Value::Null,
         ),
     ] {
         let reply = fx
@@ -3701,40 +3721,67 @@ async fn a_resources_ai_access_status_is_its_agents() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json["resourceType"], "host");
+        assert_eq!(reply.json["resourceType"], "Host");
         assert_eq!(reply.json["resourceId"], id);
-        assert_eq!(reply.json["connected"], connected);
-        assert_eq!(reply.json["status"], status);
-        assert_eq!(reply.json["agentKeyHint"], hint);
-        assert!(reply.json.get("agentVersion").is_some());
-        assert!(reply.json.get("posture").is_some());
+        if has_agent {
+            assert_eq!(reply.json["agent"]["isOnline"], true);
+            assert_eq!(reply.json["agent"]["connectionStatus"], "connected");
+        } else {
+            assert!(reply.json["agent"].is_null());
+        }
         assert!(reply.json["gaps"].is_array());
     }
     let body = json!({ "resourceType": "Host", "resourceId": HOST_WEB });
-    for (route, extra) in [
-        ("organization", json!({ "accounts": [] })),
-        ("logs", json!({ "investigations": [], "fixes": [] })),
-        ("insights", json!({ "insights": [] })),
-    ] {
-        let reply = fx
-            .post(&format!("/api/resource-ai-access/{route}"))
-            .by_member()
-            .json(body.clone())
-            .send()
-            .await?;
-        reply.assert_ok();
-        let mut expected = json!({ "resourceType": "host", "resourceId": HOST_WEB });
-        if let (Some(answer), Some(more)) = (expected.as_object_mut(), extra.as_object()) {
-            answer.extend(more.clone());
-        }
-        assert_eq!(reply.json, expected, "{route}");
-    }
+    let org = fx
+        .post("/api/resource-ai-access/organization")
+        .by_member()
+        .json(body.clone())
+        .send()
+        .await?;
+    org.assert_ok();
+    assert_eq!(
+        org.json,
+        json!({
+            "isOrganization": false,
+            "managementAccountId": Value::Null,
+            "accounts": [],
+            "isTruncated": false,
+        })
+    );
+    let logs = fx
+        .post("/api/resource-ai-access/logs")
+        .by_member()
+        .json(body.clone())
+        .send()
+        .await?;
+    logs.assert_ok();
+    assert_eq!(
+        logs.json,
+        json!({
+            "resourceType": "Host",
+            "resourceId": HOST_WEB,
+            "investigations": [],
+            "fixes": [],
+            "commandCounts": { "investigation": 0, "remediation": 0 },
+        })
+    );
+    let insights = fx
+        .post("/api/resource-ai-access/insights")
+        .by_member()
+        .json(body)
+        .send()
+        .await?;
+    insights.assert_ok();
+    assert_eq!(insights.json["windowInDays"], 30);
+    assert_eq!(insights.json["insights"], json!([]));
+    assert_eq!(insights.json["trend"].as_array().map(Vec::len), Some(30));
     Ok(())
 }
 
 #[tokio::test]
 async fn the_resource_ai_routes_need_the_resources_type_and_id() -> TestResult {
     let fx = Fixture::new()?;
+    let bad_type_msg = "resourceType is required and must be one of DockerHost, PodmanHost, DockerSwarmCluster, ProxmoxCluster, VMwareVCenter, CephCluster, DatabaseServer, Host, AwsAccount, AzureSubscription, GoogleCloudProject, OpenStackCloud, XcpNgPool.";
     for route in [
         "status",
         "test",
@@ -3747,12 +3794,12 @@ async fn the_resource_ai_routes_need_the_resources_type_and_id() -> TestResult {
         "insights",
     ] {
         for (body, message) in [
-            (json!({}), "resourceType is required."),
-            (json!({ "resourceType": " " }), "resourceType is required."),
+            (json!({}), bad_type_msg),
+            (json!({ "resourceType": " " }), bad_type_msg),
             (json!({ "resourceType": "Host" }), "resourceId is required."),
             (
                 json!({ "resourceType": "Host", "resourceId": "x" }),
-                "Invalid resourceId.",
+                "resourceId is required.",
             ),
         ] {
             let uri = format!("/api/resource-ai-access/{route}");
@@ -3764,12 +3811,11 @@ async fn the_resource_ai_routes_need_the_resources_type_and_id() -> TestResult {
 }
 
 /// Resetting a resource's agent forgets its key and disconnects it, and
-/// counts the reset; it takes a project owner or admin. A resource with no
-/// agent gets one, already reset (Node refuses: see the follow-ups).
+/// counts the reset; it takes a project owner, admin, or EditAutoRemediationRule.
 #[tokio::test]
 async fn resetting_a_resources_agent_forgets_its_key() -> TestResult {
     let fx = Fixture::new()?;
-    fx.store.insert_resource_ai_agent(agent("host", HOST_WEB));
+    fx.store.insert_resource_ai_agent(agent("Host", HOST_WEB));
     for (id, resets) in [(HOST_WEB, 3), (HOST_DB, 1)] {
         let reply = fx
             .post("/api/resource-ai-access/reset-agent")
@@ -3778,13 +3824,15 @@ async fn resetting_a_resources_agent_forgets_its_key() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
+        assert_eq!(reply.json["ok"], true);
+        assert!(reply.json["message"].is_string());
         assert_eq!(
-            reply.json,
-            json!({ "resourceType": "host", "resourceId": id, "reset": true, "resetCount": resets })
+            reply.json["status"]["agent"]["connectionStatus"],
+            "disconnected"
         );
         let stored = fx
             .store
-            .get_resource_ai_agent(PROJECT, "host", id)
+            .get_resource_ai_agent(PROJECT, "Host", id)
             .await?
             .ok_or("no agent")?;
         assert_eq!(
@@ -3804,19 +3852,18 @@ async fn resetting_a_resources_agent_forgets_its_key() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Only Project Owners or Admins can reset a Resource AI agent.",
+            "Only Project Owners, Project Admins, or roles with Edit Auto Remediation Rule can reset the Host AI agent.",
         );
     Ok(())
 }
 
-/// Issuing an AI agent key is not served yet: a Project Owner or Admin is
-/// told so, and the resource's agent keeps its key and state. Whoever may
-/// not issue one is refused first, in Node's words.
+/// Issuing an AI agent key requires PostgreSQL backing; a Project Owner or Admin is
+/// told so in memory, while non-admins are refused first.
 #[tokio::test]
 async fn an_agent_key_is_not_served_yet() -> TestResult {
     let fx = Fixture::new()?;
     fx.store
-        .insert_resource_ai_agent(agent("awsaccount", AWS_ACCOUNT_WITH_AGENT));
+        .insert_resource_ai_agent(agent("AwsAccount", AWS_ACCOUNT_WITH_AGENT));
     for id in [AWS_ACCOUNT, AWS_ACCOUNT_WITH_AGENT] {
         fx.post("/api/resource-ai-access/agent-key")
             .by_owner()
@@ -3827,12 +3874,12 @@ async fn an_agent_key_is_not_served_yet() -> TestResult {
     }
     assert!(fx
         .store
-        .get_resource_ai_agent(PROJECT, "awsaccount", AWS_ACCOUNT)
+        .get_resource_ai_agent(PROJECT, "AwsAccount", AWS_ACCOUNT)
         .await?
         .is_none());
     let kept = fx
         .store
-        .get_resource_ai_agent(PROJECT, "awsaccount", AWS_ACCOUNT_WITH_AGENT)
+        .get_resource_ai_agent(PROJECT, "AwsAccount", AWS_ACCOUNT_WITH_AGENT)
         .await?
         .ok_or("no agent")?;
     assert_eq!(
@@ -3851,7 +3898,7 @@ async fn an_agent_key_is_not_served_yet() -> TestResult {
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Only Project Owners or Admins can issue a Cloud AI agent key.",
+            "Only Project Owners, Project Admins, or roles with Edit Auto Remediation Rule can issue a Cloud AI agent key.",
         );
     Ok(())
 }
@@ -3877,12 +3924,12 @@ async fn organization_agent_keys_are_handed_out_fresh() -> TestResult {
             .await?
             .assert_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Only Project Owners or Admins can generate organization AI agent keys.",
+                "Only Project Owners, Project Admins, or roles with Edit Auto Remediation Rule can generate organization AI agent keys.",
             );
     }
     assert!(fx
         .store
-        .get_resource_ai_agent(PROJECT, "awsaccount", AWS_ACCOUNT)
+        .get_resource_ai_agent(PROJECT, "AwsAccount", AWS_ACCOUNT)
         .await?
         .is_none());
     Ok(())

@@ -70,7 +70,15 @@ pub(super) async fn openstack_notice_preview(
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
     let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    check_dynamic_model_permission("OpenStackProjectNotice", &props, DatabaseRequestType::Read)?;
+    rbac::assert_caller_may_read_row(
+        &state,
+        "OpenStackProjectNotice",
+        &nid,
+        &project_id,
+        &props,
+        "OpenStack project notice not found.",
+    )
+    .await?;
 
     if let (Some(pool), Ok(pid), Ok(notice_uuid)) = (
         state.store.pg_pool(),
@@ -95,6 +103,15 @@ pub(super) async fn openstack_notice_preview(
         let cloud_id: Uuid = row.try_get("openStackCloudId").map_err(|_| {
             DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
         })?;
+        rbac::assert_caller_may_read_row(
+            &state,
+            "OpenStackCloud",
+            &cloud_id.to_string(),
+            &project_id,
+            &props,
+            "OpenStack project notice not found.",
+        )
+        .await?;
         let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
         let tells = notice_address_of(&state, &row)?;
 
@@ -212,6 +229,17 @@ pub(super) async fn openstack_notice_turn_on(
         DomainError::BadData(OPENSTACK_NOTICE_PREVIEW_REQUIRED_MESSAGE.to_string())
     })?;
 
+    rbac::assert_caller_may_update_row(
+        &state,
+        "OpenStackProjectNotice",
+        &nid,
+        &project_id,
+        &props,
+        "OpenStack project notice not found.",
+        "You do not have permission to edit this OpenStack project notice.",
+    )
+    .await?;
+
     if let (Some(pool), Ok(pid), Ok(notice_uuid)) = (
         state.store.pg_pool(),
         Uuid::parse_str(&project_id),
@@ -232,6 +260,19 @@ pub(super) async fn openstack_notice_turn_on(
         })?
         .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
 
+        let cloud_id: Uuid = row.try_get("openStackCloudId").map_err(|_| {
+            DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
+        })?;
+        rbac::assert_caller_may_read_row(
+            &state,
+            "OpenStackCloud",
+            &cloud_id.to_string(),
+            &project_id,
+            &props,
+            "OpenStack project notice not found.",
+        )
+        .await?;
+
         let stored_token: Option<String> = row.try_get("previewToken").unwrap_or(None);
         if stored_token.as_deref() != Some(incoming_token) {
             return Err(DomainError::BadData(
@@ -239,9 +280,6 @@ pub(super) async fn openstack_notice_turn_on(
             ));
         }
 
-        let cloud_id: Uuid = row.try_get("openStackCloudId").map_err(|_| {
-            DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
-        })?;
         let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
         let tells = notice_address_of(&state, &row)?;
         let Some(recipient) = tells.recipient() else {
@@ -344,12 +382,47 @@ pub(super) async fn openstack_notice_turn_off(
         &props,
         DatabaseRequestType::Update,
     )?;
+    rbac::assert_caller_may_update_row(
+        &state,
+        "OpenStackProjectNotice",
+        &nid,
+        &project_id,
+        &props,
+        "OpenStack project notice not found.",
+        "You do not have permission to edit this OpenStack project notice.",
+    )
+    .await?;
 
     if let (Some(pool), Ok(pid), Ok(notice_uuid)) = (
         state.store.pg_pool(),
         Uuid::parse_str(&project_id),
         Uuid::parse_str(&nid),
     ) {
+        let cloud_id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "openStackCloudId" FROM "OpenStackProjectNotice"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(notice_uuid)
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!("Could not read project notice: {e}"))
+        })?;
+        let Some(cloud_id) = cloud_id else {
+            return Err(DomainError::NotFound(
+                "OpenStack project notice not found.".to_string(),
+            ));
+        };
+        rbac::assert_caller_may_read_row(
+            &state,
+            "OpenStackCloud",
+            &cloud_id.to_string(),
+            &project_id,
+            &props,
+            "OpenStack project notice not found.",
+        )
+        .await?;
         let res = sqlx::query(
             r#"UPDATE "OpenStackProjectNotice"
                SET "isEnabled" = FALSE,
@@ -384,10 +457,13 @@ pub(super) async fn openstack_notice_turn_off(
 }
 
 pub(super) async fn build_openstack_status_page_plan(
+    state: &CoreDomainState,
     pool: &PgPool,
+    project_id_str: &str,
     project_id: Uuid,
     cloud_id: Uuid,
     cloud_name: &str,
+    props: &InteractionProps,
 ) -> Result<(Value, String), DomainError> {
     let api_rows: Vec<(String, String)> = sqlx::query_as(
         r#"SELECT COALESCE(NULLIF(TRIM("regionName"), ''), 'default') AS "reg",
@@ -403,16 +479,27 @@ pub(super) async fn build_openstack_status_page_plan(
     .await
     .unwrap_or_default();
 
-    let existing_monitors: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT "_id", "name" FROM "Monitor"
-           WHERE "projectId" = $1
-             AND "monitorType" = 'OpenStack'
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    let visible_monitors =
+        rbac::visible_ids_if_permitted(state, "Monitor", project_id_str, props, None, 20_000)
+            .await?
+            .unwrap_or_default();
+    let existing_monitors: Vec<(Uuid, String)> = if visible_monitors.is_empty() {
+        Vec::new()
+    } else {
+        let allowed_monitors: Vec<Uuid> = visible_monitors.into_iter().collect();
+        sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "Monitor"
+               WHERE "projectId" = $1
+                 AND "_id" = ANY($2)
+                 AND "monitorType" = 'OpenStack'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&allowed_monitors)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    };
 
     let mut by_region: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (reg, svc) in api_rows {
@@ -538,7 +625,16 @@ pub(super) async fn handle_openstack_notice_cloud_action(
         .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
     let cid = Uuid::parse_str(&cid_str)
         .map_err(|_| DomainError::BadData("Invalid cloudId.".to_string()))?;
-    let cloud_name = verify_openstack_cloud_in_project(pool, pid, cid).await?;
+    let cloud_name = rbac::verify_openstack_cloud_for_caller(
+        &state,
+        pool,
+        &project_id,
+        pid,
+        cid,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
 
     let ctx = OpenStackNoticeActionCtx {
         state: &state,
@@ -569,11 +665,16 @@ pub(super) async fn handle_openstack_notice_cloud_action(
 async fn openstack_notice_status_page_plan(
     ctx: &OpenStackNoticeActionCtx<'_>,
 ) -> Result<Json<Value>, DomainError> {
-    let pool = ctx.pool;
-    let pid = ctx.pid;
-    let cid = ctx.cid;
-    let cloud_name = ctx.cloud_name;
-    let (plan, plan_key) = build_openstack_status_page_plan(pool, pid, cid, cloud_name).await?;
+    let (plan, plan_key) = build_openstack_status_page_plan(
+        ctx.state,
+        ctx.pool,
+        ctx.project_id,
+        ctx.pid,
+        ctx.cid,
+        ctx.cloud_name,
+        ctx.props,
+    )
+    .await?;
     Ok(Json(json!({ "plan": plan, "planKey": plan_key })))
 }
 
@@ -593,7 +694,8 @@ async fn openstack_notice_make_status_page(
     let req_plan_key = body_opt_str(payload, "planKey")
         .ok_or_else(|| DomainError::BadData("planKey is required.".to_string()))?;
     let (plan, current_plan_key) =
-        build_openstack_status_page_plan(pool, pid, cid, cloud_name).await?;
+        build_openstack_status_page_plan(ctx.state, pool, project_id, pid, cid, cloud_name, props)
+            .await?;
     if req_plan_key != current_plan_key {
         return Err(DomainError::BadData(
             "The status page plan is out of date. Refresh the plan and try again.".to_string(),
@@ -680,8 +782,16 @@ async fn openstack_notice_make_objectives(
     check_dynamic_model_permission("ServiceLevelObjective", props, DatabaseRequestType::Create)?;
     let req_plan_key = body_opt_str(payload, "planKey")
         .ok_or_else(|| DomainError::BadData("planKey is required.".to_string()))?;
-    let (plan, current_plan_key) =
-        build_openstack_status_page_plan(pool, pid, cid, cloud_name).await?;
+    let (plan, current_plan_key) = build_openstack_status_page_plan(
+        ctx.state,
+        pool,
+        ctx.project_id,
+        pid,
+        cid,
+        cloud_name,
+        props,
+    )
+    .await?;
     if req_plan_key != current_plan_key {
         return Err(DomainError::BadData(
             "The objectives plan is out of date. Refresh the plan and try again.".to_string(),
@@ -953,20 +1063,37 @@ async fn openstack_notice_maintenance_covering(
     let payload = ctx.payload;
     let host_name = body_opt_str(payload, "hostName")
         .ok_or_else(|| DomainError::BadData("hostName is required.".to_string()))?;
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        r#"SELECT "_id", "title"
-           FROM "ScheduledMaintenance"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND ("title" ILIKE $2 OR COALESCE("description", '') ILIKE $2)
-           ORDER BY "startsAt" DESC
-           LIMIT 20"#,
+    let visible_maint = rbac::visible_ids_if_permitted(
+        ctx.state,
+        "ScheduledMaintenance",
+        ctx.project_id,
+        ctx.props,
+        None,
+        5_000,
     )
-    .bind(pid)
-    .bind(format!("%{host_name}%"))
-    .fetch_all(pool)
-    .await
+    .await?
     .unwrap_or_default();
+    let rows: Vec<(Uuid, String)> = if visible_maint.is_empty() {
+        Vec::new()
+    } else {
+        let allowed_maint: Vec<Uuid> = visible_maint.into_iter().collect();
+        sqlx::query_as(
+            r#"SELECT "_id", "title"
+               FROM "ScheduledMaintenance"
+               WHERE "projectId" = $1
+                 AND "_id" = ANY($3)
+                 AND "deletedAt" IS NULL
+                 AND ("title" ILIKE $2 OR COALESCE("description", '') ILIKE $2)
+               ORDER BY "startsAt" DESC
+               LIMIT 20"#,
+        )
+        .bind(pid)
+        .bind(format!("%{host_name}%"))
+        .bind(&allowed_maint)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    };
     Ok(Json(json!({
         "events": rows.into_iter().map(|(id, title)| json!({ "id": id.to_string(), "title": title })).collect::<Vec<_>>()
     })))
