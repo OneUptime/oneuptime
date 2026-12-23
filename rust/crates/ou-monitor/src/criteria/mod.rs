@@ -1156,6 +1156,7 @@ fn rich_non_request_context(
         monitor_type::DATABASE | monitor_type::SQL_QUERY => {
             let resp_obj = response
                 .get("databaseMonitorResponse")
+                .or_else(|| response.get("sqlQueryMonitorResponse"))
                 .or_else(|| response.get("sqlQueryResponse"))
                 .or_else(|| response.get("sqlResponse"));
             if let Some(ver) = resp_obj
@@ -1184,6 +1185,13 @@ fn rich_non_request_context(
                 .filter(|s| !s.is_empty())
             {
                 details.push(detail("- Connection Error: ", err));
+            }
+            if let Some(err) = resp_obj
+                .and_then(|o| o.get("queryError"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                details.push(detail("- Query Error: ", err));
             }
             section("**Database Context**\n", &details)
         }
@@ -1587,6 +1595,39 @@ mod wave4_criteria_tests {
                 filter,
             ),
             Err(expected)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sql_query_context_reads_sql_query_monitor_response_and_query_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let step_val = json!({});
+        let step = step_val.as_object().ok_or("step object")?;
+        let resp = json!({
+            "sqlQueryMonitorResponse": {
+                "isOnline": false,
+                "rowCount": 0,
+                "responseTimeInMs": 42.5,
+                "queryError": "relation \"orders\" does not exist"
+            }
+        });
+        let ctx = request_context(
+            JudgedMonitor {
+                monitor_type: monitor_type::SQL_QUERY,
+                now,
+            },
+            step,
+            &resp,
+        )
+        .ok_or("expected SQL query context")?
+        .into_string();
+        assert!(ctx.contains("Row Count: 0"), "ctx={ctx}");
+        assert!(ctx.contains("Response Time: 42.5"), "ctx={ctx}");
+        assert!(
+            ctx.contains("Query Error: relation \"orders\" does not exist"),
+            "ctx={ctx}"
         );
         Ok(())
     }

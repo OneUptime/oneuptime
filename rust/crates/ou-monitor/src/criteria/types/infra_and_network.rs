@@ -287,6 +287,18 @@ pub(super) fn judge_incoming_email_filter(
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
 
+    // During periodic incoming-email silence sweeps (`onlyCheckForIncomingEmailReceivedAt`),
+    // only `Email Received At` is evaluated; content filters on the last email are skipped
+    // (`IncomingEmailCriteria.ts:127-177`).
+    if response
+        .get("onlyCheckForIncomingEmailReceivedAt")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && check_on != extra_check_on::EMAIL_RECEIVED_AT
+    {
+        return None;
+    }
+
     match check_on {
         extra_check_on::EMAIL_RECEIVED_AT => {
             let received_at = date_at(response.get("emailReceivedAt"))?;
