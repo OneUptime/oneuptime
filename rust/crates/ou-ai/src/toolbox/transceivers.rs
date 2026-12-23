@@ -886,5 +886,85 @@ mod tests {
         let (empty, empty_note) = format_transceiver_rows(None, None, false);
         assert!(empty.is_empty());
         assert!(empty_note.contains("ENTITY-SENSOR-MIB"));
+
+        // Cover lowWarning, highWarning, txFault, txDisable, temperature/voltage alarms,
+        // invalid history dates, and fallback ifIndex port naming
+        let extra = json!([
+            {
+                "interfaceIndex": 9,
+                "isPresent": true,
+                "health": "warning",
+                "faults": ["txFault", "txDisable", "customFault"],
+                "measurements": {
+                    "temperature": {
+                        "readings": [{ "value": 82.0 }],
+                        "highAlarm": 75.0,
+                        "highWarning": 70.0,
+                        "lowWarning": 0.0,
+                        "lowAlarm": -5.0
+                    },
+                    "voltage": {
+                        "readings": [{ "value": 3.05 }],
+                        "lowWarning": 3.1,
+                        "lowAlarm": 2.9
+                    },
+                    "rxPower": {
+                        "readings": [{ "value": -15.0 }],
+                        "lowWarning": -14.0,
+                        "lowAlarm": -18.0
+                    }
+                },
+                "rxPowerHistory": [
+                    { "date": "not-a-date", "avgDbm": -5.0 },
+                    { "date": "2026-04-01", "avgDbm": -15.0 }
+                ]
+            }
+        ]);
+        let (extra_rows, _) = format_transceiver_rows(Some(&extra), None, false);
+        assert_eq!(extra_rows.len(), 1);
+        assert_eq!(extra_rows[0]["port"], "ifIndex 9");
+        assert_eq!(extra_rows[0]["health"], "warning");
+        let issues_str = extra_rows[0]["issues"].to_string();
+        assert!(issues_str.contains("high alarm"), "{issues_str}");
+        assert!(issues_str.contains("low warning"), "{issues_str}");
+
+        // Cover normalize_health variants, normalize_thresholds inverted/equal bounds, describe_optic variants
+        for (raw, expected) in [
+            (Some("notDetected"), "notDetected"),
+            (Some("alarm"), "alarm"),
+            (Some("warning"), "warning"),
+            (Some("healthy"), "healthy"),
+            (Some("notJudged"), "notJudged"),
+            (Some("portDisabled"), "portDisabled"),
+            (Some(""), "notJudged"),
+            (Some("otherCustom"), "otherCustom"),
+            (None, "notJudged"),
+        ] {
+            assert_eq!(canonical_health(raw, true).0, expected);
+        }
+        assert_eq!(canonical_health(Some("healthy"), false).0, "notDetected");
+        let inverted = json!({
+            "lowAlarm": 10.0,
+            "highAlarm": 5.0,
+            "lowWarning": 8.0,
+            "highWarning": 4.0
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!(normalize_thresholds(&inverted).is_none());
+        let empty_t = Map::new();
+        assert!(normalize_thresholds(&empty_t).is_none());
+        assert_eq!(
+            describe_optic(
+                &json!({ "serialNumber": "SN-9" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+            )
+            .as_deref(),
+            Some("serial SN-9")
+        );
+        assert!(describe_optic(&Map::new()).is_none());
     }
 }

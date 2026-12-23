@@ -714,13 +714,71 @@ mod tests {
             "abcdef0"
         );
         assert_eq!(short_commit_sha("v1.2.3"), "v1.2.3");
-        assert_eq!(describe_change_source("github"), "a GitHub webhook");
+        for (src, expected_sub) in [
+            ("api", "API"),
+            ("service-version", "service.version"),
+            ("kubernetes", "ReplicaSet"),
+            ("app-platform", "app platform"),
+            ("oneuptime-ai", "OneUptime AI"),
+            ("runbook", "runbook"),
+            ("cloud", "activity log"),
+            ("cloud-health", "health events"),
+            ("openstack", "OpenStack"),
+            ("github", "GitHub"),
+            ("custom-source", "custom-source"),
+        ] {
+            assert!(
+                describe_change_source(src).contains(expected_sub),
+                "source {src}"
+            );
+        }
+
+        // format_change_code_json: single-commit fallback with PRs + uncompared base SHA
+        let fallback_code = ChangeCode {
+            repository: crate::change_code::ChangeRepository {
+                owner: "acme".to_string(),
+                name: "web".to_string(),
+                provider: CodeRepositoryType::GitHub,
+            },
+            base_commit_sha: None,
+            uncompared_base_commit_sha: Some("1111111111111111".to_string()),
+            range: None,
+            commit: Some(crate::change_code::CodeHostCommitSummary {
+                sha: "2222222222222222".to_string(),
+                message: "Hotfix auth".to_string(),
+                author_name: "Alice".to_string(),
+                author_login: Some("alice-gh".to_string()),
+                date: None,
+                pull_request_numbers: vec![99],
+            }),
+            pull_requests: vec![crate::change_code::CodeHostPullRequestSummary {
+                number: 99,
+                title: "Hotfix auth".to_string(),
+                author_login: Some("alice-gh".to_string()),
+                merged_at: Some("2026-12-20T00:00:00Z".to_string()),
+                url: "https://github.com/acme/web/pull/99".to_string(),
+            }],
+            files: vec![crate::change_code::CodeHostCommitFile {
+                path: "src/auth.rs".to_string(),
+                status: "modified".to_string(),
+                additions: Some(4),
+                deletions: Some(2),
+            }],
+        };
+        let formatted = format_change_code_json(&fallback_code);
+        assert_eq!(formatted["repository"], json!("acme/web"));
+        assert_eq!(formatted["uncomparedBaseCommitSha"], json!("1111111"));
+        assert_eq!(formatted["pullRequests"][0]["number"], json!(99));
+        assert_eq!(formatted["files"][0]["path"], json!("src/auth.rs"));
+
         let attrs = json!({
             "vcs.ref.head.revision": "abcdef0123456789abcdef0123456789abcdef01",
             "vcs.repository.url.full": "https://github.com/acme/checkout",
             "deployment.environment.name": "production",
             "service.version": "2.4.1",
             "oneuptime.change.previous_version": "2.4.0",
+            "vcs.ref.head.name": "main",
+            "vcs.change.id": "42",
             "oneuptime.change.source": "github"
         })
         .as_object()

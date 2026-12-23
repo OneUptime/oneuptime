@@ -1327,5 +1327,24 @@ mod tests {
         assert_eq!(arg_skip(&json!({ "skip": 10 })), 10);
         assert_eq!(arg_skip(&json!({ "skip": 9999 })), 500);
         assert_eq!(arg_skip(&json!({})), 0);
+
+        assert!(json_array_has_ci(Some(&json!("contains-SSN-here")), "ssn"));
+        assert!(json_array_has_ci(Some(&json!(42)), "42"));
+        assert!(json_array_has_ci(Some(&json!([100, 200])), "200"));
+        assert!(!json_array_has_ci(None, "ssn"));
+
+        let row = json!({
+            "owner": { "email": { "_type": "Email", "value": "sec@acme.io" }, "name": "Sec" },
+            "labels": [{ "name": "PCI" }, { "name": " " }]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert_eq!(
+            related_str(&row, "owner", "email").as_deref(),
+            Some("sec@acme.io")
+        );
+        assert_eq!(related_str(&row, "owner", "name").as_deref(), Some("Sec"));
+        assert_eq!(related_names(&row, "labels"), vec!["PCI"]);
     }
 }

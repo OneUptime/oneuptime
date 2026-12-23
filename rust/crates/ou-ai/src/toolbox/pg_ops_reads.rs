@@ -1780,3 +1780,67 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "rows": rows, "count": n }), n))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row_of(val: Value) -> PgRow {
+        val.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn escalation_chain_and_person_helpers_cover_empty_fallback_and_next_in_rotation() {
+        let empty = PolicyEscalationData::default();
+        assert_eq!(empty.format_chain("p1"), "No escalation rules configured");
+
+        let esc = PolicyEscalationData {
+            rules: vec![
+                row_of(json!({
+                    "_id": "r1",
+                    "onCallDutyPolicyId": "p1",
+                    "name": "Primary",
+                    "order": 1,
+                    "escalateAfterInMinutes": 10
+                })),
+                row_of(json!({
+                    "_id": "r2",
+                    "onCallDutyPolicyId": "p1",
+                    "name": "Empty Rule",
+                    "order": 2
+                })),
+            ],
+            users: vec![row_of(json!({
+                "onCallDutyPolicyEscalationRuleId": "r1",
+                "user": { "_id": "u1", "email": { "_type": "Email", "value": "bob@acme.io" } }
+            }))],
+            teams: vec![row_of(json!({
+                "onCallDutyPolicyEscalationRuleId": "r1",
+                "team": { "_id": "t1", "name": "SRE" }
+            }))],
+            schedules: vec![row_of(json!({
+                "onCallDutyPolicyEscalationRuleId": "r1",
+                "pageNextInRotation": true,
+                "onCallDutyPolicySchedule": { "_id": "s1", "name": "Weekly" }
+            }))],
+        };
+        let chain = esc.format_chain("p1");
+        assert!(chain.contains("bob@acme.io"), "{chain}");
+        assert!(chain.contains("SRE"), "{chain}");
+        assert!(chain.contains("Weekly (next in rotation)"), "{chain}");
+        assert!(chain.contains("no targets"), "{chain}");
+
+        let empty_sched = row_of(json!({ "_id": "s2", "name": "Unassigned" }));
+        let formatted = format_schedule_status_row(&empty_sched, "Schedule".to_string(), None);
+        assert_eq!(formatted["onCallNow"], json!(NO_ONE_ON_CALL));
+
+        let with_rel = row_of(json!({
+            "monitors": [{ "name": "API" }, { "name": "   " }],
+            "user": { "_id": "u-only" }
+        }));
+        assert_eq!(related_names(&with_rel, "monitors"), vec!["API"]);
+        assert_eq!(person_label(&with_rel, "user").as_deref(), Some("u-only"));
+        assert!(contains_ci(Some("AWS"), "aws"));
+        assert!(!contains_ci(None, "aws"));
+    }
+}

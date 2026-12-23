@@ -367,6 +367,46 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .execute(&pool)
     .await?;
 
+    // 3b. Alert (private) + alert-triggered and manual on-call execution logs
+    let alert_state_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertState" (version, "projectId", name, color, "order")
+           VALUES (1, $1, 'Triggered', '#ef4444', 1) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let alert_sev_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'High', 'high', '#f97316', 1) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let alert_priv_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert" (version, "projectId", title, "currentAlertStateId",
+               "alertSeverityId", "isPrivate")
+           VALUES (1, $1, 'Private Security Alert', $2, $3, TRUE) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(alert_state_id)
+    .bind(alert_sev_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
+               (version, "projectId", "onCallDutyPolicyId", "triggeredByAlertId",
+                "triggeredByUserId", status, "statusMessage", "userNotificationEventType")
+           VALUES
+               (1, $1, $2, $3, NULL, 'Executed', 'Paged private alert', 'Alert Created'),
+               (1, $1, $2, NULL, $4, 'Executed', 'Manual page', 'Manual')"#,
+    )
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(alert_priv_id)
+    .bind(alice_id)
+    .execute(&pool)
+    .await?;
+
     // 4. CloudAccount + CloudResource (with tags, metadata, relationships, endpoints, readings)
     let cloud_acct_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "CloudAccount" (version, "projectId", name, provider, "accountId", environment)
@@ -406,6 +446,14 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .bind(project_id)
     .bind(format!("acme-sp-{}", Uuid::new_v4().simple()))
     .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (version, "projectId", name, slug, "pageTitle", "isPublicStatusPage")
+           VALUES (1, $1, 'Internal Status', $2, 'Internal Health', FALSE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("int-sp-{}", Uuid::new_v4().simple()))
+    .execute(&pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "StatusPageResource" (version, "projectId", "statusPageId", "displayName", "order")
@@ -729,9 +777,17 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert_eq!(
         pages["count"],
-        json!(2),
+        json!(4),
         "Test Page must be excluded: {pages}"
     );
+    let pages_by_alert = call_json(
+        &exec,
+        project_id,
+        "query_on_call_pages",
+        json!({ "alertId": alert_priv_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(pages_by_alert["count"], json!(1));
     let pub_page = pages["rows"]
         .as_array()
         .and_then(|a| a.iter().find(|r| r["id"] == json!(pub_log_id.to_string())))
@@ -756,10 +812,14 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         call_json(&shared_exec, project_id, "query_on_call_pages", json!({})).await?;
     assert_eq!(
         shared_pages["count"],
-        json!(1),
-        "private incident page must be excluded from shared report: {shared_pages}"
+        json!(2),
+        "private incident and private alert pages must be excluded from shared report: {shared_pages}"
     );
-    assert_eq!(shared_pages["rows"][0]["id"], json!(pub_log_id.to_string()));
+    assert!(
+        !shared_pages.to_string().contains("Private Security Alert")
+            && !shared_pages.to_string().contains("Confidential Breach"),
+        "{shared_pages}"
+    );
 
     // query_cloud_resource: requires cloudResourceId and returns rich tags/metadata/relationships
     let missing_cr = exec
@@ -808,9 +868,17 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
 
     // query_status_pages & announcements
     let sps = call_json(&exec, project_id, "query_status_pages", json!({})).await?;
-    assert_eq!(sps["rows"][0]["id"], json!(sp_id.to_string()));
-    assert_eq!(sps["rows"][0]["resourceCount"], json!(1));
-    assert_eq!(sps["rows"][0]["subscriberCount"], json!(1));
+    assert_eq!(sps["count"], json!(2));
+    assert!(
+        sps.to_string().contains("\"visibility\":\"Private\""),
+        "{sps}"
+    );
+    let pub_sp = sps["rows"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"] == json!(sp_id.to_string())))
+        .ok_or("missing public status page")?;
+    assert_eq!(pub_sp["resourceCount"], json!(1));
+    assert_eq!(pub_sp["subscriberCount"], json!(1));
     let anns = call_json(
         &exec,
         project_id,
@@ -991,6 +1059,336 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert_eq!(with_archived["count"], json!(2));
 
+    // Additional list/filter/not-found parity branches across all upgraded PG read tools
+    let all_policies = call_json(&exec, project_id, "query_on_call_policies", json!({})).await?;
+    assert_eq!(all_policies["count"], json!(1));
+    let missing_policy = call_json(
+        &exec,
+        project_id,
+        "query_on_call_policies",
+        json!({ "onCallPolicyId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(missing_policy["count"], json!(0));
+
+    let all_oc = call_json(&exec, project_id, "get_on_call_status", json!({})).await?;
+    assert_eq!(all_oc["count"], json!(2));
+    let missing_oc_pol = call_json(
+        &exec,
+        project_id,
+        "get_on_call_status",
+        json!({ "onCallPolicyId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(missing_oc_pol["count"], json!(0));
+
+    let pages_by_inc = call_json(
+        &exec,
+        project_id,
+        "query_on_call_pages",
+        json!({
+            "incidentId": inc_pub_id.to_string(),
+            "startTime": (Utc::now() - Duration::hours(1)).to_rfc3339(),
+            "endTime": (Utc::now() + Duration::hours(1)).to_rfc3339(),
+        }),
+    )
+    .await?;
+    assert_eq!(pages_by_inc["count"], json!(1));
+
+    let missing_cr = exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "query_cloud_resource",
+            &map_of(json!({ "cloudResourceId": Uuid::new_v4().to_string() })),
+        )
+        .await;
+    assert!(missing_cr.is_err());
+
+    let acct_by_id = call_json(
+        &exec,
+        project_id,
+        "query_cloud_accounts",
+        json!({ "cloudAccountRecordId": cloud_acct_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(acct_by_id["count"], json!(1));
+
+    let maint_list = call_json(
+        &exec,
+        project_id,
+        "query_scheduled_maintenance",
+        json!({ "pastDays": 1, "upcomingDays": 7 }),
+    )
+    .await?;
+    assert_eq!(maint_list["count"], json!(1));
+
+    let sp_by_id = call_json(
+        &exec,
+        project_id,
+        "query_status_pages",
+        json!({ "statusPageId": sp_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(sp_by_id["count"], json!(1));
+
+    let anns_by_sp = call_json(
+        &exec,
+        project_id,
+        "query_status_page_announcements",
+        json!({ "statusPageId": sp_id.to_string() }),
+    )
+    .await?;
+    assert!(anns_by_sp["rows"].is_array());
+
+    assert_eq!(
+        call_json(&exec, project_id, "query_runbooks", json!({})).await?["count"],
+        json!(1)
+    );
+    assert_eq!(
+        call_json(&exec, project_id, "query_workflows", json!({})).await?["count"],
+        json!(1)
+    );
+    assert_eq!(
+        call_json(&exec, project_id, "query_teams", json!({})).await?["count"],
+        json!(1)
+    );
+
+    let sc_none = call_json(
+        &exec,
+        project_id,
+        "query_security_cases",
+        json!({ "status": "closed", "entity": "nobody" }),
+    )
+    .await?;
+    assert_eq!(sc_none["count"], json!(0));
+
+    let ds_by_id = call_json(
+        &exec,
+        project_id,
+        "query_data_stores",
+        json!({ "dataStoreId": ds_id.to_string(), "provider": "AWS", "name": "Customers" }),
+    )
+    .await?;
+    assert_eq!(ds_by_id["count"], json!(1));
+    let ds_miss = call_json(
+        &exec,
+        project_id,
+        "query_data_stores",
+        json!({ "dataType": "nonexistent-type" }),
+    )
+    .await?;
+    assert_eq!(ds_miss["count"], json!(0));
+
+    let dsi_by_id = call_json(
+        &exec,
+        project_id,
+        "query_data_security_issues",
+        json!({ "dataSecurityIssueId": dsi_id.to_string(), "dataStoreId": ds_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(dsi_by_id["count"], json!(1));
+
+    let access_principal = call_json(
+        &exec,
+        project_id,
+        "query_data_store_access",
+        json!({ "principal": "internal-reader" }),
+    )
+    .await?;
+    assert_eq!(access_principal["count"], json!(1));
+
+    for (which, expected) in [
+        ("applied", 1),
+        ("all", 2),
+        ("approved", 0),
+        ("rejected", 0),
+        ("CustomStatus", 0),
+    ] {
+        let p = call_json(
+            &exec,
+            project_id,
+            "query_data_security_proposals",
+            json!({ "which": which }),
+        )
+        .await?;
+        assert_eq!(p["count"], json!(expected), "which={which}");
+    }
+
+    let rum_by_id = call_json(
+        &exec,
+        project_id,
+        "query_rum_applications",
+        json!({ "rumApplicationId": rum_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(rum_by_id["count"], json!(1));
+
+    let repos_search = call_json(
+        &exec,
+        project_id,
+        "list_code_repositories",
+        json!({ "search": "checkout" }),
+    )
+    .await?;
+    assert_eq!(repos_search["count"], json!(1));
+
+    let slo_by_id = call_json(
+        &exec,
+        project_id,
+        "query_slos",
+        json!({ "sloId": slo_id.to_string(), "includeArchived": true }),
+    )
+    .await?;
+    assert_eq!(slo_by_id["count"], json!(1));
+    let slos_all_archived = call_json(
+        &exec,
+        project_id,
+        "query_slos",
+        json!({ "includeArchived": true, "skip": 1 }),
+    )
+    .await?;
+    assert_eq!(slos_all_archived["count"], json!(1));
+
+    let insight_by_skip =
+        call_json(&exec, project_id, "query_ai_insights", json!({ "skip": 1 })).await?;
+    assert_eq!(insight_by_skip["count"], json!(1));
+
+    let excs_skip = call_json(
+        &exec,
+        project_id,
+        "top_exceptions",
+        json!({ "includeResolved": true, "skip": 1 }),
+    )
+    .await?;
+    assert_eq!(excs_skip["count"], json!(1));
+
+    let res_by_id = call_json(
+        &exec,
+        project_id,
+        "query_telemetry_resources",
+        json!({ "resourceType": "Host", "resourceId": host_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(res_by_id["count"], json!(1));
+    let res_all_kinds = call_json(
+        &exec,
+        project_id,
+        "query_telemetry_resources",
+        json!({ "skip": 0, "limit": 50 }),
+    )
+    .await?;
+    assert!(res_all_kinds["count"].as_u64().unwrap_or(0) >= 2);
+    let unknown_kind = call_json(
+        &exec,
+        project_id,
+        "query_telemetry_resources",
+        json!({ "resourceType": "UnknownKind" }),
+    )
+    .await?;
+    assert_eq!(unknown_kind["count"], json!(0));
+
+    // Non-matching filter branches across security/data/SLO/insight tools
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_data_stores",
+            json!({ "sensitivity": "Low" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_data_stores",
+            json!({ "exposure": "Private" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_data_stores",
+            json!({ "provider": "Azure" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_data_stores",
+            json!({ "name": "nonexistent" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_data_security_issues",
+            json!({ "status": "Resolved" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_data_security_issues",
+            json!({ "severity": "Low" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_data_store_access",
+            json!({ "principal": "no-such-principal" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_slos",
+            json!({ "sloStatus": "AtRisk", "nameSearch": "none" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_ai_insights",
+            json!({ "insightId": Uuid::new_v4().to_string(), "status": "Resolved" })
+        )
+        .await?["count"],
+        json!(0)
+    );
+    assert_eq!(
+        call_json(
+            &exec,
+            project_id,
+            "query_security_cases",
+            json!({ "securityCaseId": Uuid::new_v4().to_string() })
+        )
+        .await?["count"],
+        json!(0)
+    );
+
     Ok(())
 }
 
@@ -1071,6 +1469,33 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     .execute(&pool)
     .await?;
 
+    // Seed Monitor + MonitorStatus + MonitorStatusTimeline for recent_changes monitorTransitions
+    let mon_status_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOfflineState")
+           VALUES (1, $1, 'Offline', 'offline', '#ef4444', 2, TRUE) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let mon_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES (1, $1, 'Checkout Healthcheck', 'checkout-hc', 'API', $2) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(mon_status_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatusTimeline"
+               (version, "projectId", "monitorId", "monitorStatusId", "startsAt", "rootCause")
+           VALUES (1, $1, $2, $3, NOW() - INTERVAL '5 minutes', '503 Service Unavailable')"#,
+    )
+    .bind(project_id)
+    .bind(mon_id)
+    .bind(mon_status_id)
+    .execute(&pool)
+    .await?;
+
     // Seed connected GitLab repo for get_change_details shipped commits
     let conn_id = Uuid::new_v4();
     let conn_row = map_of(json!({
@@ -1099,8 +1524,10 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     .await?;
 
     let now = Utc::now();
-    let t1 = now - Duration::minutes(15);
-    let t2 = now - Duration::minutes(5);
+    // Pin t2 to :10s of a minute boundary so +0s..+4s samples never straddle a 1-minute bucket.
+    let minute_anchor = DateTime::from_timestamp((now.timestamp() / 60) * 60, 0).unwrap_or(now);
+    let t1 = minute_anchor - Duration::minutes(15) + Duration::seconds(10);
+    let t2 = minute_anchor - Duration::minutes(5) + Duration::seconds(10);
     let cloud_res_uuid = Uuid::new_v4().to_string();
 
     // Seed LogItemV3 rows with distinct attributes + severities
@@ -1288,10 +1715,13 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
         )
         .await?;
 
-    // Seed ChangeEventV1: previous deploy (BASE_SHA), current deploy (HEAD_SHA), and a cloud change
+    // Seed ChangeEventV1: previous deploy (BASE_SHA), current deploy (HEAD_SHA), cloud change,
+    // non-SHA commit change, and unmatched-repo change
     let prev_change_id = Uuid::new_v4();
     let curr_change_id = Uuid::new_v4();
     let cloud_change_id = Uuid::new_v4();
+    let bad_sha_change_id = Uuid::new_v4();
+    let unmatched_repo_change_id = Uuid::new_v4();
     clickhouse
         .insert_json_each_row_bytes(
             "ChangeEventV1",
@@ -1350,6 +1780,39 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
                             "cloud.provider": "aws",
                             "cloud.account.id": "111122223333",
                             "oneuptime.resource.id": cloud_res_uuid
+                        },
+                    }),
+                ),
+                ch_row(
+                    project_id,
+                    checkout_id,
+                    json!({
+                        "_id": bad_sha_change_id.to_string(),
+                        "time": ch_time(t2),
+                        "timeUnixNano": nanos(t2),
+                        "primaryEntityType": "Service",
+                        "eventType": "deployment",
+                        "title": "Non-SHA release",
+                        "description": "Tag release",
+                        "attributes": {
+                            "vcs.ref.head.revision": "v1.2.3-rc1"
+                        },
+                    }),
+                ),
+                ch_row(
+                    project_id,
+                    billing_id,
+                    json!({
+                        "_id": unmatched_repo_change_id.to_string(),
+                        "time": ch_time(t2),
+                        "timeUnixNano": nanos(t2),
+                        "primaryEntityType": "Service",
+                        "eventType": "deployment",
+                        "title": "Unconnected repo deploy",
+                        "description": "Other repo",
+                        "attributes": {
+                            "vcs.ref.head.revision": HEAD_SHA,
+                            "vcs.repository.url.full": "https://github.com/other/unconnected"
                         },
                     }),
                 ),
@@ -1522,6 +1985,11 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
         rc_all["scheduledMaintenance"][0]["title"],
         json!("Active Cache Maintenance")
     );
+    assert_eq!(
+        rc_all["monitorTransitions"][0]["monitor"],
+        json!("Checkout Healthcheck")
+    );
+    assert_eq!(rc_all["monitorTransitions"][0]["status"], json!("Offline"));
 
     let rc_cloud = call_json(
         &exec,
@@ -1559,6 +2027,168 @@ async fn r3_t5_05_ch_read_tools_and_change_commits_match_node_mcp_parity() -> Te
     assert_eq!(
         details["code"]["files"][0]["path"],
         json!("src/checkout/pool.rs")
+    );
+
+    // Additional ClickHouse filter, aggregation, trace, and change-details edge branches
+    let logs_full = call_json(
+        &exec,
+        project_id,
+        "search_logs",
+        json!({
+            "severityTexts": ["Error"],
+            "bodySearchText": "payment",
+            "traceId": "trace-pay-1",
+            "serviceId": checkout_id.to_string(),
+        }),
+    )
+    .await?;
+    assert_eq!(logs_full["count"], json!(1));
+
+    let hist_filtered = call_json(
+        &exec,
+        project_id,
+        "log_histogram",
+        json!({
+            "bodySearchText": "payment",
+            "serviceId": checkout_id.to_string(),
+            "startTime": (Utc::now() - Duration::hours(48)).to_rfc3339(),
+            "endTime": Utc::now().to_rfc3339(),
+        }),
+    )
+    .await?;
+    assert_eq!(hist_filtered["count"], json!(1));
+
+    // Metrics discovery (no metricName) + all scalar/histogram aggregations + invalid agg
+    let m_all = call_json(
+        &exec,
+        project_id,
+        "query_metrics",
+        json!({ "entityId": checkout_id.to_string() }),
+    )
+    .await?;
+    assert!(m_all["count"].as_u64().unwrap_or(0) >= 2);
+    for agg in ["Min", "Max", "Sum", "Count", "P75", "P90", "P99"] {
+        let m = call_json(
+            &exec,
+            project_id,
+            "query_metrics",
+            json!({ "metricName": "checkout.latency_ms", "aggregationType": agg }),
+        )
+        .await?;
+        assert!(m["count"].as_u64().unwrap_or(0) >= 1, "agg={agg}");
+    }
+    for hist_agg in ["Avg", "Sum", "Count", "Min", "Max"] {
+        let mh = call_json(
+            &exec,
+            project_id,
+            "query_metrics",
+            json!({ "metricName": "http.request.duration", "aggregationType": hist_agg }),
+        )
+        .await?;
+        assert_eq!(mh["count"], json!(1), "hist_agg={hist_agg}");
+    }
+    assert!(exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "query_metrics",
+            &map_of(
+                json!({ "metricName": "checkout.latency_ms", "aggregationType": "InvalidAgg" })
+            ),
+        )
+        .await
+        .is_err());
+
+    // Traces groupBy + metric combinations + invalid args
+    for (gb, metric_name) in [
+        ("statusCode", "count"),
+        ("isRootSpan", "avgDuration"),
+        ("name", "minDuration"),
+        ("name", "maxDuration"),
+        ("name", "p50Duration"),
+        ("name", "p90Duration"),
+        ("name", "p95Duration"),
+    ] {
+        let t = call_json(
+            &exec,
+            project_id,
+            "query_traces",
+            json!({
+                "groupBy": gb,
+                "metric": metric_name,
+                "serviceId": checkout_id.to_string(),
+                "nameSearchText": "checkout",
+                "hasException": true,
+            }),
+        )
+        .await?;
+        assert_eq!(t["count"], json!(1), "gb={gb} metric={metric_name}");
+    }
+    assert!(exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "query_traces",
+            &map_of(json!({ "groupBy": "badField" })),
+        )
+        .await
+        .is_err());
+    assert!(exec
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "query_traces",
+            &map_of(json!({ "metric": "badMetric" })),
+        )
+        .await
+        .is_err());
+
+    // recent_changes scoped by serviceId + limitPerSource
+    let rc_svc = call_json(
+        &exec,
+        project_id,
+        "recent_changes",
+        json!({ "serviceId": checkout_id.to_string(), "limitPerSource": 1 }),
+    )
+    .await?;
+    assert_eq!(rc_svc["changeEvents"].as_array().map(Vec::len), Some(1));
+
+    // get_change_details missing ID error & unknown ID empty answer
+    assert!(exec
+        .execute_observability_tool(&project_id.to_string(), "get_change_details", &Map::new())
+        .await
+        .is_err());
+    let missing_change = call_json(
+        &exec,
+        project_id,
+        "get_change_details",
+        json!({ "changeId": Uuid::new_v4().to_string() }),
+    )
+    .await?;
+    assert_eq!(missing_change["count"], json!(0));
+
+    let bad_sha = call_json(
+        &exec,
+        project_id,
+        "get_change_details",
+        json!({ "changeId": bad_sha_change_id.to_string() }),
+    )
+    .await?;
+    assert!(
+        bad_sha["codeNote"]
+            .as_str()
+            .is_some_and(|s| s.contains("not a commit SHA")),
+        "{bad_sha}"
+    );
+    let unmatched = call_json(
+        &exec,
+        project_id,
+        "get_change_details",
+        json!({ "changeId": unmatched_repo_change_id.to_string() }),
+    )
+    .await?;
+    assert!(
+        unmatched["codeNote"]
+            .as_str()
+            .is_some_and(|s| s.contains("No repository connected")),
+        "{unmatched}"
     );
 
     Ok(())

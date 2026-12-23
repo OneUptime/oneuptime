@@ -1081,6 +1081,194 @@ mod tests {
         let gb = parse_group_by(&json!({ "groupBy": ["state", "state", "host"] }))?;
         assert_eq!(gb, vec!["state".to_string(), "host".to_string()]);
         assert!(parse_group_by(&json!({ "groupBy": ["a", "b", "c", "d"] })).is_err());
+
+        // Cover every MetricAgg variant's parse / as_str / quantile / scalar_sql
+        for (name, expected_q) in [
+            ("Avg", None),
+            ("Max", None),
+            ("Min", None),
+            ("Sum", None),
+            ("Count", None),
+            ("P50", Some(0.50)),
+            ("P75", Some(0.75)),
+            ("P90", Some(0.90)),
+            ("P95", Some(0.95)),
+            ("P99", Some(0.99)),
+        ] {
+            let agg = MetricAgg::parse(Some(name))?;
+            assert_eq!(agg.as_str(), name);
+            assert_eq!(agg.quantile(), expected_q);
+            assert!(!agg.scalar_sql().is_empty());
+        }
+
+        // Attribute filter error branches
+        assert!(parse_attribute_filters(&json!({ "attributes": null }))?.is_empty());
+        assert!(parse_attribute_filters(&json!({ "attributes": { " ": "skip" } }))?.is_empty());
+        let long_k = "k".repeat(MAX_ATTRIBUTE_KEY_LENGTH + 1);
+        assert!(parse_attribute_filters(&json!({ "attributes": { long_k: "v" } })).is_err());
+        let long_v = "v".repeat(MAX_ATTRIBUTE_VALUE_LENGTH + 1);
+        assert!(parse_attribute_filters(&json!({ "attributes": { "k": long_v } })).is_err());
+        assert!(parse_attribute_filters(&json!({ "attributes": { "k": [1, 2] } })).is_err());
+        let mut too_many = Map::new();
+        for i in 0..=MAX_ATTRIBUTE_FILTERS {
+            too_many.insert(format!("k{i}"), json!("v"));
+        }
+        assert!(parse_attribute_filters(&json!({ "attributes": too_many })).is_err());
+
+        // GroupBy edge cases
+        assert!(parse_group_by(&json!({ "groupBy": null }))?.is_empty());
+        assert!(parse_group_by(&json!({ "groupBy": "  " }))?.is_empty());
+        assert_eq!(
+            parse_group_by(&json!({ "groupBy": "region" }))?,
+            vec!["region"]
+        );
+        assert!(parse_group_by(&json!({ "groupBy": [123] })).is_err());
+        let long_gb = "g".repeat(MAX_ATTRIBUTE_KEY_LENGTH + 1);
+        assert!(parse_group_by(&json!({ "groupBy": [long_gb] })).is_err());
+
+        // Bucket sizing across all grouped and ungrouped time windows
+        assert_eq!(
+            choose_bucket_minutes(
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T01:00:00Z",
+                Some(10),
+                false
+            ),
+            10
+        );
+        assert_eq!(choose_bucket_minutes("bad", "bad", None, false), 1);
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-01T00:30:00Z", None, true),
+            1
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-01T03:00:00Z", None, true),
+            5
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-01T10:00:00Z", None, true),
+            15
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-01T20:00:00Z", None, true),
+            30
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-02T12:00:00Z", None, true),
+            60
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-20T00:00:00Z", None, true),
+            1440
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-01T06:00:00Z", None, false),
+            5
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-01T18:00:00Z", None, false),
+            15
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z", None, false),
+            30
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-06T00:00:00Z", None, false),
+            60
+        );
+        assert_eq!(
+            choose_bucket_minutes("2026-01-01T00:00:00Z", "2026-01-20T00:00:00Z", None, false),
+            1440
+        );
+        assert!(coalesced_attr_expr(&["state"]).contains("attributes['state']"));
+        assert!(coalesced_attr_expr(&["state", "cpu.mode"]).contains("coalesce"));
+
+        // HistogramBucketAccum merging & computing across explicit and exponential rows
+        let mut exp_acc = HistogramBucketAccum::default();
+        assert!(exp_acc.compute(MetricAgg::Avg).is_none());
+        assert!(exp_acc.compute(MetricAgg::P50).is_none());
+        exp_acc.absorb(&json!({
+            "metricPointType": "ExponentialHistogram",
+            "count": 10,
+            "sum": 20.0,
+            "min": -4.0,
+            "max": 8.0,
+            "scale": 0,
+            "zeroCount": 2,
+            "positiveOffset": 0,
+            "positiveBucketCounts": [3, 3],
+            "negativeOffset": 0,
+            "negativeBucketCounts": [2]
+        }));
+        exp_acc.absorb(&json!({
+            "metricPointType": "ExponentialHistogram",
+            "count": 5,
+            "sum": 10.0,
+            "min": -8.0,
+            "max": 16.0,
+            "scale": 0,
+            "zeroCount": 1,
+            "positiveOffset": 0,
+            "positiveBucketCounts": [1, 1, 1],
+            "negativeOffset": 0,
+            "negativeBucketCounts": [0, 1]
+        }));
+        assert_eq!(exp_acc.compute(MetricAgg::Count), Some(15.0));
+        assert_eq!(exp_acc.compute(MetricAgg::Sum), Some(30.0));
+        assert_eq!(exp_acc.compute(MetricAgg::Avg), Some(2.0));
+        assert_eq!(exp_acc.compute(MetricAgg::Min), Some(-8.0));
+        assert_eq!(exp_acc.compute(MetricAgg::Max), Some(16.0));
+        assert!(exp_acc.compute(MetricAgg::P50).is_some());
+        assert!(exp_acc.compute(MetricAgg::P95).is_some());
+
+        let mut expl_acc = HistogramBucketAccum::default();
+        expl_acc.absorb(&json!({
+            "metricPointType": "Histogram",
+            "count": 10,
+            "sum": 100.0,
+            "min": 1.0,
+            "max": 20.0,
+            "explicitBounds": [10.0, 20.0],
+            "bucketCounts": [5, 5, 0]
+        }));
+        expl_acc.absorb(&json!({
+            "metricPointType": "Histogram",
+            "count": 10,
+            "sum": 140.0,
+            "min": 2.0,
+            "max": 25.0,
+            "explicitBounds": [10.0, 20.0],
+            "bucketCounts": [2, 8, 0]
+        }));
+        assert_eq!(expl_acc.compute(MetricAgg::Count), Some(20.0));
+        assert_eq!(expl_acc.compute(MetricAgg::Avg), Some(12.0));
+        assert!(expl_acc.compute(MetricAgg::P75).is_some());
+        assert!(estimate_explicit_histogram_quantile(0.5, &[0, 0], &[10.0], None, None).is_none());
+        assert!(estimate_exp_histogram_quantile(0.5, 0, 0, 0, &[], 0, &[]).is_none());
+
+        // Cover json_f64 / json_u64_vec string & negative parsing + build_series_summary
+        assert_eq!(json_f64(Some(&json!("12.5"))), Some(12.5));
+        assert_eq!(json_f64(Some(&json!(7))), Some(7.0));
+        assert!(json_f64(Some(&json!("nan"))).is_none());
+        assert_eq!(
+            json_u64_vec(Some(&json!([5, -3, "12", "bad"]))),
+            vec![5, 0, 12, 0]
+        );
+        let mut series_rows = vec![
+            json!({ "bucket": "2026-01-01 00:00:00", "value": "not-a-num", "g0": "skip" }),
+            json!({ "bucket": "2026-01-01 00:00:00", "value": 1.0, "g0": "" }),
+            json!({ "bucket": "2026-01-01 00:01:00", "value": 3.0, "g0": "" }),
+        ];
+        for i in 0..12 {
+            series_rows.push(json!({
+                "bucket": "2026-01-01 00:00:00",
+                "value": (i + 1) as f64 * 10.0,
+                "g0": format!("s{i}")
+            }));
+        }
+        let summary = build_series_summary(&series_rows, &["host".to_string()]);
+        assert_eq!(summary.len(), MAX_GROUPED_SERIES);
         Ok(())
     }
 }
