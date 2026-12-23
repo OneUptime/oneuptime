@@ -1,5 +1,6 @@
 //! Update, delete, list-move, and user/switch attribution write pipelines.
 
+use super::audit_changes::{audit_log_include_columns, AuditedChange};
 use super::*;
 use crate::file_references;
 use crate::heap_future::boxed;
@@ -33,6 +34,7 @@ struct UpdateRowEvents<'a> {
     track_workflow: bool,
     track_realtime: bool,
     readers_before: Option<RealtimeWriteDecision>,
+    audit_log_include_columns: Vec<String>,
 }
 
 impl PgService {
@@ -332,7 +334,8 @@ impl PgService {
 
         let track_workflow = table.workflow_update && self.config.workflow_emitter.is_some();
         let track_realtime = self.config.realtime_emitter.is_some();
-        let track_changes = track_workflow || track_realtime;
+        let track_audit = self.is_audited(table);
+        let track_changes = track_workflow || track_realtime || track_audit;
         let valid_row_sql_cols = valid_row_write_sql_columns(table, &update_by.row_write_sql);
         let update_row_ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
         // Node's getFileReferenceChecksOnUpdate: the files it adds are each row's owner's.
@@ -485,6 +488,7 @@ impl PgService {
                                 stored_patch: &row_stored_patch,
                                 heard_only_where_watched: update_by.heard_only_where_watched,
                                 need_workflow_payload: track_workflow,
+                                need_audited_change: track_audit,
                             })
                         })
                         .await
@@ -524,6 +528,7 @@ impl PgService {
             track_workflow,
             track_realtime,
             readers_before,
+            audit_log_include_columns: audit_log_include_columns(table, update_by),
         })
         .await;
         Ok(updated_ids)
@@ -605,20 +610,13 @@ impl PgService {
             track_workflow,
             track_realtime,
             readers_before,
+            audit_log_include_columns,
         } = events;
         for (id, report) in row_change_reports {
             let record_id = id.to_string();
             let tenant_id = Self::event_tenant_id(table, patch, props);
-            boxed(|| {
-                self.emit_audit(
-                    table,
-                    DatabaseRequestType::Update,
-                    &record_id,
-                    tenant_id.clone(),
-                    props,
-                )
-            })
-            .await;
+            // No report: the write left the row as it was, which is no news to anyone (Node's
+            // `isRowChanged`), or nobody is told of this table's rows.
             if let Some(change) = report {
                 let event_tenant = tenant_id.clone().or(change.snapshot_tenant).or_else(|| {
                     change.workflow.as_ref().and_then(|(changed_data, _)| {
@@ -629,6 +627,16 @@ impl PgService {
                             .map(|s| s.to_ascii_lowercase())
                     })
                 });
+                boxed(|| {
+                    self.emit_audit_of_update(
+                        table,
+                        (&record_id, event_tenant.clone()),
+                        props,
+                        change.audited,
+                        audit_log_include_columns.clone(),
+                    )
+                })
+                .await;
                 if track_workflow {
                     if let Some((changed_data, meta)) = change.workflow {
                         boxed(|| {
@@ -845,32 +853,13 @@ impl PgService {
             }
         };
 
-        // Snapshot tenant_column and isPrivate before DELETE FROM removes the rows so
-        // post-delete workflow, audit, and realtime emitters know each row's project
-        // and privacy status without re-querying a gone row (matching Node's _deleteBy).
-        let mut pre_delete_snapshots: HashMap<Uuid, PgRow> = HashMap::new();
-        if !hard_delete
-            && (self.config.workflow_emitter.is_some()
-                || self.config.audit_emitter.is_some()
-                || self.config.realtime_emitter.is_some())
-        {
-            let mut cols: Vec<String> = Vec::new();
-            if let Some(tc) = table.tenant_column {
-                cols.push(tc.to_string());
-            }
-            if find_column(table, "isPrivate").is_some() {
-                cols.push("isPrivate".to_string());
-            }
-            if !cols.is_empty() {
-                for id in &ids {
-                    if let Ok(Some(row)) =
-                        self.executor.snapshot_row_for_diff(table, *id, &cols).await
-                    {
-                        pre_delete_snapshots.insert(*id, row);
-                    }
-                }
-            }
-        }
+        // What the audit log, the workflows and the open pages are told of the rows once they are
+        // gone, read while they are there. A delete for good tells nobody.
+        let (told, mut snapshots) = if hard_delete {
+            Default::default()
+        } else {
+            boxed(|| self.read_before_delete(table, &ids, delete_by)).await
+        };
 
         // Snapshot attached files & custom-field files (`#14406` Finding 5) and
         // published image tokens (`#14421` Finding 7) BEFORE DELETE removes/cascades rows.
@@ -886,8 +875,7 @@ impl PgService {
         let readers_before = if hard_delete {
             None
         } else {
-            boxed(|| self.decide_realtime_before_delete(table, &ids, &pre_delete_snapshots, props))
-                .await
+            boxed(|| self.decide_realtime_before_delete(table, &ids, &snapshots, props)).await
         };
         let compiled = compile_delete(table, &branches, hard_delete, props)?;
         // A rule limited to these rows alone is switched off first, with a note of why, and put
@@ -950,6 +938,12 @@ impl PgService {
             return Ok((0, Vec::new()));
         }
 
+        // In the audit log at once, so that nothing that comes after can leave rows gone that it
+        // never saw go (Node's `recordDeleteInAuditLog`).
+        if !hard_delete {
+            boxed(|| self.record_deletes_in_audit_log(table, &ids, props, &snapshots, told)).await;
+        }
+
         // Clean up unheld attached / custom-field files and unpublish images no
         // longer shown by any published surface (both best-effort).
         self.after_delete_media_and_files(released_files, before_delete_published)
@@ -957,11 +951,9 @@ impl PgService {
 
         if !hard_delete {
             for id in &ids {
-                let mut snapshot = pre_delete_snapshots.remove(id).unwrap_or_default();
-                snapshot.insert("_id".to_string(), Value::String(id.to_string()));
-                self.emit_post_write_events(
+                let snapshot = snapshots.remove(id).unwrap_or_default();
+                self.emit_delete_events(
                     table,
-                    (DatabaseRequestType::Delete, table.workflow_delete),
                     (&id.to_string(), readers_before.clone()),
                     &snapshot,
                     props,
@@ -970,6 +962,45 @@ impl PgService {
             }
         }
         Ok((affected, ids))
+    }
+
+    /// The rows `ids` that `delete_by` is about to delete, by id: whole, where an audit log is
+    /// kept of the table, and for whoever else is told of the delete, the project each is in and
+    /// whether it is private.
+    async fn read_before_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        delete_by: &DeleteBy,
+    ) -> (HashMap<Uuid, PgRow>, HashMap<Uuid, PgRow>) {
+        let whole = self.rows_told_of_delete(table, ids, delete_by).await;
+        let is_told = self.config.workflow_emitter.is_some()
+            || self.config.audit_emitter.is_some()
+            || self.config.realtime_emitter.is_some();
+        let is_private = find_column(table, "isPrivate").map(|column| column.name);
+        let columns: Vec<String> = (table.tenant_column.into_iter())
+            .chain(is_private)
+            .map(str::to_string)
+            .collect();
+        let mut snapshots = HashMap::with_capacity(ids.len());
+        for id in ids {
+            let mut snapshot: PgRow = match whole.get(id) {
+                Some(row) => (columns.iter())
+                    .filter_map(|column| Some((column.clone(), row.get(column)?.clone())))
+                    .collect(),
+                None if is_told && !columns.is_empty() => self
+                    .executor
+                    .snapshot_row_for_diff(table, *id, &columns)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                None => PgRow::new(),
+            };
+            snapshot.insert("_id".to_string(), Value::String(id.to_string()));
+            snapshots.insert(*id, snapshot);
+        }
+        (whole, snapshots)
     }
 
     /// Node's `getUnwrittenByIdError`: why a write of the record `id` changed nothing - answered
@@ -1187,6 +1218,15 @@ impl PgService {
             })
             .await?;
         let changed = move_of_held_list(held.places(), table, spec, (id, place_of_id))?;
+        // The number each of them had, for the audit log.
+        let numbers_before: Vec<Value> = changed
+            .iter()
+            .map(|row| {
+                let mut places = held.places().iter();
+                let place = places.find(|place| place.0.eq_ignore_ascii_case(&row.id));
+                json!(place.and_then(|place| place.1))
+            })
+            .collect();
 
         // Node's onBeforeMoveInList - inside the move's transaction, the list held - and
         // onMoveInListSuccess: run for a move that changes the order, whatever the props say.
@@ -1217,13 +1257,14 @@ impl PgService {
             // In the audit log, each row given another number as an update by the caller
             // (Node's `ContiguousOrder.recordInAuditLog`).
             let tenant_id = Self::event_tenant_id(table, &target_row, props);
-            for row in &changed {
-                self.emit_audit(
+            for (row, was) in changed.iter().zip(numbers_before) {
+                let change = AuditedChange::of_column(spec.column, was, json!(row.order));
+                self.emit_audit_of_update(
                     table,
-                    DatabaseRequestType::Update,
-                    &row.id,
-                    tenant_id.clone(),
+                    (&row.id, tenant_id.clone()),
                     props,
+                    Some(change),
+                    Vec::new(),
                 )
                 .await;
             }

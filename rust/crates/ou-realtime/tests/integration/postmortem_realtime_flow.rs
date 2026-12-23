@@ -22,18 +22,18 @@ use uuid::Uuid;
 use yrs::updates::decoder::Decode as _;
 use yrs::{Doc, ReadTxn as _, StateVector, Transact as _, Update};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-type WsStream =
+pub(crate) type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub(crate) type WsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-const TENANT: &str = "11111111-1111-4111-8111-111111111111";
-const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001";
-const BOB: &str = "aaaaaaaa-aaaa-4aaa-8aaa-000000000002";
-const CAROL: &str = "aaaaaaaa-aaaa-4aaa-8aaa-000000000003";
+pub(crate) const TENANT: &str = "11111111-1111-4111-8111-111111111111";
+pub(crate) const ALICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001";
+pub(crate) const BOB: &str = "aaaaaaaa-aaaa-4aaa-8aaa-000000000002";
+pub(crate) const CAROL: &str = "aaaaaaaa-aaaa-4aaa-8aaa-000000000003";
 
 /// Minimal auth provider authenticating `user-token=<user-uuid>` with full postmortem access.
 #[derive(Debug)]
-struct TokenAuthProvider;
+pub(crate) struct TokenAuthProvider;
 
 #[async_trait]
 impl RealtimeAuthProvider for TokenAuthProvider {
@@ -97,7 +97,7 @@ impl RealtimeAuthProvider for TokenAuthProvider {
 }
 
 #[derive(Debug, Default)]
-struct LocalPubSub {
+pub(crate) struct LocalPubSub {
     channels: Mutex<HashMap<String, Vec<mpsc::Sender<String>>>>,
 }
 
@@ -146,7 +146,7 @@ impl PostmortemMentionNotifier for CaptureMentions {
     }
 }
 
-async fn spawn_server(
+pub(crate) async fn spawn_server(
     server: Arc<RealtimeServer>,
 ) -> Result<(u16, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -158,7 +158,7 @@ async fn spawn_server(
     Ok((port, handle))
 }
 
-async fn connect_and_handshake(
+pub(crate) async fn connect_and_handshake(
     port: u16,
     user_id: &str,
 ) -> Result<WsStream, Box<dyn std::error::Error>> {
@@ -190,7 +190,9 @@ async fn recv_text(ws: &mut WsStream) -> Result<String, Box<dyn std::error::Erro
     }
 }
 
-async fn recv_socket_packet(ws: &mut WsStream) -> Result<SocketPacket, Box<dyn std::error::Error>> {
+pub(crate) async fn recv_socket_packet(
+    ws: &mut WsStream,
+) -> Result<SocketPacket, Box<dyn std::error::Error>> {
     loop {
         let raw = recv_text(ws).await?;
         let engine = EnginePacket::decode(&raw)?;
@@ -200,7 +202,7 @@ async fn recv_socket_packet(ws: &mut WsStream) -> Result<SocketPacket, Box<dyn s
     }
 }
 
-async fn send_event(
+pub(crate) async fn send_event(
     ws: &mut WsStream,
     ack_id: Option<u64>,
     event: &str,
@@ -217,7 +219,7 @@ async fn send_event(
     Ok(())
 }
 
-async fn join_postmortem(
+pub(crate) async fn join_postmortem(
     ws: &mut WsStream,
     ack_id: u64,
     tenant_id: &str,
@@ -256,7 +258,7 @@ async fn join_postmortem(
     Ok((doc, STANDARD.decode(&sv_b64)?))
 }
 
-async fn send_update(
+pub(crate) async fn send_update(
     ws: &mut WsStream,
     ack_id: u64,
     tenant_id: &str,
@@ -290,20 +292,18 @@ async fn websocket_opens_non_empty_note_skips_rejoin_echo_and_merges_external_no
         Some("## Summary\n\nDisk full.\n\n## Temp\n\nRemove me."),
     );
 
-    let server = RealtimeServerBuilder::new(
-        Arc::new(TokenAuthProvider),
-        store.clone(),
-        RealtimeBus::in_memory(),
-    )
-    .postmortem_timings(PostmortemWriteBackTimings {
-        quiet_delay: Duration::from_secs(60),
-        max_wait: Duration::from_secs(120),
-        session_idle: Duration::from_secs(300),
-        session_grace: Duration::from_secs(1),
-        settle_sweep_interval: None,
-    })
-    .start()
-    .await?;
+    let bus = RealtimeBus::in_memory();
+    let server =
+        RealtimeServerBuilder::new(Arc::new(TokenAuthProvider), store.clone(), bus.clone())
+            .postmortem_timings(PostmortemWriteBackTimings {
+                quiet_delay: Duration::from_secs(60),
+                max_wait: Duration::from_secs(120),
+                session_idle: Duration::from_secs(300),
+                session_grace: Duration::from_secs(1),
+                settle_sweep_interval: None,
+            })
+            .start()
+            .await?;
     let (port, handle) = spawn_server(server.clone()).await?;
 
     // Alice opens a postmortem that already has a non-empty note (#14115).
@@ -375,14 +375,15 @@ async fn websocket_opens_non_empty_note_skips_rejoin_echo_and_merges_external_no
         "## Summary\n\nDisk full.\n\n## Impact\n\nAdded via API."
     );
 
-    // External note written via `on_postmortem_note_written_elsewhere` pushes diff to all editors.
-    let changed = server
-        .on_postmortem_note_written_elsewhere(
-            TENANT,
-            &incident,
-            "## Summary\n\nDisk full.\n\n## Impact\n\nAdded via API.\n\n## AI Draft\n\nAdded live.",
-        )
-        .await?;
+    // A note written elsewhere while the postmortem is open reaches everyone editing it.
+    let changed = publish_external_postmortem_change(
+        store.as_ref(),
+        &bus,
+        TENANT,
+        &incident,
+        "## Summary\n\nDisk full.\n\n## Impact\n\nAdded via API.\n\n## AI Draft\n\nAdded live.",
+    )
+    .await?;
     assert!(changed);
     let pushed2 = recv_socket_packet(&mut alice_ws).await?;
     let SocketPacket::Event { args, .. } = pushed2 else {
@@ -803,22 +804,20 @@ async fn server_write_back_settle_due_and_note_written_elsewhere_pg_paths() -> T
         .await?
         .is_none());
 
-    let server = RealtimeServerBuilder::new(
-        Arc::new(TokenAuthProvider),
-        store.clone(),
-        RealtimeBus::in_memory(),
-    )
-    .postmortem_timings(PostmortemWriteBackTimings {
-        quiet_delay: Duration::from_millis(10),
-        max_wait: Duration::from_millis(10),
-        session_idle: Duration::from_millis(10),
-        session_grace: Duration::from_millis(10),
-        settle_sweep_interval: None,
-    })
-    .start()
-    .await?;
+    let bus = RealtimeBus::in_memory();
+    let server =
+        RealtimeServerBuilder::new(Arc::new(TokenAuthProvider), store.clone(), bus.clone())
+            .postmortem_timings(PostmortemWriteBackTimings {
+                quiet_delay: Duration::from_millis(10),
+                max_wait: Duration::from_millis(10),
+                session_idle: Duration::from_millis(10),
+                session_grace: Duration::from_millis(10),
+                settle_sweep_interval: None,
+            })
+            .start()
+            .await?;
 
-    // Open document row, apply an edit, then exercise write_back, on_postmortem_note_written_elsewhere, settle, compact, and settle_due.
+    // Open document row, apply an edit, then exercise write_back, a note written elsewhere, settle, compact, and settle_due.
     let opened = store
         .open_document_for_page(&project_str, &incident_str, &[])
         .await?;
@@ -838,29 +837,22 @@ async fn server_write_back_settle_due_and_note_written_elsewhere_pg_paths() -> T
     );
 
     // Same note written elsewhere is a no-op (returns false); changed note merges and returns true.
-    assert!(
-        !server
-            .on_postmortem_note_written_elsewhere(&project_str, &incident_str, "Initial line.")
-            .await?
-    );
-    assert!(
-        server
-            .on_postmortem_note_written_elsewhere(
-                &project_str,
-                &incident_str,
-                "Initial line.\n\nExternal note."
-            )
-            .await?
-    );
-    assert!(
-        !server
-            .on_postmortem_note_written_elsewhere(
-                &project_str,
-                &missing_incident.to_string(),
-                "Anything"
-            )
-            .await?
-    );
+    let missing_str = missing_incident.to_string();
+    for (incident_id, note, changes) in [
+        (&incident_str, "Initial line.", false),
+        (&incident_str, "Initial line.\n\nExternal note.", true),
+        (&missing_str, "Anything", false),
+    ] {
+        let changed = publish_external_postmortem_change(
+            store.as_ref(),
+            &bus,
+            &project_str,
+            incident_id,
+            note,
+        )
+        .await?;
+        assert_eq!(changed, changes, "{incident_id}: {note}");
+    }
 
     let wb = server.write_back_postmortem(&incident_str).await?;
     assert_eq!(wb.project_id.as_deref(), Some(project_str.as_str()));

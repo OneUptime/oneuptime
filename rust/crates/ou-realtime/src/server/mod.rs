@@ -15,7 +15,7 @@ pub(super) use crate::bus::{
 use crate::postmortem::InMemoryPostmortemDocumentStore;
 pub(super) use crate::postmortem::{
     read_awareness_update, with_awareness_person, write_awareness_left, write_awareness_update,
-    AwarenessOwnershipTracker, PostmortemDocumentKnownState, PostmortemDocumentStore,
+    AwarenessOwnershipStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
     PostmortemSettleResult, PostmortemWriteBack, ReleasedRoomAwareness,
     MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, POSTMORTEM_EDITING_SESSION_IDLE_MS,
     POSTMORTEM_SESSION_CLOSE_GRACE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
@@ -455,9 +455,10 @@ pub struct RealtimeServer {
     readers_before: Mutex<HashMap<String, ReadersBefore>>,
     /// Per-(socket_id, room_id) known server state from join time, cleared after first edit (#14117).
     postmortem_known: Mutex<HashMap<(String, String), PostmortemDocumentKnownState>>,
-    /// Per-room Yjs awareness client-ID ownership tracker preventing cursor spoofing and enabling
-    /// `write_awareness_left` broadcasts on room leave, eviction, or socket disconnect (#12071, #12109).
-    postmortem_awareness: Mutex<AwarenessOwnershipTracker>,
+    /// Which page speaks for each cursor of a postmortem, agreed on with the other replicas:
+    /// no page moves another's, and a page's go as it leaves, is put out or goes away
+    /// (#12071, #12109).
+    postmortem_awareness: AwarenessOwnershipStore,
     /// Debounced write-back timers keyed by lowercased `incident_id` (#14118).
     write_back_timers: Mutex<HashMap<String, ScheduledWriteBack>>,
     /// Idle editing-session settle timers keyed by lowercased `incident_id` (#14118).
@@ -493,6 +494,7 @@ pub struct RealtimeServerBuilder {
     session_tick: Duration,
     connection_counts: Option<Arc<RealtimeConnectionCounts>>,
     session_cache: Option<SessionCache>,
+    awareness_ownership: Option<AwarenessOwnershipStore>,
 }
 
 impl RealtimeServerBuilder {
@@ -513,14 +515,24 @@ impl RealtimeServerBuilder {
             session_tick: Duration::from_secs(1),
             connection_counts: None,
             session_cache: None,
+            awareness_ownership: None,
         }
     }
 
     /// Attaches a shared cache (such as Valkey) for fast active polling-session checks before
-    /// relaying long-polling requests across replicas.
+    /// relaying long-polling requests across replicas. When it is Valkey, the replicas agree
+    /// there on which page speaks for each cursor of a postmortem too (#12109).
     #[must_use]
     pub fn session_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.session_cache = Some(SessionCache(cache));
+        self
+    }
+
+    /// Keeps which page speaks for each cursor of a postmortem in `ownership`, in place of the
+    /// shared cache's: a test's, with keys and times of its own.
+    #[must_use]
+    pub fn awareness_ownership(mut self, ownership: AwarenessOwnershipStore) -> Self {
+        self.awareness_ownership = Some(ownership);
         self
     }
 
@@ -562,6 +574,9 @@ impl RealtimeServerBuilder {
 
     /// The server, not yet listening to its bus.
     pub fn build(self) -> Arc<RealtimeServer> {
+        let awareness_ownership = self.awareness_ownership.unwrap_or_else(|| {
+            AwarenessOwnershipStore::new(self.session_cache.as_ref().map(|cache| &*cache.0))
+        });
         let server = RealtimeServer::assemble(
             self.provider,
             self.bus,
@@ -574,6 +589,7 @@ impl RealtimeServerBuilder {
             self.limits,
             self.postmortem_timings,
             self.session_cache,
+            awareness_ownership,
         );
         *server.connection_counts.lock() = self.connection_counts;
         server
@@ -592,6 +608,7 @@ impl RealtimeServerBuilder {
         let server = self.build();
         server.start_cluster_listeners().await?;
         server.spawn_session_watcher(session_tick);
+        server.spawn_awareness_refresh();
         if let Some(interval) = settle_sweep {
             server.spawn_postmortem_settle_watcher(interval);
         }
@@ -631,6 +648,7 @@ impl RealtimeServer {
             SocketLimits::default(),
             PostmortemWriteBackTimings::default(),
             None,
+            AwarenessOwnershipStore::new(None),
         )
     }
 
@@ -644,6 +662,7 @@ impl RealtimeServer {
         limits: SocketLimits,
         postmortem_timings: PostmortemWriteBackTimings,
         session_cache: Option<SessionCache>,
+        postmortem_awareness: AwarenessOwnershipStore,
     ) -> Arc<Self> {
         let join_access = Arc::new(RealtimeJoinAccess::new(provider.clone(), sessions.clone()));
         let server = Arc::new(Self {
@@ -669,7 +688,7 @@ impl RealtimeServer {
             session_cache,
             readers_before: Mutex::new(HashMap::new()),
             postmortem_known: Mutex::new(HashMap::new()),
-            postmortem_awareness: Mutex::new(AwarenessOwnershipTracker::default()),
+            postmortem_awareness,
             write_back_timers: Mutex::new(HashMap::new()),
             session_timers: Mutex::new(HashMap::new()),
             timer_generation: AtomicU64::new(0),
@@ -784,6 +803,22 @@ impl RealtimeServer {
         })
     }
 
+    /// Renews the claims of the pages connected here on their postmortem cursors, for as long as
+    /// the server runs: a page whose cursor stands still keeps speaking for it.
+    fn spawn_awareness_refresh(self: &Arc<Self>) {
+        let weak: Weak<Self> = Arc::downgrade(self);
+        let every = self.postmortem_awareness.refresh_interval();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(every).await;
+                let Some(server) = weak.upgrade() else {
+                    return;
+                };
+                server.postmortem_awareness.refresh().await;
+            }
+        });
+    }
+
     /// Spawns a periodic sweep settling collaborative postmortem documents left pending by
     /// crashed or restarted replicas (`PostmortemDocument:Settle`).
     pub fn spawn_postmortem_settle_watcher(
@@ -872,27 +907,6 @@ impl RealtimeServer {
         count
     }
 
-    /// Merges a `note` written outside the collaborative editor (API, template, AI) into an
-    /// open postmortem document and broadcasts the incremental Yjs update to every page in the
-    /// room (`PostmortemCollaboration.onNoteWrittenElsewhere`, #14115).
-    pub async fn on_postmortem_note_written_elsewhere(
-        &self,
-        tenant_id: &str,
-        incident_id: &str,
-        note: &str,
-    ) -> Result<bool, PostmortemDocumentRefusal> {
-        let Some(update) = self
-            .postmortem_store
-            .merge_note_written_elsewhere(incident_id, note)
-            .await?
-        else {
-            return Ok(false);
-        };
-        self.broadcast_postmortem_update(tenant_id, incident_id, update, None)
-            .await;
-        Ok(true)
-    }
-
     async fn broadcast_postmortem_update(
         &self,
         tenant_id: &str,
@@ -926,7 +940,7 @@ impl RealtimeServer {
             self.broadcast_postmortem_update(tenant_id, incident_id, merged.clone(), None)
                 .await;
         }
-        if result.is_note_written {
+        if result.is_note_written && !self.postmortem_store.announces_note_writes() {
             self.emit_model_event(tenant_id, "Incident", ModelEventType::Update, incident_id)
                 .await;
         }
@@ -1487,5 +1501,133 @@ impl RealtimeServer {
                 sock.emit_event(&room, payload.clone());
             }
         }
+    }
+}
+
+/// Who a message about a postmortem says it is from when no server sent it: every server hears
+/// it, the one in the sender's process too, and none takes it for another server's.
+const POSTMORTEM_DOCUMENT_ORIGIN: &str = "postmortem-document";
+
+/// Merges a note written anywhere but the postmortem editor - the API, a template, OneUptime AI -
+/// into the incident's document, and sends what that changed to the pages editing it, whichever
+/// server they are connected to (`PostmortemCollaboration.onNoteWrittenElsewhere`, #16835).
+/// Answers whether it changed anything. Nothing happens for an incident whose postmortem nobody
+/// opened yet: its note is what its document will be made from.
+///
+/// It needs no [`RealtimeServer`]: the hooks of an incident's update call it, in whichever
+/// process the update is made. It waits for the document's lock, which a write-back holds while
+/// it writes the note, so a hook never waits for it, and never calls it for the postmortem
+/// editor's own write (`WriteSource::PostmortemEditor`).
+///
+/// # Errors
+///
+/// When the document cannot be read or written: it takes the note in when it is next opened.
+pub async fn publish_external_postmortem_change(
+    store: &dyn PostmortemDocumentStore,
+    bus: &RealtimeBus,
+    tenant_id: &str,
+    incident_id: &str,
+    note: &str,
+) -> Result<bool, PostmortemDocumentRefusal> {
+    let Some(update) = store
+        .merge_note_written_elsewhere(incident_id, note)
+        .await?
+    else {
+        return Ok(false);
+    };
+    publish_from_no_server(
+        bus,
+        &ClusterMessage::PostmortemEvent {
+            origin: POSTMORTEM_DOCUMENT_ORIGIN.to_string(),
+            tenant_id: tenant_id.to_string(),
+            incident_id: incident_id.to_string(),
+            event: PostmortemDocumentEvent {
+                kind: PostmortemDocumentEventKind::Update,
+                update,
+            },
+            exclude_socket_id: None,
+        },
+    )
+    .await;
+    Ok(true)
+}
+
+/// Tells every server's pages what settling a postmortem's document changed, for a process with
+/// no pages of its own - the workers' `PostmortemDocument:Settle` (#16836): what a note written
+/// elsewhere changed of the document, and the incident, its postmortem's version and its feed
+/// entry, as [`RealtimeServer::settle_postmortem`] tells them. `store` is the one that settled it.
+pub async fn publish_postmortem_settle_effects(
+    store: &dyn PostmortemDocumentStore,
+    bus: &RealtimeBus,
+    incident_id: &str,
+    result: &PostmortemSettleResult,
+) {
+    let write_back = &result.write_back;
+    if let (Some(tenant_id), Some(update)) = (&write_back.project_id, &write_back.merged_update) {
+        publish_from_no_server(
+            bus,
+            &ClusterMessage::PostmortemEvent {
+                origin: POSTMORTEM_DOCUMENT_ORIGIN.to_string(),
+                tenant_id: tenant_id.clone(),
+                incident_id: incident_id.to_string(),
+                event: PostmortemDocumentEvent {
+                    kind: PostmortemDocumentEventKind::Update,
+                    update: update.clone(),
+                },
+                exclude_socket_id: None,
+            },
+        )
+        .await;
+    }
+    let written = write_back.is_note_written && !store.announces_note_writes();
+    let closed_in = result
+        .closed_session
+        .as_ref()
+        .map(|closed| &closed.project_id);
+    let records = [
+        (
+            "Incident",
+            ModelEventType::Update,
+            write_back.project_id.as_ref(),
+            written.then_some(incident_id),
+        ),
+        (
+            "IncidentPostmortemVersion",
+            ModelEventType::Create,
+            closed_in,
+            result.version_id.as_deref(),
+        ),
+        (
+            "IncidentFeed",
+            ModelEventType::Create,
+            closed_in,
+            result.feed_id.as_deref(),
+        ),
+    ];
+    for (model_name, event_type, tenant_id, model_id) in records {
+        let (Some(tenant_id), Some(model_id)) = (tenant_id, model_id) else {
+            continue;
+        };
+        publish_from_no_server(
+            bus,
+            &ClusterMessage::ModelEvents {
+                origin: POSTMORTEM_DOCUMENT_ORIGIN.to_string(),
+                tenant_id: tenant_id.clone(),
+                model_name: model_name.to_string(),
+                event_type,
+                model_ids: vec![model_id.to_string()],
+                owner_ids: HashMap::new(),
+                readers_before: None,
+            },
+        )
+        .await;
+    }
+}
+
+/// Publishes `message` on `bus`. One that cannot be published is said in the log: the pages read
+/// what it would have told them when they next load it.
+async fn publish_from_no_server(bus: &RealtimeBus, message: &ClusterMessage) {
+    if let Err(error) = bus.publish_cluster(message).await {
+        tracing::warn!(%error, "The pages open on a postmortem could not be told that it changed");
     }
 }

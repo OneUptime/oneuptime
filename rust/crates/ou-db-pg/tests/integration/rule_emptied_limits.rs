@@ -222,20 +222,30 @@ async fn the_last_label_a_rule_was_limited_to_switches_it_off_when_it_is_deleted
     let entries = read_rule_emptied_limits(&note);
     assert_eq!(entries.len(), 1, "{note}");
     assert!(!entries[0].switched_off);
-    // Each is in its audit log, changed by whoever deleted the label, in its project.
-    let rules_changed: Vec<String> = audit
-        .events()
-        .into_iter()
-        .filter(|event| event.table_name == "IncidentOnCallRule" && event.operation == "update")
-        .map(|event| {
-            assert_eq!(event.user_id.as_deref(), Some(OWNER));
-            assert_eq!(event.tenant_id.as_deref(), Some(PROJECT));
-            event.record_id
-        })
-        .collect();
-    assert_eq!(rules_changed.len(), 2, "{rules_changed:?}");
-    assert!(rules_changed.contains(&ONLY_BLUE.to_string()));
-    assert!(rules_changed.contains(&OFF_ALREADY.to_string()));
+    // Each is in its audit log, changed by whoever deleted the label, in its project: its switch
+    // and its note, from what they were.
+    let updates = audit.updates();
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    for (rule, was_enabled) in [(ONLY_BLUE, true), (OFF_ALREADY, false)] {
+        let update = updates
+            .iter()
+            .find(|update| update.event.record_id == rule)
+            .ok_or_else(|| format!("{rule} is not in the audit log"))?;
+        assert_eq!(update.event.table_name, "IncidentOnCallRule");
+        assert_eq!(update.event.operation, "update");
+        assert_eq!(update.event.user_id.as_deref(), Some(OWNER));
+        assert_eq!(update.event.tenant_id.as_deref(), Some(PROJECT));
+        let (_, note) = rule_state(&pool, "IncidentOnCallRule", rule).await?;
+        assert_eq!(
+            Value::Object(update.before.clone()),
+            json!({ "isEnabled": was_enabled, "emptiedLimits": null })
+        );
+        assert_eq!(
+            Value::Object(update.after.clone()),
+            json!({ "isEnabled": false, "emptiedLimits": note })
+        );
+        assert_eq!(update.include_columns, ["isEnabled", "emptiedLimits"]);
+    }
 
     // Switched on as it is, it would page for every incident: refused, nothing written.
     let rules = table("IncidentOnCallRule")?;

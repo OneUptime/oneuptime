@@ -1382,6 +1382,7 @@ async fn audited_changes_go_to_the_audit_emitter(pool: &PgPool) -> TestResult {
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         };
     assert_eq!(
         emitter.events(),

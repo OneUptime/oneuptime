@@ -125,6 +125,7 @@ fn merged_into_update(exception_id: &str, from: Option<&str>, to: Option<&str>) 
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         },
         before: Map::from_iter([(
             "mergedIntoTelemetryExceptionId".to_string(),

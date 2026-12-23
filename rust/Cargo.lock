@@ -4657,6 +4657,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "fred",
  "futures",
  "http",
  "ou-admin",
@@ -4677,6 +4678,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
  "uuid",
  "yrs",
 ]

@@ -371,6 +371,47 @@ impl AwarenessOwnershipTracker {
             .filter_map(|room| self.release_room(socket_id, &room))
             .collect()
     }
+
+    /// The socket of this replica that speaks for `client_id` in `room_id`, if any.
+    pub(super) fn speaker(&self, room_id: &str, client_id: u64) -> Option<&str> {
+        self.speakers
+            .get(room_id)
+            .and_then(|room| room.get(&client_id))
+            .map(String::as_str)
+    }
+
+    /// Forgets that `socket_id` speaks for `client_id` in `room_id`: nothing, when it does not.
+    pub(super) fn forget(&mut self, room_id: &str, client_id: u64, socket_id: &str) {
+        if self.speaker(room_id, client_id) != Some(socket_id) {
+            return;
+        }
+        if let Some(room_speakers) = self.speakers.get_mut(room_id) {
+            room_speakers.remove(&client_id);
+            if room_speakers.is_empty() {
+                self.speakers.remove(room_id);
+            }
+        }
+        let key = (socket_id.to_string(), room_id.to_string());
+        if let Some(claims) = self.socket_rooms.get_mut(&key) {
+            claims.clients.remove(&client_id);
+            if claims.clients.is_empty() {
+                self.socket_rooms.remove(&key);
+            }
+        }
+    }
+
+    /// The rooms with a cursor of this replica's in them.
+    pub(super) fn rooms(&self) -> Vec<String> {
+        self.speakers.keys().cloned().collect()
+    }
+
+    /// The clients the sockets of this replica speak for in `room_id`.
+    pub(super) fn clients_in(&self, room_id: &str) -> Vec<u64> {
+        self.speakers
+            .get(room_id)
+            .map(|room| room.keys().copied().collect())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

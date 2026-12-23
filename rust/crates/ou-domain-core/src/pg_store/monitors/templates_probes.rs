@@ -388,6 +388,7 @@ impl PgCoreStore {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 })
                 .await;
         }

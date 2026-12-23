@@ -46,9 +46,11 @@ pub(super) use yrs::{
 pub use crate::collaborative_document::COLLABORATIVE_DOCUMENT_FIELD;
 
 mod awareness;
+mod awareness_ownership;
 mod pg_store;
 
 pub use awareness::*;
+pub use awareness_ownership::*;
 pub use pg_store::*;
 
 /// The largest a postmortem's document may grow to, all its history merged
@@ -372,6 +374,13 @@ pub trait PostmortemDocumentStore: Send + Sync + std::fmt::Debug {
             .await
     }
 
+    /// Whether the pages are told of the incident's update when a write-back writes its note, as
+    /// they are of any update of it: the incident's hooks tell them. A store that writes without
+    /// them leaves that to whoever wrote back.
+    fn announces_note_writes(&self) -> bool {
+        false
+    }
+
     /// Folds the edit log, merges any external note, and writes the document's Markdown back to
     /// `Incident.postmortemNote` (`writeBack`, #14118).
     async fn write_back(
@@ -577,8 +586,10 @@ fn build_mention_dispatches(
     .collect()
 }
 
-/// A failure of the store: the document cannot be read or written now.
-fn failed(_: impl std::fmt::Display) -> PostmortemDocumentRefusal {
+/// A failure of the store: the document cannot be read or written now. Its pages are told no
+/// more than that; the log says why.
+fn failed(error: impl std::fmt::Display) -> PostmortemDocumentRefusal {
+    tracing::error!(%error, "A postmortem's document could not be read or written");
     PostmortemDocumentRefusal::Failed
 }
 
