@@ -1,26 +1,22 @@
-//! White-label branding and Help & Support TTL-cached PostgreSQL readers/writers for
-//! [`PgGovernanceStore`].
+//! The installation's own name and logo (white label), and where it sends its people for help,
+//! as [`PgGovernanceStore`] reads and saves them.
 
 use super::PgGovernanceStore;
-use crate::governance::BrandingSettings;
+use crate::governance::{
+    validate_branding_image_data_url, BrandingSettings, SniffedImageKind, ValidatedBrandingImage,
+};
 use crate::help_and_support::{
     build_help_and_support_answer, read_help_and_support_seed, to_seeded_help_and_support_json,
-    HelpAndSupportAnswerJson,
+    validate_product_name, validate_website_url, BrandingImageKind, HelpAndSupportAnswerJson,
 };
 use chrono::{DateTime, Utc};
 use ou_auth::server_sending::{can_send_email_publicly, ServerEmailConfig};
 use ou_config::EnvSource;
+use ou_frontend_host::spa::{ProductBranding, DEFAULT_PRODUCT_NAME};
 use serde_json::Value;
 use sqlx::Row;
+use std::sync::Arc;
 use uuid::Uuid;
-
-/// In-process TTL for white-label branding and help-and-support settings (30 seconds,
-/// matching `WHITE_LABEL_SETTINGS_CACHE_TTL_IN_MS` and `HELP_AND_SUPPORT_CACHE_TTL_MS`).
-pub const GOVERNANCE_SETTINGS_CACHE_TTL_MS: i64 = 30_000;
-
-/// Failure backoff before retrying a failed branding/help DB read (5 seconds, matching
-/// `WHITE_LABEL_SETTINGS_RETRY_AFTER_FAILURE_IN_MS`).
-pub const GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS: i64 = 5_000;
 
 type BrandingRow = (
     Option<String>,
@@ -31,89 +27,112 @@ type BrandingRow = (
     Option<DateTime<Utc>>,
 );
 
-#[derive(Debug, Clone)]
-pub(super) struct TimedCache<T> {
-    value: Option<T>,
-    loaded_at_ms: Option<i64>,
-    retry_after_ms: Option<i64>,
+/// The branding as it is shown: what is stored, without the values today's rules refuse
+/// (`readWhiteLabelSettings`).
+#[derive(Debug, Clone, Default)]
+pub struct ShownBranding {
+    /// What the installation calls the product.
+    pub product_name: Option<String>,
+    /// Where a "Powered by" line links to.
+    pub website_url: Option<String>,
+    /// The logo for light backgrounds.
+    pub logo: Option<ValidatedBrandingImage>,
+    /// The logo for dark backgrounds.
+    pub dark_logo: Option<ValidatedBrandingImage>,
+    /// The browser tab's icon.
+    pub favicon: Option<ValidatedBrandingImage>,
+    /// When any of it last changed: part of every image's address.
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
-impl<T> Default for TimedCache<T> {
-    fn default() -> Self {
+impl ShownBranding {
+    /// What of `stored` is shown.
+    pub fn of(stored: &BrandingSettings) -> Self {
+        let text = |value: &Option<String>, check: fn(&str) -> Result<(), String>| {
+            let value = value.as_deref()?.trim();
+            (!value.is_empty() && check(value).is_ok()).then(|| value.to_string())
+        };
+        let image = |value: &Option<String>, may_be_ico: bool| {
+            validate_branding_image_data_url(value.as_deref()?, may_be_ico).ok()
+        };
         Self {
-            value: None,
-            loaded_at_ms: None,
-            retry_after_ms: None,
+            product_name: text(&stored.product_name, validate_product_name),
+            website_url: text(&stored.website_url, validate_website_url),
+            logo: image(&stored.logo_data_url, false),
+            dark_logo: image(&stored.dark_logo_data_url, false),
+            favicon: image(&stored.favicon_data_url, true),
+            updated_at: stored.updated_at,
         }
     }
-}
 
-impl<T: Clone> TimedCache<T> {
-    pub(super) fn is_loaded(&self) -> bool {
-        self.value.is_some()
-    }
-
-    pub(super) fn fresh(&self, now_ms: i64) -> Option<T> {
-        let value = self.value.as_ref()?;
-        let is_fresh = self
-            .loaded_at_ms
-            .is_some_and(|at| now_ms - at < GOVERNANCE_SETTINGS_CACHE_TTL_MS);
-        let in_backoff = self.retry_after_ms.is_some_and(|until| now_ms < until);
-        (is_fresh || in_backoff).then(|| value.clone())
-    }
-
-    pub(super) fn last(&self) -> Option<T> {
-        self.value.clone()
-    }
-
-    pub(super) fn store(&mut self, value: T, now_ms: i64) {
-        self.value = Some(value);
-        self.loaded_at_ms = Some(now_ms);
-        self.retry_after_ms = None;
-    }
-
-    pub(super) fn record_failure(&mut self, now_ms: i64) {
-        self.retry_after_ms = Some(now_ms + GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS);
-    }
-
-    pub(super) fn clear(&mut self) {
-        *self = Self::default();
+    /// What pages and emails are told of it (`toProductBranding`): each part only where it is
+    /// set, so nothing set is OneUptime's own everywhere.
+    pub fn product_branding(&self) -> ProductBranding {
+        let address = |image: &Option<ValidatedBrandingImage>, kind: BrandingImageKind| {
+            image.as_ref().map(|_| kind.public_path(self.updated_at))
+        };
+        ProductBranding {
+            product_name: self.product_name.clone(),
+            website_url: self.website_url.clone(),
+            logo_url: address(&self.logo, BrandingImageKind::Logo),
+            is_logo_email_safe: self.logo.as_ref().is_some_and(|logo| {
+                matches!(
+                    logo.kind,
+                    SniffedImageKind::Png | SniffedImageKind::Jpeg | SniffedImageKind::Gif
+                )
+            }),
+            dark_logo_url: address(&self.dark_logo, BrandingImageKind::DarkLogo),
+            favicon_url: address(&self.favicon, BrandingImageKind::Favicon),
+        }
     }
 }
 
 impl PgGovernanceStore {
     /// What this installation calls the product: OneUptime, or the name a white label gives it
-    /// while the license permits white-labelling (`ProductBrandingText.getProductName`).
+    /// while the license allows one (`ProductBrandingText.getProductName`).
     pub(crate) async fn product_name(&self) -> String {
-        let Some(license) = self.license.read().clone() else {
-            return "OneUptime".to_string();
+        let license = self.license.read().clone();
+        let is_allowed = match license {
+            Some(license) => {
+                license
+                    .is_white_label_allowed(license.is_billing_enabled(), Utc::now())
+                    .await
+            }
+            None => false,
         };
-        if !license
-            .is_white_label_allowed(license.is_billing_enabled(), Utc::now())
-            .await
-        {
-            return "OneUptime".to_string();
-        }
-        self.get_branding()
-            .await
-            .ok()
-            .and_then(|branding| branding.product_name)
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "OneUptime".to_string())
+        let branding = if is_allowed {
+            self.branding().await
+        } else {
+            None
+        };
+        branding
+            .and_then(|branding| branding.product_name.clone())
+            .unwrap_or_else(|| DEFAULT_PRODUCT_NAME.to_string())
     }
 
-    /// Reads white-label branding columns fresh from zero `"GlobalConfig"` row and refreshes cache.
+    /// The branding as it is stored, read now (`WhiteLabelStore.readSettings`). What of it is
+    /// shown is kept for the pages and emails that follow.
     pub async fn load_branding(&self) -> Result<BrandingSettings, sqlx::Error> {
-        self.load_branding_fresh_at(Utc::now()).await
+        self.load_branding_at(Utc::now()).await
     }
 
-    async fn load_branding_fresh_at(
-        &self,
-        now: DateTime<Utc>,
-    ) -> Result<BrandingSettings, sqlx::Error> {
+    async fn load_branding_at(&self, now: DateTime<Utc>) -> Result<BrandingSettings, sqlx::Error> {
         let now_ms = now.timestamp_millis();
-        let row: Option<BrandingRow> = match sqlx::query_as(
+        let read = self.branding_cache.write().start_read();
+        let stored = self.read_branding().await;
+        let mut cache = self.branding_cache.write();
+        match &stored {
+            Ok(stored) => cache.finish_read(read, Arc::new(ShownBranding::of(stored)), now_ms),
+            Err(error) => {
+                cache.fail_read(now_ms);
+                tracing::warn!(%error, "Could not read the branding settings; the ones read before stay, or OneUptime's own until they can be read.");
+            }
+        }
+        stored
+    }
+
+    async fn read_branding(&self) -> Result<BrandingSettings, sqlx::Error> {
+        let row: Option<BrandingRow> = sqlx::query_as(
             r#"SELECT "brandingProductName", "brandingWebsiteUrl", "brandingLogo",
                       "brandingDarkLogo", "brandingFavicon", "brandingUpdatedAt"
                FROM "GlobalConfig"
@@ -122,15 +141,8 @@ impl PgGovernanceStore {
         )
         .bind(Uuid::nil())
         .fetch_optional(&self.pool)
-        .await
-        {
-            Ok(row) => row,
-            Err(err) => {
-                self.branding_cache.write().record_failure(now_ms);
-                return Err(err);
-            }
-        };
-        let settings = match row {
+        .await?;
+        Ok(match row {
             Some((name, website_url, logo, dark_logo, favicon, updated_at)) => BrandingSettings {
                 product_name: name,
                 website_url,
@@ -140,35 +152,59 @@ impl PgGovernanceStore {
                 updated_at,
             },
             None => BrandingSettings::default(),
+        })
+    }
+
+    /// The branding to show, read again first once it is old (`getSettings`): the branding read
+    /// before when that fails, and none when it was never read.
+    pub async fn branding(&self) -> Option<Arc<ShownBranding>> {
+        self.branding_at(Utc::now()).await
+    }
+
+    /// [`Self::branding`] at `now`.
+    pub async fn branding_at(&self, now: DateTime<Utc>) -> Option<Arc<ShownBranding>> {
+        let now_ms = now.timestamp_millis();
+        let held = {
+            let cache = self.branding_cache.read();
+            cache
+                .fresh(now_ms)
+                .or_else(|| cache.last().filter(|_| cache.is_backing_off(now_ms)))
         };
-        self.branding_cache.write().store(settings.clone(), now_ms);
-        Ok(settings)
-    }
-
-    /// Returns white-label branding settings using the 30-second TTL cache (with 5-second
-    /// failure backoff retaining the last loaded settings during transient DB errors).
-    pub async fn get_branding(&self) -> Result<BrandingSettings, sqlx::Error> {
-        self.get_branding_at(Utc::now()).await
-    }
-
-    /// Like [`Self::get_branding`], evaluated at `now` for deterministic TTL testing.
-    pub async fn get_branding_at(
-        &self,
-        now: DateTime<Utc>,
-    ) -> Result<BrandingSettings, sqlx::Error> {
-        if let Some(cached) = self.branding_cache.read().fresh(now.timestamp_millis()) {
-            return Ok(cached);
+        if held.is_none() {
+            self.load_branding_at(now).await.ok();
+            return self.branding_cache.read().last();
         }
-        match self.load_branding_fresh_at(now).await {
-            Ok(settings) => Ok(settings),
-            Err(err) => match self.branding_cache.read().last() {
-                Some(last) => Ok(last),
-                None => Err(err),
-            },
-        }
+        held
     }
 
-    /// Writes validated white-label branding columns to zero `"GlobalConfig"` row and updates cache.
+    /// The branding held right now, for a page or an email that waits for no database
+    /// (`getCachedSettings`): none until it is first read. Once it is old, it is read again in
+    /// the background.
+    pub fn held_branding(self: &Arc<Self>) -> Option<Arc<ShownBranding>> {
+        self.held_branding_at(Utc::now())
+    }
+
+    /// [`Self::held_branding`] at `now`.
+    pub fn held_branding_at(self: &Arc<Self>, now: DateTime<Utc>) -> Option<Arc<ShownBranding>> {
+        let now_ms = now.timestamp_millis();
+        let (is_due, held) = {
+            let cache = self.branding_cache.read();
+            (
+                cache.fresh(now_ms).is_none() && !cache.is_backing_off(now_ms),
+                cache.last(),
+            )
+        };
+        if is_due {
+            let store = Arc::clone(self);
+            self.branding_read.start(async move {
+                store.load_branding_at(now).await.ok();
+            });
+        }
+        held
+    }
+
+    /// Writes validated white-label branding columns to zero `"GlobalConfig"` row, which show on
+    /// this server at once.
     pub async fn save_branding(&self, settings: &BrandingSettings) -> Result<(), sqlx::Error> {
         let updated_at = settings.updated_at.unwrap_or_else(Utc::now);
         sqlx::query(
@@ -191,51 +227,41 @@ impl PgGovernanceStore {
         .bind(updated_at)
         .execute(&self.pool)
         .await?;
-        let mut stored = settings.clone();
-        stored.updated_at = Some(updated_at);
+        let mut shown = ShownBranding::of(settings);
+        shown.updated_at = Some(updated_at);
         self.branding_cache
             .write()
-            .store(stored, Utc::now().timestamp_millis());
+            .keep_saved(Arc::new(shown), Utc::now().timestamp_millis());
         Ok(())
     }
 
-    /// Returns the last loaded branding settings from cache.
-    pub fn cached_branding(&self) -> Option<BrandingSettings> {
-        self.branding_cache.read().last()
-    }
-
-    /// Clears the cached white-label branding settings.
-    pub fn forget_branding(&self) {
-        self.branding_cache.write().clear();
-    }
-
-    /// Reads `"GlobalConfig"."helpAndSupport"` jsonb using the 30-second TTL cache (with
-    /// 5-second failure backoff retaining the last loaded settings during transient DB errors).
-    pub async fn load_help_and_support(&self) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    /// Where an admin sends the installation's people for help, read again once it is old
+    /// (`HelpAndSupportProvider.getSettings`). When it cannot be read, what was read before; none
+    /// is OneUptime's own.
+    pub async fn load_help_and_support(&self) -> Option<Value> {
         self.load_help_and_support_at(Utc::now()).await
     }
 
-    /// Like [`Self::load_help_and_support`], evaluated at `now` for deterministic TTL testing.
-    pub async fn load_help_and_support_at(
-        &self,
-        now: DateTime<Utc>,
-    ) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    /// [`Self::load_help_and_support`] at `now`.
+    pub async fn load_help_and_support_at(&self, now: DateTime<Utc>) -> Option<Value> {
         let now_ms = now.timestamp_millis();
-        if let Some(cached) = self.help_cache.read().fresh(now_ms) {
-            return Ok(cached);
-        }
-        match self.load_help_and_support_fresh().await {
-            Ok(val) => {
-                self.help_cache.write().store(val.clone(), now_ms);
-                Ok(val)
+        let read = {
+            let mut cache = self.help_cache.write();
+            if let Some(fresh) = cache.fresh(now_ms) {
+                return fresh;
             }
-            Err(err) => {
-                let mut guard = self.help_cache.write();
-                guard.record_failure(now_ms);
-                match guard.last() {
-                    Some(last) => Ok(last),
-                    None => Err(err),
-                }
+            cache.start_read()
+        };
+        match self.load_help_and_support_fresh().await {
+            Ok(stored) => {
+                self.help_cache
+                    .write()
+                    .finish_read(read, stored.clone(), now_ms);
+                stored
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not read where this server sends people for help; the settings read before stay, or OneUptime's own until they can be read.");
+                self.help_cache.read().last().flatten()
             }
         }
     }
@@ -256,7 +282,7 @@ impl PgGovernanceStore {
         .map(Option::flatten)
     }
 
-    /// Saves `"GlobalConfig"."helpAndSupport"` jsonb and refreshes cache.
+    /// Saves `"GlobalConfig"."helpAndSupport"` jsonb, which shows on this server at once.
     pub async fn save_help_and_support(
         &self,
         settings: &serde_json::Value,
@@ -272,7 +298,7 @@ impl PgGovernanceStore {
         .await?;
         self.help_cache
             .write()
-            .store(Some(settings.clone()), Utc::now().timestamp_millis());
+            .keep_saved(Some(settings.clone()), Utc::now().timestamp_millis());
         Ok(())
     }
 
@@ -298,7 +324,7 @@ impl PgGovernanceStore {
         if res.rows_affected() > 0 {
             self.help_cache
                 .write()
-                .store(Some(seeded_json), Utc::now().timestamp_millis());
+                .keep_saved(Some(seeded_json), Utc::now().timestamp_millis());
             return Ok(true);
         }
         Ok(false)
@@ -380,8 +406,8 @@ impl PgGovernanceStore {
         ))
     }
 
-    /// Clears the cached help-and-support settings.
+    /// The help-and-support settings may have changed: they are read again at the next ask.
     pub fn forget_help_and_support(&self) {
-        self.help_cache.write().clear();
+        self.help_cache.write().forget();
     }
 }

@@ -60,8 +60,6 @@ use crate::billing_hooks::{
 };
 use crate::caller::EeAuth;
 use crate::cloud_marketplace_adapters::{CloudMarketplaceAdapters, CloudMarketplaceSettings};
-use crate::governance::validate_branding_image_data_url;
-use crate::help_and_support::BrandingImageKind;
 use crate::license::{
     EnterpriseFeature, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter,
     TrustedLicenseKeyRing,
@@ -877,40 +875,30 @@ impl EnterpriseModule for OneUptimeEnterprise {
     async fn product_branding(&self) -> Option<ProductBranding> {
         let store = self.governance_store.get()?;
         let (_, license) = self.license.get()?;
-        let billing = self.billing_enabled.load(Ordering::Relaxed);
-        if !license
-            .get_snapshot(Utc::now())
-            .await
-            .is_white_label_allowed(billing)
-        {
-            return None;
-        }
-        let settings = store.get_branding().await.unwrap_or_default();
-        Some(ProductBranding {
-            product_name: settings.product_name,
-            favicon_url: settings
-                .favicon_data_url
-                .map(|_| BrandingImageKind::Favicon.public_path(settings.updated_at)),
-            logo_url: settings
-                .logo_data_url
-                .map(|_| BrandingImageKind::Logo.public_path(settings.updated_at)),
-            dark_logo_url: settings
-                .dark_logo_data_url
-                .map(|_| BrandingImageKind::DarkLogo.public_path(settings.updated_at)),
+        let is_allowed = license
+            .is_white_label_allowed(license.is_billing_enabled(), Utc::now())
+            .await;
+        is_allowed.then(|| {
+            store
+                .held_branding()
+                .map(|branding| branding.product_branding())
+                .unwrap_or_default()
         })
     }
 
     fn product_branding_logo(&self) -> Option<Vec<u8>> {
-        let store = self.governance_store.get()?;
-        let (_, license) = self.license.get()?;
-        let billing = self.billing_enabled.load(Ordering::Relaxed);
-        if !license.is_white_label_allowed_cached(billing, Utc::now()) {
-            return None;
-        }
-        let data_url = store.cached_branding()?.logo_data_url?;
-        validate_branding_image_data_url(&data_url, false)
-            .ok()
-            .map(|img| img.bytes)
+        let store = self
+            .governance_store
+            .get()
+            .filter(|_| self.is_white_label_allowed())?;
+        let branding = store.held_branding()?;
+        branding.logo.as_ref().map(|logo| logo.bytes.clone())
+    }
+
+    fn is_white_label_allowed(&self) -> bool {
+        self.license.get().is_some_and(|(_, license)| {
+            license.is_white_label_allowed_cached(license.is_billing_enabled(), Utc::now())
+        })
     }
 
     fn billing_provider(
@@ -948,10 +936,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         {
             return Ok(None);
         }
-        store
-            .load_help_and_support()
-            .await
-            .map_err(|e| EnterpriseError(e.to_string()))
+        Ok(store.load_help_and_support().await)
     }
 
     fn forget_help_and_support_settings(&self) {

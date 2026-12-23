@@ -43,9 +43,13 @@ use uuid::Uuid;
 
 mod branding_help;
 mod routes;
+mod settings_cache;
 mod store_and_export;
-pub use branding_help::{GOVERNANCE_SETTINGS_CACHE_TTL_MS, GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS};
+pub use branding_help::ShownBranding;
 pub use routes::*;
+pub use settings_cache::{
+    GOVERNANCE_SETTINGS_CACHE_TTL_MS, GOVERNANCE_SETTINGS_FAILURE_BACKOFF_MS,
+};
 pub use store_and_export::*;
 
 fn gov_err_str(err: impl fmt::Display) -> String {

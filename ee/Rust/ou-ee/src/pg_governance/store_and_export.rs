@@ -1,16 +1,18 @@
 //! PostgreSQL/ClickHouse governance store and audit log export runner.
 
-use super::branding_help::TimedCache;
+use super::branding_help::ShownBranding;
 use super::routes::parse_ch_datetime;
+use super::settings_cache::SettingsCache;
 use super::*;
 use crate::admin_health_clickhouse::DEFAULT_CLICKHOUSE_CLUSTER_NAME;
 use crate::audit_export::{
     decrypt_json_secrets, deliver_audit_export_batch_with_retries, export_backoff_minutes,
     format_export_record,
 };
+use crate::background_read::BackgroundRead;
 use crate::governance::{
-    BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, AUDIT_LOG_FAILING_ALERT_MINS,
-    AUDIT_LOG_OBJECT_FLUSH_AGE_SECS, AUDIT_LOG_RETENTION_ALERT_HOURS,
+    AUDIT_LOG_EXPORT_SETTLE_SECS, AUDIT_LOG_FAILING_ALERT_MINS, AUDIT_LOG_OBJECT_FLUSH_AGE_SECS,
+    AUDIT_LOG_RETENTION_ALERT_HOURS,
 };
 use crate::pg_billing::BillingMailer;
 use crate::session_length_change::{past_length_conditions, LIVE_SESSIONS_SQL};
@@ -54,8 +56,9 @@ pub struct PgGovernanceStore {
     pub(super) pool: PgPool,
     pub(super) clickhouse: ClickHouseClient,
     cache: Option<Arc<dyn CacheBackend>>,
-    pub(super) branding_cache: RwLock<TimedCache<BrandingSettings>>,
-    pub(super) help_cache: RwLock<TimedCache<Option<serde_json::Value>>>,
+    pub(super) branding_cache: RwLock<SettingsCache<Arc<ShownBranding>>>,
+    pub(super) branding_read: BackgroundRead,
+    pub(super) help_cache: RwLock<SettingsCache<Option<serde_json::Value>>>,
     pub(super) license: RwLock<Option<Arc<LicenseProvider>>>,
     pub(super) ssrf_policy: RwLock<SsrfPolicy>,
     backup_env: RwLock<EnvSource>,
@@ -68,9 +71,9 @@ impl fmt::Debug for PgGovernanceStore {
             .field("has_cache", &self.cache.is_some())
             .field(
                 "has_branding_cache",
-                &self.branding_cache.read().is_loaded(),
+                &self.branding_cache.read().last().is_some(),
             )
-            .field("has_help_cache", &self.help_cache.read().is_loaded())
+            .field("has_help_cache", &self.help_cache.read().last().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -541,8 +544,9 @@ impl PgGovernanceStore {
             pool,
             clickhouse,
             cache,
-            branding_cache: RwLock::new(TimedCache::default()),
-            help_cache: RwLock::new(TimedCache::default()),
+            branding_cache: RwLock::new(SettingsCache::default()),
+            branding_read: BackgroundRead::default(),
+            help_cache: RwLock::new(SettingsCache::default()),
             license: RwLock::new(None),
             ssrf_policy: RwLock::new(SsrfPolicy::default()),
             backup_env: RwLock::new(EnvSource::from_process_env().unwrap_or_default()),

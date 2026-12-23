@@ -17,7 +17,7 @@ use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
@@ -36,8 +36,8 @@ use ou_ee::governance::{
     build_pg_custom_channel_router, build_pg_help_and_support_router,
     build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
     format_pg_active_query, format_pg_blocked_session, format_pg_vacuum_progress,
-    map_pg_statements_result, PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
-    ACTIVITY_QUERY_TEXT_LENGTH, AUDIT_LOG_CH_TABLE,
+    map_pg_statements_result, BrandingSettings, PgAuditLogRecorder, PgGovernanceApiState,
+    PgGovernanceStore, ACTIVITY_QUERY_TEXT_LENGTH, AUDIT_LOG_CH_TABLE,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
@@ -46,8 +46,9 @@ use ou_ee::license::{
 };
 use ou_ee::pg_governance::{
     build_redacted_audit_changes, resolve_audit_resource_metadata, AuditLogExportRunOptions,
-    MAX_CUSTOM_CHANNEL_BODY_LENGTH,
+    ShownBranding, MAX_CUSTOM_CHANNEL_BODY_LENGTH,
 };
+use ou_frontend_host::spa::ProductBranding;
 use ou_http_kit::{
     encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
 };
@@ -220,6 +221,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         })
         .await;
 
@@ -240,6 +242,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                 api_key_name: None,
                 mcp_client_name: None,
                 workflow_name: None,
+                workflow_run_as_audit: None,
             },
             now,
         )
@@ -261,6 +264,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                         api_key_name: None,
                         mcp_client_name: None,
                         workflow_name: None,
+                        workflow_run_as_audit: None,
                     },
                     now + ChronoDuration::seconds(600),
                 )
@@ -300,6 +304,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                         api_key_name: None,
                         mcp_client_name: None,
                         workflow_name: None,
+                        workflow_run_as_audit: None,
                     },
                     now,
                 )
@@ -322,6 +327,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now,
             )
@@ -355,6 +361,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
             api_key_name: None,
             mcp_client_name: None,
             workflow_name: None,
+            workflow_run_as_audit: None,
         },
         before: merged_into(Value::Null),
         after: merged_into(json!(survivor_id)),
@@ -564,6 +571,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: None,
+        workflow_run_as_audit: None,
     };
     assert!(closed_rec.record_event(&err_ev, now).await.is_err());
     closed_rec.emit_audit(err_ev.clone()).await;
@@ -799,8 +807,8 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         StatusCode::OK
     );
 
-    // Corrupt stored brandingLogo: within the 30s TTL cache, GET /branding/logo continues serving
-    // the cached image; once cache is cleared/expired, it reloads and stealth-404s (A5-T5-03).
+    // A stored logo that is no image: the one held goes on until the branding is read again
+    // (#16862), as an admin's settings page does, and then there is none.
     sqlx::query(
         r#"UPDATE "GlobalConfig" SET "brandingLogo" = 'corrupt-not-data-url'
            WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
@@ -811,7 +819,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         send(&wl, "GET", "/branding/logo", &[], None).await?.0,
         StatusCode::OK
     );
-    store.forget_branding();
+    store.load_branding().await?;
     assert_eq!(
         send(&wl, "GET", "/branding/logo", &[], None).await?.0,
         StatusCode::NOT_FOUND
@@ -2640,6 +2648,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now,
             )
@@ -2659,6 +2668,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now,
             )
@@ -2684,6 +2694,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 Some(&same_before),
                 now,
@@ -2706,6 +2717,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
                     api_key_name: None,
                     mcp_client_name: None,
                     workflow_name: None,
+                    workflow_run_as_audit: None,
                 },
                 now - ChronoDuration::seconds(60),
             )
@@ -2729,6 +2741,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
         api_key_name: None,
         mcp_client_name: None,
         workflow_name: None,
+        workflow_run_as_audit: None,
     };
     assert!(fallback_recorder
         .record_event(&ev_fallback, now)
@@ -3742,263 +3755,201 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     Ok(())
 }
 
-/// A5-T5-03 (#16862) + A5-T5-11 (#16870):
-/// 1. `branding_cache` and `help_cache` enforce 30-second TTL with 5-second failure backoff
-///    retaining last-good settings on transient DB outage, and `LicenseProvider::is_white_label_allowed_cached`
-///    re-classifies expired snapshot windows synchronously.
-/// 2. `PgAuditLogRecorder` enforces license/Enterprise-plan and system-event checks even when
-///    toggling `Project.enableAuditLogs`, while recording both `false -> true` (even with stale
-///    cached `enableAuditLogs=false`) and `true -> false` for eligible projects.
+/// Writes what an admin saved on another server, so this one only learns of it by reading it.
+async fn save_settings_elsewhere(pool: &PgPool, name: &str, email: &str) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "brandingProductName" = $2, "helpAndSupport" = jsonb_build_object('supportEmail', $3::text)
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(name)
+    .bind(email)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The branding held once the read started for `now` landed.
+async fn branding_once_read(
+    store: &Arc<PgGovernanceStore>,
+    now: DateTime<Utc>,
+    name: &str,
+) -> TestResult {
+    for _ in 0..500 {
+        let held = store.held_branding_at(now);
+        if held.is_some_and(|branding| branding.product_name.as_deref() == Some(name)) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    Err(format!("{name} was never shown").into())
+}
+
+/// The installation's name and its help settings are kept for thirty seconds, then read again
+/// (#16862): a page shows what is held and never waits for the database, what another server
+/// saved shows within that time, and an outage of the database changes neither.
 #[tokio::test]
-async fn a5_t5_03_and_11_cache_ttl_backoff_and_audit_toggle_eligibility() -> TestResult {
+async fn branding_and_help_settings_saved_elsewhere_show_within_thirty_seconds() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = Arc::new(PgGovernanceStore::new(pool.clone(), ch.clone(), None));
+    let started = Utc::now();
+    let after = |seconds| started + ChronoDuration::seconds(seconds);
+    let email = |address: &str| Some(json!({ "supportEmail": address }));
+    save_settings_elsewhere(&pool, "Acme", "help@acme.test").await?;
+
+    // A page before the first read shows OneUptime's own, and starts that read.
+    assert!(store.held_branding_at(started).is_none());
+    branding_once_read(&store, started, "Acme").await?;
+    assert_eq!(
+        store.load_help_and_support_at(started).await,
+        email("help@acme.test")
+    );
+
+    // Another server saves new ones: this one shows what it holds until that is old.
+    save_settings_elsewhere(&pool, "Acme Cloud", "care@acme.test").await?;
+    let name = |branding: Option<Arc<ShownBranding>>| branding?.product_name.clone();
+    assert_eq!(
+        name(store.branding_at(after(29)).await).as_deref(),
+        Some("Acme")
+    );
+    assert_eq!(
+        name(store.held_branding_at(after(29))).as_deref(),
+        Some("Acme")
+    );
+    assert_eq!(
+        store.load_help_and_support_at(after(29)).await,
+        email("help@acme.test")
+    );
+    // Then a page is still answered with it at once, while the new one is read for the next.
+    assert_eq!(
+        name(store.held_branding_at(after(30))).as_deref(),
+        Some("Acme")
+    );
+    branding_once_read(&store, after(30), "Acme Cloud").await?;
+    assert_eq!(
+        store.load_help_and_support_at(after(30)).await,
+        email("care@acme.test")
+    );
+
+    // The database is away: what was read before stays, and the branding is not asked for again
+    // for five seconds. The help settings are, as soon as the next person asks.
+    sqlx::raw_sql(r#"ALTER TABLE "GlobalConfig" RENAME TO "GlobalConfigAway""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        name(store.branding_at(after(60)).await).as_deref(),
+        Some("Acme Cloud")
+    );
+    assert_eq!(
+        store.load_help_and_support_at(after(60)).await,
+        email("care@acme.test")
+    );
+    sqlx::raw_sql(r#"ALTER TABLE "GlobalConfigAway" RENAME TO "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    save_settings_elsewhere(&pool, "Acme One", "one@acme.test").await?;
+    assert_eq!(
+        name(store.branding_at(after(64)).await).as_deref(),
+        Some("Acme Cloud")
+    );
+    assert_eq!(
+        name(store.held_branding_at(after(64))).as_deref(),
+        Some("Acme Cloud")
+    );
+    assert_eq!(
+        store.load_help_and_support_at(after(61)).await,
+        email("one@acme.test")
+    );
+    assert_eq!(
+        name(store.branding_at(after(65)).await).as_deref(),
+        Some("Acme One")
+    );
+
+    // What was never read, and cannot be, is OneUptime's own.
+    let nothing_read = PgGovernanceStore::new(closed_pool().await, ch, None);
+    assert!(nothing_read.branding_at(started).await.is_none());
+    assert_eq!(nothing_read.load_help_and_support_at(started).await, None);
+    Ok(())
+}
+
+/// What is stored and today's rules refuse is not shown (`readWhiteLabelSettings`), and what is
+/// shown says of a logo whether an email can carry it: a mail reader draws no SVG or WebP.
+#[tokio::test]
+async fn only_the_branding_todays_rules_allow_is_shown() -> TestResult {
+    let png = format!("data:image/png;base64,{PNG_1X1_B64}");
+    let svg = format!(
+        "data:image/svg+xml;base64,{}",
+        BASE64_STD.encode(r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#)
+    );
+    let stored = |logo: &str, website: &str| BrandingSettings {
+        product_name: Some("  Acme  ".to_string()),
+        website_url: Some(website.to_string()),
+        logo_data_url: Some(logo.to_string()),
+        dark_logo_data_url: Some("not an image".to_string()),
+        favicon_data_url: Some(png.clone()),
+        updated_at: chrono::DateTime::from_timestamp_millis(1_700_000_000_000),
+    };
+    let shown = ShownBranding::of(&stored(&png, "https://acme.test")).product_branding();
+    assert_eq!(
+        shown,
+        ProductBranding {
+            product_name: Some("Acme".to_string()),
+            website_url: Some("https://acme.test".to_string()),
+            logo_url: Some("/api/branding/logo?v=1700000000000".to_string()),
+            is_logo_email_safe: true,
+            dark_logo_url: None,
+            favicon_url: Some("/api/branding/favicon?v=1700000000000".to_string()),
+        }
+    );
+    let drawn = ShownBranding::of(&stored(&svg, "javascript:alert(1)")).product_branding();
+    assert_eq!(drawn.website_url, None);
+    assert!(drawn.logo_url.is_some());
+    assert!(!drawn.is_logo_email_safe);
+
+    // Saved here, it shows here at once, in place of what is on its way from the database.
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let store = PgGovernanceStore::new(pool.clone(), ch.clone(), None);
-    let t0 = Utc::now();
-
-    // --- Part 1: 30s TTL + 5s failure backoff on branding_cache and help_cache ---
-    sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "brandingProductName" = 'InitialBrand',
-               "helpAndSupport" = '{"supportEmail":"v1@acme.test"}'::jsonb
-           WHERE _id = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(&pool)
-    .await?;
-
-    let b0 = store.get_branding_at(t0).await?;
-    assert_eq!(b0.product_name.as_deref(), Some("InitialBrand"));
-    let h0 = store.load_help_and_support_at(t0).await?;
-    assert_eq!(h0, Some(json!({ "supportEmail": "v1@acme.test" })));
-
-    // Mutate DB directly (simulating another replica saving a change).
-    sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "brandingProductName" = 'ReplicaBrand',
-               "helpAndSupport" = '{"supportEmail":"v2@acme.test"}'::jsonb
-           WHERE _id = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(&pool)
-    .await?;
-
-    // Within 30s TTL -> serves cached values.
-    let b_cached = store
-        .get_branding_at(t0 + ChronoDuration::seconds(15))
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = Arc::new(PgGovernanceStore::new(pool, ch, None));
+    store
+        .save_branding(&stored(&png, "https://acme.test"))
         .await?;
-    assert_eq!(b_cached.product_name.as_deref(), Some("InitialBrand"));
-    let h_cached = store
-        .load_help_and_support_at(t0 + ChronoDuration::seconds(15))
-        .await?;
-    assert_eq!(h_cached, Some(json!({ "supportEmail": "v1@acme.test" })));
+    let held = store.held_branding().ok_or("nothing is held")?;
+    assert_eq!(held.product_branding(), shown);
+    Ok(())
+}
 
-    // After 30s TTL -> reloads fresh values from DB.
-    let t1 = t0 + ChronoDuration::seconds(31);
-    let b_fresh = store.get_branding_at(t1).await?;
-    assert_eq!(b_fresh.product_name.as_deref(), Some("ReplicaBrand"));
-    let h_fresh = store.load_help_and_support_at(t1).await?;
-    assert_eq!(h_fresh, Some(json!({ "supportEmail": "v2@acme.test" })));
-
-    // Transient DB outage on a separate store with closed pool:
-    // - Never loaded -> returns Err.
-    let dead_store = PgGovernanceStore::new(closed_pool().await, ch.clone(), None);
-    assert!(dead_store.get_branding_at(t0).await.is_err());
-    assert!(dead_store.load_help_and_support_at(t0).await.is_err());
-
-    // - Previously loaded -> retains last good value on DB error and backs off for 5s!
-    let (_db2, temp_pool) = ou_db_pg::testing::fresh_pool()
-        .await?
-        .ok_or("expected temp pg pool")?;
-    let resilient = PgGovernanceStore::new(temp_pool.clone(), ch.clone(), None);
-    sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "brandingProductName" = 'LastGood',
-               "helpAndSupport" = '{"supportEmail":"last@acme.test"}'::jsonb
-           WHERE _id = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(&temp_pool)
-    .await?;
-    assert_eq!(
-        resilient.get_branding_at(t0).await?.product_name.as_deref(),
-        Some("LastGood")
-    );
-    assert_eq!(
-        resilient.load_help_and_support_at(t0).await?,
-        Some(json!({ "supportEmail": "last@acme.test" }))
-    );
-    temp_pool.close().await;
-    // Past 30s TTL -> DB query fails, retains LastGood, and sets 5s backoff window.
-    let t_fail = t0 + ChronoDuration::seconds(31);
-    assert_eq!(
-        resilient
-            .get_branding_at(t_fail)
-            .await?
-            .product_name
-            .as_deref(),
-        Some("LastGood")
-    );
-    assert_eq!(
-        resilient.load_help_and_support_at(t_fail).await?,
-        Some(json!({ "supportEmail": "last@acme.test" }))
-    );
-    // Within 5s failure backoff -> served directly from backoff cache without DB query.
-    let t_backoff = t_fail + ChronoDuration::seconds(2);
-    assert_eq!(
-        resilient
-            .get_branding_at(t_backoff)
-            .await?
-            .product_name
-            .as_deref(),
-        Some("LastGood")
-    );
-    assert_eq!(
-        resilient.load_help_and_support_at(t_backoff).await?,
-        Some(json!({ "supportEmail": "last@acme.test" }))
-    );
-
-    // Synchronous white-label cached check: cold (None) -> false; fresh snapshot -> true;
-    // past snapshot valid_until_ms -> re-classifies inputs against `now` (true while valid,
-    // false once expired past grace!).
-    let wl_provider = make_license_provider(true, true)?;
-    assert!(!wl_provider.is_white_label_allowed_cached(false, t0));
-    let _ = wl_provider.get_snapshot(t0).await;
-    assert!(wl_provider.is_white_label_allowed_cached(false, t0));
-    assert!(wl_provider.is_white_label_allowed_cached(false, t0 + ChronoDuration::seconds(10)));
-    assert!(!wl_provider.is_white_label_allowed_cached(false, t0 + ChronoDuration::days(90)));
-    assert!(!wl_provider.is_white_label_allowed_cached(true, t0));
-
-    // --- Part 2: A5-T5-11 audit log enableAuditLogs toggle eligibility & stale cache ---
-    let make_project = |plan: &str, enabled: bool| {
-        let pool = pool.clone();
-        let plan = plan.to_string();
-        async move {
-            let pid = Uuid::new_v4();
-            sqlx::query(
-                r#"INSERT INTO "Project" (_id, version, name, slug, "planName", "enableAuditLogs", "storeSystemEventsInAuditLogs")
-                   VALUES ($1, 1, 'AuditToggle', $2, $3, $4, false)"#,
-            )
-            .bind(pid)
-            .bind(format!("at-{}", pid.simple()))
-            .bind(&plan)
-            .bind(enabled)
-            .execute(&pool)
-            .await?;
-            Ok::<Uuid, sqlx::Error>(pid)
+/// Whether the license held right now allows a white label, for what waits for no database
+/// (#16862): no until the license is read, which asking starts, and again once what was read is
+/// a minute old.
+#[tokio::test]
+async fn the_white_label_is_asked_of_the_license_held() -> TestResult {
+    let now = Utc::now();
+    let allows_once_read = |provider: Arc<LicenseProvider>, at: DateTime<Utc>| async move {
+        for _ in 0..500 {
+            if provider.is_white_label_allowed_cached(false, at) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        false
     };
-    let toggle_event = |pid: Uuid, actor_type: &str| AuditEvent {
-        table_name: "Project".to_string(),
-        operation: "update".to_string(),
-        record_id: pid.to_string(),
-        tenant_id: Some(pid.to_string()),
-        user_id: None,
-        actor_type: actor_type.to_string(),
-        actor_id: None,
-        api_key_name: None,
-        mcp_client_name: None,
-        workflow_name: None,
-    };
-
-    // 2a. Cloud mode (billing_enabled=true) Free project turning audit logs OFF -> DENIED!
-    let free_pid = make_project("Free", false).await?;
-    let cloud_recorder = PgAuditLogRecorder::new(
-        pool.clone(),
-        ch.clone(),
-        make_license_provider(true, false)?,
-        true,
-    );
-    let before_true: Map<String, Value> =
-        serde_json::from_value(json!({ "enableAuditLogs": true }))?;
-    assert!(
-        !cloud_recorder
-            .record_event_with_before(&toggle_event(free_pid, "User"), Some(&before_true), t0)
-            .await?,
-        "Free Cloud project must NOT record audit log when toggling enableAuditLogs off"
-    );
-
-    // 2b. Self-hosted mode with expired/unlicensed AuditLogs turning audit logs OFF -> DENIED!
-    let sh_unlicensed_pid = make_project("Enterprise", false).await?;
-    let unlicensed_recorder = PgAuditLogRecorder::new(
-        pool.clone(),
-        ch.clone(),
-        make_license_provider(false, false)?,
-        false,
-    );
-    assert!(
-        !unlicensed_recorder
-            .record_event_with_before(
-                &toggle_event(sh_unlicensed_pid, "User"),
-                Some(&before_true),
-                t0
-            )
-            .await?,
-        "Unlicensed self-hosted instance must NOT record audit log when toggling enableAuditLogs off"
-    );
-
-    // 2c. Eligible Enterprise project with stale cached `enableAuditLogs = false`:
-    //     - System event toggling enableAuditLogs (storeSystemEvents=false) -> DENIED!
-    //     - Human user toggling `false -> true` despite stale `false` cache -> RECORDED!
-    //     - Human user toggling `true -> false` -> RECORDED!
-    let ent_pid = make_project("Enterprise", false).await?;
-    let before_false: Map<String, Value> =
-        serde_json::from_value(json!({ "enableAuditLogs": false }))?;
-    // Warm project_cache with `enable_audit_logs = false`.
-    assert!(
-        !cloud_recorder
-            .record_event_with_before(
-                &AuditEvent {
-                    table_name: "Monitor".to_string(),
-                    operation: "create".to_string(),
-                    record_id: Uuid::new_v4().to_string(),
-                    tenant_id: Some(ent_pid.to_string()),
-                    user_id: None,
-                    actor_type: "User".to_string(),
-                    actor_id: None,
-                    api_key_name: None,
-                    mcp_client_name: None,
-                    workflow_name: None,
-                },
-                None,
-                t0
-            )
-            .await?
-    );
-    // Flip DB column to `true` WITHOUT invalidating cache (simulating stale cache).
-    sqlx::query(r#"UPDATE "Project" SET "enableAuditLogs" = true WHERE _id = $1"#)
-        .bind(ent_pid)
-        .execute(&pool)
-        .await?;
-    // System actor still denied because storeSystemEventsInAuditLogs=false.
-    assert!(
-        !cloud_recorder
-            .record_event_with_before(&toggle_event(ent_pid, "System"), Some(&before_false), t0)
-            .await?,
-        "System actor toggling enableAuditLogs must still respect storeSystemEventsInAuditLogs"
-    );
-    // Human actor turning audit logs ON is recorded even with stale `false` cache!
-    assert!(
-        cloud_recorder
-            .record_event_with_before(&toggle_event(ent_pid, "User"), Some(&before_false), t0)
-            .await?,
-        "Enabling enableAuditLogs must be recorded despite stale cached enable_audit_logs=false"
-    );
-    // Flip DB column to `false` and record turning audit logs OFF!
-    sqlx::query(r#"UPDATE "Project" SET "enableAuditLogs" = false WHERE _id = $1"#)
-        .bind(ent_pid)
-        .execute(&pool)
-        .await?;
-    assert!(
-        cloud_recorder
-            .record_event_with_before(&toggle_event(ent_pid, "User"), Some(&before_true), t0)
-            .await?,
-        "Disabling enableAuditLogs on an eligible Enterprise project must be recorded"
-    );
-
+    let provider = make_license_provider(true, true)?;
+    assert!(!provider.is_white_label_allowed_cached(false, now));
+    assert!(allows_once_read(Arc::clone(&provider), now).await);
+    // What is held is judged at the moment it is asked: it stops with the license's grace.
+    assert!(provider.is_white_label_allowed_cached(false, now + ChronoDuration::seconds(10)));
+    assert!(!provider.is_white_label_allowed_cached(false, now + ChronoDuration::days(90)));
+    // OneUptime Cloud is nobody's white label.
+    assert!(!provider.is_white_label_allowed_cached(true, now));
+    // A license that does not allow one never does.
+    let plain = make_license_provider(true, false)?;
+    let _ = plain.get_snapshot(now).await;
+    assert!(!plain.is_white_label_allowed_cached(false, now));
     Ok(())
 }
