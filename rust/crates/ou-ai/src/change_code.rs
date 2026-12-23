@@ -12,6 +12,7 @@
 //! is described with why its commits are not.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use ou_code_host::github::binding::bound_installation_id;
 use ou_code_host::hosts::address::{read_azure_devops_repository, trim_trailing_slashes};
@@ -591,6 +592,19 @@ impl std::fmt::Debug for ChangeCodeLookup<'_> {
             .field("project_id", &self.project_id)
             .finish_non_exhaustive()
     }
+}
+
+static CODE_HOST_COMMITS: OnceLock<Arc<CodeHostCommits>> = OnceLock::new();
+
+/// Installs the server's commit-history reader (once, at boot) so `get_change_details` can
+/// fetch shipped commits and PRs for connected repositories in autonomous and interactive runs.
+pub fn install_code_host_commits(commits: Arc<CodeHostCommits>) -> bool {
+    CODE_HOST_COMMITS.set(commits).is_ok()
+}
+
+/// The server's installed commit-history reader, when installed at boot.
+pub fn installed_code_host_commits() -> Option<Arc<CodeHostCommits>> {
+    CODE_HOST_COMMITS.get().cloned()
 }
 
 /// The repositories a change's commits may be read from, for a caller.

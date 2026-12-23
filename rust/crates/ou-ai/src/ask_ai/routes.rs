@@ -116,7 +116,8 @@ pub(crate) fn turn_deps_for_run(
                         reader.clone(),
                         project_id,
                     )
-                    .with_ai_run_id(ai_run_id),
+                    .with_ai_run_id(ai_run_id)
+                    .with_code_commits(state.code_commits.clone()),
                 )
             } else {
                 crate::telemetry_read_scope::reads_company_ai_chats(reader, project_id)

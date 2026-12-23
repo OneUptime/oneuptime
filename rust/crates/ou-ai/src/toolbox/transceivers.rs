@@ -416,9 +416,14 @@ fn lowest_rx_power_dbm(raw: &Map<String, Value>) -> Option<f64> {
         .reduce(f64::min)
 }
 
-fn extract_rx_power_trend(
-    raw: &Map<String, Value>,
-) -> (Vec<(String, f64)>, Option<f64>, Option<String>, Option<f64>) {
+struct RxPowerTrend {
+    points: Vec<(String, f64)>,
+    baseline_dbm: Option<f64>,
+    baseline_day: Option<String>,
+    drop_db: Option<f64>,
+}
+
+fn extract_rx_power_trend(raw: &Map<String, Value>) -> RxPowerTrend {
     let current_dbm = lowest_rx_power_dbm(raw);
     let mut by_day: BTreeMap<String, f64> = BTreeMap::new();
 
@@ -473,7 +478,12 @@ fn extract_rx_power_trend(
         (Some(base), Some(curr)) => Some(round_2(base - curr)),
         _ => None,
     };
-    (points, baseline_dbm, baseline_day, drop_db)
+    RxPowerTrend {
+        points,
+        baseline_dbm,
+        baseline_day,
+        drop_db,
+    }
 }
 
 fn to_transceiver_row(optic: &ParsedTransceiver<'_>) -> Value {
@@ -542,20 +552,20 @@ fn to_transceiver_row(optic: &ParsedTransceiver<'_>) -> Value {
         row.insert("issues".to_string(), json!(issues));
     }
 
-    let (points, baseline_dbm, baseline_day, drop_db) = extract_rx_power_trend(raw);
-    if !points.is_empty() {
-        let start = points.len().saturating_sub(MAX_TREND_POINTS);
-        let formatted: Vec<String> = points[start..]
+    let trend = extract_rx_power_trend(raw);
+    if !trend.points.is_empty() {
+        let start = trend.points.len().saturating_sub(MAX_TREND_POINTS);
+        let formatted: Vec<String> = trend.points[start..]
             .iter()
             .map(|(day, avg)| format!("{day} {avg:.2}"))
             .collect();
         row.insert("rxPowerDailyAverageDbm".to_string(), json!(formatted));
     }
-    if let Some(base) = baseline_dbm {
+    if let Some(base) = trend.baseline_dbm {
         row.insert("rxPowerBestDayDbm".to_string(), json!(base));
-        row.insert("rxPowerBestDay".to_string(), json!(baseline_day));
+        row.insert("rxPowerBestDay".to_string(), json!(trend.baseline_day));
     }
-    if let Some(drop) = drop_db {
+    if let Some(drop) = trend.drop_db {
         row.insert("rxPowerDropFromBestDayDb".to_string(), json!(drop));
     }
 

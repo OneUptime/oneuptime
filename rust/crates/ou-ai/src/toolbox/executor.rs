@@ -79,6 +79,8 @@ pub struct PgClickHouseToolExecutor {
         Option<Arc<dyn crate::incidents_tool_reads::IncidentsToolReader>>,
     /// What reads connected code repositories, when not the ones the server installed.
     pub(super) code_readers: Option<Arc<crate::code_task::RepositoryReaders>>,
+    /// What reads commit history and pull/merge requests for `get_change_details` (`#16581`).
+    pub(super) code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
     /// Code task starter & gate state for Data Security AI fixes (`fix_data_security_issue_with_ai`).
     pub(super) code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// What searches/reads OneUptime documentation (`search_docs`, `read_docs`), when not the
@@ -189,6 +191,7 @@ impl PgClickHouseToolExecutor {
             cloud_live_reader: None,
             incidents_tool_reader: None,
             code_readers: None,
+            code_commits: None,
             code_tasks: None,
             docs_tool_reader: None,
             code_writer: None,
@@ -322,6 +325,33 @@ impl PgClickHouseToolExecutor {
     pub fn with_code_readers(mut self, readers: Arc<crate::code_task::RepositoryReaders>) -> Self {
         self.code_readers = Some(readers);
         self
+    }
+
+    /// Reads shipped commits and pull/merge requests for `get_change_details` through `commits`
+    /// rather than the process-wide installed reader (`#16581`).
+    #[must_use]
+    pub fn with_code_commits(
+        mut self,
+        commits: Arc<crate::code_host_commits::CodeHostCommits>,
+    ) -> Self {
+        self.code_commits = Some(commits);
+        self
+    }
+
+    /// Returns the `PgService` and `InteractionProps` for PostgreSQL read tools: viewer-scoped
+    /// when `viewer_resource_access` is set, otherwise a project-pinned root `PgService` over
+    /// `self.pool` so autonomous and viewer-scoped calls run identical relational queries.
+    pub(super) fn pg_reader(&self) -> (Arc<ou_db_pg::PgService>, ou_db_pg::InteractionProps) {
+        if let Some((service, props)) = &self.viewer_resource_access {
+            return (Arc::clone(service), props.clone());
+        }
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(self.pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let mut props = ou_db_pg::InteractionProps::root();
+        props.tenant_id = Some(self.caller.project_id.to_string());
+        (service, props)
     }
 
     /// Starts Data Security AI code-fix tasks through `code_tasks` (running `CodeTaskGate`,
@@ -461,190 +491,37 @@ impl PgClickHouseToolExecutor {
             "query_alerts" | "search_alerts" => self.tool_query_alerts(args).await,
             "get_alert_timeline" => self.tool_alert_timeline(args).await,
             "query_monitors" => self.tool_query_monitors(args).await,
-            "query_slos" => self.tool_query_slos(args).await,
-            "top_exceptions" => self.tool_top_exceptions(args).await,
-            "query_telemetry_resources" => self.tool_query_telemetry_resources(args).await,
-            "query_ai_insights" => self.tool_query_ai_insights(args).await,
+            "query_slos" => self.tool_query_slos_full(args).await,
+            "top_exceptions" => self.tool_top_exceptions_full(args).await,
+            "query_telemetry_resources" => self.tool_query_telemetry_resources_full(args).await,
+            "query_ai_insights" => self.tool_query_ai_insights_full(args).await,
             "get_ai_investigation" => self.tool_get_ai_investigation(args).await,
-            "query_rum_applications" => {
-                self.tool_simple_table_query(
-                    "RumApplication",
-                    &["_id", "name", "slug", "description"],
-                    args,
-                )
-                .await
-            }
-            "query_cloud_accounts" => {
-                self.tool_simple_table_query(
-                    "CloudAccount",
-                    &["_id", "name", "provider", "accountId"],
-                    args,
-                )
-                .await
-            }
-            "query_cloud_resource" => {
-                self.tool_simple_table_query(
-                    "CloudResource",
-                    &[
-                        "_id",
-                        "name",
-                        "cloudResourceType",
-                        "cloudProvider",
-                        "cloudRegion",
-                    ],
-                    args,
-                )
-                .await
-            }
-            "query_scheduled_maintenance" => {
-                self.tool_simple_table_query(
-                    "ScheduledMaintenance",
-                    &["_id", "title", "description", "startsAt", "endsAt"],
-                    args,
-                )
-                .await
-            }
-            "query_on_call_policies" => {
-                self.tool_simple_table_query(
-                    "OnCallDutyPolicy",
-                    &["_id", "name", "description"],
-                    args,
-                )
-                .await
-            }
-            "get_on_call_status" => {
-                self.tool_simple_table_query(
-                    "OnCallDutyPolicySchedule",
-                    &["_id", "name", "description"],
-                    args,
-                )
-                .await
-            }
-            "query_on_call_pages" => {
-                self.tool_simple_table_query(
-                    "OnCallDutyPolicyExecutionLog",
-                    &[
-                        "_id",
-                        "status",
-                        "statusMessage",
-                        "aiHoldOutcome",
-                        "createdAt",
-                    ],
-                    args,
-                )
-                .await
-            }
-            "query_status_pages" => {
-                self.tool_simple_table_query(
-                    "StatusPage",
-                    &["_id", "name", "slug", "pageTitle"],
-                    args,
-                )
-                .await
-            }
+            "query_rum_applications" => self.tool_query_rum_applications(args).await,
+            "query_cloud_accounts" => self.tool_query_cloud_accounts(args).await,
+            "query_cloud_resource" => self.tool_query_cloud_resource(args).await,
+            "query_scheduled_maintenance" => self.tool_query_scheduled_maintenance(args).await,
+            "query_on_call_policies" => self.tool_query_on_call_policies(args).await,
+            "get_on_call_status" => self.tool_get_on_call_status(args).await,
+            "query_on_call_pages" => self.tool_query_on_call_pages(args).await,
+            "query_status_pages" => self.tool_query_status_pages(args).await,
             "query_status_page_announcements" => {
-                self.tool_simple_table_query(
-                    "StatusPageAnnouncement",
-                    &["_id", "title", "description", "showAnnouncementAt"],
-                    args,
-                )
-                .await
+                self.tool_query_status_page_announcements(args).await
             }
-            "query_runbooks" => {
-                self.tool_simple_table_query(
-                    "Runbook",
-                    &["_id", "name", "description", "isEnabled"],
-                    args,
-                )
-                .await
-            }
-            "query_workflows" => {
-                self.tool_simple_table_query(
-                    "Workflow",
-                    &["_id", "name", "description", "isEnabled"],
-                    args,
-                )
-                .await
-            }
+            "query_runbooks" => self.tool_query_runbooks(args).await,
+            "query_workflows" => self.tool_query_workflows(args).await,
             "query_probes" => self.tool_query_probes(args).await,
-            "query_teams" => {
-                self.tool_simple_table_query("Team", &["_id", "name", "description"], args)
-                    .await
-            }
+            "query_teams" => self.tool_query_teams(args).await,
             "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
-            "query_security_cases" => {
-                self.tool_simple_table_query(
-                    "SecurityCase",
-                    &[
-                        "_id",
-                        "title",
-                        "securityCaseStatusId",
-                        "securityCasePriorityId",
-                        "verdict",
-                        "createdAt",
-                    ],
-                    args,
-                )
-                .await
-            }
-            "query_security_playbooks" => {
-                self.tool_simple_table_query(
-                    "SecurityPlaybook",
-                    &["_id", "name", "description", "isEnabled"],
-                    args,
-                )
-                .await
-            }
-            "query_data_stores" => {
-                self.tool_simple_table_query(
-                    "DataStore",
-                    &["_id", "name", "provider", "sensitivity", "exposure"],
-                    args,
-                )
-                .await
-            }
-            "query_data_security_issues" => {
-                self.tool_simple_table_query(
-                    "DataSecurityIssue",
-                    &["_id", "title", "status", "severity", "checkId"],
-                    args,
-                )
-                .await
-            }
-            "query_data_store_access" => {
-                self.tool_simple_table_query(
-                    "DataStoreAccess",
-                    &["_id", "principal", "principalType", "accessLevel"],
-                    args,
-                )
-                .await
-            }
-            "query_data_security_proposals" => {
-                self.tool_simple_table_query(
-                    "DataSecurityAiProposal",
-                    &["_id", "title", "status", "kind"],
-                    args,
-                )
-                .await
-            }
+            "query_security_cases" => self.tool_query_security_cases(args).await,
+            "query_security_playbooks" => self.tool_query_security_playbooks(args).await,
+            "query_data_stores" => self.tool_query_data_stores(args).await,
+            "query_data_security_issues" => self.tool_query_data_security_issues(args).await,
+            "query_data_store_access" => self.tool_query_data_store_access(args).await,
+            "query_data_security_proposals" => self.tool_query_data_security_proposals(args).await,
             "get_data_table_freshness" | "get_data_table_lineage" => {
                 self.tool_data_observability(tool_name, args).await
             }
-            "list_code_repositories" => {
-                self.tool_simple_table_query(
-                    "CodeRepository",
-                    &[
-                        "_id",
-                        "name",
-                        "repositoryHostedAt",
-                        "organizationName",
-                        "repositoryName",
-                        "mainBranchName",
-                    ],
-                    args,
-                )
-                .await
-            }
+            "list_code_repositories" => self.tool_list_code_repositories(args).await,
             "find_code_for_exception" | "search_code" | "read_code_file" => {
                 self.tool_code_read(tool_name, args).await
             }
@@ -664,14 +541,14 @@ impl PgClickHouseToolExecutor {
         args: &Value,
     ) -> Option<Result<ToolExecutionOutcome, String>> {
         Some(match tool_name {
-            "search_logs" => self.tool_ch_search_logs(args).await,
-            "log_histogram" => self.tool_ch_log_histogram(args).await,
-            "query_metrics" => self.tool_ch_query_metrics(args).await,
+            "search_logs" => self.tool_ch_search_logs_full(args).await,
+            "log_histogram" => self.tool_ch_log_histogram_full(args).await,
+            "query_metrics" => self.tool_ch_query_metrics_full(args).await,
             "baseline_anomaly" => self.tool_ch_baseline_anomaly(args).await,
-            "query_traces" => self.tool_ch_query_traces(args).await,
+            "query_traces" => self.tool_ch_query_traces_full(args).await,
             "get_trace" => self.tool_ch_get_trace(args).await,
-            "recent_changes" => self.tool_recent_changes(args).await,
-            "get_change_details" => self.tool_ch_get_change_details(args).await,
+            "recent_changes" => self.tool_recent_changes_full(args).await,
+            "get_change_details" => self.tool_ch_get_change_details_full(args).await,
             "query_resource_telemetry" => self.tool_ch_resource_telemetry(args).await,
             "query_rum_web_vitals" => self.tool_ch_rum_web_vitals(args).await,
             "query_containers" => self.tool_ch_containers(args).await,
@@ -816,6 +693,8 @@ pub struct ProjectScopedToolExecutor {
     /// running through [`ObservabilityToolExecutor::for_viewer`] (#16409).
     pub(super) telemetry_read_scopes:
         Option<Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>>,
+    /// Reads shipped commits and PRs for `get_change_details` (`#16581`).
+    pub(super) code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
 }
 
 impl std::fmt::Debug for ProjectScopedToolExecutor {
@@ -827,6 +706,7 @@ impl std::fmt::Debug for ProjectScopedToolExecutor {
                 "has_telemetry_read_scopes",
                 &self.telemetry_read_scopes.is_some(),
             )
+            .field("has_code_commits", &self.code_commits.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -840,6 +720,7 @@ impl ProjectScopedToolExecutor {
             clickhouse,
             reads_company_ai_chats: false,
             telemetry_read_scopes: None,
+            code_commits: None,
         }
     }
 
@@ -863,6 +744,16 @@ impl ProjectScopedToolExecutor {
         self
     }
 
+    /// Attaches a commit-history reader for `get_change_details` (`#16581`).
+    #[must_use]
+    pub fn with_code_commits(
+        mut self,
+        commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    ) -> Self {
+        self.code_commits = commits;
+        self
+    }
+
     /// Whether telemetry (logs, metrics, traces, exceptions) can be read.
     pub fn has_clickhouse(&self) -> bool {
         self.clickhouse.is_some()
@@ -879,7 +770,7 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
     ) -> Result<ToolExecutionOutcome, String> {
         let project_uuid = Uuid::parse_str(project_id.trim())
             .map_err(|_| format!("Invalid projectId '{project_id}'."))?;
-        let executor = PgClickHouseToolExecutor::new(
+        let mut executor = PgClickHouseToolExecutor::new(
             self.pool.clone(),
             self.clickhouse.clone(),
             ToolCallerContext {
@@ -890,11 +781,12 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
                 shared_report_of: None,
             },
         );
-        let executor = if self.reads_company_ai_chats {
-            executor.reading_company_ai_chats()
-        } else {
-            executor
-        };
+        if self.reads_company_ai_chats {
+            executor = executor.reading_company_ai_chats();
+        }
+        if let Some(commits) = &self.code_commits {
+            executor = executor.with_code_commits(Arc::clone(commits));
+        }
         executor
             .execute_observability_tool(project_id, tool_name, arguments)
             .await
@@ -922,7 +814,8 @@ impl ObservabilityToolExecutor for ProjectScopedToolExecutor {
                 self.telemetry_read_scopes.clone(),
                 props,
                 project_id,
-            ),
+            )
+            .with_code_commits(self.code_commits.clone()),
         ))
     }
 }
