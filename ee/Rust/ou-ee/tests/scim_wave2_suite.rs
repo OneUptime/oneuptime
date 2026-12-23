@@ -1404,39 +1404,40 @@ async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_ga
         ids.auth(),
     );
 
-    // 1. Label-scoped RBAC: label_a user CAN rotate & revoke StatusPage A (and AuditLogV2 fires!).
-    let (st, _, rot_a) = send_json(
-        &api_app,
-        "POST",
-        &format!("/status-page-scim/{sp_scim_a}/oauth-client-secret"),
-        &[label_a_user, ("tenantid", &p_str)],
-        None,
-    )
-    .await?;
-    assert_eq!(
-        st,
-        StatusCode::OK,
-        "label_a user should rotate sp_scim_a: {rot_a}"
-    );
-    let (st, _, _) = send_json(
-        &api_app,
-        "DELETE",
-        &format!("/status-page-scim/{sp_scim_a}/oauth-client-secret/previous"),
-        &[label_a_user, ("tenantid", &p_str)],
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(
-        audit
-            .tables
-            .lock()
-            .iter()
-            .filter(|t| t.as_str() == "StatusPageSCIM")
-            .count()
-            >= 2,
-        "AuditLogV2 must record both rotate and revoke through PgService"
-    );
+    // 1. Label-scoped RBAC: label_a user CAN rotate & revoke StatusPage A, and the audit log is
+    //    told of each change. The first secret replaces none, so there is no previous one to take
+    //    back yet: that revoke changes nothing, and the log has nothing to say of it.
+    let entries = || {
+        let tables = audit.tables.lock();
+        tables.iter().filter(|t| *t == "StatusPageSCIM").count()
+    };
+    for (method, path, entries_after, what) in [
+        ("POST", "oauth-client-secret", 1, "the first secret"),
+        (
+            "DELETE",
+            "oauth-client-secret/previous",
+            1,
+            "nothing to take back",
+        ),
+        ("POST", "oauth-client-secret", 2, "the second secret"),
+        (
+            "DELETE",
+            "oauth-client-secret/previous",
+            3,
+            "the first secret taken back",
+        ),
+    ] {
+        let (st, _, answer) = send_json(
+            &api_app,
+            method,
+            &format!("/status-page-scim/{sp_scim_a}/{path}"),
+            &[label_a_user, ("tenantid", &p_str)],
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{what}: {answer}");
+        assert_eq!(entries(), entries_after, "{what}");
+    }
 
     // 2. Label-scoped RBAC: label_a user CANNOT rotate OR revoke StatusPage B (404 when PgService updates 0 rows!).
     let (st, _, err_b) = send_json(

@@ -39,9 +39,6 @@ const PAGE_SIZE: usize = 500;
 /// The hour of the day, UTC, a pass day begins at: the one the daily jobs run at.
 const PASS_DAY_STARTS_AT_HOUR: i64 = 8;
 
-/// How often a run keeps how far it got while it works through a page.
-const SAVE_EVERY: Duration = Duration::from_secs(15);
-
 /// How long the run's lock lasts once a server that died stopped keeping it.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -416,7 +413,7 @@ impl PgBillingStore {
                 pass.projects_reported += u64::from(to_visit.contains(project_id));
                 ahead = rest;
             }
-            if saved.elapsed() >= SAVE_EVERY {
+            if saved.elapsed() >= run.tuning.save_every {
                 save_pass(run.cache, pass).await;
                 *saved = Instant::now();
             }
