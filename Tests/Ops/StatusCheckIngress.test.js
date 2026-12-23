@@ -169,7 +169,8 @@ describe("Ops Config Test runs these checks", () => {
         "crates",
         "ou-frontend-host",
         "src",
-        "spa.rs",
+        "spa",
+        "routing.rs",
       ),
       "utf8",
     );

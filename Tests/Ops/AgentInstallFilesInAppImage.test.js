@@ -41,7 +41,7 @@ const RUNTIME_STAGE = STAGES.find((stage) => {
   return stage.name === "runtime";
 });
 
-// Where the App reads them (rust/crates/ou-frontend-host/src/spa.rs).
+// Where the App reads them (rust/crates/ou-frontend-host/src/spa/env_and_assets.rs).
 const IMAGE_ROOT = "/usr/src";
 
 const COPY = /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/;
@@ -136,7 +136,8 @@ describe("the App's Dockerfile", () => {
         "crates",
         "ou-frontend-host",
         "src",
-        "spa.rs",
+        "spa",
+        "env_and_assets.rs",
       ),
       "utf8",
     );
