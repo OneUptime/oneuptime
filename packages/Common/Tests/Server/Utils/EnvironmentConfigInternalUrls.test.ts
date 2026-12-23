@@ -13,7 +13,7 @@ describe("EnvironmentConfig Internal URLs", () => {
     expect(StatusPageApiInternalUrl.hostname.toString()).toBe(
       AppApiHostname.toString(),
     );
-    expect(StatusPageApiInternalUrl.route.toString()).toBe("/api/status-page");
+    expect(StatusPageApiInternalUrl.route.toString()).toBe("api/status-page");
   });
 
   it("DashboardApiInternalUrl should use HTTP protocol and AppApiHostname", () => {
@@ -21,7 +21,7 @@ describe("EnvironmentConfig Internal URLs", () => {
     expect(DashboardApiInternalUrl.hostname.toString()).toBe(
       AppApiHostname.toString(),
     );
-    expect(DashboardApiInternalUrl.route.toString()).toBe("/api/dashboard");
+    expect(DashboardApiInternalUrl.route.toString()).toBe("api/dashboard");
   });
 
   it("StatusPageApiInternalUrl should construct correct URL when adding route", () => {
