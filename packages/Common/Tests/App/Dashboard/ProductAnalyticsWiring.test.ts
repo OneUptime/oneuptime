@@ -41,10 +41,15 @@ const dashboardSource: string = path.join(
   "../../../../App/FeatureSet/Dashboard/src",
 );
 
+const COMMENT_PATTERN: RegExp = /(^|[^:])\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+
 function stripComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  return source.replace(
+    COMMENT_PATTERN,
+    (_match: string, prefix: string | undefined): string => {
+      return prefix ?? "";
+    },
+  );
 }
 
 function read(relativePath: string): string {

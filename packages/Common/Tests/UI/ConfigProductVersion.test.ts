@@ -169,7 +169,10 @@ describe("a page's VERSION", () => {
 describe("the version reaches the page from the image", () => {
   test("the server hands APP_VERSION to every page in env.js", () => {
     const spaSource: string = fs.readFileSync(
-      path.join(REPOSITORY_ROOT, "rust/crates/ou-frontend-host/src/spa.rs"),
+      path.join(
+        REPOSITORY_ROOT,
+        "rust/crates/ou-frontend-host/src/spa/env_and_assets.rs",
+      ),
       "utf8",
     );
     const listStart: number = spaSource.indexOf(
