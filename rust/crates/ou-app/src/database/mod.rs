@@ -1023,6 +1023,15 @@ impl AppDatabase {
                 .with_access_changes(deps.access_changes.clone())
                 .with_milestones(Arc::clone(&milestones)),
         );
+        let mut server_products_warnings = Vec::new();
+        let server_products = ou_db_pg::server_products::ServerProducts::from_env(
+            Arc::clone(&runs_service),
+            env,
+            &mut server_products_warnings,
+        );
+        for warning in &server_products_warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
         let standing_settings = PgAuthSettings {
             encryption_secret: Some(encryption_secret),
             previous_encryption_secret,
@@ -1060,13 +1069,17 @@ impl AppDatabase {
             realtime: MarkingRealtimeEmitter::wrap(realtime_emitter, replica_router),
         };
         let config = PgServiceConfig {
+            rbac: base_config
+                .rbac
+                .with_server_products(server_products.clone()),
             workflow_emitter: Some(workflow_emitter),
             ..base_config
         };
         let service = Arc::new(
             PgService::new(executor, config.clone())
                 .with_access_changes(deps.access_changes.clone())
-                .with_milestones(Arc::clone(&milestones)),
+                .with_milestones(Arc::clone(&milestones))
+                .with_server_products(server_products),
         );
         // Install the server's shared PgService for discovered resource label/owner rules so
         // auto-discovery paths emit full hooks, audit logs, workflow triggers, and realtime updates
@@ -1683,6 +1696,80 @@ mod postmortem_reader_tests {
             "apply_rules_to_discovered_resource must route through AppDatabase::service() and emit workflow triggers (expected >=1 WorkflowLog, got {wf_log_count})"
         );
 
+        Ok(())
+    }
+
+    /// Regression test for `A4-T8-01`: `AppDatabase` wires `ServerProducts` onto both
+    /// `config().rbac` (inherited by `BaseApiRouter`) and `service()`, refusing non-root
+    /// writes to switched-off product tables.
+    #[tokio::test]
+    async fn app_database_wires_server_products_on_service_and_rbac_pg() -> TestResult {
+        let (pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+        let parsed = url::Url::parse(pg.url())?;
+        let port = parsed.port().unwrap_or(5432).to_string();
+        let db_name = parsed.path().trim_start_matches('/');
+        let env = EnvSource::from_pairs([
+            ("DATABASE_HOST", parsed.host_str().unwrap_or("127.0.0.1")),
+            ("DATABASE_PORT", port.as_str()),
+            ("DATABASE_USERNAME", parsed.username()),
+            ("DATABASE_PASSWORD", parsed.password().unwrap_or_default()),
+            ("DATABASE_NAME", db_name),
+            ("CLICKHOUSE_HOST", "127.0.0.1"),
+            ("CLICKHOUSE_PORT", "58123"),
+            ("CLICKHOUSE_USER", "default"),
+            ("CLICKHOUSE_PASSWORD", "password"),
+            ("BLOB_STORE_BACKEND", "memory"),
+            ("SERVER_PRODUCTS", "monitors"),
+        ]);
+        let datastores = Datastores::connect(&env, Duration::from_secs(5)).await?;
+        let app_db = AppDatabase::new(&env, &datastores)?;
+
+        assert!(
+            app_db.config().rbac.server_products().is_some(),
+            "AppDatabase config().rbac must carry ServerProducts"
+        );
+        assert!(
+            app_db.service().server_products().is_some(),
+            "AppDatabase service() must carry ServerProducts"
+        );
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, 'AppDb ProdGate', $2, 1, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("appdb-pg-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let state_table = ou_db_pg::find_table("IncidentState").ok_or("IncidentState")?;
+        let master = ou_db_pg::InteractionProps {
+            is_master_admin: true,
+            tenant_id: Some(project_id.to_string()),
+            ..ou_db_pg::InteractionProps::default()
+        };
+        let refused = app_db
+            .service()
+            .create(
+                state_table,
+                serde_json::json!({
+                    "projectId": project_id,
+                    "name": "Investigating",
+                    "color": "#ff0000",
+                    "order": 1
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                &master,
+                Vec::new(),
+            )
+            .await
+            .err()
+            .ok_or("expected ProductWriteRefusal on switched-off Incidents product")?;
+        assert!(matches!(refused, DbError::Forbidden(_)), "{refused:?}");
+        assert!(refused.to_string().contains("Incidents"), "{refused}");
         Ok(())
     }
 }

@@ -7,9 +7,12 @@ use crate::auth::{
 use axum::body::Body;
 use http::{Method, Request};
 use http_body_util::BodyExt as _;
+use ou_db_pg::server_products::{
+    product_off_message, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
+};
 use ou_db_pg::{
-    InMemoryPgExecutor, PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    InMemoryPgExecutor, PermissionScope, PlanType, RbacEngine, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use tower::ServiceExt as _;
 
@@ -1723,4 +1726,140 @@ fn parse_sanitized_body_rejects_non_object_and_error_response_maps_all_db_errors
         let resp = error_response(&err, Some("req-123"));
         assert_eq!(resp.status(), want_status, "{err:?}");
     }
+}
+
+/// `A4-T8-01`: `BaseApiRouter` enforces `ServerProducts` `ProductWriteRefusal` across
+/// create, update-item, delete-item, and move-item when a product is switched off, while
+/// reads (`get-list`, `count`) remain allowed.
+#[tokio::test]
+async fn base_api_router_enforces_server_products_write_refusal(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let auth = Arc::new(InMemoryAuthResolver::new("test-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: P1.into(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        U1,
+        UserGlobalAccessPermission {
+            project_ids: vec![P1.into()],
+            global_permissions: vec!["CurrentUser".into()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        U1,
+        P1,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        vec![T1.into()],
+    );
+
+    // Seed an existing IncidentState directly in the executor so reads/updates/deletes/moves target it.
+    let state_table = ou_db_pg::find_table("IncidentState").ok_or("IncidentState")?;
+    let state_id = Uuid::new_v4().to_string();
+    let seed_service = Arc::new(PgService::new(exec.clone(), PgServiceConfig::default()));
+    seed_service
+        .create(
+            state_table,
+            json!({
+                "_id": state_id,
+                "projectId": P1,
+                "name": "Investigating",
+                "color": "#ff0000",
+                "order": 1
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+
+    // Keep only `monitors` on -> `Incidents` is switched off.
+    let server_products = ServerProducts::new(seed_service, "monitors", false);
+    let service_config = PgServiceConfig {
+        rbac: RbacEngine::new().with_server_products(server_products),
+        ..PgServiceConfig::default()
+    };
+
+    let cfg = BaseApiConfig {
+        executor: exec,
+        auth_resolver: auth.clone(),
+        service_config,
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    };
+    let app = BaseApiRouter::build(cfg);
+    let jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: U1.into(),
+        is_master_admin: true,
+        session_id: None,
+        exp: Some(4_000_000_000),
+    })?;
+    let user_hdrs = vec![
+        ("authorization", format!("Bearer {jwt}")),
+        ("tenantid", P1.to_string()),
+    ];
+
+    // Reads succeed while product is off.
+    let (status, list) =
+        post_json(&app, "/api/incident-state/get-list", &user_hdrs, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["count"], json!(1));
+
+    let expected_error = product_off_message(OffProduct {
+        product: ProductKey::Incidents,
+        reason: ServerProductOffReason::SwitchedOff,
+    });
+
+    // Create, update-item, delete-item, and move are refused (even for master admin!).
+    let (status, body) = post_json(
+        &app,
+        "/api/incident-state",
+        &user_hdrs,
+        json!({ "data": { "name": "Resolved", "color": "#00ff00", "order": 2 } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!(expected_error));
+
+    let (status, body) = post_json(
+        &app,
+        &format!("/api/incident-state/{state_id}/update-item"),
+        &user_hdrs,
+        json!({ "data": { "name": "Renamed" } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!(expected_error));
+
+    let (status, body) = post_json(
+        &app,
+        &format!("/api/incident-state/{state_id}/move"),
+        &user_hdrs,
+        json!({ "order": 1 }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!(expected_error));
+
+    let (status, body) = post_json(
+        &app,
+        &format!("/api/incident-state/{state_id}/delete-item"),
+        &user_hdrs,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], json!(expected_error));
+
+    Ok(())
 }

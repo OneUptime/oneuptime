@@ -63,7 +63,7 @@ use crate::setup_tools::run_setup_tool;
 use crate::telemetry_tools::run_telemetry_tool;
 use crate::toolbox::Toolbox;
 use crate::workflow_runs::McpWorkflowRuns;
-use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
+use crate::workflow_tools::{find_movable_list, is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
 mod oauth_and_audit;
@@ -710,6 +710,53 @@ impl PgMcpBackend {
         None
     }
 
+    /// Refuses non-root MCP writes against any table whose server product(s) are switched off
+    /// (`ProductWriteRefusal`, #7479).
+    async fn assert_record_table_is_on_for_write(
+        &self,
+        table_name: &str,
+        props: &InteractionProps,
+    ) -> Result<(), McpToolFailure> {
+        if props.is_root {
+            return Ok(());
+        }
+        if let Some(products) = self
+            .server_products
+            .as_ref()
+            .or_else(|| self.service.server_products())
+        {
+            products
+                .assert_record_table_is_on(table_name)
+                .await
+                .map_err(|error| McpToolFailure::of_refusal(&error))?;
+        }
+        Ok(())
+    }
+
+    fn workflow_tool_record_table(
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Option<&'static str> {
+        match tool_name {
+            "acknowledge_incident" | "resolve_incident" => Some("IncidentStateTimeline"),
+            "add_incident_note" => {
+                if arguments.get("visibility").and_then(Value::as_str) == Some("public") {
+                    Some("IncidentPublicNote")
+                } else {
+                    Some("IncidentInternalNote")
+                }
+            }
+            "acknowledge_alert" | "resolve_alert" => Some("AlertStateTimeline"),
+            "add_alert_note" => Some("AlertInternalNote"),
+            "oneuptime_move_in_list" => arguments
+                .get("resource")
+                .and_then(Value::as_str)
+                .and_then(find_movable_list)
+                .map(|list| list.table.table_name),
+            _ => None,
+        }
+    }
+
     /// Runs `tool` as [`McpToolBackend::execute_tool`] describes. A refusal of a record's read or
     /// write, of an acknowledge, a resolve or a note keeps the status code and the answer of the
     /// route that makes it: Node's tools went through those routes, and `buildErrorResult` gave
@@ -770,6 +817,10 @@ impl PgMcpBackend {
         // caller through `PgService` (WorkflowTools, MoveInList).
         if is_workflow_tool(&tool.name) {
             let props = self.build_interaction_props(tool, ctx).await?;
+            if let Some(target_table) = Self::workflow_tool_record_table(&tool.name, arguments) {
+                self.assert_record_table_is_on_for_write(target_table, &props)
+                    .await?;
+            }
             if let Some(result) = run_workflow_tool(
                 &self.service,
                 &props,
@@ -800,6 +851,8 @@ impl PgMcpBackend {
 
         match tool.operation {
             McpOperation::Create => {
+                self.assert_record_table_is_on_for_write(table.table_name, &props)
+                    .await?;
                 self.run_create_operation(table, table_name, arguments, ctx, props)
                     .await
             }
@@ -825,10 +878,14 @@ impl PgMcpBackend {
                 Ok(json!({ "count": counted.count }))
             }
             McpOperation::Update => {
+                self.assert_record_table_is_on_for_write(table.table_name, &props)
+                    .await?;
                 self.run_update_operation(table, table_name, tool, arguments, &props)
                     .await
             }
             McpOperation::Delete => {
+                self.assert_record_table_is_on_for_write(table.table_name, &props)
+                    .await?;
                 self.run_delete_operation(table, table_name, arguments, &props)
                     .await
             }
@@ -1653,5 +1710,159 @@ mod tests {
             .verify_api_key(&Uuid::new_v4().to_string())
             .await
             .is_none());
+    }
+
+    /// `A4-T8-01`: `PgMcpBackend` enforces `ServerProducts` `ProductWriteRefusal` on CRUD
+    /// create/update/delete and workflow mutation tools while permitting read operations.
+    #[tokio::test]
+    async fn pg_mcp_backend_enforces_product_write_refusal_on_crud_and_workflow_tools(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(ou_db_pg::InMemoryPgExecutor::new());
+        let seed_service = Arc::new(PgService::new(
+            exec.clone(),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let server_products = ServerProducts::new(Arc::clone(&seed_service), "monitors", false);
+        let service = Arc::new(
+            PgService::new(exec, ou_db_pg::PgServiceConfig::default())
+                .with_server_products(server_products.clone()),
+        );
+        let backend = PgMcpBackend::new(service).with_server_products(server_products);
+        let catalog = McpCatalog::build_from_schema_ir();
+
+        // Verify workflow tool table mapping.
+        assert_eq!(
+            PgMcpBackend::workflow_tool_record_table("acknowledge_incident", &Map::new()),
+            Some("IncidentStateTimeline")
+        );
+        assert_eq!(
+            PgMcpBackend::workflow_tool_record_table("resolve_incident", &Map::new()),
+            Some("IncidentStateTimeline")
+        );
+        assert_eq!(
+            PgMcpBackend::workflow_tool_record_table("add_incident_note", &Map::new()),
+            Some("IncidentInternalNote")
+        );
+        assert_eq!(
+            PgMcpBackend::workflow_tool_record_table("acknowledge_alert", &Map::new()),
+            Some("AlertStateTimeline")
+        );
+        assert_eq!(
+            PgMcpBackend::workflow_tool_record_table("resolve_alert", &Map::new()),
+            Some("AlertStateTimeline")
+        );
+        assert_eq!(
+            PgMcpBackend::workflow_tool_record_table("add_alert_note", &Map::new()),
+            Some("AlertInternalNote")
+        );
+        assert_eq!(
+            PgMcpBackend::workflow_tool_record_table(
+                "oneuptime_move_in_list",
+                json!({ "resource": "IncidentState" })
+                    .as_object()
+                    .ok_or("obj")?
+            ),
+            Some("IncidentState")
+        );
+
+        let ctx = ToolExecutionContext {
+            project_id: Some(Uuid::new_v4().to_string()),
+            user_id: Some(Uuid::new_v4().to_string()),
+            is_master_admin: true,
+            can_write: true,
+            permissions: vec![ou_db_pg::UserPermission::allow("ProjectOwner")],
+            ..ToolExecutionContext::default()
+        };
+
+        let expected_inc_msg =
+            ou_db_pg::server_products::product_off_message(ou_db_pg::server_products::OffProduct {
+                product: ou_db_pg::server_products::ProductKey::Incidents,
+                reason: ou_db_pg::server_products::ServerProductOffReason::SwitchedOff,
+            });
+
+        // Read operation (`list_incidents`) succeeds even though Incidents is switched off.
+        let list_tool = catalog
+            .find_tool("list_incidents")
+            .ok_or("list_incidents tool")?;
+        let list_res = backend
+            .execute_tool(&catalog, list_tool, &Map::new(), &ctx)
+            .await;
+        assert!(
+            list_res.is_ok(),
+            "read must succeed when product is off: {list_res:?}"
+        );
+
+        // CRUD mutations (`create_incident`, `update_incident`, `delete_incident`) refused.
+        for (name, args) in [
+            ("create_incident", json!({ "data": { "title": "Outage" } })),
+            (
+                "update_incident",
+                json!({ "id": Uuid::new_v4().to_string(), "data": { "title": "Updated" } }),
+            ),
+            (
+                "delete_incident",
+                json!({ "id": Uuid::new_v4().to_string() }),
+            ),
+        ] {
+            let tool = catalog
+                .find_tool(name)
+                .ok_or_else(|| format!("missing tool {name}"))?;
+            let err = backend
+                .execute_tool(&catalog, tool, args.as_object().ok_or("args")?, &ctx)
+                .await
+                .err()
+                .ok_or_else(|| format!("expected refusal for {name}"))?;
+            assert_eq!(
+                err,
+                format!("API request failed: 403 - {expected_inc_msg}"),
+                "{name}"
+            );
+        }
+
+        // Workflow tools targeting Incidents or Alerts refused with product-off message.
+        for (tool_name, args, product) in [
+            (
+                "acknowledge_incident",
+                json!({ "incidentId": Uuid::new_v4().to_string() }),
+                ou_db_pg::server_products::ProductKey::Incidents,
+            ),
+            (
+                "add_incident_note",
+                json!({ "incidentId": Uuid::new_v4().to_string(), "note": "x" }),
+                ou_db_pg::server_products::ProductKey::Incidents,
+            ),
+            (
+                "acknowledge_alert",
+                json!({ "alertId": Uuid::new_v4().to_string() }),
+                ou_db_pg::server_products::ProductKey::Alerts,
+            ),
+            (
+                "oneuptime_move_in_list",
+                json!({ "resource": "IncidentState", "id": Uuid::new_v4().to_string(), "order": 1 }),
+                ou_db_pg::server_products::ProductKey::Incidents,
+            ),
+        ] {
+            let tool = catalog
+                .find_tool(tool_name)
+                .ok_or_else(|| format!("missing workflow tool {tool_name}"))?;
+            let err = backend
+                .execute_tool(&catalog, tool, args.as_object().ok_or("args")?, &ctx)
+                .await
+                .err()
+                .ok_or_else(|| format!("expected refusal for workflow tool {tool_name}"))?;
+            let want = ou_db_pg::server_products::product_off_message(
+                ou_db_pg::server_products::OffProduct {
+                    product,
+                    reason: ou_db_pg::server_products::ServerProductOffReason::SwitchedOff,
+                },
+            );
+            assert_eq!(
+                err,
+                format!("API request failed: 403 - {want}"),
+                "{tool_name}"
+            );
+        }
+
+        Ok(())
     }
 }
