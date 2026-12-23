@@ -7,11 +7,13 @@
 //! and `Project`.
 
 use crate::billing::BillingMailer;
-use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
+use crate::caller::{
+    thrown, thrown_error, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA,
+};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::scim::{
     bad_token_request, callers_project, generate_scim_client_secret, hash_scim_bearer_token,
-    hyphenated_uuid, is_stored_bearer_hash, may_update, merge_scim_user_attributes,
+    hyphenated_uuid, is_stored_bearer_hash, merge_scim_user_attributes,
     parse_oauth_token_params, read_scim_access_token, requested_user_active,
     revoke_previous_secret_response, rotate_secret_response, rotated_secret_columns,
     scim_error_response, scim_json_response, scim_resource_types_json, scim_schemas_json,
@@ -36,6 +38,7 @@ use ou_auth::default_notification_settings::seed_default_notification_settings_f
 use ou_auth::oidc::is_valid_email;
 use ou_auth::sso_provider_writes::ProviderTeamGrantHooks;
 use ou_db_pg::grant_ceiling::SsoProviderKind;
+use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
@@ -634,40 +637,6 @@ impl PgScimStore {
             .find_status_page_connection(id)
             .await?
             .map(|c| (ScimConnectionType::StatusPage, c)))
-    }
-
-    /// Persists rotated OAuth client secret hashes/expiries on `"ProjectSCIM"` or `"StatusPageSCIM"`.
-    pub async fn save_oauth_secrets(
-        &self,
-        conn: &ScimConnectionConfig,
-        is_status_page: bool,
-    ) -> Result<(), sqlx::Error> {
-        let sql = if is_status_page {
-            r#"UPDATE "StatusPageSCIM"
-               SET "oauthClientSecretHash" = $2,
-                   "oauthClientSecretExpiresAt" = $3,
-                   "oauthPreviousClientSecretHash" = $4,
-                   "oauthPreviousClientSecretExpiresAt" = $5,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#
-        } else {
-            r#"UPDATE "ProjectSCIM"
-               SET "oauthClientSecretHash" = $2,
-                   "oauthClientSecretExpiresAt" = $3,
-                   "oauthPreviousClientSecretHash" = $4,
-                   "oauthPreviousClientSecretExpiresAt" = $5,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#
-        };
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(conn.id)
-            .bind(&conn.oauth_client_secret_hash)
-            .bind(conn.oauth_client_secret_expires_at)
-            .bind(&conn.oauth_previous_client_secret_hash)
-            .bind(conn.oauth_previous_client_secret_expires_at)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 
     /// Returns `true` when this project manages `user_id` (`ProjectSCIMAccountPolicy.isAccountManagedByProject`):
@@ -1508,6 +1477,39 @@ async fn pg_load_owned_scim(
     }
 }
 
+const SCIM_SECRET_NOT_FOUND: &str =
+    "SCIM connection not found, or you may not change its client secrets.";
+
+async fn pg_update_scim_oauth_secrets(
+    state: &PgScimApiState,
+    session: &Session,
+    is_status_page: bool,
+    id: Uuid,
+    data: Map<String, Value>,
+    server_set_columns: Map<String, Value>,
+) -> Result<(), Response> {
+    let table_name = if is_status_page {
+        STATUS_PAGE_SCIM_TABLE
+    } else {
+        PROJECT_SCIM_TABLE
+    };
+    let table = find_table(table_name)
+        .ok_or(DbError::Database(format!("{table_name} is not a table")))
+        .map_err(|err| thrown_error(&err))?;
+    let mut update_by = UpdateBy::by_id(id, data, session.props().clone());
+    update_by.server_set_columns = server_set_columns;
+    let updated = state
+        .store
+        .service()
+        .update_by(table, update_by)
+        .await
+        .map_err(|err| thrown_error(&err))?;
+    if updated == 0 {
+        return Err(thrown(StatusCode::NOT_FOUND, SCIM_SECRET_NOT_FOUND));
+    }
+    Ok(())
+}
+
 async fn pg_rotate_secret(
     state: &PgScimApiState,
     id: &str,
@@ -1517,18 +1519,35 @@ async fn pg_rotate_secret(
     let (session, conn) = pg_load_owned_scim(state, id, caller, is_status_page).await?;
     let now = Utc::now();
     let new_secret = generate_scim_client_secret();
-    let columns = rotated_secret_columns(
-        &ScimConnectionConfig::hash_secret(&new_secret),
-        conn.config.live_current_secret(now).map(|(h, _)| h),
-    );
-    may_update(&session, is_status_page, conn.config.id, columns)?;
     let mut updated = conn.config;
     updated.rotate_oauth_secret(&new_secret, now);
-    state
-        .store
-        .save_oauth_secrets(&updated, is_status_page)
-        .await
-        .map_err(scim_db_resp)?;
+    let data = rotated_secret_columns(
+        updated.oauth_client_secret_hash.as_deref().unwrap_or(""),
+        updated.oauth_previous_client_secret_hash.clone(),
+    );
+    let server_set_columns = Map::from_iter([
+        (
+            "oauthClientSecretExpiresAt".to_string(),
+            updated
+                .oauth_client_secret_expires_at
+                .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
+        ),
+        (
+            "oauthPreviousClientSecretExpiresAt".to_string(),
+            updated
+                .oauth_previous_client_secret_expires_at
+                .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
+        ),
+    ]);
+    pg_update_scim_oauth_secrets(
+        state,
+        &session,
+        is_status_page,
+        updated.id,
+        data,
+        server_set_columns,
+    )
+    .await?;
     Ok(rotate_secret_response(
         &updated,
         &new_secret,
@@ -1543,18 +1562,22 @@ async fn pg_revoke_previous_secret(
     is_status_page: bool,
 ) -> Result<Response, Response> {
     let (session, conn) = pg_load_owned_scim(state, id, caller, is_status_page).await?;
-    let columns = serde_json::Map::from_iter([(
-        "oauthPreviousClientSecretHash".to_string(),
-        serde_json::Value::Null,
+    let data = Map::from_iter([("oauthPreviousClientSecretHash".to_string(), Value::Null)]);
+    let server_set_columns = Map::from_iter([(
+        "oauthPreviousClientSecretExpiresAt".to_string(),
+        Value::Null,
     )]);
-    may_update(&session, is_status_page, conn.config.id, columns)?;
     let mut updated = conn.config;
     updated.clear_previous_oauth_secret();
-    state
-        .store
-        .save_oauth_secrets(&updated, is_status_page)
-        .await
-        .map_err(scim_db_resp)?;
+    pg_update_scim_oauth_secrets(
+        state,
+        &session,
+        is_status_page,
+        updated.id,
+        data,
+        server_set_columns,
+    )
+    .await?;
     Ok(revoke_previous_secret_response(updated.id))
 }
 
