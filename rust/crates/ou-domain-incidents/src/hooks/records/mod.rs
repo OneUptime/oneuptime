@@ -34,8 +34,9 @@ use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
 };
 use super::{
-    columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
-    now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
+    columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_project_member,
+    is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read, refuse,
+    request_network_site_rollups_for_event, table, IncidentsHookDeps,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
@@ -213,6 +214,7 @@ pub(super) fn register(
         Arc::new(ScheduledMaintenanceStateTimelineHooks {
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
+            cache: deps.cache.clone(),
         }),
     )?;
     Ok(())

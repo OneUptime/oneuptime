@@ -999,8 +999,12 @@ pub(crate) fn compute_next_subscriber_reminder_for_maintenance(
     )
 }
 
-/// Checks if a create payload passed an explicit `sendSubscriberNotificationsOnBeforeTheEvent`
-/// or `startsAt` column that needs `nextSubscriberNotificationBeforeTheEventAt` updated.
+/// Checks if an update payload passed `sendSubscriberNotificationsOnBeforeTheEvent` or `startsAt`
+/// that needs `nextSubscriberNotificationBeforeTheEventAt` recomputed.
+///
+/// Pins the update to the matched rows (`find_rows_and_hold_update_to_them`, `A4-T2-09`) and
+/// writes the derived `serverOwned: Always` column via `update_by.server_set_columns` instead of
+/// `update_by.data` (`A4-T2-01`) so non-root edits pass RBAC column checks.
 pub(crate) async fn resolve_maintenance_subscriber_reminder_on_update(
     ctx: HookContext<'_>,
     update_by: &mut UpdateBy,
@@ -1012,19 +1016,15 @@ pub(crate) async fn resolve_maintenance_subscriber_reminder_on_update(
     {
         return Ok(());
     }
-    let rows = find_rows(
-        ctx,
-        "ScheduledMaintenance",
-        update_by.query.clone(),
-        columns(&[
-            "_id",
-            "startsAt",
-            "sendSubscriberNotificationsOnBeforeTheEvent",
-        ]),
-        None,
-        1,
-    )
-    .await?;
+    let select = columns(&[
+        "_id",
+        "startsAt",
+        "sendSubscriberNotificationsOnBeforeTheEvent",
+    ]);
+    let rows = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
     let Some(existing) = rows.first() else {
         return Ok(());
     };
@@ -1033,7 +1033,7 @@ pub(crate) async fn resolve_maintenance_subscriber_reminder_on_update(
         merged.insert(k.clone(), v.clone());
     }
     let next = compute_next_subscriber_reminder_for_maintenance(&merged, Utc::now());
-    update_by.data.insert(
+    update_by.server_set_columns.insert(
         "nextSubscriberNotificationBeforeTheEventAt".to_string(),
         next.map(|dt| json!(dt.to_rfc3339())).unwrap_or(Value::Null),
     );

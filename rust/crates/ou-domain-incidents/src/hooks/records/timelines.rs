@@ -397,7 +397,7 @@ impl ModelHooks for TimelineHooks {
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let names = self.record.names();
-        timeline_on_delete_success(
+        let _ = timeline_on_delete_success(
             ctx,
             on_delete,
             deleted_ids,
@@ -412,7 +412,8 @@ impl ModelHooks for TimelineHooks {
                 updates_resolved_at: false,
             },
         )
-        .await
+        .await?;
+        Ok(())
     }
 }
 
@@ -421,10 +422,11 @@ impl ModelHooks for TimelineHooks {
 /// stitches neighbor `endsAt`/`startsAt`, keeps `ScheduledMaintenance.currentScheduledMaintenanceStateId`
 /// synchronized on create and delete, pauses/resumes monitors, clears before-event reminders,
 /// refreshes unresolved reminders, and refuses deleting the sole remaining state row.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct ScheduledMaintenanceStateTimelineHooks {
     pub(super) postgres: Option<PgPool>,
     pub(super) feeds: RecordFeeds,
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
 }
 
 #[async_trait]
@@ -599,6 +601,10 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
                 .update_one_by(table("ScheduledMaintenance")?, record, state, &props)
                 .await?;
         }
+        if !project_id.is_empty() {
+            invalidate_maintenance_suppression_projects(self.cache.as_ref(), &[project_id.as_str()])
+                .await;
+        }
 
         let side_effects = if let Some(carried) = held {
             carried.lock.release().await;
@@ -673,12 +679,29 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        timeline_on_delete_success(
+        let deleted = timeline_on_delete_success(
             ctx,
             on_delete,
             deleted_ids,
             SCHEDULED_MAINTENANCE_DELETE_SPEC,
         )
-        .await
+        .await?;
+        if let Some((project_id, event_id)) = deleted {
+            if !project_id.is_empty() {
+                invalidate_maintenance_suppression_projects(
+                    self.cache.as_ref(),
+                    &[project_id.as_str()],
+                )
+                .await;
+            }
+            if let (Some(pool), Ok(proj_uuid), Ok(ev_uuid)) = (
+                self.postgres.as_ref(),
+                Uuid::parse_str(&project_id),
+                Uuid::parse_str(&event_id),
+            ) {
+                request_network_site_rollups_for_event(pool, proj_uuid, ev_uuid).await;
+            }
+        }
+        Ok(())
     }
 }

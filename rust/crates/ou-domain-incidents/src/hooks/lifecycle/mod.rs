@@ -7,8 +7,8 @@ pub(super) use super::moved_together::{self, MovedRecord};
 pub(super) use super::records::add_owners;
 pub(super) use super::role_feed_text::RoleCause;
 pub(super) use super::{
-    columns, find_rows, id_of, is_project_member, is_set, moment_of, now_text, object, project_of,
-    refuse, table, IncidentsHookDeps,
+    columns, id_of, is_project_member, is_set, moment_of, now_text, object, project_of, refuse,
+    table, IncidentsHookDeps,
 };
 pub(super) use crate::maintenance_phase::EventPhase;
 pub(super) use crate::maintenance_schedule::{
@@ -888,6 +888,7 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
                     );
                 }
             }
+            super::request_network_site_rollups_for_event(pool, project_id, event_id).await;
         }
         EventPhase::Over => {
             let held_until_now = if is_built_in {
@@ -912,6 +913,7 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
                     "Failed releasing monitors on maintenance end"
                 );
             }
+            super::request_network_site_rollups_for_event(pool, project_id, event_id).await;
         }
     }
 

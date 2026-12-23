@@ -15,11 +15,12 @@ const SCHEDULED_MAINTENANCE_OWNER_PICKS: OwnerPicks<'static> = OwnerPicks {
 pub(super) struct ScheduledMaintenanceLifecycleHooks {
     pub(super) postgres: Option<PgPool>,
     pub(super) feeds: RecordFeeds,
+    pub(super) cache: Option<Arc<dyn CacheBackend>>,
 }
 
 #[derive(Debug)]
 struct DeletedMaintenanceEvents {
-    events: Vec<(String, String, Vec<String>)>,
+    events: Vec<(String, String, Vec<String>, Vec<Uuid>)>,
 }
 
 #[derive(Debug)]
@@ -69,6 +70,11 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         let project_id = project_of(&created, on_create.create_by.props.tenant_id.as_deref())
             .unwrap_or_default();
         let event_id = id_of(&created, "_id");
+
+        if !project_id.is_empty() {
+            invalidate_maintenance_suppression_projects(self.cache.as_ref(), &[project_id.as_str()])
+                .await;
+        }
 
         if !project_id.is_empty() && !event_id.is_empty() {
             let record = WorkspaceRecord::new(
@@ -169,16 +175,6 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .await?;
         lifecycle::resolve_maintenance_subscriber_reminder_on_update(ctx, &mut update_by).await?;
 
-        let watches = update_by.data.contains_key("title")
-            || update_by.data.contains_key("description")
-            || update_by.data.contains_key("startsAt")
-            || update_by.data.contains_key("endsAt")
-            || update_by.data.contains_key("labels")
-            || update_by.data.contains_key("monitors")
-            || update_by.data.contains_key("enableReminders");
-        if !watches {
-            return Ok(OnUpdate::new(update_by));
-        }
         let select = columns(&["_id", "projectId", "title"]);
         let rows = ctx
             .service
@@ -204,6 +200,10 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
         let Some(snapshot) = on_update.carry_forward.take::<UpdatedMaintenanceSnapshot>() else {
+            if let Some(tenant_id) = on_update.update_by.props.tenant_id.as_deref() {
+                invalidate_maintenance_suppression_projects(self.cache.as_ref(), &[tenant_id])
+                    .await;
+            }
             return Ok(());
         };
         let mut changed_fields: Vec<&str> = Vec::new();
@@ -228,6 +228,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
+        let mut invalidated_projects: Vec<String> = Vec::new();
         let now = Utc::now();
         for row in snapshot.rows {
             let id = id_of(&row, "_id");
@@ -238,6 +239,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             if project_id.is_empty() || id.is_empty() {
                 continue;
             }
+            invalidated_projects.push(project_id.clone());
             if !changed_fields.is_empty() {
                 let summary = format!(
                     "Scheduled maintenance {} updated.",
@@ -291,6 +293,8 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 }
             }
         }
+        invalidate_maintenance_suppression_projects(self.cache.as_ref(), &invalidated_projects)
+            .await;
         Ok(())
     }
 
@@ -301,6 +305,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
     ) -> Result<OnDelete, DbError> {
         let mut select = columns(&["_id", "projectId"]);
         select.insert("monitors".to_string(), json!({ "_id": true }));
+        select.insert("networkSites".to_string(), json!({ "_id": true }));
         let rows = ctx
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
@@ -310,8 +315,12 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             let id = id_of(&row, "_id");
             let project_id = id_of(&row, "projectId");
             let monitor_ids = extract_relation_ids(row.get("monitors"));
+            let site_ids: Vec<Uuid> = extract_relation_ids(row.get("networkSites"))
+                .into_iter()
+                .filter_map(|s| Uuid::parse_str(&s).ok())
+                .collect();
             if !id.is_empty() && !project_id.is_empty() {
-                events.push((id, project_id, monitor_ids));
+                events.push((id, project_id, monitor_ids, site_ids));
             }
         }
         Ok(OnDelete::with_carry_forward(
@@ -336,26 +345,39 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
-        for (event_id, project_id, monitor_ids) in carried.events {
-            if !deleted_set.contains(&event_id.to_ascii_lowercase()) || monitor_ids.is_empty() {
+        let mut invalidated_projects: Vec<String> = Vec::new();
+        for (event_id, project_id, monitor_ids, site_ids) in carried.events {
+            if !deleted_set.contains(&event_id.to_ascii_lowercase()) {
                 continue;
             }
-            if let Err(err) = release_monitors_for_deleted_maintenance(
-                ctx,
-                self.postgres.as_ref(),
-                &project_id,
-                &monitor_ids,
-            )
-            .await
+            invalidated_projects.push(project_id.clone());
+            if !monitor_ids.is_empty() {
+                if let Err(err) = release_monitors_for_deleted_maintenance(
+                    ctx,
+                    self.postgres.as_ref(),
+                    &project_id,
+                    &monitor_ids,
+                )
+                .await
+                {
+                    error!(
+                        event_id,
+                        project_id,
+                        error = %err,
+                        "Failed releasing monitors after ScheduledMaintenance delete"
+                    );
+                }
+            }
+            if let (Some(pool), Ok(proj_uuid)) =
+                (self.postgres.as_ref(), Uuid::parse_str(&project_id))
             {
-                error!(
-                    event_id,
-                    project_id,
-                    error = %err,
-                    "Failed releasing monitors after ScheduledMaintenance delete"
-                );
+                if !site_ids.is_empty() {
+                    request_network_site_rollups(pool, proj_uuid, &site_ids).await;
+                }
             }
         }
+        invalidate_maintenance_suppression_projects(self.cache.as_ref(), &invalidated_projects)
+            .await;
         Ok(())
     }
 }

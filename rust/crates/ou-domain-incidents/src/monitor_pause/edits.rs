@@ -11,6 +11,7 @@ use super::{
     each_once, give_monitors_back, hold_monitors_in_maintenance, is_event_holding, pg_failed,
     LetGo, MonitorPauses, StatusChange, Writer,
 };
+use crate::hooks::request_network_site_rollups;
 use crate::maintenance_phase::EventPhase;
 use crate::rules::{load_maintenance_states, load_state_definitions};
 use crate::state::{is_resolved_among, DomainError};
@@ -18,11 +19,13 @@ use ou_db_pg::{InteractionProps, PgService};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-/// What an edit writes of the monitors a record holds.
+/// What an edit writes of the monitors and network sites a record holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MonitorEdit {
     /// Which monitors it lists.
     pub monitors: bool,
+    /// Which network sites it lists (`ScheduledMaintenance.networkSites`).
+    pub network_sites: bool,
     /// The status it puts them in, or that it puts them in none.
     pub status: bool,
     /// Whether it pauses them.
@@ -44,16 +47,19 @@ pub(crate) struct IncidentHold {
     monitors: Vec<Uuid>,
 }
 
-/// What a maintenance event says of its monitors.
+/// What a maintenance event says of its monitors and network sites.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EventHold {
     /// Whether it holds its monitors now.
     is_holding: bool,
+    /// Whether it is in progress right now (`EventPhase::InProgress`, for network site rollups).
+    is_in_progress: bool,
     /// Whether it has started (`hasScheduledMaintenanceStarted`).
     pub has_started: bool,
     /// The status it puts them in when it starts.
     pub status_id: Option<Uuid>,
     monitors: Vec<Uuid>,
+    network_sites: Vec<Uuid>,
 }
 
 /// The monitors of `these` that are none of `others`.
@@ -112,7 +118,9 @@ pub(crate) async fn read_event(
     let row = sqlx::query(
         r#"SELECT e."changeMonitorStatusToId", e."currentScheduledMaintenanceStateId" AS "stateId",
                   ARRAY(SELECT em."monitorId" FROM "ScheduledMaintenanceMonitor" em
-                        WHERE em."scheduledMaintenanceId" = e."_id") AS "monitors"
+                        WHERE em."scheduledMaintenanceId" = e."_id") AS "monitors",
+                  ARRAY(SELECT es."networkSiteId" FROM "ScheduledMaintenanceNetworkSite" es
+                        WHERE es."scheduledMaintenanceId" = e."_id") AS "networkSites"
            FROM "ScheduledMaintenance" e
            WHERE e."_id" = $1 AND e."projectId" = $2 AND e."deletedAt" IS NULL"#,
     )
@@ -127,6 +135,7 @@ pub(crate) async fn read_event(
     let state_id: Option<Uuid> = row.try_get("stateId").map_err(failed)?;
     let states = load_maintenance_states(pool, project_id).await?;
     let state = states.iter().find(|state| Some(state.id) == state_id);
+    let phase = state.map(|state| EventPhase::of(&states, state));
     let is_holding = match state.map(EventPhase::by_flags) {
         None => false,
         Some(Some(phase)) => phase == EventPhase::InProgress,
@@ -135,10 +144,11 @@ pub(crate) async fn read_event(
     };
     Ok(Some(EventHold {
         is_holding,
-        has_started: state
-            .is_some_and(|state| EventPhase::of(&states, state) != EventPhase::NotStarted),
+        is_in_progress: phase == Some(EventPhase::InProgress),
+        has_started: phase.is_some_and(|p| p != EventPhase::NotStarted),
         status_id: row.try_get("changeMonitorStatusToId").map_err(failed)?,
         monitors: each_once(row.try_get("monitors").map_err(failed)?),
+        network_sites: each_once(row.try_get("networkSites").map_err(failed)?),
     }))
 }
 
@@ -264,20 +274,46 @@ pub(crate) async fn apply_event_edit(
         pauses.sync(&now.monitors).await;
         pauses.follow_up().await;
     }
-    if !edit.monitors {
-        return Ok(());
-    }
-    if before.is_holding || now.is_holding {
-        let removed = without(&before.monitors, &now.monitors);
-        let let_go = LetGo::MaintenanceEvent;
-        let given_back = give_monitors_back(service, pool, project_id, &removed, let_go).await;
-        if let Err(error) = given_back {
-            tracing::error!(%project_id, scheduled_maintenance_id = %event_id, error = %error, "Giving back the monitors taken off a maintenance event failed");
+    if edit.monitors {
+        if before.is_holding || now.is_holding {
+            let removed = without(&before.monitors, &now.monitors);
+            // Only release monitors that are actually flagged as held by scheduled maintenance
+            // (Node `restoreMonitorsDetachedFromEvent`): a monitor never flagged must not be
+            // forced into operational status.
+            if !removed.is_empty() {
+                let held_removed: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "_id" FROM "Monitor"
+                       WHERE "_id" = ANY($1)
+                         AND "projectId" = $2
+                         AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = TRUE
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(&removed)
+                .bind(project_id)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| pg_failed("monitor_edit.held_removed", e))?;
+                if !held_removed.is_empty() {
+                    let let_go = LetGo::MaintenanceEvent;
+                    let given_back =
+                        give_monitors_back(service, pool, project_id, &held_removed, let_go).await;
+                    if let Err(error) = given_back {
+                        tracing::error!(%project_id, scheduled_maintenance_id = %event_id, error = %error, "Giving back the monitors taken off a maintenance event failed");
+                    }
+                }
+            }
+        }
+        if now.is_holding {
+            let added = without(&now.monitors, &before.monitors);
+            hold_monitors_in_maintenance(service, pool, project_id, event_id, &added).await?;
         }
     }
-    if now.is_holding {
-        let added = without(&now.monitors, &before.monitors);
-        hold_monitors_in_maintenance(service, pool, project_id, event_id, &added).await?;
+    if edit.network_sites && (before.is_in_progress || now.is_in_progress) {
+        let mut changed_sites = without(&now.network_sites, &before.network_sites);
+        changed_sites.extend(without(&before.network_sites, &now.network_sites));
+        if !changed_sites.is_empty() {
+            request_network_site_rollups(pool, project_id, &changed_sites).await;
+        }
     }
     Ok(())
 }

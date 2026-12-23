@@ -18,8 +18,8 @@
 use super::records::add_owners;
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
-    columns, find_rows, id_of, is_set, lifecycle, moved_together, object, project_of, refuse,
-    IncidentsHookDeps,
+    columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle,
+    moved_together, object, project_of, refuse, request_network_site_rollups, IncidentsHookDeps,
 };
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::{give_monitors_back, LetGo};
@@ -30,6 +30,7 @@ use crate::rules::{
 use crate::state::EpisodeKind;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_cache::CacheBackend;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceUpdateKind,
@@ -122,6 +123,7 @@ pub(super) fn register(
         Arc::new(ScheduledMaintenanceLifecycleHooks {
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
+            cache: deps.cache.clone(),
         }),
     )?;
 
