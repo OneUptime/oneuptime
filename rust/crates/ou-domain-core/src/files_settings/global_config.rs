@@ -80,7 +80,7 @@ pub(super) fn channel_failure(entry: Option<&Map<String, Value>>) -> ChannelFail
 /// Whether a channel fails (`ServerSendingStatusUtil.getState`): its sends fail, the messages
 /// it sent are not delivered, or the provider refused its credentials when they were last
 /// checked.
-pub(super) fn is_channel_failing(entry: Option<&Map<String, Value>>) -> bool {
+pub(crate) fn is_channel_failing(entry: Option<&Map<String, Value>>) -> bool {
     ["failingSince", "deliveryFailingSince", "credentialsProblem"]
         .into_iter()
         .any(|key| entry_text(entry, key).is_some())
@@ -782,9 +782,7 @@ pub(super) async fn global_config_test_call_sms_gateway(
     resp.insert("ok".to_string(), json!(outcome.delivered));
     resp.insert("delivered".to_string(), json!(outcome.delivered));
     resp.insert("statusMessage".to_string(), json!(outcome.message));
-    if let Some(code) = outcome.status_code {
-        resp.insert("statusCode".to_string(), json!(code));
-    }
+    resp.insert("responseStatusCode".to_string(), json!(outcome.status_code));
     if let Some(dest) = to {
         resp.insert("to".to_string(), json!(dest));
     }

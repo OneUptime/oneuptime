@@ -1,17 +1,236 @@
 //! Companion project routers (ProjectCanSendAPI, ProjectProductsAPI, etc.).
 
 use super::*;
+use crate::files_settings::is_channel_failing;
+use ou_db_pg::metadata::SCHEMA_TABLE_BILLING_GATES;
 
 // ============================================================================
 // Companion Project Routers (`ProjectCanSendAPI`, `ProjectProductsAPI`, ...)
 // ============================================================================
 
+/// The primary record table each product counts to know its minimum billing plan
+/// (`ProjectProductsService.PRODUCT_RECORD_MODELS`).
+const PRODUCT_RECORD_TABLES: &[(ProductKey, &str)] = &[
+    (ProductKey::Monitors, "Monitor"),
+    (ProductKey::Incidents, "Incident"),
+    (ProductKey::Alerts, "Alert"),
+    (ProductKey::OnCall, "OnCallDutyPolicy"),
+    (ProductKey::StatusPages, "StatusPage"),
+    (ProductKey::ScheduledMaintenance, "ScheduledMaintenance"),
+    (ProductKey::Slos, "ServiceLevelObjective"),
+    (ProductKey::AIInsights, "AIInsight"),
+    (ProductKey::Code, "CodeRepository"),
+    (ProductKey::Services, "Service"),
+    (ProductKey::Databases, "DatabaseServer"),
+    (ProductKey::Queues, "MessageQueue"),
+    (ProductKey::Rum, "RumApplication"),
+    (ProductKey::Hosts, "Host"),
+    (ProductKey::Kubernetes, "KubernetesCluster"),
+    (ProductKey::Docker, "DockerHost"),
+    (ProductKey::DockerSwarm, "DockerSwarmCluster"),
+    (ProductKey::Podman, "PodmanHost"),
+    (ProductKey::Proxmox, "ProxmoxCluster"),
+    (ProductKey::OpenStack, "OpenStackCloud"),
+    (ProductKey::VMware, "VMwareVCenter"),
+    (ProductKey::Ceph, "CephCluster"),
+    (ProductKey::StorageArrays, "StorageArray"),
+    (ProductKey::Network, "NetworkDevice"),
+    (ProductKey::IoT, "IoTFleet"),
+    (ProductKey::XcpNg, "XcpNgPool"),
+    (ProductKey::Cloud, "CloudConnection"),
+    (ProductKey::Serverless, "ServerlessFunction"),
+    (ProductKey::Dashboards, "Dashboard"),
+    (ProductKey::Workflows, "Workflow"),
+    (ProductKey::Runbooks, "Runbook"),
+    (ProductKey::Forms, "Form"),
+];
+
 pub(super) fn server_health_channel_failing(health: Option<&Value>, channel: &str) -> bool {
-    health
-        .and_then(|h| h.get(channel))
-        .and_then(|c| c.get("status"))
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.eq_ignore_ascii_case("failing"))
+    is_channel_failing(
+        health
+            .and_then(|h| h.get(channel))
+            .and_then(Value::as_object),
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ProjectTwilioKind {
+    Sms,
+    Call,
+}
+
+struct ProjectTwilioConfigRow {
+    provider_type: String,
+    account_sid: String,
+    auth_token: String,
+    primary_phone: String,
+    sms_phones: String,
+    used_for: String,
+    is_project_default: bool,
+    is_default_sms: bool,
+    is_default_calls: bool,
+    sending_health: Option<Value>,
+}
+
+fn has_phone_entry(raw: &str) -> bool {
+    raw.split([',', '\n', ';'])
+        .any(|entry| !entry.trim().is_empty())
+}
+
+fn twilio_config_usable_for_kind(row: &ProjectTwilioConfigRow, kind: ProjectTwilioKind) -> bool {
+    if !row.provider_type.trim().is_empty()
+        && !row.provider_type.trim().eq_ignore_ascii_case("Twilio")
+    {
+        return false;
+    }
+    if row.account_sid.trim().is_empty() || row.auth_token.trim().is_empty() {
+        return false;
+    }
+    let used_for = match row.used_for.trim() {
+        "SMS only" => "SMS only",
+        "Calls only" => "Calls only",
+        _ => "Calls and SMS",
+    };
+    let has_primary = !row.primary_phone.trim().is_empty();
+    let has_sms_list = has_phone_entry(&row.sms_phones);
+    if used_for == "SMS only" {
+        if !has_sms_list {
+            return false;
+        }
+        return matches!(kind, ProjectTwilioKind::Sms);
+    }
+    if !has_primary {
+        return false;
+    }
+    match kind {
+        ProjectTwilioKind::Sms => used_for != "Calls only",
+        ProjectTwilioKind::Call => true,
+    }
+}
+
+fn project_twilio_health_failing(health: Option<&Value>, kind: ProjectTwilioKind) -> bool {
+    let kind_part = match kind {
+        ProjectTwilioKind::Sms => "sms",
+        ProjectTwilioKind::Call => "call",
+    };
+    let part_failing = |part: &str| {
+        health
+            .and_then(|h| h.get(part))
+            .and_then(Value::as_object)
+            .and_then(|obj| obj.get("failingSince"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    part_failing("account") || part_failing(kind_part)
+}
+
+/// Evaluates Node's `ProjectCallSMSConfigService.getProjectDefaultTwilioConfigHealth` for
+/// SMS and Call: `Some(true)` if the project's default Twilio config is usable and not failing,
+/// `Some(false)` if it is failing (never falling back to the server's channels), or `None` when
+/// no usable default Twilio config exists for that kind (so the server's channel answers).
+async fn read_project_default_twilio_can_send(
+    pool: &PgPool,
+    project_id: &str,
+) -> (Option<bool>, Option<bool>) {
+    let Ok(pid) = Uuid::parse_str(project_id) else {
+        return (None, None);
+    };
+    let Ok(rows) = sqlx::query(
+        r#"SELECT "providerType", "twilioAccountSID", "twilioAuthToken",
+                  "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers", "usedFor",
+                  "isProjectDefault", "isProjectDefaultForSms", "isProjectDefaultForCalls",
+                  "sendingHealth"
+           FROM "ProjectCallSMSConfig"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND ("isProjectDefault" = true
+                  OR "isProjectDefaultForSms" = true
+                  OR "isProjectDefaultForCalls" = true)
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(pid)
+    .fetch_all(pool)
+    .await
+    else {
+        return (None, None);
+    };
+
+    let parsed: Vec<ProjectTwilioConfigRow> = rows
+        .into_iter()
+        .map(|row| ProjectTwilioConfigRow {
+            provider_type: row
+                .try_get::<Option<String>, _>("providerType")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            account_sid: row
+                .try_get::<Option<String>, _>("twilioAccountSID")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            auth_token: row
+                .try_get::<Option<String>, _>("twilioAuthToken")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            primary_phone: row
+                .try_get::<Option<String>, _>("twilioPrimaryPhoneNumber")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            sms_phones: row
+                .try_get::<Option<String>, _>("twilioSmsPhoneNumbers")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            used_for: row
+                .try_get::<Option<String>, _>("usedFor")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            is_project_default: row
+                .try_get::<Option<bool>, _>("isProjectDefault")
+                .ok()
+                .flatten()
+                .unwrap_or(false),
+            is_default_sms: row
+                .try_get::<Option<bool>, _>("isProjectDefaultForSms")
+                .ok()
+                .flatten()
+                .unwrap_or(false),
+            is_default_calls: row
+                .try_get::<Option<bool>, _>("isProjectDefaultForCalls")
+                .ok()
+                .flatten()
+                .unwrap_or(false),
+            sending_health: row
+                .try_get::<Option<Value>, _>("sendingHealth")
+                .ok()
+                .flatten(),
+        })
+        .collect();
+
+    let eval_kind = |kind: ProjectTwilioKind| -> Option<bool> {
+        let chosen = parsed
+            .iter()
+            .find(|r| match kind {
+                ProjectTwilioKind::Sms => r.is_default_sms,
+                ProjectTwilioKind::Call => r.is_default_calls,
+            })
+            .or_else(|| parsed.iter().find(|r| r.is_project_default))?;
+        if !twilio_config_usable_for_kind(chosen, kind) {
+            return None;
+        }
+        Some(!project_twilio_health_failing(
+            chosen.sending_health.as_ref(),
+            kind,
+        ))
+    };
+
+    (
+        eval_kind(ProjectTwilioKind::Sms),
+        eval_kind(ProjectTwilioKind::Call),
+    )
 }
 
 pub(super) async fn project_can_send(
@@ -23,28 +242,121 @@ pub(super) async fn project_can_send(
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;
     let project = require_project(&state, &project_id).await?;
-    if state.config.billing_enabled {
-        return Ok(no_cache_json(json!({
-            "email": true,
-            "sms": true,
-            "call": true,
-        })));
-    }
-    let global = state.store.get_global_config().await?;
-    let server_email = global.email_configured
-        && global.email_set_up_problem.is_none()
-        && !server_health_channel_failing(global.server_sending_health.as_ref(), "email");
-    let server_sms = global.twilio_configured
-        && global.sms_set_up_problem.is_none()
-        && !server_health_channel_failing(global.server_sending_health.as_ref(), "sms");
-    let server_call = global.twilio_configured
-        && global.call_set_up_problem.is_none()
-        && !server_health_channel_failing(global.server_sending_health.as_ref(), "call");
+    let (server_email, server_sms, server_call) = if state.config.billing_enabled {
+        (true, true, true)
+    } else {
+        let global = state.store.get_global_config().await?;
+        let email = global.email_configured
+            && global.email_set_up_problem.is_none()
+            && !server_health_channel_failing(global.server_sending_health.as_ref(), "email");
+        let sms = global.twilio_configured
+            && global.sms_set_up_problem.is_none()
+            && !server_health_channel_failing(global.server_sending_health.as_ref(), "sms");
+        let call = global.twilio_configured
+            && global.call_set_up_problem.is_none()
+            && !server_health_channel_failing(global.server_sending_health.as_ref(), "call");
+        (email, sms, call)
+    };
+    let (sms, call) = if let Some(pool) = state.store.pg_pool() {
+        let (default_sms, default_call) =
+            read_project_default_twilio_can_send(pool, &project_id).await;
+        (
+            default_sms.unwrap_or(server_sms),
+            default_call.unwrap_or(server_call),
+        )
+    } else if state.config.billing_enabled {
+        (true, true)
+    } else {
+        (
+            project.project_twilio_can_send_sms || server_sms,
+            project.project_twilio_can_send_call || server_call,
+        )
+    };
     Ok(no_cache_json(json!({
         "email": server_email,
-        "sms": project.project_twilio_can_send_sms || server_sms,
-        "call": project.project_twilio_can_send_call || server_call,
+        "sms": sms,
+        "call": call,
     })))
+}
+
+async fn resolve_project_billing_plan_name(
+    state: &CoreDomainState,
+    project: &ProjectRecord,
+) -> Option<String> {
+    if !state.config.billing_enabled {
+        return None;
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        if let Ok(pid) = Uuid::parse_str(&project.id) {
+            if let Ok(Some(row)) = sqlx::query(
+                r#"SELECT "planName", "paymentProviderPlanId"
+                   FROM "Project"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            {
+                let plan_name = row
+                    .try_get::<Option<String>, _>("planName")
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if plan_name.is_some() {
+                    return plan_name;
+                }
+                let plan_id = row
+                    .try_get::<Option<String>, _>("paymentProviderPlanId")
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                return plan_id
+                    .as_deref()
+                    .and_then(|id| state.subscription_plans.by_id(id))
+                    .map(|plan| plan.name().to_string());
+            }
+        }
+    }
+    project
+        .payment_provider_plan_id
+        .as_deref()
+        .and_then(|id| state.subscription_plans.by_id(id))
+        .map(|plan| plan.name().to_string())
+        .or_else(|| Some(project.plan.as_str().to_string()))
+}
+
+/// Computes `neededPlans` (`ProjectProductsService.getNeededPlans`): the minimum plan
+/// required to create records for each product that the project's current plan does not cover.
+async fn compute_needed_plans(
+    state: &CoreDomainState,
+    project: &ProjectRecord,
+) -> Map<String, Value> {
+    let mut needed = Map::new();
+    let Some(current_plan_name) = resolve_project_billing_plan_name(state, project).await else {
+        return needed;
+    };
+    for &(product, table_name) in PRODUCT_RECORD_TABLES {
+        let Some((_, gate, _)) = SCHEMA_TABLE_BILLING_GATES
+            .iter()
+            .find(|(tbl, _, _)| *tbl == table_name)
+        else {
+            continue;
+        };
+        let Some(create_plan) = gate.create else {
+            continue;
+        };
+        if matches!(
+            state
+                .subscription_plans
+                .is_feature_accessible_on_current_plan(create_plan.as_str(), &current_plan_name),
+            Ok(false)
+        ) {
+            needed.insert(product.as_str().to_string(), json!(create_plan.as_str()));
+        }
+    }
+    needed
 }
 
 pub(super) fn preset_shown_products(preset: &str) -> Option<&'static [&'static str]> {
@@ -286,12 +598,14 @@ pub(super) async fn build_project_products_answer(
         off_json.insert(product.as_str().to_string(), json!(reason.as_str()));
     }
 
+    let needed_plans = compute_needed_plans(state, &project).await;
+
     Ok(json!({
         "hidden": hidden.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
         "chosenBy": chosen_by,
         "pinned": pinned,
         "usage": usage_json,
-        "neededPlans": {},
+        "neededPlans": Value::Object(needed_plans),
         "canChooseProducts": can_choose,
         "hiddenWithData": hidden_with_data,
         "offOnServer": off_json,

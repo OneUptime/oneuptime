@@ -142,20 +142,22 @@ pub(super) async fn notification_recharge(
         .and_then(wire_text)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| DomainError::BadData("Invalid projectId".to_string()))?;
-    if props.tenant_access(&project_id).is_none() {
-        return Err(DomainError::BadData(
-            "Permission for this user not found".to_string(),
-        ));
-    }
-    if !holds_any_of(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ManageProjectBilling"],
-    ) {
-        return Err(DomainError::BadData(
-            "User does not have permission to recharge. You need any one of these permissions - ProjectOwner, CanManageProjectBilling"
-                .to_string(),
-        ));
+    if !props.is_master_admin {
+        if props.tenant_access(&project_id).is_none() {
+            return Err(DomainError::BadData(
+                "Permission for this user not found".to_string(),
+            ));
+        }
+        if !holds_any_of(
+            &props,
+            &project_id,
+            &["ProjectOwner", "ManageProjectBilling"],
+        ) {
+            return Err(DomainError::BadData(
+                "User does not have permission to recharge. You need any one of these permissions - ProjectOwner, CanManageProjectBilling"
+                    .to_string(),
+            ));
+        }
     }
     if !state.config.billing_enabled {
         return Err(DomainError::BadData("Billing is not enabled".to_string()));

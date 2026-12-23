@@ -1,6 +1,10 @@
 //! 2FA handlers, notification settings, admin methods, and custom channels.
 
 use super::*;
+use ou_db_pg::{find_table, AuditEvent, DeleteBy, UpdateBy};
+use ou_notifications::email_log::EmailAbout;
+use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+use ou_notifications::email_templates::EmailEnvelope;
 
 // ============================================================================
 // 2FA Handlers (TOTP, Backup Codes, WebAuthn)
@@ -259,22 +263,596 @@ pub(super) async fn allow_unverified_admin_phone_for_server(state: &CoreDomainSt
         .unwrap_or(false)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdminMethodKind {
+    Email,
+    Sms,
+    Call,
+    WhatsApp,
+    Push,
+    Telegram,
+    Slack,
+    MicrosoftTeams,
+    Mattermost,
+    Webhook,
+    IncomingCallNumber,
+}
+
+struct AdminMethodMeta {
+    label: &'static str,
+    table: &'static str,
+    rule_fk: Option<&'static str>,
+    verifiable: Option<VerificationChannelKind>,
+    address_col: Option<&'static str>,
+    exists_sql: &'static str,
+    soft_delete_sql: &'static str,
+    rule_delete_sql: Option<&'static str>,
+}
+
+macro_rules! admin_meta {
+    ($label:literal, $tbl:literal, $fk:literal, $ver:ident, $addr:literal) => {
+        AdminMethodMeta {
+            label: $label,
+            table: $tbl,
+            rule_fk: Some($fk),
+            verifiable: Some(VerificationChannelKind::$ver),
+            address_col: Some($addr),
+            exists_sql: concat!(r#"SELECT EXISTS(SELECT 1 FROM ""#, $tbl, r#"" WHERE "_id" = $1 AND "projectId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL)"#),
+            soft_delete_sql: concat!(r#"UPDATE ""#, $tbl, r#"" SET "deletedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#),
+            rule_delete_sql: Some(concat!(r#"UPDATE "UserNotificationRule" SET "deletedAt" = now() WHERE "projectId" = $1 AND "userId" = $2 AND ""#, $fk, r#"" = $3 AND "deletedAt" IS NULL"#)),
+        }
+    };
+    ($label:literal, $tbl:literal, $fk:literal) => {
+        AdminMethodMeta {
+            label: $label,
+            table: $tbl,
+            rule_fk: Some($fk),
+            verifiable: None,
+            address_col: None,
+            exists_sql: concat!(r#"SELECT EXISTS(SELECT 1 FROM ""#, $tbl, r#"" WHERE "_id" = $1 AND "projectId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL)"#),
+            soft_delete_sql: concat!(r#"UPDATE ""#, $tbl, r#"" SET "deletedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#),
+            rule_delete_sql: Some(concat!(r#"UPDATE "UserNotificationRule" SET "deletedAt" = now() WHERE "projectId" = $1 AND "userId" = $2 AND ""#, $fk, r#"" = $3 AND "deletedAt" IS NULL"#)),
+        }
+    };
+}
+
+impl AdminMethodKind {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "email" | "user-email" => Some(Self::Email),
+            "sms" | "user-sms" => Some(Self::Sms),
+            "call" | "user-call" => Some(Self::Call),
+            "whatsapp" | "user-whatsapp" => Some(Self::WhatsApp),
+            "push" | "user-push" => Some(Self::Push),
+            "telegram" | "user-telegram" => Some(Self::Telegram),
+            "slack" | "user-slack" => Some(Self::Slack),
+            "microsoft teams" | "microsoftteams" | "microsoft-teams" | "user-microsoft-teams" => {
+                Some(Self::MicrosoftTeams)
+            }
+            "mattermost" | "user-mattermost" => Some(Self::Mattermost),
+            "webhook" | "user-webhook" => Some(Self::Webhook),
+            "incoming-call-number" | "user-incoming-call-number" => Some(Self::IncomingCallNumber),
+            _ => None,
+        }
+    }
+
+    const fn meta(self) -> &'static AdminMethodMeta {
+        const TABLE: &[AdminMethodMeta] = &[
+            admin_meta!("Email", "UserEmail", "userEmailId", Email, "email"),
+            admin_meta!("SMS", "UserSMS", "userSmsId", Sms, "phone"),
+            admin_meta!("Call", "UserCall", "userCallId", Call, "phone"),
+            admin_meta!(
+                "WhatsApp",
+                "UserWhatsApp",
+                "userWhatsAppId",
+                WhatsApp,
+                "phone"
+            ),
+            admin_meta!("Push", "UserPush", "userPushId"),
+            admin_meta!("Telegram", "UserTelegram", "userTelegramId"),
+            admin_meta!("Slack", "UserSlack", "userSlackId"),
+            admin_meta!(
+                "Microsoft Teams",
+                "UserMicrosoftTeams",
+                "userMicrosoftTeamsId"
+            ),
+            admin_meta!("Mattermost", "UserMattermost", "userMattermostId"),
+            admin_meta!("Webhook", "UserWebhook", "userWebhookId"),
+            AdminMethodMeta {
+                label: "IncomingCallNumber",
+                table: "UserIncomingCallNumber",
+                rule_fk: None,
+                verifiable: Some(VerificationChannelKind::IncomingCallNumber),
+                address_col: None,
+                exists_sql: r#"SELECT EXISTS(SELECT 1 FROM "UserIncomingCallNumber" WHERE "_id" = $1 AND "projectId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL)"#,
+                soft_delete_sql: r#"UPDATE "UserIncomingCallNumber" SET "deletedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#,
+                rule_delete_sql: None,
+            },
+        ];
+        &TABLE[self as usize]
+    }
+
+    const fn is_admin_addable(self) -> bool {
+        matches!(self, Self::Email | Self::Sms | Self::Call | Self::WhatsApp)
+    }
+}
+
+const LIST_EXTRA_ADMIN_METHODS_SQL: &str = r#"
+    SELECT 'Push' AS "methodType", "_id", COALESCE("deviceName", '') AS "ident", COALESCE("isVerified", false) AS "isVerified", "createdAt"
+      FROM "UserPush" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+    UNION ALL
+    SELECT 'Telegram', "_id", COALESCE("telegramUserHandle", ''), COALESCE("isVerified", false), "createdAt"
+      FROM "UserTelegram" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+    UNION ALL
+    SELECT 'Slack', "_id", COALESCE("slackUserName", ''), COALESCE("isVerified", false), "createdAt"
+      FROM "UserSlack" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+    UNION ALL
+    SELECT 'Microsoft Teams', "_id", COALESCE("microsoftTeamsUserName", ''), COALESCE("isVerified", false), "createdAt"
+      FROM "UserMicrosoftTeams" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+    UNION ALL
+    SELECT 'Mattermost', "_id", COALESCE("mattermostUserName", ''), COALESCE("isVerified", false), "createdAt"
+      FROM "UserMattermost" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+    UNION ALL
+    SELECT 'Webhook', "_id", COALESCE("name", ''), true, "createdAt"
+      FROM "UserWebhook" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+    ORDER BY "createdAt" ASC
+"#;
+
+const REMAINING_METHODS_SQL: &str = r#"
+    SELECT
+        (SELECT COUNT(*)::bigint FROM "UserEmail" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserEmail' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserPush" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserPush' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserSlack" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserSlack' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserMicrosoftTeams" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserMicrosoftTeams' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserMattermost" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserMattermost' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserWebhook" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND ($3 <> 'UserWebhook' OR "_id" <> $4)) AS "freeCount",
+        (SELECT COUNT(*)::bigint FROM "UserSMS" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND ("isVerified" = true OR ($5 AND COALESCE("isAddedByAdmin", false) = true)) AND ($3 <> 'UserSMS' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserCall" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND ("isVerified" = true OR ($5 AND COALESCE("isAddedByAdmin", false) = true)) AND ($3 <> 'UserCall' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserWhatsApp" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserWhatsApp' OR "_id" <> $4))
+        + (SELECT COUNT(*)::bigint FROM "UserTelegram" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserTelegram' OR "_id" <> $4)) AS "otherCount"
+"#;
+
+const TARGET_NOT_PROJECT_MEMBER_MESSAGE: &str =
+    "This user is not a member of this project, so their notification methods cannot be managed here.";
+const ADMIN_ADDABLE_ONLY_MESSAGE: &str = "A Project Admin can only add Email, SMS, Call and WhatsApp notification methods for another user. Push, Telegram, Slack, Microsoft Teams, Mattermost and webhook methods have to be added by the person who owns the device or account.";
+const ADMIN_UPDATABLE_ONLY_MESSAGE: &str = "A Project Admin can only update Email, SMS, Call and WhatsApp notification methods for another user.";
+
+async fn authorize_admin_method_manage(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    payload: Option<Map<String, Value>>,
+    require_write: bool,
+    permission_message: &str,
+) -> Result<(InteractionProps, String), DomainError> {
+    let props = authenticate(state, headers, HashMap::new(), qp, payload).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    if require_write {
+        assert_credential_can_write(&props)?;
+    }
+    assert_authenticated_project_member(&props, &project_id)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        ADMIN_METHOD_MANAGE_PERMISSIONS,
+        permission_message,
+    )?;
+    Ok((props, project_id))
+}
+
+fn escape_html_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+async fn emit_admin_method_audit_log(
+    state: &CoreDomainState,
+    table_name: &str,
+    operation: &str,
+    record_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+) {
+    let Some(emitter) = state.records.as_ref().and_then(|r| r.audit_emitter()) else {
+        return;
+    };
+    let (actor_type, actor_id) = props.actor_attribution();
+    emitter
+        .emit_audit(AuditEvent {
+            table_name: table_name.to_string(),
+            operation: operation.to_string(),
+            record_id: record_id.to_string(),
+            tenant_id: Some(project_id.to_string()),
+            user_id: props.user_id.clone(),
+            actor_type: actor_type.to_string(),
+            actor_id,
+            api_key_name: props.api_key_name.clone(),
+            mcp_client_name: props.mcp_client_name.clone(),
+            workflow_name: props.workflow_name.clone(),
+        })
+        .await;
+}
+
+struct AdminMethodOwnerNotice<'a> {
+    meta: &'a AdminMethodMeta,
+    action: &'a str,
+    record_id: &'a str,
+    actor_uid: Option<&'a str>,
+    target_uid: &'a str,
+    project_id: &'a str,
+    masked_identifier: &'a str,
+    replaced_masked_identifier: Option<&'a str>,
+    is_usable_unverified: bool,
+}
+
+async fn notify_owner_of_admin_method_change(
+    state: &CoreDomainState,
+    notice: &AdminMethodOwnerNotice<'_>,
+) {
+    if notice
+        .actor_uid
+        .is_some_and(|actor| actor.eq_ignore_ascii_case(notice.target_uid))
+    {
+        return;
+    }
+    let mail: Option<Arc<MailService>> = state.mail.clone().or_else(|| {
+        state.store.pg_pool().map(|pool| {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let home = public_base_url_of(state);
+            build_live_mail_service(state, pool, &env, state.config.billing_enabled, &home)
+        })
+    });
+    let Some(mail) = mail else {
+        return;
+    };
+    let Ok(Some(owner)) = state.store.get_user(notice.target_uid).await else {
+        return;
+    };
+    let owner_email = owner.email.trim().to_string();
+    if owner_email.is_empty() {
+        return;
+    }
+    let actor_description = match notice.actor_uid {
+        Some(actor_id) => match state.store.get_user(actor_id).await {
+            Ok(Some(actor)) => {
+                let name = if actor.name.trim().is_empty() {
+                    "A Project Admin"
+                } else {
+                    actor.name.trim()
+                };
+                let id_or_email = if actor.email.trim().is_empty() {
+                    actor_id
+                } else {
+                    actor.email.trim()
+                };
+                format!("{name} ({id_or_email})")
+            }
+            _ => format!("A Project Admin ({actor_id})"),
+        },
+        None => "A Project Admin".to_string(),
+    };
+    let project_name = state
+        .store
+        .get_project(notice.project_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.name)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "your project".to_string());
+
+    let is_add = notice.action == "create";
+    let is_replace = notice.replaced_masked_identifier.is_some();
+    let subject = if is_replace {
+        "A notification method on your account was updated"
+    } else if is_add {
+        "A notification method was added to your account"
+    } else {
+        "A notification method was removed from your account"
+    };
+    let consequence = if is_add || is_replace {
+        if notice.is_usable_unverified {
+            "Because your organization allows paging administrator-added phone numbers before verification, it can receive on-call notifications immediately while labeled unverified. Verify it with a code or remove it from your notification methods if you were not expecting this, and tell your Project Owners."
+        } else {
+            "It cannot be used to notify you until you verify it, and only you can do that — a verification code has been sent to the address or device itself. If you were not expecting this, do not verify it, remove it from your notification methods, and tell your Project Owners."
+        }
+    } else {
+        "Any notification rules that used it were removed with it, so you may no longer be paged the way you were. Check your notification methods and rules now, and tell your Project Owners if you were not expecting this."
+    };
+    let body_html = if let Some(old_masked) = notice.replaced_masked_identifier {
+        format!(
+            "{} updated your {} notification method from ({}) to ({}) in {}.<br/><br/>{}",
+            escape_html_text(&actor_description),
+            escape_html_text(notice.meta.label),
+            escape_html_text(old_masked),
+            escape_html_text(notice.masked_identifier),
+            escape_html_text(&project_name),
+            consequence
+        )
+    } else {
+        let (verb, prep) = if is_add {
+            ("added", "to")
+        } else {
+            ("removed", "from")
+        };
+        format!(
+            "{} {verb} a {} notification method ({}) {prep} your account in {}.<br/><br/>{}",
+            escape_html_text(&actor_description),
+            escape_html_text(notice.meta.label),
+            escape_html_text(notice.masked_identifier),
+            escape_html_text(&project_name),
+            consequence
+        )
+    };
+    let settings_link = format!(
+        "{}/dashboard/{}/user-settings/notification-methods",
+        public_base_url_of(state),
+        notice.project_id
+    );
+    let mut vars = Map::new();
+    vars.insert("subject".to_string(), json!(subject));
+    vars.insert(
+        "message".to_string(),
+        json!(format!(
+            "{body_html}<br/><br/><a href=\"{}\">Review your notification methods</a>",
+            escape_html_text(&settings_link)
+        )),
+    );
+    let outgoing = OutgoingEmail {
+        to_email: owner_email,
+        envelope: EmailEnvelope {
+            subject: subject.to_string(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_string()),
+            vars,
+            body: Some(String::new()),
+            language: None,
+        },
+        ..OutgoingEmail::default()
+    };
+    let options = EmailSendOptions {
+        project_id: Some(notice.project_id.to_string()),
+        about: EmailAbout {
+            user_id: Some(notice.target_uid.to_string()),
+            ..EmailAbout::default()
+        },
+        ..EmailSendOptions::default()
+    };
+    if let Err(err) = mail.send(&outgoing, &options).await {
+        tracing::error!(
+            "UserNotificationMethodAdmin: failed to notify user {} of admin method change: {err}",
+            notice.target_uid
+        );
+    }
+}
+
+async fn record_admin_method_change(
+    state: &CoreDomainState,
+    notice: AdminMethodOwnerNotice<'_>,
+    props: &InteractionProps,
+) {
+    emit_admin_method_audit_log(
+        state,
+        notice.meta.table,
+        notice.action,
+        notice.record_id,
+        notice.project_id,
+        props,
+    )
+    .await;
+    notify_owner_of_admin_method_change(state, &notice).await;
+}
+
+type ExtraAdminMethodRow = (String, Uuid, String, bool, Option<DateTime<Utc>>);
+
+/// Lists the 6 read/delete-only notification method tables (`UserPush`, `UserTelegram`,
+/// `UserSlack`, `UserMicrosoftTeams`, `UserMattermost`, `UserWebhook`) directly from PG,
+/// selecting ONLY safe display/handle columns (never tokens, chat IDs, user IDs, or webhook URLs).
+async fn list_pg_extra_admin_methods(
+    pool: &PgPool,
+    project_id: &str,
+    user_id: &str,
+) -> Result<Vec<Value>, DomainError> {
+    let (Ok(pid), Ok(uid)) = (Uuid::parse_str(project_id), Uuid::parse_str(user_id)) else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<ExtraAdminMethodRow> = sqlx::query_as(LIST_EXTRA_ADMIN_METHODS_SQL)
+        .bind(pid)
+        .bind(uid)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| DomainError::Internal(err.to_string()))?;
+    Ok(rows
+        .into_iter()
+        .map(|(label, id, ident, is_verified, created_at)| {
+            let mut v = json!({
+                "methodId": id.to_string(),
+                "methodType": label,
+                "maskedIdentifier": mask_handle(&ident),
+                "isVerified": is_verified,
+                "isAddedByAdmin": false,
+                "isUsableUnverified": false,
+                "isAdminAddable": false,
+            });
+            if let (Some(ts), Some(obj)) = (created_at, v.as_object_mut()) {
+                obj.insert(
+                    "createdAt".to_string(),
+                    json!(ts.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+            }
+            v
+        })
+        .collect())
+}
+
+async fn find_owned_pg_extra_method(
+    pool: &PgPool,
+    kind: AdminMethodKind,
+    project_id: &str,
+    user_id: &str,
+    method_id: &str,
+) -> Result<Option<(String, bool)>, DomainError> {
+    let label = kind.meta().label;
+    Ok(list_pg_extra_admin_methods(pool, project_id, user_id)
+        .await?
+        .into_iter()
+        .find(|v| {
+            v.get("methodType").and_then(Value::as_str) == Some(label)
+                && v.get("methodId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(method_id))
+        })
+        .map(|v| {
+            (
+                v.get("maskedIdentifier")
+                    .and_then(Value::as_str)
+                    .unwrap_or(IDENTIFIER_MASK)
+                    .to_string(),
+                v.get("isVerified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            )
+        }))
+}
+
+/// Computes deletion impact for any of the 10 notification method tables against PostgreSQL,
+/// excluding `(kind, method_id)` from remaining reachable methods.
+async fn pg_deletion_impact_all_channels(
+    pool: &PgPool,
+    state: &CoreDomainState,
+    project_id: &str,
+    user_id: &str,
+    kind: AdminMethodKind,
+    method_id: &str,
+) -> Result<Value, DomainError> {
+    let pid = Uuid::parse_str(project_id)
+        .map_err(|_| DomainError::BadData("Invalid project ID.".into()))?;
+    let uid =
+        Uuid::parse_str(user_id).map_err(|_| DomainError::BadData("Invalid user ID.".into()))?;
+    let mid = Uuid::parse_str(method_id)
+        .map_err(|_| DomainError::BadData("Invalid method ID.".into()))?;
+    let meta = kind.meta();
+    let exists: bool = sqlx::query_scalar(meta.exists_sql)
+        .bind(mid)
+        .bind(pid)
+        .bind(uid)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| DomainError::Internal(err.to_string()))?;
+    if !exists {
+        return Err(DomainError::NotFound(
+            "Notification method not found.".to_string(),
+        ));
+    }
+
+    let disable_fallback: Option<bool> = sqlx::query_scalar(
+        r#"SELECT "disableOnCallNotificationFallback" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(pid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| DomainError::Internal(err.to_string()))?;
+    let is_fallback_enabled = !disable_fallback.unwrap_or(false);
+
+    const RULE_LIMIT: i64 = 1000;
+    let rule_rows = sqlx::query(
+        r#"SELECT "ruleType", "incidentSeverityId", "alertSeverityId",
+                  "userEmailId", "userSmsId", "userCallId", "userWhatsAppId",
+                  "userPushId", "userTelegramId", "userSlackId",
+                  "userMicrosoftTeamsId", "userMattermostId", "userWebhookId"
+           FROM "UserNotificationRule"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+           LIMIT $3"#,
+    )
+    .bind(pid)
+    .bind(uid)
+    .bind(RULE_LIMIT + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| DomainError::Internal(err.to_string()))?;
+    let is_truncated = i64::try_from(rule_rows.len()).unwrap_or(0) > RULE_LIMIT;
+
+    let mut rules_deleted_count = 0u32;
+    let mut deleted_cells: HashSet<(String, Option<Uuid>, Option<Uuid>)> = HashSet::new();
+    let mut surviving_cells: HashSet<(String, Option<Uuid>, Option<Uuid>)> = HashSet::new();
+    for row in rule_rows.iter().take(RULE_LIMIT as usize) {
+        let rule_type: String = row
+            .try_get::<Option<String>, _>("ruleType")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let inc_sev: Option<Uuid> = row.try_get("incidentSeverityId").ok().flatten();
+        let alert_sev: Option<Uuid> = row.try_get("alertSeverityId").ok().flatten();
+        let matches_deleted = meta
+            .rule_fk
+            .is_some_and(|col| row.try_get::<Option<Uuid>, _>(col).ok().flatten() == Some(mid));
+        let is_shift = matches!(
+            rule_type.as_str(),
+            "When user goes on call" | "When user goes off call"
+        );
+        let cell = (rule_type, inc_sev, alert_sev);
+        if matches_deleted {
+            rules_deleted_count = rules_deleted_count.saturating_add(1);
+            if !is_shift {
+                deleted_cells.insert(cell);
+            }
+        } else if !is_shift {
+            surviving_cells.insert(cell);
+        }
+    }
+    let coverage_lost_count = deleted_cells
+        .iter()
+        .filter(|cell| !surviving_cells.contains(*cell))
+        .count();
+
+    let allow_unverified = allow_unverified_admin_phone_for_server(state).await;
+    let (free_count, other_count): (i64, i64) = sqlx::query_as(REMAINING_METHODS_SQL)
+        .bind(pid)
+        .bind(uid)
+        .bind(meta.table)
+        .bind(mid)
+        .bind(allow_unverified)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| DomainError::Internal(err.to_string()))?;
+    let remaining_verified =
+        u32::try_from(free_count.saturating_add(other_count).max(0)).unwrap_or(u32::MAX);
+    let reachability = if remaining_verified == 0 {
+        "NotReachable"
+    } else if free_count > 0 {
+        "Reachable"
+    } else {
+        "DependsOnProjectSettings"
+    };
+    Ok(json!({
+        "rulesDeletedCount": rules_deleted_count,
+        "coverageLostCount": u32::try_from(coverage_lost_count).unwrap_or(u32::MAX),
+        "verifiedMethodCountAfterDeletion": remaining_verified,
+        "reachability": reachability,
+        "isFallbackEnabled": is_fallback_enabled,
+        "isTruncated": is_truncated,
+    }))
+}
+
 pub(super) async fn admin_list_notification_methods(
     State(state): State<Arc<CoreDomainState>>,
     Path(user_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let is_self = props
         .user_id
         .as_deref()
         .is_some_and(|uid| uid.eq_ignore_ascii_case(&target_uid));
-    if is_self {
-        assert_authenticated_project_member(&props, &project_id)?;
-    } else {
+    if !is_self {
         assert_permitted_in_project(
             &props,
             &project_id,
@@ -292,13 +870,16 @@ pub(super) async fn admin_list_notification_methods(
         ));
     }
     let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
-    let methods: Vec<Value> = state
+    let mut methods: Vec<Value> = state
         .store
         .list_notification_channels_for_user(&project_id, &target_uid)
         .await?
         .iter()
         .filter_map(|ch| admin_method_view(ch, allow_unverified))
         .collect();
+    if let Some(pool) = state.store.pg_pool() {
+        methods.extend(list_pg_extra_admin_methods(pool, &project_id, &target_uid).await?);
+    }
     Ok(Json(json!({
         "userId": target_uid,
         "methods": methods,
@@ -386,22 +967,30 @@ pub(super) async fn admin_add_notification_method(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        ADMIN_METHOD_MANAGE_PERMISSIONS,
+    let (props, project_id) = authorize_admin_method_manage(
+        &state,
+        &headers,
+        qp,
+        Some(payload.clone()),
+        true,
         "Only Project Owners or Admins can add notification methods for another user.",
-    )?;
-    let method_type = payload
+    )
+    .await?;
+    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let raw_type = payload
         .get("methodType")
         .and_then(Value::as_str)
-        .and_then(VerificationChannelKind::parse_method_type)
-        .filter(|k| *k != VerificationChannelKind::IncomingCallNumber)
+        .unwrap_or_default();
+    let admin_kind = AdminMethodKind::parse(raw_type)
+        .filter(|k| *k != AdminMethodKind::IncomingCallNumber)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    if !admin_kind.is_admin_addable() {
+        return Err(DomainError::BadData(ADMIN_ADDABLE_ONLY_MESSAGE.to_string()));
+    }
+    let meta = admin_kind.meta();
+    let method_type = meta
+        .verifiable
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
     let value = payload
         .get("value")
@@ -410,16 +999,62 @@ pub(super) async fn admin_add_notification_method(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData("value is required.".to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&project_id, &target_uid)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
     let is_added_by_admin = !props
         .user_id
         .as_deref()
         .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
+    let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
+    let skip_first_code = is_added_by_admin
+        && allow_unverified
+        && matches!(
+            method_type,
+            VerificationChannelKind::Sms | VerificationChannelKind::Call
+        );
+
+    let created_id = if let (Some(records), Some(table), Some(addr_col)) = (
+        state.records.as_ref(),
+        find_table(meta.table),
+        meta.address_col,
+    ) {
+        let mut create_data = Map::new();
+        create_data.insert("projectId".to_string(), json!(project_id));
+        create_data.insert("userId".to_string(), json!(target_uid));
+        create_data.insert(addr_col.to_string(), json!(value));
+        create_data.insert("isVerified".to_string(), json!(false));
+        create_data.insert("isAddedByAdmin".to_string(), json!(is_added_by_admin));
+        create_data.insert(
+            "verificationCode".to_string(),
+            json!(format!("cleared:{}", Uuid::new_v4())),
+        );
+        if let Some(actor) = props.user_id.as_deref() {
+            create_data.insert("createdByUserId".to_string(), json!(actor));
+        }
+        let created = records
+            .create(table, create_data, &InteractionProps::root(), Vec::new())
+            .await
+            .map_err(DomainError::from)?;
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string())
+    } else {
+        Uuid::new_v4().to_string()
+    };
 
     let record = NotificationChannelRecord {
-        id: Uuid::new_v4().to_string(),
+        id: created_id,
         kind: method_type,
-        project_id,
-        user_id: target_uid,
+        project_id: project_id.clone(),
+        user_id: target_uid.clone(),
         address: value.to_string(),
         is_verified: false,
         is_added_by_admin,
@@ -430,25 +1065,13 @@ pub(super) async fn admin_add_notification_method(
         last_send_error: None,
         referenced_by_rules_count: 0,
     };
-    let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
-    let skip_first_code = is_added_by_admin
-        && allow_unverified
-        && matches!(
-            method_type,
-            VerificationChannelKind::Sms | VerificationChannelKind::Call
-        );
     let saved = if skip_first_code {
-        if !state
-            .store
-            .is_active_project_member(&record.project_id, &record.user_id)
-            .await?
-        {
-            return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+        if state.records.is_none() {
+            state
+                .store
+                .upsert_notification_channel(record.clone())
+                .await?;
         }
-        state
-            .store
-            .upsert_notification_channel(record.clone())
-            .await?;
         record
     } else {
         let (issued, code) = issue_channel_verification_code(&state, record).await?;
@@ -457,6 +1080,30 @@ pub(super) async fn admin_add_notification_method(
     };
     let view = admin_method_view(&saved, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    let masked = view
+        .get("maskedIdentifier")
+        .and_then(Value::as_str)
+        .unwrap_or(IDENTIFIER_MASK);
+    let is_usable_unverified = view
+        .get("isUsableUnverified")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    record_admin_method_change(
+        &state,
+        AdminMethodOwnerNotice {
+            meta,
+            action: "create",
+            record_id: &saved.id,
+            actor_uid: props.user_id.as_deref(),
+            target_uid: &target_uid,
+            project_id: &project_id,
+            masked_identifier: masked,
+            replaced_masked_identifier: None,
+            is_usable_unverified,
+        },
+        &props,
+    )
+    .await;
     Ok(Json(view))
 }
 
@@ -466,21 +1113,48 @@ pub(super) async fn admin_notification_method_deletion_impact(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
+    let (_, project_id) = authorize_admin_method_manage(
+        &state,
+        &headers,
+        qp,
+        None,
+        false,
+        "Only Project Owners or Admins can inspect deletion impact.",
+    )
+    .await?;
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let mid = parse_uuid(&method_id, "Invalid method ID.")?;
-    let kind = VerificationChannelKind::parse_method_type(&method_type)
+    let admin_kind = AdminMethodKind::parse(&method_type)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        ADMIN_METHOD_MANAGE_PERMISSIONS,
-        "Only Project Owners or Admins can inspect deletion impact.",
-    )?;
+    if !state
+        .store
+        .is_active_project_member(&project_id, &target_uid)
+        .await?
+    {
+        return Err(DomainError::BadData(
+            TARGET_NOT_PROJECT_MEMBER_MESSAGE.to_string(),
+        ));
+    }
+    if let Some(pool) = state.store.pg_pool() {
+        let body = pg_deletion_impact_all_channels(
+            pool,
+            &state,
+            &project_id,
+            &target_uid,
+            admin_kind,
+            &mid,
+        )
+        .await?;
+        return Ok(Json(body));
+    }
+    let Some(vkind) = admin_kind.meta().verifiable else {
+        return Err(DomainError::NotFound(
+            "Notification method not found.".to_string(),
+        ));
+    };
     let impact = state
         .store
-        .get_notification_method_deletion_impact(&project_id, &target_uid, kind, &mid)
+        .get_notification_method_deletion_impact(&project_id, &target_uid, vkind, &mid)
         .await?;
     Ok(Json(json!({
         "rulesDeletedCount": impact.rules_deleted_count,
@@ -498,19 +1172,33 @@ pub(super) async fn admin_resend_notification_method_code(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
+    let (_, project_id) = authorize_admin_method_manage(
+        &state,
+        &headers,
+        qp,
+        None,
+        true,
+        "Only Project Owners or Admins can resend verification codes for another user.",
+    )
+    .await?;
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let mid = parse_uuid(&method_id, "Invalid method ID.")?;
-    let kind = VerificationChannelKind::parse_method_type(&method_type)
+    let admin_kind = AdminMethodKind::parse(&method_type)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        ADMIN_METHOD_MANAGE_PERMISSIONS,
-        "Only Project Owners or Admins can resend verification codes for another user.",
-    )?;
+    if !state
+        .store
+        .is_active_project_member(&project_id, &target_uid)
+        .await?
+    {
+        return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+    }
+    let meta = admin_kind.meta();
+    let Some(kind) = meta.verifiable else {
+        return Err(DomainError::BadData(format!(
+            "{} notification methods do not use a verification code.",
+            meta.label
+        )));
+    };
     let channel = state
         .store
         .get_notification_channel(kind, &mid)
@@ -532,21 +1220,39 @@ pub(super) async fn admin_update_notification_method(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let (props, project_id) = authorize_admin_method_manage(
+        &state,
+        &headers,
+        qp,
+        Some(payload.clone()),
+        true,
+        "Only Project Owners or Admins can update notification methods.",
+    )
+    .await?;
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let mid = parse_uuid(&method_id, "Invalid method ID.")?;
-    let kind = VerificationChannelKind::parse_method_type(&method_type)
-        .filter(|k| *k != VerificationChannelKind::IncomingCallNumber)
+    let admin_kind = AdminMethodKind::parse(&method_type)
+        .filter(|k| *k != AdminMethodKind::IncomingCallNumber)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        ADMIN_METHOD_MANAGE_PERMISSIONS,
-        "Only Project Owners or Admins can update notification methods.",
-    )?;
+    if !admin_kind.is_admin_addable() {
+        return Err(DomainError::BadData(
+            ADMIN_UPDATABLE_ONLY_MESSAGE.to_string(),
+        ));
+    }
+    let meta = admin_kind.meta();
+    let kind = meta
+        .verifiable
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    if !state
+        .store
+        .is_active_project_member(&project_id, &target_uid)
+        .await?
+    {
+        return Err(DomainError::BadData(
+            TARGET_NOT_PROJECT_MEMBER_MESSAGE.to_string(),
+        ));
+    }
     let mut channel = state
         .store
         .get_notification_channel(kind, &mid)
@@ -556,6 +1262,7 @@ pub(super) async fn admin_update_notification_method(
                 && c.user_id.eq_ignore_ascii_case(&target_uid)
         })
         .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+    let old_masked = mask_identifier(&channel.address, kind == VerificationChannelKind::Email);
     let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
     if let Some(addr) = payload
         .get("value")
@@ -564,9 +1271,6 @@ pub(super) async fn admin_update_notification_method(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        // A new address has to be proved on its own: the code sent to the old
-        // one must not verify it, so the row gets a fresh code - sent to the
-        // new address, as Node's replace sends one - in place of the old.
         channel.address = addr.to_string();
         channel.is_verified = false;
         channel.is_added_by_admin = !props
@@ -574,14 +1278,85 @@ pub(super) async fn admin_update_notification_method(
             .as_deref()
             .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
         channel.verification_code_sent_at_ms = None;
-        let (issued, code) = issue_channel_verification_code(&state, channel).await?;
-        dispatch_channel_verification_code(&state, &issued, &code).await;
-        channel = issued;
-    } else {
-        state
-            .store
-            .upsert_notification_channel(channel.clone())
-            .await?;
+        let skip_first_code = channel.is_added_by_admin
+            && allow_unverified
+            && matches!(
+                kind,
+                VerificationChannelKind::Sms | VerificationChannelKind::Call
+            );
+        if let (Some(records), Some(table), Some(addr_col), Ok(mid_uuid)) = (
+            state.records.as_ref(),
+            find_table(meta.table),
+            meta.address_col,
+            Uuid::parse_str(&mid),
+        ) {
+            let mut update_data = Map::new();
+            update_data.insert(addr_col.to_string(), json!(addr));
+            update_data.insert("isVerified".to_string(), json!(false));
+            update_data.insert(
+                "isAddedByAdmin".to_string(),
+                json!(channel.is_added_by_admin),
+            );
+            if skip_first_code {
+                update_data.insert(
+                    "verificationCode".to_string(),
+                    json!(format!("cleared:{}", Uuid::new_v4())),
+                );
+                update_data.insert("verificationCodeExpiresAt".to_string(), Value::Null);
+                update_data.insert("verificationFailedAttempts".to_string(), json!(0));
+                update_data.insert("verificationCodeSentAt".to_string(), Value::Null);
+            }
+            records
+                .update_by(
+                    table,
+                    UpdateBy::by_id(mid_uuid, update_data, InteractionProps::root()),
+                )
+                .await
+                .map_err(DomainError::from)?;
+        }
+        if skip_first_code {
+            channel.verification_code_digest = None;
+            channel.verification_code_expires_at_ms = None;
+            channel.verification_failed_attempts = 0;
+            channel.verification_code_sent_at_ms = None;
+            if state.records.is_none() {
+                state
+                    .store
+                    .upsert_notification_channel(channel.clone())
+                    .await?;
+            }
+        } else {
+            let (issued, code) = issue_channel_verification_code(&state, channel).await?;
+            dispatch_channel_verification_code(&state, &issued, &code).await;
+            channel = issued;
+        }
+        let view = admin_method_view(&channel, allow_unverified)
+            .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+        let new_masked = view
+            .get("maskedIdentifier")
+            .and_then(Value::as_str)
+            .unwrap_or(IDENTIFIER_MASK);
+        let is_usable_unverified = view
+            .get("isUsableUnverified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        record_admin_method_change(
+            &state,
+            AdminMethodOwnerNotice {
+                meta,
+                action: "update",
+                record_id: &mid,
+                actor_uid: props.user_id.as_deref(),
+                target_uid: &target_uid,
+                project_id: &project_id,
+                masked_identifier: new_masked,
+                replaced_masked_identifier: Some(&old_masked),
+                is_usable_unverified,
+            },
+            &props,
+        )
+        .await;
+        return Ok(Json(view));
     }
     let view = admin_method_view(&channel, allow_unverified)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
@@ -594,33 +1369,120 @@ pub(super) async fn admin_delete_notification_method(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
+    let (props, project_id) = authorize_admin_method_manage(
+        &state,
+        &headers,
+        qp,
+        None,
+        true,
+        "Only Project Owners or Admins can delete notification methods.",
+    )
+    .await?;
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let mid = parse_uuid(&method_id, "Invalid method ID.")?;
-    let kind = VerificationChannelKind::parse_method_type(&method_type)
+    let admin_kind = AdminMethodKind::parse(&method_type)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        ADMIN_METHOD_MANAGE_PERMISSIONS,
-        "Only Project Owners or Admins can delete notification methods.",
-    )?;
-    let exists = state
+    if !state
         .store
-        .get_notification_channel(kind, &mid)
+        .is_active_project_member(&project_id, &target_uid)
         .await?
-        .is_some_and(|c| {
-            c.project_id.eq_ignore_ascii_case(&project_id)
-                && c.user_id.eq_ignore_ascii_case(&target_uid)
-        });
-    if !exists {
+    {
+        return Err(DomainError::BadData(
+            TARGET_NOT_PROJECT_MEMBER_MESSAGE.to_string(),
+        ));
+    }
+    let meta = admin_kind.meta();
+    let before_masked = if let Some(vkind) = meta.verifiable {
+        let ch = state
+            .store
+            .get_notification_channel(vkind, &mid)
+            .await?
+            .filter(|c| {
+                c.project_id.eq_ignore_ascii_case(&project_id)
+                    && c.user_id.eq_ignore_ascii_case(&target_uid)
+            })
+            .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+        mask_identifier(&ch.address, vkind == VerificationChannelKind::Email)
+    } else if let Some(pool) = state.store.pg_pool() {
+        let Some((masked, _)) =
+            find_owned_pg_extra_method(pool, admin_kind, &project_id, &target_uid, &mid).await?
+        else {
+            return Err(DomainError::NotFound(
+                "Notification method not found.".to_string(),
+            ));
+        };
+        masked
+    } else {
         return Err(DomainError::NotFound(
             "Notification method not found.".to_string(),
         ));
+    };
+
+    if let (Some(records), Some(table), Ok(mid_uuid)) = (
+        state.records.as_ref(),
+        find_table(meta.table),
+        Uuid::parse_str(&mid),
+    ) {
+        if let (Some(rule_table), Some(fk_col)) = (find_table("UserNotificationRule"), meta.rule_fk)
+        {
+            let mut rule_query = Map::new();
+            rule_query.insert("projectId".to_string(), json!(project_id));
+            rule_query.insert("userId".to_string(), json!(target_uid));
+            rule_query.insert(fk_col.to_string(), json!(mid));
+            let _ = records
+                .delete_by(
+                    rule_table,
+                    DeleteBy::new(rule_query, InteractionProps::root()),
+                )
+                .await;
+        }
+        records
+            .delete_one_by_id(table, mid_uuid, false, &InteractionProps::root())
+            .await
+            .map_err(DomainError::from)?;
+    } else if let Some(pool) = state.store.pg_pool() {
+        let (Ok(pid), Ok(uid), Ok(mid_uuid)) = (
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&target_uid),
+            Uuid::parse_str(&mid),
+        ) else {
+            return Err(DomainError::BadData("Invalid UUID.".to_string()));
+        };
+        if let Some(rule_sql) = meta.rule_delete_sql {
+            let _ = sqlx::query(rule_sql)
+                .bind(pid)
+                .bind(uid)
+                .bind(mid_uuid)
+                .execute(pool)
+                .await;
+        }
+        sqlx::query(meta.soft_delete_sql)
+            .bind(mid_uuid)
+            .bind(pid)
+            .bind(uid)
+            .execute(pool)
+            .await
+            .map_err(|err| DomainError::Internal(err.to_string()))?;
+    } else if let Some(vkind) = meta.verifiable {
+        state.store.delete_notification_channel(vkind, &mid).await?;
     }
-    state.store.delete_notification_channel(kind, &mid).await?;
+
+    record_admin_method_change(
+        &state,
+        AdminMethodOwnerNotice {
+            meta,
+            action: "delete",
+            record_id: &mid,
+            actor_uid: props.user_id.as_deref(),
+            target_uid: &target_uid,
+            project_id: &project_id,
+            masked_identifier: &before_masked,
+            replaced_masked_identifier: None,
+            is_usable_unverified: false,
+        },
+        &props,
+    )
+    .await;
     Ok(Json(json!({})))
 }
 
