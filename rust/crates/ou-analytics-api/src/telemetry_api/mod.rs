@@ -1079,6 +1079,12 @@ pub(super) fn bucket_timezone_opt(
     validate_and_canonicalize_timezone(raw).ok()
 }
 
+/// What a chart's statement calls the start of a bucket. Not `time`: the logs and the exceptions
+/// have a column of that name, and ClickHouse would read `time` in `WHERE` as the bucket's start.
+/// A window that opens within a bucket would lose the rows of that bucket, and one that closes
+/// within a bucket would gain the rows after its end.
+pub(super) const BUCKET: &str = "bucket";
+
 pub(super) fn bucket_sql_expr(ts_col: &str, bucket_minutes: u64, tz: Option<&str>) -> String {
     if bucket_minutes >= 1440 {
         if let Some(t) = tz {

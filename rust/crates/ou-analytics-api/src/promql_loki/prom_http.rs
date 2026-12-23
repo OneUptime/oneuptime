@@ -1,9 +1,7 @@
 //! Prometheus HTTP API v1 Axum handlers and router.
 
 use super::*;
-use sqlx::Row;
-use std::collections::HashMap;
-use uuid::Uuid;
+use crate::scope::CallerContext;
 
 // ============================================================================
 // 3. Prometheus HTTP API v1 Handlers
@@ -102,36 +100,47 @@ pub(super) const NO_PROJECT: &str = "This request names no project. Use a projec
 /// may read in it. A caller is refused as Node's route guard and handler
 /// refuse it, in OneUptime's error envelope (`{"message": ...}`), not the
 /// API's: Node passes those refusals on to its error handler.
-pub(super) async fn authorize_compatible_read(
+async fn authorize_compatible_read(
     headers: &RequestCaller,
     table: &str,
-) -> Result<(String, TelemetryServiceFilter), Response> {
-    let (project_id, scope) = authorize_guarded_read(headers, None, table, NO_PROJECT)
+) -> Result<(CallerContext, String, TelemetryServiceFilter), Response> {
+    let (caller, project_id, scope) = authorize_guarded_caller(headers, None, table, NO_PROJECT)
         .await
         .map_err(IntoResponse::into_response)?;
-    Ok((project_id, scope.to_service_filter(None, None)))
+    Ok((caller, project_id, scope.to_service_filter(None, None)))
 }
 
 /// [`authorize_compatible_read`], then the project's rate: each request to the API is a query
 /// too, counted for the project it reads (`CompatibleQueryRateLimit.getMiddleware`, registered
 /// after the user middleware and before the handler, so a flood is refused before it reads a
 /// row).
-pub(super) async fn authorize_counted_read(
+pub(super) async fn authorize_counted_reader(
     state: &AnalyticsApiState,
     headers: &RequestCaller,
     api: CompatibleQueryApi,
-) -> Result<(String, TelemetryServiceFilter), Response> {
+) -> Result<(CallerContext, String, TelemetryServiceFilter), Response> {
     let table = match api {
         CompatibleQueryApi::Prometheus => "MetricItemV3",
         CompatibleQueryApi::Loki => "LogItemV3",
     };
-    let (project_id, filter) = authorize_compatible_read(headers, table).await?;
+    let (caller, project_id, filter) = authorize_compatible_read(headers, table).await?;
     if let Some(limit) = state.compatible_query_limit() {
         limit
             .consume(api, &project_id)
             .await
             .map_err(|refusal| compatible_query_refusal(api, &refusal))?;
     }
+    Ok((caller, project_id, filter))
+}
+
+/// [`authorize_counted_reader`] for a read that needs no more of its caller than what they may
+/// read.
+pub(super) async fn authorize_counted_read(
+    state: &AnalyticsApiState,
+    headers: &RequestCaller,
+    api: CompatibleQueryApi,
+) -> Result<(String, TelemetryServiceFilter), Response> {
+    let (_caller, project_id, filter) = authorize_counted_reader(state, headers, api).await?;
     Ok((project_id, filter))
 }
 
@@ -306,15 +315,17 @@ impl MultiParams {
         &self.matches
     }
 
-    pub(super) fn match_selectors(&self) -> Result<Vec<VectorSelector>, &'static str> {
-        let mut selectors = Vec::with_capacity(self.matches.len());
-        for raw in &self.matches {
-            match parse_promql(raw) {
-                Ok(PromExpr::VectorSelector(sel)) => selectors.push(sel),
-                _ => return Err("match[] must be a valid series selector"),
-            }
-        }
-        Ok(selectors)
+    /// The series selectors of `match[]`, or why one of them is none.
+    pub(super) fn match_selectors(&self) -> Result<Vec<VectorSelector>, String> {
+        self.matches
+            .iter()
+            .map(|text| match parse_promql(text)? {
+                PromExpr::VectorSelector(selector) => Ok(selector),
+                _ => Err(format!(
+                    "match[] takes series selectors, such as up{{job=\"api\"}}, and \"{text}\" is not one."
+                )),
+            })
+            .collect()
     }
 }
 
@@ -366,7 +377,7 @@ pub(super) fn prom_eval_error_response(err: PromEvalError) -> Response {
             prom_error(StatusCode::UNPROCESSABLE_ENTITY, "execution", &m)
         }
         PromEvalError::Timeout(m) => prom_error(StatusCode::GATEWAY_TIMEOUT, "timeout", &m),
-        PromEvalError::Internal(e) => unexplained_failure(&e, None),
+        PromEvalError::Internal(detail) => unexplained_failure(&detail, None),
     }
 }
 
@@ -419,7 +430,7 @@ pub(super) fn format_eval_value_instant(
 }
 
 pub(super) fn format_eval_value_range(val: EvalValue) -> Result<Value, PromEvalError> {
-    let series = match val {
+    let mut series = match val {
         EvalValue::Vector(v) => v,
         EvalValue::Scalar(pts) => {
             if pts.is_empty() {
@@ -442,6 +453,8 @@ pub(super) fn format_eval_value_range(val: EvalValue) -> Result<Value, PromEvalE
             ));
         }
     };
+    // By their labels, as Prometheus answers them: `topk` and `sort` order one step alone.
+    series.sort_by(|a, b| a.labels.cmp(&b.labels));
     let result: Vec<Value> = series
         .into_iter()
         .map(|s| {
@@ -606,283 +619,6 @@ pub(super) async fn prom_query_range(
     (StatusCode::OK, Json(envelope)).into_response()
 }
 
-pub(super) async fn prom_series(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    RawQuery(raw_query): RawQuery,
-    body: Bytes,
-) -> Response {
-    let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &body);
-    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let selectors = match params.match_selectors() {
-        Ok(sels) if !sels.is_empty() => sels,
-        Ok(_) => {
-            return prom_error(
-                StatusCode::BAD_REQUEST,
-                "bad_data",
-                "Send at least one match[] selector, such as match[]=up{job=\"api\"}.",
-            );
-        }
-        Err(msg) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", msg),
-    };
-    let now_ms = Utc::now().timestamp_millis();
-    let start_ms = match parse_prom_time_ms(params.get("start"), now_ms - 3_600_000) {
-        Ok(t) => t,
-        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-    };
-    let end_ms = match parse_prom_time_ms(params.get("end"), now_ms) {
-        Ok(t) => t,
-        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-    };
-    if end_ms < start_ms {
-        return prom_error(
-            StatusCode::BAD_REQUEST,
-            "bad_data",
-            "end timestamp must not be before start timestamp",
-        );
-    }
-
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut label_sets: Vec<BTreeMap<String, String>> = Vec::new();
-    for selector in &selectors {
-        match fetch_selector_series(&state, &project_id, &filter, selector, start_ms, end_ms).await
-        {
-            Ok(series) => {
-                for s in series {
-                    if seen.insert(labels_signature(&s.labels)) {
-                        label_sets.push(s.labels);
-                    }
-                }
-            }
-            Err(e) => return unexplained_failure(&e, None),
-        }
-    }
-    prom_success(json!(label_sets))
-}
-
-pub(super) async fn prom_labels(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    RawQuery(raw_query): RawQuery,
-    body: Bytes,
-) -> Response {
-    let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &body);
-    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let selectors = match params.match_selectors() {
-        Ok(sels) => sels,
-        Err(msg) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", msg),
-    };
-    let now_ms = Utc::now().timestamp_millis();
-    let start_ms =
-        match parse_prom_time_ms(params.get("start"), now_ms - DEFAULT_METADATA_LOOKBACK_MS) {
-            Ok(t) => t,
-            Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-        };
-    let end_ms = match parse_prom_time_ms(params.get("end"), now_ms) {
-        Ok(t) => t,
-        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-    };
-    if end_ms < start_ms {
-        return prom_error(
-            StatusCode::BAD_REQUEST,
-            "bad_data",
-            "end timestamp must not be before start timestamp",
-        );
-    }
-    let start_dt = Utc
-        .timestamp_millis_opt(start_ms)
-        .single()
-        .unwrap_or_else(Utc::now);
-    let end_dt = Utc
-        .timestamp_millis_opt(end_ms)
-        .single()
-        .unwrap_or_else(Utc::now);
-
-    let mut stmt = Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
-    stmt.push_sql(" AND retentionDate >= now()");
-    append_promql_match_selectors_filter(&mut stmt, &selectors);
-    filter.append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
-
-    match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await
-    {
-        Ok(rows) => {
-            let mut labels: BTreeSet<String> = BTreeSet::new();
-            labels.insert("__name__".to_string());
-            for r in rows {
-                if let Some(s) = r.get("label").and_then(Value::as_str) {
-                    if matches!(
-                        s,
-                        "scope.attributes"
-                            | "scope.droppedAttributesCount"
-                            | "scope.dropped_attributes_count"
-                    ) {
-                        continue;
-                    }
-                    if s == "resource.service.name" {
-                        labels.insert("job".to_string());
-                    }
-                    if s == "resource.service.instance.id" || s == "resource.host.name" {
-                        labels.insert("instance".to_string());
-                    }
-                    let norm = to_promql_label_name(s);
-                    if !norm.is_empty() {
-                        labels.insert(norm);
-                    }
-                }
-            }
-            prom_success(json!(labels.into_iter().collect::<Vec<_>>()))
-        }
-        Err(e) => unexplained_failure(&e, None),
-    }
-}
-
-pub(super) async fn prom_label_values(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    Path(label_name): Path<String>,
-    RawQuery(raw_query): RawQuery,
-) -> Response {
-    let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &Bytes::new());
-    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let selectors = match params.match_selectors() {
-        Ok(sels) => sels,
-        Err(msg) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", msg),
-    };
-    let now_ms = Utc::now().timestamp_millis();
-    let start_ms =
-        match parse_prom_time_ms(params.get("start"), now_ms - DEFAULT_METADATA_LOOKBACK_MS) {
-            Ok(t) => t,
-            Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-        };
-    let end_ms = match parse_prom_time_ms(params.get("end"), now_ms) {
-        Ok(t) => t,
-        Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
-    };
-    if end_ms < start_ms {
-        return prom_error(
-            StatusCode::BAD_REQUEST,
-            "bad_data",
-            "end timestamp must not be before start timestamp",
-        );
-    }
-    let start_dt = Utc
-        .timestamp_millis_opt(start_ms)
-        .single()
-        .unwrap_or_else(Utc::now);
-    let end_dt = Utc
-        .timestamp_millis_opt(end_ms)
-        .single()
-        .unwrap_or_else(Utc::now);
-
-    let mut stmt = Statement::new();
-    if label_name == "__name__" {
-        stmt.push_sql("SELECT DISTINCT name AS val, any(metricPointType) AS pt FROM ");
-    } else if label_name == "job" {
-        stmt.push_sql(
-            "SELECT DISTINCT if(attributes['job'] != '', attributes['job'], \
-             if(attributes['resource.service.namespace'] != '' AND attributes['resource.service.name'] != '', \
-                concat(attributes['resource.service.namespace'], '/', attributes['resource.service.name']), \
-                attributes['resource.service.name'])) AS val FROM ",
-        );
-    } else if label_name == "instance" {
-        stmt.push_sql(
-            "SELECT DISTINCT if(attributes['instance'] != '', attributes['instance'], \
-             if(attributes['resource.service.instance.id'] != '', attributes['resource.service.instance.id'], \
-                attributes['resource.host.name'])) AS val FROM ",
-        );
-    } else {
-        stmt.push_sql("SELECT DISTINCT if(attributes[");
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql("] != '', attributes[");
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql(
-            "], arrayFirst((v, k) -> v != '' AND replaceRegexpAll(k, '[^a-zA-Z0-9_]', '_') = ",
-        );
-        stmt.push_text_param(&label_name, ParamOptions::plain());
-        stmt.push_sql(", mapValues(attributes), mapKeys(attributes))) AS val FROM ");
-    }
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_dt));
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_dt));
-    stmt.push_sql(" AND retentionDate >= now()");
-    append_promql_match_selectors_filter(&mut stmt, &selectors);
-    filter.append_to_statement(&mut stmt, "primaryEntityId");
-    if label_name == "__name__" {
-        stmt.push_sql(" GROUP BY name ORDER BY val ASC LIMIT 10000");
-    } else {
-        stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
-    }
-
-    match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await
-    {
-        Ok(rows) => {
-            let mut vals: BTreeSet<String> = BTreeSet::new();
-            for r in rows {
-                if let Some(v) = r
-                    .get("val")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    if label_name == "__name__" {
-                        let base = to_promql_metric_name(v);
-                        let pt = r.get("pt").and_then(Value::as_str).unwrap_or("");
-                        match pt {
-                            "Histogram" => {
-                                vals.insert(format!("{base}_bucket"));
-                                vals.insert(format!("{base}_count"));
-                                vals.insert(format!("{base}_sum"));
-                            }
-                            "ExponentialHistogram" => {
-                                vals.insert(format!("{base}_count"));
-                                vals.insert(format!("{base}_sum"));
-                            }
-                            "Summary" => {
-                                vals.insert(base.clone());
-                                vals.insert(format!("{base}_count"));
-                                vals.insert(format!("{base}_sum"));
-                            }
-                            _ => {
-                                vals.insert(base);
-                            }
-                        }
-                    } else {
-                        vals.insert(v.to_string());
-                    }
-                }
-            }
-            prom_success(json!(vals.into_iter().collect::<Vec<_>>()))
-        }
-        Err(e) => unexplained_failure(&e, None),
-    }
-}
-
 pub(super) async fn prom_query_exemplars(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
@@ -891,254 +627,6 @@ pub(super) async fn prom_query_exemplars(
         return resp;
     }
     prom_success(json!([]))
-}
-
-#[derive(Debug, Clone)]
-struct PgMetricTypeCatalogEntry {
-    name: String,
-    description: String,
-    unit: String,
-    is_monotonic: Option<bool>,
-}
-
-async fn load_pg_metric_type_catalog(
-    state: &AnalyticsApiState,
-    project_id: &str,
-) -> Result<Vec<PgMetricTypeCatalogEntry>, sqlx::Error> {
-    let (Some(pool), Ok(project_uuid)) = (state.pg_pool(), Uuid::parse_str(project_id)) else {
-        return Ok(Vec::new());
-    };
-    let rows = sqlx::query(
-        r#"SELECT "name", "description", "unit", "isMonotonic"
-           FROM "MetricType"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-           ORDER BY "name" ASC
-           LIMIT 10000"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let name: String = row.try_get("name").unwrap_or_default();
-        if name.trim().is_empty() {
-            continue;
-        }
-        let description: String = row
-            .try_get::<Option<String>, _>("description")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let raw_unit: String = row
-            .try_get::<Option<String>, _>("unit")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let is_monotonic: Option<bool> =
-            row.try_get::<Option<bool>, _>("isMonotonic").ok().flatten();
-        out.push(PgMetricTypeCatalogEntry {
-            name,
-            description,
-            unit: to_prometheus_unit(&raw_unit),
-            is_monotonic,
-        });
-    }
-    Ok(out)
-}
-
-pub(super) fn to_prometheus_unit(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "1" || (trimmed.starts_with('{') && trimmed.ends_with('}'))
-    {
-        return String::new();
-    }
-    let map_part = |part: &str, plural: bool| -> String {
-        let p = part.trim();
-        if p.is_empty() || p == "1" || (p.starts_with('{') && p.ends_with('}')) {
-            return String::new();
-        }
-        match (p, plural) {
-            ("s" | "sec" | "second" | "seconds", true) => "seconds".to_string(),
-            ("s" | "sec" | "second" | "seconds", false) => "second".to_string(),
-            ("ms", true) => "milliseconds".to_string(),
-            ("ms", false) => "millisecond".to_string(),
-            ("us" | "µs", true) => "microseconds".to_string(),
-            ("us" | "µs", false) => "microsecond".to_string(),
-            ("ns", true) => "nanoseconds".to_string(),
-            ("ns", false) => "nanosecond".to_string(),
-            ("min" | "m", true) => "minutes".to_string(),
-            ("min" | "m", false) => "minute".to_string(),
-            ("h", true) => "hours".to_string(),
-            ("h", false) => "hour".to_string(),
-            ("d", true) => "days".to_string(),
-            ("d", false) => "day".to_string(),
-            ("By" | "B", true) => "bytes".to_string(),
-            ("By" | "B", false) => "byte".to_string(),
-            ("KiBy", true) => "kibibytes".to_string(),
-            ("MiBy", true) => "mebibytes".to_string(),
-            ("GiBy", true) => "gibibytes".to_string(),
-            ("TiBy", true) => "tebibytes".to_string(),
-            ("KBy", true) => "kilobytes".to_string(),
-            ("MBy", true) => "megabytes".to_string(),
-            ("GBy", true) => "gigabytes".to_string(),
-            ("TBy", true) => "terabytes".to_string(),
-            ("%", _) => "percent".to_string(),
-            ("Hz", _) => "hertz".to_string(),
-            ("V", true) => "volts".to_string(),
-            ("A", true) => "amperes".to_string(),
-            ("W", true) => "watts".to_string(),
-            ("J", true) => "joules".to_string(),
-            ("Cel", _) => "celsius".to_string(),
-            _ => to_promql_label_name(p),
-        }
-    };
-    if let Some((num, den)) = trimmed.split_once('/') {
-        let main = map_part(num, true);
-        let per = map_part(den, false);
-        match (main.is_empty(), per.is_empty()) {
-            (false, false) => format!("{main}_per_{per}"),
-            (false, true) => main,
-            (true, false) => format!("per_{per}"),
-            (true, true) => String::new(),
-        }
-    } else {
-        map_part(trimmed, true)
-    }
-}
-
-/// Each metric's type, help, and unit from ClickHouse `MetricItemV3` enriched
-/// with PostgreSQL's `MetricType` catalog (`listPromQLMetricMetadata`).
-pub(super) async fn prom_metadata(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
-) -> Response {
-    let (project_id, filter) = match authorize_prom_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let requested_metric = params
-        .get("metric")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty());
-    let limit = params
-        .get("limit")
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(1000)
-        .min(1000);
-
-    let mut stmt = Statement::from_sql(
-        "SELECT name, any(metricPointType) AS pointType, any(isMonotonic) AS isMonotonic FROM ",
-    );
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.clone());
-    stmt.push_sql(" AND retentionDate >= now()");
-    if let Some(m) = requested_metric {
-        append_promql_metric_name_filter(&mut stmt, m);
-    }
-    filter.append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" GROUP BY name LIMIT 1000");
-
-    let ch_rows = match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await
-    {
-        Ok(rows) => rows,
-        Err(e) => return unexplained_failure(&e, None),
-    };
-    let pg_catalog = match load_pg_metric_type_catalog(&state, &project_id).await {
-        Ok(rows) => rows,
-        Err(e) => return unexplained_failure(&e, None),
-    };
-
-    let mut pg_by_name: HashMap<String, &PgMetricTypeCatalogEntry> =
-        HashMap::with_capacity(pg_catalog.len() * 2);
-    for entry in &pg_catalog {
-        pg_by_name.insert(entry.name.clone(), entry);
-        pg_by_name.insert(to_promql_metric_name(&entry.name), entry);
-    }
-
-    let mut meta = Map::new();
-    for row in &ch_rows {
-        if meta.len() >= limit {
-            break;
-        }
-        let Some(name) = row
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let pg_entry = pg_by_name
-            .get(name)
-            .or_else(|| pg_by_name.get(&to_promql_metric_name(name)))
-            .copied();
-        let ch_monotonic = row.get("isMonotonic").and_then(Value::as_bool);
-        let monotonic = pg_entry.and_then(|e| e.is_monotonic).or(ch_monotonic);
-        let mtype = match row.get("pointType").and_then(Value::as_str).unwrap_or("") {
-            "Sum" => match monotonic {
-                Some(false) => "gauge",
-                _ => "counter",
-            },
-            "Histogram" | "ExponentialHistogram" => "histogram",
-            "Summary" => "summary",
-            _ => "gauge",
-        };
-        let help = pg_entry.map(|e| e.description.as_str()).unwrap_or("");
-        let unit = pg_entry.map(|e| e.unit.as_str()).unwrap_or("");
-        meta.insert(
-            name.to_string(),
-            json!([{
-                "type": mtype,
-                "help": help,
-                "unit": unit,
-            }]),
-        );
-    }
-
-    // Include PostgreSQL-only MetricType catalog entries when caller has unrestricted
-    // project service scope (matching Node's catalog-backed `/api/v1/metadata`).
-    let unrestricted_scope = filter.service_ids.is_none()
-        && filter
-            .excluded_service_ids
-            .as_ref()
-            .is_none_or(Vec::is_empty);
-    if unrestricted_scope {
-        for entry in &pg_catalog {
-            if meta.len() >= limit {
-                break;
-            }
-            let prom_name = to_promql_metric_name(&entry.name);
-            if let Some(m) = requested_metric {
-                if entry.name != m && prom_name != m {
-                    continue;
-                }
-            }
-            if meta.contains_key(&entry.name) || meta.contains_key(&prom_name) {
-                continue;
-            }
-            let mtype = if entry.is_monotonic == Some(true) {
-                "counter"
-            } else {
-                "unknown"
-            };
-            meta.insert(
-                entry.name.clone(),
-                json!([{
-                    "type": mtype,
-                    "help": entry.description,
-                    "unit": entry.unit,
-                }]),
-            );
-        }
-    }
-
-    prom_success(Value::Object(meta))
 }
 
 pub(super) async fn prom_buildinfo(
@@ -1292,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_params_preserves_repeated_match_selectors_and_prometheus_unit_mapping() {
+    fn multi_params_preserves_repeated_match_selectors() {
         let params = MultiParams::from_raw_query_and_body(
             Some("match%5B%5D=up%7Benv%3D%22prod%22%7D&match%5B%5D=http_total%7Bcode%3D%22200%22%7D&start=100"),
             &Bytes::new(),
@@ -1302,50 +790,5 @@ mod tests {
         assert_eq!(selectors[0].metric_name.as_deref(), Some("up"));
         assert_eq!(selectors[1].metric_name.as_deref(), Some("http_total"));
         assert_eq!(params.get("start").map(String::as_str), Some("100"));
-
-        assert_eq!(to_prometheus_unit("s"), "seconds");
-        assert_eq!(to_prometheus_unit("By/s"), "bytes_per_second");
-        assert_eq!(to_prometheus_unit("1"), "");
-        assert_eq!(to_prometheus_unit("{request}"), "");
-        for (raw, expected) in [
-            ("ms", "milliseconds"),
-            ("us", "microseconds"),
-            ("µs", "microseconds"),
-            ("ns", "nanoseconds"),
-            ("min", "minutes"),
-            ("m", "minutes"),
-            ("h", "hours"),
-            ("d", "days"),
-            ("B", "bytes"),
-            ("KiBy", "kibibytes"),
-            ("MiBy", "mebibytes"),
-            ("GiBy", "gibibytes"),
-            ("TiBy", "tebibytes"),
-            ("KBy", "kilobytes"),
-            ("MBy", "megabytes"),
-            ("GBy", "gigabytes"),
-            ("TBy", "terabytes"),
-            ("%", "percent"),
-            ("Hz", "hertz"),
-            ("V", "volts"),
-            ("A", "amperes"),
-            ("W", "watts"),
-            ("J", "joules"),
-            ("Cel", "celsius"),
-            ("custom.unit", "custom_unit"),
-            ("By/ms", "bytes_per_millisecond"),
-            ("By/us", "bytes_per_microsecond"),
-            ("By/ns", "bytes_per_nanosecond"),
-            ("By/min", "bytes_per_minute"),
-            ("By/h", "bytes_per_hour"),
-            ("By/d", "bytes_per_day"),
-            ("J/B", "joules_per_byte"),
-            ("1/s", "per_second"),
-            ("By/{req}", "bytes"),
-            ("{a}/{b}", ""),
-            ("", ""),
-        ] {
-            assert_eq!(to_prometheus_unit(raw), expected, "unit={raw}");
-        }
     }
 }

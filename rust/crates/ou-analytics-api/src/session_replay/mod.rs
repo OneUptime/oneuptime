@@ -4,6 +4,8 @@
 //! - `POST /telemetry/rum/session-replay/target` (`SessionReplayTargeting` via Valkey / `CacheBackend`)
 //! - `POST /telemetry/{logs,traces,exceptions}/hashed-address-search` (`HashedAddressSearch`)
 
+pub(crate) mod access;
+pub(crate) mod body;
 mod chunks_flow_status;
 mod list_manifest;
 mod views_exceptions;
@@ -12,16 +14,14 @@ pub(crate) use chunks_flow_status::*;
 pub(crate) use list_manifest::*;
 pub(crate) use views_exceptions::*;
 
-pub(super) use crate::audit_log_access::interaction_props_for_caller;
-pub(super) use crate::base_api::schema_table;
 pub(super) use crate::caller::RequestCaller;
 pub(super) use crate::hashed_address::{
     extract_matched_addresses, hmac_sha256, holds_any_scrubbed_address,
     project_is_hashing_addresses, HashedAddressSignal, MAX_HASHED_ADDRESS_SEARCH_TEXTS,
     MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH,
 };
-pub(super) use crate::scope::{CallerContext, OperationKind, TelemetryReadScope};
-pub(super) use crate::telemetry_api::{authorize_guarded_caller, authorize_guarded_read};
+pub(super) use crate::scope::{held_permissions_for_caller, CallerContext, TelemetryReadScope};
+pub(super) use crate::telemetry_api::authorize_guarded_read;
 pub(super) use crate::{AnalyticsApiError, AnalyticsApiState};
 pub(super) use axum::extract::State;
 pub(super) use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -33,10 +33,6 @@ pub(super) use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, to_array_text, ChParamType, ParamOptions,
     QuerySettings, Statement,
 };
-pub(super) use ou_db_pg::{
-    DatabaseRequestType, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
-};
-pub(super) use ou_schema_ir::find_pg_table;
 pub(super) use ou_wire::copy_safe_json_value;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
@@ -63,25 +59,6 @@ pub(super) const MAX_VIEWS_LIMIT: i64 = 100;
 /// Maximum rows returned by `/telemetry/rum/session-replay/for-exception`.
 pub(super) const MAX_FOR_EXCEPTION_LIMIT: u64 = 20;
 
-/// Permissions required for `/telemetry/rum/session-replay/views`, `/manifest`,
-/// `/chunks`, and `/heartbeat` (`SESSION_REPLAY_PAYLOAD_PERMISSIONS`).
-pub(super) const SESSION_REPLAY_PAYLOAD_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "TelemetryAdmin",
-    "RumAdmin",
-    "ReadRumSessionReplayPayload",
-];
-
-/// Narrower permissions required to read/filter by `identifiedUserLabel` /
-/// `identifiedUserTraits` (`SESSION_REPLAY_IDENTITY_PERMISSIONS`).
-pub(super) const SESSION_REPLAY_IDENTITY_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "RumAdmin",
-    "ReadRumSessionReplayIdentity",
-];
-
 /// Default per-project daily byte cap (`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
 pub(super) const DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: u64 = 1024 * 1024 * 1024;
 /// Maximum chunks returned per `/chunks` request (`MAX_SESSION_REPLAY_CHUNKS_PER_READ`).
@@ -98,10 +75,6 @@ pub(super) const MAX_MANIFEST_ROWS: usize = 4096;
 pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH: usize = 128;
 /// Maximum search window in days (`SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS`).
 pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS: i64 = 30;
-/// Maximum session IDs in `/summaries` and `/resolve` batches.
-pub(super) const SESSION_REPLAY_SESSION_ID_BATCH_MAX: usize = 200;
-/// Maximum length of a single session ID.
-pub(super) const SESSION_REPLAY_SESSION_ID_MAX_LENGTH: usize = 128;
 /// User Flows default / max sessions per request.
 pub(super) const USER_FLOW_DEFAULT_MAX_SESSIONS: usize = 5000;
 pub(super) const USER_FLOW_MAX_SESSIONS: usize = 10_000;
@@ -112,16 +85,6 @@ pub(super) const SESSION_REPLAY_OMITTED_CHUNKS_HEADER: &str = "X-OneUptime-Repla
 /// Default directory where the BrowserRecorder manifest is published.
 pub(super) const DEFAULT_RECORDER_PUBLIC_DIR: &str =
     "/usr/src/app/FeatureSet/BrowserRecorder/public";
-
-/// Permissions required for `/telemetry/rum/session-replay/target` (`requireSessionReplayTargetAccess`).
-pub(super) const SESSION_REPLAY_TARGET_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "TelemetryAdmin",
-    "RumAdmin",
-    "RumMember",
-    "EditRumApplication",
-];
 
 /// Valid `ServiceType` wire strings accepted for `primaryEntityType` in `for-exception`.
 pub(super) const VALID_PRIMARY_ENTITY_TYPES: &[&str] = &[
@@ -170,61 +133,63 @@ pub fn build_replay_target_key(
     format!("{TARGET_KEY_PREFIX}{project_id}:{}", hex::encode(digest))
 }
 
-pub(super) fn require_tenant_id(
-    caller: &CallerContext,
-    err_msg: &str,
-) -> Result<String, AnalyticsApiError> {
-    caller
-        .tenant_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .ok_or_else(|| AnalyticsApiError::BadData(err_msg.to_string()))
+/// The JSON object a request carried, or an empty one.
+pub(super) fn body_of(raw_body: &Value) -> Map<String, Value> {
+    copy_safe_json_value(raw_body)
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
 }
 
-pub(super) fn caller_holds_any_unblocked(caller: &CallerContext, required: &[&str]) -> bool {
-    if caller.is_root || caller.is_master_admin {
-        return true;
-    }
-    if required
-        .iter()
-        .any(|p| caller.blocked_permissions.contains(*p))
-    {
-        return false;
-    }
-    required.iter().any(|p| caller.permissions.contains(*p))
-}
-
-pub(super) fn read_optional_uuid(
+/// The time a read covers: the last 7 days when the request does not say, and never one that ends
+/// before it starts, which would find nothing and look like there was nothing.
+pub(super) fn read_window(
     body: &Map<String, Value>,
-    key: &str,
-) -> Result<Option<String>, AnalyticsApiError> {
-    let Some(val) = body.get(key) else {
-        return Ok(None);
-    };
-    if val.is_null() {
-        return Ok(None);
+) -> Result<(DateTime<Utc>, DateTime<Utc>), AnalyticsApiError> {
+    let end = read_optional_datetime(body, "endTime")?.unwrap_or_else(Utc::now);
+    let start =
+        read_optional_datetime(body, "startTime")?.unwrap_or_else(|| end - ChronoDuration::days(7));
+    if start > end {
+        return Err(AnalyticsApiError::BadData(
+            "startTime must not be after endTime".into(),
+        ));
     }
-    let Some(s) = val.as_str().map(str::trim) else {
-        return Err(AnalyticsApiError::BadData(format!(
-            "{key} must be a valid UUID"
-        )));
-    };
-    if s.is_empty() {
-        return Ok(None);
-    }
-    let parsed = Uuid::parse_str(s)
-        .map_err(|_| AnalyticsApiError::BadData(format!("{key} must be a valid UUID")))?;
-    Ok(Some(parsed.to_string()))
+    Ok((start, end))
 }
 
-pub(super) fn read_required_uuid(
-    body: &Map<String, Value>,
-    key: &str,
-) -> Result<String, AnalyticsApiError> {
-    read_optional_uuid(body, key)?
-        .ok_or_else(|| AnalyticsApiError::BadData(format!("{key} is required")))
+/// The rows of `table` that belong to one application of the project and are not past their
+/// retention: what follows `FROM`. Every read of a recording is held to the application its
+/// reader was let into, as two applications can hold the same browser-made session id.
+pub(super) fn push_application_rows(
+    stmt: &mut Statement,
+    state: &AnalyticsApiState,
+    table: &str,
+    project_id: &str,
+    rum_application_id: &str,
+) {
+    stmt.push_identifier(state.client.database());
+    stmt.push_sql(".");
+    stmt.push_identifier(table);
+    stmt.push_sql(" WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND rumApplicationId = ");
+    stmt.push_param(ChParamType::String, rum_application_id.to_string());
+    stmt.push_sql(" AND retentionDate >= now()");
+}
+
+/// [`push_application_rows`] of `RumSessionV1`, for the sessions that started in a window.
+pub(super) fn push_sessions_started(
+    stmt: &mut Statement,
+    state: &AnalyticsApiState,
+    project_id: &str,
+    rum_application_id: &str,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+) {
+    push_application_rows(stmt, state, "RumSessionV1", project_id, rum_application_id);
+    stmt.push_sql(" AND startTime >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+    stmt.push_sql(" AND startTime <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
 }
 
 pub(super) fn read_optional_datetime(
@@ -429,37 +394,6 @@ pub(super) fn read_opt_string_array(obj: &Map<String, Value>, key: &str) -> Opti
     })
 }
 
-pub(super) fn extract_requested_app_ids(
-    body: &Map<String, Value>,
-) -> Result<Option<Vec<String>>, AnalyticsApiError> {
-    if let Some(single) = read_optional_uuid(body, "rumApplicationId")? {
-        return Ok(Some(vec![single]));
-    }
-    if let Some(many) = read_opt_string_array(body, "rumApplicationIds") {
-        if !many.is_empty() {
-            return Ok(Some(many));
-        }
-    }
-    Ok(None)
-}
-
-pub(super) fn read_session_id_required(
-    body: &Map<String, Value>,
-) -> Result<String, AnalyticsApiError> {
-    let sid = body
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("sessionId is required".into()))?;
-    if sid.len() > SESSION_REPLAY_SESSION_ID_MAX_LENGTH {
-        return Err(AnalyticsApiError::BadData(format!(
-            "sessionId must be at most {SESSION_REPLAY_SESSION_ID_MAX_LENGTH} characters"
-        )));
-    }
-    Ok(sid.to_string())
-}
-
 /// Computes `hasTabRecordingEnded` matching `Common/Utils/Rum/SessionReplayRecordingEnded.ts`.
 pub fn has_tab_recording_ended(has_final_chunk: bool, max_chunk_index: i64) -> bool {
     has_final_chunk || max_chunk_index >= MAX_SESSION_REPLAY_CHUNKS_PER_SESSION - 1
@@ -575,8 +509,10 @@ pub(super) fn detect_published_recorder_version() -> Option<String> {
         .clone()
 }
 
-pub(super) fn build_session_header_projection_sql(include_identity: bool) -> String {
-    let mut sql = String::from(
+/// The columns of a session's newest header row. Who the user was is named only for a reader who
+/// may see it (`canReadIdentifiedUserLabel`).
+pub(super) fn build_session_header_projection_stmt(include_identity: bool) -> Statement {
+    let mut stmt = Statement::from_sql(
         "SELECT \
          sessionId, \
          argMax(rumApplicationId, version) AS sRumApplicationId, \
@@ -636,12 +572,12 @@ pub(super) fn build_session_header_projection_sql(include_identity: bool) -> Str
          argMax(retentionDate, version) AS sRetentionDate",
     );
     if include_identity {
-        sql.push_str(
+        stmt.push_sql(
             ", argMax(identifiedUserLabel, version) AS sIdentifiedUserLabel, \
              argMax(identifiedUserTraits, version) AS sIdentifiedUserTraits",
         );
     }
-    sql
+    stmt
 }
 
 #[cfg(test)]
@@ -739,8 +675,16 @@ mod tests {
         assert_eq!(read_opt_string_array(&arr_obj, "empty"), Some(Vec::new()));
         assert!(read_opt_string_array(&arr_obj, "missing").is_none());
 
-        assert!(build_session_header_projection_sql(true).contains("sIdentifiedUserLabel"));
-        assert!(!build_session_header_projection_sql(false).contains("sIdentifiedUserLabel"));
+        for (include_identity, column) in [
+            (true, "sIdentifiedUserLabel"),
+            (true, "sIdentifiedUserTraits"),
+        ] {
+            let stmt = build_session_header_projection_stmt(include_identity);
+            assert!(stmt.sql.contains(column), "{}", stmt.sql);
+        }
+        let without = build_session_header_projection_stmt(false);
+        assert!(!without.sql.contains("identifiedUserLabel"));
+        assert!(!without.sql.contains("identifiedUserTraits"));
     }
 
     #[test]

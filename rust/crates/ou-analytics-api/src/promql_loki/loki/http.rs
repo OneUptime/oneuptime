@@ -35,7 +35,7 @@ fn loki_eval_error_response(err: PromEvalError) -> Response {
         PromEvalError::Timeout(_) => {
             loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out")
         }
-        PromEvalError::Internal(e) => unexplained_failure(&e, None),
+        PromEvalError::Internal(detail) => unexplained_failure(&detail, None),
     }
 }
 
@@ -535,10 +535,7 @@ pub(in crate::promql_loki) async fn loki_label_values(
 
     let sanitized_label = label_name_of_attribute(&label_name);
     let mut stmt = Statement::new();
-    if matches!(
-        sanitized_label.as_str(),
-        LOGQL_DETECTED_LEVEL_LABEL | "level"
-    ) {
+    if sanitized_label == LOGQL_DETECTED_LEVEL_LABEL {
         stmt.push_sql(&format!(
             "SELECT DISTINCT {DETECTED_LEVEL_SQL} AS val FROM "
         ));

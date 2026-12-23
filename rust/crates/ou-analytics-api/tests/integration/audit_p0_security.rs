@@ -29,15 +29,15 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const LABEL_A: &str = "aaaa0000-1111-4000-8000-000000000001";
-const LABEL_B: &str = "bbbb0000-1111-4000-8000-000000000002";
+pub(crate) const LABEL_A: &str = "aaaa0000-1111-4000-8000-000000000001";
+pub(crate) const LABEL_B: &str = "bbbb0000-1111-4000-8000-000000000002";
 const SVC_A: &str = "22220000-1111-4000-8000-000000000001";
 const SVC_B: &str = "22220000-1111-4000-8000-000000000002";
-const APP_A: &str = "33330000-1111-4000-8000-000000000001";
-const APP_B: &str = "33330000-1111-4000-8000-000000000002";
-const APP_MISSING: &str = "33330000-1111-4000-8000-000000009999";
+pub(crate) const APP_A: &str = "33330000-1111-4000-8000-000000000001";
+pub(crate) const APP_B: &str = "33330000-1111-4000-8000-000000000002";
+pub(crate) const APP_MISSING: &str = "33330000-1111-4000-8000-000000009999";
 
-fn perm(name: &str, labels: &[&str], is_block: bool) -> UserPermission {
+pub(crate) fn perm(name: &str, labels: &[&str], is_block: bool) -> UserPermission {
     UserPermission {
         permission: name.to_string(),
         label_ids: labels.iter().map(|s| (*s).to_string()).collect(),
@@ -48,7 +48,7 @@ fn perm(name: &str, labels: &[&str], is_block: bool) -> UserPermission {
     }
 }
 
-fn add_user(
+pub(crate) fn add_user(
     resolver: &InMemoryAuthResolver,
     project_id: &str,
     user_id: &str,
@@ -79,7 +79,7 @@ fn add_user(
     Ok(format!("Bearer {token}"))
 }
 
-fn build_live_router(
+pub(crate) fn build_live_router(
     ch_client: ClickHouseClient,
     resolver: Arc<InMemoryAuthResolver>,
     pool: PgPool,
@@ -94,7 +94,7 @@ fn build_live_router(
     analytics_router(state)
 }
 
-async fn seed_labeled_project_resources(pool: &PgPool, project_id: &str) -> TestResult {
+pub(crate) async fn seed_labeled_project_resources(pool: &PgPool, project_id: &str) -> TestResult {
     let mut conn = pool.acquire().await?;
     sqlx::query("SET session_replication_role = replica")
         .execute(&mut *conn)
@@ -591,25 +591,25 @@ async fn da03_product_analytics_enforces_rbac_range_plan_sessions_and_user_label
         "11110000-0000-4000-8000-000000000101",
         vec![perm("ReadRumSessionReplay", &[LABEL_A], false)],
     )?;
-    // User 2: ReadRumSessionReplay project-wide, ReadRumSessionReplayIdentity scoped to LABEL_A ONLY.
+    // User 2: ReadRumSessionReplay project-wide, ReadRumSessionReplayPayload scoped to LABEL_A ONLY.
     let u_id_label_a = add_user(
         &resolver,
         TEST_TENANT_ID,
         "11110000-0000-4000-8000-000000000102",
         vec![
             perm("ReadRumSessionReplay", &[], false),
-            perm("ReadRumSessionReplayIdentity", &[LABEL_A], false),
+            perm("ReadRumSessionReplayPayload", &[LABEL_A], false),
         ],
     )?;
-    // User 3: ReadRumSessionReplay + ReadRumSessionReplayIdentity project-wide, but Identity BLOCKED on LABEL_A.
+    // User 3: ReadRumSessionReplay + ReadRumSessionReplayPayload project-wide, but Payload BLOCKED on LABEL_A.
     let u_id_blocked_a = add_user(
         &resolver,
         TEST_TENANT_ID,
         "11110000-0000-4000-8000-000000000103",
         vec![
             perm("ReadRumSessionReplay", &[], false),
-            perm("ReadRumSessionReplayIdentity", &[], false),
-            perm("ReadRumSessionReplayIdentity", &[LABEL_A], true),
+            perm("ReadRumSessionReplayPayload", &[], false),
+            perm("ReadRumSessionReplayPayload", &[LABEL_A], true),
         ],
     )?;
 
@@ -780,7 +780,8 @@ async fn da03_product_analytics_enforces_rbac_range_plan_sessions_and_user_label
         "{ppl_id_b}"
     );
 
-    // Label block on identity suppresses label on APP_A even with project-wide identity grant.
+    // The permission that names people is one of those that list sessions: a block on it with a
+    // label keeps the caller from that label's applications, and leaves them the others whole.
     let (st, body_blk) = send_json(
         &router,
         Method::POST,
@@ -789,12 +790,21 @@ async fn da03_product_analytics_enforces_rbac_range_plan_sessions_and_user_label
         Some(json!({"rumApplicationId": APP_A, "personKey": format!("u:{alice_key}")})),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{body_blk}");
-    let person_blk: Value = serde_json::from_str(&body_blk)?;
-    assert_eq!(person_blk["includesLabels"], false, "{person_blk}");
-    assert!(
-        person_blk["person"].get("identifiedUserLabel").is_none(),
-        "{person_blk}"
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body_blk}");
+    let (st, body_other) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/person",
+        &h_id_blk_a,
+        Some(json!({"rumApplicationId": APP_B, "personKey": format!("u:{bob_key}")})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body_other}");
+    let person_other: Value = serde_json::from_str(&body_other)?;
+    assert_eq!(person_other["includesLabels"], true, "{person_other}");
+    assert_eq!(
+        person_other["person"]["identifiedUserLabel"], "bob@secret.example",
+        "{person_other}"
     );
 
     // 5. Session Replay Growth plan gate when BILLING_ENABLED=true.
@@ -1245,7 +1255,8 @@ async fn da05_exception_merge_unmerge_merge_split_enforce_write_rbac_labels_and_
     .await?;
     assert_eq!(st_ds, StatusCode::OK, "dashboard-summary: {body_ds}");
 
-    // RUM ingest-status against live PG RumApplication & Project + missing app 400
+    // RUM ingest-status against live PG RumApplication & Project; an application that is not in
+    // the project is refused as one out of the caller's reach is
     let h_owner = add_user(
         &resolver,
         TEST_TENANT_ID,
@@ -1265,7 +1276,7 @@ async fn da05_exception_merge_unmerge_merge_split_enforce_write_rbac_labels_and_
     )
     .await?;
     assert_eq!(st_is, StatusCode::OK, "ingest-status: {body_is}");
-    let (st_is_miss, _) = send_json(
+    let (st_is_miss, body_is_miss) = send_json(
         &router,
         Method::POST,
         "/telemetry/rum/session-replay/ingest-status",
@@ -1273,7 +1284,11 @@ async fn da05_exception_merge_unmerge_merge_split_enforce_write_rbac_labels_and_
         Some(json!({ "rumApplicationId": APP_MISSING })),
     )
     .await?;
-    assert_eq!(st_is_miss, StatusCode::BAD_REQUEST);
+    assert_eq!(st_is_miss, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body_is_miss.contains("You do not have access to session replays for this application."),
+        "{body_is_miss}"
+    );
 
     // reads::count_rows_as (unknown table error + LogItemV3 + SecurityEventItemV1 missing watchlist)
     let root_props = ou_db_pg::InteractionProps {
@@ -1281,7 +1296,7 @@ async fn da05_exception_merge_unmerge_merge_split_enforce_write_rbac_labels_and_
         tenant_id: Some(TEST_TENANT_ID.to_string()),
         ..ou_db_pg::InteractionProps::default()
     };
-    let mock_ch = MockClickHouse::start(|_| (200, r#"{"count":3,"sampleCount":10,"mean":50.0,"stddev":1.5,"median":50.0,"p95":52.0,"totalSamples":10,"oldestDay":"2026-05-01","rowDay":"2026-05-01","hourOfWeek":0,"minObserved":48.0,"maxObserved":52.0}"#.to_string()))
+    let mock_ch = MockClickHouse::start(|_| (200, r#"{"__count":3,"sampleCount":10,"mean":50.0,"stddev":1.5,"median":50.0,"p95":52.0,"totalSamples":10,"oldestDay":"2026-05-01","rowDay":"2026-05-01","hourOfWeek":0,"minObserved":48.0,"maxObserved":52.0}"#.to_string()))
         .await?;
     let ch_client = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new(mock_ch.url.clone()))?;
     assert!(ou_analytics_api::reads::count_rows_as(
@@ -1406,7 +1421,7 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
         owned_uid,
         vec![
             perm("ReadRumSessionReplay", &[], false),
-            UserPermission::allow("ReadRumSessionReplayIdentity")
+            UserPermission::allow("ReadRumSessionReplayPayload")
                 .with_scope(ou_db_pg::PermissionScope::Owned),
         ],
     )?;
@@ -1645,6 +1660,7 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
                     200,
                     ndjson(&[json!({
                         "sessionId": "sess-pg-1",
+                        "sessionApp": APP_A,
                         "sRumApplicationId": APP_A,
                         "sStartTime": "2026-06-01 00:00:00.000",
                         "sEndTime": "2026-06-01 00:01:00.000",
@@ -1698,7 +1714,7 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     let m2_json: Value = serde_json::from_str(&body_m2)?;
     assert_eq!(m2_json["viewId"].as_str(), Some(view_id.as_str()));
 
-    // Heartbeat: user update, root update, 404 unknown view, 403 unpriv, 400 non-numeric
+    // Heartbeat: user update, root update, an unknown view, unpriv, 400 non-numeric
     let (st_hb1, body_hb1) = send_json(
         &router,
         Method::POST,
@@ -1717,7 +1733,7 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     )
     .await?;
     assert_eq!(st_hb2, StatusCode::OK, "hb root: {body_hb2}");
-    let (st_hb_404, _) = send_json(
+    let (st_hb_unknown, body_hb_unknown) = send_json(
         &router,
         Method::POST,
         "/telemetry/rum/session-replay/heartbeat",
@@ -1725,7 +1741,11 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
         Some(json!({ "viewId": Uuid::new_v4().to_string(), "secondsWatched": 15 })),
     )
     .await?;
-    assert_eq!(st_hb_404, StatusCode::NOT_FOUND);
+    assert_eq!(st_hb_unknown, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body_hb_unknown.contains("You do not have access to this session replay view."),
+        "{body_hb_unknown}"
+    );
     let (st_hb_403, _) = send_json(
         &router,
         Method::POST,
@@ -2001,7 +2021,7 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     .await?;
     assert_eq!(apps.len(), 1);
 
-    // AnalyticsApiState builder helpers + read_scope_of + synthetic master-admin heartbeat (user_id=None)
+    // AnalyticsApiState builder helpers + read_scope_of + heartbeats of nobody in particular
     let state_extra = Arc::new(
         AnalyticsApiState::new(ch_client.clone(), Arc::new(crate::common::HeaderCallers))
             .with_pg_pool(pool.clone())
@@ -2022,32 +2042,25 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     assert_eq!(sc_pid, TEST_TENANT_ID);
 
     let synth_router = analytics_router(state_extra);
-    // Master admin without user_id -> hits `else if caller.is_root || caller.is_master_admin` in heartbeat!
-    let (st_hb_ma, b_hb_ma) = send_json(
-        &synth_router,
-        Method::POST,
-        "/telemetry/rum/session-replay/heartbeat",
-        &[
-            ("tenantid", TEST_TENANT_ID),
-            ("x-ou-is-master-admin", "true"),
-        ],
-        Some(json!({ "viewId": view_id, "secondsWatched": 90 })),
-    )
-    .await?;
-    assert_eq!(st_hb_ma, StatusCode::OK, "synth master admin hb: {b_hb_ma}");
-    // Non-root without user_id -> 404
-    let (st_hb_nou, _) = send_json(
-        &synth_router,
-        Method::POST,
-        "/telemetry/rum/session-replay/heartbeat",
-        &[
-            ("tenantid", TEST_TENANT_ID),
-            ("x-ou-permissions", "ProjectOwner"),
-        ],
-        Some(json!({ "viewId": view_id, "secondsWatched": 100 })),
-    )
-    .await?;
-    assert_eq!(st_hb_nou, StatusCode::NOT_FOUND);
+    // A view is written by the person it is of, and by nobody else, whatever else they may do.
+    for caller in [
+        ("x-ou-is-master-admin", "true"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ] {
+        let (status, body) = send_json(
+            &synth_router,
+            Method::POST,
+            "/telemetry/rum/session-replay/heartbeat",
+            &[("tenantid", TEST_TENANT_ID), caller],
+            Some(json!({ "viewId": view_id, "secondsWatched": 90 })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{caller:?}");
+        assert!(
+            body.contains("You do not have access to this session replay view."),
+            "{caller:?}: {body}"
+        );
+    }
     // Synthetic caller (permission_rows empty) on merge -> hits defense-in-depth scope check in merge_summary.rs!
     let (st_synth_empty, _) = send_json(
         &synth_router,
@@ -2121,8 +2134,20 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     .await?;
     assert_eq!(st_meta, StatusCode::OK, "pg metadata: {body_meta}");
     let meta_json: Value = serde_json::from_str(&body_meta)?;
-    assert!(meta_json["data"].get("pg.only.counter").is_some());
-    assert!(meta_json["data"].get("pg.only.gauge").is_some());
+    assert_eq!(
+        meta_json["data"],
+        json!({
+            "http_server_duration_milliseconds": [
+                { "type": "histogram", "help": "Request latency", "unit": "milliseconds" }
+            ],
+            "pg_only_counter_total": [
+                { "type": "counter", "help": "PG-only monotonic", "unit": "" }
+            ],
+            "pg_only_gauge_bytes": [
+                { "type": "unknown", "help": "PG-only gauge", "unit": "bytes" }
+            ],
+        })
+    );
 
     // 5. cloud_cost live PG load_facts (OwnerTeam, Label, Environment, App) + read_breakdown (Environment & App with EB)
     let rules = vec![ou_analytics_api::cloud_cost::rules::Rule {

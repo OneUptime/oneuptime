@@ -1,22 +1,21 @@
 use crate::common;
-use crate::common::{ndjson, owner_headers, send_json, send_raw, MockClickHouse, TEST_TENANT_ID};
+use crate::common::{
+    ndjson, owner_headers, send_json, send_raw, url_encoded, MockClickHouse, TEST_TENANT_ID,
+    TIMED_OUT,
+};
 use axum::http::{Method, StatusCode};
 use base64::Engine;
 use chrono::{TimeZone, Utc};
 use ou_analytics_api::promql_loki::{
-    build_logql_where_sql, build_promql_selector_sql, compute_histogram_quantile,
-    parse_duration_ms, parse_logql, parse_promql, BinaryOp, EvalSeries, Grouping, LineFilterOp,
-    LogMetricFn, LogQLExpr, MatchOp, PromAggOp, PromExpr, SamplePoint,
+    build_logql_where_sql, compute_histogram_quantile, parse_duration_ms, parse_logql,
+    parse_promql, BinaryOp, EvalSeries, Grouping, LineFilterOp, LogMetricFn, LogQLExpr, MatchOp,
+    PromAggOp, PromExpr, SamplePoint,
 };
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_db_ch::Statement;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-/// ClickHouse's answer to a query it stopped at its `max_execution_time`, as
-/// the server sends it: ou-db-ch tells a timeout by its code and type, as Node does.
-const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
 
 #[test]
 fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std::error::Error>> {
@@ -46,26 +45,6 @@ fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std
             assert_eq!(sel.matchers[2].op, MatchOp::RegexEq);
             assert_eq!(sel.matchers[3].op, MatchOp::RegexNeq);
             assert_eq!(sel.offset_ms, 300_000);
-
-            let start = Utc
-                .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
-                .single()
-                .ok_or("s")?;
-            let end = Utc
-                .with_ymd_and_hms(2026, 5, 1, 11, 0, 0)
-                .single()
-                .ok_or("e")?;
-            let sql = build_promql_selector_sql(
-                "oneuptime",
-                common::TEST_TENANT_ID,
-                &TelemetryServiceFilter::default(),
-                sel,
-                start,
-                end,
-            );
-            assert!(sql.sql.contains("MetricItemV3"));
-            assert!(sql.sql.contains("match("));
-            assert!(sql.sql.contains("NOT match("));
         }
         other => return Err(format!("expected VectorSelector, got {other:?}").into()),
     }
@@ -154,7 +133,7 @@ fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std
 #[test]
 fn logql_parser_and_sql_compiler() -> Result<(), Box<dyn std::error::Error>> {
     let q1 = parse_logql(
-        r#"{level="error", service!="health", host=~"web-.*", env!~"dev"} |= "timeout" != "retry" |~ "err[0-9]+" !~ "ignore""#,
+        r#"{detected_level="error", service!="health", host=~"web-.*", env!~"dev"} |= "timeout" != "retry" |~ "err[0-9]+" !~ "ignore""#,
     )?;
     match &q1 {
         LogQLExpr::Logs(pl) => {
@@ -221,13 +200,13 @@ fn logql_parser_and_sql_compiler() -> Result<(), Box<dyn std::error::Error>> {
 async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|req| {
-        if req.contains("TIMEOUT_METRIC") || req.contains("TIMEOUTLOG") {
+        if req.contains("timeout_metric") || req.contains("TIMEOUTLOG") {
             return (408, TIMED_OUT.to_string());
         }
-        if req.contains("arrayJoin(attributeKeys)") {
+        if req.contains("AS answer") {
             return (
                 200,
-                ndjson(&[json!({"label": "job"}), json!({"label": "service.name"})]),
+                ndjson(&[json!({"answer": "job"}), json!({"answer": "service.name"})]),
             );
         }
         if req.contains("AS val") {
@@ -768,34 +747,6 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         );
     }
 
-    // __name__ matchers (=, !=, =~, !~) in build_promql_selector_sql
-    let start = Utc
-        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
-        .single()
-        .ok_or("s")?;
-    let end = Utc
-        .with_ymd_and_hms(2026, 5, 1, 11, 0, 0)
-        .single()
-        .ok_or("e")?;
-    for q in [
-        r#"{__name__="up"}"#,
-        r#"{__name__!="up"}"#,
-        r#"{__name__=~"http_.*"}"#,
-        r#"{__name__!~"go_.*"}"#,
-    ] {
-        if let PromExpr::VectorSelector(sel) = parse_promql(q)? {
-            let s = build_promql_selector_sql(
-                "oneuptime",
-                common::TEST_TENANT_ID,
-                &TelemetryServiceFilter::default(),
-                &sel,
-                start,
-                end,
-            );
-            assert!(s.sql.contains("MetricItemV3"));
-        }
-    }
-
     // Vector-to-vector binary ops with 2 different label sets + +Inf/-Inf/NaN + numeric float timestamps
     mock.set_responder(|_| {
         (
@@ -1088,7 +1039,13 @@ async fn a_compatible_read_is_refused_as_nodes_guard_and_handler_refuse_it(
 #[tokio::test]
 async fn a_body_parameter_wins_over_the_query_strings_as_in_node(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({ "name": "from_body_metric", "value": 1 })]),
+        )
+    })
+    .await?;
     let router = mock.router()?;
     let hdrs = owner_headers();
     let sent = || mock.last_request().unwrap_or_default();
@@ -1178,7 +1135,10 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
             "/prometheus/api/v1/query?query=sum%20by%20(job)%20(rate(http_requests_total%5B5m%5D))",
             json!([{"metric": {"job": "api"}}]),
         ),
-        ("/prometheus/api/v1/labels", json!(["__name__", "job"])),
+        (
+            "/prometheus/api/v1/labels",
+            json!(["__name__", "instance", "job", "le", "quantile"]),
+        ),
         ("/prometheus/api/v1/label/job/values", json!(["api"])),
         (
             "/prometheus/api/v1/series?match[]=http_requests_total",
@@ -1293,6 +1253,11 @@ fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn 
         "1e",
         // Unexpected trailing identifier.
         "up down",
+        // Every series of every metric, a name written twice, and a pattern that is none.
+        "{}",
+        "{a=\"\"}",
+        "up{__name__=\"x\"}",
+        "up{a=~\"(\"}",
     ] {
         assert!(parse_promql(query).is_err(), "{query}");
     }
@@ -1334,31 +1299,10 @@ fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn 
             "{query}"
         );
     }
-    let PromExpr::VectorSelector(any) = parse_promql("{}")? else {
-        return Err("{} is a selector".into());
-    };
-    assert!(any.metric_name.is_none() && any.matchers.is_empty());
     let PromExpr::VectorSelector(by_job) = parse_promql("{job=\"a\"}")? else {
         return Err("a selector".into());
     };
     assert!(by_job.metric_name.is_none() && by_job.matchers.len() == 1);
-    // A name and a __name__ matcher: both are asked of ClickHouse.
-    let PromExpr::VectorSelector(twice) = parse_promql("up{__name__=\"x\"}")? else {
-        return Err("a selector".into());
-    };
-    let instant = Utc
-        .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
-        .single()
-        .ok_or("a time")?;
-    let sql = build_promql_selector_sql(
-        "oneuptime",
-        TEST_TENANT_ID,
-        &TelemetryServiceFilter::default(),
-        &twice,
-        instant,
-        instant,
-    );
-    assert_eq!(sql.sql.matches(" AND (name = ").count(), 2, "{}", sql.sql);
     let PromExpr::VectorSelector(escaped) = parse_promql("up{a=\"x\\ry\"}")? else {
         return Err("a selector".into());
     };
@@ -1441,7 +1385,7 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
                 json!({
                     "name": "up", "time": "2020-01-01 00:00:00", "value": "2.5",
                     "attributes": {"job": "api", "n": 5},
-                    "label": "job", "val": "api", "pointType": "Summary",
+                    "label": "job", "val": "api", "answer": "job", "pointType": "Summary",
                     "severityText": "", "timeUnixNano": 1_577_836_800_000_000_000u64,
                     "body": "line", "cnt": "3", "detected_level": ""
                 }),
@@ -1527,7 +1471,10 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
 
     // Label and metadata rows that name nothing are skipped.
     let (_, labels) = get_json(&router, "/prometheus/api/v1/labels").await?;
-    assert_eq!(labels["data"], json!(["__name__", "job"]));
+    assert_eq!(
+        labels["data"],
+        json!(["__name__", "instance", "job", "le", "quantile"])
+    );
     let (_, metadata) = get_json(&router, "/prometheus/api/v1/metadata").await?;
     assert_eq!(
         metadata["data"],
@@ -1542,9 +1489,10 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
     .await?;
     assert_eq!(status, StatusCode::OK, "{streams}");
     assert!(
-        streams["data"]["result"].as_array().is_some_and(|all| all
-            .iter()
-            .any(|s| s["stream"] == json!({"job": "api"})
+        streams["data"]["result"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|s| s["stream"]
+                == json!({"detected_level": "unknown", "job": "api"})
                 && s["values"][0] == json!(["1577836800000000000", "line"]))),
         "{streams}"
     );
@@ -1561,7 +1509,10 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
         "/loki/loki/api/v1/series?match[]=%7Bjob%3D%22api%22%7D",
     )
     .await?;
-    assert_eq!(series["data"], json!([{"job": "api"}]));
+    assert_eq!(
+        series["data"],
+        json!([{"detected_level": "unknown", "job": "api"}])
+    );
 
     // A ClickHouse failure is a server error Node cannot explain: its words,
     // which name the database and the query, stay in the log.
@@ -1598,6 +1549,96 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
             .is_some_and(|all| all.iter().any(|s| s["value"][1] == "3")),
         "{counted}"
     );
+    Ok(())
+}
+
+/// `topk` and `bottomk` keep a value that is no number after every number (#16852).
+#[tokio::test]
+async fn the_top_and_the_bottom_of_a_metric_are_numbers() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mock = MockClickHouse::start(|_| {
+        let rows = [("a", 50), ("b", 0), ("c", 10)].map(|(slot, value)| {
+            json!({
+                "name": "m", "time": "2020-01-01 00:00:00", "value": value,
+                "attributes": { "slot": slot },
+            })
+        });
+        (200, ndjson(&rows))
+    })
+    .await?;
+    let router = mock.router()?;
+    // The slot and the value of each series an answer holds, in its order.
+    let slots = |answer: &Value| -> Vec<String> {
+        let of = |series: &Value| {
+            let value = if series["value"].is_array() {
+                &series["value"]
+            } else {
+                &series["values"][1]
+            };
+            let slot = series["metric"]["slot"].as_str().unwrap_or("none");
+            format!("{slot} {}", value[1].as_str().unwrap_or_default())
+        };
+        let series = answer["data"]["result"].as_array().into_iter().flatten();
+        series.map(of).collect()
+    };
+    // `b` is 0 / 0, whose sign is the processor's to choose: each is asked with both signs.
+    for (query, at_once, over_time) in [
+        (
+            "topk(2, m * m / m)",
+            vec!["a 50", "c 10"],
+            vec!["a 50", "c 10"],
+        ),
+        (
+            "bottomk(2, m * m / m)",
+            vec!["c 10", "a 50"],
+            vec!["a 50", "c 10"],
+        ),
+        (
+            "topk(2, -(m * m / m))",
+            vec!["c -10", "a -50"],
+            vec!["a -50", "c -10"],
+        ),
+        (
+            "bottomk(2, -(m * m / m))",
+            vec!["a -50", "c -10"],
+            vec!["a -50", "c -10"],
+        ),
+        // Kept where there is nothing else left to keep.
+        (
+            "topk(3, m * m / m)",
+            vec!["a 50", "c 10", "b NaN"],
+            vec!["a 50", "b NaN", "c 10"],
+        ),
+        (
+            "bottomk(3, -(m * m / m))",
+            vec!["a -50", "c -10", "b NaN"],
+            vec!["a -50", "b NaN", "c -10"],
+        ),
+        (
+            "topk by (slot) (1, m * m / m)",
+            vec!["a 50", "b NaN", "c 10"],
+            vec!["a 50", "b NaN", "c 10"],
+        ),
+    ] {
+        let asked: String = url_encoded(query);
+        let (status, answer) = get_json(
+            &router,
+            &format!("/prometheus/api/v1/query?query={asked}&time=1577836800"),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{query}: {answer}");
+        assert_eq!(slots(&answer), at_once, "{query}");
+        // A chart's series are in the order of their labels.
+        let (status, answer) = get_json(
+            &router,
+            &format!(
+                "/prometheus/api/v1/query_range?query={asked}&start=1577836800&end=1577836860&step=60"
+            ),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{query}: {answer}");
+        assert_eq!(slots(&answer), over_time, "{query} over time");
+    }
     Ok(())
 }
 
@@ -1663,12 +1704,6 @@ fn promql_nested_past_the_limit_is_refused_not_followed() -> Result<(), Box<dyn 
 
 #[tokio::test]
 async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Anchored regex `=~` SQL (`^(?:...)$`) & OTel dotted-name translation in SQL
-    let PromExpr::VectorSelector(otel_sel) =
-        parse_promql(r#"http_server_request_duration_seconds_bucket{job=~"api"}"#)?
-    else {
-        return Err("expected VectorSelector".into());
-    };
     let t0 = Utc
         .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
         .single()
@@ -1677,32 +1712,21 @@ async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn st
         .with_ymd_and_hms(2026, 5, 1, 10, 5, 0)
         .single()
         .ok_or("t1")?;
-    let sel_sql = build_promql_selector_sql(
-        "oneuptime",
-        TEST_TENANT_ID,
-        &TelemetryServiceFilter::default(),
-        &otel_sel,
-        t0,
-        t1,
-    );
-    assert!(
-        sel_sql.sql.contains("replaceRegexpAll(name"),
-        "expected OTel normalized name clause: {}",
-        sel_sql.sql
-    );
-    let has_anchored_regex = sel_sql.params.values().any(|p| p == "^(?:api)$");
-    assert!(
-        has_anchored_regex,
-        "expected anchored regex param `^(?:api)$`, got: {:?}",
-        sel_sql.params
-    );
-
-    // 2. Native OTLP Histogram `_bucket` synthesis + `histogram_quantile`, Delta counter `rate()`,
+    // Native OTLP Histogram `_bucket` synthesis + `histogram_quantile`, Delta counter `rate()`,
     //    left-hand scalar ops (`100 * up`), `bool` comparison, set ops (`and`/`or`/`unless`),
     //    vector matching (`on`/`group_left`), `topk`, `quantile`, `label_replace`,
     //    >11,000 range steps 400 error, and LogQL `| json` / `| logfmt` / `| unwrap` / `bytes_rate`.
     let mock = MockClickHouse::start(|req| {
-        if req.contains("http_server_request_duration") {
+        if req.contains("AS pointType") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "name": "http.server.request.duration",
+                    "pointType": "Histogram",
+                })]),
+            );
+        }
+        if req.contains("http.server.request.duration") {
             return (
                 200,
                 ndjson(&[
@@ -1897,7 +1921,7 @@ async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn st
     let (st_loki, body_loki) = get_json(
         &router,
         &format!(
-            "/loki/loki/api/v1/query_range?query=%7Blevel%3D%22error%22%7D%20%7C%20json%20%7C%20status%3D%22500%22&start={}000000000&end={}000000000",
+            "/loki/loki/api/v1/query_range?query=%7Bdetected_level%3D%22error%22%7D%20%7C%20json%20%7C%20status%3D%22500%22&start={}000000000&end={}000000000",
             t0.timestamp(),
             t1.timestamp()
         ),
@@ -1914,7 +1938,7 @@ async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn st
     let (st_unwrap, body_unwrap) = get_json(
         &router,
         &format!(
-            "/loki/loki/api/v1/query?query=avg(avg_over_time(%7Blevel%3D%22error%22%7D%20%7C%20json%20%7C%20unwrap%20latency%5B5m%5D))&time={}000000000",
+            "/loki/loki/api/v1/query?query=avg(avg_over_time(%7Bdetected_level%3D%22error%22%7D%20%7C%20json%20%7C%20unwrap%20latency%5B5m%5D))&time={}000000000",
             t1.timestamp()
         ),
     )
@@ -2376,14 +2400,14 @@ async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
                 ndjson(&[json!({
                     "name": "oneuptime.monitor.status",
                     "attributes": { "monitor": "api" },
-                    "tsMs": 1_700_000_000_000i64,
-                    "val": 1.0,
-                    "aggTemp": "Unspecified",
-                    "ptType": "Gauge"
+                    "timeUnixNano": 1_700_000_000_000_000_000i64,
+                    "value": 1.0,
+                    "aggregationTemporality": "Unspecified",
+                    "metricPointType": "Gauge"
                 })]),
             );
         }
-        if req.contains("FROM") && req.contains("MetricItemV3") && req.contains("tsMs") {
+        if req.contains("MetricItemV3") && req.contains("AS histCount") {
             if req.contains("empty_metric") {
                 return (200, String::new());
             }
@@ -2394,18 +2418,18 @@ async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
                         json!({
                             "name": "http_dur_bucket",
                             "attributes": { "le": "0.5", "job": "api" },
-                            "tsMs": 1_700_000_000_000i64,
-                            "val": 5.0,
-                            "aggTemp": "Cumulative",
-                            "ptType": "Sum"
+                            "timeUnixNano": 1_700_000_000_000_000_000i64,
+                            "value": 5.0,
+                            "aggregationTemporality": "Cumulative",
+                            "metricPointType": "Sum"
                         }),
                         json!({
                             "name": "http_dur_bucket",
                             "attributes": { "le": "+Inf", "job": "api" },
-                            "tsMs": 1_700_000_000_000i64,
-                            "val": 10.0,
-                            "aggTemp": "Cumulative",
-                            "ptType": "Sum"
+                            "timeUnixNano": 1_700_000_000_000_000_000i64,
+                            "value": 10.0,
+                            "aggregationTemporality": "Cumulative",
+                            "metricPointType": "Sum"
                         }),
                     ]),
                 );
@@ -2416,26 +2440,26 @@ async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
                     json!({
                         "name": "req_val",
                         "attributes": { "job": "api", "env": "prod", "region": "us" },
-                        "tsMs": 1_699_999_940_000i64,
-                        "val": -4.2,
-                        "aggTemp": "Cumulative",
-                        "ptType": "Gauge"
+                        "timeUnixNano": 1_699_999_940_000_000_000i64,
+                        "value": -4.2,
+                        "aggregationTemporality": "Cumulative",
+                        "metricPointType": "Gauge"
                     }),
                     json!({
                         "name": "req_val",
                         "attributes": { "job": "api", "env": "prod", "region": "us" },
-                        "tsMs": 1_700_000_000_000i64,
-                        "val": 9.6,
-                        "aggTemp": "Cumulative",
-                        "ptType": "Gauge"
+                        "timeUnixNano": 1_700_000_000_000_000_000i64,
+                        "value": 9.6,
+                        "aggregationTemporality": "Cumulative",
+                        "metricPointType": "Gauge"
                     }),
                     json!({
                         "name": "req_val",
                         "attributes": { "job": "web", "env": "prod", "region": "eu" },
-                        "tsMs": 1_700_000_000_000i64,
-                        "val": 0.0,
-                        "aggTemp": "Cumulative",
-                        "ptType": "Gauge"
+                        "timeUnixNano": 1_700_000_000_000_000_000i64,
+                        "value": 0.0,
+                        "aggregationTemporality": "Cumulative",
+                        "metricPointType": "Gauge"
                     }),
                 ]),
             );
@@ -2446,9 +2470,8 @@ async fn promql_eval_functions_mutable_metrics_and_metadata_cover_all_branches(
                 "name": "req_val",
                 "description": "Requests",
                 "unit": "1",
-                "metricPointType": "Gauge",
-                "val": "api",
-                "labelKey": "job"
+                "pointType": "Gauge",
+                "answer": "job"
             })]),
         )
     })
@@ -3011,31 +3034,40 @@ async fn loki_pipeline_stages_all_metric_fns_and_error_branches(
 async fn prom_http_multi_params_label_values_and_error_branches(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|raw| {
-        if raw.contains("arrayJoin(attributeKeys)") {
+        if raw.contains("AS labelAttributes") {
             return (
                 200,
                 ndjson(&[
-                    json!({ "label": "scope.attributes" }),
-                    json!({ "label": "scope.droppedAttributesCount" }),
-                    json!({ "label": "resource.service.name" }),
-                    json!({ "label": "resource.service.instance.id" }),
-                    json!({ "label": "resource.host.name" }),
-                    json!({ "label": "http.status_code" }),
+                    json!({
+                        "name": "up",
+                        "value": 1,
+                        "attributes": {
+                            "scope.attributes": "[]",
+                            "resource.service.name": "api",
+                            "resource.host.name": "node-1",
+                            "http.status_code": "200",
+                        },
+                    }),
+                    json!({
+                        "name": "http_requests",
+                        "value": 1,
+                        "attributes": { "team": "web" },
+                    }),
                 ]),
             );
         }
-        if raw.contains("any(metricPointType) AS pt") {
+        if raw.contains("AS pointType") {
             return (
                 200,
                 ndjson(&[
-                    json!({ "val": "http.duration", "pt": "Histogram" }),
-                    json!({ "val": "rpc.duration", "pt": "ExponentialHistogram" }),
-                    json!({ "val": "db.latency", "pt": "Summary" }),
-                    json!({ "val": "cpu.usage", "pt": "Gauge" }),
+                    json!({ "name": "http.duration", "pointType": "Histogram" }),
+                    json!({ "name": "rpc.duration", "pointType": "ExponentialHistogram" }),
+                    json!({ "name": "db.latency", "pointType": "Summary" }),
+                    json!({ "name": "cpu.usage", "pointType": "Gauge" }),
                 ]),
             );
         }
-        (200, ndjson(&[json!({ "val": "api" })]))
+        (200, ndjson(&[json!({ "answer": "api" })]))
     })
     .await?;
     let router = mock.router()?;
@@ -3057,10 +3089,18 @@ async fn prom_http_multi_params_label_values_and_error_branches(
     .await?;
     assert_eq!(st_j1, StatusCode::OK, "{body_j1}");
     let labels_val: Value = serde_json::from_str(&body_j1)?;
-    let arr = labels_val["data"].as_array().ok_or("data array")?;
-    assert!(arr.iter().any(|v| v == "job"));
-    assert!(arr.iter().any(|v| v == "instance"));
-    assert!(!arr.iter().any(|v| v == "scope_attributes"));
+    assert_eq!(
+        labels_val["data"],
+        json!([
+            "__name__",
+            "http_status_code",
+            "instance",
+            "job",
+            "resource_host_name",
+            "resource_service_name",
+            "team"
+        ])
+    );
 
     let (st_j2, _) = send_json(
         &router,
@@ -3094,10 +3134,20 @@ async fn prom_http_multi_params_label_values_and_error_branches(
     )
     .await?;
     assert_eq!(st_n, StatusCode::OK, "{body_n}");
-    assert!(body_n.contains("http_duration_bucket"));
-    assert!(body_n.contains("rpc_duration_count"));
-    assert!(body_n.contains("db_latency_sum"));
-    assert!(body_n.contains("cpu_usage"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&body_n)?["data"],
+        json!([
+            "cpu_usage",
+            "db_latency",
+            "db_latency_count",
+            "db_latency_sum",
+            "http_duration_bucket",
+            "http_duration_count",
+            "http_duration_sum",
+            "rpc_duration_count",
+            "rpc_duration_sum"
+        ])
+    );
 
     for label in ["job", "instance", "http_status_code", "env"] {
         let (st, body) = send_json(

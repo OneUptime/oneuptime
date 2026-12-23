@@ -146,14 +146,16 @@ pub(super) async fn exceptions_histogram(
     let bucket_expr = bucket_sql_expr(SIG_EXCEPTION.ts_col, bucket_mins, tz.as_deref());
 
     let mut stmt = Statement::from_sql(format!(
-        "SELECT {bucket_expr} AS time, if(coalesce(escaped, false), 'unhandled', 'handled') AS series, count() AS count FROM "
+        "SELECT {bucket_expr} AS {BUCKET}, if(coalesce(escaped, false), 'unhandled', 'handled') AS series, count() AS count FROM "
     ));
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ExceptionItemV3");
     append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
     append_exception_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     append_originals_only(&mut stmt, SIG_EXCEPTION);
-    stmt.push_sql(" GROUP BY time, series ORDER BY time ASC LIMIT 10000");
+    stmt.push_sql(&format!(
+        " GROUP BY {BUCKET}, series ORDER BY {BUCKET} ASC LIMIT 10000"
+    ));
 
     let rows = st
         .client
@@ -174,7 +176,7 @@ pub(super) async fn exceptions_histogram(
                 _ => "handled",
             };
             json!({
-                "time": format_bucket_iso(o.get("time")),
+                "time": format_bucket_iso(o.get(BUCKET)),
                 "series": series,
                 "count": json_to_u64(o.get("count")),
             })

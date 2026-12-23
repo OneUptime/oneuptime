@@ -5,17 +5,12 @@
 mod functions;
 mod selector;
 
-pub use selector::{
-    anchor_promql_regex, attributes_to_promql_labels, build_promql_selector_sql,
-    to_promql_label_name, to_promql_metric_name, EvalSeries, LabelMap, SamplePoint,
-};
 pub(in crate::promql_loki) use selector::{
-    append_label_op_sql, append_promql_match_selectors_filter, append_promql_metric_name_filter,
-    compile_anchored_prom_regex, fetch_selector_series, fetch_selector_series_window,
-    labels_signature, simple_regex_full_match, AggGroupMap, HistogramGroupMap, LogStreamMap,
-    RawSeries,
+    labels_signature, AggGroupMap, HistogramGroupMap, LogStreamMap, RawSeries,
 };
+pub use selector::{EvalSeries, SamplePoint};
 
+use super::metric_sql::{MetricSource, ReadWindow, Reading};
 use super::*;
 
 /// Default Prometheus staleness lookback delta (5 minutes).
@@ -37,7 +32,17 @@ pub(in crate::promql_loki) enum PromEvalError {
     #[error("{0}")]
     Timeout(String),
     #[error("{0}")]
-    Internal(ClickHouseError),
+    Internal(String),
+}
+
+impl From<ClickHouseError> for PromEvalError {
+    fn from(error: ClickHouseError) -> Self {
+        if error.is_timeout() {
+            Self::Timeout(error.to_string())
+        } else {
+            Self::Internal(error.to_string())
+        }
+    }
 }
 
 /// Typed PromQL evaluation value preserving Prometheus `resultType` (`scalar` / `vector` / `matrix`).
@@ -51,11 +56,7 @@ pub(in crate::promql_loki) enum EvalValue {
 
 /// Backing series source for PromQL evaluation (ClickHouse for Prometheus API, in-memory map for LogQL).
 pub(in crate::promql_loki) enum PromDataSource<'a> {
-    ClickHouse {
-        state: &'a AnalyticsApiState,
-        project_id: &'a str,
-        service_filter: &'a TelemetryServiceFilter,
-    },
+    ClickHouse(MetricSource<'a>),
     InMemory(&'a BTreeMap<String, Vec<RawSeries>>),
 }
 
@@ -77,11 +78,11 @@ impl<'a> EvalContext<'a> {
         query_end_ms: i64,
     ) -> Self {
         Self {
-            source: PromDataSource::ClickHouse {
+            source: PromDataSource::ClickHouse(MetricSource {
                 state,
                 project_id,
                 service_filter,
-            },
+            }),
             query_start_ms,
             query_end_ms,
             lookback_ms: DEFAULT_PROMQL_LOOKBACK_MS,
@@ -120,20 +121,13 @@ impl<'a> EvalContext<'a> {
         fetch_end_ms: i64,
     ) -> Result<Vec<RawSeries>, PromEvalError> {
         match self.source {
-            PromDataSource::ClickHouse {
-                state,
-                project_id,
-                service_filter,
-            } => {
-                fetch_selector_series_window(
-                    state,
-                    project_id,
-                    service_filter,
-                    selector,
-                    fetch_start_ms,
-                    fetch_end_ms,
-                )
-                .await
+            PromDataSource::ClickHouse(source) => {
+                let window = ReadWindow {
+                    start_ms: fetch_start_ms,
+                    end_ms: fetch_end_ms,
+                };
+                let selected = source.select(selector, window, Reading::Points).await?;
+                Ok(selected.series)
             }
             PromDataSource::InMemory(map) => {
                 let key = selector.metric_name.as_deref().unwrap_or("");
@@ -716,21 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn matches_le_filter_and_parser_vector_matching_cover_all_operators() {
-        for (op, val, expected) in [
-            (MatchOp::Eq, "0.5", true),
-            (MatchOp::Eq, "1.0", false),
-            (MatchOp::Neq, "1.0", true),
-            (MatchOp::RegexEq, "0\\.[0-9]+", true),
-            (MatchOp::RegexNeq, "1\\..*", true),
-        ] {
-            let m = LabelMatcher {
-                name: "le".into(),
-                op,
-                value: val.into(),
-            };
-            assert_eq!(selector::matches_le_filter("0.5", &m), expected);
-        }
+    fn vector_matching_is_parsed_with_every_modifier() {
         assert!(parse_promql("a + on(job) group_left(env, region) b").is_ok());
         assert!(parse_promql("a + ignoring(env) group_right() b").is_ok());
         assert!(parse_promql("a + on() group_left b").is_ok());

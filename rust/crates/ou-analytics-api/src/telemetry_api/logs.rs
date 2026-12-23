@@ -21,13 +21,15 @@ pub(super) async fn logs_histogram(
     let bucket_expr = bucket_sql_expr(SIG_LOG.ts_col, bucket_mins, tz.as_deref());
 
     let mut stmt = Statement::from_sql(format!(
-        "SELECT {bucket_expr} AS time, severityText AS severity, count() AS count FROM "
+        "SELECT {bucket_expr} AS {BUCKET}, severityText AS severity, count() AS count FROM "
     ));
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
     append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-    stmt.push_sql(" GROUP BY time, severity ORDER BY time ASC LIMIT 10000");
+    stmt.push_sql(&format!(
+        " GROUP BY {BUCKET}, severity ORDER BY {BUCKET} ASC LIMIT 10000"
+    ));
 
     let rows = st
         .client
@@ -47,7 +49,7 @@ pub(super) async fn logs_histogram(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Unspecified");
             json!({
-                "time": format_bucket_iso(o.get("time")),
+                "time": format_bucket_iso(o.get(BUCKET)),
                 "severity": sev,
                 "count": json_to_u64(o.get("count")),
             })
@@ -297,7 +299,7 @@ pub(super) async fn logs_analytics(
         }
         _ => {
             let bucket_expr = bucket_sql_expr(SIG_LOG.ts_col, bucket_mins, tz.as_deref());
-            let mut stmt = Statement::from_sql(format!("SELECT {bucket_expr} AS time, "));
+            let mut stmt = Statement::from_sql(format!("SELECT {bucket_expr} AS {BUCKET}, "));
             stmt.append(&agg_stmt);
             stmt.push_sql(" AS count");
             for (idx, g) in group_by.iter().enumerate() {
@@ -311,11 +313,11 @@ pub(super) async fn logs_analytics(
             append_common_where(&mut stmt, SIG_LOG, &req)?;
             append_group_by_dimension_filters(&mut stmt, &group_by);
             append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-            stmt.push_sql(" GROUP BY time");
+            stmt.push_sql(&format!(" GROUP BY {BUCKET}"));
             for idx in 0..group_by.len() {
                 stmt.push_sql(&format!(", g_{idx}"));
             }
-            stmt.push_sql(" ORDER BY time ASC LIMIT 10000");
+            stmt.push_sql(&format!(" ORDER BY {BUCKET} ASC LIMIT 10000"));
 
             let rows = st
                 .client
@@ -336,7 +338,7 @@ pub(super) async fn logs_analytics(
                         );
                     }
                     json!({
-                        "time": format_bucket_iso(o.get("time")),
+                        "time": format_bucket_iso(o.get(BUCKET)),
                         "count": json_to_f64(o.get("count")),
                         "groupValues": gv,
                     })
@@ -583,12 +585,14 @@ pub(super) async fn logs_error_pattern_correlation(
 
     // 1. Timeline
     let mut tl_stmt = Statement::from_sql(format!(
-        "SELECT toStartOfInterval(time, INTERVAL {interval_secs} SECOND) AS time, count() AS count FROM "
+        "SELECT toStartOfInterval(time, INTERVAL {interval_secs} SECOND) AS {BUCKET}, count() AS count FROM "
     ));
     tl_stmt.push_identifier(db);
     tl_stmt.push_sql(".LogItemV3");
     append_pattern_where(&mut tl_stmt)?;
-    tl_stmt.push_sql(" GROUP BY time ORDER BY time ASC LIMIT 1000");
+    tl_stmt.push_sql(&format!(
+        " GROUP BY {BUCKET} ORDER BY {BUCKET} ASC LIMIT 1000"
+    ));
 
     // 2. Resources
     let mut res_stmt = Statement::from_sql(
@@ -690,7 +694,7 @@ pub(super) async fn logs_error_pattern_correlation(
     let timeline: Vec<Value> = tl_r
         .iter()
         .filter_map(Value::as_object)
-        .map(|o| json!({ "time": format_bucket_iso(o.get("time")), "count": json_to_u64(o.get("count")) }))
+        .map(|o| json!({ "time": format_bucket_iso(o.get(BUCKET)), "count": json_to_u64(o.get("count")) }))
         .collect();
     let resources: Vec<Value> = res_r
         .iter()

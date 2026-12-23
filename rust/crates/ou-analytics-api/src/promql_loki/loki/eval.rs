@@ -441,14 +441,7 @@ async fn eval_range_at_source(
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                PromEvalError::Timeout(e.to_string())
-            } else {
-                PromEvalError::Internal(e)
-            }
-        })?;
+        .await?;
 
     let range_secs = (range.range_ms as f64 / 1_000.0).max(1.0);
     let is_rate = matches!(range.op, LogMetricFn::Rate | LogMetricFn::BytesRate);
@@ -677,14 +670,7 @@ async fn eval_range_with_pipeline(
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                PromEvalError::Timeout(e.to_string())
-            } else {
-                PromEvalError::Internal(e)
-            }
-        })?;
+        .await?;
 
     type StreamSamples = (LabelMap, Vec<(i64, f64, f64)>);
     let mut per_stream: BTreeMap<String, StreamSamples> = BTreeMap::new();

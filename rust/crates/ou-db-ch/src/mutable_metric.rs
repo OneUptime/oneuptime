@@ -187,17 +187,16 @@ pub async fn replace_entity_mutable_metrics(
         stmt.push_text_array_param(&all_names, ParamOptions::plain());
         stmt.push_sql(" GROUP BY name, metricPointId) WHERE isDeleted = false");
 
-        if let Ok(rows) = client
+        let rows = client
+            .reading_from_primary()
             .query_statement_json_values(&stmt, &QuerySettings::interactive())
-            .await
-        {
-            for r in rows {
-                if let (Some(n), Some(pid)) = (
-                    r.get("name").and_then(Value::as_str),
-                    r.get("metricPointId").and_then(Value::as_str),
-                ) {
-                    existing_live.insert((n.to_string(), pid.to_string()));
-                }
+            .await?;
+        for r in rows {
+            if let (Some(n), Some(pid)) = (
+                r.get("name").and_then(Value::as_str),
+                r.get("metricPointId").and_then(Value::as_str),
+            ) {
+                existing_live.insert((n.to_string(), pid.to_string()));
             }
         }
     }
@@ -294,26 +293,34 @@ pub async fn replace_entity_mutable_metrics(
 mod tests {
     use super::*;
     use crate::client::ClickHouseConfig;
+    use ou_config::ClickHouseReadEndpoint;
     use parking_lot::Mutex;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    /// A ClickHouse that takes every insert and answers every read the same.
+    struct MockServer {
+        url: String,
+        inserts: Arc<Mutex<Vec<String>>>,
+        serving: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.serving.abort();
+        }
+    }
+
     async fn spawn_mock_mutable_server(
-        query_rows_body: &'static str,
-    ) -> Result<
-        (
-            ClickHouseClient,
-            Arc<Mutex<Vec<String>>>,
-            tokio::task::JoinHandle<()>,
-        ),
-        Box<dyn std::error::Error>,
-    > {
+        read_status: &'static str,
+        read_body: &'static str,
+    ) -> Result<MockServer, Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let inserts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&inserts);
-        let handle = tokio::spawn(async move {
+        let serving = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 let mut raw = Vec::new();
                 let mut buf = [0_u8; 4096];
@@ -352,15 +359,15 @@ mod tests {
                             }
                         }
                         let req_line = head.lines().next().unwrap_or_default();
-                        let resp_body = if req_line.contains("INSERT") {
+                        let (status, resp_body) = if req_line.contains("INSERT") {
                             seen.lock()
                                 .push(String::from_utf8_lossy(&body_bytes).into_owned());
-                            ""
+                            ("200 OK", "")
                         } else {
-                            query_rows_body
+                            (read_status, read_body)
                         };
                         let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
                             resp_body.len()
                         );
                         let _ = sock.write_all(resp.as_bytes()).await;
@@ -369,8 +376,11 @@ mod tests {
                 }
             }
         });
-        let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
-        Ok((client, inserts, handle))
+        Ok(MockServer {
+            url: format!("http://{addr}"),
+            inserts,
+            serving,
+        })
     }
 
     #[test]
@@ -407,7 +417,9 @@ mod tests {
             r#"{"name":"oneuptime.incident.mtta","metricPointId":"keep-1"}"#,
             "\n"
         );
-        let (client, inserts, handle) = spawn_mock_mutable_server(existing_json).await?;
+        let server = spawn_mock_mutable_server("200 OK", existing_json).await?;
+        let client = ClickHouseClient::new(ClickHouseConfig::new(server.url.clone()))?;
+        let inserts = &server.inserts;
         let now = Utc::now();
 
         // Empty inputs short-circuit without HTTP calls.
@@ -511,8 +523,78 @@ mod tests {
         assert!(rows
             .iter()
             .any(|r| r["metricPointId"] == "new-1" && r["metricPointType"] == "Gauge"));
+        Ok(())
+    }
 
-        handle.abort();
+    /// Replaces what `inc-1` measured by `new-1`.
+    async fn replace_by_one(client: &ClickHouseClient) -> Result<usize, ClickHouseError> {
+        let point = MutableMetricPoint {
+            name: "oneuptime.incident.mtta".into(),
+            metric_point_id: "new-1".into(),
+            metric_point_type: "Gauge".into(),
+            time: Utc::now(),
+            value: 10.0,
+            attributes: BTreeMap::new(),
+        };
+        let managed = ["oneuptime.incident.mtta".to_string()];
+        replace_entity_mutable_metrics(client, "p1", "Incident", "inc-1", &managed, &[point], 30)
+            .await
+    }
+
+    /// What is no longer measured is taken back whatever a read replica knows of it: one that
+    /// lags behind would leave it on charts until its retention date.
+    #[tokio::test]
+    async fn what_to_take_back_is_read_from_the_primary() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let stale = "{\"name\":\"oneuptime.incident.mtta\",\"metricPointId\":\"stale-1\"}\n";
+        let primary = spawn_mock_mutable_server("200 OK", stale).await?;
+        let lagging = spawn_mock_mutable_server("200 OK", "").await?;
+        let mut config = ClickHouseConfig::new(primary.url.clone());
+        config.read_endpoint = Some(ClickHouseReadEndpoint {
+            url: lagging.url.clone(),
+            username: "reader".to_string(),
+            password: "r-key".to_string(),
+        });
+
+        assert_eq!(replace_by_one(&ClickHouseClient::new(config)?).await?, 2);
+        let rows: Vec<Value> = primary.inserts.lock()[0]
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        let written: Vec<(&Value, &Value)> = rows
+            .iter()
+            .map(|row| (&row["metricPointId"], &row["isDeleted"]))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (&json!("stale-1"), &json!(true)),
+                (&json!("new-1"), &json!(false))
+            ]
+        );
+        Ok(())
+    }
+
+    /// Where ClickHouse cannot say what is measured, nothing is written, and the caller is told:
+    /// the new points alone would leave those they replace on charts beside them.
+    #[tokio::test]
+    async fn nothing_is_replaced_when_what_to_take_back_cannot_be_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let server = spawn_mock_mutable_server(
+            "500 Internal Server Error",
+            "Code: 241. DB::Exception: Memory limit (total) exceeded",
+        )
+        .await?;
+        let client = ClickHouseClient::new(ClickHouseConfig::new(server.url.clone()))?;
+
+        let refused = replace_by_one(&client).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("Memory limit")),
+            "{refused:?}"
+        );
+        assert!(server.inserts.lock().is_empty());
         Ok(())
     }
 }

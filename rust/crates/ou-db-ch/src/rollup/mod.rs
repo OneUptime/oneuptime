@@ -8,7 +8,7 @@ use crate::mutable_metric::is_mutable_metric_name;
 use crate::query::{
     build_bucket_timestamp_select_statement, push_attribute_group_values, wire_value_to_string,
     AggregateRequest, AggregateShape, AggregationInterval, AggregationType, CompiledQuery,
-    CountRequest, SortOrder, StatementGenerator,
+    CountRequest, SortOrder, StatementGenerator, COUNT_RESULT,
 };
 use crate::settings::QuerySettings;
 use crate::statement::{

@@ -46,6 +46,10 @@ pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 10;
 
 const SORT_KEY_PAGE_BOUND_ALIAS: &str = "__sort_key_page_bound";
 const SORT_KEY_PAGE_VALUES_ALIAS: &str = "__sort_key_page_values";
+/// What a count statement calls its result. No table has a column of this name: ClickHouse reads
+/// a name in `WHERE` as the result's when a column has it too, and the metric table has a `count`
+/// column, which every read of the table filters by (`read_filter_sql`).
+pub(crate) const COUNT_RESULT: &str = "__count";
 
 /// Sort direction matching `SortOrder`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +418,16 @@ pub struct CountRequest {
     pub group_by: Vec<String>,
     /// Whether an exact count is requested (`throw`, no projection).
     pub exact: bool,
+}
+
+/// The number a count statement (`to_count_statement`, a projection router's `route_count`)
+/// answered: none in the empty answer of a count that was stopped at its time limit.
+pub fn count_in_answer(rows: &[Value]) -> Option<u64> {
+    let count = rows.first()?.get(COUNT_RESULT)?;
+    // Whether ClickHouse quotes a 64-bit number is a setting of its own.
+    count
+        .as_u64()
+        .or_else(|| count.as_str().and_then(|text| text.parse().ok()))
 }
 
 /// Request specification for `to_aggregate_statement`.

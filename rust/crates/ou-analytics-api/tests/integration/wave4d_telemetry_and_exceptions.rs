@@ -211,7 +211,7 @@ async fn session_replay_manifest_gaps_use_bounding_chunk_indexes_and_skip_leadin
                     "{}\n",
                     json!({
                         "sessionId": "sess-gap",
-                        "rumApplicationId": app_id,
+                        "sessionApp": app_id,
                         "startTime": "2026-05-01 10:00:00.000",
                         "endTime": "2026-05-01 10:01:00.000",
                         "durationMs": 60000,
@@ -1342,7 +1342,7 @@ async fn live_exception_merge_unmerge_former_fingerprints_split_and_replay_pg_ed
         "already-merged"
     );
 
-    // 4. Live PG session replay /target (missing app -> 400) & /ingest-status with real RumApplication row
+    // 4. Live PG session replay /target (missing app -> 422) & /ingest-status with real RumApplication row
     let (st_tgt_nf, _) = send_json(
         &router,
         Method::POST,
@@ -1355,7 +1355,7 @@ async fn live_exception_merge_unmerge_former_fingerprints_split_and_replay_pg_ed
         })),
     )
     .await?;
-    assert_eq!(st_tgt_nf, StatusCode::BAD_REQUEST);
+    assert_eq!(st_tgt_nf, StatusCode::UNPROCESSABLE_ENTITY);
 
     let (st_ing, body_ing) = send_json(
         &router,
