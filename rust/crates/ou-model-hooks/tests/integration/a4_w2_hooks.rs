@@ -1283,3 +1283,305 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let project_uuid = Uuid::parse_str(&project_id)?;
+    let owner = member_props(&user_id, &project_id, &["ProjectOwner"]);
+
+    // Seed statuses/states/severities needed by Monitor, Alert, Incident, ScheduledMaintenance.
+    let op_status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', true, false, 1)"#,
+    )
+    .bind(op_status_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    let inc_state_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "isCreatedState", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', true, 1)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    let inc_sev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    let alert_state_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "isCreatedState", "order")
+           VALUES ($1, 1, $2, 'Triggered', '#ff0000', true, 1)"#,
+    )
+    .bind(alert_state_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    let alert_sev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(alert_sev_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    let sm_state_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "isScheduledState", "order")
+           VALUES ($1, 1, $2, 'Scheduled', 'scheduled', '#0000ff', true, 1)"#,
+    )
+    .bind(sm_state_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    // Define Monitor custom field "Tier" and mapped custom fields on Incident, Alert, ScheduledMaintenance.
+    create_row(
+        &svc,
+        "MonitorCustomField",
+        json!({ "projectId": project_id, "name": "Tier", "customFieldType": "Text" }),
+        &owner,
+    )
+    .await?;
+    create_row(
+        &svc,
+        "IncidentCustomField",
+        json!({
+            "projectId": project_id,
+            "name": "PriorityTier",
+            "customFieldType": "Text",
+            "mapFromResourceType": "Monitor",
+            "mapFromCustomFieldName": "Tier",
+        }),
+        &owner,
+    )
+    .await?;
+    create_row(
+        &svc,
+        "IncidentCustomField",
+        json!({ "projectId": project_id, "name": "Count", "customFieldType": "Number" }),
+        &owner,
+    )
+    .await?;
+    create_row(
+        &svc,
+        "IncidentCustomField",
+        json!({
+            "projectId": project_id,
+            "name": "Env",
+            "customFieldType": "Dropdown",
+            "dropdownOptions": "prod\nstaging",
+        }),
+        &owner,
+    )
+    .await?;
+    create_row(
+        &svc,
+        "AlertCustomField",
+        json!({
+            "projectId": project_id,
+            "name": "AlertTier",
+            "customFieldType": "Text",
+            "mapFromResourceType": "Monitor",
+            "mapFromCustomFieldName": "Tier",
+        }),
+        &owner,
+    )
+    .await?;
+    create_row(
+        &svc,
+        "ScheduledMaintenanceCustomField",
+        json!({
+            "projectId": project_id,
+            "name": "MaintTier",
+            "customFieldType": "Text",
+            "mapFromResourceType": "Monitor",
+            "mapFromCustomFieldName": "Tier",
+        }),
+        &owner,
+    )
+    .await?;
+
+    let monitor = create_row(
+        &svc,
+        "Monitor",
+        json!({
+            "projectId": project_id,
+            "name": "Payments API",
+            "monitorType": "Manual",
+            "customFields": { "Tier": "gold" },
+        }),
+        &owner,
+    )
+    .await?;
+    let monitor_id = id_of(&monitor)?;
+    let monitor_uuid = Uuid::parse_str(&monitor_id)?;
+
+    // 1. Incident customFields validation rejects invalid values for non-root callers.
+    let bad_inc = create_row(
+        &svc,
+        "Incident",
+        json!({
+            "projectId": project_id,
+            "title": "Bad CF Incident",
+            "currentIncidentStateId": inc_state_id.to_string(),
+            "incidentSeverityId": inc_sev_id.to_string(),
+            "customFields": { "Count": "banana", "Env": "unknown" },
+        }),
+        &owner,
+    )
+    .await;
+    assert!(
+        matches!(bad_inc, Err(DbError::BadData(msg)) if msg.contains("\"Count\"") && msg.contains("\"Env\"")),
+        "Non-root Incident create with invalid customFields must fail"
+    );
+
+    // 2. Incident create linked to monitor inherits PriorityTier="gold".
+    let inc = create_row(
+        &svc,
+        "Incident",
+        json!({
+            "projectId": project_id,
+            "title": "Mapped Incident",
+            "currentIncidentStateId": inc_state_id.to_string(),
+            "incidentSeverityId": inc_sev_id.to_string(),
+            "monitors": [monitor_id],
+            "customFields": { "Count": 42, "Env": "prod" },
+        }),
+        &owner,
+    )
+    .await?;
+    let inc_uuid = Uuid::parse_str(&id_of(&inc)?)?;
+    assert_eq!(inc["customFields"]["PriorityTier"], json!("gold"));
+
+    // 3. Updating Incident.customFields as non-root validates changed keys AND preserves mapped values.
+    let incident_table = find_table("Incident").ok_or("missing Incident table")?;
+    let bad_upd = svc
+        .update_by(
+            incident_table,
+            UpdateBy::by_id(
+                inc_uuid,
+                json!({ "customFields": { "Count": "not-a-number" } })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(matches!(bad_upd, Err(DbError::BadData(msg)) if msg.contains("\"Count\"")));
+
+    // Trying to overwrite mapped PriorityTier keeps monitor's "gold" value.
+    svc.update_by(
+        incident_table,
+        UpdateBy::by_id(
+            inc_uuid,
+            json!({ "customFields": { "Count": 42, "Env": "staging", "PriorityTier": "manual" } })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let inc_cf_after_upd: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT "customFields" FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(inc_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(inc_cf_after_upd["PriorityTier"], json!("gold"));
+    assert_eq!(inc_cf_after_upd["Env"], json!("staging"));
+
+    // 4. Alert create linked to monitor inherits AlertTier="gold".
+    let alert = create_row(
+        &svc,
+        "Alert",
+        json!({
+            "projectId": project_id,
+            "title": "Mapped Alert",
+            "currentAlertStateId": alert_state_id.to_string(),
+            "alertSeverityId": alert_sev_id.to_string(),
+            "monitorId": monitor_id,
+        }),
+        &owner,
+    )
+    .await?;
+    let alert_uuid = Uuid::parse_str(&id_of(&alert)?)?;
+    assert_eq!(alert["customFields"]["AlertTier"], json!("gold"));
+
+    // 5. ScheduledMaintenance create linked to monitor inherits MaintTier="gold".
+    let starts = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let ends = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let sm = create_row(
+        &svc,
+        "ScheduledMaintenance",
+        json!({
+            "projectId": project_id,
+            "title": "Mapped Maintenance",
+            "startsAt": starts,
+            "endsAt": ends,
+            "monitors": [monitor_id],
+        }),
+        &owner,
+    )
+    .await?;
+    let sm_uuid = Uuid::parse_str(&id_of(&sm)?)?;
+    assert_eq!(sm["customFields"]["MaintTier"], json!("gold"));
+
+    // 6. Updating Monitor.customFields propagates "platinum" to Incident, Alert, and ScheduledMaintenance!
+    let monitor_table = find_table("Monitor").ok_or("missing Monitor table")?;
+    svc.update_by(
+        monitor_table,
+        UpdateBy::by_id(
+            monitor_uuid,
+            json!({ "customFields": { "Tier": "platinum" } })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+
+    let inc_cf_prop: serde_json::Value =
+        sqlx::query_scalar(r#"SELECT "customFields" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_uuid)
+            .fetch_one(&pool)
+            .await?;
+    let alert_cf_prop: serde_json::Value =
+        sqlx::query_scalar(r#"SELECT "customFields" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(alert_uuid)
+            .fetch_one(&pool)
+            .await?;
+    let sm_cf_prop: serde_json::Value = sqlx::query_scalar(
+        r#"SELECT "customFields" FROM "ScheduledMaintenance" WHERE "_id" = $1"#,
+    )
+    .bind(sm_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(inc_cf_prop["PriorityTier"], json!("platinum"));
+    assert_eq!(alert_cf_prop["AlertTier"], json!("platinum"));
+    assert_eq!(sm_cf_prop["MaintTier"], json!("platinum"));
+
+    Ok(())
+}
