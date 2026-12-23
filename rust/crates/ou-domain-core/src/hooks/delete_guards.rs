@@ -1,6 +1,17 @@
 //! Refuse-while-in-use delete guards, MonitorGroupDeleteHooks, and PublicIconHooks.
 
 use super::*;
+use ou_cache::generations::{dispatch_bump_message, CACHE_GENERATIONS_CHANNEL};
+use ou_cache::PubSubBackend;
+use ou_model_hooks::wave4_defaults_and_checks::incoming_request_secret_policy_cache_key;
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+const SNMP_TRAP_RECEIVER_USERS_GENERATION_NAMESPACE: &str = "snmp-trap-receiver-users-generation";
+const SNMP_TRAP_EVERY_PROBE_KEY: &str = "every-probe";
+const SNMP_TRAP_GENERATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const CACHE_OP_TIMEOUT: Duration = Duration::from_secs(2);
+const PROFILE_LABEL_COLUMNS: &[&str] = &["name", "description"];
 
 // ============================================================================
 // Finding 3 ("Refuse While In Use" Delete Hooks), MonitorGroup Cleanup, and
@@ -45,13 +56,153 @@ pub(super) async fn count_table_rows_matching(
         .count)
 }
 
-/// Refuses deleting a `NetworkSnmpCredentialProfile` while devices or sites
-/// reference it (`NetworkSnmpCredentialProfileService.onBeforeDelete`).
-#[derive(Debug, Default)]
-pub(super) struct NetworkSnmpCredentialProfileDeleteHooks;
+fn normalize_snmp_profile_name(raw: Option<&Value>) -> Result<String, DbError> {
+    let Some(name) = raw.and_then(Value::as_str) else {
+        return Err(DbError::BadData(
+            "SNMP Credential Profile name is required.".to_string(),
+        ));
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(DbError::BadData(
+            "SNMP Credential Profile name cannot be blank.".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Bumps `snmp-trap-receiver-users-generation` for `every-probe` (`SnmpTrapReceiverUsersGeneration.bumpEveryProbe`, `#16558`).
+async fn bump_snmp_trap_receiver_users_every_probe(cache: Option<&Arc<dyn CacheBackend>>) {
+    let token = Uuid::new_v4().to_string();
+    let full_key =
+        format!("{SNMP_TRAP_RECEIVER_USERS_GENERATION_NAMESPACE}-{SNMP_TRAP_EVERY_PROBE_KEY}");
+    let payload = json!([
+        SNMP_TRAP_RECEIVER_USERS_GENERATION_NAMESPACE,
+        SNMP_TRAP_EVERY_PROBE_KEY,
+        token
+    ])
+    .to_string();
+    let _ = dispatch_bump_message(&payload);
+
+    let Some(cache) = cache else {
+        return;
+    };
+    match tokio::time::timeout(
+        CACHE_OP_TIMEOUT,
+        cache.set(&full_key, token, SNMP_TRAP_GENERATION_TTL),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            warn!(
+                key = %full_key,
+                error = %err,
+                "failed to bump snmp-trap-receiver-users-generation every-probe key"
+            );
+        }
+        Err(_) => {
+            warn!(
+                key = %full_key,
+                "timed out bumping snmp-trap-receiver-users-generation every-probe key"
+            );
+        }
+    }
+    if let Some(vk) = cache.as_valkey() {
+        match tokio::time::timeout(
+            CACHE_OP_TIMEOUT,
+            PubSubBackend::publish(vk, CACHE_GENERATIONS_CHANNEL, payload),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                warn!(
+                    key = %full_key,
+                    error = %err,
+                    "failed to publish snmp-trap-receiver-users-generation every-probe bump"
+                );
+            }
+            Err(_) => {
+                warn!(
+                    key = %full_key,
+                    "timed out publishing snmp-trap-receiver-users-generation every-probe bump"
+                );
+            }
+        }
+    }
+}
+
+/// Normalizes/validates `NetworkSnmpCredentialProfile.name`, bumps
+/// `SnmpTrapReceiverUsersGeneration` on credential updates, and refuses deleting a profile
+/// while devices or sites reference it (`NetworkSnmpCredentialProfileService`, `#16558`).
+#[derive(Default)]
+pub(super) struct NetworkSnmpCredentialProfileDeleteHooks {
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for NetworkSnmpCredentialProfileDeleteHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetworkSnmpCredentialProfileDeleteHooks")
+            .field("has_cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl NetworkSnmpCredentialProfileDeleteHooks {
+    pub(super) fn new(cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        Self { cache }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for NetworkSnmpCredentialProfileDeleteHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let name = normalize_snmp_profile_name(create_by.data.get("name"))?;
+        create_by
+            .data
+            .insert("name".to_string(), Value::String(name));
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("name") {
+            let name = normalize_snmp_profile_name(update_by.data.get("name"))?;
+            update_by
+                .data
+                .insert("name".to_string(), Value::String(name));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if updated_ids.is_empty() {
+            return Ok(());
+        }
+        let is_label_only = on_update
+            .update_by
+            .data
+            .keys()
+            .all(|key| PROFILE_LABEL_COLUMNS.contains(&key.as_str()));
+        if !is_label_only {
+            bump_snmp_trap_receiver_users_every_probe(self.cache.as_ref()).await;
+        }
+        Ok(())
+    }
+
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
@@ -102,13 +253,62 @@ impl ModelHooks for NetworkSnmpCredentialProfileDeleteHooks {
     }
 }
 
-/// Refuses deleting a `NetworkDeviceOidTemplate` while devices or auto-import
-/// rules still reference it (`NetworkDeviceOidTemplateService.onBeforeDelete`).
+/// Validates `oids` / `tables` lists on create and update, and refuses deleting a
+/// `NetworkDeviceOidTemplate` while devices or auto-import rules still reference it
+/// (`NetworkDeviceOidTemplateService`, `#16558`).
 #[derive(Debug, Default)]
 pub(super) struct NetworkDeviceOidTemplateDeleteHooks;
 
 #[async_trait]
 impl ModelHooks for NetworkDeviceOidTemplateDeleteHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if let Some(raw_oids) = create_by.data.get("oids") {
+            let validated = snmp_oid_validation::validate_oid_list(
+                raw_oids,
+                snmp_oid_validation::MAX_OIDS_PER_TEMPLATE,
+                "OID Collection Template",
+            )?;
+            create_by.data.insert("oids".to_string(), validated);
+        }
+        if let Some(raw_tables) = create_by.data.get("tables") {
+            let validated = snmp_oid_validation::validate_table_list(
+                raw_tables,
+                snmp_oid_validation::MAX_TABLES_PER_TEMPLATE,
+                "OID Collection Template",
+            )?;
+            create_by.data.insert("tables".to_string(), validated);
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(raw_oids) = update_by.data.get("oids") {
+            let validated = snmp_oid_validation::validate_oid_list(
+                raw_oids,
+                snmp_oid_validation::MAX_OIDS_PER_TEMPLATE,
+                "OID Collection Template",
+            )?;
+            update_by.data.insert("oids".to_string(), validated);
+        }
+        if let Some(raw_tables) = update_by.data.get("tables") {
+            let validated = snmp_oid_validation::validate_table_list(
+                raw_tables,
+                snmp_oid_validation::MAX_TABLES_PER_TEMPLATE,
+                "OID Collection Template",
+            )?;
+            update_by.data.insert("tables".to_string(), validated);
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
@@ -171,11 +371,11 @@ pub(super) fn secret_covers_some_monitor(
     monitor_count: usize,
     label_count: usize,
 ) -> bool {
-    match monitor_access.unwrap_or("AllMonitors") {
-        "AllMonitors" => true,
-        "SelectedMonitors" => monitor_count > 0,
-        "MonitorsWithLabels" => label_count > 0,
-        _ => true,
+    match monitor_access {
+        Some("All Monitors" | "AllMonitors") => true,
+        Some("Specific Monitors" | "SelectedMonitors") => monitor_count > 0,
+        Some("Monitors With Labels" | "MonitorsWithLabels") => label_count > 0,
+        _ => false,
     }
 }
 
@@ -267,14 +467,78 @@ pub(super) async fn count_covering_secrets_excluding(
     Ok(covering)
 }
 
+#[derive(Debug)]
+struct IncomingSecretPolicyProjectsCarry(BTreeSet<String>);
+
+async fn evict_incoming_secret_policies(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    project_ids: &BTreeSet<String>,
+) {
+    let Some(cache) = cache else {
+        return;
+    };
+    for project_id in project_ids {
+        let key = incoming_request_secret_policy_cache_key(project_id);
+        match tokio::time::timeout(CACHE_OP_TIMEOUT, cache.delete(&key)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                warn!(
+                    project_id = %project_id,
+                    key = %key,
+                    error = %err,
+                    "failed to evict incoming-request-secret-policy-v3 cache"
+                );
+            }
+            Err(_) => {
+                warn!(
+                    project_id = %project_id,
+                    key = %key,
+                    "timed out evicting incoming-request-secret-policy-v3 cache"
+                );
+            }
+        }
+    }
+}
+
 /// Refuses deleting or narrowing `IncomingRequestSecret` rows when doing so
 /// leaves a project with `requireIncomingRequestSecret = true` with zero
-/// covering secrets (`IncomingRequestSecretService`).
-#[derive(Debug, Default)]
-pub(super) struct IncomingRequestSecretGuardHooks;
+/// covering secrets, and evicts cached incoming request secret policy entries
+/// on every mutation (`IncomingRequestSecretService`, `#16550`).
+#[derive(Default)]
+pub(super) struct IncomingRequestSecretGuardHooks {
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for IncomingRequestSecretGuardHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IncomingRequestSecretGuardHooks")
+            .field("has_cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl IncomingRequestSecretGuardHooks {
+    pub(super) fn new(cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        Self { cache }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for IncomingRequestSecretGuardHooks {
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created_item: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(pid) = created_item.get("projectId").and_then(relation_id::read) {
+            let mut projects = BTreeSet::new();
+            projects.insert(pid.to_ascii_lowercase());
+            evict_incoming_secret_policies(self.cache.as_ref(), &projects).await;
+        }
+        Ok(created_item)
+    }
+
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
@@ -289,11 +553,13 @@ impl ModelHooks for IncomingRequestSecretGuardHooks {
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
             .await?;
         let mut by_project: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut affected_projects: BTreeSet<String> = BTreeSet::new();
         for row in &secrets {
             if let (Some(id), Some(pid)) = (
                 row.get("_id").and_then(ou_db_pg::relation_id::read),
                 row.get("projectId").and_then(ou_db_pg::relation_id::read),
             ) {
+                affected_projects.insert(pid.to_ascii_lowercase());
                 by_project
                     .entry(pid)
                     .or_default()
@@ -310,7 +576,44 @@ impl ModelHooks for IncomingRequestSecretGuardHooks {
                 ));
             }
         }
-        Ok(OnDelete::new(delete_by))
+        if affected_projects.is_empty() {
+            Ok(OnDelete::new(delete_by))
+        } else {
+            Ok(OnDelete::with_carry_forward(
+                delete_by,
+                CarryForward::new(IncomingSecretPolicyProjectsCarry(affected_projects)),
+            ))
+        }
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(IncomingSecretPolicyProjectsCarry(projects)) = on_delete
+            .carry_forward
+            .take::<IncomingSecretPolicyProjectsCarry>(
+        ) {
+            evict_incoming_secret_policies(self.cache.as_ref(), &projects).await;
+        }
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(IncomingSecretPolicyProjectsCarry(projects)) = on_delete
+            .carry_forward
+            .take::<IncomingSecretPolicyProjectsCarry>(
+        ) {
+            evict_incoming_secret_policies(self.cache.as_ref(), &projects).await;
+        }
+        Ok(())
     }
 
     async fn on_before_update(
@@ -321,7 +624,7 @@ impl ModelHooks for IncomingRequestSecretGuardHooks {
         let touches_coverage = update_by.data.contains_key("monitorAccess")
             || update_by.data.contains_key("monitors")
             || update_by.data.contains_key("labels");
-        if !touches_coverage {
+        if !touches_coverage && self.cache.is_none() {
             return Ok(OnUpdate::new(update_by));
         }
         let sel = Map::from_iter([
@@ -336,63 +639,108 @@ impl ModelHooks for IncomingRequestSecretGuardHooks {
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
             .await?;
         let mut by_project: HashMap<String, Vec<&PgRow>> = HashMap::new();
+        let mut affected_projects: BTreeSet<String> = BTreeSet::new();
         for row in &secrets {
             if let Some(pid) = row.get("projectId").and_then(ou_db_pg::relation_id::read) {
+                affected_projects.insert(pid.to_ascii_lowercase());
                 by_project.entry(pid).or_default().push(row);
             }
         }
-        for (project_id, proj_secrets) in by_project {
-            if !project_requires_incoming_request_secret(ctx.service, &project_id).await? {
-                continue;
-            }
-            let mut updated_ids: HashSet<String> = HashSet::new();
-            let mut updated_covering = 0usize;
-            for row in proj_secrets {
-                let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+        if touches_coverage {
+            for (project_id, proj_secrets) in by_project {
+                if !project_requires_incoming_request_secret(ctx.service, &project_id).await? {
                     continue;
-                };
-                updated_ids.insert(id.to_ascii_lowercase());
-                let next_access = update_by
-                    .data
-                    .get("monitorAccess")
-                    .and_then(Value::as_str)
-                    .or_else(|| row.get("monitorAccess").and_then(Value::as_str));
-                let next_monitors = update_by
-                    .data
-                    .get("monitors")
-                    .or_else(|| row.get("monitors"))
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                let next_labels = update_by
-                    .data
-                    .get("labels")
-                    .or_else(|| row.get("labels"))
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                if secret_covers_some_monitor(next_access, next_monitors, next_labels) {
-                    updated_covering += 1;
+                }
+                let mut updated_ids: HashSet<String> = HashSet::new();
+                let mut updated_covering = 0usize;
+                for row in proj_secrets {
+                    let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                        continue;
+                    };
+                    updated_ids.insert(id.to_ascii_lowercase());
+                    let next_access = update_by
+                        .data
+                        .get("monitorAccess")
+                        .and_then(Value::as_str)
+                        .or_else(|| row.get("monitorAccess").and_then(Value::as_str));
+                    let next_monitors = update_by
+                        .data
+                        .get("monitors")
+                        .or_else(|| row.get("monitors"))
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let next_labels = update_by
+                        .data
+                        .get("labels")
+                        .or_else(|| row.get("labels"))
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    if secret_covers_some_monitor(next_access, next_monitors, next_labels) {
+                        updated_covering += 1;
+                    }
+                }
+                if updated_covering == 0
+                    && count_covering_secrets_excluding(ctx.service, &project_id, &updated_ids)
+                        .await?
+                        == 0
+                {
+                    return Err(DbError::BadData(
+                        LAST_COVERING_INCOMING_REQUEST_SECRET_MESSAGE.to_string(),
+                    ));
                 }
             }
-            if updated_covering == 0
-                && count_covering_secrets_excluding(ctx.service, &project_id, &updated_ids).await?
-                    == 0
-            {
-                return Err(DbError::BadData(
-                    LAST_COVERING_INCOMING_REQUEST_SECRET_MESSAGE.to_string(),
-                ));
-            }
         }
-        Ok(OnUpdate::new(update_by))
+        if affected_projects.is_empty() {
+            Ok(OnUpdate::new(update_by))
+        } else {
+            Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(IncomingSecretPolicyProjectsCarry(affected_projects)),
+            ))
+        }
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(IncomingSecretPolicyProjectsCarry(projects)) = on_update
+            .carry_forward
+            .take::<IncomingSecretPolicyProjectsCarry>(
+        ) {
+            evict_incoming_secret_policies(self.cache.as_ref(), &projects).await;
+        }
+        Ok(())
     }
 }
 
-/// Refuses deleting a `NetworkSiteType` while child types or network sites use
-/// it (`NetworkSiteTypeService.onBeforeDelete`).
+/// Validates `NetworkSiteType` hierarchy on create/update (parent existence, self-parent,
+/// unit-level parent, cycles, retroactive site inversion, `isUnitLevel`, and sibling `order`)
+/// and refuses deleting a type while child types or network sites use it
+/// (`NetworkSiteTypeService`, `#16558`).
 #[derive(Debug, Default)]
 pub(super) struct NetworkSiteTypeDeleteHooks;
 
 #[async_trait]
 impl ModelHooks for NetworkSiteTypeDeleteHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        site_type_hierarchy::on_before_create(ctx, create_by).await
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        site_type_hierarchy::on_before_update(ctx, update_by).await
+    }
+
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,

@@ -15,6 +15,7 @@
 
 mod domain_monitor_maint;
 mod lists_fields_domains;
+mod probe_hooks;
 mod slo_secrets_keys;
 mod status_page_users;
 mod subscriber_notifications;
@@ -24,6 +25,7 @@ mod tests;
 
 pub use domain_monitor_maint::*;
 pub use lists_fields_domains::*;
+pub use probe_hooks::*;
 pub use slo_secrets_keys::*;
 pub use status_page_users::*;
 pub use subscriber_notifications::*;

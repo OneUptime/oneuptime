@@ -659,37 +659,6 @@ impl ModelHooks for MonitorSecretHooks {
 }
 
 // ============================================================================
-// ProbeHooks
-// ============================================================================
-
-/// `Probe` hooks (`ProbeService.onBeforeCreate`): defaults `key` to a fresh UUID
-/// and `probeVersion` to `"1.0.0"` when omitted.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ProbeHooks;
-
-#[async_trait]
-impl ModelHooks for ProbeHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("key")) {
-            create_by
-                .data
-                .insert("key".to_string(), Value::String(Uuid::new_v4().to_string()));
-        }
-        if is_missing_str(create_by.data.get("probeVersion")) {
-            create_by.data.insert(
-                "probeVersion".to_string(),
-                Value::String("1.0.0".to_string()),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-// ============================================================================
 // TelemetryIngestionKeyHooks
 // ============================================================================
 

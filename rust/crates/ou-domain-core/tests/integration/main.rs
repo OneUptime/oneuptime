@@ -63,6 +63,7 @@ mod probe_valkey;
 mod product_feedback_pg;
 mod projects_users_archivable_pg;
 mod r3_t2_hooks_settings_pg;
+mod r3_t2_model_hooks_pg;
 mod r3_t2_network_ai_pg;
 mod reauthentication_cache;
 mod retired_cloud_metrics_pg_ch;

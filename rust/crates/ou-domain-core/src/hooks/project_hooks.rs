@@ -674,12 +674,25 @@ impl ModelHooks for ProjectHooks {
             .iter()
             .any(|column| data.contains_key(*column));
         let usage_metrics_changed = data.contains_key("publishTelemetryUsageMetrics");
+        let incoming_secret_policy_changed = data.contains_key("requireIncomingRequestSecret");
         for id in updated_ids {
             let project_id = id.to_string();
             if budgets_changed {
                 ou_telemetry::forget_project_budgets(&project_id);
             } else if usage_metrics_changed {
                 ou_telemetry::forget_project_attribution(&project_id);
+            }
+            if incoming_secret_policy_changed {
+                if let Some(cache) = self.cache.as_ref() {
+                    let key = ou_model_hooks::wave4_defaults_and_checks::incoming_request_secret_policy_cache_key(&project_id);
+                    if let Err(err) = cache.delete(&key).await {
+                        warn!(
+                            project_id = %project_id,
+                            error = %err,
+                            "failed to evict incoming-request-secret-policy-v3 cache on Project update"
+                        );
+                    }
+                }
             }
         }
 
