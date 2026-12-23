@@ -64,12 +64,17 @@ impl ModelHooks for RecordHooks {
                 .as_ref()
                 .is_some_and(|lists| lists.contains_key("labels"));
         let reminders_written = update_by.data.contains_key("enableReminders");
+        let analytics_written = is_analytics_update_written(self.record, &update_by.data);
+        let root_cause_written =
+            self.record == Record::Incident && update_by.data.contains_key("rootCause");
         let needs_snapshot = told.is_some()
             || is_told_alone(&update_by.data)
             || is_postmortem_written
             || sev_written
             || labels_written
             || reminders_written
+            || analytics_written
+            || root_cause_written
             || !scope_changes.is_empty()
             || update_by.data.contains_key("title")
             || update_by.data.contains_key("description")
@@ -85,6 +90,9 @@ impl ModelHooks for RecordHooks {
             }
             if reminders_written {
                 select.insert("enableReminders".to_string(), json!(true));
+            }
+            if root_cause_written {
+                select.insert("rootCause".to_string(), json!(true));
             }
             if update_by.data.contains_key("postmortemNote") {
                 select.insert("postmortemNote".to_string(), json!(true));
@@ -236,6 +244,8 @@ impl ModelHooks for RecordHooks {
             &moved_state_ids,
         )
         .await;
+        self.emit_post_update_analytics(ctx, &on_update.update_by, &before, updated_ids)
+            .await;
         Ok(())
     }
 
@@ -652,11 +662,137 @@ impl ModelHooks for RecordHooks {
             cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;
         }
 
+        // 3. Tombstone ClickHouse analytics & measurement points for deleted records (`A4-T2-04`).
+        if let Some(ref carry) = carried {
+            let mut by_project: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+            for row in &carry.rows {
+                let rec_id_str = id_of(row, "_id");
+                if !deleted_set.contains(&rec_id_str.to_lowercase()) {
+                    continue;
+                }
+                if let (Ok(proj_uuid), Ok(rec_uuid)) = (
+                    Uuid::parse_str(&id_of(row, "projectId")),
+                    Uuid::parse_str(&rec_id_str),
+                ) {
+                    by_project.entry(proj_uuid).or_default().push(rec_uuid);
+                }
+            }
+            let measured_kind = match self.record {
+                Record::Incident => MeasuredRecordKind::Incident,
+                Record::Alert => MeasuredRecordKind::Alert,
+            };
+            for (proj_uuid, rec_ids) in by_project {
+                self.analytics
+                    .tombstone_deleted_records(measured_kind, proj_uuid, &rec_ids)
+                    .await;
+            }
+        }
+
         Ok(())
     }
 }
 
 impl RecordHooks {
+    async fn emit_post_update_analytics(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &UpdateBy,
+        before: &[PgRow],
+        updated_ids: &[Uuid],
+    ) {
+        let data = &update_by.data;
+        let sev_keys = severity_keys_for(self.record);
+        let sev_written = self.record == Record::Incident && is_present(data, &sev_keys);
+        let anchor_written = is_analytics_update_written(self.record, data);
+        let root_cause_written = self.record == Record::Incident && data.contains_key("rootCause");
+        let postmortem_posted_at = if self.record == Record::Incident {
+            data.get("postmortemPostedAt").and_then(moment_of)
+        } else {
+            None
+        };
+        if !anchor_written && !sev_written && !root_cause_written && postmortem_posted_at.is_none()
+        {
+            return;
+        }
+        let measured_kind = match self.record {
+            Record::Incident => MeasuredRecordKind::Incident,
+            Record::Alert => MeasuredRecordKind::Alert,
+        };
+        let mut refresh_by_project: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for &rec_id in updated_ids {
+            let rec_id_str = rec_id.to_string();
+            let before_row = before
+                .iter()
+                .find(|row| id_of(row, "_id").eq_ignore_ascii_case(&rec_id_str));
+            let Some(proj_uuid) = before_row
+                .map(|row| id_of(row, "projectId"))
+                .filter(|pid| !pid.is_empty())
+                .or_else(|| update_by.props.tenant_id.clone())
+                .and_then(|s| Uuid::parse_str(&s).ok())
+            else {
+                continue;
+            };
+            if anchor_written {
+                refresh_by_project
+                    .entry(proj_uuid)
+                    .or_default()
+                    .push(rec_id);
+            }
+            if sev_written {
+                if let Some(after_sev_str) = read_consistent(data, &sev_keys, "Severity")
+                    .ok()
+                    .flatten()
+                {
+                    let changed = before_row.is_none_or(|row| {
+                        !id_of(row, sev_keys[0]).eq_ignore_ascii_case(&after_sev_str)
+                    });
+                    if changed {
+                        if let Ok(sev_uuid) = Uuid::parse_str(&after_sev_str) {
+                            self.analytics
+                                .record_incident_severity_change(proj_uuid, rec_id, sev_uuid)
+                                .await;
+                        }
+                    }
+                }
+            }
+            if root_cause_written {
+                let after_rc = data
+                    .get("rootCause")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let before_rc = before_row
+                    .and_then(|row| row.get("rootCause"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !after_rc.is_empty() && before_rc.is_empty() {
+                    self.analytics
+                        .record_incident_milestone_metric(
+                            proj_uuid,
+                            rec_id,
+                            IncidentAnalyticsMilestone::RootCausePosted,
+                        )
+                        .await;
+                }
+            }
+            if let Some(posted_at) = postmortem_posted_at {
+                self.analytics
+                    .record_incident_milestone_metric(
+                        proj_uuid,
+                        rec_id,
+                        IncidentAnalyticsMilestone::PostmortemPosted { posted_at },
+                    )
+                    .await;
+            }
+        }
+        for (proj_uuid, rec_ids) in refresh_by_project {
+            self.analytics
+                .refresh_measurements_and_metrics(ctx.service, measured_kind, proj_uuid, &rec_ids)
+                .await;
+        }
+    }
+
     async fn apply_post_update_rules_and_reminders(
         &self,
         ctx: HookContext<'_>,
@@ -1171,6 +1307,21 @@ fn severity_keys_for(record: Record) -> [&'static str; 2] {
     match record {
         Record::Incident => ["incidentSeverityId", "incidentSeverity"],
         Record::Alert => ["alertSeverityId", "alertSeverity"],
+    }
+}
+
+fn is_analytics_update_written(record: Record, data: &PgRow) -> bool {
+    match record {
+        Record::Incident => {
+            data.contains_key("impactStartedAt")
+                || data.contains_key("declaredAt")
+                || data.contains_key("postmortemPostedAt")
+        }
+        Record::Alert => {
+            data.contains_key("createdAt")
+                || data.contains_key("monitorId")
+                || data.contains_key("monitor")
+        }
     }
 }
 

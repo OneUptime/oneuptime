@@ -20,6 +20,7 @@ use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
     columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle,
     moved_together, object, project_of, refuse, request_network_site_rollups, IncidentsHookDeps,
+    MeasuredRecordKind, MeasurementAndAnalyticsSink,
 };
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::{give_monitors_back, LetGo};
@@ -124,6 +125,7 @@ pub(super) fn register(
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            analytics: Arc::clone(&deps.measurement_and_analytics_sink),
         }),
     )?;
 

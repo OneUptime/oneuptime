@@ -7,6 +7,7 @@
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`. Each domain keeps
 //! its hooks in its own module.
 
+mod analytics;
 mod calendar_feeds;
 mod episode_roles;
 mod escalation_rule_entries;
@@ -31,6 +32,10 @@ mod state_on_update;
 pub(crate) mod user_overrides;
 mod video_calls;
 
+pub use analytics::{
+    IncidentAnalyticsMilestone, MeasuredRecordKind, MeasurementAndAnalyticsSink,
+    NoopMeasurementAndAnalyticsSink,
+};
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub use episode_roles::{
     ALREADY_HOLDS_EPISODE_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
@@ -134,7 +139,7 @@ pub type PostmortemMarkdownReader = Arc<
 const LIMIT_PER_PROJECT: u32 = 10_000;
 
 /// What these hooks need beside the service each write runs through.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct IncidentsHookDeps {
     /// Whether this server bills its projects (`BILLING_ENABLED`, Node's `IsBillingEnabled`):
@@ -172,6 +177,15 @@ pub struct IncidentsHookDeps {
     /// Shared cache (Valkey) where failed initial on-call run feed entries are remembered for
     /// worker retry (`OnCallRunStartedFeedPending`, `#15932`).
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Live measurement recomputation & ClickHouse built-in analytics sink (`A4-T2-04`).
+    /// Defaults to [`NoopMeasurementAndAnalyticsSink`].
+    pub measurement_and_analytics_sink: Arc<dyn MeasurementAndAnalyticsSink>,
+}
+
+impl Default for IncidentsHookDeps {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl fmt::Debug for IncidentsHookDeps {
@@ -204,6 +218,7 @@ impl IncidentsHookDeps {
             project_llm: ou_ai::ProjectLlmRelay::new(),
             call_transcripts: CallTranscriptsRelay::default(),
             cache: None,
+            measurement_and_analytics_sink: Arc::new(NoopMeasurementAndAnalyticsSink),
         }
     }
 
@@ -297,6 +312,17 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.cache = Some(cache);
+        self
+    }
+
+    /// These deps, emitting live measurement recomputation and ClickHouse analytics metric
+    /// updates through `sink` (`A4-T2-04`).
+    #[must_use]
+    pub fn with_measurement_and_analytics_sink(
+        mut self,
+        sink: Arc<dyn MeasurementAndAnalyticsSink>,
+    ) -> Self {
+        self.measurement_and_analytics_sink = sink;
         self
     }
 }

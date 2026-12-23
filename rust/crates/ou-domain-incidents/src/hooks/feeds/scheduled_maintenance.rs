@@ -16,6 +16,7 @@ pub(super) struct ScheduledMaintenanceLifecycleHooks {
     pub(super) postgres: Option<PgPool>,
     pub(super) feeds: RecordFeeds,
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) analytics: Arc<dyn MeasurementAndAnalyticsSink>,
 }
 
 #[derive(Debug)]
@@ -228,6 +229,10 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
+        let anchor_timestamp_changed = on_update.update_by.data.contains_key("startsAt")
+            || on_update.update_by.data.contains_key("endsAt");
+        let mut anchor_by_project: std::collections::HashMap<Uuid, Vec<Uuid>> =
+            std::collections::HashMap::new();
         let mut invalidated_projects: Vec<String> = Vec::new();
         let now = Utc::now();
         for row in snapshot.rows {
@@ -240,6 +245,16 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 continue;
             }
             invalidated_projects.push(project_id.clone());
+            if anchor_timestamp_changed {
+                if let (Ok(proj_uuid), Ok(ev_uuid)) =
+                    (Uuid::parse_str(&project_id), Uuid::parse_str(&id))
+                {
+                    anchor_by_project
+                        .entry(proj_uuid)
+                        .or_default()
+                        .push(ev_uuid);
+                }
+            }
             if !changed_fields.is_empty() {
                 let summary = format!(
                     "Scheduled maintenance {} updated.",
@@ -295,6 +310,16 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         }
         invalidate_maintenance_suppression_projects(self.cache.as_ref(), &invalidated_projects)
             .await;
+        for (proj_uuid, ev_ids) in anchor_by_project {
+            self.analytics
+                .refresh_measurements_and_metrics(
+                    ctx.service,
+                    MeasuredRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    &ev_ids,
+                )
+                .await;
+        }
         Ok(())
     }
 
@@ -346,11 +371,21 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .map(|id| id.to_string().to_ascii_lowercase())
             .collect();
         let mut invalidated_projects: Vec<String> = Vec::new();
+        let mut tombstones_by_project: std::collections::HashMap<Uuid, Vec<Uuid>> =
+            std::collections::HashMap::new();
         for (event_id, project_id, monitor_ids, site_ids) in carried.events {
             if !deleted_set.contains(&event_id.to_ascii_lowercase()) {
                 continue;
             }
             invalidated_projects.push(project_id.clone());
+            if let (Ok(proj_uuid), Ok(ev_uuid)) =
+                (Uuid::parse_str(&project_id), Uuid::parse_str(&event_id))
+            {
+                tombstones_by_project
+                    .entry(proj_uuid)
+                    .or_default()
+                    .push(ev_uuid);
+            }
             if !monitor_ids.is_empty() {
                 if let Err(err) = release_monitors_for_deleted_maintenance(
                     ctx,
@@ -378,6 +413,15 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         }
         invalidate_maintenance_suppression_projects(self.cache.as_ref(), &invalidated_projects)
             .await;
+        for (proj_uuid, ev_ids) in tombstones_by_project {
+            self.analytics
+                .tombstone_deleted_records(
+                    MeasuredRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    &ev_ids,
+                )
+                .await;
+        }
         Ok(())
     }
 }

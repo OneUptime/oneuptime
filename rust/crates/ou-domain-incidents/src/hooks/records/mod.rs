@@ -38,7 +38,8 @@ use super::state_on_update::{
 use super::{
     columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_project_member,
     is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read, refuse,
-    request_network_site_rollups_for_event, table, IncidentsHookDeps,
+    request_network_site_rollups_for_event, table, IncidentAnalyticsMilestone, IncidentsHookDeps,
+    MeasuredRecordKind, MeasurementAndAnalyticsSink,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
@@ -181,6 +182,7 @@ pub(super) fn register(
             project_llm: deps.project_llm.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            analytics: Arc::clone(&deps.measurement_and_analytics_sink),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -191,6 +193,7 @@ pub(super) fn register(
                 project_llm: deps.project_llm.clone(),
                 feeds: deps.feeds(),
                 cache: deps.cache.clone(),
+                analytics: Arc::clone(&deps.measurement_and_analytics_sink),
             }),
         )?;
     }
@@ -218,6 +221,7 @@ pub(super) fn register(
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            analytics: Arc::clone(&deps.measurement_and_analytics_sink),
         }),
     )?;
     Ok(())
@@ -801,6 +805,8 @@ pub(super) struct RecordHooks {
     feeds: RecordFeeds,
     /// Shared cache for remembering failed initial on-call run feed entries.
     cache: Option<Arc<dyn CacheBackend>>,
+    /// Live measurement recomputation & ClickHouse analytics sink (`A4-T2-04`).
+    analytics: Arc<dyn MeasurementAndAnalyticsSink>,
 }
 
 /// Counts an incident or an alert just created, which notifies people, for whoever runs OneUptime
