@@ -180,6 +180,8 @@ impl fmt::Debug for PgEnterpriseLicense {
 /// One row from `"EnterpriseLicenseInstance"`.
 #[derive(Debug, Clone)]
 pub struct PgLicenseInstance {
+    /// Row `_id`.
+    pub id: Uuid,
     /// `"instanceId"`.
     pub instance_id: String,
     /// `"createdAt"`.
@@ -228,8 +230,8 @@ pub struct UpsertLicenseInstance<'a> {
     pub user_email_hashes: Option<&'a [String]>,
     /// Optional master admin emails (None on validate).
     pub master_admin_emails: Option<&'a [String]>,
-    /// Timestamp of this report/validation.
-    pub now: DateTime<Utc>,
+    /// Timestamp when usage was reported (`None` on `/validate`, `Some(now)` on `/report-user-count`).
+    pub last_reported_at: Option<DateTime<Utc>>,
 }
 
 /// Sync fields written to self-hosted `"GlobalConfig"` after reporting usage.
@@ -406,6 +408,7 @@ type EnterpriseLicenseRow = (
 );
 
 type LicenseInstanceRow = (
+    Uuid,
     String,
     Option<DateTime<Utc>>,
     Option<i32>,
@@ -974,7 +977,7 @@ impl PgLicenseStore {
         license_id: Uuid,
     ) -> Result<Vec<PgLicenseInstance>, sqlx::Error> {
         let rows: Vec<LicenseInstanceRow> = sqlx::query_as(
-            r#"SELECT "instanceId", "createdAt", "userCount", "userEmailHashes",
+            r#"SELECT _id, "instanceId", "createdAt", "userCount", "userEmailHashes",
                       "masterAdminEmails", "lastReportedAt", host, "oneuptimeVersion"
                FROM "EnterpriseLicenseInstance"
                WHERE "enterpriseLicenseId" = $1 AND "deletedAt" IS NULL
@@ -988,6 +991,7 @@ impl PgLicenseStore {
             .into_iter()
             .map(
                 |(
+                    id,
                     instance_id,
                     created_at,
                     user_count,
@@ -1006,6 +1010,7 @@ impl PgLicenseStore {
                         .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
                         .unwrap_or_default();
                     PgLicenseInstance {
+                        id,
                         instance_id,
                         created_at,
                         user_count: user_count.and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
@@ -1053,7 +1058,7 @@ impl PgLicenseStore {
                        "userCount" = COALESCE($4, "userCount"),
                        "userEmailHashes" = COALESCE($5, "userEmailHashes"),
                        "masterAdminEmails" = COALESCE($6, "masterAdminEmails"),
-                       "lastReportedAt" = $7,
+                       "lastReportedAt" = COALESCE($7, "lastReportedAt"),
                        "updatedAt" = NOW()
                    WHERE _id = $1"#,
             )
@@ -1063,7 +1068,7 @@ impl PgLicenseStore {
             .bind(user_count_i32)
             .bind(hashes_json)
             .bind(admins_json)
-            .bind(input.now)
+            .bind(input.last_reported_at)
             .execute(&self.pool)
             .await?;
             return Ok(Ok(()));
@@ -1094,7 +1099,7 @@ impl PgLicenseStore {
         .bind(input.host)
         .bind(user_count_i32)
         .bind(hashes_json)
-        .bind(input.now)
+        .bind(input.last_reported_at)
         .bind(admins_json)
         .bind(input.version)
         .execute(&self.pool)
@@ -1645,6 +1650,7 @@ mod tests {
         );
 
         let inst = PgLicenseInstance {
+            id: Uuid::new_v4(),
             instance_id: "inst-1".to_string(),
             created_at: Some(now - ChronoDuration::days(1)),
             user_count: 5,
@@ -1707,7 +1713,10 @@ mod tests {
 
         // Contract check: Admin Dashboard active-usage (EnterpriseLicenseUsageSnapshot).
         let active = build_active_usage_payload(&rec, std::slice::from_ref(&inst), now);
-        assert_eq!(active["activeInstanceIds"], serde_json::json!(["inst-1"]));
+        assert_eq!(
+            active["activeInstanceIds"],
+            serde_json::json!([inst.id.to_string()])
+        );
         assert_eq!(
             active["masterAdminEmails"],
             serde_json::json!(["admin@acme.com"])

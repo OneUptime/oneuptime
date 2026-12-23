@@ -290,7 +290,7 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
             user_count: Some(2),
             user_email_hashes: Some(&hashes_vec),
             master_admin_emails: Some(&admins_vec),
-            now,
+            last_reported_at: Some(now),
         })
         .await?;
     assert!(res.is_ok());
@@ -304,7 +304,7 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
             user_count: Some(3),
             user_email_hashes: Some(&hashes_vec),
             master_admin_emails: Some(&admins_vec),
-            now,
+            last_reported_at: Some(now),
         })
         .await?;
     assert!(res2.is_ok());
@@ -329,7 +329,7 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
                 user_count: Some(1),
                 user_email_hashes: None,
                 master_admin_emails: None,
-                now,
+                last_reported_at: Some(now),
             })
             .await?
             .is_ok());
@@ -344,7 +344,7 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
             user_count: Some(1),
             user_email_hashes: None,
             master_admin_emails: None,
-            now,
+            last_reported_at: Some(now),
         })
         .await?
         .is_err());
@@ -1568,7 +1568,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
                 user_count: Some(1),
                 user_email_hashes: None,
                 master_admin_emails: None,
-                now,
+                last_reported_at: Some(now),
             })
             .await?
             .is_ok());
@@ -2574,7 +2574,7 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
             user_count: Some(2),
             user_email_hashes: None,
             master_admin_emails: Some(&inst_admins),
-            now,
+            last_reported_at: Some(now),
         })
         .await?;
     sqlx::query(
@@ -3123,5 +3123,130 @@ async fn a4_t5_08_portal_links_denied_when_all_contacts_removed() -> TestResult 
     )
     .await?;
     assert_eq!(st, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t5_09_active_instance_ids_return_row_id_and_validate_preserves_legacy_count(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, _kid, ring) = make_keypair_and_ring()?;
+    let now = Utc::now();
+    let lic_id = insert_license(
+        &pool,
+        "legacy-preserve-key",
+        "LegacyCo",
+        now + ChronoDuration::days(30),
+        Some(100),
+    )
+    .await?;
+    let store = Arc::new(PgLicenseStore::new(pool.clone()));
+    let provider = Arc::new(LicenseProvider::new(store.clone(), ring));
+    let limiter = Arc::new(LicenseServerRateLimiter::new(
+        Arc::new(LocalCacheBackend::new(64)),
+        60,
+    ));
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let server_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: store.clone(),
+            provider,
+            signing_key: Some(Arc::new(kp)),
+            rate_limiter: limiter,
+        }),
+        ids.auth(),
+    );
+
+    // Seed a recent legacy (pre-instanceId) user count of 9.
+    store.record_legacy_user_count(lic_id, 9, now).await?;
+    let _ = store.reconcile_license_usage(lic_id, now).await?;
+
+    // 1. A modern instance activates via /validate (has not reported user count yet):
+    //    must NOT stamp lastReportedAt, and must preserve legacy currentUserCount = 9!
+    let inst_uuid = Uuid::new_v4().to_string();
+    let (st, val_body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/validate",
+        &[],
+        Some(json!({
+            "licenseKey": "legacy-preserve-key",
+            "instanceId": inst_uuid,
+            "host": "new-node.legacy.test",
+            "version": "18.8.0",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        val_body["currentUserCount"],
+        json!(9),
+        "/validate must not drop legacy effective user count to 0"
+    );
+    let instances = store.list_instances(lic_id).await?;
+    assert_eq!(instances.len(), 1);
+    assert!(
+        instances[0].last_reported_at.is_none(),
+        "/validate must leave lastReportedAt NULL on insert"
+    );
+    let row_id = instances[0].id;
+    assert_ne!(row_id.to_string(), inst_uuid);
+
+    // 2. When the instance actually reports usage via /report-user-count, lastReportedAt IS stamped.
+    let (st, rep_body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/report-user-count",
+        &[],
+        Some(json!({
+            "licenseKey": "legacy-preserve-key",
+            "instanceId": inst_uuid,
+            "userCount": 4,
+            "userEmailHashes": ["h1", "h2", "h3", "h4"],
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rep_body["currentUserCount"], json!(4));
+    let reported_ts = store.list_instances(lic_id).await?[0]
+        .last_reported_at
+        .ok_or("expected lastReportedAt after /report-user-count")?;
+
+    // 3. Re-validating the same instance does NOT overwrite its lastReportedAt timestamp.
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/validate",
+        &[],
+        Some(json!({
+            "licenseKey": "legacy-preserve-key",
+            "instanceId": inst_uuid,
+            "host": "renamed-node.legacy.test",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let after_revalidate = store.list_instances(lic_id).await?;
+    assert_eq!(after_revalidate[0].last_reported_at, Some(reported_ts));
+    assert_eq!(
+        after_revalidate[0].host.as_deref(),
+        Some("renamed-node.legacy.test")
+    );
+
+    // 4. GET /active-usage returns the row `_id` (not `instanceId`) in `activeInstanceIds`.
+    let (st, active) = send(
+        &server_app,
+        "GET",
+        &format!("/enterprise-license/{lic_id}/active-usage"),
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(active["activeInstanceIds"], json!([row_id.to_string()]));
     Ok(())
 }

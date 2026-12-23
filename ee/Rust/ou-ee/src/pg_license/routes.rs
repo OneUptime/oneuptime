@@ -502,7 +502,7 @@ pub(super) fn build_active_usage_payload(
         .iter()
         .zip(usage_records.iter())
         .filter(|(_, u)| is_instance_counted_towards_usage(u, now))
-        .map(|(inst, _)| inst.instance_id.clone())
+        .map(|(inst, _)| inst.id.to_string())
         .collect();
     let mut admin_set = BTreeSet::new();
     for inst in instances {
@@ -671,7 +671,7 @@ async fn pg_validate_license_key(
             user_count: None,
             user_email_hashes: None,
             master_admin_emails: None,
-            now,
+            last_reported_at: None,
         };
         if let Err(msg) = state
             .store
@@ -803,7 +803,7 @@ async fn pg_report_license_user_count(
             user_count: Some(body.user_count),
             user_email_hashes: Some(&body.user_email_hashes),
             master_admin_emails: Some(&body.master_admin_emails),
-            now,
+            last_reported_at: Some(now),
         };
         if let Err(msg) = state
             .store
