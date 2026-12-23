@@ -115,12 +115,10 @@ async fn every_monitor_of_a_bulk_change_says_it_again() -> TestResult {
 
     // Each time one says something else is an update of that monitor, which its open pages and
     // its workflows hear of: off and on again, off, on again and taken off, and taken off.
-    let events = world.audit.events();
+    let updates = world.audit.updates();
     let times_told = monitors.iter().map(|monitor| {
-        let told = events.iter().filter(|event| {
-            event.table_name == "Monitor"
-                && event.operation == "update"
-                && event.record_id == monitor.to_string()
+        let told = updates.iter().filter(|update| {
+            update.event.table_name == "Monitor" && update.event.record_id == monitor.to_string()
         });
         told.count()
     });

@@ -1671,10 +1671,12 @@ async fn reset_api_key_enforces_pg_service_gates_audit_and_immediate_cache_inval
     );
 
     assert!(
-        audit.events().iter().any(|ev| ev.table_name == "ApiKey"
-            && ev.operation == "update"
-            && ev.record_id == growth_key_id.to_string()
-            && ev.user_id.as_deref() == Some(owner_id.to_string().as_str())),
+        audit
+            .updates()
+            .iter()
+            .any(|update| update.event.table_name == "ApiKey"
+                && update.event.record_id == growth_key_id.to_string()
+                && update.event.user_id.as_deref() == Some(owner_id.to_string().as_str())),
         "expected AuditLog update event for reset API key"
     );
 
