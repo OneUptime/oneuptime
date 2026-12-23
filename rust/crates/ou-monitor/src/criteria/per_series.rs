@@ -20,7 +20,9 @@ mod series_gone;
 use device_parts::parts_of_device;
 use grouped::judge_step_grouped_check;
 use series_gone::NO_SERIES_MET_IT;
-pub(crate) use series_gone::{counts_missing_series_as_zero, RESOURCE_STILL_REPORTS};
+pub(crate) use series_gone::{
+    counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES,
+};
 
 /// How many disks one criteria is judged on at most, and how many ports, how many optics and how
 /// many rows of each table: every kind is counted on its own, so a switch with more ports than

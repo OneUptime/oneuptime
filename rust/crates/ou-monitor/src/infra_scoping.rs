@@ -4,10 +4,9 @@
 
 use crate::criteria::stored_id;
 use crate::criteria_types::monitor_type;
-use crate::grouping::compute_series_fingerprint;
 use crate::metric_eval::convert_metric_unit;
 use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_ch::{AggregationInterval, ClickHouseClient};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -33,8 +32,6 @@ pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNul
 const KEPT_UNTIL_SQL: &str = "toUnixTimestamp(max(retentionDate)) AS keptUntil";
 /// Maximum finished pod UIDs excluded for Kubernetes request metrics.
 const MAX_FINISHED_POD_UIDS: usize = 5_000;
-/// Maximum absent hosts / fleet entities / IoT devices injected per check.
-const MAX_ABSENT_SERIES: usize = 500;
 /// Effective ClickHouse WHERE clauses and metadata resolved for a metric-backed monitor step.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedInfraScope {
@@ -48,14 +45,17 @@ pub struct ResolvedInfraScope {
     pub is_openstack: bool,
     /// Optional Storage Array system type (`pure-flasharray`, `powermax`, etc.).
     pub storage_system: Option<String>,
-    /// Fleet-level group-by key if monitor is unscoped (for absence series injection).
+    /// What the monitor watches all of, when it names no single one.
     pub absence_kind: Option<AbsenceKind>,
 }
 
-/// Which absence series generator applies to this monitor when unscoped or fleet-scoped.
+/// A kind of resource that a monitor can watch all of: one that goes silent among them is told
+/// from what is missing (`crate::silent_series`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbsenceKind {
     Host,
+    /// A database whose collector sends its metrics.
+    Database,
     KubernetesCluster,
     DockerHost,
     PodmanHost,
@@ -66,7 +66,9 @@ pub enum AbsenceKind {
     XcpNgPool,
     CephCluster,
     StorageArray,
-    IoTDevice { fleet_identifier: String },
+    IoTDevice {
+        fleet_identifier: String,
+    },
 }
 
 /// ClickHouse quote helper (`ou_db_ch::quote_clickhouse_string`).
@@ -1274,172 +1276,6 @@ pub fn convert_value_for_legend(
         (Some(from), Some(to)) => convert_metric_unit(value, Some(from), Some(to)),
         _ => value,
     }
-}
-
-/// Injects absent series (empty `aggregatedResults`) into `series_breakdown` for
-/// expected resources in PG that emitted no metrics during the window
-/// (`HostAbsenceSeries.ts`, `IoTDeviceAbsenceSeries.ts`, fleet-level absence).
-pub async fn load_absent_series_labels(
-    pool: &PgPool,
-    project_id: Uuid,
-    absence_kind: &AbsenceKind,
-    group_by: &[String],
-    now: DateTime<Utc>,
-) -> Vec<(String, Map<String, Value>)> {
-    if group_by.len() != 1 {
-        return Vec::new();
-    }
-    let key = group_by[0].as_str();
-    let seen_cutoff = now - ChronoDuration::hours(24);
-
-    let (expected_values, target_key): (Vec<String>, &str) = match absence_kind {
-        AbsenceKind::Host
-            if matches!(
-                key,
-                "resource.host.name" | "host.name" | "oneuptime.host.name"
-            ) =>
-        {
-            let vals: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "hostIdentifier" FROM "Host"
-                   WHERE "projectId" = $1
-                     AND "deletedAt" IS NULL
-                     AND COALESCE("isArchived", false) = false
-                     AND "lastSeenAt" >= $2
-                     AND "hostIdentifier" IS NOT NULL
-                   ORDER BY "hostIdentifier" ASC
-                   LIMIT $3"#,
-            )
-            .bind(project_id)
-            .bind(seen_cutoff)
-            .bind(MAX_ABSENT_SERIES as i64)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            (vals, key)
-        }
-        AbsenceKind::IoTDevice { fleet_identifier }
-            if matches!(key, "device.id" | "resource.device.id") =>
-        {
-            // IoTDeviceAbsenceSeries: active non-deleted credentials for the fleet, NO 24h aging!
-            let vals: Vec<String> = sqlx::query_scalar(
-                r#"SELECT c."externalId"
-                   FROM "IoTDeviceCredential" c
-                   INNER JOIN "IoTFleet" f ON f."_id" = c."iotFleetId"
-                   WHERE c."projectId" = $1
-                     AND c."deletedAt" IS NULL
-                     AND COALESCE(c."isEnabled", true) = true
-                     AND f."deletedAt" IS NULL
-                     AND LOWER(f."name") = LOWER($2)
-                     AND c."externalId" IS NOT NULL
-                   ORDER BY c."externalId" ASC
-                   LIMIT $3"#,
-            )
-            .bind(project_id)
-            .bind(fleet_identifier)
-            .bind(MAX_ABSENT_SERIES as i64)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            (vals, key)
-        }
-        AbsenceKind::KubernetesCluster if key == "resource.k8s.cluster.name" => (
-            query_fleet_ids(pool, project_id, "KubernetesCluster", "clusterIdentifier").await,
-            key,
-        ),
-        AbsenceKind::DockerHost
-            if matches!(
-                key,
-                "oneuptime.docker.host.name"
-                    | "resource.oneuptime.docker.host.name"
-                    | "resource.host.name"
-                    | "host.name"
-            ) =>
-        {
-            (
-                query_fleet_ids(pool, project_id, "DockerHost", "hostIdentifier").await,
-                key,
-            )
-        }
-        AbsenceKind::PodmanHost
-            if matches!(
-                key,
-                "oneuptime.podman.host.name"
-                    | "resource.oneuptime.podman.host.name"
-                    | "resource.host.name"
-                    | "host.name"
-            ) =>
-        {
-            (
-                query_fleet_ids(pool, project_id, "PodmanHost", "hostIdentifier").await,
-                key,
-            )
-        }
-        AbsenceKind::DockerSwarmCluster if key == "resource.docker.swarm.cluster.name" => (
-            query_fleet_ids(pool, project_id, "DockerSwarmCluster", "name").await,
-            key,
-        ),
-        AbsenceKind::ProxmoxCluster if key == "resource.proxmox.cluster.name" => (
-            query_fleet_ids(pool, project_id, "ProxmoxCluster", "name").await,
-            key,
-        ),
-        AbsenceKind::OpenStackCloud if key == "resource.openstack.cloud.name" => (
-            query_fleet_ids(pool, project_id, "OpenStackCloud", "name").await,
-            key,
-        ),
-        AbsenceKind::VmwareVCenter if key == "resource.vmware.vcenter.name" => (
-            query_fleet_ids(pool, project_id, "VMwareVCenter", "name").await,
-            key,
-        ),
-        AbsenceKind::XcpNgPool if key == "resource.xcp_ng.pool.id" => (
-            query_fleet_ids(pool, project_id, "XcpNgPool", "poolIdentifier").await,
-            key,
-        ),
-        AbsenceKind::CephCluster if key == "resource.ceph.cluster.name" => (
-            query_fleet_ids(pool, project_id, "CephCluster", "name").await,
-            key,
-        ),
-        AbsenceKind::StorageArray if key == "resource.storage.array.name" => (
-            query_fleet_ids(pool, project_id, "StorageArray", "name").await,
-            key,
-        ),
-        _ => return Vec::new(),
-    };
-
-    let mut out = Vec::new();
-    for val in expected_values {
-        let trimmed = val.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut labels = Map::new();
-        labels.insert(target_key.to_string(), Value::String(trimmed.to_string()));
-        let fp = compute_series_fingerprint(&labels);
-        out.push((fp, labels));
-    }
-    out
-}
-
-async fn query_fleet_ids(
-    pool: &PgPool,
-    project_id: Uuid,
-    table: &'static str,
-    col: &'static str,
-) -> Vec<String> {
-    let sql = format!(
-        r#"SELECT "{col}" FROM "{table}"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND COALESCE("isArchived", false) = false
-             AND "{col}" IS NOT NULL
-           ORDER BY "{col}" ASC
-           LIMIT $2"#
-    );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(MAX_ABSENT_SERIES as i64)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
 }
 
 /// Allowed `SecurityWatchlistField` column names on `SecurityEventItemV1`.
