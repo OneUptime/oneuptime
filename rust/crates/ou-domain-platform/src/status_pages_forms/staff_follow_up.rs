@@ -199,6 +199,7 @@ struct StaffSubmissionMeta {
     submitter_name: Option<String>,
     submitter_email: Option<String>,
     title: Option<String>,
+    status_page_id: Option<String>,
     followers: Vec<FormFollowerRecord>,
 }
 
@@ -218,11 +219,12 @@ async fn load_staff_submission_meta(
         })
     {
         let mut submitter_name = None;
-        let mut title = None;
+        let mut title = detail.title.clone();
+        let mut status_page_id = detail.status_page_id.clone();
         if let (Some(pool), Some(sub_uuid)) = (state.store.pg_pool(), id_of(&detail.submission_id))
         {
             if let Ok(Some(row)) = sqlx::query(
-                r#"SELECT "submitterName", "title" FROM "FormSubmission" WHERE "_id" = $1"#,
+                r#"SELECT "submitterName", "title", "statusPageId" FROM "FormSubmission" WHERE "_id" = $1"#,
             )
             .bind(sub_uuid)
             .fetch_optional(pool)
@@ -234,12 +236,21 @@ async fn load_staff_submission_meta(
                     .flatten()
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
-                title = row
-                    .try_get::<Option<String>, _>("title")
-                    .ok()
-                    .flatten()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
+                if title.is_none() {
+                    title = row
+                        .try_get::<Option<String>, _>("title")
+                        .ok()
+                        .flatten()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                if status_page_id.is_none() {
+                    status_page_id = row
+                        .try_get::<Option<Uuid>, _>("statusPageId")
+                        .ok()
+                        .flatten()
+                        .map(|u| u.to_string());
+                }
             }
         }
         let submitter_email = (!rec.submitter_email.trim().is_empty())
@@ -250,6 +261,7 @@ async fn load_staff_submission_meta(
             submitter_name,
             submitter_email,
             title,
+            status_page_id,
             followers: detail.followers,
         });
     }
@@ -275,6 +287,7 @@ async fn load_staff_submission_meta(
         submitter_name: None,
         submitter_email,
         title: None,
+        status_page_id: None,
         followers,
     })
 }
@@ -529,29 +542,32 @@ pub(super) async fn staff_follow_up_reply(
 
     let meta = load_staff_submission_meta(&state, &rec).await?;
     if let Some(ref form) = form {
-        let request_title = meta
-            .title
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| (!form.title.trim().is_empty()).then_some(form.title.trim()))
-            .unwrap_or("Form submission");
+        let request_title = get_request_title(form, meta.title.as_deref(), &rec.answers);
+        let message_html = ou_markdown::render_email_markdown(message);
         for person in &meta.followers {
             let tok = person.access_token.as_deref().unwrap_or("");
-            if tok.is_empty() && !form.require_sign_in {
+            let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
+                &state,
+                form,
+                &meta.submission_id,
+                &person.id,
+                tok,
+                meta.status_page_id.as_deref(),
+            )
+            .await;
+            if tok.is_empty() && !is_sign_in_required {
                 continue;
             }
-            let request_url =
-                build_form_follow_up_url(&state.config, form, &meta.submission_id, &person.id, tok);
             let mut vars = Map::new();
-            vars.insert("formName".to_string(), json!(form.title));
+            vars.insert("formName".to_string(), json!(form.title.trim()));
             vars.insert("requestTitle".to_string(), json!(request_title));
             vars.insert("authorName".to_string(), json!(author_name));
-            vars.insert("message".to_string(), json!(escape_xml(message)));
+            vars.insert("message".to_string(), json!(message_html));
             vars.insert("fileNames".to_string(), json!(""));
             vars.insert("requestUrl".to_string(), json!(request_url));
             vars.insert(
                 "isSignInRequired".to_string(),
-                json!(if form.require_sign_in { "true" } else { "" }),
+                json!(if is_sign_in_required { "true" } else { "" }),
             );
             send_form_follow_up_email(
                 &state,
@@ -677,27 +693,24 @@ pub(super) async fn staff_follow_up_add_person(
             principal.user_name.as_deref(),
         )
         .await;
-        let request_title = meta
-            .title
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| (!form.title.trim().is_empty()).then_some(form.title.trim()))
-            .unwrap_or("Form submission");
-        let request_url = build_form_follow_up_url(
-            &state.config,
+        let request_title = get_request_title(form, meta.title.as_deref(), &rec.answers);
+        let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
+            &state,
             form,
             &meta.submission_id,
             &follower_id,
             &access_token,
-        );
+            meta.status_page_id.as_deref(),
+        )
+        .await;
         let mut vars = Map::new();
-        vars.insert("formName".to_string(), json!(form.title));
+        vars.insert("formName".to_string(), json!(form.title.trim()));
         vars.insert("requestTitle".to_string(), json!(request_title));
         vars.insert("addedBy".to_string(), json!(added_by));
         vars.insert("requestUrl".to_string(), json!(request_url));
         vars.insert(
             "isSignInRequired".to_string(),
-            json!(if form.require_sign_in { "true" } else { "" }),
+            json!(if is_sign_in_required { "true" } else { "" }),
         );
         send_form_follow_up_email(
             &state,

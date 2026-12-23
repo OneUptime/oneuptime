@@ -248,6 +248,8 @@ pub struct StatusPageSubscriberPolicy {
     /// Channel enablement flags.
     pub enable_email_subscribers: bool,
     pub enable_sms_subscribers: bool,
+    /// Project-level SMS notifications switch (`Project.enableSmsNotifications`, `A4-T3-09`).
+    pub enable_project_sms_notifications: bool,
     pub enable_slack_subscribers: bool,
     pub enable_microsoft_teams_subscribers: bool,
     pub enable_webhook_subscribers: bool,
@@ -281,6 +283,7 @@ impl Default for StatusPageSubscriberPolicy {
             default_language: None,
             enable_email_subscribers: true,
             enable_sms_subscribers: true,
+            enable_project_sms_notifications: true,
             enable_slack_subscribers: true,
             enable_microsoft_teams_subscribers: true,
             enable_webhook_subscribers: true,
@@ -721,4 +724,8 @@ pub struct FormFollowUpDetail {
     pub followers: Vec<FormFollowerRecord>,
     /// When the submission was created.
     pub created_at: DateTime<Utc>,
+    /// Stored submission title (`FormSubmission.title`), when present.
+    pub title: Option<String>,
+    /// Optional status page ID through which this submission was made (`FormSubmission.statusPageId`).
+    pub status_page_id: Option<String>,
 }
