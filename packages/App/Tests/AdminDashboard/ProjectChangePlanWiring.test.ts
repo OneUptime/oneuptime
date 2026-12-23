@@ -64,12 +64,8 @@ const projectApiSource: string = stripComments(
 );
 
 const billingProjectsSource: string = stripComments(
-  fs.readFileSync(
-    nodePath.join(
-      REPO_ROOT,
-      "rust/crates/ou-domain-core/src/billing_projects.rs",
-    ),
-    "utf8",
+  readRustModuleSource(
+    nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/billing_projects"),
   ),
 );
 

@@ -306,7 +306,6 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
               name: true,
               // See levelsUncoveredBySchedule below.
               currentUserIdOnRoster: true,
-              nextUserIdOnRoster: true,
               rosterOffHoursUntil: true,
             },
           },
@@ -583,9 +582,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             fallbackUserLabel,
           );
         const rawNextUserId: string =
-          rosterInfo?.nextUserIdOnRoster ||
-          rawNextUser?.id ||
-          normalizeSummaryId(join.onCallDutyPolicySchedule?.nextUserIdOnRoster);
+          rosterInfo?.nextUserIdOnRoster || rawNextUser?.id || "";
         const largestRotation: number | undefined = id
           ? largestRotationByScheduleId.get(id)
           : undefined;

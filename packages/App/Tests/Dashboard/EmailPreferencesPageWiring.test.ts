@@ -452,7 +452,8 @@ describe("Server-side rollup worker and page route", () => {
         "ou-workers",
         "src",
         "executors",
-        "ai_and_platform.rs",
+        "ai_and_platform",
+        "mod.rs",
       ),
       "utf8",
     );

@@ -1115,7 +1115,7 @@ describe("Ceph OSD list", () => {
      * empties the whole inventory at once).
      */
     expect(sweeps).toMatch(
-      /cleanup_connected_parent_children\(\s*&self\.deps,\s*"CephCluster",\s*"CephResource",\s*"cephClusterId",\s*"CEPH_INVENTORY_STALE_MINUTES",/,
+      /cleanup_connected_parent_children\(\s*&self\.deps,\s*&ParentChildCleanupTarget\s*\{\s*parent_table:\s*"CephCluster",\s*child_table:\s*"CephResource",\s*parent_fk_col:\s*"cephClusterId",\s*env_key:\s*"CEPH_INVENTORY_STALE_MINUTES",/,
     );
     expect(sweeps).toContain(
       "const DEFAULT_INVENTORY_STALE_MINUTES: i64 = 15;",

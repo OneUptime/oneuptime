@@ -334,12 +334,12 @@ describe("the subscriber docs on the postmortem", () => {
 
     // The feed item's own words.
     expect(english).toContain("**Postmortem Note updated**");
-    const postmortem: string = readRepoSource(
-      "rust/crates/ou-domain-incidents/src/postmortem.rs",
+    const editEntries: string = readRepoSource(
+      "rust/crates/ou-model-hooks/src/edit_entries.rs",
     );
 
-    expect(postmortem).toContain("Postmortem Note updated for");
-    expect(postmortem).toContain('event_type: "PostmortemNote"');
+    expect(editEntries).toContain("Postmortem Note updated for");
+    expect(editEntries).toContain('RecordEntry::new("PostmortemNote",');
   });
 
   /*

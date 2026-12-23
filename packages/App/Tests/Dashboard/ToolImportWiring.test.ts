@@ -711,7 +711,8 @@ describe("the page and the Rust server agree", () => {
         "ou-workers",
         "src",
         "executors",
-        "ai_and_platform.rs",
+        "ai_and_platform",
+        "mod.rs",
       ),
     );
 
