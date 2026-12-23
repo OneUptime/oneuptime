@@ -1233,18 +1233,8 @@ impl ModelHooks for PrivateUserHooks {
             sel.insert("email".to_string(), Value::Bool(true));
             let targets = ctx
                 .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&sel),
-                    None,
-                    0,
-                    LIMIT_PER_PROJECT,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows;
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+                .await?;
             let mut email_actually_changed = false;
             for target in targets {
                 let target_id = target
@@ -1293,17 +1283,17 @@ impl ModelHooks for PrivateUserHooks {
             }
             if email_actually_changed {
                 update_by
-                    .data
+                    .server_set_columns
                     .insert("resetPasswordToken".to_string(), Value::Null);
                 update_by
-                    .data
+                    .server_set_columns
                     .insert("resetPasswordExpires".to_string(), Value::Null);
                 if self.kind.has_magic_link_columns() {
                     update_by
-                        .data
+                        .server_set_columns
                         .insert("magicLinkToken".to_string(), Value::Null);
                     update_by
-                        .data
+                        .server_set_columns
                         .insert("magicLinkExpires".to_string(), Value::Null);
                 }
             }

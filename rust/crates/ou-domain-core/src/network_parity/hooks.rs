@@ -267,9 +267,11 @@ impl ModelHooks for NetworkSiteHooks {
         validate_site_type_pairing(pool, project_id, new_type_id, parent_type_id).await?;
 
         update_by
-            .data
+            .server_set_columns
             .insert("materializedPath".to_string(), json!(new_path.clone()));
-        update_by.data.insert("depth".to_string(), json!(new_depth));
+        update_by
+            .server_set_columns
+            .insert("depth".to_string(), json!(new_depth));
 
         let carry = NetworkSiteMoveCarry {
             site_id,
@@ -671,7 +673,7 @@ impl ModelHooks for NetworkDeviceHooks {
             .any(|k| update_by.data.contains_key(*k))
         {
             update_by
-                .data
+                .server_set_columns
                 .insert("nextPollAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
 

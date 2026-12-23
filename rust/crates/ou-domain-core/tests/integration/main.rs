@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-domain-core` (#15509).
 
+mod a4_w2_domain_pg;
 mod account_emails_pg;
 mod app_platforms_pg;
 mod audit_core_defaults_billing_pg;
