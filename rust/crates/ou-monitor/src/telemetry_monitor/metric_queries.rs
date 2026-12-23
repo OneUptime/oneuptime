@@ -13,8 +13,8 @@ use crate::infra_scoping::{
     ch_quote, ch_ts, compile_security_watchlist_clauses, convert_value_for_legend,
     default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
     fetch_kubernetes_finished_pod_uids, load_absent_series_labels, load_metric_catalog,
-    metric_config_for_step, names_services, non_empty_str, of_services, resolve_infra_scope,
-    string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
+    longest_bucket_ms, metric_config_for_step, names_services, non_empty_str, of_services,
+    resolve_infra_scope, string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
     DEFAULT_PROFILES_LOOKBACK_SECONDS, DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
     MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
 };
@@ -723,7 +723,7 @@ impl TelemetryMonitorEvaluator {
             .and_then(|vc| vc.get("formulaConfigs"))
             .and_then(Value::as_array);
         let zero_fill = ZeroFill::new(
-            bucket_secs.map(|secs| secs * 1_000),
+            bucket_secs.map(longest_bucket_ms),
             now.timestamp_millis(),
             counting,
         );

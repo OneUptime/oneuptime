@@ -411,10 +411,21 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         ),
         900
     );
-    assert_eq!(aggregation_bucket_seconds(3600), 60);
-    assert_eq!(aggregation_bucket_seconds(12 * 3600), 300);
-    assert_eq!(aggregation_bucket_seconds(3 * 86400), 3600);
-    assert_eq!(aggregation_bucket_seconds(30 * 86400), 86400);
+    // As wide as the steps of the chart of the same window, up to its last second.
+    let (minute, hour, day) = (60, 3_600, 86_400);
+    for (longest_window, step, next_step) in [
+        (3 * hour, minute, 5 * minute),
+        (12 * hour, 5 * minute, 15 * minute),
+        (day, 15 * minute, 30 * minute),
+        (3 * day, 30 * minute, hour),
+        (7 * day, hour, day),
+        (42 * day, day, 7 * day),
+        (180 * day, 7 * day, 30 * day),
+        (6 * 365 * day, 30 * day, 365 * day),
+    ] {
+        assert_eq!(aggregation_bucket_seconds(longest_window), step);
+        assert_eq!(aggregation_bucket_seconds(longest_window + 1), next_step);
+    }
     assert_eq!(extract_group_by_keys(None), Vec::<String>::new());
     let gb = extract_group_by_keys(Some(&as_obj(json!({
         "groupByAttributeKeys": ["attributes.host", "time", "name"],

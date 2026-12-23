@@ -1,5 +1,6 @@
 //! Formulas of the metric monitors, end to end: what a monitor of a success rate says while
-//! nothing succeeds, and what else must not keep a monitor silent.
+//! nothing succeeds, and what else must not keep a monitor silent. And sums, which are those of
+//! one step of the window.
 
 use crate::anomalies::Project;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
@@ -332,6 +333,58 @@ async fn a_whole_window_without_a_point_adds_nothing_to_a_formula() -> TestResul
             )
             .await?;
         assert_eq!(opened, incidents, "{condition}");
+    }
+    Ok(())
+}
+
+/// A threshold on a sum is read off a chart, whose steps get wider with the window: 100 every
+/// five minutes are 300 a step over a day, 600 over two, and 28,800 over a month.
+#[tokio::test]
+async fn a_sum_is_that_of_a_step_as_wide_as_the_steps_of_the_chart() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let kept_until = project.now + ChronoDuration::days(30);
+    let five_minutes = ChronoDuration::minutes(5).num_milliseconds();
+    let last = project.now.timestamp_millis() / five_minutes * five_minutes;
+    // Of 25 days, two whole weeks among them.
+    let mut rows = Vec::new();
+    for steps_ago in 1..=(25 * 24 * 12) {
+        let at = DateTime::from_timestamp_millis(last - steps_ago * five_minutes).ok_or("time")?;
+        let point = json!({
+            "name": "orders",
+            "metricPointType": "Sum",
+            "value": 100.0,
+            "retentionDate": kept_until.format("%Y-%m-%d %H:%M:%S").to_string(),
+        });
+        rows.push(project.row(service, "time", at, point));
+    }
+    project.insert("MetricItemV3", &rows).await?;
+
+    for (window, of_a_step) in [
+        ("Past 3 Hours", 100.0),
+        ("Past 6 Hours", 100.0),
+        ("Past 1 Day", 300.0),
+        ("Past 2 Days", 600.0),
+        ("Past 7 Days", 1_200.0),
+        ("Past 30 Days", 28_800.0),
+        // From Monday to Sunday.
+        ("Past 60 Days", 201_600.0),
+        ("Past 90 Days", 201_600.0),
+    ] {
+        let mut step = sums(service, &["orders"], "$a");
+        step["rollingTime"] = json!(window);
+        for (value, incidents) in [(of_a_step - 1.0, 1), (of_a_step, 0)] {
+            let opened = project
+                .incidents_of(
+                    monitor_type::METRICS,
+                    ("metricMonitor", step.clone()),
+                    when("a", "Greater Than", value),
+                )
+                .await?;
+            assert_eq!(opened, incidents, "{window}: more than {value}");
+        }
     }
     Ok(())
 }

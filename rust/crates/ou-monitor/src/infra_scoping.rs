@@ -8,7 +8,7 @@ use crate::grouping::compute_series_fingerprint;
 use crate::metric_eval::convert_metric_unit;
 use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{AggregationInterval, ClickHouseClient};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
@@ -322,17 +322,55 @@ pub fn default_metric_lookback_seconds(mtype: &str) -> i64 {
     }
 }
 
-/// Computes ClickHouse aggregation bucket width in seconds (`AggregationIntervalUtil`).
+const MINUTE_SECS: i64 = 60;
+const HOUR_SECS: i64 = 60 * MINUTE_SECS;
+const DAY_SECS: i64 = 24 * HOUR_SECS;
+const WEEK_SECS: i64 = 7 * DAY_SECS;
+/// What a month and a year are taken to last where their steps are not looked at one by one.
+const MONTH_SECS: i64 = 30 * DAY_SECS;
+const YEAR_SECS: i64 = 365 * DAY_SECS;
+
+/// The width in seconds of the steps a window of time is read in: as wide as those of its chart
+/// (`AggregationInterval::for_window`). A sum or a count is that of one step, so a threshold
+/// means what it did when it was set only while the steps are those it was read from.
 pub fn aggregation_bucket_seconds(lookback_secs: i64) -> i64 {
-    if lookback_secs <= 3 * 3_600 {
-        60
-    } else if lookback_secs <= 24 * 3_600 {
-        300
-    } else if lookback_secs <= 7 * 86_400 {
-        3_600
-    } else {
-        86_400
+    let end = DateTime::from_timestamp(lookback_secs, 0).unwrap_or(DateTime::<Utc>::MAX_UTC);
+    match AggregationInterval::for_window(DateTime::<Utc>::UNIX_EPOCH, end, None) {
+        AggregationInterval::Minute | AggregationInterval::Total => MINUTE_SECS,
+        AggregationInterval::FiveMinutes => 5 * MINUTE_SECS,
+        AggregationInterval::FifteenMinutes => 15 * MINUTE_SECS,
+        AggregationInterval::ThirtyMinutes => 30 * MINUTE_SECS,
+        AggregationInterval::Hour => HOUR_SECS,
+        AggregationInterval::Day => DAY_SECS,
+        AggregationInterval::Week => WEEK_SECS,
+        AggregationInterval::Month => MONTH_SECS,
+        AggregationInterval::Year => YEAR_SECS,
     }
+}
+
+/// The longest that a step of this width lasts, in milliseconds: some months have 31 days, and
+/// some years 366.
+pub(crate) fn longest_bucket_ms(bucket_secs: i64) -> i64 {
+    match bucket_secs {
+        MONTH_SECS | YEAR_SECS => (bucket_secs + DAY_SECS) * 1_000,
+        _ => bucket_secs * 1_000,
+    }
+}
+
+/// The time a row is counted at, in milliseconds: the start of its step, or `read_at` for all
+/// rows of a window that is read as one value. A week starts on Monday, a month and a year on
+/// their first day.
+fn bucket_ms_sql(bucket_secs: Option<i64>, read_at: DateTime<Utc>) -> String {
+    let step = match bucket_secs {
+        None => return read_at.timestamp_millis().to_string(),
+        Some(WEEK_SECS) => "1 WEEK".to_string(),
+        Some(MONTH_SECS) => "1 MONTH".to_string(),
+        Some(YEAR_SECS) => "1 YEAR".to_string(),
+        Some(secs) => format!("{secs} SECOND"),
+    };
+    format!(
+        "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {step}, 'UTC'), 3, 'UTC'))"
+    )
 }
 
 /// Extracts group-by attribute keys from `metricQueryData`, checking `groupByAttributeKeys`
@@ -1078,12 +1116,7 @@ pub(crate) fn distribution_metric_select(
     all_where.push(METRIC_ROW_HAS_VALUE_SQL.to_string());
     let where_sql = all_where.join(" AND ");
 
-    let bucket_expr = match bucket_secs {
-        Some(secs) => format!(
-            "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {secs} second), 3, 'UTC'))"
-        ),
-        None => format!("{}", now.timestamp_millis()),
-    };
+    let bucket_expr = bucket_ms_sql(bucket_secs, now);
 
     if let Some(level) = percentile_level {
         let fanout = format!(
@@ -1198,12 +1231,7 @@ pub fn build_scalar_metric_sql(
     };
     let mut all_where = where_clauses.to_vec();
     all_where.push("value IS NOT NULL".to_string());
-    let bucket_expr = match bucket_secs {
-        Some(secs) => format!(
-            "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {secs} second), 3, 'UTC'))"
-        ),
-        None => format!("{}", now.timestamp_millis()),
-    };
+    let bucket_expr = bucket_ms_sql(bucket_secs, now);
     let mut select_cols = vec![
         format!("{bucket_expr} AS bucketMs"),
         format!("{agg_expr} AS aggVal"),
