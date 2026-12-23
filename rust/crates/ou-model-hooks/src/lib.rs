@@ -404,13 +404,15 @@ fn telemetry_and_resource_default_hooks(
         ),
         (
             "OnCallDutyPolicyScheduleLayer",
-            Arc::new(resource_defaults::OnCallDutyPolicyScheduleLayerHooks),
+            Arc::new(resource_defaults::OnCallDutyPolicyScheduleLayerHooks::new(
+                deps.cache.clone(),
+            )),
         ),
         (
             "OnCallDutyPolicyScheduleLayerUser",
-            Arc::new(resource_defaults::NumberedListAppendHooks::new(&[
-                "onCallDutyPolicyScheduleLayerId",
-            ])),
+            Arc::new(
+                resource_defaults::OnCallDutyPolicyScheduleLayerUserHooks::new(deps.cache.clone()),
+            ),
         ),
         (
             "StatusPage",

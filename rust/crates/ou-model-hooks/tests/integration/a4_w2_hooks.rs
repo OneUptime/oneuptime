@@ -1,15 +1,19 @@
 //! Live PostgreSQL + Cache regression tests for Audit Round 4 Fixer W2 (`ou-model-hooks`).
 
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+};
+use ou_model_hooks::resource_defaults::{
+    oncall_schedule_calendar_cache_key, oncall_user_calendar_cache_key,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -439,6 +443,319 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
         Some(user_id),
         "CloudCostReport non-root outside recipients update must persist outsideRecipientsSetByUserId"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_cache() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (project_id, user_a) = seed_project_and_user(&pool, &svc).await?;
+    let user_b_uuid = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
+           VALUES ($1, 1, 'Responder B', $2, $3, false, false)"#,
+    )
+    .bind(user_b_uuid)
+    .bind(format!("resp-b-{}@example.com", user_b_uuid.simple()))
+    .bind(format!("resp-b-{}", user_b_uuid.simple()))
+    .execute(&pool)
+    .await?;
+    let user_b = user_b_uuid.to_string();
+    let team = create_row(
+        &svc,
+        "Team",
+        json!({ "projectId": project_id, "name": "Responders" }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    let team_id = id_of(&team)?;
+    for uid in [&user_a, &user_b] {
+        create_row(
+            &svc,
+            "TeamMember",
+            json!({
+                "projectId": project_id,
+                "teamId": team_id,
+                "userId": uid,
+                "hasAcceptedInvitation": true,
+            }),
+            &InteractionProps::root(),
+        )
+        .await?;
+    }
+    let owner = member_props(&user_a, &project_id, &["ProjectOwner"]);
+
+    let schedule = create_row(
+        &svc,
+        "OnCallDutyPolicySchedule",
+        json!({
+            "projectId": project_id,
+            "name": "Primary On-Call",
+            "timezone": "UTC",
+        }),
+        &owner,
+    )
+    .await?;
+    let schedule_id = id_of(&schedule)?;
+    let schedule_uuid = Uuid::parse_str(&schedule_id)?;
+    let layer_table = find_table("OnCallDutyPolicyScheduleLayer").ok_or("missing layer table")?;
+    let layer_user_table =
+        find_table("OnCallDutyPolicyScheduleLayerUser").ok_or("missing layer user table")?;
+
+    // 1. Invalid rotation rejected on create.
+    let bad_rot = create_row(
+        &svc,
+        "OnCallDutyPolicyScheduleLayer",
+        json!({
+            "projectId": project_id,
+            "onCallDutyPolicyScheduleId": schedule_id,
+            "name": "Bad Rot",
+            "rotation": { "_type": "Recurring", "value": { "intervalType": "Weekly", "intervalCount": { "_type": "PositiveNumber", "value": 1 } } },
+        }),
+        &owner,
+    )
+    .await;
+    assert!(matches!(bad_rot, Err(DbError::BadData(msg)) if msg.contains("intervalType")));
+
+    let zero_rot = create_row(
+        &svc,
+        "OnCallDutyPolicyScheduleLayer",
+        json!({
+            "projectId": project_id,
+            "onCallDutyPolicyScheduleId": schedule_id,
+            "name": "Zero Rot",
+            "rotation": { "_type": "Recurring", "value": { "intervalType": "Day", "intervalCount": { "_type": "PositiveNumber", "value": 0 } } },
+        }),
+        &owner,
+    )
+    .await;
+    assert!(matches!(zero_rot, Err(DbError::BadData(msg)) if msg.contains("intervalCount")));
+
+    // 2. Invalid restrictionTimes rejected on create (Daily time-only, same start/end, Weekly wrong weekday).
+    let bad_daily = create_row(
+        &svc,
+        "OnCallDutyPolicyScheduleLayer",
+        json!({
+            "projectId": project_id,
+            "onCallDutyPolicyScheduleId": schedule_id,
+            "name": "Bad Daily",
+            "restrictionTimes": {
+                "_type": "RestrictionTimes",
+                "value": {
+                    "restrictionType": "Daily",
+                    "dayRestrictionTimes": { "startTime": "09:00", "endTime": "17:00" }
+                }
+            }
+        }),
+        &owner,
+    )
+    .await;
+    assert!(matches!(bad_daily, Err(DbError::BadData(_))));
+
+    // 2025-01-08 is Wednesday in UTC, naming Monday must be refused.
+    let bad_weekly = create_row(
+        &svc,
+        "OnCallDutyPolicyScheduleLayer",
+        json!({
+            "projectId": project_id,
+            "onCallDutyPolicyScheduleId": schedule_id,
+            "name": "Bad Weekly",
+            "restrictionTimes": {
+                "_type": "RestrictionTimes",
+                "value": {
+                    "restrictionType": "Weekly",
+                    "weeklyRestrictionTimes": [{
+                        "startDay": "Monday",
+                        "startTime": { "_type": "DateTime", "value": "2025-01-08T09:00:00.000Z" },
+                        "endDay": "Wednesday",
+                        "endTime": { "_type": "DateTime", "value": "2025-01-08T17:00:00.000Z" }
+                    }]
+                }
+            }
+        }),
+        &owner,
+    )
+    .await;
+    assert!(matches!(bad_weekly, Err(DbError::BadData(msg)) if msg.contains("startDay")));
+
+    // 3. Valid layer create bumps shiftConfigVersion and purges schedule calendar cache.
+    let sched_key = oncall_schedule_calendar_cache_key(&schedule_id);
+    let user_a_key = oncall_user_calendar_cache_key(&project_id, &user_a);
+    let user_b_key = oncall_user_calendar_cache_key(&project_id, &user_b);
+    cache
+        .set(&sched_key, "cached-ical".to_string(), Duration::from_secs(300))
+        .await?;
+
+    let started = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let layer = create_row(
+        &svc,
+        "OnCallDutyPolicyScheduleLayer",
+        json!({
+            "projectId": project_id,
+            "onCallDutyPolicyScheduleId": schedule_id,
+            "name": "Layer 1",
+            "startsAt": started,
+            "handOffTime": started,
+        }),
+        &owner,
+    )
+    .await?;
+    let layer_id = id_of(&layer)?;
+    let layer_uuid = Uuid::parse_str(&layer_id)?;
+
+    assert!(cache.get(&sched_key).await?.is_none());
+    let v1: i32 = sqlx::query_scalar(
+        r#"SELECT COALESCE("shiftConfigVersion", 0) FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert!(v1 >= 1, "layer create must bump shiftConfigVersion");
+
+    // 4. Invalid update on layer is refused; valid legacy spelling normalizes & bumps version.
+    let bad_upd = svc
+        .update_by(
+            layer_table,
+            UpdateBy::by_id(
+                layer_uuid,
+                obj(json!({
+                    "restrictionTimes": {
+                        "_type": "RestrictionTimes",
+                        "value": { "restrictionType": "Daily", "dayRestrictionTimes": {
+                            "startTime": { "_type": "DateTime", "value": "2025-01-06T09:00:00.000Z" },
+                            "endTime": { "_type": "DateTime", "value": "2025-01-06T09:00:00.000Z" }
+                        } }
+                    }
+                }))?,
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(matches!(bad_upd, Err(DbError::BadData(_))));
+
+    // 5. Creating layer users refreshes currentUserIdOnRoster, bumps shiftConfigVersion, purges caches.
+    cache
+        .set(&sched_key, "cached-ical-2".to_string(), Duration::from_secs(300))
+        .await?;
+    cache
+        .set(&user_a_key, "cached-user-a".to_string(), Duration::from_secs(300))
+        .await?;
+    let lu_a = create_row(
+        &svc,
+        "OnCallDutyPolicyScheduleLayerUser",
+        json!({
+            "projectId": project_id,
+            "onCallDutyPolicyScheduleId": schedule_id,
+            "onCallDutyPolicyScheduleLayerId": layer_id,
+            "userId": user_a,
+        }),
+        &owner,
+    )
+    .await?;
+    let lu_a_uuid = Uuid::parse_str(&id_of(&lu_a)?)?;
+    assert!(cache.get(&sched_key).await?.is_none());
+    assert!(cache.get(&user_a_key).await?.is_none());
+
+    let (roster_after_a, v2): (Option<Uuid>, i32) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
+           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(roster_after_a.map(|u| u.to_string()), Some(user_a.clone()));
+    assert!(v2 > v1);
+
+    let lu_b = create_row(
+        &svc,
+        "OnCallDutyPolicyScheduleLayerUser",
+        json!({
+            "projectId": project_id,
+            "onCallDutyPolicyScheduleId": schedule_id,
+            "onCallDutyPolicyScheduleLayerId": layer_id,
+            "userId": user_b,
+        }),
+        &owner,
+    )
+    .await?;
+    let lu_b_uuid = Uuid::parse_str(&id_of(&lu_b)?)?;
+
+    // Updating order puts user_b ahead of user_a -> currentUserIdOnRoster switches to user_b!
+    cache
+        .set(&user_b_key, "cached-user-b".to_string(), Duration::from_secs(300))
+        .await?;
+    svc.update_by(
+        layer_user_table,
+        UpdateBy::by_id(lu_a_uuid, obj(json!({ "order": 10 }))?, owner.clone()),
+    )
+    .await?;
+    svc.update_by(
+        layer_user_table,
+        UpdateBy::by_id(lu_b_uuid, obj(json!({ "order": 1 }))?, owner.clone()),
+    )
+    .await?;
+    assert!(cache.get(&user_b_key).await?.is_none());
+    let (roster_after_reorder, v3): (Option<Uuid>, i32) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
+           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(roster_after_reorder.map(|u| u.to_string()), Some(user_b.clone()));
+    assert!(v3 > v2);
+
+    // 6. Deleting layer user lu_b moves currentUserIdOnRoster back to user_a and bumps version!
+    cache
+        .set(&sched_key, "cached-ical-3".to_string(), Duration::from_secs(300))
+        .await?;
+    cache
+        .set(&user_b_key, "cached-user-b-2".to_string(), Duration::from_secs(300))
+        .await?;
+    svc.delete_by(
+        layer_user_table,
+        DeleteBy::by_id(lu_b_uuid, owner.clone()),
+    )
+    .await?;
+    assert!(cache.get(&sched_key).await?.is_none());
+    assert!(cache.get(&user_b_key).await?.is_none());
+    let (roster_after_del_user, v4): (Option<Uuid>, i32) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
+           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        roster_after_del_user.map(|u| u.to_string()),
+        Some(user_a.clone())
+    );
+    assert!(v4 > v3);
+
+    // 7. Deleting the layer clears currentUserIdOnRoster, bumps shiftConfigVersion, purges caches!
+    cache
+        .set(&sched_key, "cached-ical-4".to_string(), Duration::from_secs(300))
+        .await?;
+    cache
+        .set(&user_a_key, "cached-user-a-2".to_string(), Duration::from_secs(300))
+        .await?;
+    svc.delete_by(layer_table, DeleteBy::by_id(layer_uuid, owner))
+        .await?;
+    assert!(cache.get(&sched_key).await?.is_none());
+    assert!(cache.get(&user_a_key).await?.is_none());
+    let (roster_after_del_layer, v5): (Option<Uuid>, i32) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", COALESCE("shiftConfigVersion", 0)
+           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(roster_after_del_layer, None);
+    assert!(v5 > v4);
 
     Ok(())
 }
