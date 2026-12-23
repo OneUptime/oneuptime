@@ -2117,3 +2117,74 @@ async fn a4_t2_16_service_telemetry_name_uniqueness_legacy_rename_blank_name_and
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t2_17_label_name_sort_key_computed_on_create_and_rename() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let owner = member_props(&user_id, &project_id, &["ProjectOwner"]);
+    let label_table = find_table("Label").ok_or("missing Label table")?;
+
+    let l10 = create_row(
+        &svc,
+        "Label",
+        json!({ "projectId": project_id, "name": "Tier 10", "color": "#6366f1" }),
+        &owner,
+    )
+    .await?;
+    let l2 = create_row(
+        &svc,
+        "Label",
+        json!({ "projectId": project_id, "name": "Tier 2", "color": "#0d9488" }),
+        &owner,
+    )
+    .await?;
+    let l10_uuid = Uuid::parse_str(&id_of(&l10)?)?;
+    let l2_uuid = Uuid::parse_str(&id_of(&l2)?)?;
+
+    let k10: String =
+        sqlx::query_scalar(r#"SELECT "nameSortKey" FROM "Label" WHERE "_id" = $1"#)
+            .bind(l10_uuid)
+            .fetch_one(&pool)
+            .await?;
+    let k2: String =
+        sqlx::query_scalar(r#"SELECT "nameSortKey" FROM "Label" WHERE "_id" = $1"#)
+            .bind(l2_uuid)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        k2 < k10,
+        "Natural sort key must order 'Tier 2' ({k2:?}) before 'Tier 10' ({k10:?})"
+    );
+
+    // Non-root rename updates nameSortKey without failing update:[] column permissions!
+    svc.update_by(
+        label_table,
+        UpdateBy::by_id(
+            l10_uuid,
+            json!({ "name": "1st Priority" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner,
+        ),
+    )
+    .await?;
+    let k_renamed: String =
+        sqlx::query_scalar(r#"SELECT "nameSortKey" FROM "Label" WHERE "_id" = $1"#)
+            .bind(l10_uuid)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        k_renamed < k2,
+        "Numbered label '1st Priority' ({k_renamed:?}) must sort before unnumbered 'Tier 2' ({k2:?})"
+    );
+    assert_eq!(
+        k_renamed,
+        ou_model_hooks::label_deletes::label_natural_sort_key("1st Priority")
+    );
+
+    Ok(())
+}
