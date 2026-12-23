@@ -5,11 +5,13 @@
 use super::action_tools::{format_db_error, pg_select, pg_table, row_str, row_uuid};
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
+use crate::ask_ai::records_seen::{merge_graph_with_existing, WORKFLOW_DRAFT_PROPOSED_ON_KEY};
 use crate::insight_scan::change_rollback::{
     build_kubernetes_rollback_command_plan, find_later_change_of_deployment,
     read_cluster_remediation_status, read_kubernetes_rollback_target,
     KubernetesRollbackCommandPlanResult, KubernetesRollbackResolution, MAX_LATER_CHANGES_READ,
 };
+use crate::pipelines::OpenPullRequestCap;
 use crate::recent_changes::{ChangeFields, RecordedChange};
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -272,6 +274,20 @@ fn validate_non_protected_branch(branch: &str, main_branch: &str) -> Result<(), 
     Ok(())
 }
 
+/// Updatable `CodeRepository` metadata resolved under the caller's permissions.
+pub(super) struct ResolvedUpdatableRepository {
+    pub(super) id: Uuid,
+    pub(super) org: String,
+    pub(super) name: String,
+    pub(super) hosted_at: String,
+    pub(super) main_branch: String,
+    pub(super) max_open_fix_pull_requests: Option<i32>,
+}
+
+fn truncate_column_chars(input: &str, max_chars: usize) -> String {
+    input.chars().take(max_chars).collect()
+}
+
 impl PgClickHouseToolExecutor {
     /// Real `roll_back_change` wired to ClickHouse `ChangeEventV1` and
     /// `crate::insight_scan::change_rollback` (`#16084`). Never synthesizes `--change-id=...`.
@@ -395,7 +411,7 @@ impl PgClickHouseToolExecutor {
         service: &ou_db_pg::PgService,
         props: &ou_db_pg::InteractionProps,
         repository_id: Option<Uuid>,
-    ) -> Result<(Uuid, String, String, String, String), String> {
+    ) -> Result<ResolvedUpdatableRepository, String> {
         let table = pg_table("CodeRepository")?;
         let select = pg_select(&[
             "_id",
@@ -403,6 +419,7 @@ impl PgClickHouseToolExecutor {
             "repositoryName",
             "repositoryHostedAt",
             "mainBranchName",
+            "maxOpenFixPullRequests",
         ]);
         let row = if let Some(repo_id) = repository_id {
             service
@@ -454,17 +471,117 @@ impl PgClickHouseToolExecutor {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("main")
             .to_string();
+        let max_open_fix_pull_requests = row
+            .get("maxOpenFixPullRequests")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok());
 
         if hosted_at.eq_ignore_ascii_case("git") {
             return Err(format!(
                 "{org}/{name} is on a Git server, which has no pull requests for chat to open. Ask for the change in Code instead."
             ));
         }
-        Ok((id, org, name, hosted_at, main_branch))
+        Ok(ResolvedUpdatableRepository {
+            id,
+            org,
+            name,
+            hosted_at,
+            main_branch,
+            max_open_fix_pull_requests,
+        })
+    }
+
+    /// Enforces `CodeRepository.maxOpenFixPullRequests` (`OpenPullRequestCap.checkForRepository`)
+    /// by counting open `"AIAgentTaskPullRequest"` rows for `repo.id`.
+    async fn enforce_open_pull_request_cap(
+        &self,
+        repo: &ResolvedUpdatableRepository,
+    ) -> Result<(), String> {
+        let uncounted = OpenPullRequestCap::evaluate(repo.max_open_fix_pull_requests, 0);
+        let decision = if uncounted.paused || uncounted.limit.is_none() {
+            uncounted
+        } else {
+            let open_count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*)
+                   FROM "AIAgentTaskPullRequest"
+                   WHERE "codeRepositoryId" = $1
+                     AND "pullRequestState" = 'open'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(repo.id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| format!("Could not check open pull request cap: {e}"))?;
+            OpenPullRequestCap::evaluate(
+                repo.max_open_fix_pull_requests,
+                usize::try_from(open_count).unwrap_or(0),
+            )
+        };
+        if !decision.allowed {
+            return Err(OpenPullRequestCap::describe_rejection(
+                &decision,
+                &format!("{}/{}", repo.org, repo.name),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Records a chat-opened pull request in `"AIAgentTaskPullRequest"` so `OpenPullRequestCap`
+    /// and the PR state sync worker track it (`CodeWriteTools.ts:1320-1370`).
+    #[allow(clippy::too_many_arguments)]
+    async fn record_chat_pull_request(
+        &self,
+        repo: &ResolvedUpdatableRepository,
+        title: &str,
+        description: &str,
+        opened: &OpenedPullRequestResult,
+        created_by_user_id: Option<Uuid>,
+    ) -> Result<Uuid, String> {
+        let record_id = Uuid::new_v4();
+        let truncated_title = truncate_column_chars(title, 100);
+        let truncated_description =
+            (!description.trim().is_empty()).then(|| truncate_column_chars(description, 500));
+        let truncated_head = truncate_column_chars(&opened.branch_name, 500);
+        let truncated_base = truncate_column_chars(&repo.main_branch, 500);
+        let truncated_repo = truncate_column_chars(&repo.name, 100);
+        let pr_number = i32::try_from(opened.pull_request_number).ok();
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest" (
+                   "_id", "version", "projectId", "codeRepositoryId",
+                   "title", "description", "pullRequestUrl",
+                   "pullRequestNumber", "pullRequestState",
+                   "headRefName", "baseRefName",
+                   "repoOrganizationName", "repoName", "createdByUserId"
+               )
+               VALUES (
+                   $1, 1, $2, $3,
+                   $4, $5, $6,
+                   $7, 'open',
+                   $8, $9,
+                   $10, $11, $12
+               )"#,
+        )
+        .bind(record_id)
+        .bind(self.caller.project_id)
+        .bind(repo.id)
+        .bind(truncated_title)
+        .bind(truncated_description)
+        .bind(&opened.pull_request_url)
+        .bind(pr_number)
+        .bind(truncated_head)
+        .bind(truncated_base)
+        .bind(&repo.org)
+        .bind(truncated_repo)
+        .bind(created_by_user_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| format!("Opened pull request could not be recorded: {e}"))?;
+        Ok(record_id)
     }
 
     /// Opens a pull request via the configured [`CodeWriteBackend`] after enforcing
-    /// `CodeRepository` update RBAC, host checks, and file-change validation.
+    /// `CodeRepository` update RBAC, host checks, `OpenPullRequestCap`, and file-change
+    /// validation, then persists an `"AIAgentTaskPullRequest"` row (`A4-T8-06`).
     pub(super) async fn tool_open_code_pull_request(
         &self,
         args: &Value,
@@ -476,9 +593,11 @@ impl PgClickHouseToolExecutor {
         let changes = parse_file_changes(args)?;
         let repo_id = super::action_tools::opt_arg_uuid(args, "repositoryId")?;
 
-        let (id, org, name, host_kind, main_branch) = self
+        let repo = self
             .resolve_updatable_code_repository(&service, &props, repo_id)
             .await?;
+
+        self.enforce_open_pull_request_cap(&repo).await?;
 
         let backend = self
             .code_writer
@@ -486,18 +605,19 @@ impl PgClickHouseToolExecutor {
             .or_else(installed_code_write_backend)
             .ok_or_else(|| {
                 format!(
-                    "Cannot open a pull request on {org}/{name}: no code-host write backend is wired on this server."
+                    "Cannot open a pull request on {}/{}: no code-host write backend is wired on this server.",
+                    repo.org, repo.name
                 )
             })?;
 
         let opened = backend
             .open_pull_request(OpenPullRequestRequest {
                 project_id: self.caller.project_id,
-                repository_id: id,
-                organization_name: org.clone(),
-                repository_name: name.clone(),
-                host_kind,
-                main_branch_name: main_branch,
+                repository_id: repo.id,
+                organization_name: repo.org.clone(),
+                repository_name: repo.name.clone(),
+                host_kind: repo.hosted_at.clone(),
+                main_branch_name: repo.main_branch.clone(),
                 title: title.to_string(),
                 description: description.to_string(),
                 commit_message: commit_message.to_string(),
@@ -505,9 +625,18 @@ impl PgClickHouseToolExecutor {
             })
             .await?;
 
+        let created_by = props
+            .user_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let record_id = self
+            .record_chat_pull_request(&repo, title, description, &opened, created_by)
+            .await?;
+
         Ok(json_outcome(
             json!({
-                "repository": format!("{org}/{name}"),
+                "repository": format!("{}/{}", repo.org, repo.name),
+                "pullRequestRecordId": record_id.to_string(),
                 "pullRequestNumber": opened.pull_request_number,
                 "pullRequestUrl": opened.pull_request_url,
                 "branchName": opened.branch_name,
@@ -530,10 +659,10 @@ impl PgClickHouseToolExecutor {
         let changes = parse_file_changes(args)?;
         let repo_id = super::action_tools::opt_arg_uuid(args, "repositoryId")?;
 
-        let (id, org, name, host_kind, main_branch) = self
+        let repo = self
             .resolve_updatable_code_repository(&service, &props, repo_id)
             .await?;
-        validate_non_protected_branch(branch_name, &main_branch)?;
+        validate_non_protected_branch(branch_name, &repo.main_branch)?;
 
         let backend = self
             .code_writer
@@ -541,17 +670,18 @@ impl PgClickHouseToolExecutor {
             .or_else(installed_code_write_backend)
             .ok_or_else(|| {
                 format!(
-                    "Cannot commit to {org}/{name}: no code-host write backend is wired on this server."
+                    "Cannot commit to {}/{}: no code-host write backend is wired on this server.",
+                    repo.org, repo.name
                 )
             })?;
 
         let committed = backend
             .commit_to_branch(CommitToBranchRequest {
                 project_id: self.caller.project_id,
-                repository_id: id,
-                organization_name: org.clone(),
-                repository_name: name.clone(),
-                host_kind,
+                repository_id: repo.id,
+                organization_name: repo.org.clone(),
+                repository_name: repo.name.clone(),
+                host_kind: repo.hosted_at.clone(),
                 branch_name: branch_name.to_string(),
                 commit_message: commit_message.to_string(),
                 changes,
@@ -560,7 +690,7 @@ impl PgClickHouseToolExecutor {
 
         Ok(json_outcome(
             json!({
-                "repository": format!("{org}/{name}"),
+                "repository": format!("{}/{}", repo.org, repo.name),
                 "branchName": committed.branch_name,
                 "commitSha": committed.commit_sha,
                 "commitUrl": committed.commit_url,
@@ -570,7 +700,9 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Updates an existing `Workflow` (name, description, and/or validated draft graph)
-    /// through `PgService` under the caller's `InteractionProps`.
+    /// through `PgService` under the caller's `InteractionProps`, preserving existing secret
+    /// arguments, omitted step arguments, and canvas positions while enforcing optimistic
+    /// `graphRevision` concurrency (`A4-T8-07`).
     pub(super) async fn tool_update_workflow(
         &self,
         args: &Value,
@@ -579,7 +711,14 @@ impl PgClickHouseToolExecutor {
         let workflow_id = arg_uuid(args, "workflowId")
             .ok_or_else(|| "workflowId (UUID) is required.".to_string())?;
         let table = pg_table("Workflow")?;
-        let select = pg_select(&["_id", "name", "description", "isEnabled", "graphRevision"]);
+        let select = pg_select(&[
+            "_id",
+            "name",
+            "description",
+            "isEnabled",
+            "graph",
+            "graphRevision",
+        ]);
         let existing = service
             .find_one_updatable_by_id(table, workflow_id, &select, &props)
             .await
@@ -587,6 +726,10 @@ impl PgClickHouseToolExecutor {
             .ok_or_else(|| {
                 "Workflow not found (or you do not have permission to edit it).".to_string()
             })?;
+        let existing_revision = existing
+            .get("graphRevision")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
 
         let mut patch = Map::new();
         if let Some(name) = arg_str(args, "name") {
@@ -602,7 +745,20 @@ impl PgClickHouseToolExecutor {
         }
 
         let mut lint_messages = Vec::new();
-        if args.get("steps").and_then(Value::as_array).is_some() {
+        let updates_graph = args.get("steps").and_then(Value::as_array).is_some();
+        if updates_graph {
+            let expected_revision = args
+                .get(WORKFLOW_DRAFT_PROPOSED_ON_KEY)
+                .and_then(|v| v.get("graphRevision"))
+                .and_then(Value::as_i64)
+                .or_else(|| args.get("expectedGraphRevision").and_then(Value::as_i64));
+            if let Some(expected) = expected_revision {
+                if expected != existing_revision {
+                    return Err(format!(
+                        "This workflow was saved since this change was proposed (expected graphRevision {expected}, found {existing_revision}). Read it again with query_workflows and try again."
+                    ));
+                }
+            }
             let args_map = args.as_object().cloned().unwrap_or_default();
             let draft = read_workflow_draft(&args_map);
             let problems = check_workflow_draft(&draft);
@@ -613,7 +769,8 @@ impl PgClickHouseToolExecutor {
                 ));
             }
             let mut gen_id = || Uuid::new_v4().to_string();
-            let graph = build_graph_from_draft(&draft, &mut gen_id);
+            let raw_graph = build_graph_from_draft(&draft, &mut gen_id);
+            let graph = merge_graph_with_existing(raw_graph, &draft, existing.get("graph"));
             let issues = lint_graph(&graph);
             for issue in issues {
                 let target = issue
@@ -633,8 +790,14 @@ impl PgClickHouseToolExecutor {
             );
         }
 
+        let mut update_by = ou_db_pg::UpdateBy::by_id(workflow_id, patch.clone(), props.clone());
+        if updates_graph {
+            update_by
+                .misc_data_props
+                .insert("graphRevision".to_string(), json!(existing_revision));
+        }
         let updated = service
-            .update_one_by_id(table, workflow_id, patch.clone(), None, &props)
+            .update_by(table, update_by)
             .await
             .map_err(|e| format_db_error("update_workflow", e))?;
         if updated == 0 {
@@ -642,6 +805,40 @@ impl PgClickHouseToolExecutor {
                 "Workflow not found (or you do not have permission to edit it).".to_string(),
             );
         }
+
+        let mut final_revision = existing_revision;
+        if updates_graph {
+            let current_rev: Option<i32> = sqlx::query_scalar(
+                r#"SELECT "graphRevision" FROM "Workflow" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(workflow_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to read updated workflow revision: {e}"))?;
+            let existing_rev_i32 = i32::try_from(existing_revision).unwrap_or(0);
+            if current_rev == Some(existing_rev_i32) {
+                let bumped = sqlx::query(
+                    r#"UPDATE "Workflow"
+                       SET "graphRevision" = $2 + 1
+                       WHERE "_id" = $1 AND "graphRevision" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(workflow_id)
+                .bind(existing_rev_i32)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| format!("Failed to increment workflow graphRevision: {e}"))?;
+                if bumped.rows_affected() == 0 {
+                    return Err(
+                        "This workflow was saved concurrently while applying your changes. Read it again with query_workflows and try again."
+                            .to_string(),
+                    );
+                }
+                final_revision = existing_revision + 1;
+            } else if let Some(rev) = current_rev {
+                final_revision = i64::from(rev);
+            }
+        }
+
         let final_name = patch
             .get("name")
             .and_then(Value::as_str)
@@ -651,10 +848,95 @@ impl PgClickHouseToolExecutor {
             json!({
                 "workflowId": workflow_id.to_string(),
                 "name": final_name,
+                "graphRevision": final_revision,
                 "updatedFields": patch.keys().collect::<Vec<_>>(),
                 "lintNotes": lint_messages,
             }),
             1,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ch_timestamp_and_recorded_change_handle_formats_and_invalid_inputs() {
+        assert!(parse_ch_timestamp("").is_none());
+        assert!(parse_ch_timestamp("not-a-date").is_none());
+        assert!(parse_ch_timestamp("2026-01-15T10:20:30Z").is_some());
+        assert!(parse_ch_timestamp("2026-01-15 10:20:30.123").is_some());
+        assert!(parse_ch_timestamp("2026-01-15 10:20:30").is_some());
+        assert!(parse_ch_timestamp("2026-01-15T10:20:30").is_some());
+
+        let svc_id = Uuid::new_v4();
+        let valid = json!({
+            "_id": "chg-1",
+            "time": "2026-01-15 10:20:30.500",
+            "eventType": "deploy",
+            "title": "Deploy v2",
+            "primaryEntityId": svc_id.to_string(),
+            "attributes": { "k8s.deployment.name": "api" }
+        });
+        let parsed = parse_recorded_change(&valid);
+        assert!(parsed.is_some());
+        assert!(parse_recorded_change(&json!({ "_id": "chg-2", "time": "bad" })).is_none());
+    }
+
+    #[test]
+    fn parse_file_changes_and_branch_validation_enforce_limits_and_safety() {
+        assert!(parse_file_changes(&json!({})).is_err());
+        assert!(parse_file_changes(&json!({ "changes": [] })).is_err());
+        let too_many: Vec<Value> = (0..=MAX_FILES_PER_COMMIT)
+            .map(|i| json!({ "filePath": format!("f{i}.ts"), "content": "x" }))
+            .collect();
+        assert!(parse_file_changes(&json!({ "changes": too_many })).is_err());
+        assert!(parse_file_changes(&json!({ "changes": ["not-obj"] })).is_err());
+        assert!(
+            parse_file_changes(&json!({ "changes": [{ "filePath": "  ", "content": "x" }] }))
+                .is_err()
+        );
+        assert!(parse_file_changes(&json!({ "changes": [{ "filePath": "a.ts" }] })).is_err());
+        let huge = "a".repeat(MAX_FILE_BYTES + 1);
+        assert!(parse_file_changes(
+            &json!({ "changes": [{ "filePath": "a.ts", "content": huge }] })
+        )
+        .is_err());
+        assert!(parse_file_changes(&json!({
+            "changes": [{ "filePath": "../escape.ts", "content": "x" }]
+        }))
+        .is_err());
+        assert!(parse_file_changes(&json!({
+            "changes": [
+                { "filePath": "/src/a.ts", "content": "1" },
+                { "filePath": "src/a.ts", "content": "2" }
+            ]
+        }))
+        .is_err());
+        let ok = parse_file_changes(&json!({
+            "changes": [{ "filePath": "/src/ok.ts", "content": "export const ok = 1;\n" }]
+        }));
+        assert!(ok.is_ok());
+
+        for bad in [
+            "",
+            "a..b",
+            "has space",
+            "-flag",
+            "dir/",
+            "foo.lock",
+            "HEAD",
+            "main",
+            "master",
+            "develop",
+        ] {
+            assert!(
+                validate_non_protected_branch(bad, "develop").is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        assert!(validate_non_protected_branch("fix/incident-123", "main").is_ok());
+        assert_eq!(truncate_column_chars("abcdef", 3), "abc");
     }
 }

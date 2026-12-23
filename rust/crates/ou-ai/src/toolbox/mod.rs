@@ -24,8 +24,11 @@ mod transceivers;
 pub(crate) use action_tools::ai_resource_type_table;
 pub use backends::*;
 pub use data_security_writes::{
-    install_data_store_response_backend, installed_data_store_response_backend,
-    DataStoreResponseBackend, DataStoreResponseRequest, DataStoreResponseResult,
+    install_data_security_proposal_backend, install_data_store_response_backend,
+    installed_data_security_proposal_backend, installed_data_store_response_backend,
+    ApproveDataSecurityProposalRequest, DataSecurityProposalBackend,
+    DataSecurityProposalDecisionResult, DataStoreResponseBackend, DataStoreResponseRequest,
+    DataStoreResponseResult, DismissDataSecurityProposalRequest,
 };
 pub use executor::*;
 pub use metadata::*;

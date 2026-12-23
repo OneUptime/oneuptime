@@ -37,8 +37,10 @@ use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
 use crate::investigation_report::{did_not_finish, iso_date, TERMINAL_RUN_STATUSES};
 use crate::investigation_start::InvestigationStarter;
 use crate::pipelines::{accessible_insight, authenticate_user, AiState};
+use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::run_queue::{send_to_workers, INSUFFICIENT_AI_BALANCE, PROVIDER_MISSING};
 use crate::telemetry_ai::lanes::{FixVerdict, TelemetryAiLane};
+use crate::AiError;
 
 /// What a triage is told it is (`PREVENTIVE_TRIAGE_FRAMING`).
 const FRAMING: &str = "IMPORTANT — this is PREVENTIVE TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic statistical sensor (no AI involved) watched this project's telemetry and filed the finding described below, with the evidence it computed. Your job:
@@ -713,6 +715,14 @@ pub(crate) async fn insight_triage_try_again(
             .await?;
     }
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    if caller
+        .as_ref()
+        .is_some_and(|props| props.is_read_only_credential)
+    {
+        return Err(CardError::Ai(AiError::Forbidden(
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
+        )));
+    }
     let insight = accessible_insight(&state, caller.as_ref(), &body).await?;
     let failed = |error: sqlx::Error| {
         tracing::error!("AI insights: could not start a triage: {error}");

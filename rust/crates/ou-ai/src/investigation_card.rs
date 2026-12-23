@@ -34,7 +34,9 @@ use crate::agentic::ObservabilityToolExecutor;
 use crate::ai_rules::{picked_llm_provider_id, RuleEntity};
 use crate::ask_ai::store::ThreadSubject;
 use crate::ask_ai::tools::reads_all_of_tool;
+use crate::auto_remediation::suggestion::Subject as RemediationSubject;
 use crate::insights_api::summary_section;
+use crate::investigation_cluster_access::cluster_access_for_panel;
 use crate::investigation_references::resolve_references;
 use crate::investigation_report::{
     build_investigation_evidence, collect_investigation_tool_calls, did_not_finish,
@@ -969,6 +971,13 @@ async fn investigation_card(
         return investigation_summary(&pool, body, kind, subject_id, viewer.tenant).await;
     }
 
+    let subject = match kind {
+        SubjectKind::Incident => RemediationSubject::Incident(subject_id),
+        SubjectKind::Alert => RemediationSubject::Alert(subject_id),
+    };
+    let cluster_access =
+        cluster_access_for_panel(&pool, &service, viewer.tenant, subject, &viewer.props).await;
+
     let Some(run) = latest_run(&pool, viewer.tenant, kind, subject_id).await? else {
         let waiting = waiting_investigation(&pool, &service, kind, subject_id, &viewer).await?;
         let reason = if waiting.is_some() {
@@ -988,8 +997,7 @@ async fn investigation_card(
             "isAnalysisPending": false,
             "evidence": [],
             "references": [],
-            // The Kubernetes clusters' AI access is not read by this server (#14462).
-            "clusterAccess": [],
+            "clusterAccess": cluster_access,
         })));
     };
 
@@ -1111,8 +1119,7 @@ async fn investigation_card(
         answer.insert("evidence".to_string(), Value::Array(evidence));
         answer.insert("references".to_string(), Value::Array(references));
     }
-    // The Kubernetes clusters' AI access is not read by this server (#14462).
-    answer.insert("clusterAccess".to_string(), Value::Array(Vec::new()));
+    answer.insert("clusterAccess".to_string(), Value::Array(cluster_access));
     Ok(Json(Value::Object(answer)))
 }
 

@@ -17,10 +17,12 @@ use ou_ai::docs_tool_reads::{
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
-    BranchCommitResult, ClickHouseQueryClient, CodeWriteBackend, CommitToBranchRequest,
-    DataStoreResponseBackend, DataStoreResponseRequest, DataStoreResponseResult,
-    HttpClickHouseQueryClient, OpenPullRequestRequest, OpenedPullRequestResult,
-    PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE,
+    ApproveDataSecurityProposalRequest, BranchCommitResult, ClickHouseQueryClient,
+    CodeWriteBackend, CommitToBranchRequest, DataSecurityProposalBackend,
+    DataSecurityProposalDecisionResult, DataStoreResponseBackend, DataStoreResponseRequest,
+    DataStoreResponseResult, DismissDataSecurityProposalRequest, HttpClickHouseQueryClient,
+    OpenPullRequestRequest, OpenedPullRequestResult, PgClickHouseToolExecutor, ToolCallerContext,
+    TOOL_CREATES_NOT_WIRED_MESSAGE,
 };
 use ou_ai::usage::AiUsage;
 use ou_ai::ObservabilityToolExecutor;
@@ -143,6 +145,34 @@ impl CodeWriteBackend for MockCodeWriter {
                 "https://github.com/{}/{}/commit/deadbeef0001",
                 req.organization_name, req.repository_name
             )),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct MockDataSecurityProposalBackend;
+
+#[async_trait]
+impl DataSecurityProposalBackend for MockDataSecurityProposalBackend {
+    async fn approve_proposal(
+        &self,
+        request: ApproveDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String> {
+        Ok(DataSecurityProposalDecisionResult {
+            proposal_id: request.proposal_id,
+            status: "Applied".to_string(),
+            waits_for_second_approval: false,
+        })
+    }
+
+    async fn dismiss_proposal(
+        &self,
+        request: DismissDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String> {
+        Ok(DataSecurityProposalDecisionResult {
+            proposal_id: request.proposal_id,
+            status: "Dismissed".to_string(),
+            waits_for_second_approval: false,
         })
     }
 }
@@ -1404,6 +1434,7 @@ async fn live_pg_all_14_newly_wired_write_tools_enforce_rbac_and_persist_real_ef
             )
             .with_code_writer(Arc::new(MockCodeWriter))
             .with_data_store_responder(Arc::new(MockDataStoreResponder))
+            .with_data_security_proposal_backend(Arc::new(MockDataSecurityProposalBackend))
             .with_code_tasks(code_tasks);
 
     // 1 & 2. add_incident_affected_resources + add_alert_affected_resources (blocks cross-tenant host!)
@@ -1691,7 +1722,7 @@ async fn live_pg_all_14_newly_wired_write_tools_enforce_rbac_and_persist_real_ef
         )
         .await?;
     assert!(
-        approved.text.contains("\"status\":\"Approved\""),
+        approved.text.contains("\"status\":\"Applied\""),
         "{}",
         approved.text
     );

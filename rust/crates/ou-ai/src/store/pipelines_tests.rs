@@ -252,6 +252,12 @@ impl AiPipelineStore for MinimalPipelineStore {
     ) -> Result<usize, DbError> {
         Ok(0)
     }
+    async fn count_open_pull_requests_for_code_repository(
+        &self,
+        _code_repository_id: &str,
+    ) -> Result<usize, DbError> {
+        Ok(0)
+    }
     async fn get_ai_agent(&self, _id: &str) -> Result<Option<AiAgentRecord>, DbError> {
         Ok(None)
     }

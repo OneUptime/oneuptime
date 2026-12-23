@@ -1534,6 +1534,24 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
             .count())
     }
 
+    async fn count_open_pull_requests_for_code_repository(
+        &self,
+        code_repository_id: &str,
+    ) -> Result<usize, DbError> {
+        let tables = self.tables.read();
+        Ok(tables
+            .pull_requests
+            .values()
+            .filter(|pr| {
+                pr.pull_request_state == "open"
+                    && pr
+                        .code_repository_id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(code_repository_id))
+            })
+            .count())
+    }
+
     async fn get_ai_agent(&self, ai_agent_id: &str) -> Result<Option<AiAgentRecord>, DbError> {
         Ok(self.tables.read().ai_agents.get(ai_agent_id).cloned())
     }

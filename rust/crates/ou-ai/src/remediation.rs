@@ -702,7 +702,7 @@ async fn dispatch_approved_remediation_execution(
                         ));
                     }
                 };
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "AutoRemediationSuggestion"
                        SET "runbookExecutionId" = $1, "updatedAt" = NOW()
                        WHERE "_id" = $2"#,
@@ -710,7 +710,17 @@ async fn dispatch_approved_remediation_execution(
                 .bind(exec_id)
                 .bind(suggestion_id)
                 .execute(pool)
-                .await;
+                .await
+                {
+                    // The runbook is already running at this point — match Node's
+                    // RemediationApproval.ts: best-effort persist, never silently dropped.
+                    tracing::error!(
+                        %project_id,
+                        %suggestion_id,
+                        runbook_execution_id = %exec_id,
+                        "AutoRemediationAPI: failed to persist runbookExecutionId after approve: {err}"
+                    );
+                }
                 runbook_execution_id = Some(exec_id);
             }
         }

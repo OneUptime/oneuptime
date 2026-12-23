@@ -1565,12 +1565,19 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         state: &str,
     ) -> Result<bool, DbError>;
 
-    /// Counts open pull requests (`pullRequestState = 'open'`) for a repository.
+    /// Counts open pull requests (`pullRequestState = 'open'`) for a repository by org/name.
     async fn count_open_pull_requests_for_repo(
         &self,
         project_id: Option<&str>,
         repo_org: &str,
         repo_name: &str,
+    ) -> Result<usize, DbError>;
+
+    /// Counts open pull requests (`pullRequestState = 'open'`) for a `CodeRepository` by ID
+    /// (`OpenPullRequestCap.checkForRepository`).
+    async fn count_open_pull_requests_for_code_repository(
+        &self,
+        code_repository_id: &str,
     ) -> Result<usize, DbError>;
 
     /// Loads a non-deleted `"AIAgent"` credential record by ID for constant-time key verification.

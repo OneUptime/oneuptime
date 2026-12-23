@@ -90,6 +90,9 @@ pub struct PgClickHouseToolExecutor {
     pub(super) code_writer: Option<Arc<dyn CodeWriteBackend>>,
     /// What executes cloud remediation responses on Data Security stores (`respond_on_data_store`).
     pub(super) data_store_responder: Option<Arc<dyn DataStoreResponseBackend>>,
+    /// What executes and enforces two-person approval on `DataSecurityAiProposal` decisions
+    /// (`decide_data_security_proposal`).
+    pub(super) data_security_proposal_backend: Option<Arc<dyn DataSecurityProposalBackend>>,
     /// When executing on behalf of a viewer, authorizes parent infrastructure resource lookups
     /// through `PgService` under the viewer's `InteractionProps`.
     pub(super) viewer_resource_access:
@@ -196,6 +199,7 @@ impl PgClickHouseToolExecutor {
             docs_tool_reader: None,
             code_writer: None,
             data_store_responder: None,
+            data_security_proposal_backend: None,
             viewer_resource_access: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
@@ -386,6 +390,17 @@ impl PgClickHouseToolExecutor {
         responder: Arc<dyn DataStoreResponseBackend>,
     ) -> Self {
         self.data_store_responder = Some(responder);
+        self
+    }
+
+    /// Executes and enforces two-person approval on Data Security AI proposals through `backend`
+    /// rather than the process-wide installed backend (`A4-T8-02`).
+    #[must_use]
+    pub fn with_data_security_proposal_backend(
+        mut self,
+        backend: Arc<dyn DataSecurityProposalBackend>,
+    ) -> Self {
+        self.data_security_proposal_backend = Some(backend);
         self
     }
 

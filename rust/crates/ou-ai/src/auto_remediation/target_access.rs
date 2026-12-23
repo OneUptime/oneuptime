@@ -1208,7 +1208,7 @@ pub async fn get_resources_for_subject(
     Ok(kept)
 }
 
-async fn get_cloud_accounts_of_resources(
+pub(crate) async fn get_cloud_accounts_of_resources(
     pool: &PgPool,
     project_id: Uuid,
     cloud_resource_ids: &[Uuid],

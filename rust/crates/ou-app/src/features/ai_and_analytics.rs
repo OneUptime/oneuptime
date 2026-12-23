@@ -438,7 +438,7 @@ fn build_ai_pipeline_state(
     // `ServerProductRoutes` refuse them (#14462).
     .with_server_products(products)
     .with_suggested_fixes(suggested_fixes)
-    .with_code_tasks(code_state)
+    .with_code_tasks(Arc::clone(&code_state))
     // Global Runners stay out of repositories reached with their connection's own token on
     // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
     .with_connection_tokens_kept_off_global_runners(keeps_connection_tokens_off_global_runners(
@@ -517,11 +517,14 @@ fn build_ai_pipeline_state(
         DashboardUrl::from_env(context.env),
         Arc::new(context.database.workspace_messaging()),
     ));
-    // Ask AI's docs search/read, chat code writes, and Data Security cloud responses (#16084).
-    crate::ai_startup_backends::install_ai_toolbox_backends(
+    // Ask AI's docs search/read, chat code writes, Data Security cloud responses, and Data
+    // Security AI proposal execution (#16084, A4-T8-02).
+    crate::ai_startup_backends::install_ai_toolbox_backends_with_data_security(
         &context.files.app(),
         context.datastores.postgres.clone(),
         context.database.service(),
+        Some(context.datastores.clickhouse.clone()),
+        Some(Arc::clone(&code_state)),
         context.env,
         code_hosts_block_private_addresses(context.env, &mut Vec::new()),
         github_app(context.env).map(Arc::new),

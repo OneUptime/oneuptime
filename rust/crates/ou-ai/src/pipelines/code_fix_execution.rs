@@ -103,44 +103,6 @@ pub(super) async fn code_fix_get_repository_token(
     let opens_through_server = opens_pull_requests_through_server(&body);
     let kind = CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str()));
 
-    // A repository that is not on GitHub is reached with its connection, whose token goes
-    // only to a Runner that can work there (`CodeHostRunnerToken`).
-    let code_host_grant = if kind == CodeRepositoryType::GitHub {
-        None
-    } else {
-        let code_hosts = state.code_hosts.as_ref().ok_or_else(|| {
-            AiError::BadData(format!(
-                "This OneUptime server reaches no {} server through a repository's connection, so it hands a Runner no token for this repository.",
-                kind.as_str()
-            ))
-        })?;
-        let repository_id = Uuid::parse_str(&repo.id).map_err(|_| {
-            AiError::NotFound(format!(
-                "Code repository '{code_repository_id}' not found in this project."
-            ))
-        })?;
-        let worker_id = agent
-            .as_ref()
-            .map(|agent| agent.id.as_str())
-            .or(run.ai_agent_id.as_deref())
-            .and_then(|id| Uuid::parse_str(id).ok());
-        let request = RunnerTokenRequest {
-            repository_id,
-            worker_id,
-            is_global_runner: agent.as_ref().is_some_and(AiAgentRecord::is_global_runner),
-            keeps_connection_tokens_off_global_runners: state
-                .keeps_connection_tokens_off_global_runners,
-            supported_code_hosts: read_supported_code_hosts(body.get(SUPPORTED_CODE_HOSTS_FIELD)),
-            opens_pull_requests_through_server: opens_through_server,
-            run_id: Uuid::parse_str(&run.id).ok(),
-            now: Utc::now(),
-        };
-        match code_hosts.decide_runner_token(&request).await? {
-            RunnerTokenDecision::Grant(grant) => Some(grant),
-            RunnerTokenDecision::Refusal(refusal) => return Err(AiError::BadData(refusal)),
-        }
-    };
-
     let installation_id = repo
         .github_app_installation_id
         .as_deref()
@@ -171,6 +133,7 @@ pub(super) async fn code_fix_get_repository_token(
     }
 
     // A request from Code was asked in one repository, and works in that one only.
+    // Checked BEFORE minting any GitLab/GitHub token (`A4-T6-17`).
     if CodeFixTaskType::is_code_request(run.code_fix_task_type.as_deref())
         && !run
             .code_repository_id
@@ -190,7 +153,8 @@ pub(super) async fn code_fix_get_repository_token(
         .await?;
 
     // The repository's own cap (`OpenPullRequestCap.checkForRepository`): unset is no cap and
-    // 0 pauses, neither of which needs the count.
+    // 0 pauses, neither of which needs the count. Counted by `codeRepositoryId` (`A4-T6-16`)
+    // and checked BEFORE minting any GitLab/GitHub token (`A4-T6-17`).
     if !is_cap_exempt(&state, &run, &repo.id).await? {
         let configured_limit = repo.max_open_fix_pull_requests;
         let uncounted = OpenPullRequestCap::evaluate(configured_limit, 0);
@@ -199,11 +163,7 @@ pub(super) async fn code_fix_get_repository_token(
         } else {
             let open_count = state
                 .pipeline_store
-                .count_open_pull_requests_for_repo(
-                    Some(&run.project_id),
-                    &repo.organization_name,
-                    &repo.repository_name,
-                )
+                .count_open_pull_requests_for_code_repository(&repo.id)
                 .await?;
             OpenPullRequestCap::evaluate(configured_limit, open_count)
         };
@@ -215,7 +175,41 @@ pub(super) async fn code_fix_get_repository_token(
         }
     }
 
-    if let Some(grant) = code_host_grant {
+    // A repository that is not on GitHub is reached with its connection, whose token goes
+    // only to a Runner that can work there (`CodeHostRunnerToken`). Checked after repository
+    // binding and `OpenPullRequestCap` so a rejected request never mints a GitLab project token.
+    if kind != CodeRepositoryType::GitHub {
+        let code_hosts = state.code_hosts.as_ref().ok_or_else(|| {
+            AiError::BadData(format!(
+                "This OneUptime server reaches no {} server through a repository's connection, so it hands a Runner no token for this repository.",
+                kind.as_str()
+            ))
+        })?;
+        let repository_id = Uuid::parse_str(&repo.id).map_err(|_| {
+            AiError::NotFound(format!(
+                "Code repository '{code_repository_id}' not found in this project."
+            ))
+        })?;
+        let worker_id = agent
+            .as_ref()
+            .map(|agent| agent.id.as_str())
+            .or(run.ai_agent_id.as_deref())
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let request = RunnerTokenRequest {
+            repository_id,
+            worker_id,
+            is_global_runner: agent.as_ref().is_some_and(AiAgentRecord::is_global_runner),
+            keeps_connection_tokens_off_global_runners: state
+                .keeps_connection_tokens_off_global_runners,
+            supported_code_hosts: read_supported_code_hosts(body.get(SUPPORTED_CODE_HOSTS_FIELD)),
+            opens_pull_requests_through_server: opens_through_server,
+            run_id: Uuid::parse_str(&run.id).ok(),
+            now: Utc::now(),
+        };
+        let grant = match code_hosts.decide_runner_token(&request).await? {
+            RunnerTokenDecision::Grant(grant) => grant,
+            RunnerTokenDecision::Refusal(refusal) => return Err(AiError::BadData(refusal)),
+        };
         tracing::debug!(
             "Handing {} for repository {}/{} to a worker",
             if grant.is_minted_for_run {

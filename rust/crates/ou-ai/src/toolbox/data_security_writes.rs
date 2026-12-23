@@ -3,14 +3,13 @@
 //! under the caller's [`ou_db_pg::InteractionProps`].
 
 use super::action_tools::{
-    assert_table_permission, format_db_error, opt_arg_uuid, pg_select, pg_table, row_bool, row_str,
-    row_uuid,
+    format_db_error, opt_arg_uuid, pg_select, pg_table, row_bool, row_str, row_uuid,
 };
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
-use ou_db_pg::{DatabaseRequestType, InteractionProps, PgService};
+use ou_db_pg::{InteractionProps, PgService};
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -89,6 +88,65 @@ pub fn install_data_store_response_backend(backend: Arc<dyn DataStoreResponseBac
 /// Returns the installed process-wide [`DataStoreResponseBackend`], if any.
 pub fn installed_data_store_response_backend() -> Option<Arc<dyn DataStoreResponseBackend>> {
     INSTALLED_DATA_STORE_RESPONDER.get().cloned()
+}
+
+/// Request passed to [`DataSecurityProposalBackend::approve_proposal`].
+#[derive(Debug, Clone)]
+pub struct ApproveDataSecurityProposalRequest {
+    pub project_id: Uuid,
+    pub proposal_id: Uuid,
+    pub expected_plan_fingerprint: Option<String>,
+    pub props: InteractionProps,
+}
+
+/// Request passed to [`DataSecurityProposalBackend::dismiss_proposal`].
+#[derive(Debug, Clone)]
+pub struct DismissDataSecurityProposalRequest {
+    pub project_id: Uuid,
+    pub proposal_id: Uuid,
+    pub reason: String,
+    pub props: InteractionProps,
+}
+
+/// Outcome returned by [`DataSecurityProposalBackend`] (`DataSecurityAiProposalActionResult`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSecurityProposalDecisionResult {
+    pub proposal_id: Uuid,
+    pub status: String,
+    pub waits_for_second_approval: bool,
+}
+
+/// Abstraction for approving (with two-person approval + live execution) and dismissing
+/// `DataSecurityAiProposal` records from Ask AI (`decide_data_security_proposal`), backed by
+/// `ou_domain_platform::data_security::ai::proposal_actions` in `ou-app` (`A4-T8-02`).
+#[async_trait]
+pub trait DataSecurityProposalBackend: Send + Sync + std::fmt::Debug {
+    /// Approves a proposal under `request.props`, enforcing two-person approval and executing
+    /// `apply_approved_action` when approved.
+    async fn approve_proposal(
+        &self,
+        request: ApproveDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String>;
+
+    /// Dismisses a proposal with `request.reason` under `request.props`.
+    async fn dismiss_proposal(
+        &self,
+        request: DismissDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String>;
+}
+
+static INSTALLED_DATA_SECURITY_PROPOSAL_BACKEND: OnceLock<Arc<dyn DataSecurityProposalBackend>> =
+    OnceLock::new();
+
+/// Installs the process-wide [`DataSecurityProposalBackend`].
+pub fn install_data_security_proposal_backend(backend: Arc<dyn DataSecurityProposalBackend>) {
+    let _ = INSTALLED_DATA_SECURITY_PROPOSAL_BACKEND.set(backend);
+}
+
+/// Returns the installed process-wide [`DataSecurityProposalBackend`], if any.
+pub fn installed_data_security_proposal_backend() -> Option<Arc<dyn DataSecurityProposalBackend>> {
+    INSTALLED_DATA_SECURITY_PROPOSAL_BACKEND.get().cloned()
 }
 
 struct AffectedKindSpec {
@@ -1518,12 +1576,16 @@ impl PgClickHouseToolExecutor {
         ))
     }
 
-    /// Approves or dismisses a pending `DataSecurityAiProposal` through `PgService`.
+    /// Approves or dismisses a pending `DataSecurityAiProposal` by delegating to the wired
+    /// [`DataSecurityProposalBackend`] (`ou_domain_platform::data_security::ai::proposal_actions`)
+    /// under the caller's `InteractionProps`, enforcing two-person approval and executing
+    /// `apply_approved_action` (`A4-T8-02`).
     pub(super) async fn tool_decide_data_security_proposal(
         &self,
         args: &Value,
     ) -> Result<ToolExecutionOutcome, String> {
-        let (service, props) = self.require_writer()?;
+        let (service, mut props) = self.require_writer()?;
+        props.tenant_id = Some(self.caller.project_id.to_string());
         let proposal_id = arg_uuid(args, "dataSecurityAiProposalId")
             .ok_or_else(|| "dataSecurityAiProposalId (UUID) is required.".to_string())?;
         let raw_decision = arg_str(args, "decision")
@@ -1538,14 +1600,6 @@ impl PgClickHouseToolExecutor {
             }
         };
 
-        // Caller must hold edit permissions in Data Security and be able to read the proposal.
-        assert_table_permission(
-            &props,
-            self.caller.project_id,
-            "DataSecurityIssue",
-            DatabaseRequestType::Update,
-            "decide_data_security_proposal",
-        )?;
         let proposal = Self::require_accessible_record(
             &service,
             &props,
@@ -1570,8 +1624,8 @@ impl PgClickHouseToolExecutor {
             );
         }
         if let Some(expected_fp) = arg_str(args, "expectedPlanFingerprint") {
-            let actual_fp = row_str(&proposal, "planFingerprint").unwrap_or("");
-            if actual_fp != expected_fp {
+            let stored_fp = row_str(&proposal, "planFingerprint").unwrap_or("");
+            if !stored_fp.is_empty() && stored_fp != expected_fp {
                 return Err(
                     "This proposal's plan changed since it was shown; reload proposals and review again before deciding."
                         .to_string(),
@@ -1579,60 +1633,53 @@ impl PgClickHouseToolExecutor {
             }
         }
 
-        let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let mut patch = Map::new();
-        if approve {
-            patch.insert("status".to_string(), Value::String("Approved".to_string()));
-            patch.insert("approvedAt".to_string(), Value::String(now_iso));
-            if let Some(uid) = props.user_id.as_deref() {
-                patch.insert(
-                    "approvedByUserId".to_string(),
-                    Value::String(uid.to_string()),
-                );
-            }
+        let backend = self
+            .data_security_proposal_backend
+            .clone()
+            .or_else(installed_data_security_proposal_backend)
+            .ok_or_else(|| {
+                "Cannot decide Data Security AI proposal: no Data Security proposal execution backend is wired on this server."
+                    .to_string()
+            })?;
+
+        let result = if approve {
+            backend
+                .approve_proposal(ApproveDataSecurityProposalRequest {
+                    project_id: self.caller.project_id,
+                    proposal_id,
+                    expected_plan_fingerprint: arg_str(args, "expectedPlanFingerprint")
+                        .map(str::to_string),
+                    props,
+                })
+                .await?
         } else {
             let reason = clean_reason(arg_str(args, "reason"));
             let final_reason = if reason.is_empty() && kind == "AddDataType" {
                 "Not a data type.".to_string()
+            } else if reason.is_empty() {
+                return Err(
+                    "Say why you are dismissing this proposal, so OneUptime AI and your team know."
+                        .to_string(),
+                );
             } else {
                 reason
             };
-            patch.insert("status".to_string(), Value::String("Dismissed".to_string()));
-            patch.insert("dismissedAt".to_string(), Value::String(now_iso));
-            if !final_reason.is_empty() {
-                patch.insert("dismissReason".to_string(), Value::String(final_reason));
-            }
-            if let Some(uid) = props.user_id.as_deref() {
-                patch.insert(
-                    "dismissedByUserId".to_string(),
-                    Value::String(uid.to_string()),
-                );
-            }
-        }
-
-        // DataSecurityAiProposal has server-authored update ACL (`update: []`); write as root
-        // after verifying proposal read access + DataSecurityIssue update permission above.
-        let mut root_props = InteractionProps::root();
-        root_props.tenant_id = Some(self.caller.project_id.to_string());
-        let updated = service
-            .update_one_by_id(
-                pg_table("DataSecurityAiProposal")?,
-                proposal_id,
-                patch,
-                None,
-                &root_props,
-            )
-            .await
-            .map_err(|e| format_db_error("decide_data_security_proposal", e))?;
-        if updated == 0 {
-            return Err("Data Security AI proposal not found.".to_string());
-        }
+            backend
+                .dismiss_proposal(DismissDataSecurityProposalRequest {
+                    project_id: self.caller.project_id,
+                    proposal_id,
+                    reason: final_reason,
+                    props,
+                })
+                .await?
+        };
 
         Ok(json_outcome(
             json!({
-                "dataSecurityAiProposalId": proposal_id.to_string(),
+                "dataSecurityAiProposalId": result.proposal_id.to_string(),
                 "decision": if approve { "approved" } else { "dismissed" },
-                "status": if approve { "Approved" } else { "Dismissed" },
+                "status": result.status,
+                "waitsForSecondApproval": result.waits_for_second_approval,
                 "title": row_str(&proposal, "title").unwrap_or(""),
             }),
             1,
@@ -1642,7 +1689,40 @@ impl PgClickHouseToolExecutor {
 
 #[cfg(test)]
 mod tests {
+    use ou_db_pg::{
+        InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+        UserTenantAccessPermission,
+    };
+
     use super::*;
+
+    #[derive(Debug)]
+    struct StubProposalBackend;
+
+    #[async_trait]
+    impl DataSecurityProposalBackend for StubProposalBackend {
+        async fn approve_proposal(
+            &self,
+            request: ApproveDataSecurityProposalRequest,
+        ) -> Result<DataSecurityProposalDecisionResult, String> {
+            Ok(DataSecurityProposalDecisionResult {
+                proposal_id: request.proposal_id,
+                status: "Applied".to_string(),
+                waits_for_second_approval: false,
+            })
+        }
+
+        async fn dismiss_proposal(
+            &self,
+            request: DismissDataSecurityProposalRequest,
+        ) -> Result<DataSecurityProposalDecisionResult, String> {
+            Ok(DataSecurityProposalDecisionResult {
+                proposal_id: request.proposal_id,
+                status: "Dismissed".to_string(),
+                waits_for_second_approval: false,
+            })
+        }
+    }
 
     #[test]
     fn affected_kind_spec_maps_all_17_resource_kinds_and_rejects_unknown() {
@@ -1818,6 +1898,127 @@ mod tests {
         let args = json!({ "items": ["  a ", "", "b", 123, "c"] });
         assert_eq!(string_array_arg(&args, "items", 2), vec!["a", "b"]);
         assert!(string_array_arg(&args, "missing", 5).is_empty());
+    }
+
+    #[tokio::test]
+    async fn tool_decide_data_security_proposal_covers_validation_and_add_data_type_edges(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi")
+               VALUES ($1, 1, 'DS Proposal Cov', $2, TRUE)"#,
+        )
+        .bind(project_id)
+        .bind(format!("ds-prop-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ($1, 1, $2, 'Owner', $3)"#,
+        )
+        .bind(user_id)
+        .bind(format!("ds-{}@example.test", user_id.simple()))
+        .bind(format!("ds-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let add_dt_proposal = Uuid::new_v4();
+        let done_proposal = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "DataSecurityAiProposal" (
+                   "_id", "version", "projectId", "kind", "work", "safety", "autonomy", "status",
+                   "title", "planKey", "planFingerprint", "riskScore"
+               )
+               VALUES ($1, 1, $2, 'AddDataType', 'Classify', 'ChangesWhoIsTold', 'NeedsApproval', 'Proposed', 'Add MRN', 'pk-1', 'fp-1', 20),
+                      ($3, 1, $2, 'SetStoreOwners', 'Governance', 'ChangesWhoIsTold', 'NeedsApproval', 'Applied', 'Already done', 'pk-2', 'fp-2', 10)"#,
+        )
+        .bind(add_dt_proposal)
+        .bind(project_id)
+        .bind(done_proposal)
+        .execute(&pool)
+        .await?;
+
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let mut props =
+            InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+        props.user_tenant_access_permission.insert(
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let exec = PgClickHouseToolExecutor::new(
+            pool.clone(),
+            None,
+            ToolCallerContext {
+                project_id,
+                user_id: Some(user_id),
+                ai_run_id: None,
+                allow_mutations: true,
+                shared_report_of: None,
+            },
+        )
+        .with_record_writer(service, props)
+        .with_data_security_proposal_backend(Arc::new(StubProposalBackend));
+
+        // Missing proposal id, missing decision, invalid decision.
+        assert!(exec
+            .tool_decide_data_security_proposal(&json!({}))
+            .await
+            .is_err());
+        assert!(exec
+            .tool_decide_data_security_proposal(&json!({
+                "dataSecurityAiProposalId": add_dt_proposal.to_string()
+            }))
+            .await
+            .is_err());
+        assert!(exec
+            .tool_decide_data_security_proposal(&json!({
+                "dataSecurityAiProposalId": add_dt_proposal.to_string(),
+                "decision": "maybe"
+            }))
+            .await
+            .is_err());
+        // Non-Proposed status rejected.
+        assert!(exec
+            .tool_decide_data_security_proposal(&json!({
+                "dataSecurityAiProposalId": done_proposal.to_string(),
+                "decision": "approve"
+            }))
+            .await
+            .is_err());
+        // Approving AddDataType rejected; fingerprint mismatch rejected; dismissing AddDataType
+        // without reason succeeds using default "Not a data type." reason.
+        assert!(exec
+            .tool_decide_data_security_proposal(&json!({
+                "dataSecurityAiProposalId": add_dt_proposal.to_string(),
+                "decision": "approve"
+            }))
+            .await
+            .is_err());
+        assert!(exec
+            .tool_decide_data_security_proposal(&json!({
+                "dataSecurityAiProposalId": add_dt_proposal.to_string(),
+                "decision": "dismiss",
+                "expectedPlanFingerprint": "wrong-fp"
+            }))
+            .await
+            .is_err());
+        let dismissed = exec
+            .tool_decide_data_security_proposal(&json!({
+                "dataSecurityAiProposalId": add_dt_proposal.to_string(),
+                "decision": "dismiss",
+                "expectedPlanFingerprint": "fp-1"
+            }))
+            .await?;
+        assert!(dismissed.text.contains("\"status\":\"Dismissed\""));
+        Ok(())
     }
 }
 

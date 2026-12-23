@@ -106,7 +106,8 @@ pub(super) const fn subject_column(entity: RuleEntity) -> &'static str {
 
 /// What the rules do with a record that was just created (`onIncidentCreated`,
 /// `onAlertCreated`): they are asked now, or - when an investigation of it was queued - once
-/// that is over. Until then its AI card says that its fixes wait.
+/// that is over. Until then its AI card says that its fixes wait. A record created already
+/// resolved (`StartingStage::Resolved`) is over before it was declared, so nothing is remediated.
 pub async fn apply_rules_to_new_record(
     pool: &PgPool,
     project_id: Uuid,
@@ -114,6 +115,18 @@ pub async fn apply_rules_to_new_record(
     id: Uuid,
     is_investigation_queued: bool,
 ) -> Result<(), String> {
+    let subject = match entity {
+        RuleEntity::Incident => RemediationSubject::Incident(id),
+        RuleEntity::Alert => RemediationSubject::Alert(id),
+    };
+    if subject.is_resolved(pool).await.map_err(|error| {
+        format!(
+            "could not check whether the {} is resolved: {error}",
+            entity.name()
+        )
+    })? {
+        return Ok(());
+    }
     if !is_investigation_queued {
         return apply_rules(pool, project_id, entity, id).await.map(|_| ());
     }
