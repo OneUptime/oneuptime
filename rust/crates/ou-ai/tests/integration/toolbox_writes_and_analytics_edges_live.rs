@@ -27,9 +27,11 @@ use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
-    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access, BranchCommitResult,
-    ClickHouseQueryClient, CodeWriteBackend, CommitToBranchRequest, DataStoreResponseBackend,
-    DataStoreResponseRequest, DataStoreResponseResult, EnqueueKubectlJobRequest,
+    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access,
+    ApproveDataSecurityProposalRequest, BranchCommitResult, ClickHouseQueryClient,
+    CodeWriteBackend, CommitToBranchRequest, DataSecurityProposalBackend,
+    DataSecurityProposalDecisionResult, DataStoreResponseBackend, DataStoreResponseRequest,
+    DataStoreResponseResult, DismissDataSecurityProposalRequest, EnqueueKubectlJobRequest,
     EnqueueResourceCommandJobRequest, HttpClickHouseQueryClient, OpenPullRequestRequest,
     OpenedPullRequestResult, PgClickHouseToolExecutor, ToolCallerContext,
 };
@@ -155,6 +157,34 @@ async fn run_tool(
             row_count: None,
             error_message: Some(err),
         },
+    }
+}
+
+#[derive(Debug)]
+struct MockDataSecurityProposalBackend;
+
+#[async_trait]
+impl DataSecurityProposalBackend for MockDataSecurityProposalBackend {
+    async fn approve_proposal(
+        &self,
+        request: ApproveDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String> {
+        Ok(DataSecurityProposalDecisionResult {
+            proposal_id: request.proposal_id,
+            status: "Applied".to_string(),
+            waits_for_second_approval: false,
+        })
+    }
+
+    async fn dismiss_proposal(
+        &self,
+        request: DismissDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String> {
+        Ok(DataSecurityProposalDecisionResult {
+            proposal_id: request.proposal_id,
+            status: "Dismissed".to_string(),
+            waits_for_second_approval: false,
+        })
     }
 }
 
@@ -399,6 +429,7 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
     )
     .with_record_writer(pg_service.clone(), owner_props(project_id, user_id))
     .with_data_store_responder(responder.clone())
+    .with_data_security_proposal_backend(Arc::new(MockDataSecurityProposalBackend))
     .with_code_tasks(code_tasks);
 
     // 1. run_security_playbook
@@ -836,7 +867,7 @@ async fn toolbox_data_security_writes_full_lifecycle_live_pg() -> TestResult {
     );
     let r = run_tool(&exec, "decide_data_security_proposal", json!({ "dataSecurityAiProposalId": prop_approve, "decision": "approve", "expectedPlanFingerprint": "fp-123" })).await;
     assert!(
-        r.success && r.text.contains("\"status\":\"Approved\""),
+        r.success && r.text.contains("\"status\":\"Applied\""),
         "approve proposal: {:?}",
         r.error_message
     );

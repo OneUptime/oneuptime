@@ -11,21 +11,27 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::ai_rules::RuleEntity;
+use ou_ai::ask_ai::actions::ask_ai_action;
 use ou_ai::auto_remediation::approval::Approver;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::llm::{LLMProviderConfig, LlmType};
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::remediation::approve_and_execute_suggestion_pg;
+use ou_ai::setup_actions::plan_limits::PlanLimits;
+use ou_ai::setup_actions::SetupActionContext;
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
 use ou_ai::toolbox::{
-    BranchCommitResult, CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest,
-    OpenedPullRequestResult, PgClickHouseToolExecutor, ToolCallerContext,
+    ApproveDataSecurityProposalRequest, BranchCommitResult, CodeWriteBackend,
+    CommitToBranchRequest, DataSecurityProposalBackend, DataSecurityProposalDecisionResult,
+    DismissDataSecurityProposalRequest, OpenPullRequestRequest, OpenedPullRequestResult,
+    PgClickHouseToolExecutor, ToolCallerContext,
 };
 use ou_ai::{apply_rules_to_new_record, ProjectBillingState};
 use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
 };
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -1245,6 +1251,655 @@ async fn a4_t8_06_open_code_pull_request_enforces_cap_and_records_pr_row() -> Te
         "expected cap error, got: {err_capped}"
     );
     assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct TwoPersonProposalBackend {
+    approvals: Arc<AtomicUsize>,
+    dismissals: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl DataSecurityProposalBackend for TwoPersonProposalBackend {
+    async fn approve_proposal(
+        &self,
+        request: ApproveDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String> {
+        let count = self.approvals.fetch_add(1, Ordering::SeqCst) + 1;
+        if count == 1 {
+            Ok(DataSecurityProposalDecisionResult {
+                proposal_id: request.proposal_id,
+                status: "Proposed".to_string(),
+                waits_for_second_approval: true,
+            })
+        } else {
+            Ok(DataSecurityProposalDecisionResult {
+                proposal_id: request.proposal_id,
+                status: "Applied".to_string(),
+                waits_for_second_approval: false,
+            })
+        }
+    }
+
+    async fn dismiss_proposal(
+        &self,
+        request: DismissDataSecurityProposalRequest,
+    ) -> Result<DataSecurityProposalDecisionResult, String> {
+        self.dismissals.fetch_add(1, Ordering::SeqCst);
+        Ok(DataSecurityProposalDecisionResult {
+            proposal_id: request.proposal_id,
+            status: "Dismissed".to_string(),
+            waits_for_second_approval: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a4_t8_02_decide_data_security_proposal_delegates_to_backend_and_refuses_without_backend(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id) = seed_project_and_user(&pool).await?;
+
+    let proposal_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataSecurityAiProposal" (
+               "_id", "version", "projectId", "kind", "work", "safety", "status",
+               "title", "autonomy", "planKey", "planFingerprint", "riskScore"
+           )
+           VALUES ($1, 1, $2, 'SetStoreOwners', 'Owners', 'ChangesWhoIsTold', 'Proposed', 'Assign store owners', 'Suggest', 'pk-a4', 'fp-ok', 30)"#,
+    )
+    .bind(proposal_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    let caller_ctx = ToolCallerContext {
+        project_id,
+        user_id: Some(user_id),
+        ai_run_id: None,
+        allow_mutations: true,
+        shared_report_of: None,
+    };
+
+    // 1. Without backend installed -> refuses cleanly and does NOT strand status = 'Approved'.
+    let unwired = PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx.clone())
+        .with_record_writer(Arc::clone(&pg_service), props.clone());
+    let approve_args = Map::from_iter([
+        (
+            "dataSecurityAiProposalId".to_string(),
+            json!(proposal_id.to_string()),
+        ),
+        ("decision".to_string(), json!("approve")),
+        ("expectedPlanFingerprint".to_string(), json!("fp-ok")),
+    ]);
+    let err = unwired
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "decide_data_security_proposal",
+            &approve_args,
+        )
+        .await
+        .err()
+        .ok_or("expected error when proposal backend is not wired")?;
+    assert!(
+        err.contains("no Data Security proposal execution backend"),
+        "{err}"
+    );
+    let status_after_unwired: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "DataSecurityAiProposal" WHERE "_id" = $1"#)
+            .bind(proposal_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        status_after_unwired, "Proposed",
+        "must never strand proposal in Approved without execution backend"
+    );
+
+    // 2. With backend wired -> delegates two-person approval + execution + dismiss reason checks.
+    let approvals = Arc::new(AtomicUsize::new(0));
+    let dismissals = Arc::new(AtomicUsize::new(0));
+    let wired = PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx)
+        .with_record_writer(Arc::clone(&pg_service), props)
+        .with_data_security_proposal_backend(Arc::new(TwoPersonProposalBackend {
+            approvals: Arc::clone(&approvals),
+            dismissals: Arc::clone(&dismissals),
+        }));
+
+    let first = wired
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "decide_data_security_proposal",
+            &approve_args,
+        )
+        .await?;
+    let first_json: Value = serde_json::from_str(&first.text)?;
+    assert_eq!(first_json["status"], json!("Proposed"));
+    assert_eq!(first_json["waitsForSecondApproval"], json!(true));
+
+    let second = wired
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "decide_data_security_proposal",
+            &approve_args,
+        )
+        .await?;
+    let second_json: Value = serde_json::from_str(&second.text)?;
+    assert_eq!(second_json["status"], json!("Applied"));
+    assert_eq!(second_json["waitsForSecondApproval"], json!(false));
+    assert_eq!(approvals.load(Ordering::SeqCst), 2);
+
+    // Dismiss without reason on non-AddDataType proposal -> refused.
+    let dismiss_no_reason = Map::from_iter([
+        (
+            "dataSecurityAiProposalId".to_string(),
+            json!(proposal_id.to_string()),
+        ),
+        ("decision".to_string(), json!("dismiss")),
+    ]);
+    assert!(wired
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "decide_data_security_proposal",
+            &dismiss_no_reason,
+        )
+        .await
+        .is_err());
+    assert_eq!(dismissals.load(Ordering::SeqCst), 0);
+
+    let dismiss_with_reason = Map::from_iter([
+        (
+            "dataSecurityAiProposalId".to_string(),
+            json!(proposal_id.to_string()),
+        ),
+        ("decision".to_string(), json!("dismiss")),
+        ("reason".to_string(), json!("Handled manually")),
+    ]);
+    let dismissed = wired
+        .execute_observability_tool(
+            &project_id.to_string(),
+            "decide_data_security_proposal",
+            &dismiss_with_reason,
+        )
+        .await?;
+    let dismissed_json: Value = serde_json::from_str(&dismissed.text)?;
+    assert_eq!(dismissed_json["status"], json!("Dismissed"));
+    assert_eq!(dismissals.load(Ordering::SeqCst), 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t8_09_scrub_data_security_finding_enforces_scrub_impact_guard() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id) = seed_project_and_user(&pool).await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mut owner_props =
+        InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    owner_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let ctx = SetupActionContext {
+        project_id,
+        props: owner_props,
+        service: Arc::clone(&pg_service),
+        pool: pool.clone(),
+        language: Some("en"),
+        planned: Vec::new(),
+        billing_enabled: false,
+        products: None,
+        public_origin: None,
+        plan_limits: PlanLimits::default(),
+        is_outside_chat: false,
+        run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
+    };
+
+    let scrub = ask_ai_action("scrub_data_security_finding")
+        .ok_or("scrub_data_security_finding action missing")?;
+
+    // 1. Missing or unknown finding -> fails closed to true (always asks).
+    assert!(scrub.asks_in_every_mode(&Map::new(), &ctx).await);
+    assert!(
+        scrub
+            .asks_in_every_mode(
+                &Map::from_iter([(
+                    "dataStoreFindingId".to_string(),
+                    json!(Uuid::new_v4().to_string()),
+                )]),
+                &ctx,
+            )
+            .await
+    );
+
+    // 2. Seed a Logs DataStore + clean finding with NO readers -> does not need to always ask.
+    let log_store_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" (
+               "_id", "version", "projectId", "name", "kind", "storeKey"
+           )
+           VALUES ($1, 1, $2, 'App Logs', 'Logs', 'logs:app')"#,
+    )
+    .bind(log_store_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let finding_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStoreFinding" (
+               "_id", "version", "projectId", "dataStoreId", "findingKey", "dataTypeId", "dataTypeName",
+               "location", "confidence", "isScrubbed"
+           )
+           VALUES ($1, 1, $2, $3, 'fk-ssn', 'ssn', 'US SSN', 'attributes.customer.ssn', 'High', FALSE)"#,
+    )
+    .bind(finding_id)
+    .bind(project_id)
+    .bind(log_store_id)
+    .execute(&pool)
+    .await?;
+
+    let args = Map::from_iter([(
+        "dataStoreFindingId".to_string(),
+        json!(finding_id.to_string()),
+    )]);
+    assert!(
+        !scrub.asks_in_every_mode(&args, &ctx).await,
+        "unread log attribute should not force asksInEveryMode"
+    );
+
+    // 3. A Monitor reading `customer.ssn` -> asks in every mode!
+    let monitor_status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (
+               "_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority"
+           )
+           VALUES ($1, 1, $2, 'Operational', $3, '#00ff00', TRUE, 1)"#,
+    )
+    .bind(monitor_status_id)
+    .bind(project_id)
+    .bind(format!("ms-{}", monitor_status_id.simple()))
+    .execute(&pool)
+    .await?;
+    let monitor_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "version", "projectId", "name", "slug", "monitorType",
+               "currentMonitorStatusId", "monitorSteps"
+           )
+           VALUES ($1, 1, $2, 'SSN Alert Monitor', $3, 'Logs', $4, $5)"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(format!("mon-{}", monitor_id.simple()))
+    .bind(monitor_status_id)
+    .bind(json!({"monitorStepsInstanceArray": [{"data": {"logMonitor": {"attributes": {"customer.ssn": "x"}}}}]}))
+    .execute(&pool)
+    .await?;
+    assert!(
+        scrub.asks_in_every_mode(&args, &ctx).await,
+        "monitor reading attribute must force asksInEveryMode"
+    );
+
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+    assert!(!scrub.asks_in_every_mode(&args, &ctx).await);
+
+    // 4. A Dashboard reading `customer.ssn` -> asks in every mode!
+    let dashboard_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Dashboard" (
+               "_id", "version", "projectId", "name", "slug", "dashboardViewConfig"
+           )
+           VALUES ($1, 1, $2, 'Checkout Dashboard', $3, $4)"#,
+    )
+    .bind(dashboard_id)
+    .bind(project_id)
+    .bind(format!("dash-{}", dashboard_id.simple()))
+    .bind(json!({"components": [{"arguments": {"filter": "customer.ssn"}}]}))
+    .execute(&pool)
+    .await?;
+    assert!(
+        scrub.asks_in_every_mode(&args, &ctx).await,
+        "dashboard reading attribute must force asksInEveryMode"
+    );
+
+    // 5. Already-scrubbed finding -> does not need to always ask (even with dashboard present).
+    sqlx::query(r#"UPDATE "DataStoreFinding" SET "isScrubbed" = TRUE WHERE "_id" = $1"#)
+        .bind(finding_id)
+        .execute(&pool)
+        .await?;
+    assert!(!scrub.asks_in_every_mode(&args, &ctx).await);
+
+    // 6. Metrics finding -> unchecked readers -> fails closed to true.
+    let metric_store_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" (
+               "_id", "version", "projectId", "name", "kind", "storeKey"
+           )
+           VALUES ($1, 1, $2, 'App Metrics', 'Metrics', 'metrics:app')"#,
+    )
+    .bind(metric_store_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let metric_finding = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStoreFinding" (
+               "_id", "version", "projectId", "dataStoreId", "findingKey", "dataTypeId", "dataTypeName",
+               "location", "confidence", "isScrubbed"
+           )
+           VALUES ($1, 1, $2, $3, 'fk-email', 'email', 'Email', 'attributes.user.email', 'High', FALSE)"#,
+    )
+    .bind(metric_finding)
+    .bind(project_id)
+    .bind(metric_store_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        scrub
+            .asks_in_every_mode(
+                &Map::from_iter([(
+                    "dataStoreFindingId".to_string(),
+                    json!(metric_finding.to_string()),
+                )]),
+                &ctx,
+            )
+            .await,
+        "metric scrub readers are unchecked and must fail closed to asksInEveryMode"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t8_10_investigation_card_populates_viewer_scoped_cluster_access() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, owner_id) = seed_project_and_user(&pool).await?;
+
+    // Second user who can read Incidents & Alerts ONLY (cannot read KubernetesCluster).
+    let limited_user_id = Uuid::new_v4();
+    let limited_email = format!("limited-{limited_user_id}@example.com");
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name")
+           VALUES ($1, 1, $2, $2, 'Incident Only Viewer')"#,
+    )
+    .bind(limited_user_id)
+    .bind(&limited_email)
+    .execute(&pool)
+    .await?;
+
+    let inc_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (
+               "_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState"
+           )
+           VALUES ($1, 1, $2, 'Investigating', $3, '#ff0000', 1, TRUE)"#,
+    )
+    .bind(inc_state)
+    .bind(project_id)
+    .bind(format!("st-{inc_state}"))
+    .execute(&pool)
+    .await?;
+    let inc_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', $3, '#ff0000', 1)"#,
+    )
+    .bind(inc_sev)
+    .bind(project_id)
+    .bind(format!("sev-{inc_sev}"))
+    .execute(&pool)
+    .await?;
+    let inc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Incident" (
+               "_id", "version", "projectId", "title", "slug", "incidentNumber",
+               "currentIncidentStateId", "incidentSeverityId"
+           )
+           VALUES ($1, 1, $2, 'Pod CrashLoopBackOff', $3, 1, $4, $5)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(format!("inc-{inc_id}"))
+    .bind(inc_state)
+    .bind(inc_sev)
+    .execute(&pool)
+    .await?;
+
+    let alert_state = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" (
+               "_id", "version", "projectId", "name", "color", "order", "isCreatedState"
+           )
+           VALUES ($1, 1, $2, 'Triggered', '#ff0000', 1, TRUE)"#,
+    )
+    .bind(alert_state)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let alert_sev = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', $3, '#ff0000', 1)"#,
+    )
+    .bind(alert_sev)
+    .bind(project_id)
+    .bind(format!("asev-{alert_sev}"))
+    .execute(&pool)
+    .await?;
+    let alert_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Alert" (
+               "_id", "version", "projectId", "title", "alertNumber",
+               "currentAlertStateId", "alertSeverityId"
+           )
+           VALUES ($1, 1, $2, 'Cluster Alert', 1, $3, $4)"#,
+    )
+    .bind(alert_id)
+    .bind(project_id)
+    .bind(alert_state)
+    .bind(alert_sev)
+    .execute(&pool)
+    .await?;
+
+    // Seed an LLM provider, a linked KubernetesCluster, and an online KubernetesAiAgent.
+    let llm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" (
+               "_id", "version", "projectId", "name", "slug", "llmType", "modelName", "apiKey"
+           )
+           VALUES ($1, 1, $2, 'OpenAI', $3, 'OpenAI', 'gpt-4o-mini', 'sk-test')"#,
+    )
+    .bind(llm_id)
+    .bind(project_id)
+    .bind(format!("llm-{llm_id}"))
+    .execute(&pool)
+    .await?;
+
+    let cluster_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" (
+               "_id", "version", "projectId", "name", "slug", "clusterIdentifier",
+               "isAiInvestigationEnabled", "aiRemediationMode"
+           )
+           VALUES ($1, 1, $2, 'prod-us-east', 'prod-us-east', 'eks-prod-us-east', TRUE, 'RequireApproval')"#,
+    )
+    .bind(cluster_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesAiAgent" (
+               "_id", "version", "projectId", "kubernetesClusterId",
+               "connectionStatus", "lastAliveAt", "agentVersion", "posture"
+           )
+           VALUES ($1, 1, $2, $3, 'connected', NOW(), '18.8.0', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(cluster_id)
+    .bind(json!({"inCluster": true, "allowWrites": false, "clusterIdentifier": "eks-prod-us-east"}))
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(inc_id)
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertKubernetesCluster" ("alertId", "kubernetesClusterId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(alert_id)
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let pg_store = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&pg_service),
+    ));
+    let (auth, owner_token) = make_auth(project_id, owner_id)?;
+    auth.set_user_global_permissions(
+        limited_user_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        limited_user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("IncidentViewer"),
+                UserPermission::allow("AlertViewer"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let limited_token = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: limited_user_id.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+    })?;
+
+    let state = Arc::new(
+        AiState::new(test_provider())
+            .with_store(pg_store)
+            .with_auth_resolver(auth),
+    );
+    let app = build_app_pipelines_router(state);
+    let pid_str = project_id.to_string();
+    let owner_bearer = format!("Bearer {owner_token}");
+    let limited_bearer = format!("Bearer {limited_token}");
+
+    // 1. Incident card WITHOUT run: owner sees full clusterAccess details; limited viewer sees redacted summary.
+    let (st_owner, owner_card) = post_json(
+        &app,
+        "/api/ai-investigation/incident",
+        json!({ "incidentId": inc_id }),
+        &[("authorization", &owner_bearer), ("tenantid", &pid_str)],
+    )
+    .await?;
+    assert_eq!(st_owner, StatusCode::OK, "owner_card={owner_card}");
+    let ca_owner = owner_card["clusterAccess"]
+        .as_array()
+        .ok_or("clusterAccess array missing")?;
+    assert_eq!(ca_owner.len(), 1);
+    assert_eq!(ca_owner[0]["clusterId"], json!(cluster_id.to_string()));
+    assert_eq!(ca_owner[0]["clusterName"], json!("prod-us-east"));
+    assert_eq!(ca_owner[0]["clusterIdentifier"], json!("eks-prod-us-east"));
+    assert_eq!(ca_owner[0]["isInvestigationReady"], json!(true));
+    assert_eq!(ca_owner[0]["isRemediationReady"], json!(false));
+    assert_eq!(ca_owner[0]["runner"]["kind"], json!("ai_agent"));
+    assert_eq!(ca_owner[0]["accessMethod"], json!("in_cluster"));
+
+    let (st_lim, lim_card) = post_json(
+        &app,
+        "/api/ai-investigation/incident",
+        json!({ "incidentId": inc_id }),
+        &[("authorization", &limited_bearer), ("tenantid", &pid_str)],
+    )
+    .await?;
+    assert_eq!(st_lim, StatusCode::OK, "lim_card={lim_card}");
+    let ca_lim = lim_card["clusterAccess"]
+        .as_array()
+        .ok_or("clusterAccess array missing")?;
+    assert_eq!(ca_lim.len(), 1);
+    assert_eq!(ca_lim[0]["clusterName"], json!("prod-us-east"));
+    assert_eq!(ca_lim[0]["isInvestigationReady"], json!(true));
+    assert!(
+        ca_lim[0].get("runner").is_none(),
+        "viewer without KubernetesCluster read must not receive runner details: {}",
+        ca_lim[0]
+    );
+    assert!(
+        ca_lim[0].get("clusterIdentifier").is_none(),
+        "viewer without KubernetesCluster read must not receive clusterIdentifier"
+    );
+
+    // 2. Alert card WITH a run also populates clusterAccess!
+    sqlx::query(
+        r#"INSERT INTO "AIRun" (
+               "_id", "version", "projectId", "runType", "status", "triggeredByAlertId"
+           )
+           VALUES ($1, 1, $2, 'AlertInvestigation', 'Completed', $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(alert_id)
+    .execute(&pool)
+    .await?;
+    let (st_alert, alert_card) = post_json(
+        &app,
+        "/api/ai-investigation/alert",
+        json!({ "alertId": alert_id }),
+        &[("authorization", &owner_bearer), ("tenantid", &pid_str)],
+    )
+    .await?;
+    assert_eq!(st_alert, StatusCode::OK, "alert_card={alert_card}");
+    let ca_alert = alert_card["clusterAccess"]
+        .as_array()
+        .ok_or("alert clusterAccess array missing")?;
+    assert_eq!(ca_alert.len(), 1);
+    assert_eq!(ca_alert[0]["clusterId"], json!(cluster_id.to_string()));
+    assert_eq!(ca_alert[0]["runner"]["kind"], json!("ai_agent"));
 
     Ok(())
 }

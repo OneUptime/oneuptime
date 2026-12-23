@@ -154,6 +154,261 @@ enum AlwaysAskRule {
     Always,
     ChangeDataSecurityIssue,
     JudgeDataSecurityFinding,
+    ScrubDataSecurityFinding,
+}
+
+/// Security Events attributes whose scrubbing loses user or client-IP attribution.
+const SECURITY_EVENTS_SENSITIVE_ATTRS: &[&str] = &[
+    "enduser.id",
+    "user.id",
+    "client.address",
+    "http.client_ip",
+    "network.peer.address",
+    "source.address",
+    "destination.address",
+    "x-forwarded-for",
+    "http.request.header.x-forwarded-for",
+];
+
+fn extract_scrub_attribute_key(location: &str) -> Option<&str> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for prefix in ["attributes.", "resourceAttributes.", "resource.", "events."] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let key = rest.trim();
+            return (!key.is_empty()).then_some(key);
+        }
+    }
+    Some(trimmed)
+}
+
+/// Checks whether scrubbing `dataStoreFindingId` may break any monitor, dashboard, saved view,
+/// recording rule, SLO, or Security Events rule (`DataSecurityFindingActionTools.ts:413-450`,
+/// `A4-T8-09`). Fails closed (`true` = always ask) whenever the finding cannot be read, is not
+/// a log/trace telemetry finding, or any reader query fails.
+async fn scrub_finding_asks_in_every_mode(
+    args: &Map<String, Value>,
+    ctx: &SetupActionContext,
+) -> bool {
+    let Some(finding_id) =
+        non_empty_str(args, "dataStoreFindingId").and_then(|raw| uuid::Uuid::parse_str(raw).ok())
+    else {
+        return true;
+    };
+    let Some(table) = find_table("DataStoreFinding") else {
+        return true;
+    };
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(finding_id.to_string()));
+    query.insert(
+        "projectId".to_string(),
+        Value::String(ctx.project_id.to_string()),
+    );
+    let mut select = Map::new();
+    for col in ["_id", "location", "dataTypeId", "dataStoreId", "isScrubbed"] {
+        select.insert(col.to_string(), Value::Bool(true));
+    }
+    let finding = match ctx
+        .service
+        .find_by(table, query, Some(&select), None, 0, 1, &ctx.props, false)
+        .await
+    {
+        Ok(found) => match found.rows.into_iter().next() {
+            Some(row) => row,
+            None => return true,
+        },
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "Ask AI could not read DataStoreFinding for scrub impact check; failing closed to ask"
+            );
+            return true;
+        }
+    };
+
+    // Already scrubbed: clicking Scrub It only confirms status, changing no ingest pipeline rule.
+    if finding
+        .get("isScrubbed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+
+    let Some(location) = finding
+        .get("location")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+    let Some(store_id) = finding
+        .get("dataStoreId")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s.trim()).ok())
+    else {
+        return true;
+    };
+    let data_type_id = finding
+        .get("dataTypeId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+
+    let store_kind: Option<String> = match sqlx::query_scalar(
+        r#"SELECT "kind" FROM "DataStore"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(store_id)
+    .bind(ctx.project_id)
+    .fetch_optional(&ctx.pool)
+    .await
+    {
+        Ok(kind) => kind,
+        Err(error) => {
+            tracing::debug!(%error, "Ask AI could not read DataStore kind for scrub impact; failing closed");
+            return true;
+        }
+    };
+    let Some(store_kind) = store_kind else {
+        return true;
+    };
+    // Only Logs and Traces have checkable attribute readers; Metrics (and non-telemetry stores)
+    // have unchecked readers in Node (`describeScrubReaders({ readers: undefined })`) -> always ask.
+    let is_logs = store_kind.eq_ignore_ascii_case("Logs");
+    let is_traces = store_kind.eq_ignore_ascii_case("Traces");
+    if !is_logs && !is_traces {
+        return true;
+    }
+
+    let Some(attr_key) = extract_scrub_attribute_key(location) else {
+        return true;
+    };
+    if data_type_id.eq_ignore_ascii_case("ip-address")
+        || SECURITY_EVENTS_SENSITIVE_ATTRS
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(attr_key))
+    {
+        return true;
+    }
+
+    let is_body_or_name =
+        attr_key.eq_ignore_ascii_case("body") || attr_key.eq_ignore_ascii_case("name");
+    let pattern = format!("%{attr_key}%");
+
+    // 1. Monitors reading the attribute (or any active Logs/Traces monitor when scrubbing body/name).
+    let monitor_hit: Result<bool, sqlx::Error> = if is_body_or_name {
+        let monitor_type = if is_logs { "Logs" } else { "Traces" };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "Monitor"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND COALESCE("disableActiveMonitoring", FALSE) = FALSE
+                     AND ("monitorType" = $2 OR COALESCE("monitorSteps"::text, '') ILIKE $3)
+               )"#,
+        )
+        .bind(ctx.project_id)
+        .bind(monitor_type)
+        .bind(&pattern)
+        .fetch_one(&ctx.pool)
+        .await
+    } else {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "Monitor"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND COALESCE("disableActiveMonitoring", FALSE) = FALSE
+                     AND COALESCE("monitorSteps"::text, '') ILIKE $2
+               )"#,
+        )
+        .bind(ctx.project_id)
+        .bind(&pattern)
+        .fetch_one(&ctx.pool)
+        .await
+    };
+    if monitor_hit.unwrap_or(true) {
+        return true;
+    }
+
+    // 2. Dashboards referencing the attribute in widget configs.
+    let dashboard_hit: Result<bool, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "Dashboard"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("dashboardViewConfig"::text, '') ILIKE $2
+           )"#,
+    )
+    .bind(ctx.project_id)
+    .bind(&pattern)
+    .fetch_one(&ctx.pool)
+    .await;
+    if dashboard_hit.unwrap_or(true) {
+        return true;
+    }
+
+    // 3. Saved views & recording rules for the signal.
+    let (saved_view_table, recording_rule_table) = if is_logs {
+        ("LogSavedView", "LogRecordingRule")
+    } else {
+        ("TraceSavedView", "TraceRecordingRule")
+    };
+    let saved_view_sql = format!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "{saved_view_table}"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("query"::text, '') ILIKE $2
+           )"#
+    );
+    let saved_view_hit: Result<bool, sqlx::Error> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(saved_view_sql))
+            .bind(ctx.project_id)
+            .bind(&pattern)
+            .fetch_one(&ctx.pool)
+            .await;
+    if saved_view_hit.unwrap_or(true) {
+        return true;
+    }
+
+    let recording_rule_sql = format!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "{recording_rule_table}"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("definition"::text, '') ILIKE $2
+           )"#
+    );
+    let recording_rule_hit: Result<bool, sqlx::Error> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(recording_rule_sql))
+            .bind(ctx.project_id)
+            .bind(&pattern)
+            .fetch_one(&ctx.pool)
+            .await;
+    if recording_rule_hit.unwrap_or(true) {
+        return true;
+    }
+
+    // 4. Non-archived Service Level Objectives reading the attribute in their requestFilter.
+    let slo_hit: Result<bool, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "ServiceLevelObjective"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("isArchived", FALSE) = FALSE
+                 AND COALESCE("requestFilter", '') ILIKE $2
+           )"#,
+    )
+    .bind(ctx.project_id)
+    .bind(&pattern)
+    .fetch_one(&ctx.pool)
+    .await;
+    slo_hit.unwrap_or(true)
 }
 
 async fn critical_issues_page_in_project(ctx: &SetupActionContext) -> bool {
@@ -224,6 +479,7 @@ impl AlwaysAskRule {
                     true
                 }
             }
+            Self::ScrubDataSecurityFinding => scrub_finding_asks_in_every_mode(args, ctx).await,
         }
     }
 }
@@ -640,7 +896,7 @@ static SCRUB_DATA_SECURITY_FINDING: OperationalAction = OperationalAction {
     permissions: PermissionRule::StaticList(DATA_SECURITY_SCRUB_PERMISSIONS),
     products: &[ProductKey::DataSecurity],
     takes_only_its_schema: true,
-    always_ask: AlwaysAskRule::Never,
+    always_ask: AlwaysAskRule::ScrubDataSecurityFinding,
 };
 
 static JUDGE_DATA_SECURITY_FINDING: OperationalAction = OperationalAction {
