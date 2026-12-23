@@ -220,7 +220,7 @@ pub(super) fn is_private_only_ssrf_block(
 /// What a refusal of a monitor's own URL calls it (`MONITOR_TARGET_LABEL`).
 pub(crate) const MONITOR_TARGET_LABEL: &str = "Monitor target";
 
-/// What a check on a shared probe says of a host name it cannot reach, whatever the reason.
+/// What a check with `opaque_errors` says of a host name it cannot reach, whatever the reason.
 pub(crate) const OPAQUE_TARGET_FAILURE: &str = "Target could not be reached.";
 
 /// Outcome of checking a non-HTTP target host against [`SsrfPolicy`].
@@ -238,6 +238,51 @@ pub(crate) enum TargetHostCheck {
     Unreachable,
 }
 
+/// `raw_host` without spaces around it and without the brackets of an IPv6 address in a URL.
+fn bare_target_host(raw_host: &str) -> &str {
+    raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+}
+
+/// The addresses `resolver` gives for the name `host` within `timeout`, or, when it gives none,
+/// whether that was because the time ran out.
+async fn look_up_addresses(
+    host: &str,
+    port: u16,
+    resolver: &dyn HostResolver,
+    timeout: Duration,
+) -> Result<Vec<IpAddr>, bool> {
+    match tokio::time::timeout(timeout, resolver.lookup(host, port)).await {
+        Ok(Ok(addrs)) if !addrs.is_empty() => Ok(addrs.iter().map(SocketAddr::ip).collect()),
+        Ok(_) => Err(false),
+        Err(_) => Err(true),
+    }
+}
+
+/// What a check may connect to for `raw_host` when no address is refused: the address it is, or
+/// those `resolver` gives for the name within `timeout`. It is looked up here, once, so that every
+/// attempt of the check goes to the same machine.
+pub(crate) async fn look_up_target_host(
+    raw_host: &str,
+    port: u16,
+    resolver: &dyn HostResolver,
+    timeout: Duration,
+) -> TargetHostCheck {
+    let bare_host = bare_target_host(raw_host);
+    if bare_host.is_empty() {
+        return TargetHostCheck::Unresolved { timed_out: false };
+    }
+    if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        return TargetHostCheck::Allowed(vec![ip]);
+    }
+    match look_up_addresses(bare_host, port, resolver, timeout).await {
+        Ok(ips) => TargetHostCheck::Allowed(ips),
+        Err(timed_out) => TargetHostCheck::Unresolved { timed_out },
+    }
+}
+
 /// Validates a non-HTTP target host (IP literal or hostname, brackets optional) against `policy`,
 /// resolving hostnames through `resolver` within `timeout` when needed.
 pub(crate) async fn validate_target_host(
@@ -249,10 +294,7 @@ pub(crate) async fn validate_target_host(
     resolver: &dyn HostResolver,
     timeout: Duration,
 ) -> TargetHostCheck {
-    let bare_host = raw_host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let bare_host = bare_target_host(raw_host);
     if bare_host.is_empty() {
         return TargetHostCheck::Unresolved { timed_out: false };
     }
@@ -304,27 +346,26 @@ pub(crate) async fn validate_target_host(
         return TargetHostCheck::Refused(msg);
     }
 
-    let unresolved = |timed_out| {
-        if policy.opaque_errors {
-            TargetHostCheck::Unreachable
-        } else {
-            TargetHostCheck::Unresolved { timed_out }
-        }
+    let ips = match look_up_addresses(bare_host, port, resolver, timeout).await {
+        Ok(ips) => ips,
+        Err(_) if policy.opaque_errors => return TargetHostCheck::Unreachable,
+        Err(timed_out) => return TargetHostCheck::Unresolved { timed_out },
     };
-    let addrs = match tokio::time::timeout(timeout, resolver.lookup(bare_host, port)).await {
-        Ok(Ok(addrs)) => addrs,
-        Ok(Err(_)) => return unresolved(false),
-        Err(_) => return unresolved(true),
-    };
-    let ips: Vec<IpAddr> = addrs.into_iter().map(|sa| sa.ip()).collect();
-    if ips.is_empty() {
-        return unresolved(false);
-    }
     match resolved_address_refusal(policy, target_label, bare_host, &ips, private_network_hint) {
         None => TargetHostCheck::Allowed(ips),
         Some(_) if policy.opaque_errors => TargetHostCheck::Unreachable,
         Some(reason) => TargetHostCheck::Refused(reason),
     }
+}
+
+/// Whether `policy` lets a check connect to `ip`.
+pub(crate) fn is_address_allowed(policy: &SsrfPolicy, ip: IpAddr) -> bool {
+    policy.allowlist.iter().any(|entry| entry.matches_ip(ip))
+        || match classify_ip(ip) {
+            AddressTier::Public => true,
+            AddressTier::Private => policy.allow_private_networks,
+            AddressTier::Forbidden => false,
+        }
 }
 
 /// Why `policy` keeps a check from `host`, a name that resolved to `ips`, in the words of the TS
@@ -344,14 +385,10 @@ fn resolved_address_refusal(
     {
         return None;
     }
-    let refused = ips.iter().copied().find(|&ip| {
-        let is_allowed = match classify_ip(ip) {
-            AddressTier::Public => true,
-            AddressTier::Private => policy.allow_private_networks,
-            AddressTier::Forbidden => false,
-        };
-        !is_allowed && !policy.allowlist.iter().any(|entry| entry.matches_ip(ip))
-    })?;
+    let refused = ips
+        .iter()
+        .copied()
+        .find(|&ip| !is_address_allowed(policy, ip))?;
     let reason =
         address_refusal_reason(refused, policy.allow_private_networks, private_network_hint)
             .unwrap_or_else(|| "forbidden address.".to_string());

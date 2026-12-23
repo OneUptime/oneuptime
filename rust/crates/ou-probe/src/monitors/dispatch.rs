@@ -458,7 +458,7 @@ impl MonitorExecutor {
                     dnssec_timeout,
                     dnssec_retries,
                     check_ns_consistency
-                        .then(|| self.nameserver_resolver())
+                        .then(|| self.target_resolver(None))
                         .as_deref(),
                 )
                 .await;
@@ -560,7 +560,7 @@ impl MonitorExecutor {
             RdapEgress::new(
                 &self.trusted_cas,
                 &self.proxy,
-                &self.target_policy,
+                &self.registry_policy,
                 Some(&self.private_network_hint),
                 self.whois_server.as_deref(),
                 self.rdap_bootstrap_url.as_deref(),

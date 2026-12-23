@@ -22,7 +22,7 @@ use tokio::net::UdpSocket;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-fn build_dns_ptr_reply(query: &[u8], rcode: u8, ptr_name: Option<&str>) -> Vec<u8> {
+pub(super) fn build_dns_ptr_reply(query: &[u8], rcode: u8, ptr_name: Option<&str>) -> Vec<u8> {
     if query.len() < 12 {
         return Vec::new();
     }
@@ -77,7 +77,7 @@ fn build_dns_ptr_reply(query: &[u8], rcode: u8, ptr_name: Option<&str>) -> Vec<u
     out
 }
 
-fn build_nbstat_reply(tx_id: u16, entries: &[(&str, u8, u16)]) -> Vec<u8> {
+pub(super) fn build_nbstat_reply(tx_id: u16, entries: &[(&str, u8, u16)]) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(&tx_id.to_be_bytes());
     buf.extend_from_slice(&0x8400u16.to_be_bytes()); // Response, AA
@@ -566,8 +566,6 @@ async fn discovery_live_udp_ptr_netbios_and_snmp_sweep_cover_runtime_paths() -> 
             snmp_timeout_ms: 250,
             fping_bin: "/nonexistent/fping".to_string(),
             force_ping_unavailable_for_tests: true,
-            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
-            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(false)),
         move |_| {
@@ -658,8 +656,6 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
             snmp_timeout_ms: 100,
             fping_bin: "/nonexistent/fping".into(),
             force_ping_unavailable_for_tests: true,
-            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
-            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(false)),
         |_| {},
@@ -725,8 +721,6 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
             snmp_timeout_ms: 250,
             fping_bin: empty_fping,
             force_ping_unavailable_for_tests: false,
-            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
-            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(false)),
         move |p| {
@@ -750,8 +744,6 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
             snmp_timeout_ms: 100,
             fping_bin: ok_bin,
             force_ping_unavailable_for_tests: false,
-            ssrf_policy: crate::test_support::loopback_ssrf_policy(),
-            private_network_hint: None,
         },
         Arc::new(AtomicBool::new(true)),
         |_| {},
@@ -866,7 +858,6 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
         &DiscoveryRunOverrides {
             force_ping_unavailable: true,
             scan_timeout_override: Some(Duration::from_secs(2)),
-            ssrf_policy: Some(crate::test_support::loopback_ssrf_policy()),
             ..DiscoveryRunOverrides::default()
         },
     )
@@ -890,6 +881,8 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
         total_budget_override_ms: Some(10),
         timeout_ms: 10,
         retry_timeout_ms: 10,
+        // No DNS server of the machine the test runs on is asked.
+        servers_override: Some(Vec::new()),
         ..ReverseDnsConfig::default()
     };
     let fast_nb = NetbiosConfig {
@@ -920,7 +913,6 @@ async fn discovery_d3_covers_fping_scripts_icmp_only_failure_and_cancellation() 
         &DiscoveryRunOverrides {
             fping_bin: Some(fast_slow.to_string_lossy().into_owned()),
             scan_timeout_override: Some(Duration::from_millis(25)),
-            ssrf_policy: Some(crate::test_support::loopback_ssrf_policy()),
             ..DiscoveryRunOverrides::default()
         },
     )

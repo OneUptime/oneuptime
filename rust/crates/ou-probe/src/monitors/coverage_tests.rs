@@ -1,6 +1,5 @@
 use super::*;
 use crate::config::ProbeConfig;
-use crate::discovery::{sweep_subnet, SubnetScanParams};
 use crate::monitors::network::{HostResolver, SystemResolver};
 use crate::monitors::status_page::{
     check_external_status_page, ExternalStatusPageConfig, ONEUPTIME_IP_NOT_ALLOWED_MESSAGE,
@@ -507,14 +506,12 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
     Ok(())
 }
 
-/// Unified Global Probe SSRF & DNS-Rebinding Matrix (`#16484` / `R2-T8-15`):
-/// exercises all 14 probe execution paths under the strict global-probe policy
-/// (`allow_private_networks = false`) against RFC 1918, cloud IMDS (`169.254.169.254`),
-/// loopback (`127.0.0.1`), IPv4-mapped IPv6 (`::ffff:127.0.0.1`), AND a DNS-rebinding
-/// mock resolver (first lookup public -> second lookup IMDS/loopback).
+/// Every way a probe held to public addresses (`allow_private_networks = false`, which one
+/// OneUptime hosts is for all of its checks) connects to a target refuses RFC 1918 addresses,
+/// the cloud metadata address (`169.254.169.254`), loopback (`127.0.0.1`) and IPv4-mapped IPv6
+/// (`::ffff:127.0.0.1`), also when a name changes to one of them after the first lookup.
 #[tokio::test]
-async fn global_probe_ssrf_and_dns_rebinding_matrix_blocks_all_14_probe_execution_paths(
-) -> TestResult {
+async fn a_probe_held_to_public_addresses_refuses_all_others_on_every_path() -> TestResult {
     let mut env_map = BTreeMap::new();
     env_map.insert(
         "PROBE_ID".to_string(),
@@ -815,34 +812,6 @@ async fn global_probe_ssrf_and_dns_rebinding_matrix_blocks_all_14_probe_executio
                 "NetworkDeviceDiagnostic/{diag_type}/{label}: {diag}"
             );
         }
-
-        // 14. NetworkDeviceDiscoveryScan
-        let scan_err = sweep_subnet(
-            &SubnetScanParams {
-                cidr: if host.contains(':') {
-                    format!("{host}/128")
-                } else {
-                    format!("{host}/32")
-                },
-                is_snmp_enabled: false,
-                snmp_configs: Vec::new(),
-                max_concurrency_override: 2,
-                snmp_timeout_ms: 500,
-                fping_bin: "fping".into(),
-                force_ping_unavailable_for_tests: true,
-                ssrf_policy: SsrfPolicy::default(),
-                private_network_hint: None,
-            },
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .await
-        .err()
-        .ok_or_else(|| format!("DiscoveryScan/{label} should refuse {host}"))?;
-        assert!(
-            !scan_err.is_empty(),
-            "DiscoveryScan/{label} refused with empty message"
-        );
     }
 
     // 10. CustomCode attempting to fetch IMDS via axios is blocked by SsrfPolicy!
@@ -895,7 +864,7 @@ async fn global_probe_ssrf_and_dns_rebinding_matrix_blocks_all_14_probe_executio
         "Synthetic Monitor must transmit allowPrivateNetworks=false on global probes"
     );
 
-    // 15. DNS-rebinding mock HostResolver: 1st lookup returns public 93.184.216.34,
+    // 14. DNS-rebinding mock HostResolver: 1st lookup returns public 93.184.216.34,
     //     2nd lookup rebinds to IMDS 169.254.169.254, 3rd returns ::ffff:127.0.0.1!
     #[derive(Debug)]
     struct RebindingResolver {
@@ -963,10 +932,8 @@ async fn global_probe_ssrf_and_dns_rebinding_matrix_blocks_all_14_probe_executio
     Ok(())
 }
 
-/// `#16611` (`R3-T8-02`): When `allow_private_networks = true` (self-hosted probe mode),
-/// Ping/IP and SNMP monitors MUST still pin the validated IP address returned by
-/// `validate_monitor_target_host` so a DNS-rebinding hostname cannot pivot to a
-/// forbidden address (`127.0.0.1`, `169.254.169.254`) on a second OS DNS lookup.
+/// `#16611` (`R3-T8-02`): a Ping, IP or SNMP check goes to the address its target's name was
+/// looked up to, whatever a second lookup, by the `ping` program say, would give.
 #[tokio::test]
 async fn ping_and_snmp_pin_validated_ips_even_when_private_networks_allowed() -> TestResult {
     #[derive(Debug)]
@@ -1039,33 +1006,7 @@ async fn ping_and_snmp_pin_validated_ips_even_when_private_networks_allowed() ->
         "raw hostname must never be passed to ping binary: {recorded_args:?}"
     );
 
-    // 2. Forbidden addresses (127.0.0.1, 169.254.169.254) remain strictly refused even
-    //    when allow_private_networks=true.
-    let imds_exec = MonitorExecutor::from_config(&cfg).with_host_resolver(FixedPrivateResolver {
-        ip: IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
-        calls: AtomicUsize::new(0),
-    });
-    let snmp_imds = json!({
-        "_id": "m-snmp-imds-priv",
-        "monitorType": "SNMP",
-        "monitorSteps": { "value": { "monitorStepsInstanceArray": [{
-            "value": {
-                "id": "s1",
-                "snmpMonitor": {
-                    "hostname": "rebind-imds.internal.test",
-                    "port": 161,
-                    "snmpVersion": "v2c",
-                    "communityString": "public",
-                    "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
-                }
-            }
-        }] } }
-    });
-    let snmp_r = imds_exec.execute_monitor_json(&snmp_imds, "p-priv").await;
-    assert_eq!(snmp_r.len(), 1);
-    assert_eq!(snmp_r[0].is_online, Some(false));
-
-    // 3. SNMP monitor with allow_private_networks=true resolving to an allowlisted local
+    // 2. SNMP monitor with allow_private_networks=true resolving to an allowlisted local
     //    UDP socket via a non-OS-resolvable hostname succeeds ONLY because execute_snmp_step
     //    pins the resolved IP (unpinned lookup_host("rebind-snmp.invalid") would fail DNS!).
     let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
