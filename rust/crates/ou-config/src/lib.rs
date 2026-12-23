@@ -119,6 +119,31 @@ fn push_warning(warnings: &mut Vec<ConfigWarning>, warning: ConfigWarning) {
     warnings.push(warning);
 }
 
+/// Whether outbound requests to user-configured endpoints must block RFC1918 /
+/// CGNAT / ULA private addresses (matching Node's
+/// `DataSourceEgressGuard.shouldBlockPrivateAddresses()`):
+///
+/// Always `true` when `billing_enabled` is `true` (OneUptime Cloud / multi-tenant
+/// SaaS) — even when `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` is explicitly
+/// set in the environment — and otherwise `true` when
+/// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`.
+///
+/// Always parses `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` first so an invalid
+/// value still records a [`ConfigWarning`] into `warnings`.
+pub fn should_block_private_addresses(
+    env: &EnvSource,
+    billing_enabled: bool,
+    warnings: &mut Vec<ConfigWarning>,
+) -> bool {
+    let configured = env.parse_switch(
+        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+        false,
+        false,
+        warnings,
+    );
+    billing_enabled || configured
+}
+
 /// Environment key-value store supporting dotenv loading and `*_FILE` secret expansion.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvSource {
@@ -1735,5 +1760,69 @@ mod tests {
         ));
 
         Ok(())
+    }
+
+    #[test]
+    fn should_block_private_addresses_always_enforces_blocking_when_billing_enabled() {
+        let mut warnings = Vec::new();
+
+        // Self-hosted (billing_enabled = false): unset or "false" allows private addresses;
+        // "true" (case-insensitive) blocks them.
+        assert!(!should_block_private_addresses(
+            &EnvSource::new(),
+            false,
+            &mut warnings
+        ));
+        assert!(!should_block_private_addresses(
+            &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false")]),
+            false,
+            &mut warnings
+        ));
+        assert!(should_block_private_addresses(
+            &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")]),
+            false,
+            &mut warnings
+        ));
+        assert!(should_block_private_addresses(
+            &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "  TRUE  ")]),
+            false,
+            &mut warnings
+        ));
+        assert!(warnings.is_empty());
+
+        // SaaS / Cloud (billing_enabled = true): ALWAYS blocks private addresses even when
+        // DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false is explicitly present (#16573).
+        assert!(should_block_private_addresses(
+            &EnvSource::new(),
+            true,
+            &mut warnings
+        ));
+        assert!(should_block_private_addresses(
+            &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false")]),
+            true,
+            &mut warnings
+        ));
+        assert!(should_block_private_addresses(
+            &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "FALSE")]),
+            true,
+            &mut warnings
+        ));
+        assert!(should_block_private_addresses(
+            &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")]),
+            true,
+            &mut warnings
+        ));
+        assert!(warnings.is_empty());
+
+        // Invalid values record a ConfigWarning while preserving the billing_enabled floor.
+        let bad = EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "not-a-bool")]);
+        assert!(!should_block_private_addresses(&bad, false, &mut warnings));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES");
+
+        warnings.clear();
+        assert!(should_block_private_addresses(&bad, true, &mut warnings));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES");
     }
 }

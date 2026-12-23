@@ -35,6 +35,7 @@ use crate::security_data_hooks::common::{date_text, id_of, now as js_now, select
 use crate::security_event_rows::time_ordered_id;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use futures::stream::{self, StreamExt};
+use ou_config::should_block_private_addresses;
 use ou_db_ch::{format_clickhouse_datetime, ClickHouseClient};
 use ou_db_pg::{InteractionProps, PgRow};
 use ou_http_kit::outbound_user_agent;
@@ -582,12 +583,8 @@ impl ThreatIntelPolls {
     /// Over the server's stores, reaching sources as its settings let it.
     pub fn new(deps: ExecutorDeps) -> Self {
         let mut warnings = Vec::new();
-        let block_private = deps.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            deps.billing_enabled,
-            false,
-            &mut warnings,
-        );
+        let block_private =
+            should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
         let user_agent = outbound_user_agent(&deps.env.app_version());
         Self {
             deps,
@@ -1011,6 +1008,10 @@ impl ThreatIntelPolls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::EnvSource;
+    use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+    use sqlx::postgres::PgPoolOptions;
 
     fn context() -> StixContext<'static> {
         StixContext {
@@ -1192,5 +1193,51 @@ mod tests {
             clickhouse_date("2027-01-01"),
             Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).single()
         );
+    }
+
+    #[tokio::test]
+    async fn threat_intel_polls_blocks_private_addresses_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let cloud = ThreatIntelPolls::new(
+            ExecutorDeps::new(
+                pool.clone(),
+                Arc::clone(&service),
+                Arc::new(LocalCacheBackend::new(64)),
+            )
+            .with_env(cloud_env)
+            .with_billing_enabled(true),
+        );
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                cloud.transport.assert_url_allowed(url).await.is_err(),
+                "cloud ThreatIntelPolls must block {url}"
+            );
+        }
+
+        let self_hosted_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let self_hosted = ThreatIntelPolls::new(
+            ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+                .with_env(self_hosted_env)
+                .with_billing_enabled(false),
+        );
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                self_hosted.transport.assert_url_allowed(url).await.is_ok(),
+                "self-hosted ThreatIntelPolls must allow {url}"
+            );
+        }
+        Ok(())
     }
 }

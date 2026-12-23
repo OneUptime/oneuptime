@@ -9,7 +9,7 @@
 use crate::data_security::response::service::{run as run_store_response, RunResponseInput};
 use crate::security_connections::connection::Connection;
 use chrono::Utc;
-use ou_config::EnvSource;
+use ou_config::{should_block_private_addresses, EnvSource};
 use ou_db_pg::PgService;
 use ou_http_kit::outbound_user_agent;
 use ou_security_connectors::containment::{act_on_targets, undo_target};
@@ -36,12 +36,7 @@ pub fn default_connector_transport(
     billing_enabled: bool,
 ) -> Arc<dyn ConnectorTransport> {
     let mut warnings = Vec::new();
-    let block_private = env.parse_switch(
-        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-        billing_enabled,
-        false,
-        &mut warnings,
-    );
+    let block_private = should_block_private_addresses(env, billing_enabled, &mut warnings);
     let user_agent = outbound_user_agent(&env.app_version());
     Arc::new(GuardedTransport::new(block_private, user_agent))
 }
@@ -214,4 +209,37 @@ pub async fn run_data_store_response(
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn default_connector_transport_blocks_private_addresses_when_billing_enabled_even_if_env_false(
+    ) {
+        let cloud_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let cloud = default_connector_transport(&cloud_env, true);
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                cloud.assert_url_allowed(url).await.is_err(),
+                "cloud default_connector_transport must block {url}"
+            );
+        }
+
+        let self_hosted_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let self_hosted = default_connector_transport(&self_hosted_env, false);
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                self_hosted.assert_url_allowed(url).await.is_ok(),
+                "self-hosted default_connector_transport must allow {url}"
+            );
+        }
+    }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use ou_config::should_block_private_addresses;
 
 // ============================================================================
 // NotificationMethodHooks: cascade delete UserNotificationRule (#14414 F8),
@@ -103,6 +104,57 @@ impl NotificationMethodHooks {
             .unwrap_or_default()
     }
 
+    fn build_verification_mail_service(
+        &self,
+        pool: &PgPool,
+        env: &EnvSource,
+    ) -> (Arc<MailService>, String) {
+        let mut warnings = Vec::new();
+        let block_private =
+            should_block_private_addresses(env, self.billing_enabled, &mut warnings);
+        let protocol = env
+            .get_non_empty("HTTP_PROTOCOL")
+            .unwrap_or_else(|| "http".to_string());
+        let host = env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        let base_url = format!("{protocol}://{}", host.trim_end_matches('/'));
+        let enc_secret = env.encryption_secret_or_default();
+        let pg_cfg = PgServiceConfig {
+            encryption_secret: enc_secret,
+            previous_encryption_secret: env.previous_encryption_secret(),
+            ..PgServiceConfig::default()
+        };
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            pg_cfg,
+        ));
+        let store = Arc::new(PgEmailStore::new(pg_service));
+        let transports = Arc::new(ProviderMailTransports::new(
+            Arc::new(LocalCacheBackend::new(16)),
+            EgressPolicy::new(block_private),
+        ));
+        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+            .iter()
+            .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+            .collect();
+        let env_reading = read_server_email_environment(&values);
+        let render_settings = EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: self.billing_enabled,
+            server_support_email: None,
+            year: None,
+        };
+        let mail = Arc::new(MailService::new(
+            store,
+            transports,
+            env_reading,
+            render_settings,
+            format!("{base_url}/admin"),
+        ));
+        (mail, base_url)
+    }
+
     pub(super) async fn dispatch_verification_code(
         &self,
         pool: &PgPool,
@@ -132,56 +184,9 @@ impl NotificationMethodHooks {
         let mut env = EnvSource::from_process_env().unwrap_or_default();
         let enc_secret = self.effective_encryption_secret();
         if !enc_secret.is_empty() && env.encryption_secret().is_none() {
-            env.set("ENCRYPTION_SECRET", enc_secret.clone());
+            env.set("ENCRYPTION_SECRET", enc_secret);
         }
-        let mut warnings = Vec::new();
-        let block_private = env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            self.billing_enabled,
-            false,
-            &mut warnings,
-        );
-        let protocol = env
-            .get_non_empty("HTTP_PROTOCOL")
-            .unwrap_or_else(|| "http".to_string());
-        let host = env
-            .get_non_empty("HOST")
-            .unwrap_or_else(|| "localhost".to_string());
-        let base_url = format!("{protocol}://{}", host.trim_end_matches('/'));
-        let mail_service = {
-            let pg_cfg = PgServiceConfig {
-                encryption_secret: enc_secret,
-                previous_encryption_secret: env.previous_encryption_secret(),
-                ..PgServiceConfig::default()
-            };
-            let pg_service = Arc::new(PgService::new(
-                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-                pg_cfg,
-            ));
-            let store = Arc::new(PgEmailStore::new(pg_service));
-            let transports = Arc::new(ProviderMailTransports::new(
-                Arc::new(LocalCacheBackend::new(16)),
-                EgressPolicy::new(block_private),
-            ));
-            let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-                .iter()
-                .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-                .collect();
-            let env_reading = read_server_email_environment(&values);
-            let render_settings = EmailRenderSettings {
-                branding: None,
-                is_billing_enabled: self.billing_enabled,
-                server_support_email: None,
-                year: None,
-            };
-            Arc::new(MailService::new(
-                store,
-                transports,
-                env_reading,
-                render_settings,
-                format!("{base_url}/admin"),
-            ))
-        };
+        let (mail_service, base_url) = self.build_verification_mail_service(pool, &env);
 
         let dispatcher = ChannelDispatcher::new(
             pool.clone(),
@@ -912,6 +917,84 @@ impl ModelHooks for PageHooks {
             self.undelivered_levels
                 .check_in_background(updated_ids.to_vec());
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+    use ou_notifications::email_settings::{EmailServer, MailTransportType};
+    use ou_notifications::email_templates::EmailEnvelope;
+
+    #[tokio::test]
+    async fn verification_mail_service_blocks_private_smtp_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let cloud_hooks = NotificationMethodHooks {
+            rule_column: "userEmailId",
+            kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
+            postgres: Some(pool.clone()),
+            encryption_secret: "secret".to_string(),
+            billing_enabled: true,
+        };
+        let cloud_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let (cloud_mail, _) = cloud_hooks.build_verification_mail_service(&pool, &cloud_env);
+        assert!(format!("{cloud_mail:?}").contains("block_private_addresses: true"));
+        for host in ["10.0.0.1", "192.168.1.10"] {
+            let email = OutgoingEmail {
+                to_email: "user@acme.test".to_string(),
+                envelope: EmailEnvelope {
+                    subject: "Verify".to_string(),
+                    is_subject_literal: true,
+                    body: Some("<p>code</p>".to_string()),
+                    ..EmailEnvelope::default()
+                },
+                ..OutgoingEmail::default()
+            };
+            let opts = EmailSendOptions {
+                email_server: Some(EmailServer {
+                    id: Some("smtp-1".to_string()),
+                    transport_type: MailTransportType::Smtp,
+                    host: Some(host.to_string()),
+                    port: Some(2525),
+                    from_email: "noreply@acme.test".to_string(),
+                    from_name: "Acme".to_string(),
+                    ..EmailServer::default()
+                }),
+                ..EmailSendOptions::default()
+            };
+            let err = cloud_mail
+                .send(&email, &opts)
+                .await
+                .err()
+                .ok_or("expected private SMTP refusal")?;
+            assert!(
+                err.to_string().contains("private network address"),
+                "expected private network refusal for {host}, got: {err}"
+            );
+        }
+
+        let self_hosted_hooks = NotificationMethodHooks {
+            rule_column: "userEmailId",
+            kind: MethodHookKind::Verifiable(VerifiableChannel::Email),
+            postgres: Some(pool.clone()),
+            encryption_secret: "secret".to_string(),
+            billing_enabled: false,
+        };
+        let self_hosted_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let (self_hosted_mail, _) =
+            self_hosted_hooks.build_verification_mail_service(&pool, &self_hosted_env);
+        assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
         Ok(())
     }
 }

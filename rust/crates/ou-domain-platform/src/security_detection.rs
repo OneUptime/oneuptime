@@ -25,6 +25,7 @@ use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;
+use ou_config::should_block_private_addresses;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_security_connectors::redaction::short_error_text;
@@ -203,12 +204,8 @@ pub(crate) async fn http_get_text(
 /// strictly to webhooks (`EgressGuard.ts`).
 pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
     let mut warnings = Vec::new();
-    let block_private = deps.env.parse_switch(
-        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-        deps.billing_enabled,
-        false,
-        &mut warnings,
-    );
+    let block_private =
+        should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
     SsrfPolicy {
         allow_private_networks: !block_private,
         ..SsrfPolicy::default()
@@ -800,5 +797,56 @@ mod tests {
         assert!(policy
             .validate_url_and_ips("https://internal.corp/feed", &[private_ip])
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn default_ssrf_policy_blocks_private_addresses_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let cloud_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::new(LocalCacheBackend::new(64)),
+        )
+        .with_env(Arc::clone(&env))
+        .with_billing_enabled(true);
+        let cloud_policy = default_ssrf_policy(&cloud_deps);
+        assert!(!cloud_policy.allow_private_networks);
+        for ip in [IpAddr::from([10, 0, 0, 1]), IpAddr::from([192, 168, 1, 10])] {
+            assert!(
+                cloud_policy
+                    .validate_url_and_ips(&format!("http://{ip}/"), &[ip])
+                    .is_err(),
+                "cloud SSRF policy must block RFC1918 {ip} even when DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false"
+            );
+        }
+
+        let self_hosted_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let self_hosted_deps =
+            ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+                .with_env(self_hosted_env)
+                .with_billing_enabled(false);
+        let self_hosted_policy = default_ssrf_policy(&self_hosted_deps);
+        assert!(self_hosted_policy.allow_private_networks);
+        for ip in [IpAddr::from([10, 0, 0, 1]), IpAddr::from([192, 168, 1, 10])] {
+            assert!(
+                self_hosted_policy
+                    .validate_url_and_ips(&format!("http://{ip}/"), &[ip])
+                    .is_ok(),
+                "self-hosted SSRF policy must allow RFC1918 {ip} when both flags are false"
+            );
+        }
+        Ok(())
     }
 }

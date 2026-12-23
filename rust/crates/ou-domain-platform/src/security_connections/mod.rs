@@ -34,6 +34,7 @@ pub use routes::{post_blocking, post_crowdsec_lift_ban, post_field_choices, post
 use crate::security_detection::default_ssrf_policy;
 use crate::security_event_forward::send::{DestinationTransport, LiveDestinationTransport};
 use ou_cache::redis_semaphore::Semaphore;
+use ou_config::should_block_private_addresses;
 use ou_http_kit::outbound_user_agent;
 use ou_security_connectors::transport::GuardedTransport;
 use ou_security_connectors::{connector, ConnectorTransport, Provider, SecurityEventConnector};
@@ -67,12 +68,8 @@ impl SecurityConnections {
     /// its projects.
     pub fn new(deps: ExecutorDeps) -> Self {
         let mut warnings = Vec::new();
-        let block_private = deps.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            deps.billing_enabled,
-            false,
-            &mut warnings,
-        );
+        let block_private =
+            should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
         let user_agent = outbound_user_agent(&deps.env.app_version());
         let destinations = Arc::new(LiveDestinationTransport {
             policy: default_ssrf_policy(&deps),
@@ -131,5 +128,64 @@ impl SecurityConnections {
             .env
             .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
             .unwrap_or_else(|| DEFAULT_CLUSTER.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::EnvSource;
+    use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn security_connections_blocks_private_addresses_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let cloud = SecurityConnections::new(
+            ExecutorDeps::new(
+                pool.clone(),
+                Arc::clone(&service),
+                Arc::new(LocalCacheBackend::new(64)),
+            )
+            .with_env(cloud_env)
+            .with_billing_enabled(true),
+        );
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                cloud.transport().assert_url_allowed(url).await.is_err(),
+                "cloud SecurityConnections must block {url} even when DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false"
+            );
+        }
+
+        let self_hosted_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let self_hosted = SecurityConnections::new(
+            ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+                .with_env(self_hosted_env)
+                .with_billing_enabled(false),
+        );
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                self_hosted
+                    .transport()
+                    .assert_url_allowed(url)
+                    .await
+                    .is_ok(),
+                "self-hosted SecurityConnections must allow {url} when both flags are false"
+            );
+        }
+        Ok(())
     }
 }

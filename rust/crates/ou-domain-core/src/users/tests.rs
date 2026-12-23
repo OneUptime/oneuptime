@@ -8,8 +8,13 @@ use crate::GlobalConfigStore;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
-use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_base_api::{
+    AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
+};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+use ou_notifications::email_settings::{EmailServer, MailTransportType};
+use ou_notifications::email_templates::EmailEnvelope;
 use std::net::SocketAddr;
 use tower::ServiceExt;
 
@@ -744,5 +749,78 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_channel_dispatcher_blocks_private_smtp_when_billing_enabled_even_if_env_false(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let auth: Arc<dyn AuthResolver> = Arc::new(InMemoryAuthResolver::default());
+    let cloud_state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            billing_enabled: true,
+            ..CoreDomainConfig::default()
+        },
+        Arc::clone(&auth),
+        Arc::new(InMemoryCoreStore::default()),
+    );
+    let cloud_env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "true"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+    ]);
+    let (_, cloud_mail) = build_live_channel_dispatcher_with_env(&cloud_state, &pool, &cloud_env);
+    assert!(format!("{cloud_mail:?}").contains("block_private_addresses: true"));
+    for host in ["10.0.0.1", "192.168.1.10"] {
+        let email = OutgoingEmail {
+            to_email: "user@acme.test".to_string(),
+            envelope: EmailEnvelope {
+                subject: "Verify".to_string(),
+                is_subject_literal: true,
+                body: Some("<p>code</p>".to_string()),
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        };
+        let opts = EmailSendOptions {
+            email_server: Some(EmailServer {
+                id: Some("smtp-1".to_string()),
+                transport_type: MailTransportType::Smtp,
+                host: Some(host.to_string()),
+                port: Some(2525),
+                from_email: "noreply@acme.test".to_string(),
+                from_name: "Acme".to_string(),
+                ..EmailServer::default()
+            }),
+            ..EmailSendOptions::default()
+        };
+        let err = cloud_mail
+            .send(&email, &opts)
+            .await
+            .err()
+            .ok_or("expected private SMTP refusal")?;
+        assert!(
+            err.to_string().contains("private network address"),
+            "expected private network refusal for {host}, got: {err}"
+        );
+    }
+
+    let self_hosted_state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        Arc::new(InMemoryCoreStore::default()),
+    );
+    let self_hosted_env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "false"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+    ]);
+    let (_, self_hosted_mail) =
+        build_live_channel_dispatcher_with_env(&self_hosted_state, &pool, &self_hosted_env);
+    assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
     Ok(())
 }
