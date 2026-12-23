@@ -418,12 +418,10 @@ impl PgMonitorEvaluator {
                         .apply_status(judged, status_criteria, root_cause)
                         .await?;
                 }
-            } else if !preserve_on_silence
-                && incidents.open.is_empty()
-                && alerts.open.is_empty()
-                && evaluation.incidents_opened.is_empty()
-                && evaluation.alerts_opened.is_empty()
-            {
+            } else if !preserve_on_silence {
+                // What is still open does not say where the monitor stands (`setStatusOfCheck`):
+                // an incident can wait for somebody to close it, and a criteria that only alerts
+                // changes no status.
                 if let Some(default) = judged
                     .default_status
                     .as_deref()
