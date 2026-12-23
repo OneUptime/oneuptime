@@ -627,7 +627,153 @@ impl PgRunbookStore {
         })
     }
 
-    /// Inserts or updates a `RunnerJob` in PostgreSQL.
+    /// Inserts a newly created `RunnerJob` in PostgreSQL without modifying any existing row
+    /// (`ON CONFLICT ("_id") DO NOTHING`, `A4-T6-03`). Returns `true` when the row was inserted.
+    pub async fn insert_job_if_new(
+        &self,
+        job: &RunnerJob,
+        assigned_agent_id: Option<Uuid>,
+        claim_deadline_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let cluster_uuid = match job.cluster_identifier.as_deref() {
+            Some(cid) if !cid.is_empty() => {
+                Some(self.ensure_kubernetes_cluster(job.project_id, cid).await?)
+            }
+            _ => None,
+        };
+        let deadline = claim_deadline_at.unwrap_or_else(|| {
+            job.created_at + ChronoDuration::milliseconds(DEFAULT_CLAIM_TIMEOUT_MS as i64)
+        });
+        let timeout_i32 = i32::try_from(job.timeout_in_ms).unwrap_or(30_000);
+        let runs_on_global = job.runner_id.is_none()
+            && job.kubernetes_ai_agent_id.is_none()
+            && job.resource_ai_agent_id.is_none()
+            && job.step_type.is_global_runner_allowed();
+        let output = job.result.as_ref().map(|r| r.output.as_str());
+        let exit_code = job.result.as_ref().and_then(|r| r.exit_code);
+        let error_message = job.result.as_ref().and_then(|r| r.error_message.as_deref());
+        let completed_at = if job.status.is_terminal() {
+            Some(Utc::now())
+        } else {
+            None
+        };
+        let step_id_short: String = job.step_id.chars().take(100).collect();
+
+        let res = sqlx::query(
+            r#"
+            INSERT INTO "RunnerJob" (
+                "_id", "createdAt", "updatedAt", "version", "projectId",
+                "runbookExecutionId", "stepId", "assignedAgentId", "status",
+                "script", "timeoutInMs", "output", "exitCode", "errorMessage",
+                "claimDeadlineAt", "claimedAt", "leaseExpiresAt", "completedAt",
+                "stepType", "targetAgentId", "payload", "origin",
+                "kubernetesClusterId", "targetKubernetesAiAgentId",
+                "targetResourceAiAgentId", "runsOnGlobalRunner"
+            )
+            VALUES (
+                $1, $2, NOW(), 1, $3, $4, $5, $6, $7, $8,
+                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                $19, $20, $21, $22, $23, $24
+            )
+            ON CONFLICT ("_id") DO NOTHING
+            "#,
+        )
+        .bind(job.job_id)
+        .bind(job.created_at)
+        .bind(job.project_id)
+        .bind(job.runbook_execution_id)
+        .bind(&step_id_short)
+        .bind(assigned_agent_id)
+        .bind(job_status_to_str(job.status))
+        .bind(&job.script)
+        .bind(timeout_i32)
+        .bind(output)
+        .bind(exit_code)
+        .bind(error_message)
+        .bind(deadline)
+        .bind(job.claimed_at)
+        .bind(job.lease_expires_at)
+        .bind(completed_at)
+        .bind(step_type_to_str(job.step_type))
+        .bind(job.runner_id)
+        .bind(&job.payload)
+        .bind(job_origin_to_str(job.origin))
+        .bind(cluster_uuid)
+        .bind(job.kubernetes_ai_agent_id)
+        .bind(job.resource_ai_agent_id)
+        .bind(runs_on_global)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Transitions a `RunnerJob` to `TimedOut` ONLY if its current PostgreSQL status is in
+    /// `allowed_source_statuses` (strict source-state guard preventing a stale worker from
+    /// timing out a freshly claimed or completed job, `A4-T6-03`).
+    pub async fn timeout_job_from_status(
+        &self,
+        job_id: Uuid,
+        allowed_source_statuses: &[RunnerJobStatus],
+        error_message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let allowed: Vec<&str> = allowed_source_statuses
+            .iter()
+            .copied()
+            .map(job_status_to_str)
+            .collect();
+        let res = sqlx::query(
+            r#"
+            UPDATE "RunnerJob"
+            SET "status" = 'TimedOut',
+                "errorMessage" = $2,
+                "completedAt" = $3,
+                "updatedAt" = $3,
+                "version" = "version" + 1
+            WHERE "_id" = $1
+              AND "status" = ANY($4)
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(job_id)
+        .bind(error_message)
+        .bind(now)
+        .bind(&allowed)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Transitions a non-terminal `RunnerJob` to `Cancelled` in PostgreSQL (`A4-T6-03`).
+    pub async fn cancel_job_if_active(
+        &self,
+        job_id: Uuid,
+        error_message: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let res = sqlx::query(
+            r#"
+            UPDATE "RunnerJob"
+            SET "status" = 'Cancelled',
+                "errorMessage" = COALESCE($2, "errorMessage"),
+                "completedAt" = $3,
+                "updatedAt" = $3,
+                "version" = "version" + 1
+            WHERE "_id" = $1
+              AND "status" IN ('Pending', 'Claimed', 'Running')
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(job_id)
+        .bind(error_message)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Inserts or updates a `RunnerJob` in PostgreSQL, never regressing a `Claimed`/`Running`
+    /// job back to `Pending` or wiping an active lease (`A4-T6-03`).
     pub async fn upsert_job(
         &self,
         job: &RunnerJob,
@@ -683,9 +829,11 @@ impl PgRunbookStore {
                 "exitCode" = COALESCE(EXCLUDED."exitCode", "RunnerJob"."exitCode"),
                 "errorMessage" = COALESCE(EXCLUDED."errorMessage", "RunnerJob"."errorMessage"),
                 "claimedAt" = COALESCE(EXCLUDED."claimedAt", "RunnerJob"."claimedAt"),
-                "leaseExpiresAt" = EXCLUDED."leaseExpiresAt",
+                "leaseExpiresAt" = COALESCE(EXCLUDED."leaseExpiresAt", "RunnerJob"."leaseExpiresAt"),
                 "completedAt" = COALESCE(EXCLUDED."completedAt", "RunnerJob"."completedAt")
             WHERE "RunnerJob"."status" NOT IN ('Succeeded', 'Completed', 'Failed', 'Cancelled', 'TimedOut')
+              AND NOT (EXCLUDED."status" = 'Pending' AND "RunnerJob"."status" IN ('Claimed', 'Running'))
+              AND NOT (EXCLUDED."status" = 'Claimed' AND "RunnerJob"."status" = 'Running')
             "#,
         )
         .bind(job.job_id)

@@ -16,9 +16,10 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::props::InteractionProps;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_runbook::{
-    DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RegisteredRunner,
-    RunbookStepType, RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob, RunnerJobOrigin,
-    RunnerJobStatus, ServerSecurityConfig,
+    DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RegisteredRunner, Runbook,
+    RunbookExecutionEngine, RunbookJobExecutor, RunbookStep, RunbookStepType, RunbookTriggerType,
+    RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob, RunnerJobOrigin, RunnerJobStatus,
+    ServerSecurityConfig, StartRunbookRequest,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -609,5 +610,164 @@ async fn an_mcp_server_saved_through_the_api_signs_in_with_its_own_token() -> Te
         );
         assert_eq!(claimed["secretValues"], json!([token]));
     }
+    Ok(())
+}
+
+/// Regression test for `A4-T6-03`: a worker tick or stale `upsert_job` must NEVER reset a
+/// `Claimed`/`Running` `RunnerJob` back to `Pending` or wipe `leaseExpiresAt`, and a second
+/// Runner must never be able to claim the same job concurrently.
+#[tokio::test]
+async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending() -> TestResult {
+    let Some((_db, pool)) = pg_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool, true).await?;
+    let (store, router, runner_id) = server_on(&pool, project_id).await?;
+
+    // Register a second project Runner to verify it can never double-claim the job.
+    let second_runner_id = Uuid::new_v4();
+    let second_runner_key = "w6-second-project-runner-key-0123456789";
+    store
+        .upsert_runner(&RegisteredRunner {
+            id: second_runner_id,
+            project_id: Some(project_id),
+            key: second_runner_key.to_owned(),
+            is_global_runner: false,
+            is_kubernetes_agent: false,
+            cluster_identifier: None,
+            capabilities: RunnerCapabilitySet::default(),
+            version: None,
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Connected,
+            last_alive: Some(Utc::now()),
+            diagnostic_log_lines: Vec::new(),
+        })
+        .await?;
+
+    let (raw_engine, _queue) = RunbookExecutionEngine::in_memory();
+    let engine = Arc::new(raw_engine);
+    let worker = RunbookJobExecutor::with_pg_store(Arc::clone(&engine), Arc::clone(&store));
+
+    let runbook_id = Uuid::new_v4();
+    let runbook = Runbook {
+        id: runbook_id,
+        project_id,
+        name: "Concurrent Claim Safety".to_owned(),
+        is_enabled: true,
+        is_webhook_enabled: false,
+        webhook_secret_key: None,
+        schedule_interval_secs: None,
+        next_scheduled_run_at: None,
+        steps: vec![RunbookStep {
+            id: "bash-1".to_owned(),
+            name: "Run script".to_owned(),
+            step_type: RunbookStepType::Bash,
+            script: "echo hello".to_owned(),
+            payload: json!({}),
+            runner_id: Some(runner_id),
+            resource_ai_agent_id: None,
+            cluster_identifier: None,
+            resource_identifier: None,
+            external_mcp_server_id: None,
+            secret_variable_names: Vec::new(),
+            claim_timeout_ms: Some(120_000),
+            timeout_in_ms: 120_000,
+            continue_on_error: false,
+            order: Some(0),
+            require_approval_before_running: false,
+            require_approval: false,
+        }],
+    };
+    store.upsert_runbook(&runbook).await?;
+    engine.upsert_runbook(runbook);
+
+    let now = Utc::now();
+    let exec = engine
+        .start_execution(
+            StartRunbookRequest {
+                project_id,
+                runbook_id,
+                trigger_type: RunbookTriggerType::Manual,
+                triggered_by_user_id: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                inputs_body: None,
+                raw_body_len: None,
+                trigger_details: None,
+            },
+            now,
+        )
+        .await?;
+    store.upsert_execution(&exec).await?;
+
+    // Tick 1: worker creates and persists the new Pending RunnerJob.
+    worker.execute_by_id(exec.id).await?;
+    let jobs_after_tick1 = store.list_jobs_for_execution(exec.id).await?;
+    assert_eq!(jobs_after_tick1.len(), 1);
+    let stale_pending_job = jobs_after_tick1[0].0.clone();
+    assert_eq!(stale_pending_job.status, RunnerJobStatus::Pending);
+
+    // Runner 1 claims the job via HTTP ingress -> status = Claimed, leaseExpiresAt populated.
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(stale_pending_job.job_id));
+    let (claimed_job, claimed_by) = store
+        .get_job(stale_pending_job.job_id)
+        .await?
+        .ok_or("claimed job must exist")?;
+    assert_eq!(claimed_job.status, RunnerJobStatus::Claimed);
+    assert_eq!(claimed_by, Some(runner_id));
+    let lease_before = claimed_job
+        .lease_expires_at
+        .ok_or("claimed job must have leaseExpiresAt")?;
+
+    // 1. Direct stale upsert_job with the old Pending snapshot must NOT regress Claimed -> Pending
+    //    or wipe leaseExpiresAt!
+    store.upsert_job(&stale_pending_job, None, None).await?;
+    let (after_stale_upsert, after_claimer) = store
+        .get_job(stale_pending_job.job_id)
+        .await?
+        .ok_or("job must still exist")?;
+    assert_eq!(after_stale_upsert.status, RunnerJobStatus::Claimed);
+    assert_eq!(after_claimer, Some(runner_id));
+    assert_eq!(after_stale_upsert.lease_expires_at, Some(lease_before));
+
+    // 2. Strict source-state timeout guard for Pending must refuse to time out a Claimed job.
+    let timed_out = store
+        .timeout_job_from_status(
+            stale_pending_job.job_id,
+            &[RunnerJobStatus::Pending],
+            "stale unclaimed timeout",
+            Utc::now(),
+        )
+        .await?;
+    assert!(
+        !timed_out,
+        "Pending-only timeout guard must not overwrite a Claimed job"
+    );
+
+    // 3. Another worker tick while Claimed must NOT touch the PG RunnerJob or wipe its lease.
+    worker.execute_by_id(exec.id).await?;
+    let (after_tick2, after_tick2_claimer) = store
+        .get_job(stale_pending_job.job_id)
+        .await?
+        .ok_or("job must still exist after tick 2")?;
+    assert_eq!(after_tick2.status, RunnerJobStatus::Claimed);
+    assert_eq!(after_tick2_claimer, Some(runner_id));
+    assert_eq!(after_tick2.lease_expires_at, Some(lease_before));
+
+    // 4. Second Runner polling for work must NOT be able to double-claim the job.
+    let (status, second_claim) = send(
+        &router,
+        "/runner-ingest/claim-next-job",
+        json!({
+            "agentId": second_runner_id.to_string(),
+            "agentKey": second_runner_key,
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second_claim["job"], Value::Null);
     Ok(())
 }
