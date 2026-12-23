@@ -1,0 +1,181 @@
+"use strict";
+
+/**
+ * Rust Test (.github/workflows/rust.yml) runs the workspace's tests in parts,
+ * each on a runner of its own (#14398): together the parts test every crate
+ * once, and the steps that need the oneuptime binary run where it is built.
+ *
+ * Scripts/GHA/merge_rust_coverage.js then adds up the lines the parts ran.
+ */
+
+const fs = require("fs");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
+
+const {
+  addPart,
+  crateOf,
+  table,
+} = require("../../Scripts/GHA/merge_rust_coverage");
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+
+function read(relativePath) {
+  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+}
+
+const { jobs } = yaml.load(read(".github/workflows/rust.yml"));
+const job = jobs["check-and-test"];
+const PARTS = job.strategy.matrix.part;
+
+// Every crate of the workspace, by the name cargo knows it by.
+const CRATES = ["rust/crates", "rust/bins"].flatMap((folder) => {
+  return fs
+    .readdirSync(path.join(REPO_ROOT, folder))
+    .map((name) => {
+      return path.join(folder, name, "Cargo.toml");
+    })
+    .filter((manifest) => {
+      return fs.existsSync(path.join(REPO_ROOT, manifest));
+    })
+    .map((manifest) => {
+      return /^name = "([^"]+)"/m.exec(read(manifest))[1];
+    });
+});
+
+const testStep = job.steps.find((step) => {
+  return /cargo llvm-cov nextest/.test(step.run || "");
+});
+
+// What the step that runs the tests gives cargo for a part.
+function argumentsOf(part) {
+  const choice = testStep.run.slice(0, testStep.run.indexOf("for name in"));
+  const result = spawnSync(
+    "bash",
+    [
+      "--norc",
+      "-euo",
+      "pipefail",
+      "-c",
+      `${choice}\nprintf '%s\\n' "\${crates[@]}"`,
+    ],
+    {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, PART: part, PARTS: job.env.PARTS },
+    },
+  );
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  return result.stdout.trim().split("\n");
+}
+
+// The crates cargo tests when it is given those arguments.
+function cratesOf(part) {
+  const given = argumentsOf(part);
+  const after = (option) => {
+    return given.filter((_, index) => {
+      return given[index - 1] === option;
+    });
+  };
+  for (const crate of [...after("--package"), ...after("--exclude")]) {
+    expect(CRATES).toContain(crate);
+  }
+  if (!given.includes("--workspace")) {
+    return after("--package");
+  }
+  expect(after("--package")).toEqual([]);
+  return CRATES.filter((crate) => {
+    return !after("--exclude").includes(crate);
+  });
+}
+
+describe("the parts of Rust Test", () => {
+  test("together test every crate of the workspace once", () => {
+    expect(CRATES.length).toBeGreaterThan(50);
+    const tested = PARTS.flatMap(cratesOf);
+    expect(tested.sort()).toEqual([...CRATES].sort());
+  });
+
+  test("leave a crate that no part names to the part others", () => {
+    expect(argumentsOf("others")).toContain("--workspace");
+    expect(testStep.env.PART).toBe("${{ matrix.part }}");
+  });
+
+  test("run the oneuptime binary only where it is built", () => {
+    const uses = job.steps.filter((step) => {
+      return /llvm-cov-target\/debug\/oneuptime\b/.test(step.run || "");
+    });
+    expect(uses.length).toBeGreaterThan(0);
+    for (const step of uses) {
+      const [, part] = /matrix\.part == '([^']+)'/.exec(step.if || "") || [];
+      expect({ step: step.name, part }).toEqual({
+        step: step.name,
+        part: expect.any(String),
+      });
+      expect(cratesOf(part)).toContain("oneuptime");
+    }
+  });
+
+  test("hand their coverage to the job that adds it up", () => {
+    const kept = job.steps.find((step) => {
+      return /^actions\/upload-artifact@/.test(step.uses || "");
+    });
+    const fetched = jobs["rust-coverage"].steps.find((step) => {
+      return /^actions\/download-artifact@/.test(step.uses || "");
+    });
+    expect(kept.with.name).toBe("rust-coverage-${{ matrix.part }}");
+    expect(fetched.with.pattern).toBe("rust-coverage-*");
+    expect(jobs["rust-coverage"].needs).toBe("check-and-test");
+  });
+});
+
+describe("the coverage of the parts together", () => {
+  const source = "/home/runner/work/oneuptime/oneuptime/rust";
+  const lcov = (file, lines) => {
+    return [
+      `SF:${source}/${file}`,
+      ...lines.map(([line, count]) => {
+        return `DA:${line},${count}`;
+      }),
+      "end_of_record",
+      "",
+    ].join("\n");
+  };
+
+  test("counts a line as run when the tests of any part ran it", () => {
+    const files = new Map();
+    addPart(
+      files,
+      lcov("crates/ou-app/src/lib.rs", [
+        [1, 3],
+        [2, 0],
+        [3, 0],
+      ]),
+    );
+    addPart(
+      files,
+      lcov("crates/ou-app/src/lib.rs", [
+        [1, 0],
+        [2, 5],
+        [3, 0],
+        [4, 1],
+      ]) + lcov("bins/oneuptime/src/main.rs", [[1, 0]]),
+    );
+
+    expect(table(files).split("\n").slice(2)).toEqual([
+      "| ou-app | 4 | 1 | 75.0% |",
+      "| oneuptime | 1 | 1 | 0.0% |",
+      "| **All** | 5 | 2 | 60.0% |",
+    ]);
+  });
+
+  test("names the crate a file belongs to", () => {
+    expect(crateOf(`${source}/crates/ou-db-pg/src/rbac/mod.rs`)).toBe(
+      "ou-db-pg",
+    );
+    expect(crateOf("/rustc/1234/library/core/src/option.rs")).toBe(
+      "other files",
+    );
+  });
+});

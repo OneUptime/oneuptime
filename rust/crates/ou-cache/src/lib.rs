@@ -101,8 +101,8 @@ pub struct ValkeyTls {
 /// `REDIS_*` names, the `VALKEY_` one winning, #14400).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValkeyTimeouts {
-    /// The TCP connection and its TLS handshake (default 10 s, as ioredis's
-    /// `connectTimeout` and fred's own).
+    /// The TCP connection and its TLS handshake, and then Valkey's first answers on it
+    /// (default 10 s each, as ioredis's `connectTimeout` and fred's own).
     pub connect: Duration,
     /// A command on the command client, never on the subscriber (default 5 s; Node's was
     /// 10 s): none when set to 0. A connection that leaves a command unanswered for as long

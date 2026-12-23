@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 /// How many queue names heard but not yet read are kept: past that a wakeup
 /// is dropped, as the queue's worker looks for jobs anyway.
-const WAKEUPS_KEPT: usize = 256;
+pub(crate) const WAKEUPS_KEPT: usize = 256;
 
 /// How long the listener waits after an error before listening again.
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(1);

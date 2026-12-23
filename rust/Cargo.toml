@@ -112,6 +112,9 @@ data-encoding = "2"
 fancy-regex = "0.21"
 flate2 = "1"
 fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+# The socket2 fred uses, for its feature "all" alone: fred's "tcp-user-timeouts" needs it, and
+# does not ask for it.
+fred-socket2 = { package = "socket2", version = "0.5", features = ["all"] }
 futures = "0.3"
 hex = "0.4"
 hickory-resolver = "0.26"

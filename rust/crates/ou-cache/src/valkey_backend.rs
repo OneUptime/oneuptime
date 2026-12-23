@@ -1,14 +1,14 @@
 //! Valkey/Redis cache, atomic operations, Lua scripts, TLS, lock, and pub/sub backend.
 
 use super::local_backend::*;
-use super::outage::{follow_connection, OutOfDate};
+use super::outage::{follow_connection, OutOfDate, Outage};
 use super::*;
 use async_trait::async_trait;
 use failed_sign_ins::COUNT_FAILED_SIGN_IN_LUA;
 use fred::clients::SubscriberClient;
 use fred::prelude::*;
 use fred::socket2::TcpKeepalive;
-use fred::types::config::{Server, TlsConnector, UnresponsiveConfig};
+use fred::types::config::{Server, TlsConnector};
 use ou_http_kit::TrustRoots;
 use ou_runtime::app_metrics::cache::{
     count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
@@ -86,6 +86,8 @@ pub struct ValkeyCacheBackend {
     pub(crate) _resubscribe_task: Arc<AbortOnDrop>,
     /// What to delete once Valkey is back, because it could not be changed while it was away.
     pub(crate) out_of_date: Arc<OutOfDate>,
+    /// Whether Valkey is away, as the task that follows the connection finds it.
+    pub(crate) outage: Arc<Outage>,
     /// Stops following the command client's connection when the last clone is dropped.
     pub(crate) _connection_task: Arc<AbortOnDrop>,
 }
@@ -123,8 +125,9 @@ impl ValkeyCacheBackend {
     /// Connects as [`connect_with_tls`](Self::connect_with_tls) does, each
     /// connection taking at most `timeouts.connect`, and each command of the
     /// command client `timeouts.command`; the subscriber's wait for messages
-    /// is never cut short. While the connection is down, a command is refused
-    /// at once, on every clone of [`client`](Self::client) too.
+    /// is never cut short. While the connection is down, or Valkey has left a
+    /// command unanswered for as long, a command is refused at once, on every
+    /// clone of [`client`](Self::client) too.
     ///
     /// # Errors
     ///
@@ -139,9 +142,15 @@ impl ValkeyCacheBackend {
         let lost_connections = client.error_rx();
         client.init().await?;
         let out_of_date = Arc::new(OutOfDate::default());
+        let outage = Arc::new(Outage::default());
         let connection_task = tokio::spawn(essential(
             "Valkey's connection",
-            follow_connection(client.clone(), Arc::clone(&out_of_date), lost_connections),
+            follow_connection(
+                client.clone(),
+                Arc::clone(&out_of_date),
+                Arc::clone(&outage),
+                lost_connections,
+            ),
         ));
         let subscriber =
             client_builder(config, timeouts.connect, None).build_subscriber_client()?;
@@ -150,10 +159,23 @@ impl ValkeyCacheBackend {
         let resub_client = subscriber.clone();
         let resub_notify = subscriber_resync.clone();
         let mut reconnect_rx = subscriber.reconnect_rx();
+        let resub_outage = Arc::clone(&outage);
         let resubscribe_handle = tokio::spawn(essential("Valkey's subscriptions", async move {
-            while let Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) =
-                reconnect_rx.recv().await
-            {
+            loop {
+                tokio::select! {
+                    reconnected = reconnect_rx.recv() => {
+                        if matches!(reconnected, Err(broadcast::error::RecvError::Closed)) {
+                            break;
+                        }
+                    }
+                    // It only listens, and would never learn that nobody is there.
+                    () = resub_outage.is_a_hang() => {
+                        if let Err(error) = resub_client.force_reconnection().await {
+                            tracing::debug!(%error, "The connection to Valkey's subscriptions could not be made anew.");
+                        }
+                        continue;
+                    }
+                }
                 if let Err(error) = resub_client.resubscribe_all().await {
                     tracing::warn!(
                         %error,
@@ -169,15 +191,18 @@ impl ValkeyCacheBackend {
             subscriber_resync,
             _resubscribe_task: Arc::new(AbortOnDrop(resubscribe_handle)),
             out_of_date,
+            outage,
             _connection_task: Arc::new(AbortOnDrop(connection_task)),
         })
     }
 
-    /// An error while nothing may be asked about `key`: Valkey is not connected, or what it
-    /// holds there is out of date and about to be deleted.
+    /// An error while nothing may be asked about `key`: Valkey is not connected or does not
+    /// answer, or what it holds there is out of date and about to be deleted.
     fn may_ask(&self, key: &str) -> Result<(), CacheError> {
-        if !self.client.is_connected() {
-            return Err(CacheError::Away("it is not connected".to_string()));
+        if self.outage.is_now() || !self.client.is_connected() {
+            return Err(CacheError::Away(
+                "it is not connected, or does not answer".to_string(),
+            ));
         }
         if self.out_of_date.holds(key) {
             return Err(CacheError::Away(
@@ -836,10 +861,17 @@ fn keepalive() -> TcpKeepalive {
         .with_interval(Duration::from_secs(1))
 }
 
+/// How much longer than a command may take the system waits for the other end of a connection
+/// to take what it is sent, before it gives the connection up: [`follow_connection`] notices
+/// first that Valkey does not answer.
+#[cfg(target_os = "linux")]
+const TAKEN_AFTER: Duration = Duration::from_secs(2);
+
 /// A builder of a client of `config` whose connections take at most
-/// `connect`, and its commands `command` (none: no limit). A connection that
-/// leaves a command unanswered for as long is closed and made again: a
-/// machine that is gone does not close it.
+/// `connect`, and its commands `command` (none: no limit). What is sent to a
+/// Valkey that hangs is not waited for either: once the connection is full,
+/// fred would stand still in the middle of a command, and could not even
+/// make another connection.
 pub(crate) fn client_builder(
     config: Config,
     connect: Duration,
@@ -849,14 +881,13 @@ pub(crate) fn client_builder(
     builder
         .with_connection_config(|connection| {
             connection.connection_timeout = connect;
+            connection.internal_command_timeout = connect;
             connection.tcp.keepalive = Some(keepalive());
+            #[cfg(target_os = "linux")]
+            {
+                connection.tcp.user_timeout = command.map(|limit| limit + TAKEN_AFTER);
+            }
             connection.max_command_buffer_len = MOST_IN_LINE;
-            connection.unresponsive = UnresponsiveConfig {
-                max_timeout: command,
-                interval: command.map_or(Duration::from_secs(2), |limit| {
-                    (limit / 4).clamp(Duration::from_millis(50), Duration::from_secs(2))
-                }),
-            };
         })
         .with_performance_config(|performance| {
             performance.default_command_timeout = command.unwrap_or(Duration::ZERO);

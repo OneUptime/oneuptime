@@ -10,6 +10,7 @@ use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::milestones::ProjectMilestones;
 use ou_db_pg::AccessChangeRelay;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch};
+use ou_http_kit::AllowlistEntry;
 use ou_notifications::email::{EmailError, EmailFileAttachment, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailTransports};
 use ou_notifications::email_settings::{
@@ -291,9 +292,7 @@ async fn live_send_user_notification_writes_channel_logs_enforces_membership_and
     .with_telegram_client(TelegramClient::new(format!("http://{addr}")))
     .with_ssrf_policy(SsrfPolicy {
         allow_private_networks: true,
-        allowlist: vec![ou_http_kit::ssrf::AllowlistEntry::ExactHost(
-            "127.0.0.1".to_string(),
-        )],
+        allowlist: Vec::from_iter(AllowlistEntry::parse("127.0.0.1")),
         ..SsrfPolicy::default()
     });
 
@@ -424,9 +423,7 @@ impl HostResolver for StaticHostResolver {
 fn local_ssrf_policy() -> SsrfPolicy {
     SsrfPolicy {
         allow_private_networks: true,
-        allowlist: vec![ou_http_kit::ssrf::AllowlistEntry::ExactHost(
-            "127.0.0.1".to_string(),
-        )],
+        allowlist: Vec::from_iter(AllowlistEntry::parse("127.0.0.1")),
         ..SsrfPolicy::default()
     }
 }

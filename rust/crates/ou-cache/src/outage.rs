@@ -5,6 +5,11 @@
 //! telemetry and paging stood still for as long as Valkey was away. [`follow_connection`] has
 //! such a command refused at once instead, so that who asked can go on without Valkey.
 //!
+//! A Valkey that hangs closes no connection, and new ones to it are accepted: its machine
+//! stands still or swaps, a firewall drops its packets, or one long script keeps it. Only an
+//! answer says that it is there, so it is asked for one all the time ([`until_it_hangs`]), and
+//! it is back when it has given one.
+//!
 //! What was to be replaced or deleted in Valkey meanwhile is out of date there. It is deleted
 //! as soon as Valkey is back, before anything is read from it again ([`OutOfDate`]): the
 //! permissions of somebody who left a project while Valkey was away do not come back with it.
@@ -19,8 +24,9 @@ use fred::types::{ClusterHash, CustomCommand};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::Notify;
@@ -28,14 +34,25 @@ use tokio::sync::Notify;
 /// What fred tells of the connections it loses, and of the tries that fail to make one again.
 pub(crate) type LostConnections = Receiver<(Error, Option<Server>)>;
 
-/// How long a command waits while the connection is down: not zero, which is no limit to fred.
+/// How long a command waits while Valkey is away: not zero, which is no limit to fred.
 const WAIT_WHILE_AWAY: Duration = Duration::from_millis(1);
 
-/// How often the connection is looked at while it is down.
+/// How often the connection is looked at while Valkey is away.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
-/// How long the deletion of what is out of date may take.
-const DELETED_WITHIN: Duration = Duration::from_secs(5);
+/// How long after an answer Valkey is asked for the next one.
+const ASK_EVERY: Duration = Duration::from_millis(500);
+
+/// How long it has for an answer when it owes one: this process may have stood still itself.
+const SECOND_LOOK: Duration = Duration::from_millis(250);
+
+/// How long an answer may take, where commands have no limit of their own.
+const ANSWERED_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long a Valkey that hung must have answered before it counts as back. It first carries
+/// out what it was sent before, on the connection that was given up: a value that is out of
+/// date must not be written after its deletion.
+const SETTLED_AFTER: Duration = Duration::from_secs(1);
 
 /// How many keys are deleted at once.
 const DELETED_AT_ONCE: usize = 200;
@@ -43,47 +60,192 @@ const DELETED_AT_ONCE: usize = 200;
 /// How many keys are remembered at most while Valkey is away.
 const MOST_REMEMBERED: usize = 200_000;
 
-/// Has `client` refuse its commands at once while its connection is down: fred never sends a
-/// command later that was refused so. Once the connection is up again, `out_of_date` is deleted
-/// first, then the commands get their own time limit back. `lost` is `client`'s, taken before
-/// it connected.
+/// What [`follow_connection`] finds, for those who ask Valkey and for the subscriber.
+#[derive(Debug, Default)]
+pub(crate) struct Outage {
+    is_away: AtomicBool,
+    hangs: Notify,
+}
+
+impl Outage {
+    /// Whether Valkey is away: nothing is to be asked of it.
+    pub(crate) fn is_now(&self) -> bool {
+        self.is_away.load(Ordering::Acquire)
+    }
+
+    /// Ends when Valkey was found to hang: a connection to it is of no use, though it is up.
+    pub(crate) async fn is_a_hang(&self) {
+        self.hangs.notified().await;
+    }
+}
+
+/// How Valkey went away.
+enum Away {
+    /// Its connection is down; fred makes it again.
+    Lost,
+    /// Its connection is up, and it gives no answer, or says that it cannot.
+    Hangs(Error),
+}
+
+/// Has `client` refuse its commands at once while Valkey is away: fred never sends a command
+/// later that was refused so. Once Valkey is back, `out_of_date` is deleted first, then the
+/// commands get their own time limit back. `lost` is `client`'s, taken before it connected.
 pub(crate) async fn follow_connection(
     client: Client,
     out_of_date: Arc<OutOfDate>,
+    outage: Arc<Outage>,
     mut lost: LostConnections,
 ) {
     let own_limit = client.perf_config().default_command_timeout;
-    loop {
-        let mut is_told = tokio::select! {
-            told = lost.recv() => match told {
-                Err(RecvError::Closed) => return,
-                _ => true,
-            },
-            () = out_of_date.remembered.notified() => false,
-        };
-        let mut is_lost = false;
-        // Every try to connect again that fails is told too, and that a connection is lost is
-        // told a moment before the client says that it is not connected.
-        while is_told || !client.is_connected() || !out_of_date.delete_from(&client).await {
-            if is_told && !is_lost {
-                is_lost = true;
-                limit_commands(&client, WAIT_WHILE_AWAY);
+    while let Some(away) = until_away(&client, &out_of_date, &mut lost, own_limit).await {
+        outage.is_away.store(true, Ordering::Release);
+        limit_commands(&client, WAIT_WHILE_AWAY);
+        match &away {
+            Away::Lost => {
                 tracing::warn!("The connection to Valkey is lost: this server goes on without it.");
             }
-            tokio::time::sleep(LOOK_EVERY).await;
-            is_told = false;
-            while !matches!(
-                lost.try_recv(),
-                Err(TryRecvError::Empty | TryRecvError::Closed)
-            ) {
-                is_told = true;
+            Away::Hangs(error) => {
+                tracing::warn!(%error, "Valkey does not answer: this server goes on without it.");
             }
         }
-        if is_lost {
-            limit_commands(&client, own_limit);
-            tracing::info!("The connection to Valkey is back.");
+        let is_hanging = matches!(away, Away::Hangs(_));
+        until_back(
+            &client,
+            &out_of_date,
+            &outage,
+            &mut lost,
+            own_limit,
+            is_hanging,
+        )
+        .await;
+        outage.is_away.store(false, Ordering::Release);
+        limit_commands(&client, own_limit);
+        tracing::info!("Valkey is back.");
+    }
+}
+
+/// Ends when Valkey is away, and says how; `None` when `client` is gone. What is out of date is
+/// deleted as long as it is there.
+async fn until_away(
+    client: &Client,
+    out_of_date: &OutOfDate,
+    lost: &mut LostConnections,
+    own_limit: Duration,
+) -> Option<Away> {
+    let error = tokio::select! {
+        told = lost.recv() => {
+            return (!matches!(told, Err(RecvError::Closed))).then_some(Away::Lost);
+        }
+        error = until_it_hangs(client, own_limit) => error,
+        error = out_of_date.delete_while_it_answers(client, answered_within(own_limit)) => error,
+    };
+    if client.is_connected() && !was_told(lost) {
+        Some(Away::Hangs(error))
+    } else {
+        Some(Away::Lost)
+    }
+}
+
+/// Ends when Valkey leaves a command unanswered for as long as a command may take, on a
+/// connection that is up. Never, where commands have no limit.
+async fn until_it_hangs(client: &Client, own_limit: Duration) -> Error {
+    if own_limit.is_zero() {
+        return std::future::pending().await;
+    }
+    loop {
+        tokio::time::sleep(ASK_EVERY).await;
+        if !client.is_connected() || ask(client, own_limit).await.is_ok() {
+            continue;
+        }
+        if let Err(error) = ask(client, SECOND_LOOK).await {
+            return error;
         }
     }
+}
+
+/// Ends when Valkey is back: it is connected, it answers, and what is out of date there is
+/// gone. While it hangs, its connections are made anew: it may have been replaced by another,
+/// which only a new connection finds.
+async fn until_back(
+    client: &Client,
+    out_of_date: &OutOfDate,
+    outage: &Outage,
+    lost: &mut LostConnections,
+    own_limit: Duration,
+    mut is_hanging: bool,
+) {
+    let limit = answered_within(own_limit);
+    let mut has_hung = false;
+    let mut answers_since: Option<Instant> = None;
+    loop {
+        if std::mem::take(&mut is_hanging) {
+            has_hung = true;
+            answers_since = None;
+            outage.hangs.notify_one();
+            if let Err(error) = client.force_reconnection().await {
+                tracing::debug!(%error, "The connection to Valkey could not be made anew.");
+            }
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
+        // Every try to connect again that fails is told too, and that a connection is lost is
+        // told a moment before the client says that it is not connected.
+        if was_told(lost) || !client.is_connected() {
+            answers_since = None;
+            continue;
+        }
+        if ask(client, limit).await.is_err() {
+            answers_since = None;
+            is_hanging = client.is_connected() && !was_told(lost);
+            continue;
+        }
+        let since = *answers_since.get_or_insert_with(Instant::now);
+        if has_hung && since.elapsed() < SETTLED_AFTER {
+            continue;
+        }
+        let is_deleted = out_of_date.delete_from(client, limit).await.is_ok();
+        if was_told(lost) {
+            continue;
+        }
+        if is_deleted {
+            return;
+        }
+        is_hanging = client.is_connected();
+    }
+}
+
+/// How long an answer may take: as long as a command, or [`ANSWERED_WITHIN`] where that is no
+/// limit.
+fn answered_within(own_limit: Duration) -> Duration {
+    if own_limit.is_zero() {
+        ANSWERED_WITHIN
+    } else {
+        own_limit
+    }
+}
+
+/// Asks Valkey for an answer, whatever it is: an error when it gives none within `limit`, or
+/// says that it cannot answer anything yet.
+async fn ask(client: &Client, limit: Duration) -> Result<(), Error> {
+    let options = Options {
+        timeout: Some(limit),
+        ..Options::default()
+    };
+    match client.with_options(&options).ping::<()>(None).await {
+        Err(error) if is_away(&error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the loss of a connection was told since this was asked last.
+fn was_told(lost: &mut LostConnections) -> bool {
+    let mut is_told = false;
+    while !matches!(
+        lost.try_recv(),
+        Err(TryRecvError::Empty | TryRecvError::Closed)
+    ) {
+        is_told = true;
+    }
+    is_told
 }
 
 /// Every command `client` is given from now on takes at most `limit`.
@@ -190,18 +352,29 @@ impl OutOfDate {
         self.remembered.notify_one();
     }
 
-    /// Deletes them from Valkey: whether all are gone. One Valkey refuses to delete for another
-    /// reason than being away is logged and given up.
-    async fn delete_from(&self, client: &Client) -> bool {
+    /// Deletes them as they come. Ends when Valkey is away.
+    async fn delete_while_it_answers(&self, client: &Client, limit: Duration) -> Error {
+        loop {
+            self.remembered.notified().await;
+            if let Err(error) = self.delete_from(client, limit).await {
+                return error;
+            }
+        }
+    }
+
+    /// Deletes them from Valkey, within `limit` each: an error when it is away, and some are
+    /// left. One Valkey refuses to delete for another reason is logged and given up. None is
+    /// forgotten when this is not carried through.
+    async fn delete_from(&self, client: &Client, limit: Duration) -> Result<(), Error> {
         let options = Options {
-            timeout: Some(DELETED_WITHIN),
+            timeout: Some(limit),
             ..Options::default()
         };
         let client = client.with_options(&options);
         loop {
             let some = self.keys.lock().next_to_delete();
             if some.is_empty() {
-                return true;
+                return Ok(());
             }
             let deletions = some.iter().map(|(key, only_if)| {
                 let client = &client;
@@ -221,21 +394,21 @@ impl OutOfDate {
             let deleted = futures::future::join_all(deletions).await;
             let mut remembered = self.keys.lock();
             remembered.being_deleted.clear();
-            let mut is_done = true;
-            for (deleted, (key, only_if)) in deleted.iter().zip(&some) {
+            let mut away = None;
+            for (deleted, (key, only_if)) in deleted.into_iter().zip(&some) {
                 match deleted {
                     Ok(_) => {}
-                    Err(error) if is_away(error) => {
+                    Err(error) if is_away(&error) => {
                         remembered.remember(key, only_if.as_deref());
-                        is_done = false;
+                        away = Some(error);
                     }
                     Err(error) => {
                         tracing::error!(%key, %error, "A value that is out of date could not be deleted from Valkey: it is served until it runs out.");
                     }
                 }
             }
-            if !is_done {
-                return false;
+            if let Some(error) = away {
+                return Err(error);
             }
         }
     }
@@ -261,6 +434,10 @@ impl Remembered {
 
     /// Some to delete next, kept in `being_deleted` too; none when all are gone.
     fn next_to_delete(&mut self) -> Vec<(String, Option<String>)> {
+        // Nobody has said that these are gone.
+        for (key, only_if) in std::mem::take(&mut self.being_deleted) {
+            self.remember(&key, only_if.as_deref());
+        }
         let names: Vec<String> = self.keys.keys().take(DELETED_AT_ONCE).cloned().collect();
         self.being_deleted = names
             .into_iter()
@@ -350,7 +527,7 @@ mod tests {
     fn what_valkey_answers_about_a_command_does_not_say_that_it_is_away() {
         let kinds = [
             (ErrorKind::IO, "Connection closed.", true),
-            (ErrorKind::Timeout, "Request timed out.", true),
+            (ErrorKind::Timeout, "No answer came in time.", true),
             (ErrorKind::Canceled, "Connection closed unexpectedly.", true),
             (
                 ErrorKind::Backpressure,
@@ -410,11 +587,14 @@ mod tests {
         let mut remembered = keys.keys.lock();
         assert_eq!(remembered.keys.get("a"), Some(&None));
         assert_eq!(remembered.keys.get("b"), Some(&Some("owner".to_string())));
-        // They are out of date until Valkey has said that they are gone.
+        // They are out of date until Valkey has said that they are gone, and deleted again when
+        // it has not.
         assert_eq!(remembered.next_to_delete().len(), 2);
         assert!(remembered.keys.is_empty());
         drop(remembered);
         assert!(keys.holds("a"));
+        assert_eq!(keys.keys.lock().next_to_delete().len(), 2);
+        keys.keys.lock().being_deleted.clear();
         assert!(keys.keys.lock().next_to_delete().is_empty());
         assert!(!keys.holds("a"));
     }

@@ -9,9 +9,11 @@ use ou_cache::{
 };
 use std::future::Future;
 use std::time::{Duration, Instant};
-use tokio::io::copy_bidirectional;
+use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::Receiver;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -21,11 +23,20 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 enum Relay {
     /// Passes it on, both ways.
     Open,
+    /// Passes it on, and each answer [`SLOWNESS`] late.
+    Slow,
     /// Closes the connection: Valkey is stopped.
     Closed,
-    /// Leaves it: the machine is gone, or a firewall drops its packets.
+    /// Leaves it, and takes new ones: Valkey hangs. When it is open again, it passes on what
+    /// came on the older connections [`LATENESS`] after what comes on the new ones.
     Silent,
+    /// Leaves the connections it has for good, and passes on what comes on new ones: another
+    /// Valkey has taken the place of one that hangs.
+    Replaced,
 }
+
+const SLOWNESS: Duration = Duration::from_millis(500);
+const LATENESS: Duration = Duration::from_millis(700);
 
 /// A relay to the Valkey of `OU_TEST_VALKEY_URL`: its own URL and what it does; `None` where
 /// no Valkey is given, which only a developer's machine may.
@@ -63,16 +74,27 @@ async fn relay(
 }
 
 async fn pass(mut near: TcpStream, address: String, mut state: watch::Receiver<Relay>) {
-    if *state.borrow() == Relay::Closed {
+    let made_while = *state.borrow_and_update();
+    if made_while == Relay::Closed {
         return;
     }
     let Ok(mut far) = TcpStream::connect(address).await else {
         return;
     };
+    let mut is_late = false;
     loop {
         let now = *state.borrow_and_update();
-        if now == Relay::Closed {
-            return;
+        let passes = match now {
+            Relay::Closed => return,
+            Relay::Silent => {
+                is_late = made_while != Relay::Silent;
+                false
+            }
+            Relay::Replaced => made_while == Relay::Replaced,
+            Relay::Open | Relay::Slow => true,
+        };
+        if passes && std::mem::take(&mut is_late) {
+            tokio::time::sleep(LATENESS).await;
         }
         tokio::select! {
             changed = state.changed() => {
@@ -80,8 +102,31 @@ async fn pass(mut near: TcpStream, address: String, mut state: watch::Receiver<R
                     return;
                 }
             }
-            _ = copy_bidirectional(&mut near, &mut far), if now == Relay::Open => return,
+            () = copy(&mut near, &mut far, now), if passes => return,
         }
+    }
+}
+
+/// Passes on what comes both ways; while it is slow, what `far` answers [`SLOWNESS`] late.
+async fn copy(near: &mut TcpStream, far: &mut TcpStream, now: Relay) {
+    if now != Relay::Slow {
+        let _ = copy_bidirectional(near, far).await;
+        return;
+    }
+    let (mut asked, mut to_near) = near.split();
+    let (mut answered, mut to_far) = far.split();
+    let answers = async {
+        let mut some = vec![0; 65_536];
+        while let Ok(length @ 1..) = answered.read(&mut some).await {
+            tokio::time::sleep(SLOWNESS).await;
+            if to_near.write_all(&some[..length]).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = tokio::io::copy(&mut asked, &mut to_far) => {}
+        () = answers => {}
     }
 }
 
@@ -97,12 +142,63 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     Ok(())
 }
 
-/// Waits until a command is refused at once on `valkey`, whose Valkey has gone away.
+/// Publishes on `channel` until `heard` has it: a subscription may reach Valkey after what is
+/// published at the same time.
+async fn until_heard(
+    other: &ValkeyCacheBackend,
+    channel: &str,
+    heard: &mut Receiver<PubSubEvent>,
+) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        other.publish(channel, "after".to_string()).await?;
+        if let Ok(event) = tokio::time::timeout(Duration::from_millis(200), heard.recv()).await {
+            assert_eq!(event, Some(PubSubEvent::Message("after".to_string())));
+            return Ok(());
+        }
+    }
+    Err("what is published is not heard".into())
+}
+
+/// Waits until the commands of `valkey` have their own `limit` again.
+async fn until_back(valkey: &ValkeyCacheBackend, limit: Duration) -> TestResult {
+    until("the connection coming back", || {
+        valkey.client().perf_config().default_command_timeout == limit
+    })
+    .await
+}
+
+/// Connected through the relay, each command taking at most `command`.
+async fn connected_with(
+    through: &str,
+    command: Duration,
+) -> Result<ValkeyCacheBackend, CacheError> {
+    let timeouts = ValkeyTimeouts {
+        command: Some(command),
+        ..ValkeyTimeouts::default()
+    };
+    ValkeyCacheBackend::connect_with(through, &ValkeyTls::default(), timeouts).await
+}
+
+/// Asks `valkey` twenty times a second for as long as it is not aborted, whatever comes of it:
+/// a server at work.
+fn at_work(valkey: &ValkeyCacheBackend) -> JoinHandle<()> {
+    let valkey = valkey.clone();
+    tokio::spawn(async move {
+        loop {
+            let asks = valkey.clone();
+            tokio::spawn(async move { asks.get("ou-cache-test:at-work").await.is_ok() });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+}
+
+/// Waits until a command is refused at once on `valkey`, whose Valkey has gone away. Its client
+/// may be connected already, to one that is not trusted yet.
 async fn until_refused_at_once(valkey: &ValkeyCacheBackend) -> TestResult {
     let own_limit = Duration::from_millis(100);
     until("the connection's loss being noticed", || {
-        !valkey.client().is_connected()
-            && valkey.client().perf_config().default_command_timeout < own_limit
+        valkey.client().perf_config().default_command_timeout < own_limit
     })
     .await
 }
@@ -168,10 +264,7 @@ async fn what_is_asked_while_valkey_is_away_is_refused_at_once() -> TestResult {
     refused_at_once("a script", script).await?;
 
     relay.send(Relay::Open)?;
-    until("the connection coming back", || {
-        valkey.client().perf_config().default_command_timeout == Duration::from_secs(5)
-    })
-    .await?;
+    until_back(&valkey, Duration::from_secs(5)).await?;
     valkey.set(&key, text(), ttl).await?;
     assert_eq!(valkey.get(&key).await?, Some(text()));
     valkey.delete(&key).await?;
@@ -260,24 +353,17 @@ async fn a_subscriber_hears_again_when_valkey_is_back() -> TestResult {
     relay.send(Relay::Open)?;
     let event = tokio::time::timeout(wait, heard.recv()).await?;
     assert_eq!(event, Some(PubSubEvent::ResyncRequired));
-    other.publish(&channel, "after".to_string()).await?;
-    let event = tokio::time::timeout(wait, heard.recv()).await?;
-    assert_eq!(event, Some(PubSubEvent::Message("after".to_string())));
-    Ok(())
+    until_heard(&other, &channel, &mut heard).await
 }
 
-/// A machine that is gone closes no connection.
+/// A machine that is gone closes no connection, and a server left alone notices it too.
 #[tokio::test]
 async fn a_valkey_that_does_not_answer_is_given_up() -> TestResult {
     let Some((_, through, relay)) = relay().await? else {
         return Ok(());
     };
-    let timeouts = ValkeyTimeouts {
-        command: Some(Duration::from_millis(400)),
-        ..ValkeyTimeouts::default()
-    };
-    let valkey =
-        ValkeyCacheBackend::connect_with(&through, &ValkeyTls::default(), timeouts).await?;
+    let limit = Duration::from_millis(400);
+    let valkey = connected_with(&through, limit).await?;
     let key = format!("ou-cache-test:{}:silent", Uuid::new_v4());
     assert_eq!(valkey.get(&key).await?, None);
 
@@ -290,10 +376,104 @@ async fn a_valkey_that_does_not_answer_is_given_up() -> TestResult {
     refused_at_once("get", valkey.get(&key)).await?;
 
     relay.send(Relay::Open)?;
-    until("the connection coming back", || {
-        valkey.client().perf_config().default_command_timeout == Duration::from_millis(400)
-    })
-    .await?;
+    until_back(&valkey, limit).await?;
     assert_eq!(valkey.get(&key).await?, None);
+    Ok(())
+}
+
+/// A server at work once never noticed that Valkey hung: it wrote all the time, and only a
+/// connection nothing was written on was given up. Each command took its whole limit for as
+/// long as Valkey hung, and nobody was paged.
+#[tokio::test]
+async fn a_server_at_work_goes_on_while_valkey_hangs() -> TestResult {
+    let Some((direct, through, relay)) = relay().await? else {
+        return Ok(());
+    };
+    let limit = Duration::from_millis(400);
+    let other = ValkeyCacheBackend::connect(&direct).await?;
+    let valkey = connected_with(&through, limit).await?;
+    let key = format!("ou-cache-test:{}:hung", Uuid::new_v4());
+    let ttl = Duration::from_secs(60);
+    let work = at_work(&valkey);
+    other.set(&key, "old".to_string(), ttl).await?;
+    assert_eq!(valkey.get(&key).await?.as_deref(), Some("old"));
+
+    relay.send(Relay::Silent)?;
+    let started = Instant::now();
+    // Valkey has it, and carries it out when it goes on.
+    let error = valkey.set(&key, "late".to_string(), ttl).await.err();
+    assert!(error.is_some_and(|error| error.is_away()));
+    until_refused_at_once(&valkey).await?;
+    let noticed = started.elapsed();
+    assert!(noticed < limit + Duration::from_secs(2), "{noticed:?}");
+    // It takes new connections, and is not back for that.
+    while started.elapsed() < Duration::from_secs(5) {
+        assert!(valkey.client().perf_config().default_command_timeout < limit);
+        let error = refused_at_once("get", valkey.get(&key)).await?;
+        assert!(error.is_away(), "{error}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    relay.send(Relay::Open)?;
+    until_back(&valkey, limit).await?;
+    // What could not be changed is gone, also when Valkey changed it after all, and late.
+    assert_eq!(valkey.get(&key).await?, None);
+    tokio::time::sleep(LATENESS).await;
+    assert_eq!(other.get(&key).await?, None);
+    work.abort();
+    Ok(())
+}
+
+/// The Valkey that takes the place of one that hangs is found, and listened to, though the
+/// connections to the old one are up, and one is so full that no more can be written on it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn another_valkey_is_found_while_the_old_one_hangs() -> TestResult {
+    let Some((direct, through, relay)) = relay().await? else {
+        return Ok(());
+    };
+    let limit = Duration::from_millis(400);
+    let other = ValkeyCacheBackend::connect(&direct).await?;
+    let valkey = connected_with(&through, limit).await?;
+    let key = |name: &str| format!("ou-cache-test:{}:replaced:{name}", std::process::id());
+    let channel = key("channel");
+    let mut heard = valkey.subscribe_events(&channel).await?;
+    let wait = Duration::from_secs(15);
+
+    relay.send(Relay::Replaced)?;
+    let large = "x".repeat(8_000_000);
+    let names = ["a", "b", "c", "d"].map(key);
+    let written = names
+        .iter()
+        .map(|name| valkey.set(name, large.clone(), Duration::from_secs(60)));
+    for answer in tokio::time::timeout(wait, futures::future::join_all(written)).await? {
+        assert!(answer.is_err_and(|error| error.is_away()));
+    }
+    until_refused_at_once(&valkey).await?;
+    until_back(&valkey, limit).await?;
+    for name in &names {
+        assert_eq!(valkey.get(name).await?, None);
+    }
+    let event = tokio::time::timeout(wait, heard.recv()).await?;
+    assert_eq!(event, Some(PubSubEvent::ResyncRequired));
+    until_heard(&other, &channel, &mut heard).await
+}
+
+/// One that takes its time, but answers each command within its limit, is there.
+#[tokio::test]
+async fn a_slow_valkey_is_not_given_up() -> TestResult {
+    let Some((_, through, relay)) = relay().await? else {
+        return Ok(());
+    };
+    let limit = Duration::from_secs(4);
+    let valkey = connected_with(&through, limit).await?;
+    let work = at_work(&valkey);
+    relay.send(Relay::Slow)?;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        assert_eq!(valkey.get("ou-cache-test:slow").await?, None);
+        assert_eq!(valkey.client().perf_config().default_command_timeout, limit);
+    }
+    work.abort();
     Ok(())
 }

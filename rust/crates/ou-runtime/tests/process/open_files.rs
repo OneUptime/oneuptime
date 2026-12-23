@@ -11,7 +11,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// Set for the process the test starts.
 const ROLE: &str = "OU_TEST_OPEN_FILES_PROCESS";
 
-const TEST: &str = "a_program_raises_the_limit_of_open_files_it_is_started_with";
+const TEST: &str = "open_files::a_program_raises_the_limit_of_open_files_it_is_started_with";
 
 #[test]
 fn a_program_raises_the_limit_of_open_files_it_is_started_with() -> TestResult {

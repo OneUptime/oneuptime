@@ -644,7 +644,8 @@ pub async fn serve_router_with_timeouts(
 ///
 /// When this process may open no more files, the connections that only wait for a next request
 /// are closed, and the others once their request is answered, so whoever comes next is served:
-/// the health check among them (#17245).
+/// the health check among them (#17245). One that was let in a moment ago has yet to ask, and
+/// keeps its place until room is needed once more, a second later.
 async fn serve_http(
     listener: TcpListener,
     router: Router,
@@ -676,8 +677,11 @@ async fn serve_http(
         let mut room_is_needed = make_room.subscribe();
         let close_rx = close_rx.clone();
         let at_work = AtWork::new(close_rx.clone());
+        let has_asked = Arc::new(AtomicBool::new(false));
+        let asks = Arc::clone(&has_asked);
         let service = TowerToHyperService::new(router.clone().map_request(
             move |mut request: http::Request<Incoming>| {
+                asks.store(true, Ordering::Relaxed);
                 request.extensions_mut().insert(ConnectInfo(peer));
                 request.extensions_mut().insert(at_work.clone());
                 request.map(axum::body::Body::new)
@@ -694,6 +698,7 @@ async fn serve_http(
             let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
             let mut connection = std::pin::pin!(connection);
             let mut asked_to_finish = false;
+            let mut was_spared = false;
             loop {
                 tokio::select! {
                     _ = connection.as_mut() => break,
@@ -702,8 +707,11 @@ async fn serve_http(
                         connection.as_mut().graceful_shutdown();
                     }
                     Ok(()) = room_is_needed.changed(), if !asked_to_finish => {
-                        asked_to_finish = true;
-                        connection.as_mut().graceful_shutdown();
+                        if has_asked.load(Ordering::Relaxed) || was_spared {
+                            asked_to_finish = true;
+                            connection.as_mut().graceful_shutdown();
+                        }
+                        was_spared = true;
                     }
                 }
             }
@@ -2807,13 +2815,15 @@ mod tests {
         Ok(())
     }
 
-    /// Asks `server` for its one page on a connection that stays open after the answer.
+    /// Asks `server` for its one page on a connection that stays open after the answer, a moment
+    /// after the connection is there, as a client far away does.
     async fn answered_and_kept_open(
         server: &str,
     ) -> Result<tokio::net::TcpStream, Box<dyn std::error::Error>> {
         use tokio::io::AsyncReadExt as _;
 
         let mut stream = tokio::net::TcpStream::connect(server).await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
         stream
             .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             .await?;

@@ -1,0 +1,4 @@
+//! What is a whole process's own: each test starts this test binary again, as a program.
+
+mod open_files;
+mod panics;
