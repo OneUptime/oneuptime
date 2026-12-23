@@ -109,157 +109,6 @@ const DECLARED_ROOT_RESOURCES: &[(&str, (&str, &str))] = &[
     ),
 ];
 
-/// Project-scoped tables excluded from automatic CRUD audit logging (`AUDIT_LOG_EXEMPT_TABLES`).
-pub const AUDIT_LOG_EXEMPT_TABLES: &[&str] = &[
-    // Logs of messages
-    "CallLog",
-    "EmailLog",
-    "IncomingCallLog",
-    "IncomingCallLogItem",
-    "OpenStackProjectNoticeDelivery",
-    "OwnerNotificationDelivery",
-    "PushNotificationLog",
-    "SmsLog",
-    "TelegramLog",
-    "UserOnCallLog",
-    "UserOnCallLogTimeline",
-    "UserOnCallShiftReminderLog",
-    "WebhookLog",
-    "WhatsAppLog",
-    "WorkspaceNotificationLog",
-    // Records of runs
-    "AIAgentTaskPullRequest",
-    "AIConversation",
-    "AIConversationMessage",
-    "AIRun",
-    "AIRunEvent",
-    "AutoRemediationDecision",
-    "AutoRemediationSuggestion",
-    "DataSecurityAiDecision",
-    "DataSecurityAiProposal",
-    "DataSecurityScan",
-    "GuidedSetupRun",
-    "LlmLog",
-    "NetworkDeviceDiscoveryImport",
-    "OnCallDutyPolicyExecutionLog",
-    "OnCallDutyPolicyExecutionLogTimeline",
-    "OnCallDutyPolicyTimeLog",
-    "ProjectSCIMLog",
-    "CloudSavingsAction",
-    "RumSessionReplayView",
-    "SecurityEventConnectionRun",
-    "SecurityHuntRun",
-    "StatusPageSCIMLog",
-    "ToolImportRecord",
-    "ToolImportRun",
-    "WorkflowLog",
-    // Reported telemetry / inventory state
-    "AIInsight",
-    "AlertMeasurementValue",
-    "BillingInvoice",
-    "CephResource",
-    "CloudApp",
-    "CloudAppRevision",
-    "CloudCostRecommendation",
-    "CloudResourceInstance",
-    "DataAlert",
-    "DataAssetLineage",
-    "DataAssetUsage",
-    "DataDashboard",
-    "DataPipelineRun",
-    "DataSecurityFlow",
-    "DataSecurityIdentity",
-    "DataStoreAccess",
-    "DataWarehouseJob",
-    "DockerResource",
-    "DockerSwarmResource",
-    "IncidentMeasurementValue",
-    "IoTDevice",
-    "KubernetesAiAgent",
-    "KubernetesContainer",
-    "KubernetesResource",
-    "NetworkEndpoint",
-    "OpenStackProjectUsage",
-    "OpenStackResource",
-    "PodmanResource",
-    "ProxmoxResource",
-    "ResourceAiAgent",
-    "RumApplicationClient",
-    "ScheduledMaintenanceExternalCalendarEvent",
-    "ScheduledMaintenanceMeasurementValue",
-    "SecurityDetection",
-    "ServerlessFunctionInstance",
-    "StorageArrayResource",
-    "TelemetryExceptionActivity",
-    "TelemetryIngestionKeyRefusal",
-    "TelemetryUsageBilling",
-    "VMwareResource",
-    "XcpNgResource",
-    // Activity feeds
-    "AlertEpisodeFeed",
-    "AlertFeed",
-    "CephClusterFeed",
-    "CloudAccountFeed",
-    "CloudResourceFeed",
-    "DataAssetFeed",
-    "DataSecurityIssueFeed",
-    "DataStoreFeed",
-    "DatabaseServerFeed",
-    "DockerHostFeed",
-    "DockerSwarmClusterFeed",
-    "FormSubmissionMessage",
-    "HostFeed",
-    "IncidentEpisodeFeed",
-    "IncidentFeed",
-    "KubernetesClusterFeed",
-    "MonitorFeed",
-    "OnCallDutyPolicyFeed",
-    "OpenStackCloudFeed",
-    "PodmanHostFeed",
-    "ProxmoxClusterFeed",
-    "ScheduledMaintenanceFeed",
-    "SecurityCaseFeed",
-    "ServiceFeed",
-    "ServiceLevelObjectiveFeed",
-    "StorageArrayFeed",
-    "VMwareVCenterFeed",
-    "XcpNgPoolFeed",
-    // Working state
-    "CodeRepositoryConnection",
-    "CodeRepositoryMintedToken",
-    "HostCollectorConfigVersion",
-    "IncidentSla",
-    "PublicNoteApprovalRequest",
-    "RunnerJob",
-    "StatusPagePrivateUserSession",
-    "UserNotificationEmailRollupBatch",
-    "UserNotificationEmailRollupItem",
-    "WorkflowVersion",
-    "WorkspaceHomeChoice",
-    "WorkspaceLiveMessage",
-    "WorkspacePublicNoteApprovalMessage",
-    "WorkspaceSetting",
-    // Personal setup & preferences
-    "UserCall",
-    "UserEmail",
-    "UserIncomingCallNumber",
-    "UserMattermost",
-    "UserMicrosoftTeams",
-    "UserNotificationEmailRollupSetting",
-    "UserNotificationRule",
-    "UserNotificationSetting",
-    "UserOnCallCalendarFeed",
-    "UserOnCallShiftReminder",
-    "UserPush",
-    "UserSlack",
-    "UserSMS",
-    "UserTelegram",
-    "UserWebhook",
-    "UserWhatsApp",
-    "WorkspaceUserAuthToken",
-    "ProjectUserPreference",
-];
-
 /// Global agent/worker-reported column names excluded from audit diffs.
 const REPORTED_COLUMN_NAMES: &[&str] = &[
     "firstSeenAt",
@@ -494,11 +343,6 @@ pub fn is_operation_excluded_from_audit(table_name: &str, action: &str) -> bool 
         ),
         _ => false,
     }
-}
-
-/// Returns `true` if `table_name` is excluded from automatic CRUD audit logging.
-pub fn is_audit_table_exempt(table_name: &str) -> bool {
-    AUDIT_LOG_EXEMPT_TABLES.contains(&table_name)
 }
 
 /// Returns `true` if `table_name` is a top-level resource with its own Audit Logs tab.
@@ -947,11 +791,6 @@ mod tests {
         assert!(is_audit_root_resource_table("Incident"));
         assert!(is_audit_root_resource_table("StatusPage"));
         assert!(!is_audit_root_resource_table("MonitorStatus"));
-
-        assert!(is_audit_table_exempt("EmailLog"));
-        assert!(is_audit_table_exempt("MonitorFeed"));
-        assert!(is_audit_table_exempt("UserNotificationRule"));
-        assert!(!is_audit_table_exempt("Monitor"));
 
         // What only OneUptime does there, by the thousand, and nothing else of the same table.
         for (table, action, is_left_out) in [

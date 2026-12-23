@@ -180,10 +180,6 @@ impl PgBillingStore {
             live,
             ..
         } = report;
-        // Usage of a product with no price yet waits, unreported, for one.
-        if !run.usage.billing_service.has_metered_plan_price_id(product) {
-            return Ok(true);
-        }
         let unreported: Vec<(Uuid, f64)> = sqlx::query_as(
             r#"SELECT _id, "totalCostInUSD"::float8 FROM "TelemetryUsageBilling"
                WHERE "projectId" = $1 AND "productType" = $2
@@ -196,7 +192,9 @@ impl PgBillingStore {
         .fetch_all(&self.pool)
         .await
         .map_err(billing_err_str)?;
-        if sum_cost_usd(&unreported) < 1.0 {
+        // Less than a dollar waits for more, and the usage of a product with no price yet for one.
+        let has_price = run.usage.billing_service.has_metered_plan_price_id(product);
+        if !has_price || sum_cost_usd(&unreported) < 1.0 {
             return Ok(true);
         }
         // A cloud marketplace, or a reseller, bills the projects it brought: they have no

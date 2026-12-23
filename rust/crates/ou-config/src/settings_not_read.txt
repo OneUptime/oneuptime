@@ -5,7 +5,7 @@
 AIRTABLE_API_KEY	18.7.0	Nothing in OneUptime uses Airtable.
 AIRTABLE_BASE_ID	18.7.0	Nothing in OneUptime uses Airtable.
 APP_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
-AUDIT_LOG_WRITE_IN_QUEUE	18.7.0	OneUptime writes each audit log entry to ClickHouse as the change is made, and queues it only when ClickHouse refuses it, so there is nothing to switch.	true
+AUDIT_LOG_WRITE_IN_QUEUE	18.7.0	OneUptime always queues the audit log entries of a change, and a worker writes them to ClickHouse, so there is nothing to switch.	true
 AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set.	1024
 AVERAGE_LOG_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set.	1024
 AVERAGE_METRIC_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters metric usage from ClickHouse's own size of each data point, so there is no average to set.	1024
