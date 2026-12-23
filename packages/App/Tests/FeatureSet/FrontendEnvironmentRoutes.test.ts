@@ -1,3 +1,4 @@
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -27,7 +28,7 @@ function withoutLineComments(source: string): string {
 }
 
 const rustSpaSource: string = withoutLineComments(
-  read(
+  readRustModuleSource(
     path.join(REPO_ROOT, "rust", "crates", "ou-frontend-host", "src", "spa.rs"),
   ),
 );

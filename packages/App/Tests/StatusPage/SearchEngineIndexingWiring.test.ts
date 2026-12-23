@@ -19,6 +19,7 @@
  * prettier re-wrapping a line cannot fail one.
  */
 
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -39,18 +40,9 @@ function readCode(...relativeParts: Array<string>): string {
 }
 
 function readRustSpa(): string {
-  return fs
-    .readFileSync(
-      path.join(
-        REPO_ROOT,
-        "rust",
-        "crates",
-        "ou-frontend-host",
-        "src",
-        "spa.rs",
-      ),
-      "utf8",
-    )
+  return readRustModuleSource(
+    path.join(REPO_ROOT, "rust", "crates", "ou-frontend-host", "src", "spa.rs"),
+  )
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/.*$/gm, " ")
     .replace(/\s+/g, " ");

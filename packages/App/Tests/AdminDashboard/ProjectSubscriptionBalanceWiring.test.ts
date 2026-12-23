@@ -44,12 +44,8 @@ const projectsRustSource: string = readRustModuleSource(
   nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/projects"),
 );
 
-const billingProjectsRustSource: string = fs.readFileSync(
-  nodePath.join(
-    REPO_ROOT,
-    "rust/crates/ou-domain-core/src/billing_projects.rs",
-  ),
-  "utf8",
+const billingProjectsRustSource: string = readRustModuleSource(
+  nodePath.join(REPO_ROOT, "rust/crates/ou-domain-core/src/billing_projects"),
 );
 
 const WHITESPACE: RegExp = /\s+/g;

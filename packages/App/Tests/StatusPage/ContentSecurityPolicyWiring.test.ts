@@ -6,25 +6,16 @@
  * Importing either renderer starts a server, so this follows the established
  * source-wiring convention used by SearchEngineIndexingWiring.test.ts.
  */
+import { readRustModuleSource } from "Common/Tests/Helpers/RustSource";
 import { describe, expect, it } from "@jest/globals";
-import fs from "fs";
 import path from "path";
 
 const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
 
 function readRustSpa(): string {
-  return fs
-    .readFileSync(
-      path.join(
-        REPO_ROOT,
-        "rust",
-        "crates",
-        "ou-frontend-host",
-        "src",
-        "spa.rs",
-      ),
-      "utf8",
-    )
+  return readRustModuleSource(
+    path.join(REPO_ROOT, "rust", "crates", "ou-frontend-host", "src", "spa.rs"),
+  )
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/.*$/gm, " ")
     .replace(/\s+/g, " ");
