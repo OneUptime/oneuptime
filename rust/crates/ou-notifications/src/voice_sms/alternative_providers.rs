@@ -90,6 +90,28 @@ impl TelephonyProviderKind {
     }
 }
 
+/// Structured DTMF keypad prompt configuration carried on an outbound call
+/// across alternative voice providers (`A4-T3-16`: Plivo `<GetInput>`, Telnyx
+/// `<Gather>`, Vonage NCCO `input`, Sinch `customCallout`/`pie`, Azure ACS
+/// `:recognize`, SIP Voice Gateway `dtmf`/`actions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlternativeCallGather {
+    /// Expected number of DTMF digits (`1`).
+    pub num_digits: u32,
+    /// Seconds to wait before timing out (defaults to 5 when 0).
+    pub timeout_seconds: u32,
+    /// Optional webhook/callback URL invoked when digits are entered.
+    #[serde(default)]
+    pub action_url: Option<String>,
+    /// Optional intro prompt spoken while listening for DTMF digits.
+    #[serde(default)]
+    pub intro_message: Option<String>,
+    /// Optional fallback message spoken if no digits are pressed.
+    #[serde(default)]
+    pub no_input_message: Option<String>,
+}
+
 /// Configuration for dispatching through any alternative telephony provider.
 #[derive(Clone)]
 pub struct AlternativeProviderConfig {
@@ -122,6 +144,8 @@ pub struct AlternativeProviderConfig {
     /// Optional DTMF keypad action URLs (`"1"` acknowledge, `"2"` escalate, `"3"` resolve)
     /// forwarded as `actions` to SIP Voice Gateway (`#14454` Finding 2).
     pub actions: Option<BTreeMap<String, String>>,
+    /// Optional structured DTMF keypad gather settings (`A4-T3-16`).
+    pub dtmf_gather: Option<AlternativeCallGather>,
     /// Optional per-project SIP PBX override (`{ pbxHost, pbxPort, transport, domain, username, password, fromNumber }`).
     pub sip_override: Option<Value>,
     /// Optional HTTP request timeout override in milliseconds (SIP Voice Gateway default 30,000 ms).
@@ -153,6 +177,7 @@ impl Default for AlternativeProviderConfig {
             use_tls: false,
             call_id: None,
             actions: None,
+            dtmf_gather: None,
             sip_override: None,
             timeout_ms: None,
             custom_ca_pem: None,
@@ -333,8 +358,7 @@ pub fn verify_sip_voice_gateway_signature(
     bool::from(received.as_bytes().ct_eq(expected.as_bytes()))
 }
 
-/// Builds Plivo Voice XML (`<Response><Speak ...>...</Speak><Hangup/></Response>`).
-pub fn build_plivo_voice_xml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
+fn build_plivo_speak_tag(text: &str, voice: Option<&str>, language: Option<&str>) -> String {
     let mut speak_open = String::from("<Speak");
     if let Some(v) = voice.map(str::trim).filter(|s| !s.is_empty()) {
         speak_open.push_str(&format!(r#" voice="{}""#, escape_twiml_attribute(v)));
@@ -344,13 +368,107 @@ pub fn build_plivo_voice_xml(message: &str, voice: Option<&str>, language: Optio
     }
     speak_open.push('>');
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><Response>{speak_open}{}</Speak><Hangup/></Response>"#,
-        escape_twiml_text(&to_twiml_text(message))
+        "{speak_open}{}</Speak>",
+        escape_twiml_text(&to_twiml_text(text))
     )
 }
 
-/// Builds Telnyx TeXML (`<Response><Say ...>...</Say><Hangup/></Response>`).
-pub fn build_telnyx_texml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
+/// Builds Plivo Voice XML (`<Response><Speak ...>...</Speak><Hangup/></Response>`).
+pub fn build_plivo_voice_xml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Response>{}<Hangup/></Response>"#,
+        build_plivo_speak_tag(message, voice, language)
+    )
+}
+
+/// Builds Plivo Voice XML from structured [`TwimlStep`]s with `<GetInput>` DTMF gather
+/// support (`PlivoOutboundCallProvider.buildPlivoVoiceXml`, `A4-T3-16`).
+pub fn build_plivo_voice_xml_with_steps(
+    steps: &[TwimlStep],
+    fallback_message: Option<&str>,
+    voice: Option<&str>,
+    language: Option<&str>,
+) -> String {
+    let mut parts = vec![
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#.to_owned(),
+        "<Response>".to_owned(),
+    ];
+    let mut pending_says: Vec<&str> = Vec::new();
+    let mut has_gather = false;
+
+    for step in steps {
+        match step {
+            TwimlStep::Say { message } | TwimlStep::SaySpoken { message, .. } => {
+                if !message.trim().is_empty() {
+                    pending_says.push(message.trim());
+                }
+            }
+            TwimlStep::Pause { seconds } => {
+                let len = (*seconds).clamp(1, 60);
+                parts.push(format!(r#"<Wait length="{len}"/>"#));
+            }
+            TwimlStep::Gather {
+                action_url,
+                num_digits,
+                timeout_seconds,
+                intro_message,
+                no_input_message,
+            } if *num_digits > 0 => {
+                has_gather = true;
+                let timeout = if *timeout_seconds == 0 {
+                    CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
+                } else {
+                    (*timeout_seconds).min(MAX_PROMPT_TIMEOUT_SECONDS)
+                };
+                let mut attrs = vec![
+                    r#"inputType="dtmf""#.to_owned(),
+                    format!(r#"numDigits="{num_digits}""#),
+                    format!(r#"executionTimeout="{timeout}""#),
+                    r#"method="POST""#.to_owned(),
+                    r#"redirect="true""#.to_owned(),
+                ];
+                let trimmed_action = action_url.trim();
+                if !trimmed_action.is_empty() {
+                    attrs.push(format!(
+                        r#"action="{}""#,
+                        escape_twiml_attribute(trimmed_action)
+                    ));
+                }
+                parts.push(format!("<GetInput {}>", attrs.join(" ")));
+                for msg in &pending_says {
+                    parts.push(build_plivo_speak_tag(msg, voice, language));
+                }
+                if !intro_message.trim().is_empty() {
+                    parts.push(build_plivo_speak_tag(intro_message.trim(), voice, language));
+                }
+                parts.push("</GetInput>".to_owned());
+                if let Some(no_input) = no_input_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    parts.push(build_plivo_speak_tag(no_input, voice, language));
+                }
+                pending_says.clear();
+            }
+            _ => {}
+        }
+    }
+
+    for msg in pending_says {
+        parts.push(build_plivo_speak_tag(msg, voice, language));
+    }
+    if !has_gather && steps.is_empty() {
+        if let Some(msg) = fallback_message.map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(build_plivo_speak_tag(msg, voice, language));
+        }
+    }
+    parts.push("<Hangup/>".to_owned());
+    parts.push("</Response>".to_owned());
+    parts.join("")
+}
+
+fn build_telnyx_say_tag(text: &str, voice: Option<&str>, language: Option<&str>) -> String {
     let mut say_open = String::from("<Say");
     if let Some(v) = voice.map(str::trim).filter(|s| !s.is_empty()) {
         say_open.push_str(&format!(r#" voice="{}""#, escape_twiml_attribute(v)));
@@ -360,9 +478,165 @@ pub fn build_telnyx_texml(message: &str, voice: Option<&str>, language: Option<&
     }
     say_open.push('>');
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><Response>{say_open}{}</Say><Hangup/></Response>"#,
-        escape_twiml_text(&to_twiml_text(message))
+        "{say_open}{}</Say>",
+        escape_twiml_text(&to_twiml_text(text))
     )
+}
+
+/// Builds Telnyx TeXML (`<Response><Say ...>...</Say><Hangup/></Response>`).
+pub fn build_telnyx_texml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
+    build_telnyx_texml_with_gather(message, voice, language, None)
+}
+
+/// Builds Telnyx TeXML with optional `<Gather input="dtmf" ...>` prompt
+/// (`TelnyxOutboundCallProvider.ts:63-83`, `A4-T3-16`).
+pub fn build_telnyx_texml_with_gather(
+    message: &str,
+    voice: Option<&str>,
+    language: Option<&str>,
+    gather: Option<&AlternativeCallGather>,
+) -> String {
+    let Some(g) = gather.filter(|g| g.num_digits > 0) else {
+        return format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><Response>{}<Hangup/></Response>"#,
+            build_telnyx_say_tag(message, voice, language)
+        );
+    };
+    let timeout = if g.timeout_seconds == 0 {
+        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
+    } else {
+        g.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
+    };
+    let mut attrs = vec![
+        r#"input="dtmf""#.to_owned(),
+        format!(r#"numDigits="{}""#, g.num_digits),
+        format!(r#"timeout="{timeout}""#),
+        r#"method="POST""#.to_owned(),
+        format!(
+            r#"finishOnKey="{}""#,
+            escape_twiml_attribute(CALL_KEYPAD_FINISH_ON_KEY)
+        ),
+    ];
+    if let Some(action) = g
+        .action_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        attrs.push(format!(r#"action="{}""#, escape_twiml_attribute(action)));
+    }
+    let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#);
+    out.push_str(&format!("<Gather {}>", attrs.join(" ")));
+    if !message.trim().is_empty() {
+        out.push_str(&build_telnyx_say_tag(message.trim(), voice, language));
+    }
+    if let Some(intro) = g
+        .intro_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != message.trim())
+    {
+        out.push_str(&build_telnyx_say_tag(intro, voice, language));
+    }
+    out.push_str("</Gather>");
+    if let Some(no_input) = g
+        .no_input_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str(&build_telnyx_say_tag(no_input, voice, language));
+    }
+    out.push_str("<Hangup/></Response>");
+    out
+}
+
+/// Builds Sinch SVAML `runMenu` DTMF response for an `ace` (Answered Call Event)
+/// callback (`SinchCallProvider.ts`, `A4-T3-16`).
+pub fn build_sinch_ace_dtmf_svaml(
+    spoken_text: &str,
+    locale: Option<&str>,
+    gather: &AlternativeCallGather,
+) -> Value {
+    let timeout_ms = if gather.timeout_seconds == 0 {
+        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
+    } else {
+        gather.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
+    } * 1_000;
+    let prompt = match gather
+        .intro_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != spoken_text.trim())
+    {
+        Some(intro) if !spoken_text.trim().is_empty() => format!("{} {intro}", spoken_text.trim()),
+        Some(intro) => intro.to_owned(),
+        None => spoken_text.trim().to_owned(),
+    };
+    let mut menu = Map::new();
+    menu.insert("id".to_owned(), json!("main"));
+    menu.insert("mainPrompt".to_owned(), json!(format!("#tts[{prompt}]")));
+    menu.insert("maxDigits".to_owned(), json!(gather.num_digits.max(1)));
+    menu.insert("timeoutMills".to_owned(), json!(timeout_ms));
+    if let Some(no_input) = gather
+        .no_input_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        menu.insert(
+            "timeoutPrompt".to_owned(),
+            json!(format!("#tts[{no_input}]")),
+        );
+    }
+    let mut action = Map::new();
+    action.insert("name".to_owned(), json!("runMenu"));
+    action.insert("locale".to_owned(), json!(locale.unwrap_or("en-US")));
+    action.insert("barge".to_owned(), json!(true));
+    action.insert("mainMenu".to_owned(), json!("main"));
+    action.insert("menus".to_owned(), Value::Array(vec![Value::Object(menu)]));
+    json!({
+        "instructions": [],
+        "action": Value::Object(action),
+    })
+}
+
+/// Builds the Azure Communication Services Call Automation `:recognize` DTMF payload
+/// (`AzureAcsCallProvider.triggerAzureAcsConnectedAction`, `A4-T3-16`).
+pub fn build_azure_acs_recognize_payload(
+    target_phone: &str,
+    spoken_text: &str,
+    voice_name: &str,
+    gather: &AlternativeCallGather,
+) -> Value {
+    let timeout = if gather.timeout_seconds == 0 {
+        CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
+    } else {
+        gather.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
+    };
+    json!({
+        "recognizeInputType": "dtmf",
+        "playPrompt": {
+            "kind": "text",
+            "text": {
+                "text": spoken_text,
+                "voiceName": voice_name,
+            }
+        },
+        "interruptPrompt": true,
+        "recognizeOptions": {
+            "interruptPrompt": true,
+            "initialSilenceTimeoutInSeconds": timeout,
+            "targetParticipant": {
+                "kind": "phoneNumber",
+                "phoneNumber": { "value": target_phone }
+            },
+            "dtmfOptions": {
+                "interToneTimeoutInSeconds": timeout,
+                "maxTonesToCollect": gather.num_digits.max(1),
+            }
+        }
+    })
 }
 
 /// Resolves an Amazon Polly `VoiceId` for AWS End User Messaging Voice
@@ -787,7 +1061,12 @@ impl AlternativeTelephonyDispatcher {
                             .to_owned(),
                     )
                 })?;
-            let texml = build_telnyx_texml(fitted, cfg.voice.as_deref(), cfg.locale.as_deref());
+            let texml = build_telnyx_texml_with_gather(
+                fitted,
+                cfg.voice.as_deref(),
+                cfg.locale.as_deref(),
+                cfg.dtmf_gather.as_ref(),
+            );
             let mut body = Map::new();
             body.insert("To".to_owned(), json!(to));
             body.insert("From".to_owned(), json!(cfg.from));
@@ -840,17 +1119,73 @@ impl AlternativeTelephonyDispatcher {
         if is_call {
             let private_key_pem = cfg.api_secret.as_deref().unwrap_or("");
             let jwt = sign_vonage_jwt(&cfg.api_key, private_key_pem, Utc::now().timestamp(), 900)?;
-            let mut talk = Map::new();
-            talk.insert("action".to_owned(), json!("talk"));
-            talk.insert("text".to_owned(), json!(fitted));
-            talk.insert("bargeIn".to_owned(), json!(false));
-            if let Some(lang) = cfg
-                .locale
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                talk.insert("language".to_owned(), json!(lang));
+            let mut ncco: Vec<Value> = Vec::new();
+            let make_talk = |text: &str, barge_in: bool| {
+                let mut talk = Map::new();
+                talk.insert("action".to_owned(), json!("talk"));
+                talk.insert("text".to_owned(), json!(text));
+                talk.insert("bargeIn".to_owned(), json!(barge_in));
+                if let Some(lang) = cfg
+                    .locale
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    talk.insert("language".to_owned(), json!(lang));
+                }
+                Value::Object(talk)
+            };
+            if let Some(gather) = cfg.dtmf_gather.as_ref().filter(|g| g.num_digits > 0) {
+                let prompt = match gather
+                    .intro_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != fitted.trim())
+                {
+                    Some(intro) if !fitted.trim().is_empty() => {
+                        format!("{} {intro}", fitted.trim())
+                    }
+                    Some(intro) => intro.to_owned(),
+                    None => fitted.to_owned(),
+                };
+                if !prompt.trim().is_empty() {
+                    ncco.push(make_talk(&prompt, true));
+                }
+                let timeout = if gather.timeout_seconds == 0 {
+                    CALL_DEFAULT_PROMPT_TIMEOUT_SECONDS
+                } else {
+                    gather.timeout_seconds.min(MAX_PROMPT_TIMEOUT_SECONDS)
+                };
+                let mut input_action = Map::new();
+                input_action.insert("action".to_owned(), json!("input"));
+                input_action.insert("type".to_owned(), json!(["dtmf"]));
+                input_action.insert(
+                    "dtmf".to_owned(),
+                    json!({
+                        "maxDigits": gather.num_digits,
+                        "timeOut": timeout,
+                    }),
+                );
+                if let Some(action_url) = gather
+                    .action_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    input_action.insert("eventUrl".to_owned(), json!([action_url]));
+                    input_action.insert("eventMethod".to_owned(), json!("POST"));
+                }
+                ncco.push(Value::Object(input_action));
+                if let Some(no_input) = gather
+                    .no_input_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    ncco.push(make_talk(no_input, false));
+                }
+            } else {
+                ncco.push(make_talk(fitted, false));
             }
             let mut body = Map::new();
             body.insert(
@@ -861,7 +1196,7 @@ impl AlternativeTelephonyDispatcher {
                 "from".to_owned(),
                 json!({ "type": "phone", "number": strip_leading_plus(&cfg.from) }),
             );
-            body.insert("ncco".to_owned(), Value::Array(vec![Value::Object(talk)]));
+            body.insert("ncco".to_owned(), Value::Array(ncco));
             if let Some(cb) = cfg
                 .status_callback_url
                 .as_deref()
@@ -983,17 +1318,27 @@ impl AlternativeTelephonyDispatcher {
                             .to_owned(),
                     )
                 })?;
-            (
-                "/calling/callConnections?api-version=2024-04-15",
-                json!({
-                    "targets": [{
-                        "kind": "phoneNumber",
-                        "phoneNumber": { "value": to }
-                    }],
-                    "sourceCallerIdNumber": { "value": cfg.from },
-                    "callbackUri": callback_uri
-                }),
-            )
+            let mut call_body = json!({
+                "targets": [{
+                    "kind": "phoneNumber",
+                    "phoneNumber": { "value": to }
+                }],
+                "sourceCallerIdNumber": { "value": cfg.from },
+                "callbackUri": callback_uri
+            });
+            if let Some(gather) = cfg.dtmf_gather.as_ref().filter(|g| g.num_digits > 0) {
+                if let Some(obj) = call_body.as_object_mut() {
+                    obj.insert(
+                        "operationContext".to_owned(),
+                        json!(json!({
+                            "callLogId": cfg.call_id,
+                            "dtmf": gather,
+                        })
+                        .to_string()),
+                    );
+                }
+            }
+            ("/calling/callConnections?api-version=2024-04-15", call_body)
         } else {
             (
                 "/sms?api-version=2021-03-07",
@@ -1030,18 +1375,39 @@ impl AlternativeTelephonyDispatcher {
         if is_call {
             let path = "/calling/v1/callouts";
             let locale = cfg.locale.as_deref().unwrap_or("en-US");
-            let body_json = json!({
-                "method": "ttsCallout",
-                "ttsCallout": {
-                    "cli": cfg.from,
-                    "destination": { "type": "number", "endpoint": to },
-                    "locale": locale,
-                    "text": fitted,
-                    "enableAce": false,
-                    "enableDice": true,
-                    "enablePie": false
-                }
-            });
+            let body_json = if let Some(gather) =
+                cfg.dtmf_gather.as_ref().filter(|g| g.num_digits > 0)
+            {
+                let custom = json!({
+                    "callLogId": cfg.call_id,
+                    "dtmf": gather,
+                })
+                .to_string();
+                json!({
+                    "method": "customCallout",
+                    "customCallout": {
+                        "cli": cfg.from,
+                        "destination": { "type": "number", "endpoint": to },
+                        "custom": custom,
+                        "ice": json!({ "action": { "name": "continue" } }).to_string(),
+                        "ace": build_sinch_ace_dtmf_svaml(fitted, Some(locale), gather).to_string(),
+                        "pie": json!({ "action": { "name": "hangup" } }).to_string(),
+                    }
+                })
+            } else {
+                json!({
+                    "method": "ttsCallout",
+                    "ttsCallout": {
+                        "cli": cfg.from,
+                        "destination": { "type": "number", "endpoint": to },
+                        "locale": locale,
+                        "text": fitted,
+                        "enableAce": false,
+                        "enableDice": true,
+                        "enablePie": false
+                    }
+                })
+            };
             let body_str = body_json.to_string();
             let content_type = "application/json; charset=UTF-8";
             let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -1114,6 +1480,9 @@ impl AlternativeTelephonyDispatcher {
         }
         if let Some(actions) = cfg.actions.as_ref().filter(|a| !a.is_empty()) {
             payload.insert("actions".to_owned(), json!(actions));
+        }
+        if let Some(gather) = cfg.dtmf_gather.as_ref().filter(|g| g.num_digits > 0) {
+            payload.insert("dtmf".to_owned(), json!(gather));
         }
         if let Some(cb) = cfg
             .status_callback_url
@@ -1491,7 +1860,13 @@ impl AlternativeTelephonyDispatcher {
         } else {
             CallAndSmsGatewayEvent::Sms
         };
-        let id = Uuid::new_v4().to_string();
+        let id = cfg
+            .call_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
             event,
             id: id.clone(),
@@ -1502,7 +1877,7 @@ impl AlternativeTelephonyDispatcher {
             project: None,
             actions: None,
             in_language: None,
-            status_callback_url: None,
+            status_callback_url: cfg.status_callback_url.clone(),
         });
         let outcome = gateway.send(event, &payload).await;
         match outcome.status_code {
