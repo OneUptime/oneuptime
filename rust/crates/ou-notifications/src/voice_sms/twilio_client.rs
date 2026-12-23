@@ -7,6 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use http::StatusCode;
 use ou_http_kit::{trusting_only, trusting_process_roots};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use reqwest::{redirect, Client, RequestBuilder, Response};
 #[cfg(unix)]
@@ -487,6 +488,7 @@ impl TwilioClient {
             let wait = match request(client)
                 .basic_auth(&self.account_sid, Some(&self.auth_token))
                 .send()
+                .outside()
                 .await
             {
                 Ok(response)

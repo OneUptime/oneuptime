@@ -3,6 +3,7 @@
 //! shutdown.
 
 mod no_drop;
+mod places;
 mod queues;
 mod scheduling;
 mod shutdown;

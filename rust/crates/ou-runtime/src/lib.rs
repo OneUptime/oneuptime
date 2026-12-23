@@ -12,6 +12,7 @@
 pub mod app_metrics;
 pub mod faults;
 pub mod ingest_metrics;
+pub mod job_places;
 pub mod log_level;
 pub mod open_files;
 pub mod own_telemetry;

@@ -12,6 +12,7 @@ use crate::cloud_savings::cloud::FailureKind;
 use crate::live_clients::{decrypt_secrets_text, meraki_region_spec, MerakiRegionSpec};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -601,7 +602,7 @@ impl MerakiClient {
         if let Some(last) = self.last_request_started_at {
             let next = last + spacing;
             if next > now {
-                tokio::time::sleep(next - now).await;
+                tokio::time::sleep(next - now).outside().await;
             }
         }
         let started = Instant::now();
@@ -641,7 +642,11 @@ impl MerakiClient {
             };
             match answered {
                 Ok(answer) => return Ok(answer),
-                Err(_) if attempts <= 1 => tokio::time::sleep(StdDuration::from_secs(1)).await,
+                Err(_) if attempts <= 1 => {
+                    tokio::time::sleep(StdDuration::from_secs(1))
+                        .outside()
+                        .await
+                }
                 Err(err) => {
                     return Err(ListError::Provider(MerakiFailure::new(
                         FailureKind::Unavailable,
@@ -729,12 +734,16 @@ impl MerakiClient {
                 }
                 rate_limit_retries += 1;
                 let wait = retry_after.unwrap_or(2u64.pow(rate_limit_retries));
-                tokio::time::sleep(StdDuration::from_secs(wait)).await;
+                tokio::time::sleep(StdDuration::from_secs(wait))
+                    .outside()
+                    .await;
                 continue;
             }
             if status >= 500 && server_error_retries < MAX_SERVER_ERROR_RETRIES {
                 server_error_retries += 1;
-                tokio::time::sleep(StdDuration::from_secs(u64::from(server_error_retries))).await;
+                tokio::time::sleep(StdDuration::from_secs(u64::from(server_error_retries)))
+                    .outside()
+                    .await;
                 continue;
             }
             return Err(ListError::Provider(MerakiFailure {

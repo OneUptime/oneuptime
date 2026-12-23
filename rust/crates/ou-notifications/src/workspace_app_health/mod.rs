@@ -34,6 +34,8 @@
 //! setup checklist's Slack and Microsoft Teams check, OneUptime Health and
 //! the Outage Notifications read it.
 
+use ou_runtime::job_places::WaitsOutside;
+
 pub(super) use aws_lc_rs::hmac as lc_hmac;
 pub(super) use chrono::{DateTime, SecondsFormat, Utc};
 pub(super) use ou_http_kit::trusting_process_roots;
@@ -1161,6 +1163,7 @@ pub async fn request_microsoft_teams_app_token(
             ("grant_type", "client_credentials"),
         ])
         .send()
+        .outside()
         .await;
     let response = match response {
         Ok(response) => response,

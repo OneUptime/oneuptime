@@ -1,4 +1,5 @@
 use super::*;
+use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
 // 3. Discord (Pinned `discord.com` / `discordapp.com`, 2,000-char fit)
@@ -47,6 +48,7 @@ pub async fn send_discord_webhook(
         .post(webhook_url)
         .json(&json!({ "content": fitted }))
         .send()
+        .outside()
         .await
         .map_err(transport_error)?;
     if !resp.status().is_success() {
@@ -414,7 +416,7 @@ impl ExpoPushClient {
             if let Some(tok) = &self.access_token {
                 req = req.bearer_auth(tok);
             }
-            let resp = req.send().await.map_err(expo_transport_error)?;
+            let resp = req.send().outside().await.map_err(expo_transport_error)?;
             let status = resp.status().as_u16();
             let body_text = resp.text().await.unwrap_or_default();
             let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
@@ -470,7 +472,7 @@ impl ExpoPushClient {
             if let Some(tok) = &self.access_token {
                 req = req.bearer_auth(tok);
             }
-            let resp = req.send().await.map_err(expo_transport_error)?;
+            let resp = req.send().outside().await.map_err(expo_transport_error)?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if !status.is_success() {
@@ -527,6 +529,7 @@ impl ExpoPushClient {
             .bearer_auth(token)
             .json(body)
             .send()
+            .outside()
             .await
             .map_err(expo_transport_error)?;
         let status = response.status().as_u16();
@@ -715,6 +718,7 @@ pub async fn send_web_push(
         .header("ttl", "86400")
         .body(encrypted)
         .send()
+        .outside()
         .await
         .map_err(transport_error)?;
 
