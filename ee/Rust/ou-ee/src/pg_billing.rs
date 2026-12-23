@@ -234,6 +234,13 @@ pub const DEFAULT_BILLING_METERED_REPORT_CONCURRENCY: usize = 5;
 /// daily report pass (`BILLING_STRIPE_MIN_INTERVAL_MS`, Node's `PaymentProviderWritePacer.ts`).
 pub const DEFAULT_BILLING_STRIPE_MIN_INTERVAL_MS: u64 = 100;
 
+/// How long a run of the metered report starts projects for (`METERED_REPORT_RUN_BUDGET_MS`).
+const METERED_REPORT_RUN_BUDGET: Duration = Duration::from_secs(45 * 60);
+
+/// How long a live check that a project may be charged answers for the writes made on it
+/// (`LIVE_AUTHORIZATION_REUSE_WINDOW_IN_MS`).
+const LIVE_AUTHORIZATION_REUSED_FOR_MS: i64 = 60_000;
+
 /// Concurrency and Stripe write-pacing settings for `MeteredPlan:ReportTelemetryMeteredPlan`
 /// (`#14693`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +250,9 @@ pub struct MeteredReportTuning {
     /// Minimum spacing between Stripe metered usage writes across all concurrent workers in
     /// the pass (`Duration::ZERO` disables pacing; default 100 ms).
     pub stripe_min_interval: Duration,
+    /// How long a run starts projects for: ten minutes less than the job's time limit, so the
+    /// ones in flight get to finish.
+    pub run_budget: Duration,
 }
 
 impl Default for MeteredReportTuning {
@@ -250,6 +260,7 @@ impl Default for MeteredReportTuning {
         Self {
             concurrency: DEFAULT_BILLING_METERED_REPORT_CONCURRENCY,
             stripe_min_interval: Duration::from_millis(DEFAULT_BILLING_STRIPE_MIN_INTERVAL_MS),
+            run_budget: METERED_REPORT_RUN_BUDGET,
         }
     }
 }
@@ -276,6 +287,7 @@ impl MeteredReportTuning {
         Self {
             concurrency,
             stripe_min_interval: Duration::from_millis(interval_ms),
+            ..Self::default()
         }
     }
 }
@@ -389,6 +401,7 @@ mod claim_release_tests {
             MeteredReportTuning {
                 concurrency: 12,
                 stripe_min_interval: Duration::ZERO,
+                run_budget: Duration::from_secs(45 * 60),
             }
         );
 

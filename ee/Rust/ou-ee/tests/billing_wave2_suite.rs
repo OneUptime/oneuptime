@@ -4176,10 +4176,6 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     .bind(p_tel)
     .execute(&pool)
     .await?;
-    // Active monitor report with project_id = None and provider enabled (unauthorized PAYG skipped cleanly):
-    let _ = store
-        .report_active_monitor_usage_with_provider(None, &bs_bad, &payg_local, now)
-        .await;
 
     // 7. BillingHooks edge cases: single-flight concurrent waiters, 10m throttle skip + reset,
     //    billing_to_db_error all variants, root read, count_by ignore_hooks, missing pool/project/cust,
@@ -4680,7 +4676,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let mon_id_val = created_mon.record.get("_id").cloned().ok_or("mon _id")?;
 
     // 7. Remaining 100%-line-coverage branches across workers.rs, billing_hooks.rs, and pg_billing.rs:
-    // 7a. workers.rs job_err on closed pool:
+    // 7a. A job of OneUptime Cloud's whose database cannot be read has failed:
     let closed_pg = closed_pool().await;
     let ch2 = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let closed_lic = Arc::new(LicenseProvider::new(
@@ -4700,7 +4696,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let closed_job_ctx = Arc::new(EnterpriseJobContext::new(
         closed_pg.clone(),
         None,
-        EnvSource::new(),
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
         closed_lic,
         closed_sl,
         closed_aud,
@@ -4708,17 +4704,17 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         None,
     ));
     let closed_exec = EnterpriseJobExecutor::new(closed_job_ctx);
-    let am_spec = enterprise_job_catalog()
+    let overdue_spec = enterprise_job_catalog()
         .iter()
-        .find(|s| s.name == "ActiveMonitoring:ReportUsage")
-        .ok_or("missing am spec")?;
+        .find(|s| s.name == "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue")
+        .ok_or("the job of the overdue subscriptions")?;
     assert!(closed_exec
         .execute(
-            am_spec,
+            overdue_spec,
             &WorkerJobContext::new(
-                am_spec.name,
-                am_spec.queue,
-                json!({ "data": { "projectId": Uuid::new_v4().to_string() } }),
+                overdue_spec.name,
+                overdue_spec.queue,
+                json!({}),
                 JobDeadline::none()
             ),
         )
@@ -5048,9 +5044,9 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         .await?;
 
     // 7f. reconcile_drifted_seats empty (0 drifted), send_overdue_subscription_emails(None),
-    //     report_active_monitor_usage_with_provider (no metered sub + unauthorized PAYG),
-    //     run_metered_report_pass (completed skip, completed restart, in-progress resume, cache=None,
-    //     no PAYG auth, unknown productType, concurrent claimed.is_empty() race + release_optional_lock(None)):
+    //     report_active_monitor_usage_with_provider (no metered sub + unauthorized PAYG), and the
+    //     daily report (a pass carried on, one that is done, a new one, without a cache, no PAYG
+    //     auth, an unknown product, a row another report claims first, another run's lock):
     let _ = store
         .reconcile_drifted_seats(Some(&split_prov), &SubscriptionPlans::default(), &semaphore)
         .await?;
@@ -5114,10 +5110,10 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     );
     // Active monitors on project without metered_sub_id + project without PAYG auth:
     let _ = store
-        .report_active_monitor_usage_with_provider(Some(p_edge_payg), &race_svc, &payg_local, now)
+        .report_active_monitor_usage_with_provider(p_edge_payg, &race_svc, &payg_local, now)
         .await?;
     let _ = store
-        .report_active_monitor_usage_with_provider(Some(p_noauth), &race_svc, &payg_local, now)
+        .report_active_monitor_usage_with_provider(p_noauth, &race_svc, &payg_local, now)
         .await?;
     // Seed in-progress pass in cache -> hits `Some(prev) => prev`:
     let in_prog = json!({
@@ -5165,7 +5161,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             true,
         )
         .await?;
-    // Hold actual METERED_REPORT_LOCK (Workers.Cron / MeteredPlan:ReportTelemetryMeteredPlan) so release_optional_lock(None) runs:
+    // While another run holds the report's lock, this one reports nothing:
     let held_m = semaphore
         .lock(LockRequest {
             namespace: "Workers.Cron".into(),
@@ -5175,7 +5171,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             ..LockRequest::default()
         })
         .await?;
-    let _ = store
+    let reported = store
         .report_telemetry_metered_plan_with_provider(
             &race_svc,
             &payg_local,
@@ -5185,6 +5181,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             true,
         )
         .await?;
+    assert_eq!(reported, 0);
     let _ = semaphore.release(&held_m).await;
 
     // 7g. PgNotificationRechargeService: lock acquisition timeout + non-StripeApi charge err + owner confirmation email:

@@ -551,7 +551,7 @@ impl MeteredPaymentCheck for PgMeteredPaymentCheck<'_> {
                     .now
                     .timestamp_millis()
                     .saturating_sub(auth.decided_at_ms())
-                    <= 60_000
+                    <= LIVE_AUTHORIZATION_REUSED_FOR_MS
             {
                 return Ok(());
             }

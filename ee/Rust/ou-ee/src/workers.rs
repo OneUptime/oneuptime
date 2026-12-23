@@ -642,7 +642,7 @@ impl EnterpriseJobExecutor {
                 };
                 let count = billing_store
                     .report_active_monitor_usage_with_provider(
-                        Some(project_id),
+                        project_id,
                         &billing_service,
                         &payg,
                         now,
@@ -667,6 +667,7 @@ impl EnterpriseJobExecutor {
                         now,
                         false,
                         tuning,
+                        &ctx.deadline,
                     )
                     .await
                     .map_err(job_err)?;
@@ -1028,7 +1029,7 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 3300000,
         allow_overlap: false,
         is_enterprise: true,
     },

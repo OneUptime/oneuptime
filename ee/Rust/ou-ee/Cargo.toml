@@ -73,4 +73,5 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true
 ou-testkit.workspace = true
 rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
