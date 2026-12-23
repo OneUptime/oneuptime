@@ -13,10 +13,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ou_db_pg::enterprise_features::{
     help_and_support_is_active, CommunityEditionFeatures, EnterpriseFeatures,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_markdown::{parse_inline_image_data_uri, InlineImageMimeType, MAX_CARRIED_LOGO_BYTES};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -91,6 +94,22 @@ pub trait EmailStore: NotificationRecords {
     /// after an Enterprise license lapses (or withholding one after it renews).
     fn is_help_and_support_active(&self) -> bool {
         false
+    }
+
+    /// Reads a status page's logo bytes (`StatusPage.logoFileId` -> `File.file`) when the
+    /// status page is not archived and the file belongs to the same project
+    /// (`StatusPageEmailLogo.isLogoServed` + `StatusPageCarriedLogo`, `A4-T3-11`).
+    async fn status_page_logo_bytes(
+        &self,
+        _status_page_id: &str,
+    ) -> Result<Option<Vec<u8>>, DbError> {
+        Ok(None)
+    }
+
+    /// Reads the installation's uploaded product branding logo bytes (`GlobalConfig.brandingLogo`,
+    /// `EmailBranding.getCarriedProductLogo`, `A4-T3-11`).
+    async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
+        Ok(None)
     }
 }
 
@@ -443,6 +462,74 @@ impl EmailStore for PgEmailStore {
 
     fn is_help_and_support_active(&self) -> bool {
         help_and_support_is_active(self.enterprise_features.as_ref())
+    }
+
+    async fn status_page_logo_bytes(
+        &self,
+        status_page_id: &str,
+    ) -> Result<Option<Vec<u8>>, DbError> {
+        let Some(pool) = self.service.primary_pool() else {
+            return Ok(None);
+        };
+        let Ok(page_uuid) = Uuid::parse_str(status_page_id.trim()) else {
+            return Ok(None);
+        };
+        let bytes: Option<Vec<u8>> = sqlx::query_scalar(
+            r#"
+            SELECT f."file"
+            FROM "StatusPage" sp
+            INNER JOIN "File" f
+              ON f."_id" = sp."logoFileId"
+             AND f."deletedAt" IS NULL
+             AND f."projectId" = sp."projectId"
+            WHERE sp."_id" = $1
+              AND sp."deletedAt" IS NULL
+              AND COALESCE(sp."isArchived", false) = false
+            LIMIT 1
+            "#,
+        )
+        .bind(page_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
+        Ok(bytes.filter(|b| !b.is_empty() && b.len() <= MAX_CARRIED_LOGO_BYTES))
+    }
+
+    async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
+        let Some(pool) = self.service.primary_pool() else {
+            return Ok(None);
+        };
+        let raw: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT "brandingLogo"
+            FROM "GlobalConfig"
+            WHERE "_id" = $1
+              AND "deletedAt" IS NULL
+            LIMIT 1
+            "#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?
+        .flatten();
+        let Some(logo) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let Some(parsed) = parse_inline_image_data_uri(logo) else {
+            return Ok(None);
+        };
+        if !matches!(
+            parsed.mime_type,
+            InlineImageMimeType::Png | InlineImageMimeType::Jpeg | InlineImageMimeType::Gif
+        ) || parsed.byte_length > MAX_CARRIED_LOGO_BYTES
+        {
+            return Ok(None);
+        }
+        let Some((_, b64)) = parsed.data_uri.split_once(";base64,") else {
+            return Ok(None);
+        };
+        Ok(STANDARD.decode(b64).ok())
     }
 }
 

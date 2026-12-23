@@ -13,11 +13,9 @@
 //! the mail server's reply code or the HTTP status its API answered, and not sent for
 //! a blocked project; on the project's own mail server when the caller handed one.
 //!
-//! What Node also does and this does not yet: count the outcome per server and
-//! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), carry a status page's
-//! logo inside the email (`statusPageLogoReader`, `getCarriedProductLogo`), and sign
-//! in to Amazon SES with an IAM role. Each is a store or service of its own still to
-//! port.
+//! Operator-uploaded product branding and status-page logos are carried inline as CID
+//! attachments (`EmailCarriedLogos` + `EmailSize::attach_within_limit`), and Amazon SES
+//! project IAM roles are assumed with same-account refusal and `#10405` ExternalId checks.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -32,13 +30,17 @@ use ou_delivery_ledger::{
     reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider,
 };
 use ou_markdown::{
-    EmailInlineImage, EmailInlineImages, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
+    parse_inline_image_data_uri, to_carried_logo, CarriedLogo, EmailCarriedLogos, EmailInlineImage,
+    EmailInlineImages, EmailPlainText, EmailSize, InlineImageMimeType, MAX_CARRIED_LOGOS_PER_EMAIL,
+    MAX_CARRIED_LOGO_BYTES, MAX_EMAIL_BYTES,
 };
 use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::sync::Semaphore;
+use url::Url;
+use uuid::Uuid;
 
 use crate::aws_sts::{AmazonSesRoleAssumeInput, AwsStsClient, AMAZON_SES_ROLE_NO_SERVER_IDENTITY};
 use crate::blocked_projects::{refusal, BlockedProjectCache};
@@ -1141,7 +1143,7 @@ impl MailService {
         let read = ServerEmailSettingsRead::new(&self.environment, saved);
         let server_type = email_server_type(&read);
         let render_settings = self.effective_render_settings().await;
-        let prepared = self.prepare(&email.envelope, &render_settings)?;
+        let prepared = self.prepare(&email.envelope, &render_settings).await?;
         server_log_subject.clone_from(&prepared.subject);
         // The server's SendGrid is its provider before its settings are read, as Node's
         // `setProvider` made it: one left blank fails there.
@@ -1199,15 +1201,18 @@ impl MailService {
         Ok(())
     }
 
-    /// The email rendered with OneUptime's logo, its images attached within
-    /// `MAX_EMAIL_BYTES` and its cut text's note linking to its record.
-    fn prepare(
+    /// The email rendered with OneUptime's logo, carried product/status-page logos
+    /// embedded inline (`EmailCarriedLogos`), its images attached within `MAX_EMAIL_BYTES`,
+    /// and its cut text's note linking to its record (`MailService.ts:2240-2265`).
+    async fn prepare(
         &self,
         envelope: &EmailEnvelope,
         render_settings: &EmailRenderSettings,
     ) -> Result<Prepared, EmailSendError> {
         let rendered = render_email(envelope, render_settings, true)?;
-        let attached = EmailSize::attach_within_limit(&rendered.body, MAX_EMAIL_BYTES, &[]);
+        let (carried_html, carried_logos) = self.carry_logos(&rendered.body, render_settings).await;
+        let attached =
+            EmailSize::attach_within_limit(&carried_html, MAX_EMAIL_BYTES, &carried_logos);
         let html = if attached.was_fitted {
             tracing::warn!(
                 "An email was more than {MAX_EMAIL_BYTES} bytes with its images ({} characters of HTML), and was cut to fit.",
@@ -1225,6 +1230,85 @@ impl MailService {
             html,
             inline_images: attached.inline_images,
         })
+    }
+
+    /// Resolves operator-uploaded product branding and status-page logos referenced in
+    /// `html` into inline CID [`CarriedLogo`]s (`MailService.readCarriedLogo`, `A4-T3-11`).
+    async fn carry_logos(
+        &self,
+        html: &str,
+        render_settings: &EmailRenderSettings,
+    ) -> (String, Vec<CarriedLogo>) {
+        // 1. Collect unique candidate web `<img src>` URLs via `EmailCarriedLogos` (up to 50).
+        let mut web_addresses: Vec<String> = Vec::new();
+        let _ = EmailCarriedLogos::carry(html, |address| {
+            web_addresses.push(address.to_owned());
+            None
+        });
+
+        let expected_origin = origin_of_url(&self.admin_dashboard_url);
+        let brand_logo_url = render_settings
+            .branding
+            .as_ref()
+            .and_then(|b| b.email_logo_url.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut resolved: HashMap<String, CarriedLogo> = HashMap::new();
+        for address in &web_addresses {
+            if resolved.len() >= MAX_CARRIED_LOGOS_PER_EMAIL {
+                break;
+            }
+            if let Some(logo) = self
+                .read_carried_logo(address, expected_origin.as_deref(), brand_logo_url)
+                .await
+            {
+                resolved.insert(address.clone(), logo);
+            }
+        }
+
+        let carried = EmailCarriedLogos::carry(html, |address| resolved.get(address).cloned());
+        let mut logos = carried.logos;
+
+        // 2. If `brandLogoUrl` is already an inline `data:` URI (e.g. `GlobalConfig.brandingLogo`),
+        //    include it in `carried_logos` so `EmailSize::attach_within_limit` attaches it first
+        //    and never evicts it under the 3 MiB budget.
+        if let Some(inline_brand_logo) = brand_logo_url.and_then(inline_brand_carried_logo) {
+            if carried.html.contains(&inline_brand_logo.data_uri)
+                && !logos
+                    .iter()
+                    .any(|kept| kept.data_uri == inline_brand_logo.data_uri)
+            {
+                logos.push(inline_brand_logo);
+            }
+        }
+
+        (carried.html, logos)
+    }
+
+    async fn read_carried_logo(
+        &self,
+        address: &str,
+        expected_origin: Option<&str>,
+        brand_logo_url: Option<&str>,
+    ) -> Option<CarriedLogo> {
+        if let Some(expected_brand_url) = brand_logo_url {
+            if address == expected_brand_url {
+                if let Ok(Some(bytes)) = self.store.product_logo_bytes().await {
+                    if let Some(carried) = to_carried_logo(&bytes, "logo") {
+                        return Some(carried);
+                    }
+                }
+            }
+        }
+
+        if let Some(status_page_id) = status_page_id_from_logo_address(address, expected_origin) {
+            if let Ok(Some(bytes)) = self.store.status_page_logo_bytes(&status_page_id).await {
+                return to_carried_logo(&bytes, "status-page-logo");
+            }
+        }
+
+        None
     }
 
     /// The mail server the email goes out with: the project's, else the server's own
@@ -1391,6 +1475,69 @@ impl MailService {
                 .ok();
         }
     }
+}
+
+/// Extracts normalized `scheme://host[:port]` origin from a configured server URL.
+fn origin_of_url(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let mut origin = format!("{}://{host}", parsed.scheme());
+    if let Some(port) = parsed.port() {
+        origin.push(':');
+        origin.push_str(&port.to_string());
+    }
+    Some(origin)
+}
+
+/// Parses an inline `data:` product branding logo into a protected [`CarriedLogo`].
+fn inline_brand_carried_logo(raw: &str) -> Option<CarriedLogo> {
+    let parsed = parse_inline_image_data_uri(raw)?;
+    if !matches!(
+        parsed.mime_type,
+        InlineImageMimeType::Png | InlineImageMimeType::Jpeg | InlineImageMimeType::Gif
+    ) || parsed.byte_length > MAX_CARRIED_LOGO_BYTES
+    {
+        return None;
+    }
+    Some(CarriedLogo {
+        data_uri: parsed.data_uri,
+        file_name: format!("logo.{}", parsed.file_extension),
+    })
+}
+
+/// Extracts a status page UUID from a server-origin status-page logo address
+/// (`StatusPageEmailLogo.readLogoAddress`: `/status-page-api/logo/<uuid>` or
+/// `/api/status-page/logo/<uuid>`, no query, fragment, or userinfo).
+fn status_page_id_from_logo_address(
+    address: &str,
+    expected_origin: Option<&str>,
+) -> Option<String> {
+    let parsed = Url::parse(address.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    if let Some(expected) = expected_origin {
+        let actual = origin_of_url(address)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+    }
+    let path = parsed.path();
+    let id_raw = path
+        .strip_prefix("/status-page-api/logo/")
+        .or_else(|| path.strip_prefix("/api/status-page/logo/"))?;
+    if id_raw.contains('/') {
+        return None;
+    }
+    Uuid::parse_str(id_raw).ok().map(|u| u.to_string())
 }
 
 /// Why an email failed, as OneUptime Health > Delivery counts it
@@ -1732,6 +1879,111 @@ mod email_service_unit_tests {
             .project_smtp_config_server("missing")
             .await?
             .is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a4_t3_11_prepare_embeds_carried_product_and_status_page_logos_as_cid_attachments(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Minimal valid 1x1 PNG (67 bytes).
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xE2, 0x21, 0xBC, 0x33, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        #[derive(Debug)]
+        struct LogoStore {
+            page_id: String,
+        }
+
+        #[async_trait]
+        impl crate::notification_records::NotificationRecords for LogoStore {
+            async fn is_project_blocked(&self, _: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+            async fn record_send_result(&self, _: &str, _: bool, _: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+        }
+
+        #[async_trait]
+        impl EmailStore for LogoStore {
+            async fn saved_server_email_settings(
+                &self,
+            ) -> Result<Option<ServerEmailSettings>, DbError> {
+                Ok(None)
+            }
+            async fn create_email_log(&self, _: &EmailLogRow) -> Result<(), DbError> {
+                Ok(())
+            }
+            async fn create_server_email_log(&self, _: ou_db_pg::PgRow) -> Result<(), DbError> {
+                Ok(())
+            }
+            async fn status_page_logo_bytes(
+                &self,
+                status_page_id: &str,
+            ) -> Result<Option<Vec<u8>>, DbError> {
+                Ok((status_page_id == self.page_id).then(|| PNG_1X1.to_vec()))
+            }
+            async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
+                Ok(Some(PNG_1X1.to_vec()))
+            }
+        }
+
+        let page_id = Uuid::new_v4().to_string();
+        let brand_url = "https://status.example.test/api/product-branding/logo".to_owned();
+        let sp_url = format!("https://status.example.test/status-page-api/logo/{page_id}");
+        let evil_url = format!("https://evil.example.test/status-page-api/logo/{page_id}");
+
+        let render_settings = EmailRenderSettings {
+            branding: Some(EmailBranding {
+                product_name: Some("Acme Status".to_owned()),
+                website_url: Some("https://acme.test".to_owned()),
+                email_logo_url: Some(brand_url.clone()),
+            }),
+            ..EmailRenderSettings::default()
+        };
+        let svc = MailService::new(
+            Arc::new(LogoStore {
+                page_id: page_id.clone(),
+            }),
+            Arc::new(CheckingTransports { fail_send: false }),
+            ServerEmailEnvironmentReading::default(),
+            render_settings.clone(),
+            "https://status.example.test/admin".to_owned(),
+        );
+
+        let envelope = EmailEnvelope {
+            subject: "Logo test".to_owned(),
+            body: Some(format!(
+                r#"<html><body><img src="{brand_url}" /><img src="{sp_url}" /><img src="{evil_url}" /></body></html>"#
+            )),
+            ..EmailEnvelope::default()
+        };
+        let prepared = svc.prepare(&envelope, &render_settings).await?;
+
+        // Product & status-page logos on our origin must be rewritten to `cid:...` attachments;
+        // the foreign-origin URL must NOT be carried.
+        assert!(
+            !prepared.html.contains(&brand_url),
+            "product logo URL should be replaced by cid"
+        );
+        assert!(
+            !prepared.html.contains(&sp_url),
+            "status page logo URL should be replaced by cid"
+        );
+        assert!(
+            prepared.html.contains(&evil_url),
+            "cross-origin URL must never be carried as a status-page logo"
+        );
+        assert!(
+            !prepared.inline_images.is_empty(),
+            "expected carried logo CID inline attachment"
+        );
+        assert!(prepared.html.contains("cid:"));
         Ok(())
     }
 }
