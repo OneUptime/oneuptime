@@ -55,6 +55,9 @@ fn the_markers_are_the_ones_the_images_pages_hold() {
             "__OU_PAGE_STYLE__",
             "__OU_PAGE_BOOTSTRAP__",
             "__OU_FORM_DOMAIN_PAGE_TITLE__",
+            "__OU_PRODUCT_NAME__",
+            "__OU_PRODUCT_DESCRIPTION__",
+            "__OU_PRODUCT_FAVICON_URL__",
         ]
     );
     for slot in Slot::ALL {
