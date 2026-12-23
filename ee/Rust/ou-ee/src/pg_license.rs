@@ -1392,7 +1392,7 @@ impl PgLicenseStore {
         ));
         let normalized_viewer = viewer_email.trim().to_ascii_lowercase();
         let contacts = license.contacts();
-        if !contacts.is_empty() && !contacts.iter().any(|c| c == &normalized_viewer) {
+        if !contacts.iter().any(|c| c == &normalized_viewer) {
             return Ok(None);
         }
         sqlx::query(

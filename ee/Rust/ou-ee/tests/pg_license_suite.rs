@@ -3055,3 +3055,73 @@ async fn a4_t5_01_online_tokens_omit_instance_id_and_cannot_activate_offline() -
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t5_08_portal_links_denied_when_all_contacts_removed() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, _kid, ring) = make_keypair_and_ring()?;
+    let now = Utc::now();
+    let lic_id = insert_license(
+        &pool,
+        "contacts-key-1",
+        "ContactsCo",
+        now + ChronoDuration::days(30),
+        Some(20),
+    )
+    .await?;
+    let store = Arc::new(PgLicenseStore::new(pool.clone()));
+    let provider = Arc::new(LicenseProvider::new(store.clone(), ring));
+    let limiter = Arc::new(LicenseServerRateLimiter::new(
+        Arc::new(LocalCacheBackend::new(64)),
+        60,
+    ));
+    let ids = Identities::new();
+    let server_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: store.clone(),
+            provider,
+            signing_key: Some(Arc::new(kp)),
+            rate_limiter: limiter,
+        }),
+        ids.auth(),
+    );
+
+    // Issue a valid portal access link while buyer@cloud.test is a contact.
+    let (portal_tok, _) = store
+        .create_access_link(lic_id, "buyer@cloud.test", now)
+        .await?;
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/details",
+        &[],
+        Some(json!({ "token": portal_tok })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Remove ALL contacts from the license (email = NULL, otherContactEmails = NULL).
+    sqlx::query(
+        r#"UPDATE "EnterpriseLicense"
+           SET email = NULL, "otherContactEmails" = NULL
+           WHERE _id = $1"#,
+    )
+    .bind(lic_id)
+    .execute(&pool)
+    .await?;
+
+    // Former contact's access link must now be denied (404), NOT allowed through!
+    let (st, _) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/details",
+        &[],
+        Some(json!({ "token": portal_tok })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    Ok(())
+}
