@@ -9,9 +9,9 @@
 
 use crate::audit_export::{
     build_session_audit_changes, build_sign_in_failure_changes, infer_root_resource_column,
-    is_audit_secret_column, is_audit_table_exempt, is_operation_excluded_from_audit,
-    limit_audit_value, looks_like_secret_name, resource_name_columns_for_table,
-    resource_name_relation, AUDIT_NAME_LIKE_COLUMNS,
+    is_audit_secret_column, is_operation_excluded_from_audit, limit_audit_value,
+    looks_like_secret_name, resource_name_columns_for_table, resource_name_relation,
+    AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
@@ -46,7 +46,7 @@ mod branding_help;
 mod routes;
 mod settings_cache;
 mod store_and_export;
-use audited_fields::{AuditedFields, Held};
+use audited_fields::{is_personal, AuditedFields, Held};
 pub use branding_help::ShownBranding;
 pub use routes::*;
 pub use settings_cache::{
@@ -200,11 +200,27 @@ fn redact_json_value(value: &Value) -> Value {
     }
 }
 
+/// The records `value` names, each by its id and by its name where the change says it, whatever
+/// else a request sent of them (`AuditLogRecorder.serializeRelationReference`).
+fn reference_of(value: &Value) -> Value {
+    match value {
+        Value::Array(records) => Value::Array(records.iter().map(reference_of).collect()),
+        Value::Object(record) => {
+            let id = record.get("_id").or_else(|| record.get("id"));
+            let said = [("_id", id), ("name", record.get("name"))];
+            let said = said.map(|(field, it)| Some((field.to_string(), it?.clone())));
+            Value::Object(said.into_iter().flatten().collect())
+        }
+        id => id.clone(),
+    }
+}
+
 /// A field's value as an entry holds it: nothing where there was nothing.
 fn shape_audited_value(held: Held, value: &Value) -> Value {
     match held {
         _ if value.is_null() => Value::Null,
         Held::Marker => Value::String(AUDIT_LOG_REDACTED_VALUE.to_string()),
+        Held::Reference => limit_audit_value(reference_of(value)),
         Held::Value => limit_audit_value(redact_json_value(value)),
     }
 }
@@ -212,7 +228,8 @@ fn shape_audited_value(held: Held, value: &Value) -> Value {
 /// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
 /// schema metadata and a PostgreSQL row snapshot using Node's exact `AUDIT_LOG_ROOT_RESOURCE_TABLES`
 /// and `inferRootResource` rules (`#14481` Finding 3). A row with no name of its own is named
-/// after the person, or the other record, it is about, where `row` holds what its relations name.
+/// after the person, or the other record, it is about, where `row` holds what its relations name;
+/// one that only its own person may read is not named.
 pub fn resolve_audit_resource_metadata(
     table: Option<&PgTableDescriptor>,
     table_name: &str,
@@ -223,7 +240,8 @@ pub fn resolve_audit_resource_metadata(
         .map(|t| t.singular_name.to_string())
         .unwrap_or_else(|| table_name.to_string());
 
-    let resource_name = row.and_then(|map| {
+    let named_row = row.filter(|_| !table.is_some_and(is_personal));
+    let resource_name = named_row.and_then(|map| {
         let mut candidates: Vec<&str> = Vec::new();
         if let Some(display_col) = table.and_then(|t| t.display_name_column) {
             candidates.push(display_col);
@@ -771,8 +789,10 @@ impl PgAuditLogRecorder {
     }
 
     /// Records `event`, its changes the ones given, else those between `before` and the record as
-    /// it is now. An update that comes without its earlier values is recorded as made, with no
-    /// changes: which of the record's values are new, nothing says.
+    /// it is now. Whoever tells of a change decides that it is recorded: the database's writes tell
+    /// of the tables that have an audit log, and a route of what it wants kept of another. An
+    /// update that comes without its earlier values is recorded as made, with no changes: which of
+    /// the record's values are new, nothing says.
     async fn record_event_with_changes(
         &self,
         event: &AuditEvent,
@@ -780,9 +800,6 @@ impl PgAuditLogRecorder {
         given_changes: Option<Vec<Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        if is_audit_table_exempt(&event.table_name) {
-            return Ok(false);
-        }
         let action = normalize_audit_action(&event.operation);
         // A packet capture asked to stop, which its route records itself: the one update of a
         // capture that is told without what it changed (`PacketCaptureService.requestStop`).
@@ -801,6 +818,13 @@ impl PgAuditLogRecorder {
             (Some(t), Some(rid)) if !is_told => self.fetch_row_snapshot(t, rid).await,
             _ => None,
         };
+        // Told of a table without an audit log, for no record it has and with nothing that changed:
+        // a person's paging ladder saved as a whole, told by the person's id.
+        let is_of_nothing = given_changes.is_none() && before.is_none() && current_row.is_none();
+        let has_audit_log = table.is_none_or(|it| it.enable_audit_log);
+        if action == "Update" && is_of_nothing && !has_audit_log {
+            return Ok(false);
+        }
 
         // Resolve project scope from caller tenant_id, else fall back to row's `projectId`
         // (so master-admin / root writes with a project in the row are still audited, #14481).
