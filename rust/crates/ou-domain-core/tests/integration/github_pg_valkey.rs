@@ -18,8 +18,9 @@ use ou_domain_core::github::{
 };
 use ou_domain_core::{
     build_router, CodeWebhookHandler, CoreDomainConfig, CoreDomainState, DomainError,
-    GitHubAppConfig, GitHubWebhookHandlingResult, InMemoryGitHubClient, PgCoreStore,
-    VerifiedCodeHostDelivery, BROWSER_BINDING_COOKIE_NAME,
+    GitHubAppConfig, GitHubClient, GitHubInstallationRepository, GitHubUserInstallation,
+    GitHubWebhookHandlingResult, InMemoryGitHubClient, PgCoreStore, VerifiedCodeHostDelivery,
+    BROWSER_BINDING_COOKIE_NAME,
 };
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_testkit::or_skip;
@@ -272,7 +273,54 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     );
     state.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
     state.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
-    state.github_client = Arc::new(InMemoryGitHubClient);
+    #[derive(Debug)]
+    struct DynamicGitHubClient {
+        repos: Mutex<Vec<GitHubInstallationRepository>>,
+    }
+    #[async_trait]
+    impl GitHubClient for DynamicGitHubClient {
+        async fn list_installation_choices(
+            &self,
+            user_id: &str,
+        ) -> Result<Vec<Value>, DomainError> {
+            InMemoryGitHubClient
+                .list_installation_choices(user_id)
+                .await
+        }
+        async fn list_installations_for_oauth_code(
+            &self,
+            oauth_code: &str,
+        ) -> Result<Vec<GitHubUserInstallation>, DomainError> {
+            InMemoryGitHubClient
+                .list_installations_for_oauth_code(oauth_code)
+                .await
+        }
+        async fn verify_user_controls_installation(
+            &self,
+            oauth_code: &str,
+            installation_id: &str,
+        ) -> Result<bool, DomainError> {
+            InMemoryGitHubClient
+                .verify_user_controls_installation(oauth_code, installation_id)
+                .await
+        }
+        async fn list_installation_repositories(
+            &self,
+            _installation_id: &str,
+        ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
+            Ok(self.repos.lock().map(|g| g.clone()).unwrap_or_default())
+        }
+    }
+    let gh_client = Arc::new(DynamicGitHubClient {
+        repos: Mutex::new(vec![GitHubInstallationRepository {
+            organization_name: "acme-org".to_string(),
+            repository_name: "web-app".to_string(),
+            full_name: "acme-org/web-app".to_string(),
+            default_branch: "main".to_string(),
+            html_url: "https://github.com/acme-org/web-app".to_string(),
+        }]),
+    });
+    state.github_client = Arc::clone(&gh_client) as Arc<dyn GitHubClient>;
     let code = Arc::new(RecordingCode::default());
     state.code_webhooks = Some(Arc::clone(&code) as Arc<dyn CodeWebhookHandler>);
     state.github_app = GitHubAppConfig {
@@ -447,7 +495,16 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
         sha256_hex(&extract_query_param(install_url, "state").unwrap_or_default())
     ));
 
-    // 2. installation_repositories added/removed syncs Postgres CodeRepository rows.
+    // 2. installation_repositories added/removed syncs Postgres CodeRepository rows via GitHub API.
+    if let Ok(mut repos) = gh_client.repos.lock() {
+        repos.push(GitHubInstallationRepository {
+            organization_name: "beta-org".to_string(),
+            repository_name: "api-server".to_string(),
+            full_name: "beta-org/api-server".to_string(),
+            default_branch: "main".to_string(),
+            html_url: "https://github.com/beta-org/api-server".to_string(),
+        });
+    }
     let d_add = format!("dlv-add-{run_tag}");
     valkey_keys_to_clean.push(format!("{DELIVERY_DEDUPE_PREFIX}{d_add}"));
     let (st_add, body_add) = post_webhook(

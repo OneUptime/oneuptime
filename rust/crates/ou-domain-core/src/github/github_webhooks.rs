@@ -128,7 +128,6 @@ pub(super) fn extract_repos_from_payload_array(arr: &[Value]) -> Vec<GitHubInsta
 async fn import_installation_repos_for_linked_projects(
     state: &CoreDomainState,
     installation_id: &str,
-    payload_repos: &[GitHubInstallationRepository],
 ) {
     let Ok(project_ids) = state
         .store
@@ -140,25 +139,23 @@ async fn import_installation_repos_for_linked_projects(
     if project_ids.is_empty() {
         return;
     }
-    let repos = if !payload_repos.is_empty() {
-        payload_repos.to_vec()
-    } else {
-        match state
-            .github_client
-            .list_installation_repositories(installation_id)
-            .await
-        {
-            Ok(repos) => repos,
-            Err(err) => {
-                // Logged, not read as "no repository": the next installation event, or
-                // connecting again, imports them.
-                tracing::error!(
-                    %installation_id,
-                    error = %err,
-                    "GitHub webhook: could not list the installation's repositories"
-                );
-                return;
-            }
+    // Always fetch via GitHub's installation repositories API (`CodeRepositoryService.importReposFromInstallation`):
+    // webhook `repositories` / `repositories_added` summaries omit `default_branch` and `html_url`.
+    let repos = match state
+        .github_client
+        .list_installation_repositories(installation_id)
+        .await
+    {
+        Ok(repos) => repos,
+        Err(err) => {
+            // Logged, not read as "no repository": the next installation event, or
+            // connecting again, imports them.
+            tracing::error!(
+                %installation_id,
+                error = %err,
+                "GitHub webhook: could not list the installation's repositories"
+            );
+            return;
         }
     };
     if repos.is_empty() {
@@ -464,7 +461,7 @@ pub async fn handle_github_webhook(
         .record_github_webhook(event_name, payload.clone())
         .await?;
 
-    // Installation lifecycle: created -> import repos; deleted -> already cleared in record_github_webhook.
+    // Installation lifecycle: created -> import repos via API; deleted -> already cleared in record_github_webhook.
     if event_name == "installation" {
         let action = payload
             .get("action")
@@ -472,32 +469,20 @@ pub async fn handle_github_webhook(
             .unwrap_or_default();
         if action == "created" {
             if let Some(installation_id) = extract_installation_id(&payload) {
-                let payload_repos = payload
-                    .get("repositories")
-                    .and_then(Value::as_array)
-                    .map(|arr| extract_repos_from_payload_array(arr))
-                    .unwrap_or_default();
-                import_installation_repos_for_linked_projects(
-                    state,
-                    &installation_id,
-                    &payload_repos,
-                )
-                .await;
+                import_installation_repos_for_linked_projects(state, &installation_id).await;
             }
         }
     }
 
-    // Installation repositories lifecycle: added -> import; removed -> remove.
+    // Installation repositories lifecycle: added -> import via API; removed -> remove.
     if event_name == "installation_repositories" {
         if let Some(installation_id) = extract_installation_id(&payload) {
-            if let Some(added) = payload
+            if payload
                 .get("repositories_added")
                 .and_then(Value::as_array)
-                .filter(|a| !a.is_empty())
+                .is_some_and(|a| !a.is_empty())
             {
-                let repos = extract_repos_from_payload_array(added);
-                import_installation_repos_for_linked_projects(state, &installation_id, &repos)
-                    .await;
+                import_installation_repos_for_linked_projects(state, &installation_id).await;
             }
             if let Some(removed) = payload
                 .get("repositories_removed")

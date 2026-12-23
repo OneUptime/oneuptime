@@ -791,12 +791,22 @@ impl SettingsStore for PgCoreStore {
             } else {
                 repo.default_branch.trim()
             };
+            let repository_url = if repo.html_url.trim().is_empty() {
+                format!(
+                    "https://github.com/{}/{}",
+                    repo.organization_name, repo.repository_name
+                )
+            } else {
+                repo.html_url.trim().to_string()
+            };
             sqlx::query(
                 r#"INSERT INTO "CodeRepository"
                    ("_id", "projectId", "name", "slug", "organizationName", "repositoryName",
-                    "repositoryHostedAt", "mainBranchName", "gitHubAppInstallationId",
-                    "isGitHubCommandsEnabled", "createdByActorType", "version", "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, $4, $5, $6, 'GitHub', $7, $8, true, $9, 1, now(), now())"#,
+                    "repositoryHostedAt", "mainBranchName", "repositoryUrl",
+                    "gitHubAppInstallationId", "isGitHubCommandsEnabled",
+                    "isProductionReviewEnabled", "createdByActorType", "version",
+                    "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, 'GitHub', $7, $8, $9, true, true, $10, 1, now(), now())"#,
             )
             .bind(Uuid::new_v4())
             .bind(pid)
@@ -805,6 +815,7 @@ impl SettingsStore for PgCoreStore {
             .bind(&repo.organization_name)
             .bind(&repo.repository_name)
             .bind(branch)
+            .bind(&repository_url)
             .bind(installation_id)
             .bind(SYSTEM_ACTOR)
             .execute(self.pool())
