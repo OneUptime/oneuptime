@@ -249,7 +249,7 @@ async fn global_and_agent_runners_ask_only_for_their_step_types() -> TestResult 
                 if path.ends_with("/claim-next-job") {
                     (StatusCode::OK, json!({"job": null}))
                 } else {
-                    (StatusCode::INTERNAL_SERVER_ERROR, json!({}))
+                    (StatusCode::OK, json!({"status": "ok"}))
                 }
             }),
             |calls| !calls.to("/claim-next-job").is_empty(),
@@ -259,6 +259,48 @@ async fn global_and_agent_runners_ask_only_for_their_step_types() -> TestResult 
         let claims = calls.to("/claim-next-job");
         assert_eq!(claims[0]["stepTypes"], step_types, "{switch}");
     }
+    Ok(())
+}
+
+/// A server that is still starting refuses the first heartbeats and already
+/// answers claims. A global Runner that took a job then would run it as a
+/// project's own Runner does, without what keeps projects apart.
+#[tokio::test]
+async fn a_runner_takes_nothing_before_oneuptime_has_said_what_it_is() -> TestResult {
+    let answered_before_the_claims = Arc::new(Mutex::new(Vec::new()));
+    let answered = Arc::new(Mutex::new(false));
+    let (seen, has_answered) = (
+        Arc::clone(&answered_before_the_claims),
+        Arc::clone(&answered),
+    );
+    let calls = run(
+        &[],
+        Arc::new(move |path: &str, times: usize| {
+            if path.ends_with("/runner-ingest/heartbeat") {
+                if times < 2 {
+                    return (StatusCode::SERVICE_UNAVAILABLE, json!({}));
+                }
+                *has_answered.lock() = true;
+                let mut said = granting(true, false);
+                said["isGlobalRunner"] = json!(true);
+                return (StatusCode::OK, said);
+            }
+            if path.ends_with("/claim-next-job") {
+                seen.lock().push(*has_answered.lock());
+            }
+            (StatusCode::OK, json!({"job": null}))
+        }),
+        |calls| !calls.to("/claim-next-job").is_empty(),
+        // The heartbeats' interval is a minute: the two that failed are sent again sooner.
+        Duration::from_secs(20),
+    )
+    .await?;
+    let claims = calls.to("/claim-next-job");
+    assert_eq!(claims[0]["stepTypes"], json!(["JavaScript"]), "{claims:?}");
+    assert!(
+        answered_before_the_claims.lock().iter().all(|told| *told),
+        "a job was asked for before a heartbeat was answered"
+    );
     Ok(())
 }
 
