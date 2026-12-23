@@ -754,81 +754,100 @@ async fn run_page_with_model_store(
             })
         }
         PageTargetKind::OnCallPolicies => {
-            let mut started_ids = Vec::new();
-            let mut errors = Vec::new();
-            for policy_id in &request.target_ids {
-                let mut q = Map::new();
-                q.insert("_id".to_string(), Value::String(policy_id.clone()));
-                let found = match ctx
-                    .model_store
-                    .find_many("OnCallDutyPolicy", ctx.principal, &q, None, 1)
-                    .await
-                {
-                    Ok(rows) => rows,
-                    Err(err) => {
-                        let msg = format!("Failed to look up on-call policy {policy_id}: {err}");
-                        ctx.logs.push(msg.clone());
-                        errors.push(msg);
-                        continue;
-                    }
-                };
-                if found.is_empty() {
-                    continue;
-                }
-                let mut log_data = Map::new();
-                log_data.insert(
-                    "projectId".to_string(),
-                    Value::String(request.project_id.clone()),
-                );
-                log_data.insert(
-                    "onCallDutyPolicyId".to_string(),
-                    Value::String(policy_id.clone()),
-                );
-                log_data.insert("status".to_string(), Value::String("Scheduled".to_string()));
-                if let Some(ref aid) = alert_id {
-                    log_data.insert("triggeredByAlertId".to_string(), Value::String(aid.clone()));
-                }
-                if let Some(ref iid) = incident_id {
-                    log_data.insert(
-                        "triggeredByIncidentId".to_string(),
-                        Value::String(iid.clone()),
-                    );
-                }
-                match ctx
-                    .model_store
-                    .create_one("OnCallDutyPolicyExecutionLog", ctx.principal, log_data)
-                    .await
-                {
-                    Ok(_) => started_ids.push(policy_id.clone()),
-                    Err(err) => {
-                        let msg = format!("Failed to start on-call policy {policy_id}: {err}");
-                        ctx.logs.push(msg.clone());
-                        errors.push(msg);
-                    }
-                }
-            }
-            let succeeded = !started_ids.is_empty();
-            let summary = if succeeded {
-                format!(
-                    "Started {} on-call policy(ies){observer_suffix} for {record_label}.",
-                    started_ids.len()
-                )
-            } else if !errors.is_empty() {
-                errors.join("; ")
-            } else {
-                format!("No on-call policy could be started for {record_label}.")
-            };
-            Ok(OnCallPageResult {
-                succeeded,
-                error: (!succeeded).then(|| summary.clone()),
-                summary,
-                paged_users: Vec::new(),
-                started_policy_ids: started_ids,
+            page_on_call_policies(
+                &request,
+                ctx,
                 alert_id,
                 incident_id,
-            })
+                observer_suffix,
+                &record_label,
+            )
+            .await
         }
     }
+}
+
+async fn page_on_call_policies(
+    request: &OnCallPageRequest,
+    ctx: &mut ComponentRunContext<'_>,
+    alert_id: Option<String>,
+    incident_id: Option<String>,
+    observer_suffix: &str,
+    record_label: &str,
+) -> Result<OnCallPageResult, WorkflowError> {
+    let mut started_ids = Vec::new();
+    let mut errors = Vec::new();
+    for policy_id in &request.target_ids {
+        let mut q = Map::new();
+        q.insert("_id".to_string(), Value::String(policy_id.clone()));
+        let found = match ctx
+            .model_store
+            .find_many("OnCallDutyPolicy", ctx.principal, &q, None, 1)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                let msg = format!("Failed to look up on-call policy {policy_id}: {err}");
+                ctx.logs.push(msg.clone());
+                errors.push(msg);
+                continue;
+            }
+        };
+        if found.is_empty() {
+            continue;
+        }
+        let mut log_data = Map::new();
+        log_data.insert(
+            "projectId".to_string(),
+            Value::String(request.project_id.clone()),
+        );
+        log_data.insert(
+            "onCallDutyPolicyId".to_string(),
+            Value::String(policy_id.clone()),
+        );
+        log_data.insert("status".to_string(), Value::String("Scheduled".to_string()));
+        if let Some(ref aid) = alert_id {
+            log_data.insert("triggeredByAlertId".to_string(), Value::String(aid.clone()));
+        }
+        if let Some(ref iid) = incident_id {
+            log_data.insert(
+                "triggeredByIncidentId".to_string(),
+                Value::String(iid.clone()),
+            );
+        }
+        match ctx
+            .model_store
+            .create_one("OnCallDutyPolicyExecutionLog", ctx.principal, log_data)
+            .await
+        {
+            Ok(_) => started_ids.push(policy_id.clone()),
+            Err(err) => {
+                let msg = format!("Failed to start on-call policy {policy_id}: {err}");
+                ctx.logs.push(msg.clone());
+                errors.push(msg);
+            }
+        }
+    }
+    let succeeded = !started_ids.is_empty();
+    let summary = if succeeded {
+        format!(
+            "Started {} on-call policy(ies){observer_suffix} for {record_label}.",
+            started_ids.len()
+        )
+    } else if !errors.is_empty() {
+        errors.join("; ")
+    } else {
+        format!("No on-call policy could be started for {record_label}.")
+    };
+    Ok(OnCallPageResult {
+        succeeded,
+        error: (!succeeded).then(|| summary.clone()),
+        summary,
+        paged_users: Vec::new(),
+        started_policy_ids: started_ids,
+        alert_id,
+        incident_id,
+    })
 }
 
 // ============================================================================

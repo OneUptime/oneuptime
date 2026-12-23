@@ -36,7 +36,7 @@ pub(super) async fn find(
     let numbers = many.then(|| PageNumbers::read(args, logs));
     // Node reads the select's keys after Skip and Limit, and checks those
     // numbers last.
-    let select = normalize_keys(normalize_select_booleans(keys_of(select)?), table);
+    let select = normalize_keys(keys_of(select)?, table);
     let page = match numbers {
         Some(numbers) => numbers.page()?,
         None => Page::FIRST,

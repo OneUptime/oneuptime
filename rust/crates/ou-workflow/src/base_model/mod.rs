@@ -250,17 +250,13 @@ impl Table {
                     })
                 })
                 .map(|(key, value)| {
-                    let nested_select = select
-                        .and_then(|s| s.get(&key))
-                        .and_then(Value::as_object);
+                    let nested_select = select.and_then(|s| s.get(&key)).and_then(Value::as_object);
                     let value = match (self.relation(&key), value) {
                         (Some((related, true)), Value::Array(items)) if !items.is_empty() => items
                             .into_iter()
                             .map(|item| related.model(item, nested_select))
                             .collect(),
-                        (Some((related, false)), Value::Object(obj))
-                            if nested_select.is_some() =>
-                        {
+                        (Some((related, false)), Value::Object(obj)) if nested_select.is_some() => {
                             related.model(Value::Object(obj), nested_select)
                         }
                         (_, value) => value,

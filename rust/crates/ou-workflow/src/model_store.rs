@@ -705,10 +705,7 @@ fn stored_db(error: ou_db_pg::DbError) -> WorkflowError {
 fn normalize_requested_select(requested: &Map<String, Value>) -> Map<String, Value> {
     fn normalize_value(val: &Value) -> Option<Value> {
         match val {
-            Value::Bool(false) | Value::Null => None,
-            Value::Bool(true) => Some(Value::Bool(true)),
-            Value::String(s) if s == "true" => Some(Value::Bool(true)),
-            Value::String(s) if s == "false" => None,
+            Value::Bool(false) => None,
             Value::Object(map) => {
                 if map.is_empty() {
                     return Some(Value::Bool(true));
@@ -721,7 +718,7 @@ fn normalize_requested_select(requested: &Map<String, Value>) -> Map<String, Val
                 }
                 (!nested.is_empty()).then_some(Value::Object(nested))
             }
-            other => Some(other.clone()),
+            _ => Some(Value::Bool(true)),
         }
     }
     let mut out = Map::new();

@@ -1526,10 +1526,7 @@ async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac
                     id: "c1".to_string(),
                     component_id: "incident-create-one".to_string(),
                     is_trigger: false,
-                    arguments: Map::from_iter([(
-                        "incidentTemplateId".to_string(),
-                        json!(tpl_id),
-                    )]),
+                    arguments: Map::from_iter([("incidentTemplateId".to_string(), json!(tpl_id))]),
                     title: None,
                 },
             ],

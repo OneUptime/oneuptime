@@ -455,7 +455,13 @@ async fn read_snapshot_from_model_store(
         );
         let slo_rows = ctx
             .model_store
-            .find_many("ServiceLevelObjective", ctx.principal, &slo_query, None, 100)
+            .find_many(
+                "ServiceLevelObjective",
+                ctx.principal,
+                &slo_query,
+                None,
+                100,
+            )
             .await
             .unwrap_or_default();
         for slo in slo_rows {

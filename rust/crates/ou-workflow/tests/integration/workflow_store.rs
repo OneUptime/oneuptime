@@ -1124,3 +1124,39 @@ async fn save_log_persists_run_as_and_giver_audit_columns_on_update() -> TestRes
     );
     Ok(())
 }
+
+/// Regression test for `A4-T6-06`: `PgWorkspaceAuthLoader::load_auth_record` must still return
+/// a connected `MicrosoftTeams` row when `authToken` is NULL or empty, and populate `tenantId`
+/// from `workspaceProjectId`.
+#[tokio::test]
+async fn pg_workspace_auth_loader_allows_empty_graph_token_for_microsoft_teams() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let row_id = Uuid::new_v4();
+    let tenant_id = "11111111-2222-4333-8444-555555555555";
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           ("_id", "projectId", "workspaceProjectId", "workspaceType", "authToken", "miscData", "version")
+           VALUES ($1, $2::uuid, $3, 'MicrosoftTeams', '', $4::jsonb, 1)"#,
+    )
+    .bind(row_id)
+    .bind(&project)
+    .bind(tenant_id)
+    .bind(json!({ "teamId": "team-xyz", "serviceUrl": "https://smba.trafficmanager.net/amer/" }))
+    .execute(pool)
+    .await?;
+
+    let loader = ou_workflow::PgWorkspaceAuthLoader::new(pool.clone()).with_secrets(SECRET, None);
+    let record =
+        ou_workflow::WorkspaceAuthLoader::load_auth_record(&loader, &project, "MicrosoftTeams")
+            .await?
+            .ok_or("MicrosoftTeams row with NULL authToken must still be loaded")?;
+    assert!(record.auth_token.is_empty());
+    let misc = record.misc_data.ok_or("miscData must be present")?;
+    assert_eq!(misc["teamId"], json!("team-xyz"));
+    assert_eq!(misc["tenantId"], json!(tenant_id));
+    Ok(())
+}

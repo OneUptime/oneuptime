@@ -2281,7 +2281,11 @@ async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_pr
             "wf-error-redact",
             vec![
                 node("t", "manual", json!({})),
-                node("ai", "ai-generate-text", json!({ "prompt": "secret prompt" })),
+                node(
+                    "ai",
+                    "ai-generate-text",
+                    json!({ "prompt": "secret prompt" }),
+                ),
                 node(
                     "mail",
                     "send-email",
