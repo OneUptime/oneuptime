@@ -765,9 +765,9 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     assert!(!sent().contains("ILIKE"), "{}", sent());
     let pa_app_id = "00000000-0000-0000-0000-000000000099";
     for (by, sql) in [
-        ("osName", "max(osName) AS dimVal"),
-        ("browserName", "max(browserName) AS dimVal"),
-        ("countryCode", "max(countryCode) AS dimVal"),
+        ("osName", "max(osName) AS paValue"),
+        ("browserName", "max(browserName) AS paValue"),
+        ("countryCode", "max(countryCode) AS paValue"),
     ] {
         read(
             &router,
@@ -3315,20 +3315,26 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
 
     // 5. Product Analytics retention (cohort computation + startEvent/returnEvent + all segment filter fields)
     mock.set_responder(|req| {
-        if req.contains("AS paUserKey") {
+        if req.contains("AS paPeriods") {
             (
                 200,
-                ndjson(&[json!({ "paUserKey": "uk-1", "paLabelText": "Alice" })]),
+                ndjson(&[json!({
+                    "paPeriods": ["2026-06-01", "2026-06-02", "2026-06-03"]
+                })]),
             )
-        } else if req.contains("GROUP BY pkey, periodKey") {
+        } else if req.contains("GROUP BY paCohortText, paOffsetValue") {
             (
                 200,
                 ndjson(&[
-                    json!({ "pkey": "u:uk-1", "periodKey": "2026-06-01", "kind": "custom", "name": "signup" }),
-                    json!({ "pkey": "u:uk-1", "periodKey": "2026-06-02", "kind": "custom", "name": "purchase" }),
-                    json!({ "pkey": "v:vis-2", "periodKey": "2026-06-01", "kind": "custom", "name": "signup" }),
-                    json!({ "pkey": "v:vis-2", "periodKey": "2026-06-03", "kind": "custom", "name": "purchase" }),
+                    json!({ "paCohortText": "2026-06-01", "paOffsetValue": -1, "paPeople": 2 }),
+                    json!({ "paCohortText": "2026-06-01", "paOffsetValue": 1, "paPeople": 1 }),
+                    json!({ "paCohortText": "2026-06-01", "paOffsetValue": 2, "paPeople": 1 }),
                 ]),
+            )
+        } else if req.contains("AS paUserKey") {
+            (
+                200,
+                ndjson(&[json!({ "paUserKey": "uk-1", "paLabelText": "Alice" })]),
             )
         } else {
             (
@@ -3374,7 +3380,10 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     .await?;
     assert_eq!(st_ret, StatusCode::OK, "pa retention: {body_ret}");
     let ret_json: Value = serde_json::from_str(&body_ret)?;
-    assert_eq!(ret_json["cohorts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(ret_json["cohorts"].as_array().map(Vec::len), Some(3));
+    assert_eq!(ret_json["cohorts"][0]["people"], json!(2));
+    assert_eq!(ret_json["cohorts"][0]["returning"], json!([0, 1, 1]));
+    assert_eq!(ret_json["cohorts"][2]["returning"], json!([0, null, null]));
 
     // Remaining field_ref_column_expr fields (page, entryPage, property, userProperty) + unsupported field 400
     let (st_ret2, _) = send_json(
@@ -5908,6 +5917,1136 @@ async fn r3_t6_04_llm_cumulative_increase_wrapper_dedup_merge_and_full_setup_che
         json!("api.openai.com")
     );
     assert_eq!(un["apps"]["uninstrumented"][0]["provider"], json!("openai"));
+
+    Ok(())
+}
+
+/// `A4-T4-08`: `/telemetry/rum/session-replay/ingest-status` reads the canonical
+/// `replay:rate:bytes:{projectId}:{YYYY-MM-DD}` and
+/// `replay:rate:bytes-month:{projectId}:{appId}:{YYYY-MM}` byte counters and sums
+/// today + yesterday UTC buckets from `replay:refusals:*` / `replay:drops:*`
+/// (on both live Valkey hashes AND `LocalCacheBackend` single-node installs).
+#[tokio::test]
+async fn a4_t4_08_session_replay_ingest_status_reads_canonical_byte_and_24h_health_counters(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ou_analytics_api::scope::SnappedWindowCache;
+    use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+    use std::time::Duration;
+
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+
+    let project_id = Uuid::new_v4().to_string();
+    let app_id = Uuid::new_v4().to_string();
+    let app_identifier = "shop-web";
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isSessionReplayAllowed")
+           VALUES ($1::uuid, 1, 'ReplayHealth', $2, true)"#,
+    )
+    .bind(&project_id)
+    .bind(format!("rh-{project_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RumApplication"
+             ("_id", "projectId", "version", "name", "slug", "appIdentifier",
+              "isSessionReplayEnabled", "sessionReplaySamplePercentage",
+              "sessionReplayRetentionInDays")
+           VALUES ($1::uuid, $2::uuid, 1, 'Shop Web', $3, $4, true, 100, 30)"#,
+    )
+    .bind(&app_id)
+    .bind(&project_id)
+    .bind(format!("shop-{app_id}"))
+    .bind(app_identifier)
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let today = now.format("%Y-%m-%d").to_string();
+    let yesterday = (now - ChronoDuration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let month = now.format("%Y-%m").to_string();
+
+    let day_bytes_key = format!("replay:rate:bytes:{project_id}:{today}");
+    let month_bytes_key = format!("replay:rate:bytes-month:{project_id}:{app_id}:{month}");
+    let ref_today_key = format!("replay:refusals:{project_id}:{app_identifier}:{today}");
+    let ref_yest_key = format!("replay:refusals:{project_id}:{app_identifier}:{yesterday}");
+    let drop_today_key = format!("replay:drops:{project_id}:{app_identifier}:{today}");
+    let drop_yest_key = format!("replay:drops:{project_id}:{app_identifier}:{yesterday}");
+
+    let ttl = Duration::from_secs(120);
+    valkey.set(&day_bytes_key, "12345".to_string(), ttl).await?;
+    valkey
+        .set(&month_bytes_key, "987654".to_string(), ttl)
+        .await?;
+    valkey
+        .hash_increment_with_expiry(&ref_today_key, "rate-limited", 4, ttl)
+        .await?;
+    valkey
+        .hash_increment_with_expiry(&ref_yest_key, "rate-limited", 6, ttl)
+        .await?;
+    valkey
+        .hash_increment_with_expiry(&ref_today_key, "origin-not-allowed", 3, ttl)
+        .await?;
+    // Unknown refusal reason must be filtered out of the closed vocabulary!
+    valkey
+        .hash_increment_with_expiry(&ref_today_key, "bogus-reason", 99, ttl)
+        .await?;
+    valkey
+        .hash_increment_with_expiry(&drop_today_key, "session-erased", 5, ttl)
+        .await?;
+    valkey
+        .hash_increment_with_expiry(&drop_yest_key, "scrub-incomplete", 2, ttl)
+        .await?;
+
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let mock_client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
+    let valkey_state = Arc::new(
+        AnalyticsApiState::new(mock_client.clone(), Arc::new(HeaderCallers))
+            .with_pg_pool(pool.clone())
+            .with_cache(SnappedWindowCache::new(valkey.clone())),
+    );
+    let valkey_router = analytics_router(valkey_state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    let outcome = async {
+        let (st, body) = send_json(
+            &valkey_router,
+            Method::POST,
+            "/telemetry/rum/session-replay/ingest-status",
+            &hdrs,
+            Some(json!({ "rumApplicationId": app_id })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "valkey ingest-status: {body}");
+        let v: Value = serde_json::from_str(&body)?;
+        assert_eq!(v["projectBytesUsedToday"], json!(12345));
+        assert_eq!(v["applicationBytesUsedThisMonth"], json!(987654));
+        assert_eq!(
+            v["refusalsLast24h"],
+            json!([
+                { "reason": "rate-limited", "count": 10 },
+                { "reason": "origin-not-allowed", "count": 3 }
+            ]),
+            "valkey refusals must sum 2 days, filter unknown reasons, sort desc: {body}"
+        );
+        assert_eq!(
+            v["dropsLast24h"],
+            json!([
+                { "reason": "session-erased", "count": 5 },
+                { "reason": "scrub-incomplete", "count": 2 }
+            ]),
+            "valkey drops must sum 2 days and sort desc: {body}"
+        );
+
+        // Zero-Valkey LocalCacheBackend fallback reads the same canonical keys!
+        let local = Arc::new(LocalCacheBackend::new(128));
+        local.set(&day_bytes_key, "4200".to_string(), ttl).await?;
+        local.set(&month_bytes_key, "8400".to_string(), ttl).await?;
+        local
+            .set(
+                &format!("{ref_today_key}:consent-required"),
+                "7".to_string(),
+                ttl,
+            )
+            .await?;
+        local
+            .set(
+                &format!("{drop_yest_key}:session-erased"),
+                "4".to_string(),
+                ttl,
+            )
+            .await?;
+        let local_state = Arc::new(
+            AnalyticsApiState::new(mock_client.clone(), Arc::new(HeaderCallers))
+                .with_pg_pool(pool.clone())
+                .with_cache(SnappedWindowCache::new(local)),
+        );
+        let local_router = analytics_router(local_state);
+        let (st_l, body_l) = send_json(
+            &local_router,
+            Method::POST,
+            "/telemetry/rum/session-replay/ingest-status",
+            &hdrs,
+            Some(json!({ "rumApplicationId": app_id })),
+        )
+        .await?;
+        assert_eq!(st_l, StatusCode::OK, "local ingest-status: {body_l}");
+        let vl: Value = serde_json::from_str(&body_l)?;
+        assert_eq!(vl["projectBytesUsedToday"], json!(4200));
+        assert_eq!(vl["applicationBytesUsedThisMonth"], json!(8400));
+        assert_eq!(
+            vl["refusalsLast24h"],
+            json!([{ "reason": "consent-required", "count": 7 }])
+        );
+        assert_eq!(
+            vl["dropsLast24h"],
+            json!([{ "reason": "session-erased", "count": 4 }])
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    for key in [
+        &day_bytes_key,
+        &month_bytes_key,
+        &ref_today_key,
+        &ref_yest_key,
+        &drop_today_key,
+        &drop_yest_key,
+    ] {
+        let _ = valkey.delete(key).await;
+    }
+    outcome
+}
+
+/// `A4-T4-09`: `POST /telemetry/profiles/monitor-preview` applies `entityKeys`/`attributes`/
+/// singular `profileType`, counts multi-frame matching stacks ONCE (share <= 100%), matches
+/// case-insensitively on function or file name, hydrates frameless `ProfileStackV1` rows,
+/// and narrows mixed profile types to one unit (`narrow_profile_types_to_one_unit`).
+#[tokio::test]
+async fn a4_t4_09_profiles_monitor_preview_filters_single_counts_stacks_hydrates_and_narrows_units(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = Uuid::new_v4().to_string();
+    let svc_a = Uuid::new_v4().to_string();
+    let svc_b = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let t_pt = now - ChronoDuration::seconds(60);
+    let t_str = t_pt.format("%Y-%m-%d %H:%M:%S.000000000").to_string();
+    let t_sec = format_clickhouse_datetime(t_pt);
+    let t_ns = t_pt.timestamp_nanos_opt().unwrap_or(0);
+    let retention = (now + ChronoDuration::days(30))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    // Seed ProfileItemV3:
+    // - prof-cpu-a: svc_a, cpu (nanoseconds), env=prod
+    // - prof-alloc-a: svc_a, alloc_objects (count), env=prod (different unit!)
+    // - prof-cpu-b: svc_b, cpu (nanoseconds), env=staging
+    let profiles = [
+        json!({
+            "_id": "p-item-1",
+            "createdAt": t_sec,
+            "startTime": t_str,
+            "endTime": t_str,
+            "startTimeUnixNano": t_ns,
+            "endTimeUnixNano": t_ns + 1_000_000,
+            "durationNano": 1_000_000,
+            "projectId": project_id,
+            "primaryEntityId": svc_a,
+            "primaryEntityType": "OpenTelemetry",
+            "entityKeys": [format!("OpenTelemetry:{svc_a}")],
+            "profileId": "prof-cpu-a",
+            "profileType": "cpu",
+            "unit": "nanoseconds",
+            "periodType": "cpu",
+            "period": 10_000_000,
+            "sampleCount": 3,
+            "attributes": { "env": "prod" },
+            "attributeKeys": ["env"],
+            "retentionDate": retention
+        }),
+        json!({
+            "_id": "p-item-2",
+            "createdAt": t_sec,
+            "startTime": t_str,
+            "endTime": t_str,
+            "startTimeUnixNano": t_ns,
+            "endTimeUnixNano": t_ns + 1_000_000,
+            "durationNano": 1_000_000,
+            "projectId": project_id,
+            "primaryEntityId": svc_a,
+            "primaryEntityType": "OpenTelemetry",
+            "entityKeys": [format!("OpenTelemetry:{svc_a}")],
+            "profileId": "prof-alloc-a",
+            "profileType": "alloc_objects",
+            "unit": "count",
+            "periodType": "alloc_objects",
+            "period": 1,
+            "sampleCount": 1,
+            "attributes": { "env": "prod" },
+            "attributeKeys": ["env"],
+            "retentionDate": retention
+        }),
+        json!({
+            "_id": "p-item-3",
+            "createdAt": t_sec,
+            "startTime": t_str,
+            "endTime": t_str,
+            "startTimeUnixNano": t_ns,
+            "endTimeUnixNano": t_ns + 1_000_000,
+            "durationNano": 1_000_000,
+            "projectId": project_id,
+            "primaryEntityId": svc_b,
+            "primaryEntityType": "OpenTelemetry",
+            "entityKeys": [format!("OpenTelemetry:{svc_b}")],
+            "profileId": "prof-cpu-b",
+            "profileType": "cpu",
+            "unit": "nanoseconds",
+            "periodType": "cpu",
+            "period": 10_000_000,
+            "sampleCount": 1,
+            "attributes": { "env": "staging" },
+            "attributeKeys": ["env"],
+            "retentionDate": retention
+        }),
+    ];
+    let prof_ndjson: String = profiles.iter().map(|r| format!("{r}\n")).collect();
+    ch_client
+        .insert_json_each_row_bytes("ProfileItemV3", prof_ndjson.as_bytes())
+        .await?;
+
+    // ProfileStackV1 row for frameless sample hydration!
+    let hydrated_stack = json!({
+        "projectId": project_id,
+        "stacktraceHash": "hash-hydrated-hot",
+        "stacktrace": ["main@app.rs:1", "HotWorker@CheckoutEngine.rs:88"],
+        "retentionDate": retention
+    });
+    ch_client
+        .insert_json_each_row_bytes("ProfileStackV1", format!("{hydrated_stack}\n").as_bytes())
+        .await?;
+
+    // ProfileSampleItemV3:
+    // 1. Recursive multi-frame match on prof-cpu-a (value 40): MUST be counted ONCE (40, not 80!)
+    // 2. Frameless ProfileStackV1-hydrated match on prof-cpu-a (value 20)
+    // 3. Non-matching sample on prof-cpu-a (value 40) -> cpu-a total = 100, matching = 60 -> 60%!
+    // 4. alloc_objects sample on prof-alloc-a (value 999999) -> MUST be excluded by unit narrowing!
+    // 5. cpu sample on prof-cpu-b (value 1000) -> MUST be excluded by entityKeys & attributes filters!
+    let samples = [
+        json!({
+            "_id": "ps-1",
+            "createdAt": t_sec,
+            "time": t_str,
+            "timeUnixNano": t_ns,
+            "projectId": project_id,
+            "primaryEntityId": svc_a,
+            "primaryEntityType": "OpenTelemetry",
+            "profileId": "prof-cpu-a",
+            "profileType": "cpu",
+            "value": 40i64,
+            "stacktrace": ["HotWorker@CheckoutEngine.rs:10", "HotWorker@CheckoutEngine.rs:20"],
+            "stacktraceHash": "hash-recursive",
+            "frameTypes": ["native", "native"],
+            "retentionDate": retention
+        }),
+        json!({
+            "_id": "ps-2",
+            "createdAt": t_sec,
+            "time": t_str,
+            "timeUnixNano": t_ns,
+            "projectId": project_id,
+            "primaryEntityId": svc_a,
+            "primaryEntityType": "OpenTelemetry",
+            "profileId": "prof-cpu-a",
+            "profileType": "cpu",
+            "value": 20i64,
+            "stacktrace": [],
+            "stacktraceHash": "hash-hydrated-hot",
+            "frameTypes": [],
+            "retentionDate": retention
+        }),
+        json!({
+            "_id": "ps-3",
+            "createdAt": t_sec,
+            "time": t_str,
+            "timeUnixNano": t_ns,
+            "projectId": project_id,
+            "primaryEntityId": svc_a,
+            "primaryEntityType": "OpenTelemetry",
+            "profileId": "prof-cpu-a",
+            "profileType": "cpu",
+            "value": 40i64,
+            "stacktrace": ["idle@runtime.rs:5"],
+            "stacktraceHash": "hash-idle",
+            "frameTypes": ["native"],
+            "retentionDate": retention
+        }),
+        json!({
+            "_id": "ps-4",
+            "createdAt": t_sec,
+            "time": t_str,
+            "timeUnixNano": t_ns,
+            "projectId": project_id,
+            "primaryEntityId": svc_a,
+            "primaryEntityType": "OpenTelemetry",
+            "profileId": "prof-alloc-a",
+            "profileType": "alloc_objects",
+            "value": 999_999i64,
+            "stacktrace": ["alloc@mem.rs:1"],
+            "stacktraceHash": "hash-alloc",
+            "frameTypes": ["native"],
+            "retentionDate": retention
+        }),
+        json!({
+            "_id": "ps-5",
+            "createdAt": t_sec,
+            "time": t_str,
+            "timeUnixNano": t_ns,
+            "projectId": project_id,
+            "primaryEntityId": svc_b,
+            "primaryEntityType": "OpenTelemetry",
+            "profileId": "prof-cpu-b",
+            "profileType": "cpu",
+            "value": 1000i64,
+            "stacktrace": ["other@svc_b.rs:1"],
+            "stacktraceHash": "hash-b",
+            "frameTypes": ["native"],
+            "retentionDate": retention
+        }),
+    ];
+    let samp_ndjson: String = samples.iter().map(|r| format!("{r}\n")).collect();
+    ch_client
+        .insert_json_each_row_bytes("ProfileSampleItemV3", samp_ndjson.as_bytes())
+        .await?;
+
+    let state = Arc::new(AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(HeaderCallers),
+    ));
+    let router = analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+
+    // 1. Filter by `entityKeys` + `attributes` with mixed `profileTypes: ["cpu", "alloc_objects"]`:
+    //    `narrow_profile_types_to_one_unit` narrows to `cpu` (3 samples vs 1 sample, nanoseconds),
+    //    case-insensitively matches `checkoutengine.rs` across both recursive inline stack
+    //    (40, single-counted!) AND ProfileStackV1-hydrated stack (20) = 60 / 100 = 60%!
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/profiles/monitor-preview",
+        &hdrs,
+        Some(json!({
+            "lastXSecondsOfProfiles": 600,
+            "entityKeys": [format!("OpenTelemetry:{svc_a}")],
+            "attributes": { "env": "prod" },
+            "profileTypes": ["cpu", "alloc_objects"],
+            "functionName": "checkoutengine.rs"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "monitor-preview: {body}");
+    let v: Value = serde_json::from_str(&body)?;
+    assert_eq!(
+        v["profileCount"],
+        json!(2),
+        "entityKeys + attributes filters out svc_b leaving 2 svc_a profiles: {body}"
+    );
+    let share = v["functionShare"]["sharePercent"].as_f64().unwrap_or(-1.0);
+    assert!(
+        (share - 60.0).abs() < 1e-6,
+        "expected 60.0% share (single-counted recursive 40 + hydrated 20 out of narrowed cpu total 100; never > 100%): {body}"
+    );
+    assert_eq!(
+        v["functionShare"]["windowSampleCount"],
+        json!(3),
+        "unit narrowing must keep only the 3 cpu samples (excluding alloc_objects and svc_b): {body}"
+    );
+
+    // 2. Singular `profileType` substring ("ALLOC") overrides `profileTypes` and selects `alloc_objects`.
+    let (st_alloc, body_alloc) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/profiles/monitor-preview",
+        &hdrs,
+        Some(json!({
+            "lastXSecondsOfProfiles": 600,
+            "entityKeys": [format!("OpenTelemetry:{svc_a}")],
+            "profileType": "ALLOC",
+            "profileTypes": ["cpu"],
+            "functionName": "mem.rs"
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_alloc,
+        StatusCode::OK,
+        "monitor-preview alloc: {body_alloc}"
+    );
+    let va: Value = serde_json::from_str(&body_alloc)?;
+    assert_eq!(va["profileCount"], json!(1), "{body_alloc}");
+    assert_eq!(
+        va["functionShare"]["sharePercent"],
+        json!(100.0),
+        "{body_alloc}"
+    );
+    assert_eq!(
+        va["functionShare"]["windowSampleCount"],
+        json!(1),
+        "{body_alloc}"
+    );
+    Ok(())
+}
+
+/// `A4-T4-02`, `A4-T4-04`, `A4-T4-05`: End-to-end live ClickHouse regression test covering
+/// all Product Analytics wire contracts (`summary`, `trend`, `breakdown`, `person`,
+/// `event-names`, `event-trend`, `event-breakdown`, `event-properties`, `funnel`, `retention`)
+/// and `proj_session_user` cross-event session stitching.
+#[tokio::test]
+async fn a4_t4_02_04_05_product_analytics_live_wire_contracts_and_session_stitching(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_ch_db, ch_client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = Uuid::new_v4().to_string();
+    let app_id = Uuid::new_v4().to_string();
+
+    // Anchor on yesterday..today UTC so all timestamps are in the past (before `now`) and deterministic.
+    let now = Utc::now();
+    let today_start = now
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .ok_or("midnight")?
+        .and_utc();
+    let day0 = today_start - ChronoDuration::days(2);
+    let day1 = today_start - ChronoDuration::days(1);
+    let old_day = today_start - ChronoDuration::days(60);
+    let fmt64 = |dt: chrono::DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S.000000000").to_string();
+    let retention_date = (now + ChronoDuration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    // Seed RumProductAnalyticsSessionV1:
+    // - s-fin-ret: returning user u:alice on day0 (finalized, 20_000ms, 4 pages, hash-routed URL & mixed spelling!)
+    // - s-live-new: brand-new live (unfinalized!) user u:bob on day1 (durationMs=999_999, pageCount=99 -> MUST NOT affect finalized averages!)
+    let sessions = [
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-fin-ret",
+            "visitorId": "vis-alice",
+            "identifiedUserKey": "alicekey",
+            "startTime": fmt64(day0 + ChronoDuration::hours(2)),
+            "endTime": fmt64(day0 + ChronoDuration::hours(2) + ChronoDuration::seconds(20)),
+            "durationMs": 20_000,
+            "pageCount": 4,
+            "errorCount": 0,
+            "frustrationCount": 0,
+            "entryPage": "/caf%c3%a9",
+            "pages": [
+                "https://shop.example.com/#/caf%c3%a9",
+                "https://shop.example.com/#/caf%C3%A9",
+                "https://shop.example.com/#/checkout"
+            ],
+            "isFinalized": 1,
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0",
+            "replayRetentionDate": retention_date
+        }),
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-live-new",
+            "visitorId": "vis-bob",
+            "identifiedUserKey": "bobkey",
+            "startTime": fmt64(day1 + ChronoDuration::hours(3)),
+            "endTime": fmt64(day1 + ChronoDuration::hours(3)),
+            "durationMs": 999_999,
+            "pageCount": 99,
+            "errorCount": 0,
+            "frustrationCount": 0,
+            "entryPage": "/caf%C3%A9",
+            "pages": ["https://shop.example.com/#/caf%C3%A9"],
+            "isFinalized": 0,
+            "deviceType": "mobile",
+            "browserName": "Safari",
+            "osName": "iOS",
+            "countryCode": "GB",
+            "appVersion": "2.0.0",
+            "replayRetentionDate": retention_date
+        }),
+    ];
+    let sess_ndjson: String = sessions.iter().map(|r| format!("{r}\n")).collect();
+    ch_client
+        .insert_json_each_row_bytes("RumProductAnalyticsSessionV1", sess_ndjson.as_bytes())
+        .await?;
+
+    // Seed RumProductAnalyticsUserV1 with:
+    // - u:alicekey: historical visit 60 days ago (so she is RETURNING in [day0, day1+23h]!)
+    // - u:ghostkey: historical visit 60 days ago AND 1 minute ago (outside [day0, day1+23h]!) ->
+    //   MUST NOT be counted as active/returning in [day0, day1+23h], and IS counted in totalUsers (not dormant)!
+    // - u:dormantkey: only visit 60 days ago -> IS dormant (> 30 days)!
+    // Notice u:bobkey has NO RumProductAnalyticsUserV1 row (live-only session!).
+    let old_ts = old_day.format("%Y-%m-%d %H:%M:%S").to_string();
+    let old_month = old_day.format("%Y-%m-01").to_string();
+    let now_ts = (now - ChronoDuration::minutes(1))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let now_month = now.format("%Y-%m-01").to_string();
+    ch_client
+        .execute(&format!(
+            "INSERT INTO `{}`.RumProductAnalyticsUserV1 \
+             (projectId, rumApplicationId, personKey, month, firstSeen, lastSeen, sessions, deviceType, countryCode) \
+             SELECT '{project_id}', '{app_id}', pk, toDate(m), toDateTime64(fs, 9), toDateTime64(ls, 9), \
+                    uniqState(sid), argMaxState(dev, toDateTime64(ls, 9)), argMaxState(cc, toDateTime64(ls, 9)) \
+             FROM VALUES(\
+               'pk String, m String, fs String, ls String, sid String, dev String, cc String', \
+               ('u:alicekey', '{old_month}', '{old_ts}', '{old_ts}', 's-alice-old', 'desktop', 'US'), \
+               ('u:ghostkey', '{old_month}', '{old_ts}', '{old_ts}', 's-ghost-old', 'desktop', 'US'), \
+               ('u:ghostkey', '{now_month}', '{now_ts}', '{now_ts}', 's-ghost-now', 'desktop', 'US'), \
+               ('u:dormantkey', '{old_month}', '{old_ts}', '{old_ts}', 's-dorm-old', 'desktop', 'US') \
+             ) GROUP BY pk, m, fs, ls",
+            ch_client.database()
+        ))
+        .await?;
+
+    // Seed RumProductAnalyticsEventV1 covering:
+    // - Session `s-stitch`:
+    //   - `session` start at day0 + 01:00 (anonymous: visitorId='vis-stitch', identifiedUserKey='')
+    //   - `custom` `view_item` at day0 + 02:00 (anonymous!) -> dead funnel start (next step > 1h later)
+    //   - `custom` `view_item` at day1 + 22:30 (anonymous!) -> converting funnel start!
+    //   - `custom` `buy` at day1 + 23:10 (AFTER range end day1 + 23:00, WITHIN 1h windowMs, AND signed-in: identifiedUserKey='stitcheduser'!)
+    //   - `page` `/caf%c3%a9` at day0 + 02:05 (anonymous) and `/caf%C3%A9` at day0 + 02:10 (signed-in!)
+    // - Session `s-ret-early`:
+    //   - user `u:earlyuser` does `return_ev` at day0 + 01:00 (BEFORE `start_ev` at day0 + 05:00!) ->
+    //     period 0 return count MUST be 0 (not 1!)
+    // - Session `s-drop-funnel`:
+    //   - user `u:dropper` does `view_item` at day0 + 03:00 and NEVER does `buy` -> funnel 1/2 = 0.5!
+    let range_start = day0;
+    let range_end = day1 + ChronoDuration::hours(23);
+    let events = [
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-stitch",
+            "visitorId": "vis-stitch",
+            "identifiedUserKey": "",
+            "time": fmt64(day0 + ChronoDuration::hours(1)),
+            "kind": "session",
+            "name": "",
+            "page": "/home",
+            "properties": { "plan": "pro", "source": "web" },
+            "userProperties": { "tier": "enterprise" },
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-stitch",
+            "visitorId": "vis-stitch",
+            "identifiedUserKey": "",
+            "time": fmt64(day0 + ChronoDuration::hours(2)),
+            "kind": "custom",
+            "name": "view_item",
+            "page": "/caf%c3%a9",
+            "properties": { "plan": "pro", "sku": "a1" },
+            "userProperties": { "tier": "enterprise", "cohort": "beta" },
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-stitch",
+            "visitorId": "vis-stitch",
+            "identifiedUserKey": "",
+            "time": fmt64(day0 + ChronoDuration::hours(2) + ChronoDuration::minutes(5)),
+            "kind": "page",
+            "name": "/caf%c3%a9",
+            "page": "/caf%c3%a9",
+            "properties": {},
+            "userProperties": {},
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-stitch",
+            "visitorId": "vis-stitch",
+            "identifiedUserKey": "stitcheduser",
+            "time": fmt64(day0 + ChronoDuration::hours(2) + ChronoDuration::minutes(10)),
+            "kind": "page",
+            "name": "/caf%C3%A9",
+            "page": "/caf%C3%A9",
+            "properties": {},
+            "userProperties": {},
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        // Second step-0 start near end of range (anonymous in session s-stitch-2), followed by step-1
+        // AFTER range_end (within 1h windowMs) and signed-in as the same `stitcheduser`!
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-stitch-2",
+            "visitorId": "vis-stitch",
+            "identifiedUserKey": "",
+            "time": fmt64(day1 + ChronoDuration::hours(22) + ChronoDuration::minutes(30)),
+            "kind": "custom",
+            "name": "view_item",
+            "page": "/caf%C3%A9",
+            "properties": { "plan": "pro" },
+            "userProperties": { "tier": "enterprise" },
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-stitch-2",
+            "visitorId": "vis-stitch",
+            "identifiedUserKey": "stitcheduser",
+            "time": fmt64(day1 + ChronoDuration::hours(23) + ChronoDuration::minutes(10)),
+            "kind": "custom",
+            "name": "buy",
+            "page": "/checkout",
+            "properties": {},
+            "userProperties": {},
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        // Dropper who does view_item only (so conversion = 1/2 = 0.5).
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-dropper",
+            "visitorId": "vis-dropper",
+            "identifiedUserKey": "dropperuser",
+            "time": fmt64(day0 + ChronoDuration::hours(3)),
+            "kind": "custom",
+            "name": "view_item",
+            "page": "/home",
+            "properties": { "plan": "free" },
+            "userProperties": { "tier": "starter" },
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        // Retention early-return test: `return_ev` at day0 + 01:00 BEFORE `start_ev` at day0 + 05:00!
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-ret-early",
+            "visitorId": "vis-early",
+            "identifiedUserKey": "earlyuser",
+            "time": fmt64(day0 + ChronoDuration::hours(1)),
+            "kind": "custom",
+            "name": "return_ev",
+            "page": "/home",
+            "properties": {},
+            "userProperties": {},
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-ret-early",
+            "visitorId": "vis-early",
+            "identifiedUserKey": "earlyuser",
+            "time": fmt64(day0 + ChronoDuration::hours(5)),
+            "kind": "custom",
+            "name": "start_ev",
+            "page": "/home",
+            "properties": {},
+            "userProperties": {},
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+        // Retention on day1: `earlyuser` returns on day1 (offset 1 -> count 1!)
+        json!({
+            "projectId": project_id,
+            "rumApplicationId": app_id,
+            "sessionId": "s-ret-day1",
+            "visitorId": "vis-early",
+            "identifiedUserKey": "earlyuser",
+            "time": fmt64(day1 + ChronoDuration::hours(4)),
+            "kind": "custom",
+            "name": "return_ev",
+            "page": "/home",
+            "properties": {},
+            "userProperties": {},
+            "deviceType": "desktop",
+            "browserName": "Chrome",
+            "osName": "Linux",
+            "countryCode": "US",
+            "appVersion": "2.0.0"
+        }),
+    ];
+    let ev_ndjson: String = events.iter().map(|r| format!("{r}\n")).collect();
+    ch_client
+        .insert_json_each_row_bytes("RumProductAnalyticsEventV1", ev_ndjson.as_bytes())
+        .await?;
+
+    let state = Arc::new(AnalyticsApiState::new(
+        ch_client.clone(),
+        Arc::new(HeaderCallers),
+    ));
+    let router = analytics_router(state);
+    let hdrs = [
+        ("tenantid", project_id.as_str()),
+        ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+    let start_iso = range_start.to_rfc3339();
+    let end_iso = range_end.to_rfc3339();
+
+    // 1. A4-T4-04 `summary`:
+    //    - activeUsers=2 (alice returning, bob new; ghost excluded!)
+    //    - medianSessionMs=20000 and averagePagesPerSession=4.0 (finalized s-fin-ret ONLY; live 999999/99 excluded!)
+    //    - totalUsers=4 (alice, ghost, dormant, + live-only bob!), dormantUsers=1 (dormant only!)
+    //    - dataStartedAt is non-null from RumProductAnalyticsSessionV1
+    let (st_sum, body_sum) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/summary",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "dormantAfterDays": 30
+        })),
+    )
+    .await?;
+    assert_eq!(st_sum, StatusCode::OK, "pa summary: {body_sum}");
+    let v_sum: Value = serde_json::from_str(&body_sum)?;
+    assert_eq!(v_sum["current"]["activeUsers"], json!(2), "{body_sum}");
+    assert_eq!(v_sum["current"]["newUsers"], json!(1), "{body_sum}");
+    assert_eq!(v_sum["current"]["returningUsers"], json!(1), "{body_sum}");
+    assert_eq!(v_sum["current"]["sessions"], json!(2), "{body_sum}");
+    assert_eq!(v_sum["current"]["finishedSessions"], json!(1), "{body_sum}");
+    assert_eq!(
+        v_sum["current"]["medianSessionMs"],
+        json!(20_000),
+        "{body_sum}"
+    );
+    assert_eq!(
+        v_sum["current"]["averagePagesPerSession"],
+        json!(4.0),
+        "{body_sum}"
+    );
+    assert_eq!(
+        v_sum["current"]["sessionLengths"],
+        json!([0, 1, 0, 0, 0, 0, 0]),
+        "only finalized 20s session counted in bucket 1: {body_sum}"
+    );
+    assert_eq!(
+        v_sum["totalUsers"],
+        json!(4),
+        "must include live-only bob: {body_sum}"
+    );
+    assert_eq!(
+        v_sum["dormantUsers"],
+        json!(1),
+        "only dormantkey is dormant: {body_sum}"
+    );
+    assert!(
+        v_sum["dataStartedAt"].as_i64().unwrap_or(0) > 0,
+        "{body_sum}"
+    );
+
+    // 2. A4-T4-02 `trend`: `{ timeZone, days: [{ day, activeUsers, weeklyActiveUsers, monthlyActiveUsers, newUsers, returningUsers, sessions, desktopSessions, mobileSessions, tabletSessions, otherSessions }] }`
+    let (st_tr, body_tr) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/trend",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "timeZone": "UTC"
+        })),
+    )
+    .await?;
+    assert_eq!(st_tr, StatusCode::OK, "pa trend: {body_tr}");
+    let v_tr: Value = serde_json::from_str(&body_tr)?;
+    assert_eq!(v_tr["timeZone"], json!("UTC"));
+    assert!(
+        v_tr.get("buckets").is_none(),
+        "must NOT emit legacy buckets key"
+    );
+    let tr_days = v_tr["days"].as_array().ok_or("trend days")?;
+    assert_eq!(tr_days.len(), 2, "dense 2 calendar days: {body_tr}");
+    assert_eq!(
+        tr_days[0]["day"],
+        json!(day0.format("%Y-%m-%d").to_string())
+    );
+    assert_eq!(tr_days[0]["activeUsers"], json!(1));
+    assert_eq!(tr_days[0]["returningUsers"], json!(1));
+    assert_eq!(tr_days[0]["desktopSessions"], json!(1));
+    assert_eq!(
+        tr_days[1]["day"],
+        json!(day1.format("%Y-%m-%d").to_string())
+    );
+    assert_eq!(tr_days[1]["activeUsers"], json!(1));
+    assert_eq!(tr_days[1]["weeklyActiveUsers"], json!(2));
+    assert_eq!(tr_days[1]["newUsers"], json!(1));
+    assert_eq!(tr_days[1]["mobileSessions"], json!(1));
+
+    // 3. A4-T4-04 `breakdown` (page): WITH TOTALS + URL hash-route & spelling collapse!
+    let (st_bd, body_bd) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/breakdown",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "dimension": "page"
+        })),
+    )
+    .await?;
+    assert_eq!(st_bd, StatusCode::OK, "pa breakdown: {body_bd}");
+    let v_bd: Value = serde_json::from_str(&body_bd)?;
+    assert_eq!(
+        v_bd["totalUsers"],
+        json!(2),
+        "WITH TOTALS distinct users: {body_bd}"
+    );
+    assert_eq!(
+        v_bd["totalSessions"],
+        json!(2),
+        "WITH TOTALS paAllSessions: {body_bd}"
+    );
+    let bd_rows = v_bd["rows"].as_array().ok_or("bd rows")?;
+    assert_eq!(
+        bd_rows.len(),
+        2,
+        "/caf%c3%a9 and /caf%C3%A9 must collapse into 1 row + /checkout: {body_bd}"
+    );
+    assert_eq!(bd_rows[0]["value"], json!("/caf%C3%A9"));
+    assert_eq!(bd_rows[0]["users"], json!(2));
+    assert_eq!(bd_rows[0]["sessions"], json!(2));
+
+    // 4. A4-T4-04 `person`: live-only user `u:bobkey` (absent from RumProductAnalyticsUserV1) returns non-null `person`!
+    let (st_p, body_p) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/person",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "personKey": "u:bobkey"
+        })),
+    )
+    .await?;
+    assert_eq!(st_p, StatusCode::OK, "pa person: {body_p}");
+    let v_p: Value = serde_json::from_str(&body_p)?;
+    assert_eq!(v_p["person"]["personKey"], json!("u:bobkey"), "{body_p}");
+    assert_eq!(v_p["person"]["totalSessions"], json!(1));
+    assert_eq!(v_p["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(v_p["sessions"][0]["pages"], json!(["/caf%C3%A9"]));
+
+    // 5. A4-T4-02 + A4-T4-05 `event-names`: `{ events: [{ kind, name, events, users, lastSeenAt }], hasMore, dataStartedAt }`
+    //    with page spelling collapse + cross-event session stitching (`s-stitch` had anon + signed-in page views -> 1 user!).
+    let (st_en, body_en) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/event-names",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso
+        })),
+    )
+    .await?;
+    assert_eq!(st_en, StatusCode::OK, "pa event-names: {body_en}");
+    let v_en: Value = serde_json::from_str(&body_en)?;
+    assert!(
+        v_en.get("eventNames").is_none(),
+        "must NOT emit legacy eventNames key"
+    );
+    assert_eq!(v_en["hasMore"], json!(false));
+    assert!(v_en["dataStartedAt"].as_i64().unwrap_or(0) > 0, "{body_en}");
+    let cafe_ev = v_en["events"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|e| e["kind"] == "page" && e["name"] == "/caf%C3%A9")
+        })
+        .ok_or("collapsed /caf%C3%A9 page event")?;
+    assert_eq!(cafe_ev["events"], json!(2));
+    assert_eq!(
+        cafe_ev["users"],
+        json!(1),
+        "anonymous + signed-in page events in s-stitch must stitch to 1 user: {body_en}"
+    );
+    assert!(cafe_ev["lastSeenAt"].as_i64().unwrap_or(0) > 0);
+
+    // 6. A4-T4-02 + A4-T4-05 `event-trend`: `{ timeZone, days: [{ day, events, users }], totalEvents, totalUsers, totalSessions }`
+    let (st_et, body_et) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/event-trend",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "timeZone": "UTC",
+            "event": { "kind": "custom", "name": "view_item" }
+        })),
+    )
+    .await?;
+    assert_eq!(st_et, StatusCode::OK, "pa event-trend: {body_et}");
+    let v_et: Value = serde_json::from_str(&body_et)?;
+    assert_eq!(v_et["timeZone"], json!("UTC"));
+    assert_eq!(v_et["totalEvents"], json!(3), "{body_et}");
+    assert_eq!(
+        v_et["totalUsers"],
+        json!(2),
+        "s-stitch + s-stitch-2 both stitch to u:stitcheduser, plus u:dropperuser = 2 users: {body_et}"
+    );
+    assert_eq!(v_et["totalSessions"], json!(3));
+    assert_eq!(v_et["days"].as_array().map(Vec::len), Some(2));
+
+    // 7. A4-T4-02 `event-properties`: `{ propertyKeys, userPropertyKeys }`
+    let (st_ep, body_ep) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/event-properties",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "event": { "kind": "custom", "name": "view_item" }
+        })),
+    )
+    .await?;
+    assert_eq!(st_ep, StatusCode::OK, "pa event-properties: {body_ep}");
+    let v_ep: Value = serde_json::from_str(&body_ep)?;
+    assert!(
+        v_ep.get("properties").is_none(),
+        "must NOT emit legacy properties key"
+    );
+    assert_eq!(v_ep["propertyKeys"], json!(["plan", "sku"]));
+    assert_eq!(v_ep["userPropertyKeys"], json!(["tier", "cohort"]));
+
+    // 8. A4-T4-02 + A4-T4-05 `funnel`:
+    //    - `u:stitcheduser` starts anonymously (early dead start + late converting start in s-stitch-2),
+    //      completes `buy` AFTER range_end (within 1h windowMs) while signed-in -> STITCHED & MATCHED!
+    //    - `u:dropperuser` only does `view_item` -> 1 of 2 converts -> conversionFromStart = 0.5 (0..1 fraction!)
+    let (st_fn, body_fn) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/funnel",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "windowMs": 3_600_000,
+            "steps": [
+                { "kind": "custom", "name": "view_item" },
+                { "kind": "custom", "name": "buy" }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st_fn, StatusCode::OK, "pa funnel: {body_fn}");
+    let v_fn: Value = serde_json::from_str(&body_fn)?;
+    assert_eq!(v_fn["steps"][0]["people"], json!(2), "{body_fn}");
+    assert_eq!(v_fn["steps"][0]["conversionFromStart"], json!(1.0));
+    assert_eq!(v_fn["steps"][0]["conversionFromPrevious"], json!(1.0));
+    assert_eq!(
+        v_fn["steps"][1]["people"],
+        json!(1),
+        "stitched + extended window + best chain: {body_fn}"
+    );
+    assert_eq!(
+        v_fn["steps"][1]["conversionFromStart"],
+        json!(0.5),
+        "conversionFromStart MUST be 0..1 fraction, not 50.0: {body_fn}"
+    );
+    assert_eq!(v_fn["steps"][1]["conversionFromPrevious"], json!(0.5));
+    assert_eq!(v_fn["steps"][1]["droppedOff"], json!(1));
+    assert_eq!(
+        v_fn["steps"][1]["medianMsFromPrevious"],
+        json!(40 * 60 * 1000)
+    );
+
+    // 9. A4-T4-02 + A4-T4-05 `retention`:
+    //    - Daily cohorts formatted as `YYYY-MM-DD`, dense calendar periods with `null` for future periods,
+    //    - Return event in period 0 BEFORE `firstStart` is ignored (`returning[0] == 0`),
+    //    - Return event on day 1 counts (`returning[1] == 1`)!
+    let (st_rt, body_rt) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/product-analytics/retention",
+        &hdrs,
+        Some(json!({
+            "rumApplicationId": app_id,
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "period": "day",
+            "timeZone": "UTC",
+            "startEvent": { "kind": "custom", "name": "start_ev" },
+            "returnEvent": { "kind": "custom", "name": "return_ev" }
+        })),
+    )
+    .await?;
+    assert_eq!(st_rt, StatusCode::OK, "pa retention: {body_rt}");
+    let v_rt: Value = serde_json::from_str(&body_rt)?;
+    let cohorts = v_rt["cohorts"].as_array().ok_or("cohorts")?;
+    assert_eq!(cohorts.len(), 2, "dense 2 daily cohorts: {body_rt}");
+    assert_eq!(
+        cohorts[0]["start"],
+        json!(day0.format("%Y-%m-%d").to_string())
+    );
+    assert_eq!(cohorts[0]["people"], json!(1));
+    assert_eq!(
+        cohorts[0]["returning"],
+        json!([0, 1]),
+        "return_ev earlier than firstStart in period 0 must be ignored; day1 return counts: {body_rt}"
+    );
+    assert_eq!(
+        cohorts[1]["start"],
+        json!(day1.format("%Y-%m-%d").to_string())
+    );
+    assert_eq!(cohorts[1]["people"], json!(0));
+    assert_eq!(
+        cohorts[1]["returning"],
+        json!([0, null]),
+        "future period offset 1 for last cohort must be null: {body_rt}"
+    );
 
     Ok(())
 }
