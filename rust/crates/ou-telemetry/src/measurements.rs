@@ -830,7 +830,7 @@ async fn keep(
 }
 
 /// How long the server keeps monitors' metrics, which these are kept as long as.
-async fn retention_days(pool: &PgPool) -> i32 {
+pub async fn retention_days(pool: &PgPool) -> i32 {
     let days: Result<Option<Option<i32>>, sqlx::Error> = sqlx::query_scalar(
         r#"SELECT "monitorMetricRetentionInDays" FROM "GlobalConfig"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -854,7 +854,7 @@ const MAX_VALUE_LENGTH: usize = 512;
 /// (`MetricResourceAttributeUtil.getResourceAttributes`): the label "product:Checkout" is
 /// `oneuptime.label.product` with the value "Checkout", a bare one has the value "true", and
 /// two of one key are listed together.
-fn resource_attributes(
+pub fn resource_attributes(
     labels: &[String],
     custom_fields: Option<&Value>,
 ) -> BTreeMap<String, String> {

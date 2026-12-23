@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::PgService;
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 /// Which record type a measurement recomputation or built-in analytics metric event is for.
@@ -137,5 +138,54 @@ impl MeasurementAndAnalyticsSink for NoopMeasurementAndAnalyticsSink {
         _project_id: Uuid,
         _record_ids: &[Uuid],
     ) {
+    }
+}
+
+/// Callback invoked after an `IncidentStateTimeline`, `AlertStateTimeline`, or
+/// `ScheduledMaintenanceStateTimeline` row moves a record's current state (never its initial
+/// state) so followers of a public form request targeting that record receive state-change emails
+/// (`FormFollowUp.tellOfStateChangeInBackground`, `A4-T3-02`).
+#[async_trait]
+pub trait FormFollowUpStateChangeNotifier: Send + Sync + fmt::Debug {
+    /// Best-effort notification of form followers; implementations log and swallow errors.
+    async fn notify_state_change(
+        &self,
+        project_id: &str,
+        record_type: &str,
+        record_id: &str,
+        state_id: &str,
+    );
+}
+
+/// Late-bound relay holding [`FormFollowUpStateChangeNotifier`] so incident/alert/maintenance
+/// state-timeline hooks (registered during database boot) can invoke `ou-domain-platform`'s
+/// `notify_form_followers_of_state_change` once the platform domain state is constructed.
+#[derive(Debug, Clone, Default)]
+pub struct FormFollowUpStateChangeRelay(Arc<OnceLock<Arc<dyn FormFollowUpStateChangeNotifier>>>);
+
+impl FormFollowUpStateChangeRelay {
+    /// Creates an empty relay.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fills the relay with `notifier`; returns `false` if already filled.
+    pub fn fill(&self, notifier: Arc<dyn FormFollowUpStateChangeNotifier>) -> bool {
+        self.0.set(notifier).is_ok()
+    }
+
+    /// Invokes the registered notifier when filled, or no-ops otherwise.
+    pub async fn notify_state_change(
+        &self,
+        project_id: &str,
+        record_type: &str,
+        record_id: &str,
+        state_id: &str,
+    ) {
+        if let Some(notifier) = self.0.get() {
+            notifier
+                .notify_state_change(project_id, record_type, record_id, state_id)
+                .await;
+        }
     }
 }

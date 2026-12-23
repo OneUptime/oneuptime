@@ -38,8 +38,8 @@ use super::state_on_update::{
 use super::{
     columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_project_member,
     is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read, refuse,
-    request_network_site_rollups_for_event, table, IncidentAnalyticsMilestone, IncidentsHookDeps,
-    MeasuredRecordKind, MeasurementAndAnalyticsSink,
+    request_network_site_rollups_for_event, table, FormFollowUpStateChangeRelay,
+    IncidentAnalyticsMilestone, IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
@@ -194,6 +194,7 @@ pub(super) fn register(
                 feeds: deps.feeds(),
                 cache: deps.cache.clone(),
                 analytics: Arc::clone(&deps.measurement_and_analytics_sink),
+                form_follow_up_state_changes: deps.form_follow_up_state_changes.clone(),
             }),
         )?;
     }
@@ -222,6 +223,7 @@ pub(super) fn register(
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
             analytics: Arc::clone(&deps.measurement_and_analytics_sink),
+            form_follow_up_state_changes: deps.form_follow_up_state_changes.clone(),
         }),
     )?;
     Ok(())

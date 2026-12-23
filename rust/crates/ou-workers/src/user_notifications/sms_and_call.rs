@@ -22,8 +22,8 @@ use ou_notifications::sending_health::{
 };
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::voice_sms::{
-    build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
-    GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
+    build_call_and_sms_gateway_payload, AlternativeCallGather, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -1094,6 +1094,15 @@ impl ChannelDispatcher {
                         alt_cfg.call_id = Some(lid_str);
                     }
                 }
+                if alt_cfg.voice.is_none() {
+                    alt_cfg.voice = voice.map(str::to_owned);
+                }
+                if alt_cfg.locale.is_none() && !language.trim().is_empty() {
+                    alt_cfg.locale = Some(language.to_owned());
+                }
+                if alt_cfg.dtmf_gather.is_none() {
+                    alt_cfg.dtmf_gather = extract_dtmf_gather(steps);
+                }
                 self.alternative_dispatcher
                     .dispatch(&alt_cfg, to_number, plain_message, true)
                     .await
@@ -1153,6 +1162,15 @@ impl ChannelDispatcher {
                     if alt_cfg.kind == TelephonyProviderKind::SipVoiceGateway {
                         alt_cfg.call_id = Some(lid_str);
                     }
+                }
+                if alt_cfg.voice.is_none() {
+                    alt_cfg.voice = voice.map(str::to_owned);
+                }
+                if alt_cfg.locale.is_none() && !language.trim().is_empty() {
+                    alt_cfg.locale = Some(language.to_owned());
+                }
+                if alt_cfg.dtmf_gather.is_none() {
+                    alt_cfg.dtmf_gather = extract_dtmf_gather(steps);
                 }
                 self.alternative_dispatcher
                     .dispatch(&alt_cfg, to_number, plain_message, true)
@@ -1479,5 +1497,75 @@ impl ChannelDispatcher {
         .execute(&self.pool)
         .await?;
         Ok(id)
+    }
+}
+
+/// Extracts the first interactive keypad `<Gather>` step from a voice call script into
+/// [`AlternativeCallGather`] for non-Twilio voice providers (`A4-T3-16`).
+pub(super) fn extract_dtmf_gather(steps: &[TwimlStep]) -> Option<AlternativeCallGather> {
+    steps.iter().find_map(|step| match step {
+        TwimlStep::Gather {
+            action_url,
+            num_digits,
+            timeout_seconds,
+            intro_message,
+            no_input_message,
+        } if *num_digits > 0 => Some(AlternativeCallGather {
+            num_digits: *num_digits,
+            timeout_seconds: *timeout_seconds,
+            action_url: (!action_url.trim().is_empty()).then(|| action_url.clone()),
+            intro_message: (!intro_message.trim().is_empty()).then(|| intro_message.clone()),
+            no_input_message: no_input_message.clone(),
+        }),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+mod dtmf_gather_tests {
+    use super::*;
+
+    #[test]
+    fn extract_dtmf_gather_maps_gather_step_and_ignores_non_gather_or_zero_digits(
+    ) -> Result<(), &'static str> {
+        assert!(extract_dtmf_gather(&[TwimlStep::Say {
+            message: "Hello".into(),
+        }])
+        .is_none());
+
+        assert!(extract_dtmf_gather(&[TwimlStep::Gather {
+            action_url: "https://example.com/gather".into(),
+            num_digits: 0,
+            timeout_seconds: 10,
+            intro_message: "Press 1".into(),
+            no_input_message: None,
+        }])
+        .is_none());
+
+        let gather = extract_dtmf_gather(&[
+            TwimlStep::Say {
+                message: "Alert".into(),
+            },
+            TwimlStep::Gather {
+                action_url: "https://example.com/gather".into(),
+                num_digits: 1,
+                timeout_seconds: 15,
+                intro_message: "Press 1 to acknowledge".into(),
+                no_input_message: Some("Goodbye".into()),
+            },
+        ])
+        .ok_or("expected AlternativeCallGather")?;
+        assert_eq!(gather.num_digits, 1);
+        assert_eq!(gather.timeout_seconds, 15);
+        assert_eq!(
+            gather.action_url.as_deref(),
+            Some("https://example.com/gather")
+        );
+        assert_eq!(
+            gather.intro_message.as_deref(),
+            Some("Press 1 to acknowledge")
+        );
+        assert_eq!(gather.no_input_message.as_deref(), Some("Goodbye"));
+        Ok(())
     }
 }

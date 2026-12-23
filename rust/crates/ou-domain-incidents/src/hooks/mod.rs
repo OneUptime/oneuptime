@@ -33,8 +33,8 @@ pub(crate) mod user_overrides;
 mod video_calls;
 
 pub use analytics::{
-    IncidentAnalyticsMilestone, MeasuredRecordKind, MeasurementAndAnalyticsSink,
-    NoopMeasurementAndAnalyticsSink,
+    FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay, IncidentAnalyticsMilestone,
+    MeasuredRecordKind, MeasurementAndAnalyticsSink, NoopMeasurementAndAnalyticsSink,
 };
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub use episode_roles::{
@@ -180,6 +180,9 @@ pub struct IncidentsHookDeps {
     /// Live measurement recomputation & ClickHouse built-in analytics sink (`A4-T2-04`).
     /// Defaults to [`NoopMeasurementAndAnalyticsSink`].
     pub measurement_and_analytics_sink: Arc<dyn MeasurementAndAnalyticsSink>,
+    /// Relay notifying public form followers when an incident, alert, or scheduled maintenance
+    /// moves to a new current state (`FormFollowUp.tellOfStateChangeInBackground`, `A4-T3-02`).
+    pub form_follow_up_state_changes: FormFollowUpStateChangeRelay,
 }
 
 impl Default for IncidentsHookDeps {
@@ -219,6 +222,7 @@ impl IncidentsHookDeps {
             call_transcripts: CallTranscriptsRelay::default(),
             cache: None,
             measurement_and_analytics_sink: Arc::new(NoopMeasurementAndAnalyticsSink),
+            form_follow_up_state_changes: FormFollowUpStateChangeRelay::new(),
         }
     }
 
@@ -323,6 +327,17 @@ impl IncidentsHookDeps {
         sink: Arc<dyn MeasurementAndAnalyticsSink>,
     ) -> Self {
         self.measurement_and_analytics_sink = sink;
+        self
+    }
+
+    /// These deps, notifying public form followers of current state moves through `relay`
+    /// (`A4-T3-02`).
+    #[must_use]
+    pub fn with_form_follow_up_state_changes(
+        mut self,
+        relay: FormFollowUpStateChangeRelay,
+    ) -> Self {
+        self.form_follow_up_state_changes = relay;
         self
     }
 }

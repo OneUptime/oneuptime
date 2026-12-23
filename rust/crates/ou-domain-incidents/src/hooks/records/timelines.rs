@@ -13,6 +13,7 @@ pub(super) struct TimelineHooks {
     pub(super) feeds: RecordFeeds,
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
     pub(super) analytics: Arc<dyn MeasurementAndAnalyticsSink>,
+    pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
 }
 
 /// Carried from `on_before_update` to `on_update_success` on state timeline tables so
@@ -373,6 +374,24 @@ impl ModelHooks for TimelineHooks {
                 .start_video_calls_for_record(&ws_record_for_calls)
                 .await;
         }
+        // Notify followers of any public form request tied to this record when its current state
+        // moves — never on its initial state (`FormFollowUp.tellOfStateChangeInBackground`,
+        // `A4-T3-02`).
+        if is_current
+            && had_before
+            && !proj_id_str.is_empty()
+            && !rec_id_str.is_empty()
+            && !state_id_str.is_empty()
+        {
+            self.form_follow_up_state_changes
+                .notify_state_change(
+                    &proj_id_str,
+                    self.record.names().table,
+                    &rec_id_str,
+                    &state_id_str,
+                )
+                .await;
+        }
         // When `!had_before` no neighbour row was updated, so emit the initial measurement &
         // analytics refresh here; when `had_before` is true, the neighbour update triggers
         // `on_update_success` which emits the refresh once (matching Node `if (!movedANeighbour)`).
@@ -542,6 +561,7 @@ pub(super) struct ScheduledMaintenanceStateTimelineHooks {
     pub(super) feeds: RecordFeeds,
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
     pub(super) analytics: Arc<dyn MeasurementAndAnalyticsSink>,
+    pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
 }
 
 #[async_trait]
@@ -786,6 +806,18 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             members_moved: 0,
         };
         self.feeds.tell_state_changed(ctx.service, change).await;
+        // Notify followers of any public form request tied to this scheduled maintenance when its
+        // current state moves — never on its initial state (`A4-T3-02`).
+        if is_current
+            && had_before
+            && !project_id.is_empty()
+            && !maint_id.is_empty()
+            && !state_id.is_empty()
+        {
+            self.form_follow_up_state_changes
+                .notify_state_change(&project_id, "ScheduledMaintenance", &maint_id, &state_id)
+                .await;
+        }
         if !had_before {
             if let (Ok(proj_uuid), Ok(ev_uuid)) =
                 (Uuid::parse_str(&project_id), Uuid::parse_str(&maint_id))

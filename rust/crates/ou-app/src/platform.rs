@@ -16,15 +16,20 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
+use ou_domain_incidents::hooks::FormFollowUpStateChangeNotifier;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
 use ou_domain_platform::status_page_subscribers::{LiveSubscriberNotifier, NewSubscriberMessages};
+use ou_domain_platform::status_pages_forms::{
+    notify_form_followers_of_state_change, FormFollowUpStateChangeInput,
+};
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
@@ -111,6 +116,11 @@ where
     let workspace_cache = Arc::clone(&cache);
     // A connection's test asks its product, the worker queue and ClickHouse from here, and a run
     // it queues is one a worker carries out: both with what the workers' own runs have.
+    let enterprise_features = crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(env),
+        context.database.licensing(),
+    );
     let mut stores = ExecutorDeps::new(
         context.datastores.postgres.clone(),
         context.database.service(),
@@ -119,11 +129,7 @@ where
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(env.clone())
     .with_billing_enabled(crate::billing_enabled(env))
-    .with_enterprise_features(crate::licensing::server_features(
-        context.edition.is_enterprise(),
-        crate::billing_enabled(env),
-        context.database.licensing(),
-    ))
+    .with_enterprise_features(Arc::clone(&enterprise_features))
     .with_trial_gate(context.database.trial_gate());
     if let Some(valkey) = &context.datastores.cache {
         stores = stores.with_valkey(Arc::clone(valkey));
@@ -157,6 +163,7 @@ where
         context.database.emitters(),
         env,
     )
+    .with_enterprise_features(enterprise_features)
     .with_live_subscriber_notifier(live_notifier)
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service())
@@ -210,5 +217,46 @@ where
         .database
         .status_page_subscriber_messages()
         .fill(Arc::new(NewSubscriberMessages::new(Arc::clone(&state))));
+    context
+        .database
+        .form_follow_up_state_changes()
+        .fill(Arc::new(PlatformFormFollowUpStateChangeNotifier(
+            Arc::clone(&state),
+        )));
     (build_api_router(state, PlatformAuth::new(auth)), wiring)
+}
+
+#[derive(Debug)]
+struct PlatformFormFollowUpStateChangeNotifier(Arc<PlatformDomainState>);
+
+#[async_trait]
+impl FormFollowUpStateChangeNotifier for PlatformFormFollowUpStateChangeNotifier {
+    async fn notify_state_change(
+        &self,
+        project_id: &str,
+        record_type: &str,
+        record_id: &str,
+        state_id: &str,
+    ) {
+        if let Err(err) = notify_form_followers_of_state_change(
+            &self.0,
+            FormFollowUpStateChangeInput {
+                project_id: project_id.to_owned(),
+                record_type: record_type.to_owned(),
+                record_id: record_id.to_owned(),
+                state_id: state_id.to_owned(),
+            },
+        )
+        .await
+        {
+            tracing::warn!(
+                project_id,
+                record_type,
+                record_id,
+                state_id,
+                error = %err,
+                "Failed to notify public form followers of state change"
+            );
+        }
+    }
 }
