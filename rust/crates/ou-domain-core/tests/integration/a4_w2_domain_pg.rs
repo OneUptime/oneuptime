@@ -30,10 +30,12 @@ use ou_domain_core::{
 };
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_telemetry::correlation::{entity_key, EntityType};
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -1479,6 +1481,673 @@ async fn a4_t6_12_github_webhook_fetches_api_repos_and_sets_production_review_an
         prod_review,
         Some(true),
         "New imported CodeRepository must default isProductionReviewEnabled to true"
+    );
+
+    Ok(())
+}
+
+async fn post_os_action(
+    app: &Router,
+    uri: &str,
+    token: &str,
+    project_id: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header(HEADER_PROJECT_ID, project_id)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, val))
+}
+
+#[tokio::test]
+async fn a4_t8_11_openstack_summary_reach_of_instance_left_out_labels_and_check_monitors(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = Arc::new(production_composed_service(&pool, cache)?);
+    let (project_id, owner_id) = seed_project_and_user(&pool, &svc).await?;
+    let pid = Uuid::parse_str(&project_id)?;
+
+    let cloud_id = Uuid::new_v4();
+    let cloud_b_id = Uuid::new_v4();
+    for (cid, name, slug) in [
+        (cloud_id, "ProdCloud", format!("prod-{}", cloud_id.simple())),
+        (
+            cloud_b_id,
+            "OtherCloud",
+            format!("other-{}", cloud_b_id.simple()),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "OpenStackCloud" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(cid)
+        .bind(pid)
+        .bind(name)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+    }
+
+    // 1. Seed APIs (closed vs vouched vs core), PlacementProviders & BareMetalNode for inventory-summary,
+    //    plus Instances with labels for project-overview & reach-of-instance.
+    let inst_uuid = Uuid::new_v4().to_string();
+    let shared_inst_uuid = Uuid::new_v4().to_string();
+    let resources: Vec<(
+        Uuid,
+        &str,
+        String,
+        &str,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        Value,
+    )> = vec![
+        (
+            cloud_id,
+            "Api",
+            "api-compute".into(),
+            "compute",
+            Some("RegionOne"),
+            None,
+            Some("down"),
+            json!({}),
+        ),
+        (
+            cloud_id,
+            "Api",
+            "api-identity".into(),
+            "identity",
+            Some("RegionOne"),
+            None,
+            Some("up"),
+            json!({}),
+        ),
+        (
+            cloud_id,
+            "Api",
+            "api-dns".into(),
+            "dns",
+            Some("RegionOne"),
+            None,
+            Some("down"),
+            json!({}),
+        ),
+        (
+            cloud_id,
+            "Api",
+            "api-gnocchi".into(),
+            "gnocchi",
+            Some("RegionOne"),
+            None,
+            Some("down"),
+            json!({ "vouchedAt": "2026-01-01T00:00:00Z" }),
+        ),
+        (
+            cloud_id,
+            "Api",
+            "api-swift".into(),
+            "object-store",
+            Some("RegionOne"),
+            None,
+            Some("down"),
+            json!({}),
+        ),
+        (
+            cloud_id,
+            "PlacementProvider",
+            "pp-1".into(),
+            "bm-listed",
+            Some("RegionOne"),
+            None,
+            Some("up"),
+            json!({}),
+        ),
+        (
+            cloud_id,
+            "PlacementProvider",
+            "pp-2".into(),
+            "bm-unlisted",
+            Some("RegionOne"),
+            None,
+            Some("up"),
+            json!({}),
+        ),
+        (
+            cloud_id,
+            "BareMetalNode",
+            "bm-listed".into(),
+            "ironic-1",
+            Some("RegionOne"),
+            None,
+            Some("active"),
+            json!({}),
+        ),
+        (
+            cloud_id,
+            "Instance",
+            inst_uuid.clone(),
+            "app-node-1",
+            Some("RegionOne"),
+            Some("os-proj-alpha"),
+            Some("ACTIVE"),
+            json!({ "labels": { "env": "prod", "tier": "web" } }),
+        ),
+        (
+            cloud_id,
+            "Instance",
+            shared_inst_uuid.clone(),
+            "app-node-2",
+            Some("RegionOne"),
+            Some("os-proj-alpha"),
+            Some("ACTIVE"),
+            json!({ "labels": { "env": "prod", "tier": "db" } }),
+        ),
+        // Same instance UUID in another active cloud -> K8s node on it must be excluded from cloud_id reach!
+        (
+            cloud_b_id,
+            "Instance",
+            shared_inst_uuid.clone(),
+            "dup-node",
+            Some("RegionOne"),
+            Some("os-proj-other"),
+            Some("ACTIVE"),
+            json!({}),
+        ),
+    ];
+    for (cid, kind, ext_id, name, reg, os_proj, status, facts) in resources {
+        sqlx::query(
+            r#"INSERT INTO "OpenStackResource"
+               ("_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                "regionName", "openStackProjectId", "status", "facts", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(cid)
+        .bind(kind)
+        .bind(ext_id)
+        .bind(name)
+        .bind(reg)
+        .bind(os_proj)
+        .bind(status)
+        .bind(facts)
+        .execute(&pool)
+        .await?;
+    }
+
+    // 2. Seed guest Host, KubernetesCluster + Node, Services, and InventoryItemRelationships for reach-of-instance.
+    let guest_host_id = Uuid::new_v4();
+    let cluster_id = Uuid::new_v4();
+    let svc_host_id = Uuid::new_v4();
+    let svc_k8s_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "hostId", "openStackCloudId")
+           VALUES ($1, 1, $2, 'guest-host-1', $3, 'guest-host-1', $4, $5)"#,
+    )
+    .bind(guest_host_id)
+    .bind(pid)
+    .bind(format!("gh-{}", guest_host_id.simple()))
+    .bind(&inst_uuid)
+    .bind(cloud_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
+           VALUES ($1, 1, $2, 'k8s-prod', $3, 'k8s-prod')"#,
+    )
+    .bind(cluster_id)
+    .bind(pid)
+    .bind(format!("k8s-{}", cluster_id.simple()))
+    .execute(&pool)
+    .await?;
+    for (node_name, provider_uuid) in [
+        ("node-1", inst_uuid.as_str()),
+        ("node-dup", shared_inst_uuid.as_str()),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "KubernetesResource"
+               ("_id", "version", "projectId", "kubernetesClusterId", "kind", "name", "uid", "spec", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, 'Node', $4, $5, $6, NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(cluster_id)
+        .bind(node_name)
+        .bind(format!("uid-{node_name}"))
+        .bind(json!({ "providerID": format!("openstack:///{provider_uuid}") }))
+        .execute(&pool)
+        .await?;
+    }
+    for (sid, sname) in [
+        (svc_host_id, "payments-api"),
+        (svc_k8s_id, "checkout-worker"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(sid)
+        .bind(pid)
+        .bind(sname)
+        .bind(format!("s-{}", sid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let host_ekey = entity_key(
+        &project_id,
+        EntityType::Host,
+        &BTreeMap::from([("host.name".to_string(), "guest-host-1".to_string())]),
+    );
+    let node_ekey = entity_key(
+        &project_id,
+        EntityType::KubernetesNode,
+        &BTreeMap::from([
+            ("k8s.cluster.name".to_string(), "k8s-prod".to_string()),
+            ("k8s.node.name".to_string(), "node-1".to_string()),
+        ]),
+    );
+    let pod_ekey = entity_key(
+        &project_id,
+        EntityType::KubernetesPod,
+        &BTreeMap::from([("k8s.pod.name".to_string(), "checkout-pod-0".to_string())]),
+    );
+    let svc_host_ekey = entity_key(
+        &project_id,
+        EntityType::Service,
+        &BTreeMap::from([("service.name".to_string(), "payments-api".to_string())]),
+    );
+    let svc_k8s_ekey = entity_key(
+        &project_id,
+        EntityType::Service,
+        &BTreeMap::from([("service.name".to_string(), "checkout-worker".to_string())]),
+    );
+    for (etype, ekey, dname, attrs) in [
+        (
+            "service",
+            &svc_host_ekey,
+            "payments-api",
+            json!({ "service.name": "payments-api" }),
+        ),
+        (
+            "service",
+            &svc_k8s_ekey,
+            "checkout-worker",
+            json!({ "service.name": "checkout-worker" }),
+        ),
+        (
+            "k8s.pod",
+            &pod_ekey,
+            "checkout-pod-0",
+            json!({ "k8s.pod.name": "checkout-pod-0" }),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "InventoryItem"
+               ("_id", "version", "projectId", "entityType", "entityKey", "displayName", "identifyingAttributes", "source")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'discovered')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(etype)
+        .bind(ekey)
+        .bind(dname)
+        .bind(attrs)
+        .execute(&pool)
+        .await?;
+    }
+    for (from_k, to_k, rel_type) in [
+        (&svc_host_ekey, &host_ekey, "hosted-on"),
+        (&pod_ekey, &node_ekey, "runs-on"),
+        (&svc_k8s_ekey, &pod_ekey, "runs-on"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "InventoryItemRelationship"
+               ("_id", "version", "projectId", "fromEntityKey", "toEntityKey", "relationshipType", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, $4, $5, NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(from_k)
+        .bind(to_k)
+        .bind(rel_type)
+        .execute(&pool)
+        .await?;
+    }
+
+    // 3. Seed 1,004 healthy + 1 down nova-compute + 1 redundant nova-scheduler for leftOut overflow.
+    sqlx::query(
+        r#"INSERT INTO "OpenStackResource"
+           ("_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+            "regionName", "status", "adminState", "facts", "lastSeenAt")
+           SELECT gen_random_uuid(), 1, $1, $2, 'Service', 'svc-up-' || g::text, 'nova-compute',
+                  'RegionOne', 'up', 'enabled', '{"family":"compute"}'::jsonb, NOW()
+           FROM generate_series(1, 1004) AS g"#,
+    )
+    .bind(pid)
+    .bind(cloud_id)
+    .execute(&pool)
+    .await?;
+    for (ext, name, st) in [
+        ("svc-down-1", "nova-compute", "down"),
+        ("svc-sched-1", "nova-scheduler", "up"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "OpenStackResource"
+               ("_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+                "regionName", "status", "adminState", "facts", "lastSeenAt")
+               VALUES ($1, 1, $2, $3, 'Service', $4, $5, 'RegionOne', $6, 'enabled', '{"family":"compute"}'::jsonb, NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(cloud_id)
+        .bind(ext)
+        .bind(name)
+        .bind(st)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Set up owner + restricted viewer (can read OpenStack + Host, CANNOT read Service or K8sCluster!).
+    let resolver = Arc::new(InMemoryAuthResolver::new("a4-t8-11-jwt"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let viewer_id = Uuid::new_v4().to_string();
+    resolver.set_user_global_permissions(
+        owner_id.clone(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.clone()],
+            global_permissions: vec!["CurrentUser".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        owner_id.clone(),
+        project_id.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    resolver.set_user_global_permissions(
+        viewer_id.clone(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.clone()],
+            global_permissions: vec!["CurrentUser".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        viewer_id.clone(),
+        project_id.clone(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadOpenStackCloud"),
+                UserPermission::allow("ReadOpenStackResource"),
+                UserPermission::allow("ReadHost"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let owner_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id,
+        is_master_admin: false,
+        session_id: None,
+        exp: Some(chrono::Utc::now().timestamp() + 3600),
+    })?;
+    let viewer_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: viewer_id,
+        is_master_admin: false,
+        session_id: None,
+        exp: Some(chrono::Utc::now().timestamp() + 3600),
+    })?;
+
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        Arc::new(PgCoreStore::new(pool.clone())),
+    );
+    state.records = Some(Arc::clone(&svc));
+    let app = build_router(Arc::new(state));
+
+    // Assert 1: inventory-summary closedServices + bareMetalProviderCount + bareMetalProvidersNotListedCount.
+    let (st, sum) = post_os_action(
+        &app,
+        &format!("/api/openstack-resource/inventory-summary/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{sum}");
+    assert_eq!(sum["closedServices"], json!(["dns", "object-store"]));
+    assert_eq!(sum["bareMetalProviderCount"], json!(2));
+    assert_eq!(sum["bareMetalProvidersNotListedCount"], json!(1));
+    assert_eq!(sum["bareMetalNodeCount"], json!(1));
+
+    // Assert 2: reach-of-instance full links for owner + viewer RBAC filtering + cross-cloud exclusion.
+    let (st, owner_reach) = post_os_action(
+        &app,
+        &format!("/api/openstack-resource/reach-of-instance/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({ "instanceId": inst_uuid }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{owner_reach}");
+    assert_eq!(owner_reach["hostCount"], json!(1));
+    assert_eq!(
+        owner_reach["hosts"][0]["id"],
+        json!(guest_host_id.to_string())
+    );
+    assert_eq!(owner_reach["kubernetesNodeCount"], json!(1));
+    assert_eq!(
+        owner_reach["kubernetesNodes"][0]["nodeName"],
+        json!("node-1")
+    );
+    assert_eq!(
+        owner_reach["kubernetesClusters"][0]["id"],
+        json!(cluster_id.to_string())
+    );
+    assert_eq!(owner_reach["serviceCount"], json!(2));
+
+    let (st, viewer_reach) = post_os_action(
+        &app,
+        &format!("/api/openstack-resource/reach-of-instance/{cloud_id}"),
+        &viewer_jwt,
+        &project_id,
+        json!({ "instanceId": inst_uuid }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{viewer_reach}");
+    assert_eq!(viewer_reach["hostCount"], json!(1));
+    assert_eq!(viewer_reach["kubernetesNodeCount"], json!(0));
+    assert_eq!(viewer_reach["kubernetesClusters"], json!([]));
+    assert_eq!(viewer_reach["serviceCount"], json!(0));
+    assert_eq!(viewer_reach["services"], json!([]));
+
+    // Cross-cloud ambiguous instance -> K8s node excluded.
+    let (st, dup_reach) = post_os_action(
+        &app,
+        &format!("/api/openstack-resource/reach-of-instance/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({ "instanceId": shared_inst_uuid }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{dup_reach}");
+    assert_eq!(dup_reach["kubernetesNodeCount"], json!(0));
+
+    // Assert 3: project-overview labels SQL aggregate.
+    let (st, po) = post_os_action(
+        &app,
+        &format!("/api/openstack-resource/project-overview/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({ "projectId": "os-proj-alpha" }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{po}");
+    assert_eq!(
+        po["labels"],
+        json!([
+            { "key": "env", "value": "prod", "instanceCount": 2 },
+            { "key": "tier", "value": "db", "instanceCount": 1 },
+            { "key": "tier", "value": "web", "instanceCount": 1 },
+        ])
+    );
+
+    // Assert 4: leftOut on services & needs-attention with exact OpenStackRowsLeftOut shape.
+    let (st, svcs_res) = post_os_action(
+        &app,
+        &format!("/api/openstack-resource/services/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{svcs_res}");
+    assert_eq!(svcs_res["workers"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        svcs_res["leftOut"],
+        json!([{
+            "kind": "Service",
+            "regionName": "RegionOne",
+            "name": "nova-compute",
+            "family": "compute",
+            "state": "up",
+            "count": 1004,
+        }])
+    );
+
+    let (st, att_res) = post_os_action(
+        &app,
+        &format!("/api/openstack-resource/needs-attention/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{att_res}");
+    assert_eq!(att_res["totalsByKind"]["Service"], json!(1006));
+    assert_eq!(att_res["leftOut"], svcs_res["leftOut"]);
+
+    // Assert 5: status-page-plan checkMonitors off -> empty; on -> populated & reuses existing check monitor!
+    let (st, plan_off) = post_os_action(
+        &app,
+        &format!("/api/openstack-project-notice/status-page-plan/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{plan_off}");
+    let rows_off = plan_off["plan"]["groups"][0]["rows"]
+        .as_array()
+        .ok_or("missing groups[0].rows")?;
+    assert!(rows_off.iter().all(|r| r["checkMonitors"] == json!([])));
+
+    // Enable API + Lifecycle checks and seed an existing boot check monitor!
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloudCheck"
+           ("_id", "version", "projectId", "openStackCloudId", "isApiCheckEnabled", "isLifecycleCheckEnabled")
+           VALUES ($1, 1, $2, $3, true, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(pid)
+    .bind(cloud_id)
+    .execute(&pool)
+    .await?;
+    let mon_status = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ($1, 1, $2, 'Online', 'online', '#00ff00', 1)"#,
+    )
+    .bind(mon_status)
+    .bind(pid)
+    .execute(&pool)
+    .await?;
+    let boot_mon_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES ($1, 1, $2, 'ProdCloud - Instance Boot Failing (RegionOne)', $3, 'OpenStack', $4, $5)"#,
+    )
+    .bind(boot_mon_id)
+    .bind(pid)
+    .bind(format!("os-boot-{}", boot_mon_id.simple()))
+    .bind(mon_status)
+    .bind(json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "openstackMonitor": {
+                        "cloudIdentifier": "ProdCloud",
+                        "resourceFilters": { "regionName": "RegionOne" },
+                        "metricQueries": [{
+                            "metricName": "openstack_check_lifecycle_phase_success",
+                            "attributes": { "phase": "boot" }
+                        }]
+                    }
+                }
+            }]
+        }
+    }))
+    .execute(&pool)
+    .await?;
+
+    let (st, plan_on) = post_os_action(
+        &app,
+        &format!("/api/openstack-project-notice/status-page-plan/{cloud_id}"),
+        &owner_jwt,
+        &project_id,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{plan_on}");
+    let rows_on = plan_on["plan"]["groups"][0]["rows"]
+        .as_array()
+        .ok_or("missing groups[0].rows")?;
+    let compute_row = rows_on
+        .iter()
+        .find(|r| r["service"] == "Compute")
+        .ok_or("missing Compute row")?;
+    assert_eq!(
+        compute_row["checkMonitors"],
+        json!([{
+            "templateId": "openstack-instance-boot-failing",
+            "name": "ProdCloud - Instance Boot Failing (RegionOne)",
+            "regionName": "RegionOne",
+            "existingMonitorId": boot_mon_id.to_string(),
+        }])
+    );
+    let identity_row = rows_on
+        .iter()
+        .find(|r| r["service"] == "Identity")
+        .ok_or("missing Identity row")?;
+    assert_eq!(
+        identity_row["checkMonitors"],
+        json!([{
+            "templateId": "openstack-token-issue-failing",
+            "name": "ProdCloud - Token Issue Failing (RegionOne)",
+            "regionName": "RegionOne",
+            "existingMonitorId": null,
+        }])
     );
 
     Ok(())

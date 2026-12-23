@@ -331,6 +331,10 @@ pub(super) async fn handle_openstack_cloud_action(
                 "regions": [],
                 "availabilityZones": [],
                 "hypervisorSummary": { "total": 0, "up": 0, "down": 0 },
+                "bareMetalProviderCount": 0,
+                "bareMetalProvidersNotListedCount": 0,
+                "services": [],
+                "closedServices": [],
                 "vcpuCapacity": 0,
                 "vcpuAllocated": 0,
                 "memoryCapacityBytes": 0,
@@ -417,21 +421,81 @@ pub(super) async fn handle_openstack_cloud_action(
     }
 }
 
+/// Optional OpenStack services whose exporter reports `status = 'down'` when the configured
+/// credential lacks admin permission (`OPENSTACK_OPTIONAL_SERVICES` with `readsDownWhenRefused`).
+const OPENSTACK_SERVICES_READ_DOWN_WHEN_REFUSED: [&str; 4] =
+    ["dns", "gnocchi", "object-store", "database"];
+
+/// Maximum rows returned for a whole-kind read before summarizing overflow into `leftOut`
+/// (`OPENSTACK_WHOLE_KIND_ROWS` in `OpenStackResourceService.ts`).
+const OPENSTACK_WHOLE_KIND_ROWS: i64 = 1_000;
+
+/// Allocation warning threshold (`OPENSTACK_ALLOCATION_WARNING_PERCENT` in
+/// `OpenStackHealthRules.ts`).
+const OPENSTACK_ALLOCATION_WARNING_PERCENT: i64 = 90;
+
+/// Maximum attention rows returned per non-whole kind (`ATTENTION_ROWS_PER_KIND`).
+const ATTENTION_ROWS_PER_KIND: usize = 100;
+
+/// Redundant worker binaries always included when summarizing overflowed `Service` rows
+/// (`OPENSTACK_REDUNDANT_WORKERS` in `OpenStackHealthRules.ts`).
+const OPENSTACK_REDUNDANT_WORKERS: [&str; 3] =
+    ["nova-scheduler", "nova-conductor", "ironic-conductor"];
+
+fn escape_ilike(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_openstack_api_closed_to_credential(
+    name: Option<&str>,
+    status: &str,
+    facts: Option<&Value>,
+) -> bool {
+    let Some(svc_name) = name else {
+        return false;
+    };
+    if !status.eq_ignore_ascii_case("down") {
+        return false;
+    }
+    if !OPENSTACK_SERVICES_READ_DOWN_WHEN_REFUSED.contains(&svc_name) {
+        return false;
+    }
+    let has_vouched_at = facts
+        .and_then(|f| f.get("vouchedAt"))
+        .is_some_and(|v| match v {
+            Value::Null => false,
+            Value::String(s) => !s.is_empty(),
+            Value::Bool(b) => *b,
+            _ => true,
+        });
+    !has_vouched_at
+}
+
 pub(super) async fn openstack_cloud_inventory_summary(
     ctx: &OpenStackCloudActionCtx<'_>,
 ) -> Result<Json<Value>, DomainError> {
     let pool = ctx.pool;
+    let pid = ctx.pid;
     let cid = ctx.cid;
     let region_filter = ctx.region_filter;
     let rows = sqlx::query(
-        r#"SELECT "kind", "regionName", "availabilityZone", "status", "name",
+        r#"SELECT "kind", "regionName", "availabilityZone", "status", "name", "facts",
                   "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
                   "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes"
            FROM "OpenStackResource"
-           WHERE "openStackCloudId" = $1
+           WHERE "projectId" = $1
+             AND "openStackCloudId" = $2
              AND "deletedAt" IS NULL
-             AND ($2::text IS NULL OR "regionName" = $2)"#,
+             AND ($3::text IS NULL OR "regionName" = $3 OR "regionName" IS NULL)"#,
     )
+    .bind(pid)
     .bind(cid)
     .bind(region_filter)
     .fetch_all(pool)
@@ -442,6 +506,7 @@ pub(super) async fn openstack_cloud_inventory_summary(
     let mut zones: BTreeSet<String> = BTreeSet::new();
     let mut counts_by_kind: BTreeMap<String, i64> = BTreeMap::new();
     let mut services: BTreeSet<String> = BTreeSet::new();
+    let mut closed_services: BTreeSet<String> = BTreeSet::new();
     let mut active_instances = 0i64;
     let mut down_services = 0i64;
     let mut vcpu_cap = 0i64;
@@ -478,17 +543,22 @@ pub(super) async fn openstack_cloud_inventory_summary(
                     active_instances += 1;
                 }
             }
-            "Service" | "Api" => {
-                if let Some(n) = r
+            "Api" => {
+                let name = r
                     .try_get::<Option<String>, _>("name")
                     .unwrap_or(None)
-                    .filter(|s| !s.is_empty())
-                {
-                    services.insert(n);
+                    .filter(|s| !s.is_empty());
+                let facts: Option<Value> = r.try_get("facts").unwrap_or(None);
+                if let Some(ref n) = name {
+                    services.insert(n.clone());
+                    if is_openstack_api_closed_to_credential(Some(n.as_str()), &st, facts.as_ref())
+                    {
+                        closed_services.insert(n.clone());
+                    }
                 }
-                if kind == "Service"
-                    && (st.eq_ignore_ascii_case("down") || st.eq_ignore_ascii_case("error"))
-                {
+            }
+            "Service" => {
+                if st.eq_ignore_ascii_case("down") || st.eq_ignore_ascii_case("error") {
                     down_services += 1;
                 }
             }
@@ -528,6 +598,38 @@ pub(super) async fn openstack_cloud_inventory_summary(
     let k = |name: &str| counts_by_kind.get(name).copied().unwrap_or(0);
     let region_count = (regions.len() as i64).max(k("Region"));
     let az_count = (zones.len() as i64).max(k("AvailabilityZone"));
+    let bare_metal_provider_count = k("PlacementProvider");
+    let bare_metal_providers_not_listed_count: i64 = if bare_metal_provider_count > 0 {
+        sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint
+               FROM "OpenStackResource" AS provider
+               WHERE provider."projectId" = $1
+                 AND provider."openStackCloudId" = $2
+                 AND provider."kind" = 'PlacementProvider'
+                 AND provider."deletedAt" IS NULL
+                 AND ($3::text IS NULL OR provider."regionName" = $3 OR provider."regionName" IS NULL)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM "OpenStackResource" AS node
+                   WHERE node."projectId" = $1
+                     AND node."openStackCloudId" = $2
+                     AND node."kind" = 'BareMetalNode'
+                     AND node."externalId" = provider."name"
+                     AND node."deletedAt" IS NULL
+                 )"#,
+        )
+        .bind(pid)
+        .bind(cid)
+        .bind(region_filter)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!(
+                "OpenStack bare metal provider summary failed: {e}"
+            ))
+        })?
+    } else {
+        0
+    };
 
     Ok(Json(json!({
         "regionCount": region_count,
@@ -549,6 +651,8 @@ pub(super) async fn openstack_cloud_inventory_summary(
         "storageCapacityBytes": storage_cap,
         "storageUsedBytes": storage_used,
         "bareMetalNodeCount": k("BareMetalNode"),
+        "bareMetalProviderCount": bare_metal_provider_count,
+        "bareMetalProvidersNotListedCount": bare_metal_providers_not_listed_count,
         "containerClusterCount": k("ContainerCluster"),
         "stackCount": k("Stack"),
         "loadBalancerCount": k("LoadBalancer"),
@@ -557,7 +661,7 @@ pub(super) async fn openstack_cloud_inventory_summary(
         "dnsZoneCount": k("DnsZone"),
         "objectContainerCount": k("ObjectContainer"),
         "services": services.into_iter().collect::<Vec<_>>(),
-        "closedServices": [],
+        "closedServices": closed_services.into_iter().collect::<Vec<_>>(),
         "countsByKind": counts_by_kind,
     })))
 }
@@ -681,24 +785,287 @@ pub(super) async fn openstack_cloud_bare_metal_failed_nodes(
     Ok(Json(json!({ "rows": items, "isTruncated": is_truncated })))
 }
 
-pub(super) async fn openstack_cloud_needs_attention(
-    ctx: &OpenStackCloudActionCtx<'_>,
-) -> Result<Json<Value>, DomainError> {
-    let pool = ctx.pool;
-    let cid = ctx.cid;
-    let region_filter = ctx.region_filter;
-    let rows = sqlx::query(
+/// Port of Node `OpenStackResourceService.readWholeKind`: returns all rows of `kind` up to
+/// `whole_kind_limit`, or past that returns the worth-reading rows (`down`/`disabled`, past
+/// allocation warning threshold for `Hypervisor`, redundant workers for `Service`, plus `search`)
+/// together with `OpenStackRowsLeftOut` summary groups for everything omitted.
+pub(super) async fn read_whole_kind(
+    pool: &PgPool,
+    pid: Uuid,
+    cid: Uuid,
+    kind: &str,
+    region_filter: Option<&str>,
+    search: Option<&str>,
+    whole_kind_limit: i64,
+) -> Result<(Vec<Value>, Vec<Value>), DomainError> {
+    let all_rows = sqlx::query(
         r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
                   "hypervisorName", "openStackProjectId", "status", "adminState",
                   "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
                   "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
                   "instanceCount", "facts", "lastSeenAt"
            FROM "OpenStackResource"
-           WHERE "openStackCloudId" = $1
+           WHERE "projectId" = $1
+             AND "openStackCloudId" = $2
+             AND "kind" = $3
              AND "deletedAt" IS NULL
-             AND ($2::text IS NULL OR "regionName" = $2)
+             AND ($4::text IS NULL OR "regionName" = $4)
+           ORDER BY "name" ASC NULLS LAST, "externalId" ASC
+           LIMIT $5"#,
+    )
+    .bind(pid)
+    .bind(cid)
+    .bind(kind)
+    .bind(region_filter)
+    .bind(whole_kind_limit.saturating_add(1))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        DomainError::ServiceUnavailable(format!("OpenStack whole-kind query failed: {e}"))
+    })?;
+
+    let is_host = kind == "Hypervisor";
+    let is_service = kind == "Service";
+    if (all_rows.len() as i64) <= whole_kind_limit || (!is_host && !is_service) {
+        let rows = all_rows.iter().map(openstack_resource_row_json).collect();
+        return Ok((rows, Vec::new()));
+    }
+
+    let search_pattern = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{}%", escape_ilike(s)));
+
+    let selected_rows = if is_host {
+        sqlx::query(
+            r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                      "hypervisorName", "openStackProjectId", "status", "adminState",
+                      "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                      "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                      "instanceCount", "facts", "lastSeenAt"
+               FROM "OpenStackResource"
+               WHERE "projectId" = $1
+                 AND "openStackCloudId" = $2
+                 AND "kind" = 'Hypervisor'
+                 AND "deletedAt" IS NULL
+                 AND ($3::text IS NULL OR "regionName" = $3)
+                 AND (
+                   COALESCE("status", '') = 'down'
+                   OR COALESCE("adminState", '') IN ('disabled', 'down')
+                   OR ("vcpuAllocated"::bigint * 100 > "vcpuCapacity"::bigint * $4)
+                   OR ("memoryAllocatedBytes" * 100 > "memoryCapacityBytes" * $4)
+                   OR ("diskAllocatedBytes" * 100 > "diskCapacityBytes" * $4)
+                   OR ($5::text IS NOT NULL AND ("name" ILIKE $5 OR "facts"->>'host' ILIKE $5))
+                 )
+               ORDER BY CASE WHEN "status" = 'down' THEN 0 ELSE 1 END, "name" ASC NULLS LAST
+               LIMIT $6"#,
+        )
+        .bind(pid)
+        .bind(cid)
+        .bind(region_filter)
+        .bind(OPENSTACK_ALLOCATION_WARNING_PERCENT)
+        .bind(&search_pattern)
+        .bind(whole_kind_limit)
+        .fetch_all(pool)
+        .await
+    } else {
+        let redundant: Vec<&str> = OPENSTACK_REDUNDANT_WORKERS.to_vec();
+        sqlx::query(
+            r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                      "hypervisorName", "openStackProjectId", "status", "adminState",
+                      "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                      "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                      "instanceCount", "facts", "lastSeenAt"
+               FROM "OpenStackResource"
+               WHERE "projectId" = $1
+                 AND "openStackCloudId" = $2
+                 AND "kind" = 'Service'
+                 AND "deletedAt" IS NULL
+                 AND ($3::text IS NULL OR "regionName" = $3)
+                 AND (
+                   COALESCE("status", '') = 'down'
+                   OR COALESCE("adminState", '') IN ('disabled', 'down')
+                   OR "name" = ANY($4::text[])
+                   OR ($5::text IS NOT NULL AND ("name" ILIKE $5 OR "facts"->>'host' ILIKE $5))
+                 )
+               ORDER BY CASE WHEN "status" = 'down' THEN 0 ELSE 1 END, "name" ASC NULLS LAST
+               LIMIT $6"#,
+        )
+        .bind(pid)
+        .bind(cid)
+        .bind(region_filter)
+        .bind(&redundant)
+        .bind(&search_pattern)
+        .bind(whole_kind_limit)
+        .fetch_all(pool)
+        .await
+    }
+    .map_err(|e| {
+        DomainError::ServiceUnavailable(format!("OpenStack whole-kind filtered query failed: {e}"))
+    })?;
+
+    let counted_sql = if is_host {
+        r#"SELECT "regionName", NULL::text AS "name", NULL::text AS "family",
+                  CASE
+                    WHEN COALESCE("adminState", '') IN ('disabled', 'down') THEN 'disabled'
+                    WHEN "status" = 'down' THEN 'down'
+                    ELSE 'up'
+                  END AS "state",
+                  COUNT(*)::bigint AS "count"
+           FROM "OpenStackResource"
+           WHERE "projectId" = $1
+             AND "openStackCloudId" = $2
+             AND "kind" = 'Hypervisor'
+             AND "deletedAt" IS NULL
+             AND ($3::text IS NULL OR "regionName" = $3)
+           GROUP BY 1, 2, 3, 4
+           ORDER BY 1 NULLS FIRST, 4"#
+    } else {
+        r#"SELECT "regionName", "name", "facts"->>'family' AS "family",
+                  CASE
+                    WHEN COALESCE("adminState", '') IN ('disabled', 'down') THEN 'disabled'
+                    WHEN "status" = 'down' THEN 'down'
+                    ELSE 'up'
+                  END AS "state",
+                  COUNT(*)::bigint AS "count"
+           FROM "OpenStackResource"
+           WHERE "projectId" = $1
+             AND "openStackCloudId" = $2
+             AND "kind" = 'Service'
+             AND "deletedAt" IS NULL
+             AND ($3::text IS NULL OR "regionName" = $3)
+           GROUP BY 1, 2, 3, 4
+           ORDER BY 1 NULLS FIRST, 2 NULLS FIRST, 3 NULLS FIRST, 4"#
+    };
+
+    let counted: Vec<(Option<String>, Option<String>, Option<String>, String, i64)> =
+        sqlx::query_as(counted_sql)
+            .bind(pid)
+            .bind(cid)
+            .bind(region_filter)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| {
+                DomainError::ServiceUnavailable(format!(
+                    "OpenStack whole-kind leftOut count query failed: {e}"
+                ))
+            })?;
+
+    type GroupKey = (Option<String>, Option<String>, Option<String>, String);
+    let mut read_counts: HashMap<GroupKey, i64> = HashMap::new();
+    let mut rows_out = Vec::with_capacity(selected_rows.len());
+
+    for row in &selected_rows {
+        let json_row = openstack_resource_row_json(row);
+        let region_name: Option<String> = row.try_get("regionName").unwrap_or(None);
+        let name: Option<String> = if is_host {
+            None
+        } else {
+            row.try_get("name").unwrap_or(None)
+        };
+        let facts: Option<Value> = row.try_get("facts").unwrap_or(None);
+        let family: Option<String> = if is_host {
+            None
+        } else {
+            facts
+                .as_ref()
+                .and_then(|f| f.get("family"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let admin_state: Option<String> = row.try_get("adminState").unwrap_or(None);
+        let status: Option<String> = row.try_get("status").unwrap_or(None);
+        let state = if matches!(admin_state.as_deref(), Some("disabled" | "down")) {
+            "disabled".to_string()
+        } else if status.as_deref() == Some("down") {
+            "down".to_string()
+        } else {
+            "up".to_string()
+        };
+        *read_counts
+            .entry((region_name, name, family, state))
+            .or_insert(0) += 1;
+        rows_out.push(json_row);
+    }
+
+    let mut left_out = Vec::new();
+    for (region_name, name, family, state, total) in counted {
+        let read = read_counts
+            .get(&(
+                region_name.clone(),
+                name.clone(),
+                family.clone(),
+                state.clone(),
+            ))
+            .copied()
+            .unwrap_or(0);
+        let remaining = total.saturating_sub(read);
+        if remaining > 0 {
+            left_out.push(json!({
+                "kind": kind,
+                "regionName": region_name,
+                "name": name,
+                "family": family,
+                "state": state,
+                "count": remaining,
+            }));
+        }
+    }
+
+    Ok((rows_out, left_out))
+}
+
+pub(super) async fn openstack_cloud_needs_attention(
+    ctx: &OpenStackCloudActionCtx<'_>,
+) -> Result<Json<Value>, DomainError> {
+    let pool = ctx.pool;
+    let pid = ctx.pid;
+    let cid = ctx.cid;
+    let region_filter = ctx.region_filter;
+
+    let mut totals_by_kind: BTreeMap<String, i64> = BTreeMap::new();
+    let mut matched: Vec<Value> = Vec::new();
+    let mut left_out: Vec<Value> = Vec::new();
+
+    // Whole-kind reads for Hypervisor and Service match Node `OpenStackResourceService.getAttentionRows`.
+    for whole_kind in ["Hypervisor", "Service"] {
+        let (rows, omitted) = read_whole_kind(
+            pool,
+            pid,
+            cid,
+            whole_kind,
+            region_filter.as_deref(),
+            None,
+            OPENSTACK_WHOLE_KIND_ROWS,
+        )
+        .await?;
+        let omitted_total: i64 = omitted
+            .iter()
+            .filter_map(|g| g.get("count").and_then(Value::as_i64))
+            .sum();
+        let kind_total = (rows.len() as i64) + omitted_total;
+        if kind_total > 0 {
+            totals_by_kind.insert(whole_kind.to_string(), kind_total);
+        }
+        matched.extend(rows);
+        left_out.extend(omitted);
+    }
+
+    let other_rows = sqlx::query(
+        r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
+                  "hypervisorName", "openStackProjectId", "status", "adminState",
+                  "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
+                  "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
+                  "instanceCount", "facts", "lastSeenAt"
+           FROM "OpenStackResource"
+           WHERE "projectId" = $1
+             AND "openStackCloudId" = $2
+             AND "deletedAt" IS NULL
+             AND "kind" NOT IN ('Hypervisor', 'Service')
+             AND ($3::text IS NULL OR "regionName" = $3)
            ORDER BY "kind" ASC, "externalId" ASC"#,
     )
+    .bind(pid)
     .bind(cid)
     .bind(region_filter)
     .fetch_all(pool)
@@ -707,26 +1074,21 @@ pub(super) async fn openstack_cloud_needs_attention(
         DomainError::ServiceUnavailable(format!("OpenStack attention query failed: {e}"))
     })?;
 
-    let mut totals_by_kind: BTreeMap<String, i64> = BTreeMap::new();
-    let mut matched: Vec<Value> = Vec::new();
-    for r in &rows {
+    let mut kept_per_kind: HashMap<String, usize> = HashMap::new();
+    for r in &other_rows {
         let kind: String = r.try_get("kind").unwrap_or_default();
         let st: Option<String> = r.try_get("status").unwrap_or(None);
         let adm: Option<String> = r.try_get("adminState").unwrap_or(None);
         if openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind) {
-            *totals_by_kind.entry(kind).or_insert(0) += 1;
-            if matched.len() < 200 {
+            *totals_by_kind.entry(kind.clone()).or_insert(0) += 1;
+            let count = kept_per_kind.entry(kind).or_insert(0);
+            if *count < ATTENTION_ROWS_PER_KIND {
+                *count += 1;
                 matched.push(openstack_resource_row_json(r));
             }
         }
     }
-    let left_out: Vec<Value> = if rows.len() > 200 && matched.len() == 200 {
-        vec![
-            json!({ "kind": "all", "count": totals_by_kind.values().sum::<i64>().saturating_sub(200) }),
-        ]
-    } else {
-        Vec::new()
-    };
+
     Ok(Json(json!({
         "rows": matched,
         "totalsByKind": totals_by_kind,
@@ -924,6 +1286,7 @@ pub(super) async fn openstack_cloud_services(
     ctx: &OpenStackCloudActionCtx<'_>,
 ) -> Result<Json<Value>, DomainError> {
     let pool = ctx.pool;
+    let pid = ctx.pid;
     let cid = ctx.cid;
     let payload = ctx.payload;
     let search = body_opt_str(payload, "search").unwrap_or("");
@@ -932,33 +1295,21 @@ pub(super) async fn openstack_cloud_services(
             "search must be at most 255 characters.".to_string(),
         ));
     }
-    let pattern = if search.is_empty() {
-        None
-    } else {
-        Some(format!("%{}%", search.to_ascii_lowercase()))
-    };
-    let rows = sqlx::query(
-        r#"SELECT "_id", "kind", "externalId", "name", "regionName", "availabilityZone",
-                  "hypervisorName", "openStackProjectId", "status", "adminState",
-                  "disabledReason", "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes",
-                  "memoryAllocatedBytes", "diskCapacityBytes", "diskAllocatedBytes",
-                  "instanceCount", "facts", "lastSeenAt"
-           FROM "OpenStackResource"
-           WHERE "openStackCloudId" = $1
-             AND "kind" IN ('Service', 'Api')
-             AND "deletedAt" IS NULL
-             AND ($2::text IS NULL OR LOWER(COALESCE("name", '')) LIKE $2 OR LOWER(COALESCE("hypervisorName", '')) LIKE $2)
-           ORDER BY "name" ASC, "externalId" ASC
-           LIMIT 500"#,
+    let (workers, left_out) = read_whole_kind(
+        pool,
+        pid,
+        cid,
+        "Service",
+        None,
+        if search.trim().is_empty() {
+            None
+        } else {
+            Some(search.trim())
+        },
+        OPENSTACK_WHOLE_KIND_ROWS,
     )
-    .bind(cid)
-    .bind(&pattern)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DomainError::ServiceUnavailable(format!("OpenStack services query failed: {e}")))?;
-
-    let workers: Vec<Value> = rows.iter().map(openstack_resource_row_json).collect();
-    Ok(Json(json!({ "workers": workers, "leftOut": [] })))
+    .await?;
+    Ok(Json(json!({ "workers": workers, "leftOut": left_out })))
 }
 
 pub(super) async fn openstack_cloud_rows(

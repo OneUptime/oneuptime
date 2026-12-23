@@ -1,6 +1,111 @@
 //! OpenStackResourceAPI project, domain, topology, storage-pool, and resource-scoped actions.
 
 use super::*;
+use crate::openstack_across_products::get_reach_of_instance;
+use chrono::Utc;
+use ou_openstack::links::ReachAcrossProducts;
+
+/// Maximum instance label pairs returned by `project-overview` (`OPENSTACK_PROJECT_LABEL_LIMIT`).
+const OPENSTACK_PROJECT_LABEL_LIMIT: i64 = 50;
+
+/// Maximum attention rows per kind returned by `project-summaries` (`OpenStackResourceAPI.ts:1168`).
+const OPENSTACK_PROJECT_SUMMARY_ATTENTION_ROWS_PER_KIND: usize = 500;
+
+/// Maximum attention rows per kind returned by `project-overview`
+/// (`OPENSTACK_PROJECT_ATTENTION_ROWS_PER_KIND` in `OpenStackResourceService.ts`).
+const OPENSTACK_PROJECT_ATTENTION_ROWS_PER_KIND: usize = 200;
+
+fn parse_uuid_list<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<Uuid> {
+    ids.filter_map(|id| Uuid::parse_str(id).ok()).collect()
+}
+
+/// Port of Node `OpenStackResourceAPI.keepReachCallerMayRead`: narrows `hosts`, `services`,
+/// `kubernetesClusters`, and `kubernetesNodes` to rows the caller may read in their respective
+/// products, recomputing counts with Node's exact formulas.
+async fn keep_reach_caller_may_read(
+    state: &CoreDomainState,
+    project_id: &str,
+    props: &InteractionProps,
+    reach: ReachAcrossProducts,
+) -> Result<ReachAcrossProducts, DomainError> {
+    let host_ids = parse_uuid_list(reach.hosts.iter().map(|h| h.id.as_str()));
+    let service_ids = parse_uuid_list(reach.services.iter().map(|s| s.id.as_str()));
+    let cluster_ids = parse_uuid_list(reach.kubernetes_clusters.iter().map(|c| c.id.as_str()));
+
+    let visible_hosts =
+        rbac::filter_visible_ids_if_permitted(state, "Host", project_id, props, &host_ids).await?;
+    let visible_services =
+        rbac::filter_visible_ids_if_permitted(state, "Service", project_id, props, &service_ids)
+            .await?;
+    let visible_clusters = rbac::filter_visible_ids_if_permitted(
+        state,
+        "KubernetesCluster",
+        project_id,
+        props,
+        &cluster_ids,
+    )
+    .await?;
+
+    let orig_hosts_len = reach.hosts.len();
+    let orig_services_len = reach.services.len();
+
+    let kept_hosts: Vec<_> = reach
+        .hosts
+        .into_iter()
+        .filter(|h| {
+            Uuid::parse_str(&h.id)
+                .ok()
+                .is_some_and(|id| visible_hosts.contains(&id))
+        })
+        .collect();
+    let kept_services: Vec<_> = reach
+        .services
+        .into_iter()
+        .filter(|s| {
+            Uuid::parse_str(&s.id)
+                .ok()
+                .is_some_and(|id| visible_services.contains(&id))
+        })
+        .collect();
+    let kept_nodes: Vec<_> = reach
+        .kubernetes_nodes
+        .into_iter()
+        .filter(|n| {
+            Uuid::parse_str(&n.cluster_id)
+                .ok()
+                .is_some_and(|id| visible_clusters.contains(&id))
+        })
+        .collect();
+    let kept_clusters: Vec<_> = reach
+        .kubernetes_clusters
+        .into_iter()
+        .filter(|c| {
+            Uuid::parse_str(&c.id)
+                .ok()
+                .is_some_and(|id| visible_clusters.contains(&id))
+        })
+        .collect();
+
+    let host_count = reach
+        .host_count
+        .saturating_sub(orig_hosts_len.saturating_sub(kept_hosts.len()));
+    let kubernetes_node_count: usize = kept_clusters.iter().map(|c| c.node_count).sum();
+    let service_count = reach
+        .service_count
+        .saturating_sub(orig_services_len.saturating_sub(kept_services.len()));
+
+    Ok(ReachAcrossProducts {
+        instance_count: reach.instance_count,
+        instances: reach.instances,
+        host_count,
+        hosts: kept_hosts,
+        kubernetes_node_count,
+        kubernetes_nodes: kept_nodes,
+        kubernetes_clusters: kept_clusters,
+        service_count,
+        services: kept_services,
+    })
+}
 
 pub(super) async fn openstack_cloud_project_summaries(
     ctx: &OpenStackCloudActionCtx<'_>,
@@ -51,6 +156,7 @@ pub(super) async fn openstack_cloud_project_summaries(
     let mut sums: BTreeMap<String, ProjSum> = BTreeMap::new();
     let mut att_rows: Vec<Value> = Vec::new();
     let mut att_by_kind: BTreeMap<String, i64> = BTreeMap::new();
+    let mut att_kept_by_kind: HashMap<String, usize> = HashMap::new();
 
     for r in &rows {
         let kind: String = r.try_get("kind").unwrap_or_default();
@@ -87,10 +193,14 @@ pub(super) async fn openstack_cloud_project_summaries(
             "FloatingIp" => entry.floating_ips += 1,
             _ => {}
         }
-        if openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind) {
+        if !matches!(kind.as_str(), "Hypervisor" | "Service" | "Api")
+            && openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind)
+        {
             entry.attention += 1;
-            *att_by_kind.entry(kind).or_insert(0) += 1;
-            if att_rows.len() < 100 {
+            *att_by_kind.entry(kind.clone()).or_insert(0) += 1;
+            let kept = att_kept_by_kind.entry(kind).or_insert(0);
+            if *kept < OPENSTACK_PROJECT_SUMMARY_ATTENTION_ROWS_PER_KIND {
+                *kept += 1;
                 att_rows.push(openstack_resource_row_json(r));
             }
         }
@@ -153,6 +263,7 @@ pub(super) async fn openstack_cloud_project_overview(
     let mut fips = 0i64;
     let mut att_rows: Vec<Value> = Vec::new();
     let mut att_by_kind: BTreeMap<String, i64> = BTreeMap::new();
+    let mut att_kept_by_kind: HashMap<String, usize> = HashMap::new();
     let mut hyps_used: HashMap<String, i64> = HashMap::new();
 
     for r in &rows {
@@ -191,9 +302,15 @@ pub(super) async fn openstack_cloud_project_overview(
             "FloatingIp" => fips += 1,
             _ => {}
         }
-        if openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind) {
-            *att_by_kind.entry(kind).or_insert(0) += 1;
-            att_rows.push(openstack_resource_row_json(r));
+        if !matches!(kind.as_str(), "Hypervisor" | "Service" | "Api")
+            && openstack_row_needs_attention(st.as_deref(), adm.as_deref(), &kind)
+        {
+            *att_by_kind.entry(kind.clone()).or_insert(0) += 1;
+            let kept = att_kept_by_kind.entry(kind).or_insert(0);
+            if *kept < OPENSTACK_PROJECT_ATTENTION_ROWS_PER_KIND {
+                *kept += 1;
+                att_rows.push(openstack_resource_row_json(r));
+            }
         }
     }
     let hyp_names: Vec<String> = hyps_used.keys().cloned().collect();
@@ -237,6 +354,41 @@ pub(super) async fn openstack_cloud_project_overview(
         .collect()
     };
 
+    let label_rows: Vec<(String, String, i64)> = sqlx::query_as(
+        r#"SELECT label.key AS "key", label.value AS "value",
+                  COUNT(*)::bigint AS "instanceCount"
+           FROM "OpenStackResource",
+                jsonb_each_text(
+                  CASE WHEN jsonb_typeof("facts"->'labels') = 'object'
+                    THEN "facts"->'labels' ELSE '{}'::jsonb END
+                ) AS label
+           WHERE "projectId" = $1 AND "openStackCloudId" = $2
+             AND "kind" = 'Instance'
+             AND "openStackProjectId" = $3 AND "deletedAt" IS NULL
+           GROUP BY label.key, label.value
+           ORDER BY COUNT(*) DESC, label.key ASC, label.value ASC
+           LIMIT $4"#,
+    )
+    .bind(ctx.pid)
+    .bind(cid)
+    .bind(os_proj)
+    .bind(OPENSTACK_PROJECT_LABEL_LIMIT)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| {
+        DomainError::ServiceUnavailable(format!("OpenStack project labels query failed: {e}"))
+    })?;
+    let labels: Vec<Value> = label_rows
+        .into_iter()
+        .map(|(key, value, instance_count)| {
+            json!({
+                "key": key,
+                "value": value,
+                "instanceCount": instance_count,
+            })
+        })
+        .collect();
+
     Ok(Json(json!({
         "summary": {
             "projectId": os_proj,
@@ -250,7 +402,7 @@ pub(super) async fn openstack_cloud_project_overview(
         },
         "attention": { "rows": att_rows, "totalsByKind": att_by_kind, "leftOut": [] },
         "hostsDown": hosts_down,
-        "labels": [],
+        "labels": labels,
     })))
 }
 
@@ -396,57 +548,19 @@ pub(super) async fn openstack_cloud_reach_of_instance(
     let payload = ctx.payload;
     let instance_id = body_opt_str(payload, "instanceId")
         .ok_or_else(|| DomainError::BadData("instanceId is required.".to_string()))?;
-    let inst_name: Option<String> = sqlx::query_scalar(
-        r#"SELECT "name" FROM "OpenStackResource"
-           WHERE "openStackCloudId" = $1 AND "kind" = 'Instance'
-             AND "externalId" = $2 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(cid)
-    .bind(instance_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
 
-    let mut hosts: Vec<Value> = Vec::new();
-    let visible_hosts =
-        rbac::visible_ids_if_permitted(ctx.state, "Host", ctx.project_id, props, None, 20_000)
-            .await?
-            .unwrap_or_default();
-    if !visible_hosts.is_empty() {
-        let allowed_hosts: Vec<Uuid> = visible_hosts.into_iter().collect();
-        if let Some(ref name) = inst_name {
-            let hrows: Vec<(Uuid, String, String)> = sqlx::query_as(
-                r#"SELECT "_id", "name", "hostIdentifier" FROM "Host"
-                   WHERE "projectId" = $1 AND "_id" = ANY($4) AND "deletedAt" IS NULL
-                     AND (LOWER("name") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($2) OR LOWER("hostIdentifier") = LOWER($3))
-                   LIMIT 20"#,
-            )
-            .bind(pid)
-            .bind(name)
-            .bind(instance_id)
-            .bind(&allowed_hosts)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            for (hid, hname, hident) in hrows {
-                hosts.push(
-                    json!({ "_id": hid.to_string(), "name": hname, "hostIdentifier": hident }),
-                );
-            }
-        }
-    }
-    Ok(Json(json!({
-        "hostCount": hosts.len(),
-        "hosts": hosts,
-        "kubernetesNodeCount": 0,
-        "kubernetesNodes": [],
-        "kubernetesClusters": [],
-        "serviceCount": 0,
-        "services": [],
-    })))
+    let reach = get_reach_of_instance(pool, pid, cid, instance_id, Utc::now())
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!(
+                "OpenStack reach-of-instance query failed: {e}"
+            ))
+        })?;
+    let filtered = keep_reach_caller_may_read(ctx.state, ctx.project_id, props, reach).await?;
+    let value = serde_json::to_value(&filtered).map_err(|e| {
+        DomainError::Internal(format!("Could not serialize OpenStack instance reach: {e}"))
+    })?;
+    Ok(Json(value))
 }
 
 pub(super) async fn openstack_cloud_host_of_machine(
@@ -1076,8 +1190,8 @@ mod coverage_push_tests {
             .bind(pid).bind(format!("osp-{sfx}")).execute(&pool).await?;
         sqlx::query(r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'MainCloud', $3, 1)"#)
             .bind(cid).bind(pid).bind(format!("mc-{sfx}")).execute(&pool).await?;
-        sqlx::query(r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "version") VALUES ($1, $2, 'web-01', $3, 'inst-1', 1)"#)
-            .bind(host_id).bind(pid).bind(format!("h-{sfx}")).execute(&pool).await?;
+        sqlx::query(r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "hostId", "openStackCloudId", "version") VALUES ($1, $2, 'web-01', $3, 'inst-1', 'inst-1', $4, 1)"#)
+            .bind(host_id).bind(pid).bind(format!("h-{sfx}")).bind(cid).execute(&pool).await?;
         sqlx::query(r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'web', $3, 1)"#)
             .bind(svc_id).bind(pid).bind(format!("s-{sfx}")).execute(&pool).await?;
         sqlx::query(r#"INSERT INTO "KubernetesCluster" ("_id", "projectId", "name", "slug", "clusterIdentifier", "version") VALUES ($1, $2, 'mag-k8s', $3, 'mag-k8s', 1)"#)

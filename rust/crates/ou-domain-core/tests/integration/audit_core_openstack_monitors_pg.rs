@@ -841,12 +841,13 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     // Cross-product records: Host, KubernetesCluster, CephCluster, Service, ScheduledMaintenance, OpenStack Monitor
     let host_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier")
-           VALUES ($1, 1, $2, 'k8s-prod-minion-0', $3, 'inst-01')"#,
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "hostId", "openStackCloudId")
+           VALUES ($1, 1, $2, 'k8s-prod-minion-0', $3, 'inst-01', 'inst-01', $4)"#,
     )
     .bind(host_id)
     .bind(project_id)
     .bind(format!("h-{}", host_id.simple()))
+    .bind(cloud_id)
     .execute(pool)
     .await?;
     let hv_host_id = Uuid::new_v4();
