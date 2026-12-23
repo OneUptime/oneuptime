@@ -67,8 +67,10 @@ pub async fn postgres<E: Into<Box<dyn std::error::Error>>>(
 /// The store of the run this is called in, for a server set up as `config`.
 pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
     let pool = POSTGRES.try_with(Clone::clone).ok().flatten();
+    let memory = InMemoryIdentityStore::new();
+    memory.set_environment(config.environment.clone());
     Arc::new(TwinStore {
-        memory: InMemoryIdentityStore::new(),
+        memory,
         postgres: pool.map(|pool| PgIdentityStore::new(pool, config)),
         pending: Mutex::new(Vec::new()),
         is_config_down: AtomicBool::new(false),

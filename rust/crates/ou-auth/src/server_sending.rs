@@ -407,10 +407,14 @@ pub fn email_sending_state(
     let Some(entry) = entry else {
         return (ServerSendingState::Untested, false);
     };
-    let last_worked = non_empty(entry.get("lastWorkedAt").and_then(Value::as_str));
-    let failing_since = non_empty(entry.get("failingSince").and_then(Value::as_str));
-    let has_worked = last_worked.is_some();
-    if failing_since.is_some() {
+    let is_set = |key: &str| non_empty(entry.get(key).and_then(Value::as_str)).is_some();
+    // Node keeps when a send last went out as `lastSucceededAt` alone; this server writes
+    // `lastWorkedAt` beside it. A server that came from Node may hold only the first.
+    let has_worked = is_set("lastSucceededAt") || is_set("lastWorkedAt");
+    let is_failing = ["failingSince", "deliveryFailingSince", "credentialsProblem"]
+        .into_iter()
+        .any(is_set);
+    if is_failing {
         (ServerSendingState::Failing, has_worked)
     } else if has_worked {
         (ServerSendingState::Working, true)
@@ -490,14 +494,31 @@ mod tests {
         assert!(!can_send_email_publicly(Some(&cfg), &env));
         assert!(!is_email_known_not_set_up(Some(&cfg), &env));
 
-        // Failing but previously worked -> canSendPublicly = true
-        cfg.server_sending_health = Some(json!({
-            "email": {
-                "lastWorkedAt": "2026-12-13T10:00:00Z",
-                "failingSince": "2026-12-14T10:00:00Z"
-            }
-        }));
-        assert!(can_send_email_publicly(Some(&cfg), &env));
+        // Failing but previously worked -> canSendPublicly = true, whichever server wrote when it
+        // last worked: Node keeps `lastSucceededAt` alone.
+        for worked in ["lastSucceededAt", "lastWorkedAt"] {
+            cfg.server_sending_health = Some(json!({
+                "email": {
+                    worked: "2026-12-13T10:00:00Z",
+                    "failingSince": "2026-12-14T10:00:00Z"
+                }
+            }));
+            assert!(can_send_email_publicly(Some(&cfg), &env), "{worked}");
+        }
+
+        // What went out was not delivered, or the provider refused the credentials when they were
+        // last checked: that is failing too, so an email that never worked cannot be sent.
+        for failing in ["deliveryFailingSince", "credentialsProblem"] {
+            cfg.server_sending_health = Some(json!({
+                "email": { failing: "2026-12-14T10:00:00Z" }
+            }));
+            assert_eq!(
+                email_sending_state(Some(&cfg), &env),
+                (ServerSendingState::Failing, false),
+                "{failing}"
+            );
+            assert!(!can_send_email_publicly(Some(&cfg), &env), "{failing}");
+        }
     }
 
     #[test]

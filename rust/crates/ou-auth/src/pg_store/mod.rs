@@ -58,6 +58,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_config::EnvSource;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
 use ou_db_pg::AccessChangeRelay;
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer, AuditEmitter, Slug};
@@ -139,6 +140,8 @@ pub struct PgIdentityStore {
     protocol: HttpProtocol,
     issues_free_custom_domain_certificates: bool,
     first_account_setup_token: RwLock<Option<String>>,
+    /// The server's environment: how it sends email, where `GLOBAL_EMAIL_*` says.
+    environment: EnvSource,
     /// Where the sessions it ends are announced (`RealtimeAccessChanges.announce`): nowhere
     /// until [`PgIdentityStore::with_access_changes`] says.
     access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
@@ -150,7 +153,7 @@ pub struct PgIdentityStore {
     milestones: ProjectMilestonesRelay,
 }
 
-/// The pool, the secret and the setup token are not printed.
+/// The pool, the secret, the setup token and the environment are not printed.
 impl std::fmt::Debug for PgIdentityStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PgIdentityStore")
@@ -162,7 +165,8 @@ impl std::fmt::Debug for PgIdentityStore {
 
 impl PgIdentityStore {
     /// A store over `pool`'s database, hashing and encrypting with `config`'s
-    /// encryption secret and addressing private pages on `config`'s host.
+    /// encryption secret, addressing private pages on `config`'s host, and
+    /// reading how the server sends email from `config`'s environment.
     pub fn new(pool: PgPool, config: &AuthConfig) -> Self {
         Self {
             pool,
@@ -172,6 +176,7 @@ impl PgIdentityStore {
             protocol: config.protocol,
             issues_free_custom_domain_certificates: false,
             first_account_setup_token: RwLock::new(None),
+            environment: config.environment.clone(),
             access_changes: None,
             session_audit: None,
             account_created: None,

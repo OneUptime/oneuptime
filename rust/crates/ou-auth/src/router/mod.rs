@@ -159,7 +159,7 @@ use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_config::{js, EnvSource};
+use ou_config::js;
 use ou_db_pg::session_audit::SignInFailureReason;
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
 use ou_runtime::app_metrics::access::{count_auth_attempt, AuthMethod};
@@ -294,7 +294,7 @@ impl IdentityAppState {
         oidc_fetcher: Arc<dyn OidcHttpFetcher>,
     ) -> Result<Self, AuthError> {
         let rp = RelyingPartyConfig::from_host(config.protocol, &config.host)?;
-        let env = EnvSource::new();
+        let trusted_geo_headers = TrustedGeoHeaderNames::from_env(&config.environment);
         Ok(Self {
             config,
             rp,
@@ -307,7 +307,7 @@ impl IdentityAppState {
             session_length_source: Arc::new(NoSessionLengths),
             message_limits: Arc::new(MessageLimits::default()),
             permissions: PermissionRefreshRelay::new(),
-            trusted_geo_headers: TrustedGeoHeaderNames::from_env(&env),
+            trusted_geo_headers,
             seat_limit_checker: Arc::new(NoSeatLimit),
             wrong_codes: Arc::new(TwoFactorWrongCodes::default()),
             captcha: CaptchaVerifier::new(false, None),
@@ -404,12 +404,6 @@ impl IdentityAppState {
     /// The same state, enforcing Enterprise license seat limits with `checker`.
     pub fn with_seat_limit_checker(mut self, checker: Arc<dyn SeatLimitChecker>) -> Self {
         self.seat_limit_checker = checker;
-        self
-    }
-
-    /// The same state, reading CDN location headers from `headers`.
-    pub fn with_trusted_geo_headers(mut self, headers: TrustedGeoHeaderNames) -> Self {
-        self.trusted_geo_headers = headers;
         self
     }
 

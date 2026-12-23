@@ -13,6 +13,7 @@ use ou_auth::router::{
     PrivateResourceKind, PrivateUserRecord,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_config::EnvSource;
 use ou_security::{
     ClientIpResolver, IdentityRateLimit, IdentityRateLimitConfig, InMemoryRateLimitStore,
 };
@@ -310,6 +311,52 @@ async fn login_and_refresh_persist_trusted_client_ip_and_device_metadata() -> Te
     Ok(())
 }
 
+/// The email a link is asked for with says where the request came from, as the headers the server's
+/// environment names tell it (`TRUSTED_GEO_*_HEADER`); a server that names none does not say.
+async fn an_emailed_link_says_the_place_the_named_headers_tell() -> TestResult {
+    let sends_email = [
+        ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
+        ("GLOBAL_EMAIL_SMTP_HOST", "smtp.example.com"),
+        ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@example.com"),
+        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
+    ];
+    let named = [
+        ("TRUSTED_GEO_COUNTRY_HEADER", "CF-IPCountry"),
+        ("TRUSTED_GEO_CITY_HEADER", "CF-IPCity"),
+    ];
+    for (email, headers, place) in [
+        ("ada@example.com", &named[..], "Berlin, DE"),
+        ("grace@example.com", &[], ""),
+    ] {
+        let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+        config.environment = EnvSource::from_pairs(sends_email.iter().chain(headers).copied());
+        let app = App::with_config(config)?;
+        app.store.upsert_user(user(email, &password())?).await?;
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/identity/forgot-password")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("cf-ipcountry", "DE")
+            .header("cf-ipcity", "Berlin")
+            .body(Body::from(serde_json::to_vec(
+                &json!({ "data": { "email": email } }),
+            )?))?;
+        let (status, _, answer) = app.send(request).await?;
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(app.outbox().await?.len(), 1);
+        let places: Vec<String> = app
+            .mailer
+            .origins()
+            .into_iter()
+            .map(|origin| origin.request_location)
+            .collect();
+        assert_eq!(places, [place]);
+    }
+    Ok(())
+}
+
 async fn sessions_list_falls_back_to_user_agent_device_and_sorts_current_first() -> TestResult {
     let app = App::new()?;
     app.store
@@ -387,4 +434,5 @@ ou_auth::twin_tests!(
     forwarded_https_honors_trusted_proxy_hops_and_ignores_untrusted_headers,
     login_and_refresh_persist_trusted_client_ip_and_device_metadata,
     sessions_list_falls_back_to_user_agent_device_and_sorts_current_first,
+    an_emailed_link_says_the_place_the_named_headers_tell,
 );

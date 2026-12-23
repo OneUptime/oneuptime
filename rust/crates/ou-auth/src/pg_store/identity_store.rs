@@ -68,9 +68,11 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
-        let env = ou_config::EnvSource::new();
         match self.read_server_email_config().await {
-            Ok(config) => Ok(eval_can_send_email_publicly(config.as_ref(), &env)),
+            Ok(config) => Ok(eval_can_send_email_publicly(
+                config.as_ref(),
+                &self.environment,
+            )),
             Err(error) => {
                 tracing::warn!(%error, "Could not read server email sending status.");
                 Ok(false)
@@ -79,9 +81,11 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
-        let env = ou_config::EnvSource::new();
         match self.read_server_email_config().await {
-            Ok(config) => Ok(eval_is_email_known_not_set_up(config.as_ref(), &env)),
+            Ok(config) => Ok(eval_is_email_known_not_set_up(
+                config.as_ref(),
+                &self.environment,
+            )),
             Err(error) => {
                 tracing::warn!(%error, "Could not read whether server email is set up.");
                 Ok(false)

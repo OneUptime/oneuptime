@@ -55,6 +55,7 @@ pub(super) struct MemState {
     pub(super) pending_email_changes: HashMap<String, String>,
     pub(super) email_verified_events: Vec<String>,
     pub(super) server_email_config: Option<ServerEmailConfig>,
+    pub(super) environment: EnvSource,
     pub(super) is_session_revocation_down: bool,
     pub(super) is_account_store_down: bool,
     pub(super) is_backup_code_store_down: bool,
@@ -187,6 +188,11 @@ impl InMemoryIdentityStore {
     /// `ServerSendingStatus` checks (`#13938`, `#13904`).
     pub fn set_server_email_config(&self, config: Option<ServerEmailConfig>) {
         self.inner.write().server_email_config = config;
+    }
+
+    /// Reads how the server sends email from `environment` first, as `PgIdentityStore` does.
+    pub fn set_environment(&self, environment: EnvSource) {
+        self.inner.write().environment = environment;
     }
 
     /// Registers a project's valid team IDs and optional seat limit.
