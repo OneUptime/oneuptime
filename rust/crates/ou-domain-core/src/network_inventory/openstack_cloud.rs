@@ -938,18 +938,18 @@ pub(super) async fn read_whole_kind(
            ORDER BY 1 NULLS FIRST, 2 NULLS FIRST, 3 NULLS FIRST, 4"#
     };
 
-    let counted: Vec<(Option<String>, Option<String>, Option<String>, String, i64)> =
-        sqlx::query_as(counted_sql)
-            .bind(pid)
-            .bind(cid)
-            .bind(region_filter)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| {
-                DomainError::ServiceUnavailable(format!(
-                    "OpenStack whole-kind leftOut count query failed: {e}"
-                ))
-            })?;
+    type WholeKindCountRow = (Option<String>, Option<String>, Option<String>, String, i64);
+    let counted: Vec<WholeKindCountRow> = sqlx::query_as(counted_sql)
+        .bind(pid)
+        .bind(cid)
+        .bind(region_filter)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!(
+                "OpenStack whole-kind leftOut count query failed: {e}"
+            ))
+        })?;
 
     type GroupKey = (Option<String>, Option<String>, Option<String>, String);
     let mut read_counts: HashMap<GroupKey, i64> = HashMap::new();

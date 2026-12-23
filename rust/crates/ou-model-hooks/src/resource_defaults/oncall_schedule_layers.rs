@@ -459,7 +459,7 @@ pub fn validate_written_restriction_times(
                 }
 
                 let mut out_win = win_obj.clone();
-                let is_unchanged_stored = stored_set.iter().any(|s| *s == win);
+                let is_unchanged_stored = stored_set.contains(&win);
                 if !is_unchanged_stored {
                     for (day_key, dt) in [("startDay", start), ("endDay", end)] {
                         let actual_wd = match tz {
@@ -957,7 +957,8 @@ async fn refresh_schedule_roster_inner(
     }
 
     // Apply project-wide active user overrides if any cover `now`.
-    let overrides: Vec<(Option<Uuid>, Uuid, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+    type OverrideRow = (Option<Uuid>, Uuid, DateTime<Utc>, DateTime<Utc>);
+    let overrides: Vec<OverrideRow> = sqlx::query_as(
         r#"SELECT "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt"
            FROM "OnCallDutyPolicyUserOverride"
            WHERE "projectId" = $1

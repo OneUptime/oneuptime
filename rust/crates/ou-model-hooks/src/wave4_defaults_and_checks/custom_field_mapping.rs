@@ -1308,7 +1308,8 @@ async fn restamp_records_by_ids_pg(
         }
     };
 
-    let mut by_project: HashMap<Uuid, Vec<(Uuid, Option<Value>, Option<Uuid>)>> = HashMap::new();
+    type TargetCustomFieldRow = (Uuid, Option<Value>, Option<Uuid>);
+    let mut by_project: HashMap<Uuid, Vec<TargetCustomFieldRow>> = HashMap::new();
     for (row_id, project_id, cf, fk_id) in rows {
         by_project
             .entry(project_id)
@@ -1364,44 +1365,44 @@ async fn propagate_from_monitor_pg(
         let Ok(target_tbl) = quote_table_ident(target.target_table) else {
             continue;
         };
+        type TargetCustomFieldPageRow = (Uuid, Option<Value>, Option<Uuid>);
         let mut offset: i64 = 0;
         while offset < MAX_RECORDS_RESTAMPED {
             let limit = FAN_OUT_PAGE_SIZE.min(MAX_RECORDS_RESTAMPED - offset);
-            let page: Result<Vec<(Uuid, Option<Value>, Option<Uuid>)>, sqlx::Error> =
-                match target.relation {
-                    MonitorRelation::SingleFk { fk_column } => {
-                        let Ok(fk) = quote_table_ident(fk_column) else {
-                            break;
-                        };
-                        let sql = format!(
-                            r#"SELECT "_id", "customFields", {fk}
+            let page: Result<Vec<TargetCustomFieldPageRow>, sqlx::Error> = match target.relation {
+                MonitorRelation::SingleFk { fk_column } => {
+                    let Ok(fk) = quote_table_ident(fk_column) else {
+                        break;
+                    };
+                    let sql = format!(
+                        r#"SELECT "_id", "customFields", {fk}
                                FROM {target_tbl}
                                WHERE "projectId" = $1 AND {fk} = $2 AND "deletedAt" IS NULL
                                ORDER BY "createdAt" DESC
                                LIMIT $3 OFFSET $4"#
-                        );
-                        sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                            .bind(project_id)
-                            .bind(monitor_id)
-                            .bind(limit)
-                            .bind(offset)
-                            .fetch_all(pool)
-                            .await
-                    }
-                    MonitorRelation::ManyToMany {
-                        join_table,
-                        target_col,
-                        source_col,
-                    } => {
-                        let (Ok(join_tbl), Ok(t_col), Ok(s_col)) = (
-                            quote_table_ident(join_table),
-                            quote_table_ident(target_col),
-                            quote_table_ident(source_col),
-                        ) else {
-                            break;
-                        };
-                        let sql = format!(
-                            r#"SELECT t."_id", t."customFields", NULL::uuid
+                    );
+                    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                        .bind(project_id)
+                        .bind(monitor_id)
+                        .bind(limit)
+                        .bind(offset)
+                        .fetch_all(pool)
+                        .await
+                }
+                MonitorRelation::ManyToMany {
+                    join_table,
+                    target_col,
+                    source_col,
+                } => {
+                    let (Ok(join_tbl), Ok(t_col), Ok(s_col)) = (
+                        quote_table_ident(join_table),
+                        quote_table_ident(target_col),
+                        quote_table_ident(source_col),
+                    ) else {
+                        break;
+                    };
+                    let sql = format!(
+                        r#"SELECT t."_id", t."customFields", NULL::uuid
                                FROM {target_tbl} t
                                WHERE t."projectId" = $1
                                  AND t."deletedAt" IS NULL
@@ -1411,16 +1412,16 @@ async fn propagate_from_monitor_pg(
                                  )
                                ORDER BY t."createdAt" DESC
                                LIMIT $3 OFFSET $4"#
-                        );
-                        sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                            .bind(project_id)
-                            .bind(monitor_id)
-                            .bind(limit)
-                            .bind(offset)
-                            .fetch_all(pool)
-                            .await
-                    }
-                };
+                    );
+                    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                        .bind(project_id)
+                        .bind(monitor_id)
+                        .bind(limit)
+                        .bind(offset)
+                        .fetch_all(pool)
+                        .await
+                }
+            };
 
             let Ok(page_rows) = page else {
                 break;

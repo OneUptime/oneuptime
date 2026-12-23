@@ -224,7 +224,7 @@ fn is_sas_token(value: &str) -> bool {
 }
 
 fn is_azure_base64_key(value: &str) -> bool {
-    if value.len() < 16 || value.len() % 4 != 0 {
+    if value.len() < 16 || !value.len().is_multiple_of(4) {
         return false;
     }
     let len = value.len();

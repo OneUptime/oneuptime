@@ -672,7 +672,7 @@ async fn a4_t2_09_monitor_lifecycle_and_team_member_hooks_honor_updated_ids() ->
     let tm2_uuid = Uuid::parse_str(&id_of(&tm2)?)?;
 
     // Unrelated user with CurrentUser only (cannot update member_uuid's TeamMember rows!) attempts update:
-    let bystander = InteractionProps::for_user(&Uuid::new_v4().to_string(), Some(&project_id));
+    let bystander = InteractionProps::for_user(Uuid::new_v4().to_string(), Some(&project_id));
     let tm_table = find_table("TeamMember").ok_or("missing TeamMember table")?;
     let zero_tm = svc
         .update_by(
@@ -1542,16 +1542,17 @@ async fn a4_t8_11_openstack_summary_reach_of_instance_left_out_labels_and_check_
     //    plus Instances with labels for project-overview & reach-of-instance.
     let inst_uuid = Uuid::new_v4().to_string();
     let shared_inst_uuid = Uuid::new_v4().to_string();
-    let resources: Vec<(
+    type SeedOsResource<'a> = (
         Uuid,
-        &str,
+        &'a str,
         String,
-        &str,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
         Value,
-    )> = vec![
+    );
+    let resources: Vec<SeedOsResource<'_>> = vec![
         (
             cloud_id,
             "Api",
