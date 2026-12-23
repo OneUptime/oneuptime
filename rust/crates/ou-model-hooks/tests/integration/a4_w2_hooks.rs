@@ -1993,3 +1993,127 @@ async fn a4_t5_06_backup_setting_secret_merge_type_change_and_ssrf_validation() 
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t2_16_service_telemetry_name_uniqueness_legacy_rename_blank_name_and_color(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let owner = member_props(&user_id, &project_id, &["ProjectOwner"]);
+    let service_table = find_table("Service").ok_or("missing Service table")?;
+
+    // 1. Blank name falls back to telemetryServiceName and defaults serviceColor from palette.
+    let s1 = create_row(
+        &svc,
+        "Service",
+        json!({
+            "projectId": project_id,
+            "name": "   ",
+            "telemetryServiceName": "  checkout-svc  ",
+        }),
+        &owner,
+    )
+    .await?;
+    let s1_uuid = Uuid::parse_str(&id_of(&s1)?)?;
+    assert_eq!(s1["name"], json!("checkout-svc"));
+    assert_eq!(s1["telemetryServiceName"], json!("checkout-svc"));
+    let s1_color = s1["serviceColor"].as_str().unwrap_or("");
+    assert!(
+        ou_model_hooks::discovered_names::SERVICE_DISTINCT_COLORS.contains(&s1_color),
+        "Service create must default serviceColor from DISTINCT_COLORS, got {s1_color:?}"
+    );
+
+    // 2. Duplicate telemetryServiceName (case-insensitive) is rejected on create with ValueTaken.
+    let dup = create_row(
+        &svc,
+        "Service",
+        json!({
+            "projectId": project_id,
+            "name": "Checkout Display",
+            "telemetryServiceName": "CHECKOUT-SVC",
+        }),
+        &owner,
+    )
+    .await;
+    assert!(
+        matches!(dup, Err(DbError::ValueTaken { ref field, .. }) if field.as_deref() == Some("telemetryServiceName")),
+        "Duplicate telemetryServiceName must fail with ValueTaken, got {dup:?}"
+    );
+
+    // 3. Legacy service (telemetryServiceName NULL) renamed preserves original name into telemetryServiceName (#11677).
+    let legacy = create_row(
+        &svc,
+        "Service",
+        json!({
+            "projectId": project_id,
+            "name": "legacy-billing",
+            "serviceColor": "#123456",
+        }),
+        &owner,
+    )
+    .await?;
+    let legacy_uuid = Uuid::parse_str(&id_of(&legacy)?)?;
+    assert_eq!(legacy["serviceColor"], json!("#123456"));
+
+    // Creating another service claiming "legacy-billing" as telemetryServiceName clashes with legacy row!
+    let legacy_clash = create_row(
+        &svc,
+        "Service",
+        json!({
+            "projectId": project_id,
+            "name": "Other Name",
+            "telemetryServiceName": "LEGACY-BILLING",
+        }),
+        &owner,
+    )
+    .await;
+    assert!(
+        matches!(legacy_clash, Err(DbError::ValueTaken { ref field, .. }) if field.as_deref() == Some("telemetryServiceName")),
+        "Clashing against a legacy Service row's name must fail with ValueTaken"
+    );
+
+    // Renaming legacy-billing without setting telemetryServiceName preserves "legacy-billing" in telemetryServiceName!
+    svc.update_by(
+        service_table,
+        UpdateBy::by_id(
+            legacy_uuid,
+            json!({ "name": "Billing Service" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            owner.clone(),
+        ),
+    )
+    .await?;
+    let (renamed_name, preserved_tel): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "name", "telemetryServiceName" FROM "Service" WHERE "_id" = $1"#,
+    )
+    .bind(legacy_uuid)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(renamed_name, "Billing Service");
+    assert_eq!(preserved_tel.as_deref(), Some("legacy-billing"));
+
+    // 4. Updating telemetryServiceName to clash with another service is rejected.
+    let upd_clash = svc
+        .update_by(
+            service_table,
+            UpdateBy::by_id(
+                s1_uuid,
+                json!({ "telemetryServiceName": "legacy-billing" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(upd_clash, Err(DbError::ValueTaken { ref field, .. }) if field.as_deref() == Some("telemetryServiceName")),
+        "Update clashing on telemetryServiceName must fail with ValueTaken"
+    );
+
+    Ok(())
+}
