@@ -464,7 +464,7 @@ pub struct WorkflowDefinition {
     pub webhook_secret_key: Option<String>,
     /// Signing secret for Huntress / signed webhooks.
     pub webhook_signing_secret: Option<String>,
-    /// Secret key for `/workflow/incoming-email/trigger`.
+    /// The key in the address of the Incoming Email trigger, `workflow-<key>@...`.
     pub incoming_email_secret_key: Option<String>,
     /// Run-As execution authority.
     #[serde(default)]
@@ -587,6 +587,11 @@ pub struct WorkflowStepTraceEntry {
     pub error_message: Option<String>,
     /// Timestamp when step finished.
     pub finished_at: DateTime<Utc>,
+    /// The entry as the run's row holds it, once a resumed run has read it back from there. It is
+    /// written again as it is: it says more than the fields above, such as the shape of a value
+    /// too large to keep whole.
+    #[serde(skip)]
+    pub stored: Option<Map<String, Value>>,
 }
 
 /// A warning about a step, as its trace entry keeps it for the Steps view

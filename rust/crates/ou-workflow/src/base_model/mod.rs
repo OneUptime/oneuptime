@@ -27,17 +27,12 @@
 //! Node's database reads the newest first. A log that names keys names them
 //! in `serde_json`'s order, sorted, not in the order they were written.
 //!
-//! Not ported:
-//! - Create One's settings for a template, affected resources and owners
-//!   (on an incident, alert, ...), and the merging of custom fields that
-//!   Update One and Update Many do.
-//! - The check that an ID column holds no `{{...}}` reference that did not
-//!   resolve (`UnresolvedIdReference`).
-//! - What the database itself refuses or tells: a column that does not
-//!   exist ("Property ... was not found"), a permission or plan refusal and
-//!   the hints Node's steps add to them, the rows a delete keeps, values
-//!   converted to a column's type, and query operators (`{"_type": ...}`).
-//! - JSON5: text that is not JSON fails with serde_json's message.
+//! Not ported: the words Node's steps put around what the database refuses
+//! (`LogComponentError.ts`: whose permission it was, the project's plan, a
+//! column that does not exist), said here in the store's own, and the line
+//! that tells how many rows of a state timeline a delete kept
+//! (`LogRowsKeptByDelete.ts`). Text that cannot be read as JSON fails with
+//! `serde_json`'s message.
 
 mod records;
 #[cfg(test)]

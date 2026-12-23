@@ -11,9 +11,10 @@ use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_http_kit::{encode_cluster_key_header_value, sign_oneuptime_webhook, CLUSTER_KEY_HEADER};
 use ou_workflow::{
-    build_router, AuthenticatedMember, InMemoryBaseModelStore, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowLogRecord, WorkflowNode,
-    WorkflowRunAs, WorkflowState, WorkflowStatus, WorkflowStepTraceEntry, WorkflowStore,
+    build_router, AuthenticatedMember, ExecuteWorkflowRequest, InMemoryBaseModelStore,
+    InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
+    WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowState, WorkflowStatus,
+    WorkflowStepTraceEntry, WorkflowStore,
 };
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
@@ -230,6 +231,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 warnings: vec![],
                 error_message: None,
                 finished_at: now,
+                stored: None,
             }],
             trigger_values: json!({ "replay": 99 }),
             resume_data: None,
@@ -781,5 +783,118 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     let cf_job = queue.pop_front().ok_or("cf_job")?;
     assert_eq!(cf_job.request.data["what-happened"], json!("updated"));
 
+    Ok(())
+}
+
+// One email sent to a workflow, to a monitor and to another workflow starts a run with every value
+// the trigger promises and with nobody's address. Later steps read the values by their names, also
+// in a run somebody starts by hand with the few they typed in. The trigger reads the addresses
+// again, as Node's does, and a masked one is no address beside a real one.
+#[tokio::test]
+async fn a_run_started_by_an_email_has_every_value_and_nobodys_address(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (state, store, queue, _models) = setup_state();
+    let own = "11111111-2222-3333-4444-aaaaaaaaaaaa";
+    let monitor = "22222222-3333-4444-5555-bbbbbbbbbbbb";
+    let other = "33333333-4444-5555-6666-cccccccccccc";
+    let to = |name: &str, key: &str| format!("{name}-{key}@in.example.com");
+
+    let node = |id: &str, component_id: &str, arguments: Value| WorkflowNode {
+        id: id.to_string(),
+        component_id: component_id.to_string(),
+        is_trigger: component_id == "incoming-email",
+        arguments: arguments.as_object().cloned().unwrap_or_default(),
+        title: None,
+    };
+    let value = |name: &str| format!("{{{{local.components.mail.returnValues.{name}}}}}");
+    let line = format!(
+        "{} wrote {}: {} ({})",
+        value("from"),
+        value("subject"),
+        value("html-body"),
+        value("cc"),
+    );
+    let mut workflow = make_wf("wf-email", "incoming-email");
+    workflow.incoming_email_secret_key = Some(own.to_string());
+    workflow.graph = WorkflowGraph {
+        nodes: vec![
+            node("mail", "incoming-email", json!({})),
+            node("log", "log", json!({ "value": line })),
+        ],
+        edges: vec![WorkflowEdge {
+            source_node_id: "mail".to_string(),
+            source_port_id: "out".to_string(),
+            target_node_id: "log".to_string(),
+        }],
+    };
+    store.upsert_workflow(workflow);
+
+    let delivery = json!({
+        "secretKey": own,
+        "email": {
+            "from": "alerts@vendor.example",
+            "to": [to("workflow", own), to("monitor", monitor)],
+            "cc": [to("workflow", other), "ops@acme.example"],
+            "subject": "Disk space low",
+            "body": format!("Sent to {}.", to("Monitor", monitor)),
+            "htmlBody": "<p>Only 4% left.</p>",
+            "headers": {
+                "Message-ID": "<abc@vendor.example>",
+                "Received": format!("by mx.example.com for <{}>", to("workflow", own).to_uppercase()),
+                format!("X-Sent-{own}"): "1",
+            },
+            "attachments": [{ "filename": "graph.png", "contentType": "image/png", "size": 2048 }],
+            "receivedAt": "2026-10-01T08:30:00.000Z",
+        }
+    });
+    let answer = build_router(state)
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/workflow/incoming-email/deliver")
+                .header(CLUSTER_KEY_HEADER, encoded_ck()?)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(delivery.to_string()))?,
+        )
+        .await?;
+    assert_eq!(read_json(answer).await?, json!({ "status": "Scheduled" }));
+    let job = queue.pop_front().ok_or("no run was started")?;
+    assert_eq!(
+        job.request.data,
+        json!({
+            "from": "alerts@vendor.example",
+            "to": "workflow-[REDACTED]@in.example.com, monitor-[REDACTED]@in.example.com",
+            "cc": "workflow-[REDACTED]@in.example.com, ops@acme.example",
+            "subject": "Disk space low",
+            "body": "Sent to Monitor-[REDACTED]@in.example.com.",
+            "html-body": "<p>Only 4% left.</p>",
+            "headers": {
+                "message-id": "<abc@vendor.example>",
+                "received": "by mx.example.com for <WORKFLOW-[REDACTED]@IN.EXAMPLE.COM>",
+                "x-sent-[REDACTED]": "1",
+            },
+            "attachments": [{ "filename": "graph.png", "contentType": "image/png", "size": 2048 }],
+            "received-at": "2026-10-01T08:30:00.000Z",
+        })
+    );
+
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    // Somebody who tries the workflow out types a few of the values, into a run of its own.
+    let by_hand = ExecuteWorkflowRequest {
+        workflow_log_id: None,
+        data: json!({ "from": "Vendor <Alerts@Vendor.example>", "subject": 42 }),
+        ..job.request.clone()
+    };
+    for (request, logged) in [
+        (
+            job.request,
+            "alerts@vendor.example wrote Disk space low: <p>Only 4% left.</p> (ops@acme.example)",
+        ),
+        (by_hand, "alerts@vendor.example wrote 42:  ()"),
+    ] {
+        let run = engine.execute(request).await?;
+        assert_eq!(run.workflow_status, WorkflowStatus::Success, "{}", run.logs);
+        assert!(run.logs.contains(logged), "{}", run.logs);
+    }
     Ok(())
 }

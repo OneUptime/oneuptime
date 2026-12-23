@@ -511,6 +511,7 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
                     .to_string(),
             ),
             is_available_to_global_runners: false,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         },
         RunbookVariableRecord {
@@ -522,6 +523,7 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
             value: None,
             secret_value: Some("super-passphrase-secret".to_string()),
             is_available_to_global_runners: true,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         },
         RunbookVariableRecord {
@@ -533,6 +535,7 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
             value: None,
             secret_value: Some(String::new()),
             is_available_to_global_runners: true,
+            allow_all_project_runners: false,
             runner_ids: vec![runner_id],
         },
         RunbookVariableRecord {
@@ -544,6 +547,7 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
             value: Some("prod.internal".to_string()),
             secret_value: None,
             is_available_to_global_runners: true,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
         RunbookVariableRecord {
@@ -555,6 +559,7 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
             value: Some("nope".to_string()),
             secret_value: None,
             is_available_to_global_runners: true,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
         RunbookVariableRecord {
@@ -566,6 +571,7 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
             value: Some("nope".to_string()),
             secret_value: None,
             is_available_to_global_runners: true,
+            allow_all_project_runners: false,
             runner_ids: Vec::new(),
         },
     ];

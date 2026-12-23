@@ -1,0 +1,411 @@
+//! Posting a message to a chat tool's incoming webhook, and what a step says when it was not
+//! taken.
+//!
+//! A webhook's URL is a credential: whoever has it can post to the channel. An error goes into
+//! the run's log and on to the next step, so none of these holds the URL or any part of it, not
+//! even where the HTTP client's own words or the server's answer do.
+
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
+use http::{HeaderMap, HeaderValue, Method};
+use ou_http_kit::{
+    BoundedResponse, CertificateCheck, NameMismatch, PinnedRequest, PinnedRequestError,
+    RetryConfig, SsrfPolicy, TlsOptions, Unanswered,
+};
+use serde_json::Value;
+use url::Url;
+
+use crate::api_step::{read_answer, refusal_message};
+use crate::js;
+
+/// The code of a request that got no answer in the time it had, as axios names it.
+const NOT_IN_TIME: &str = "ECONNABORTED";
+/// What stands here for an answer larger than is read: axios gives it no code of its own.
+pub(crate) const ANSWER_TOO_LARGE: &str = "ANSWER_TOO_LARGE";
+
+/// How much of a server's own reason is quoted.
+const MAX_REASON_LENGTH: usize = 300;
+/// A part of a webhook's URL this long is its secret; a shorter one (`services`) is a word a
+/// server may well use.
+const SHORTEST_SECRET: usize = 16;
+
+/// Node's code for a failure the HTTP client only tells in words.
+const CODES_BY_WORDS: [(&str, &str); 10] = [
+    ("Network is unreachable", "ENETUNREACH"),
+    ("No route to host", "EHOSTUNREACH"),
+    ("assign requested address", "EADDRNOTAVAIL"),
+    ("timed out", "ETIMEDOUT"),
+    ("handshake eof", "ECONNRESET"),
+    ("Broken pipe", "EPIPE"),
+    ("invalid peer certificate", "CERT_REJECTED"),
+    ("corrupt message", "EPROTO"),
+    ("fatal alert", "EPROTO"),
+    ("peer is incompatible", "EPROTO"),
+];
+
+/// A message to one incoming webhook.
+pub(crate) struct WebhookPost<'a> {
+    pub(crate) url: &'a Url,
+    /// The addresses the URL's checks approved.
+    pub(crate) addresses: Vec<IpAddr>,
+    /// The checks themselves, made again where the request is sent.
+    pub(crate) policy: &'a SsrfPolicy,
+    /// What OneUptime says it is.
+    pub(crate) user_agent: &'a str,
+    pub(crate) payload: &'a Value,
+    /// How long the answer may take.
+    pub(crate) time: Duration,
+    /// How much of the answer is read.
+    pub(crate) max_response_bytes: usize,
+}
+
+impl WebhookPost<'_> {
+    /// Posts the message once, as JSON: the answer, or the code of why there is none ("" where
+    /// it has no name). It goes only to the approved addresses: no redirect is followed, and no
+    /// proxy is used, which would look the name up again and choose an address of its own.
+    pub(crate) async fn send(self) -> Result<BoundedResponse, String> {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        if let Ok(user_agent) = HeaderValue::from_str(self.user_agent) {
+            headers.insert(USER_AGENT, user_agent);
+        }
+        let config = RetryConfig {
+            max_attempts: 1,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
+            request_timeout: self.time,
+            max_response_bytes: self.max_response_bytes,
+        };
+        let request = PinnedRequest {
+            method: Method::POST,
+            url: self.url.as_str(),
+            resolved_ips: self.addresses,
+            headers,
+            body: Some(Bytes::from(self.payload.to_string())),
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        let asked_at = Instant::now();
+        request
+            .send_direct(self.policy, &config)
+            .await
+            .map_err(|error| {
+                if asked_at.elapsed() >= self.time {
+                    NOT_IN_TIME.to_string()
+                } else {
+                    failure_code(&error).to_string()
+                }
+            })
+    }
+}
+
+/// Why no answer came, as Node's `error.code` names it; "" where it has no name. The client's
+/// own words are read for it and go no further: they start with the URL.
+pub(crate) fn failure_code(error: &PinnedRequestError) -> &str {
+    let reason = match error {
+        PinnedRequestError::Unanswered { reason, .. } => reason,
+        PinnedRequestError::Aborted { .. } => return "ECONNRESET",
+        PinnedRequestError::TooLarge { .. } => return ANSWER_TOO_LARGE,
+        PinnedRequestError::DecodeFailed { .. } => return "Z_DATA_ERROR",
+        PinnedRequestError::Ssrf(_) => return "",
+    };
+    match reason {
+        Unanswered::Refused(_) => "ECONNREFUSED",
+        Unanswered::HungUp | Unanswered::Reset => "ECONNRESET",
+        Unanswered::HttpParseError => "HPE_INVALID_CONSTANT",
+        Unanswered::Certificate(problem) => problem.code(),
+        Unanswered::NameMismatch(_) => NameMismatch::CODE,
+        Unanswered::Aggregate(attempts) => attempts
+            .first()
+            .map_or("", |attempt| code_of_attempt(attempt)),
+        Unanswered::Other(words) => code_in_words(words),
+    }
+}
+
+/// The code of one address's failed connection: `connect EHOSTUNREACH 10.0.0.1:443`, or the
+/// client's own words where Node's are not known.
+fn code_of_attempt(attempt: &str) -> &str {
+    let mut words = attempt.split(' ').skip(1);
+    match words.next() {
+        Some(code) if code.starts_with('E') && code.bytes().all(|b| b.is_ascii_uppercase()) => code,
+        _ => code_in_words(attempt),
+    }
+}
+
+/// The code for the client's words, read after the URL they start with: the URL could hold any
+/// of these itself.
+fn code_in_words(words: &str) -> &'static str {
+    let causes = words.split_once("): ").map_or("", |(_, causes)| causes);
+    CODES_BY_WORDS
+        .iter()
+        .find(|(said, _)| causes.contains(said))
+        .map_or("", |(_, code)| code)
+}
+
+/// Whether `code` is that of a request nothing answered in time.
+pub(crate) fn is_not_in_time(code: &str) -> bool {
+    matches!(code, NOT_IN_TIME | "ETIMEDOUT")
+}
+
+/// A time as a sentence gives it: whole seconds, at least one.
+pub(crate) fn seconds(time: Duration) -> u128 {
+    ((time.as_millis() + 500) / 1000).max(1)
+}
+
+/// Why `system`'s webhook gave no answer to a message sent to it within `time`.
+pub(crate) fn not_reached(system: &str, code: &str, time: Duration) -> String {
+    match code {
+        code if is_not_in_time(code) => format!(
+            "{system} did not answer within {} seconds, so the message may not have been sent.",
+            seconds(time)
+        ),
+        ANSWER_TOO_LARGE => format!(
+            "{system}'s answer was larger than an answer to a webhook can be, so it was not read."
+        ),
+        "" => format!("Could not reach {system}."),
+        code => format!("Could not reach {system} ({code})."),
+    }
+}
+
+/// Why `system` refused a message sent to `webhook_url`: its own reason, as Node reads one out
+/// of an answer (`HTTPErrorResponse.message`), or that it gave none.
+pub(crate) fn refused(system: &str, status: u16, body: &[u8], webhook_url: &Url) -> String {
+    let said = refusal_message(&read_answer(body));
+    // A web page is no reason: it comes from something in between, and says so at length.
+    let reason = if said.trim_start().starts_with('<') {
+        String::new()
+    } else {
+        clean_reason(&said, webhook_url)
+    };
+    if reason.is_empty() {
+        return format!("{system} returned HTTP {status} and did not say why. Check the step's webhook URL and the message, then run the workflow again.");
+    }
+    format!("{system} returned HTTP {status}: {reason}")
+}
+
+/// A server's reason as one short line: control and direction characters become spaces, runs of
+/// spaces one, and a long one is cut. Nothing of `webhook_url` is left in it: a server may
+/// repeat the address it was asked at.
+pub(crate) fn clean_reason(reason: &str, webhook_url: &Url) -> String {
+    let mut cleaned = String::new();
+    let mut length = 0;
+    let mut is_after_space = true;
+    for character in without_url(reason, webhook_url).chars() {
+        if is_blank(character) {
+            if !is_after_space {
+                cleaned.push(' ');
+                length += 1;
+                is_after_space = true;
+            }
+            continue;
+        }
+        cleaned.push(character);
+        length += character.len_utf16();
+        is_after_space = false;
+        if length > MAX_REASON_LENGTH {
+            let kept = js::utf16_prefix(&cleaned, MAX_REASON_LENGTH);
+            return format!("{}…", kept.trim_end_matches(js::is_js_whitespace));
+        }
+    }
+    cleaned.trim_end_matches(js::is_js_whitespace).to_string()
+}
+
+/// Whether a character would break a line, turn its direction or show as nothing.
+fn is_blank(character: char) -> bool {
+    matches!(
+        character,
+        '\0'..=' '
+            | '\u{7f}'..='\u{9f}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// `text` with every part of `webhook_url` that could be used to post there taken out.
+fn without_url(text: &str, webhook_url: &Url) -> String {
+    let path = webhook_url.path();
+    let query = webhook_url.query().unwrap_or_default();
+    let with_query = format!("{path}?{query}");
+    let decoded: Vec<String> = webhook_url
+        .query_pairs()
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    // The longest first: a part taken out of the whole would leave the rest of it.
+    let secrets = [webhook_url.as_str(), &with_query, path]
+        .into_iter()
+        .chain(path.split('/'))
+        .chain(query.split(['&', '=']))
+        .chain(decoded.iter().map(String::as_str))
+        .filter(|part| part.len() >= SHORTEST_SECRET);
+    let mut kept = text.to_string();
+    for secret in secrets {
+        if kept.contains(secret) {
+            kept = kept.replace(secret, "[webhook URL]");
+        }
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const SLACK: &str = "https://hooks.slack.com/services/A-TEAM/A-HOOK/not-a-real-webhook-token";
+    const TEAMS: &str = "https://prod-42.westeurope.logic.azure.com/workflows/0123456789abcdef0123456789abcdef/triggers/manual/paths/invoke?api-version=2016-10-01&sig=q3Zx%2BaBcDeFgHiJkLmNoP";
+
+    #[test]
+    fn a_tool_that_refused_is_quoted_and_one_that_said_nothing_is_said_to() -> TestResult {
+        let nothing_said = |status: u16| {
+            format!("Slack returned HTTP {status} and did not say why. Check the step's webhook URL and the message, then run the workflow again.")
+        };
+        // Slack answers in plain text, Discord and Microsoft Teams in JSON of their own shapes.
+        let cases: [(u16, &str, String); 9] = [
+            (404, "no_service", "Slack returned HTTP 404: no_service".to_string()),
+            (
+                404,
+                r#"{"message": "Unknown Webhook", "code": 10015}"#,
+                "Slack returned HTTP 404: Unknown Webhook".to_string(),
+            ),
+            (
+                401,
+                r#"{"error": {"code": "DirectApiAuthorizationRequired", "message": "The request must be authenticated only by Shared Access scheme."}}"#,
+                "Slack returned HTTP 401: The request must be authenticated only by Shared Access scheme.".to_string(),
+            ),
+            (400, "invalid\npayload\u{202e}\t here ", "Slack returned HTTP 400: invalid payload here".to_string()),
+            (500, "", nothing_said(500)),
+            (500, " \n ", nothing_said(500)),
+            (500, r#"{"retry_after": 3}"#, nothing_said(500)),
+            (502, "<html><body>nginx INTERNAL-DETAIL</body></html>", nothing_said(502)),
+            (502, "\n <!DOCTYPE html><p>INTERNAL-DETAIL</p>", nothing_said(502)),
+        ];
+        let url = Url::parse(SLACK)?;
+        let said: Vec<String> = cases
+            .iter()
+            .map(|(status, body, _)| refused("Slack", *status, body.as_bytes(), &url))
+            .collect();
+        let expected: Vec<String> = cases.iter().map(|(_, _, words)| words.clone()).collect();
+        assert_eq!(said, expected);
+
+        let long = refused("Discord", 400, "a🚨 ".repeat(400).as_bytes(), &url);
+        assert!(long.ends_with('…'), "{long}");
+        assert!(
+            js::utf16_len(&long)
+                <= js::utf16_len("Discord returned HTTP 400: ") + MAX_REASON_LENGTH + 1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_answer_that_repeats_the_webhooks_address_gives_none_of_it_away() -> TestResult {
+        for (webhook, secrets) in [
+            (SLACK, vec!["not-a-real-webhook-token", "A-TEAM/A-HOOK"]),
+            (
+                TEAMS,
+                vec![
+                    "q3Zx%2BaBcDeFgHiJkLmNoP",
+                    "q3Zx+aBcDeFgHiJkLmNoP",
+                    "0123456789abcdef",
+                ],
+            ),
+        ] {
+            let url = Url::parse(webhook)?;
+            let path = url.path().to_string();
+            let query = url.query().unwrap_or_default().to_string();
+            let token = path.rsplit('/').next().unwrap_or_default().to_string();
+            for said in [
+                format!("Cannot POST {path}"),
+                format!("Cannot POST {path}?{query}"),
+                format!("No route for {webhook}, sorry"),
+                format!(
+                    "{{\"message\": \"Token {token} is not valid; sig=q3Zx+aBcDeFgHiJkLmNoP\"}}"
+                ),
+            ] {
+                let words = refused("Slack", 404, said.as_bytes(), &url);
+                for secret in &secrets {
+                    assert!(!words.contains(secret), "{words}");
+                }
+                assert!(words.starts_with("Slack returned HTTP 404: "), "{words}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_is_named_without_its_words() {
+        let other = |words: &str| PinnedRequestError::Unanswered {
+            reason: Unanswered::Other(words.to_string()),
+            detail: words.to_string(),
+        };
+        let asked = format!("error sending request for url ({SLACK}): client error (Connect): ");
+        let cases = [
+            (other(&format!("{asked}tcp connect error: Network is unreachable (os error 101)")), "ENETUNREACH"),
+            (other(&format!("{asked}tcp connect error: No route to host (os error 113)")), "EHOSTUNREACH"),
+            (other(&format!("{asked}received corrupt message of type InvalidContentType")), "EPROTO"),
+            (other(&format!("{asked}received fatal alert: HandshakeFailure")), "EPROTO"),
+            (other(&format!("{asked}tls handshake eof")), "ECONNRESET"),
+            (other(&format!("{asked}operation timed out")), "ETIMEDOUT"),
+            (other(&format!("{asked}something new")), ""),
+            // What the URL itself says is no reason.
+            (
+                other("error sending request for url (https://a.example/No route to host/timed out): x"),
+                "",
+            ),
+            (other("Invalid TLS servername"), ""),
+            (
+                PinnedRequestError::Unanswered {
+                    reason: Unanswered::Aggregate(vec![
+                        "connect EHOSTUNREACH 10.0.0.1:443".to_string(),
+                        "connect ECONNREFUSED 10.0.0.2:443".to_string(),
+                    ]),
+                    detail: String::new(),
+                },
+                "EHOSTUNREACH",
+            ),
+            (
+                PinnedRequestError::Unanswered {
+                    reason: Unanswered::Aggregate(vec![format!("connect 10.0.0.1:443 ({asked}No route to host)")]),
+                    detail: String::new(),
+                },
+                "EHOSTUNREACH",
+            ),
+            (
+                PinnedRequestError::Unanswered {
+                    reason: Unanswered::HungUp,
+                    detail: String::new(),
+                },
+                "ECONNRESET",
+            ),
+        ];
+        let named: Vec<&str> = cases.iter().map(|(error, _)| failure_code(error)).collect();
+        let expected: Vec<&str> = cases.iter().map(|(_, code)| *code).collect();
+        assert_eq!(named, expected);
+
+        let time = Duration::from_millis(15_000);
+        let said = [
+            "ETIMEDOUT",
+            NOT_IN_TIME,
+            ANSWER_TOO_LARGE,
+            "ECONNREFUSED",
+            "",
+        ]
+        .map(|code| not_reached("Discord", code, time));
+        assert_eq!(
+            said,
+            [
+                "Discord did not answer within 15 seconds, so the message may not have been sent.",
+                "Discord did not answer within 15 seconds, so the message may not have been sent.",
+                "Discord's answer was larger than an answer to a webhook can be, so it was not read.",
+                "Could not reach Discord (ECONNREFUSED).",
+                "Could not reach Discord.",
+            ]
+        );
+    }
+}

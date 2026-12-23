@@ -9,6 +9,7 @@ pub mod approval_cards;
 pub mod approval_storage;
 mod base_model;
 pub mod builder;
+mod chat_webhook;
 mod child_workflow;
 pub mod components;
 mod condition;
@@ -18,6 +19,7 @@ mod for_each;
 mod from_another_tool;
 pub mod hooks;
 mod huntress;
+mod incoming_email;
 mod integration_step;
 pub mod irc;
 mod javascript;
@@ -25,6 +27,7 @@ mod js;
 mod json_steps;
 pub mod json_tolerant;
 pub mod live_integration;
+mod mattermost;
 pub mod model_store;
 pub mod oauth2_token;
 mod openstack_fix;
@@ -38,6 +41,7 @@ pub mod run_as;
 pub mod run_queue;
 pub mod run_records;
 pub mod scheduler;
+mod slack_channel;
 mod sleep;
 pub mod step_trace;
 pub mod template;
@@ -45,6 +49,7 @@ pub mod template;
 mod test_step_context;
 mod transform;
 pub mod types;
+mod webhook_target;
 pub mod worker_executor;
 pub mod workflow_store;
 mod zabbix;
@@ -101,6 +106,7 @@ pub use model_store::PgBaseModelStore;
 pub use openstack_fix::{
     OpenStackFixProposalOutcome, OpenStackFixProposalRequest, OpenStackFixProposer,
 };
+pub use principal::RunPrincipal;
 pub use production_verify::{
     CohortMetrics, MonitorObservation, ProductionHealthQuery, ProductionHealthReader,
     ProductionHealthSnapshot, SloObservation,

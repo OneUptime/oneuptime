@@ -6,7 +6,7 @@ use chrono::Utc;
 use ou_workflow::{
     ComponentRunOutcome, InMemoryWorkflowStore, IntegrationBackend, OAuth2TokenUpdate,
     RecordingIntegrationBackend, SensitiveValues, StorageMap, WorkflowDefinition, WorkflowGraph,
-    WorkflowNode, WorkflowRunAs, WorkflowVariable, WorkflowVariableType,
+    WorkflowNode, WorkflowRunAs, WorkflowVariable, WorkflowVariableType, WorkspaceAuthRecord,
     WORKFLOW_LOG_REDACTED_VALUE,
 };
 use serde_json::{json, Map, Value};
@@ -246,6 +246,16 @@ async fn runtime_template_oauth_sensitive_and_component_structs_redact_secrets()
     assert_redacted(
         &backend,
         &["canned-response-secret-777", "recorded-call-secret-888"],
+    );
+
+    let connection = WorkspaceAuthRecord {
+        auth_token: "xoxb-saved-bot-token-999".to_string(),
+        workspace_project_id: Some("T024BE7LD".to_string()),
+        misc_data: Some(json!({ "appAccessToken": "teams-app-token-000" })),
+    };
+    assert_redacted(
+        &connection,
+        &["xoxb-saved-bot-token-999", "teams-app-token-000"],
     );
 
     // Ensure `BTreeMap` of redacted values stays safe too.

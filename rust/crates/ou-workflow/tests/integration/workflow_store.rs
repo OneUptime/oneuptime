@@ -2,19 +2,26 @@
 //! Node's builder and services wrote is read as Node's runner reads it, and what a run
 //! writes is what Node's dashboard reads.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_testkit::TestPgDatabase;
-use ou_workflow::engine::WorkflowStore;
+use ou_workflow::components::IntegrationBackend;
+use ou_workflow::engine::{enqueue_workflow_run, EnqueuedWorkflowRun, WorkflowStore};
 use ou_workflow::types::{
-    WorkflowLogRecord, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariableType,
+    ExecuteWorkflowRequest, WorkflowError, WorkflowLogRecord, WorkflowRunAs, WorkflowStatus,
+    WorkflowStepTraceEntry, WorkflowVariableType,
 };
 use ou_workflow::workflow_store::{status_text, workflow_graph};
-use ou_workflow::PgWorkflowStore;
+use ou_workflow::{
+    ApprovalStore, InMemoryBaseModelStore, InMemoryWorkflowQueue, NoopOAuth2Refresher,
+    PgWorkflowStore, WorkflowEngine, WorkflowEngineConfig, WorkflowEngineParts,
+};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -702,6 +709,7 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
         warnings: Vec::new(),
         error_message: None,
         finished_at: now,
+        stored: None,
     }];
     store.store.save_log(running).await?;
     let read = store.store.get_log(&log.id).await?.ok_or("the run")?;
@@ -730,7 +738,8 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
     let bare = run(&project, &workflow, Value::Null);
     store.store.save_log(bare.clone()).await?;
     let read = store.store.get_log(&bare.id).await?.ok_or("the run")?;
-    assert_eq!(read.trigger_values, json!({}));
+    // One whose values were not kept.
+    assert_eq!(read.trigger_values, Value::Null);
     assert_eq!(read.run_as, WorkflowRunAs::Default);
     // A run first written as it ends: started and done.
     let mut owner = run(&project, &workflow, json!({}));
@@ -1158,5 +1167,307 @@ async fn pg_workspace_auth_loader_allows_empty_graph_token_for_microsoft_teams()
     let misc = record.misc_data.ok_or("miscData must be present")?;
     assert_eq!(misc["teamId"], json!("team-xyz"));
     assert_eq!(misc["tenantId"], json!(tenant_id));
+    Ok(())
+}
+
+/// A run's row as the dashboard reads it.
+#[derive(Debug, Clone)]
+struct RunRow {
+    workflow_status: String,
+    logs: String,
+    step_trace: Value,
+    resume_data: Option<Value>,
+    can_run_again: bool,
+    trigger_values: Option<String>,
+}
+
+impl RunRow {
+    async fn read(pool: &PgPool, run: &str) -> Result<Self, sqlx::Error> {
+        let (workflow_status, logs, step_trace, resume_data, can_run_again, trigger_values) =
+            sqlx::query_as(
+                "SELECT \"workflowStatus\", \"logs\", \"stepTrace\", \"resumeData\", \
+                 \"canRunAgain\", \"triggerValues\" FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid",
+            )
+            .bind(run)
+            .fetch_one(pool)
+            .await?;
+        Ok(Self {
+            workflow_status,
+            logs,
+            step_trace,
+            resume_data,
+            can_run_again,
+            trigger_values,
+        })
+    }
+
+    fn steps(&self) -> &[Value] {
+        self.step_trace["steps"]
+            .as_array()
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// An integration that reads the row of the run it is a step of, as a person looking at the run
+/// while it goes on does.
+#[derive(Debug)]
+struct Onlooker {
+    pool: PgPool,
+    run: Mutex<String>,
+    saw: Mutex<Option<RunRow>>,
+}
+
+#[async_trait]
+impl IntegrationBackend for Onlooker {
+    async fn execute_integration(
+        &self,
+        _component_id: &str,
+        _project_id: &str,
+        _args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        let run = self.run.lock().clone();
+        let row = RunRow::read(&self.pool, &run)
+            .await
+            .map_err(|error| WorkflowError::Internal(error.to_string()))?;
+        *self.saw.lock() = Some(row);
+        Ok(json!({}))
+    }
+}
+
+/// An engine on `store`'s own tables, whose integrations are `backend`.
+fn engine_on(
+    store: &Store,
+    queue: &Arc<InMemoryWorkflowQueue>,
+    backend: Arc<dyn IntegrationBackend>,
+) -> WorkflowEngine {
+    WorkflowEngine::new(WorkflowEngineParts {
+        config: WorkflowEngineConfig::default(),
+        store: Arc::new(store.store.clone()),
+        queue: Arc::clone(queue) as _,
+        model_store: Arc::new(InMemoryBaseModelStore::default()),
+        integration_backend: backend,
+        oauth_refresher: Arc::new(NoopOAuth2Refresher),
+        approval_store: Arc::new(ApprovalStore::default()),
+    })
+}
+
+fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
+    ExecuteWorkflowRequest {
+        workflow_id: workflow.to_string(),
+        workflow_log_id: None,
+        data,
+        is_test_run: false,
+        is_dry_run: false,
+        call_chain: Vec::new(),
+        run_only_component_id: None,
+        pinned_step_outputs: BTreeMap::new(),
+        resume_state: None,
+        started_by_user_id: None,
+        caller_run_as: None,
+        timeout_ms: None,
+        fail_on_unresolved_references: false,
+    }
+}
+
+/// A step as the builder saves it.
+fn built_step(id: &str, component: &str, arguments: Value) -> Value {
+    let kind = if component == "manual" {
+        "Trigger"
+    } else {
+        "Component"
+    };
+    json!({
+        "id": id,
+        "type": "node",
+        "data": {
+            "id": id,
+            "metadataId": component,
+            "componentType": kind,
+            "nodeType": "Node",
+            "arguments": arguments,
+        }
+    })
+}
+
+/// What a run logged and did before it waited stays on its row while it goes on, for whoever
+/// looks at it then and if its worker stops, and after it ends: every step as it was written, the
+/// shape of a value too large to keep whole among them.
+#[tokio::test]
+async fn what_a_run_did_before_it_waited_stays_on_its_row() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let graph = json!({
+        "nodes": [
+            built_step("start", "manual", json!({})),
+            built_step("before", "log", json!({ "value": "before it waits" })),
+            built_step("wait", "sleep", json!({ "seconds": 1 })),
+            built_step("after", "send-email", json!({ "subject": "after" })),
+        ],
+        "edges": [
+            { "source": "start", "sourceHandle": "out", "target": "before" },
+            { "source": "before", "sourceHandle": "out", "target": "wait" },
+            { "source": "wait", "sourceHandle": "out", "target": "after" },
+        ],
+    });
+    let workflow = seed_workflow(pool, &project, json!({ "graph": graph })).await?;
+    let onlooker = Arc::new(Onlooker {
+        pool: pool.clone(),
+        run: Mutex::default(),
+        saw: Mutex::default(),
+    });
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = engine_on(&store, &queue, Arc::clone(&onlooker) as _);
+
+    let delivery = json!({ "value": { "title": "Disk full", "log": "x".repeat(9_000) } });
+    let run = engine.execute(start_of(&workflow, delivery)).await?.id;
+    let waiting = RunRow::read(pool, &run).await?;
+    assert_eq!(waiting.workflow_status, "Waiting");
+    assert!(waiting.logs.contains("before it waits"));
+    assert!(waiting.resume_data.is_some());
+    assert_eq!(waiting.steps().len(), 3);
+    let sample = waiting
+        .step_trace
+        .pointer("/steps/0/returnValueSamples/value/title");
+    assert_eq!(sample, Some(&json!("Disk full")));
+
+    *onlooker.run.lock() = run.clone();
+    let resume = queue.pop_front().ok_or("no resume job")?;
+    engine.execute(resume.request).await?;
+
+    let running = onlooker.saw.lock().clone().ok_or("nobody looked")?;
+    assert_eq!(running.workflow_status, "Running");
+    assert_eq!(running.logs, waiting.logs);
+    assert_eq!(running.steps(), waiting.steps());
+    assert_eq!(running.resume_data, None);
+
+    let ended = RunRow::read(pool, &run).await?;
+    assert_eq!(ended.workflow_status, "Success");
+    assert!(ended.logs.starts_with(&waiting.logs), "{}", ended.logs);
+    let (kept, new) = ended.steps().split_at(waiting.steps().len());
+    assert_eq!(kept, waiting.steps());
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0]["componentId"], json!("after"));
+    Ok(())
+}
+
+/// Of all that would take a waiting run at once - its resume jobs and the sweeper - one gets it,
+/// and what the run logged is kept whichever that is.
+#[tokio::test]
+async fn a_waiting_run_is_taken_off_its_wait_once() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let workflow = seed_workflow(pool, &project, json!({})).await?;
+    let state = json!({ "pendingStack": ["after"] });
+    for _ in 0..20 {
+        let mut waiting = run(&project, &workflow, json!({}));
+        waiting.workflow_status = WorkflowStatus::Waiting;
+        waiting.resume_data = Some(state.clone());
+        waiting.resume_at = Some(Utc::now());
+        store.store.save_log(waiting.clone()).await?;
+        let sweeper = store.store.mark_timed_out_atomic(
+            &waiting.id,
+            WorkflowStatus::Waiting,
+            "Timed out.",
+            true,
+            Utc::now(),
+        );
+        let take = || store.store.take_waiting_run(&waiting.id, Utc::now());
+        let (first, second, swept, third) = tokio::join!(take(), take(), sweeper, take());
+        let taken: Vec<WorkflowLogRecord> =
+            [first?, second?, third?].into_iter().flatten().collect();
+        assert_eq!(taken.len() + usize::from(swept?), 1);
+
+        let row = RunRow::read(pool, &waiting.id).await?;
+        assert_eq!(row.resume_data, None);
+        assert!(row.logs.starts_with("Workflow Scheduled."), "{}", row.logs);
+        for run in &taken {
+            assert_eq!(row.workflow_status, "Running");
+            assert_eq!(run.logs, waiting.logs);
+            assert_eq!(run.resume_data, Some(state.clone()));
+        }
+        // It waits no longer.
+        assert!(take().await?.is_none());
+    }
+    // Nor does a run that has not started, or is none.
+    let scheduled = run(&project, &workflow, json!({}));
+    store.store.save_log(scheduled.clone()).await?;
+    for id in [scheduled.id.as_str(), "nope", &Uuid::new_v4().to_string()] {
+        let taken = store.store.take_waiting_run(id, Utc::now()).await?;
+        assert!(taken.is_none(), "{id}");
+    }
+    let row = RunRow::read(pool, &scheduled.id).await?;
+    assert_eq!(row.workflow_status, "Scheduled");
+    Ok(())
+}
+
+/// A run can be run again with what it started with, nothing included. A test of one step and a
+/// run that started with more than its row keeps cannot: run again, they would start with nothing
+/// and do something else than they did.
+#[tokio::test]
+async fn a_run_can_be_run_again_only_with_what_it_started_with() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let graph = json!({
+        "nodes": [
+            built_step("start", "manual", json!({})),
+            built_step("say", "log", json!({ "value": "hi" })),
+        ],
+        "edges": [{ "source": "start", "sourceHandle": "out", "target": "say" }],
+    });
+    let workflow = seed_workflow(pool, &project, json!({ "graph": graph })).await?;
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let recording = Arc::new(ou_workflow::RecordingIntegrationBackend::default());
+    let engine = engine_on(&store, &queue, recording);
+
+    let one_step = ExecuteWorkflowRequest {
+        run_only_component_id: Some("say".to_string()),
+        ..start_of(&workflow, json!({ "a": 1 }))
+    };
+    let too_large = json!({ "a": "x".repeat(1024 * 1024) });
+    let mut kept = Vec::new();
+    for request in [
+        start_of(&workflow, json!({ "a": 1 })),
+        start_of(&workflow, Value::Null),
+        start_of(&workflow, too_large),
+        one_step,
+    ] {
+        // Written by the run itself, and by the queue before the run.
+        let ran = engine.execute(request.clone()).await?;
+        let queued = enqueue_workflow_run(&store.store, queue.as_ref(), request, None).await?;
+        let EnqueuedWorkflowRun::Scheduled { workflow_log_id } = queued else {
+            return Err(format!("not queued: {queued:?}").into());
+        };
+        for run in [ran.id, workflow_log_id] {
+            let row = RunRow::read(pool, &run).await?;
+            let read = store.store.get_log(&run).await?.ok_or("the run is gone")?;
+            assert_eq!(row.trigger_values.is_some(), row.can_run_again);
+            kept.push((row.can_run_again, read.trigger_values));
+        }
+    }
+    let with_values = (true, json!({ "a": 1 }));
+    let with_none = (true, json!({}));
+    let not_again = (false, Value::Null);
+    assert_eq!(
+        kept,
+        [
+            with_values.clone(),
+            with_values,
+            with_none.clone(),
+            with_none,
+            not_again.clone(),
+            not_again.clone(),
+            not_again.clone(),
+            not_again,
+        ]
+    );
     Ok(())
 }

@@ -1328,6 +1328,7 @@ async fn record_webhook_secret_reset_audit(
                 api_key_name,
                 mcp_client_name,
                 workflow_name,
+                workflow_run_as_audit: None,
             },
             before: Map::from_iter([
                 ("name".to_string(), Value::String(runbook.name.clone())),

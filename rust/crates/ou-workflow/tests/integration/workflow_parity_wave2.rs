@@ -666,6 +666,7 @@ async fn every_static_component_in_registry_is_implemented_by_live_backend() -> 
             started_by_user_id: None,
             remaining_workflow_ms: 30_000,
             script_timeout_ms: 5_000,
+            configured_arguments: None,
             now: Utc::now(),
             ssrf_policy: &policy,
             dns_lookup: Arc::new(FixedDns(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])),

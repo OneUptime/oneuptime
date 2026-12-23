@@ -50,6 +50,9 @@ pub enum PgRunbookStoreError {
 /// (`MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT`), so no project keeps them to itself.
 pub const MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT: i64 = 3;
 
+/// The type of a workflow variable whose value OneUptime fetches (`WorkflowVariableType.OAuth2`).
+const OAUTH2_WORKFLOW_VARIABLE_TYPE: &str = "OAuth 2.0";
+
 /// The advisory lock every global Runner's claim takes (`GLOBAL_RUNNER_CLAIM_LOCK_KEY`).
 const GLOBAL_RUNNER_CLAIM_LOCK_KEY: &str = "global-runner-claim";
 

@@ -108,6 +108,7 @@ async fn exec_step(
         started_by_user_id: None,
         remaining_workflow_ms: remaining_ms,
         script_timeout_ms: 5_000,
+        configured_arguments: None,
         now: Utc::now(),
         ssrf_policy: &policy,
         dns_lookup: dns,
@@ -1253,7 +1254,7 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
             "about": "new-alert",
             "title": "Wake up",
             "message": "Disk full",
-            "alert-severity": "Critical"
+            "alert-severity": Uuid::new_v4().to_string()
         }),
         &models,
         &project_id,
@@ -1295,7 +1296,7 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
     .await?;
     assert_eq!(o.execute_port, "error");
 
-    // Unreadable / empty runtime targets
+    // Targets that name nobody
     let (o, _) = exec_step(
         &live,
         "page-users",
@@ -1307,28 +1308,21 @@ async fn domain_steps_cover_paging_runbook_and_ai_with_backends_and_fallbacks() 
     .await?;
     assert_eq!(o.execute_port, "error");
 
-    let (o, _) = exec_step(
-        &live,
-        "page-users",
+    // A step with nobody to page was never set up, and stops the run.
+    for never_set_up in [
         json!({ "users": [], "about": "new-alert", "title": "Wake" }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(o.execute_port, "error");
-
-    // Setup error (missing required target arg) returns Err(BadData)
-    assert!(exec_step(
-        &live,
-        "page-users",
         json!({ "about": "new-alert", "title": "Wake" }),
-        &models,
-        &project_id,
-        30_000
-    )
-    .await
-    .is_err());
+    ] {
+        let ran = exec_step(
+            &live,
+            "page-users",
+            never_set_up,
+            &models,
+            &project_id,
+            30_000,
+        );
+        assert!(ran.await.is_err());
+    }
 
     // BaseModelStore fallbacks for ALL 4 page-* steps (both populated and empty results)
     let fallback = LiveIntegrationBackend::new();

@@ -384,6 +384,7 @@ pub trait BaseModelStore: Send + Sync + Debug {
     ) -> Result<Vec<Value>, WorkflowError>;
 
     /// Updates matching records in `table_name` in the run's project, as the run's caller.
+    /// Returns how many it changed.
     async fn update_many(
         &self,
         table_name: &str,
@@ -391,7 +392,7 @@ pub trait BaseModelStore: Send + Sync + Debug {
         query: &Map<String, Value>,
         data: &Map<String, Value>,
         limit: usize,
-    ) -> Result<Vec<Value>, WorkflowError>;
+    ) -> Result<usize, WorkflowError>;
 
     /// Deletes matching records in `table_name` in the run's project, as the run's caller.
     async fn delete_many(
@@ -424,11 +425,13 @@ pub trait BaseModelStore: Send + Sync + Debug {
     }
 
     /// Updates matching records while merging `written_custom_fields` into each record's existing
-    /// `customFields` JSON object (`#4469`), preserving every other custom field key.
+    /// `customFields` JSON object (`#4469`), preserving every other custom field key. Returns how
+    /// many it changed, and says in `logs` what the run's log is to say of it.
     async fn update_many_merging_custom_fields(
         &self,
         req: CustomFieldMergeUpdate<'_>,
-    ) -> Result<Vec<Value>, WorkflowError> {
+        _logs: &mut Vec<String>,
+    ) -> Result<usize, WorkflowError> {
         let CustomFieldMergeUpdate {
             table_name,
             principal,
@@ -442,7 +445,7 @@ pub trait BaseModelStore: Send + Sync + Debug {
         let found = self
             .find_many(table_name, principal, query, None, fetch_limit)
             .await?;
-        let mut updated = Vec::new();
+        let mut updated = 0;
         for rec in found.into_iter().skip(skip).take(limit) {
             let Some(id) = rec.get("_id").cloned() else {
                 continue;
@@ -452,16 +455,13 @@ pub trait BaseModelStore: Send + Sync + Debug {
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            for (k, v) in written_custom_fields {
-                merged_cf.insert(k.clone(), v.clone());
-            }
+            merged_cf.extend(written_custom_fields.clone());
             let mut row_patch = data.clone();
             row_patch.insert("customFields".to_string(), Value::Object(merged_cf));
             let by_id = Map::from_iter([("_id".to_string(), id)]);
-            let rows = self
+            updated += self
                 .update_many(table_name, principal, &by_id, &row_patch, 1)
                 .await?;
-            updated.extend(rows);
         }
         Ok(updated)
     }
@@ -531,6 +531,9 @@ pub struct ComponentRunContext<'a> {
     pub remaining_workflow_ms: u64,
     /// Configured per-script JS timeout in milliseconds.
     pub script_timeout_ms: u64,
+    /// The step's settings as they are saved, before any `{{...}}` in them is filled in, when
+    /// they are known (Node's `configuredArguments`).
+    pub configured_arguments: Option<&'a Map<String, Value>>,
     /// Current UTC timestamp.
     pub now: DateTime<Utc>,
     /// SSRF policy applied by HTTP/API and JS sandbox components.
@@ -637,9 +640,13 @@ impl ComponentRegistry {
 
         match component_id {
             // --- 5 Static Triggers ---
-            "webhook" | "manual" | "schedule" | "incoming-email" => {
+            "webhook" | "manual" | "schedule" => {
                 Ok(ComponentRunOutcome::ok("out", Value::Object(args.clone())))
             }
+            "incoming-email" => Ok(ComponentRunOutcome::ok(
+                "out",
+                crate::incoming_email::trigger_return_values(args, ctx.now),
+            )),
             "huntress-incident-report" => crate::huntress::run_huntress_trigger(args, ctx).await,
 
             // --- 8 Control Flow & Orchestration ---

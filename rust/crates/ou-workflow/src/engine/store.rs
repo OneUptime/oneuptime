@@ -172,6 +172,17 @@ pub trait WorkflowStore: Send + Sync + Debug {
     /// Fetches a `WorkflowLogRecord` by ID.
     async fn get_log(&self, log_id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError>;
 
+    /// Takes a run off its wait, to carry it on or to end it: from `Waiting` to `Running`, with
+    /// its resume state off its row. Returns the run as its row holds it now, with the resume
+    /// state it waited with; `None` when it waits no longer. Two that ask at once - an approval
+    /// decided as its time runs out, a late resume job as the sweeper ends the run - never both
+    /// get it, so neither writes over the other's log.
+    async fn take_waiting_run(
+        &self,
+        log_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<WorkflowLogRecord>, WorkflowError>;
+
     /// Lists recent logs for `workflow_id` (newest first, up to `limit`).
     async fn list_logs_for_workflow(
         &self,
@@ -652,6 +663,27 @@ impl WorkflowStore for InMemoryWorkflowStore {
 
     async fn get_log(&self, log_id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
         Ok(self.logs.lock().get(log_id).cloned())
+    }
+
+    async fn take_waiting_run(
+        &self,
+        log_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
+        let mut logs = self.logs.lock();
+        let waiting = logs
+            .get_mut(log_id)
+            .filter(|log| log.workflow_status == WorkflowStatus::Waiting);
+        Ok(waiting.map(|log| {
+            let resume_data = log.resume_data.take();
+            log.resume_at = None;
+            log.workflow_status = WorkflowStatus::Running;
+            log.updated_at = now;
+            WorkflowLogRecord {
+                resume_data,
+                ..log.clone()
+            }
+        }))
     }
 
     async fn list_logs_for_workflow(
