@@ -47,11 +47,31 @@ use uuid::Uuid;
 /// are not read.
 pub const INVESTIGATION_FIXES_NOT_WIRED_MESSAGE: &str = "OneUptime AI's fixes from an investigation, a trace, a service or a profile are read from PostgreSQL, which this server's AI store is not on.";
 
+async fn assert_incident_or_alert_products_enabled(
+    state: &AiState,
+    body: &Map<String, Value>,
+) -> Result<(), AiError> {
+    let Some(products) = state.server_products() else {
+        return Ok(());
+    };
+    if opt_str(body, "incidentId").is_some_and(|s| !s.trim().is_empty()) {
+        products.assert_product_is_on(ProductKey::Incidents).await?;
+    }
+    if opt_str(body, "alertId").is_some_and(|s| !s.trim().is_empty()) {
+        products.assert_product_is_on(ProductKey::Alerts).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn first_responder_page_now(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    if let Some(products) = state.server_products() {
+        products.assert_product_is_on(ProductKey::OnCall).await?;
+    }
+    assert_incident_or_alert_products_enabled(&state, &body).await?;
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let project_id = require_authorized_project_id(
         &body,
@@ -165,6 +185,11 @@ pub(super) async fn ai_insight_verdict(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    if let Some(products) = state.server_products() {
+        products
+            .assert_product_is_on(ProductKey::AIInsights)
+            .await?;
+    }
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let acting_user = effective_user_id(&body, caller.as_ref());
     let verdict = match opt_str(&body, "verdict") {
@@ -198,6 +223,11 @@ pub(super) async fn ai_insight_resolve(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    if let Some(products) = state.server_products() {
+        products
+            .assert_product_is_on(ProductKey::AIInsights)
+            .await?;
+    }
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let insight =
         crate::insights_api::find_accessible_insight(&state, caller.as_ref(), &body).await?;
@@ -228,6 +258,11 @@ pub(super) async fn ai_insight_reopen(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    if let Some(products) = state.server_products() {
+        products
+            .assert_product_is_on(ProductKey::AIInsights)
+            .await?;
+    }
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let insight =
         crate::insights_api::find_accessible_insight(&state, caller.as_ref(), &body).await?;
@@ -308,6 +343,11 @@ pub(super) async fn ai_insight_triage_run(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    if let Some(products) = state.server_products() {
+        products
+            .assert_product_is_on(ProductKey::AIInsights)
+            .await?;
+    }
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let insight = accessible_insight(&state, caller.as_ref(), &body).await?;
     let empty = json!({
@@ -1232,6 +1272,7 @@ pub(super) async fn auto_remediation_try_again(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    assert_incident_or_alert_products_enabled(&state, &body).await?;
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     // Every Try again a person presses, this one and a round's.
     count_round_request(&state, caller.as_ref(), RoundBucket::TryAgain).await?;
@@ -1486,6 +1527,14 @@ pub(super) async fn auto_remediation_round_try_again(
         };
         return Err(AiError::BadData(refusal.message().to_string()));
     }
+    state
+        .gate_ai_call(
+            &project_id,
+            AI_REMEDIATION_EXECUTION_FEATURE,
+            existing.incident_id.as_deref(),
+            existing.alert_id.as_deref(),
+        )
+        .await?;
 
     let new_run_id = Uuid::new_v4();
     if let (Some(pool), Ok(pid), Ok(sid)) = (
@@ -1581,28 +1630,13 @@ pub(super) async fn auto_remediation_round_try_again(
         .execute(pool)
         .await;
         if let Err(e) = created {
-            // Named but never created: the fix is put back as it was.
-            let _ = sqlx::query(
-                r#"UPDATE "AutoRemediationSuggestion"
-                   SET "status" = $2, "aiRunId" = $3, "commandPlan" = $4, "mcpToolCallPlan" = $5,
-                       "rationaleMarkdown" = $6, "updatedAt" = now(), "version" = "version" + 1
-                   WHERE "_id" = $1 AND "status" = 'Planning' AND "aiRunId" = $7"#,
-            )
-            .bind(sid)
-            .bind(&existing.status)
-            .bind(last_run_id)
-            .bind(existing.command_plan.as_ref())
-            .bind(existing.mcp_tool_call_plan.as_ref())
-            .bind(existing.rationale_markdown.as_deref())
-            .bind(new_run_id)
-            .execute(pool)
-            .await;
+            rollback_round_try_again_pg(pool, sid, &existing, last_run_id, new_run_id, false).await;
             return Err(AiError::Internal(format!(
                 "failed to create retry AIRun: {e}"
             )));
         }
 
-        let _ = crate::remediation::enqueue_ou_job(
+        if let Err(e) = crate::remediation::enqueue_ou_job(
             pool,
             "AIInvestigation",
             &format!("ai-investigation:{new_run_id}"),
@@ -1614,10 +1648,61 @@ pub(super) async fn auto_remediation_round_try_again(
                 "runType": run_type,
             }),
         )
-        .await;
+        .await
+        {
+            rollback_round_try_again_pg(pool, sid, &existing, last_run_id, new_run_id, true).await;
+            return Err(AiError::Internal(format!(
+                "failed to enqueue retry AIRun: {e}"
+            )));
+        }
     }
 
     Ok(Json(json!({ "runId": new_run_id.to_string() })))
+}
+
+async fn rollback_round_try_again_pg(
+    pool: &sqlx::PgPool,
+    suggestion_id: Uuid,
+    existing: &AutoRemediationSuggestionRecord,
+    last_run_id: Option<Uuid>,
+    new_run_id: Uuid,
+    delete_new_run: bool,
+) {
+    if let Err(restore_err) = sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion"
+           SET "status" = $2, "aiRunId" = $3, "commandPlan" = $4, "mcpToolCallPlan" = $5,
+               "rationaleMarkdown" = $6, "updatedAt" = now(), "version" = "version" + 1
+           WHERE "_id" = $1 AND "status" = 'Planning' AND "aiRunId" = $7"#,
+    )
+    .bind(suggestion_id)
+    .bind(&existing.status)
+    .bind(last_run_id)
+    .bind(existing.command_plan.as_ref())
+    .bind(existing.mcp_tool_call_plan.as_ref())
+    .bind(existing.rationale_markdown.as_deref())
+    .bind(new_run_id)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            %suggestion_id,
+            %new_run_id,
+            "failed to restore AutoRemediationSuggestion after retry failure: {restore_err}"
+        );
+    }
+    if delete_new_run {
+        if let Err(del_err) =
+            sqlx::query(r#"DELETE FROM "AIRun" WHERE "_id" = $1 AND "status" = 'Queued'"#)
+                .bind(new_run_id)
+                .execute(pool)
+                .await
+        {
+            tracing::error!(
+                %new_run_id,
+                "failed to delete rolled-back retry AIRun: {del_err}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
