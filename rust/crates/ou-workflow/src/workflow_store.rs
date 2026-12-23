@@ -15,11 +15,10 @@
 //! holds is then compared with the one presented; a key kept as it was written, before keys
 //! were encrypted, is found by itself (`DatabaseService.findOneByPresentedKey`).
 //!
-//! Not as Node: a run keeps what it ran as by name (`runAs`, `runAsCustomRoleName`), not who
-//! gave it; a dry run is kept as any other run (the table has no column for it); and a step
+//! Not as Node: a dry run is kept as any other run (the table has no column for it); and a step
 //! trace Node wrote in a shape this crate does not read is read as none.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -81,8 +80,19 @@ const VARIABLE_COLUMNS: [&str; 9] = [
     "oauthAccessTokenExpiresAt",
 ];
 
+/// The columns of a project-global `RunbookVariable` exposed under `{{global.variables.*}}`
+/// (`RunWorkflow.getVariables`).
+const RUNBOOK_VARIABLE_COLUMNS: [&str; 6] = [
+    "_id",
+    "projectId",
+    "name",
+    "isSecret",
+    "value",
+    "secretValue",
+];
+
 /// The columns of a run this crate reads.
-const LOG_COLUMNS: [&str; 17] = [
+const LOG_COLUMNS: [&str; 20] = [
     "_id",
     "projectId",
     "workflowId",
@@ -99,6 +109,9 @@ const LOG_COLUMNS: [&str; 17] = [
     "startedByUserId",
     "runAs",
     "runAsCustomRoleName",
+    "runAsGivenByUserId",
+    "runAsGivenByApiKeyId",
+    "runAsGivenByApiKeyName",
     "isTestRun",
 ];
 
@@ -440,6 +453,18 @@ impl PgWorkflowStore {
         row.insert("startedByUserId".into(), json!(log.started_by_user_id));
         row.insert("runAs".into(), json!(run_as));
         row.insert("runAsCustomRoleName".into(), json!(role_name));
+        row.insert(
+            "runAsGivenByUserId".into(),
+            json!(log.run_as_given_by_user_id),
+        );
+        row.insert(
+            "runAsGivenByApiKeyId".into(),
+            json!(log.run_as_given_by_api_key_id),
+        );
+        row.insert(
+            "runAsGivenByApiKeyName".into(),
+            json!(log.run_as_given_by_api_key_name),
+        );
         let step_trace = serialize_step_trace(log);
         row.insert("stepTrace".into(), step_trace);
         row.insert("resumeData".into(), json!(log.resume_data));
@@ -513,46 +538,111 @@ impl WorkflowStore for PgWorkflowStore {
         project_id: &str,
         workflow_id: &str,
     ) -> Result<Vec<WorkflowVariable>, WorkflowError> {
-        let mut rows = Vec::new();
+        let mut variables: Vec<WorkflowVariable> = Vec::new();
         if Uuid::parse_str(workflow_id).is_ok() {
             let local = json!({ "workflowId": workflow_id });
-            rows.extend(
-                self.find_rows(
+            let local_rows = self
+                .find_rows(
                     "WorkflowVariable",
                     local,
                     &VARIABLE_COLUMNS,
                     None,
                     LIMIT_MAX,
                 )
-                .await?,
-            );
+                .await?;
+            variables.extend(local_rows.iter().map(variable));
         }
         if Uuid::parse_str(project_id).is_ok() {
             let global = json!({ "workflowId": { "_type": "IsNull" }, "projectId": project_id });
-            rows.extend(
-                self.find_rows(
+            let global_rows = self
+                .find_rows(
                     "WorkflowVariable",
                     global,
                     &VARIABLE_COLUMNS,
                     None,
                     LIMIT_MAX,
                 )
-                .await?,
-            );
+                .await?;
+            let mut global_names: HashSet<String> = HashSet::new();
+            for row in &global_rows {
+                let var = variable(row);
+                if !var.name.is_empty() {
+                    global_names.insert(var.name.clone());
+                }
+                variables.push(var);
+            }
+
+            // Shared project-global `RunbookVariable` entries not shadowed by a `WorkflowVariable`
+            // are exposed under `{{global.variables.NAME}}` and included in secret redaction
+            // (`RunWorkflow.getVariables`).
+            let shared_query =
+                json!({ "runbookId": { "_type": "IsNull" }, "projectId": project_id });
+            if let Ok(rb_rows) = self
+                .find_rows(
+                    "RunbookVariable",
+                    shared_query,
+                    &RUNBOOK_VARIABLE_COLUMNS,
+                    None,
+                    LIMIT_MAX,
+                )
+                .await
+            {
+                for row in &rb_rows {
+                    let name = text(row, "name");
+                    if name.is_empty() || !global_names.insert(name.clone()) {
+                        continue;
+                    }
+                    let is_secret = row.get("isSecret") == Some(&Value::Bool(true));
+                    let content = if is_secret {
+                        text(row, "secretValue")
+                    } else {
+                        text(row, "value")
+                    };
+                    variables.push(WorkflowVariable {
+                        id: text(row, "_id"),
+                        project_id: text(row, "projectId"),
+                        workflow_id: None,
+                        name,
+                        content,
+                        is_secret,
+                        variable_type: WorkflowVariableType::Text,
+                        oauth_access_token: None,
+                        oauth_client_secret: None,
+                        oauth_refresh_token: None,
+                        oauth_token_expires_at: None,
+                    });
+                }
+            }
         }
-        Ok(rows.iter().map(variable).collect())
+        Ok(variables)
     }
 
     async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
         let id = Uuid::parse_str(&log.id)
             .map_err(|_| WorkflowError::Internal(format!("A run's id is not an id: {}", log.id)))?;
         // A run written on as Node's runner writes it on: its columns, without hooks
-        // (`updateColumnsByIdWithoutHooks`).
+        // (`updateColumnsByIdWithoutHooks`), including Run-As audit attribution.
         let step_trace = serialize_step_trace(&log);
+        let (run_as, role_name) = match &log.run_as {
+            WorkflowRunAs::Default => ("Default", None),
+            WorkflowRunAs::ProjectOwner => ("ProjectOwner", None),
+            WorkflowRunAs::CustomRole { role_name, .. } => ("CustomRole", role_name.clone()),
+        };
+        let given_by_user_uuid = log
+            .run_as_given_by_user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let given_by_api_key_uuid = log
+            .run_as_given_by_api_key_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
         let written = sqlx::query(
             "UPDATE \"WorkflowLog\" SET \"workflowStatus\" = $2, \"logs\" = $3, \
              \"stepTrace\" = $4, \"resumeData\" = $5, \"resumeAt\" = $6, \"startedAt\" = $7, \
-             \"completedAt\" = $8, \"updatedAt\" = CURRENT_TIMESTAMP WHERE \"_id\" = $1",
+             \"completedAt\" = $8, \"runAs\" = $9, \"runAsCustomRoleName\" = $10, \
+             \"runAsGivenByUserId\" = $11, \"runAsGivenByApiKeyId\" = $12, \
+             \"runAsGivenByApiKeyName\" = $13, \"updatedAt\" = CURRENT_TIMESTAMP \
+             WHERE \"_id\" = $1",
         )
         .bind(id)
         .bind(status_text(log.workflow_status))
@@ -562,6 +652,11 @@ impl WorkflowStore for PgWorkflowStore {
         .bind(log.resume_at)
         .bind(log.started_at)
         .bind(log.completed_at)
+        .bind(run_as)
+        .bind(role_name)
+        .bind(given_by_user_uuid)
+        .bind(given_by_api_key_uuid)
+        .bind(log.run_as_given_by_api_key_name.as_deref())
         .execute(&self.pool)
         .await
         .map_err(stored)?;
@@ -1310,6 +1405,9 @@ fn log_record(row: &PgRow) -> WorkflowLogRecord {
         completed_at: optional_time(row, "completedAt"),
         started_by_user_id: optional_text(row, "startedByUserId"),
         run_as,
+        run_as_given_by_user_id: optional_text(row, "runAsGivenByUserId"),
+        run_as_given_by_api_key_id: optional_text(row, "runAsGivenByApiKeyId"),
+        run_as_given_by_api_key_name: optional_text(row, "runAsGivenByApiKeyName"),
         is_test_run: row.get("isTestRun") == Some(&Value::Bool(true)),
         is_dry_run: parsed_trace.is_dry_run,
     }

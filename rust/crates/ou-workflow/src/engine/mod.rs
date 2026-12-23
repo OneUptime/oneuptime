@@ -78,6 +78,10 @@ pub const RESUME_STATE_NOT_FOUND_MESSAGE: &str = "Cannot resume workflow run: ex
 /// Written into the log of a run that was waiting when its workflow was turned off.
 pub const WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE: &str =
     "Workflow was disabled while it was waiting. Cancelling the run.";
+/// Written into the log of a run queued or sleeping when its project was blocked
+/// (`WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE`).
+pub const WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE: &str =
+    "Workflow's project was blocked before this run finished, so it was cancelled.";
 /// The refusal of a run of a workflow that is turned off (`WORKFLOW_TURNED_OFF_MESSAGE`).
 pub const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
 

@@ -625,6 +625,9 @@ fn run(project: &str, workflow: &str, values: Value) -> WorkflowLogRecord {
         completed_at: None,
         started_by_user_id: None,
         run_as: WorkflowRunAs::Default,
+        run_as_given_by_user_id: None,
+        run_as_given_by_api_key_id: None,
+        run_as_given_by_api_key_name: None,
         is_test_run: false,
         is_dry_run: false,
     }
@@ -942,5 +945,182 @@ async fn a_store_that_cannot_reach_its_database_says_so() -> TestResult {
         .await
         .is_err());
     assert_eq!(format!("{:?}", store.store), "PgWorkflowStore { .. }");
+    Ok(())
+}
+
+/// Regression for A4-T6-14: `PgWorkflowStore::list_variables` exposes project-global
+/// `RunbookVariable` entries (`runbookId IS NULL`) not shadowed by a global `WorkflowVariable`,
+/// decrypting secret values and marking them `is_secret = true` for log/trace redaction.
+#[tokio::test]
+async fn list_variables_includes_unshadowed_global_runbook_variables_and_redacts_secrets(
+) -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let workflow = seed_workflow(pool, &project, json!({})).await?;
+
+    // Global WorkflowVariable named `SHARED_NAME` shadows RunbookVariable of the same name.
+    let wf_var_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"WorkflowVariable\" (\"_id\", version, \"projectId\", \"workflowId\", name, content, \"isSecret\") \
+         VALUES ($1::uuid, 1, $2::uuid, NULL, 'SHARED_NAME', 'from-workflow', false)",
+    )
+    .bind(&wf_var_id)
+    .bind(&project)
+    .execute(pool)
+    .await?;
+
+    // Seed three RunbookVariable rows:
+    // 1. Project-global plain variable (`SHARED_PLAIN`) -> exposed!
+    // 2. Project-global secret variable (`SHARED_SECRET`) -> decrypted & marked is_secret!
+    // 3. Project-global shadowed variable (`SHARED_NAME`) -> ignored because WorkflowVariable wins!
+    // 4. Runbook-scoped variable (`LOCAL_ONLY`, runbookId IS NOT NULL) -> NOT exposed!
+    let plain_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"RunbookVariable\" (\"_id\", version, \"projectId\", \"runbookId\", name, \"isSecret\", value) \
+         VALUES ($1::uuid, 1, $2::uuid, NULL, 'SHARED_PLAIN', false, 'plain-rb-val')",
+    )
+    .bind(&plain_id)
+    .bind(&project)
+    .execute(pool)
+    .await?;
+
+    let secret_id = Uuid::new_v4().to_string();
+    let encrypted_secret = ou_crypto::encrypt("rb-super-secret-value", SECRET);
+    sqlx::query(
+        "INSERT INTO \"RunbookVariable\" (\"_id\", version, \"projectId\", \"runbookId\", name, \"isSecret\", \"secretValue\") \
+         VALUES ($1::uuid, 1, $2::uuid, NULL, 'SHARED_SECRET', true, $3)",
+    )
+    .bind(&secret_id)
+    .bind(&project)
+    .bind(&encrypted_secret)
+    .execute(pool)
+    .await?;
+
+    let shadowed_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"RunbookVariable\" (\"_id\", version, \"projectId\", \"runbookId\", name, \"isSecret\", value) \
+         VALUES ($1::uuid, 1, $2::uuid, NULL, 'SHARED_NAME', false, 'from-runbook-should-lose')",
+    )
+    .bind(&shadowed_id)
+    .bind(&project)
+    .execute(pool)
+    .await?;
+
+    let rb_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"Runbook\" (\"_id\", version, \"projectId\", name, slug) \
+         VALUES ($1::uuid, 1, $2::uuid, 'RB', $3)",
+    )
+    .bind(&rb_id)
+    .bind(&project)
+    .bind(format!("rb-{rb_id}"))
+    .execute(pool)
+    .await?;
+
+    let local_rb_var_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"RunbookVariable\" (\"_id\", version, \"projectId\", \"runbookId\", name, \"isSecret\", value) \
+         VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'LOCAL_ONLY', false, 'private-to-runbook')",
+    )
+    .bind(&local_rb_var_id)
+    .bind(&project)
+    .bind(&rb_id)
+    .execute(pool)
+    .await?;
+
+    let vars = store.store.list_variables(&project, &workflow).await?;
+    let by_name: std::collections::HashMap<&str, &ou_workflow::WorkflowVariable> =
+        vars.iter().map(|v| (v.name.as_str(), v)).collect();
+
+    assert_eq!(by_name["SHARED_NAME"].content, "from-workflow");
+    assert_eq!(by_name["SHARED_PLAIN"].content, "plain-rb-val");
+    assert!(!by_name["SHARED_PLAIN"].is_secret);
+    assert!(by_name["SHARED_PLAIN"].workflow_id.is_none());
+
+    assert_eq!(by_name["SHARED_SECRET"].content, "rb-super-secret-value");
+    assert!(by_name["SHARED_SECRET"].is_secret);
+    assert!(by_name["SHARED_SECRET"].workflow_id.is_none());
+
+    assert!(!by_name.contains_key("LOCAL_ONLY"));
+    Ok(())
+}
+
+/// Regression for A4-T6-15: `PgWorkflowStore::save_log` persists `runAs`, `runAsCustomRoleName`,
+/// `runAsGivenByUserId`, `runAsGivenByApiKeyId`, and `runAsGivenByApiKeyName` on both INSERT
+/// and UPDATE, and `get_log` reads them back.
+#[tokio::test]
+async fn save_log_persists_run_as_and_giver_audit_columns_on_update() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let workflow = seed_workflow(pool, &project, json!({})).await?;
+
+    // 1. Insert initial Scheduled log as Default.
+    let mut rec = run(&project, &workflow, json!({}));
+    rec.workflow_status = WorkflowStatus::Scheduled;
+    store.store.save_log(rec.clone()).await?;
+
+    // 2. Update log with CustomRole granted by a User.
+    let giver_user_id = Uuid::new_v4().to_string();
+    rec.workflow_status = WorkflowStatus::Running;
+    rec.run_as = WorkflowRunAs::CustomRole {
+        role_id: Uuid::new_v4().to_string(),
+        role_name: Some("Incident Responder".to_string()),
+        permissions: BTreeSet::new(),
+    };
+    rec.run_as_given_by_user_id = Some(giver_user_id.clone());
+    rec.run_as_given_by_api_key_id = None;
+    rec.run_as_given_by_api_key_name = None;
+    store.store.save_log(rec.clone()).await?;
+
+    let read_user = store
+        .store
+        .get_log(&rec.id)
+        .await?
+        .ok_or("missing log after user update")?;
+    assert_eq!(
+        read_user.run_as,
+        WorkflowRunAs::CustomRole {
+            role_id: String::new(),
+            role_name: Some("Incident Responder".to_string()),
+            permissions: BTreeSet::new(),
+        }
+    );
+    assert_eq!(
+        read_user.run_as_given_by_user_id.as_deref(),
+        Some(giver_user_id.as_str())
+    );
+    assert_eq!(read_user.run_as_given_by_api_key_id, None);
+    assert_eq!(read_user.run_as_given_by_api_key_name, None);
+
+    // 3. Update log with ProjectOwner granted by a Project API key.
+    let api_key_id = Uuid::new_v4().to_string();
+    rec.workflow_status = WorkflowStatus::Success;
+    rec.run_as = WorkflowRunAs::ProjectOwner;
+    rec.run_as_given_by_user_id = None;
+    rec.run_as_given_by_api_key_id = Some(api_key_id.clone());
+    rec.run_as_given_by_api_key_name = Some("CI Automation Key".to_string());
+    store.store.save_log(rec.clone()).await?;
+
+    let read_key = store
+        .store
+        .get_log(&rec.id)
+        .await?
+        .ok_or("missing log after api key update")?;
+    assert_eq!(read_key.run_as, WorkflowRunAs::ProjectOwner);
+    assert_eq!(read_key.run_as_given_by_user_id, None);
+    assert_eq!(
+        read_key.run_as_given_by_api_key_id.as_deref(),
+        Some(api_key_id.as_str())
+    );
+    assert_eq!(
+        read_key.run_as_given_by_api_key_name.as_deref(),
+        Some("CI Automation Key")
+    );
     Ok(())
 }

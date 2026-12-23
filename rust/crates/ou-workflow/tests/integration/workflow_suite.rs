@@ -1066,6 +1066,9 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         completed_at: None,
         started_by_user_id: None,
         run_as: WorkflowRunAs::Default,
+        run_as_given_by_user_id: None,
+        run_as_given_by_api_key_id: None,
+        run_as_given_by_api_key_name: None,
         is_test_run: false,
         is_dry_run: false,
     };

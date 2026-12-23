@@ -13,7 +13,7 @@ use ou_workflow::engine::{
     DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
     RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
     WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
-    WORKFLOW_TURNED_OFF_MESSAGE,
+    WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE, WORKFLOW_TURNED_OFF_MESSAGE,
 };
 use ou_workflow::principal::RunPrincipal;
 use ou_workflow::{
@@ -105,6 +105,9 @@ fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLo
         completed_at: None,
         started_by_user_id: None,
         run_as: WorkflowRunAs::Default,
+        run_as_given_by_user_id: None,
+        run_as_given_by_api_key_id: None,
+        run_as_given_by_api_key_name: None,
         is_test_run: false,
         is_dry_run: false,
     }
@@ -2164,5 +2167,198 @@ async fn unknown_component_fails_before_executing_upstream_side_effects() -> Tes
         backend.calls.lock().is_empty(),
         "upstream integration side-effect step must never execute when graph has an unknown component"
     );
+    Ok(())
+}
+
+/// Regression for A4-T6-04: blocked projects must be refused in `check_preflight` both on
+/// initial start (queued or unlogged) and on resume from `Waiting`, failing with
+/// `WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE` and clearing `resume_data`/`resume_at`.
+#[tokio::test]
+async fn blocked_project_cancels_queued_fresh_and_resuming_runs() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf-sleep",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+            node("l", "log", json!({ "value": "after-sleep" })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    )]);
+
+    // 1. Fresh run without a pre-existing log on a blocked project returns ProjectBlocked.
+    store.set_project_blocked("project", true);
+    let err = engine
+        .execute(request("wf-sleep"))
+        .await
+        .err()
+        .ok_or("expected ProjectBlocked")?;
+    assert_eq!(
+        err,
+        WorkflowError::ProjectBlocked(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE.to_string())
+    );
+
+    // 2. Queued run (pre-existing Scheduled log) on a blocked project fails with Error + message.
+    let queued_log = log_record("log-queued", "wf-sleep", WorkflowStatus::Scheduled);
+    store.save_log(queued_log).await?;
+    let mut queued_req = request("wf-sleep");
+    queued_req.workflow_log_id = Some("log-queued".to_string());
+    let stopped = engine.execute(queued_req).await?;
+    assert_eq!(stopped.workflow_status, WorkflowStatus::Error);
+    assert!(stopped
+        .logs
+        .contains(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE));
+    assert!(stopped.resume_data.is_none());
+    assert!(stopped.resume_at.is_none());
+    assert!(stopped.step_trace.is_empty());
+
+    // 3. Run enters Waiting while unblocked, then project is blocked before resume.
+    store.set_project_blocked("project", false);
+    let waiting = engine.execute(request("wf-sleep")).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    assert!(waiting.resume_data.is_some());
+    assert!(waiting.resume_at.is_some());
+
+    store.set_project_blocked("project", true);
+    let mut resume_req = request("wf-sleep");
+    resume_req.workflow_log_id = Some(waiting.id.clone());
+    let cancelled = engine.execute(resume_req).await?;
+    assert_eq!(cancelled.workflow_status, WorkflowStatus::Error);
+    assert!(cancelled
+        .logs
+        .contains(WORKFLOW_PROJECT_BLOCKED_BEFORE_RUN_MESSAGE));
+    assert!(cancelled.resume_data.is_none());
+    assert!(cancelled.resume_at.is_none());
+    assert!(
+        !cancelled.logs.contains("after-sleep"),
+        "post-sleep step must not execute for a blocked project"
+    );
+    Ok(())
+}
+
+/// Regression for A4-T6-05:
+/// 1. `record_step_error` must apply `redact_sensitive_fields` and `redact_carried_values`
+///    so failing steps never leak `sensitive_argument_ids` or upstream carried sensitive values.
+/// 2. `suspend_run` and `finalize_and_save` must re-redact every entry in `self.step_trace`
+///    so secrets added/rotated before resume or carried later are scrubbed from prior trace rows.
+#[tokio::test]
+async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_prior_trace(
+) -> TestResult {
+    #[derive(Debug)]
+    struct FailingEmailAndAiBackend;
+
+    #[async_trait]
+    impl IntegrationBackend for FailingEmailAndAiBackend {
+        async fn execute_integration(
+            &self,
+            _component_id: &str,
+            _project_id: &str,
+            _args: &Map<String, Value>,
+        ) -> Result<Value, WorkflowError> {
+            Ok(json!({}))
+        }
+
+        async fn execute_step(
+            &self,
+            component_id: &str,
+            _args: &Map<String, Value>,
+            _ctx: &mut ComponentRunContext<'_>,
+        ) -> Result<ou_workflow::ComponentRunOutcome, WorkflowError> {
+            match component_id {
+                "ai-generate-text" => Ok(ou_workflow::ComponentRunOutcome::ok(
+                    "success",
+                    json!({ "response": "SUPER_CARRIED_AI_TOKEN_12345" }),
+                )),
+                "send-email" => Err(WorkflowError::ServiceUnavailable(
+                    "SMTP rejected SUPER_CARRIED_AI_TOKEN_12345".to_string(),
+                )),
+                _ => Ok(ou_workflow::ComponentRunOutcome::ok("success", json!({}))),
+            }
+        }
+    }
+
+    let (mut engine, store) = engine_with(vec![
+        workflow(
+            "wf-error-redact",
+            vec![
+                node("t", "manual", json!({})),
+                node("ai", "ai-generate-text", json!({ "prompt": "secret prompt" })),
+                node(
+                    "mail",
+                    "send-email",
+                    json!({
+                        "to": "ops@example.com",
+                        "subject": "Alert {{local.components.ai.returnValues.response}}",
+                        "smtp-password": "RAW_SMTP_PASSWORD_999"
+                    }),
+                ),
+            ],
+            vec![edge("t", "out", "ai"), edge("ai", "success", "mail")],
+        ),
+        workflow(
+            "wf-reredact-trace",
+            vec![
+                node("t", "manual", json!({})),
+                node("l1", "log", json!({ "value": "before ROTATED_SECRET_XYZ" })),
+                node("s", "sleep", json!({ "seconds": 5 })),
+                node("l2", "log", json!({ "value": "after" })),
+            ],
+            vec![
+                edge("t", "out", "l1"),
+                edge("l1", "out", "s"),
+                edge("s", "out", "l2"),
+            ],
+        ),
+    ]);
+    engine.integration_backend = Arc::new(FailingEmailAndAiBackend);
+
+    // 1. Failing send-email step must redact BOTH its sensitive arg (`smtp-password`)
+    //    AND the carried sensitive value from upstream `ai-generate-text` (`response`)!
+    let err_log = engine.execute(request("wf-error-redact")).await?;
+    assert_eq!(err_log.workflow_status, WorkflowStatus::Error);
+    let mail_entry = err_log
+        .step_trace
+        .iter()
+        .find(|s| s.node_id == "mail")
+        .ok_or("missing mail trace entry")?;
+    assert_eq!(mail_entry.arguments["smtp-password"], json!("[REDACTED]"));
+    let trace_json = serde_json::to_string(&err_log.step_trace)?;
+    assert!(
+        !trace_json.contains("RAW_SMTP_PASSWORD_999"),
+        "sensitive argument leaked into step_trace: {trace_json}"
+    );
+    assert!(
+        !trace_json.contains("SUPER_CARRIED_AI_TOKEN_12345"),
+        "carried sensitive value leaked into step_trace on step error: {trace_json}"
+    );
+
+    // 2. Prior step trace entry written before a secret variable existed must be re-redacted
+    //    on resume/finalize when that secret variable is now present!
+    let waiting = engine.execute(request("wf-reredact-trace")).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    assert!(serde_json::to_string(&waiting.step_trace)?.contains("ROTATED_SECRET_XYZ"));
+
+    store.upsert_variable(WorkflowVariable {
+        id: "v-rot".to_string(),
+        project_id: "project".to_string(),
+        workflow_id: None,
+        name: "rotated".to_string(),
+        content: "ROTATED_SECRET_XYZ".to_string(),
+        is_secret: true,
+        variable_type: ou_workflow::WorkflowVariableType::Text,
+        oauth_access_token: None,
+        oauth_client_secret: None,
+        oauth_refresh_token: None,
+        oauth_token_expires_at: None,
+    });
+    let mut resume = request("wf-reredact-trace");
+    resume.workflow_log_id = Some(waiting.id.clone());
+    let done = engine.execute(resume).await?;
+    assert_eq!(done.workflow_status, WorkflowStatus::Success);
+    let final_trace_json = serde_json::to_string(&done.step_trace)?;
+    assert!(
+        !final_trace_json.contains("ROTATED_SECRET_XYZ"),
+        "finalize_and_save must re-redact prior step_trace entries: {final_trace_json}"
+    );
+    assert!(final_trace_json.contains("[REDACTED]"));
     Ok(())
 }

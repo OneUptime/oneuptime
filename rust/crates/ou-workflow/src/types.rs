@@ -687,6 +687,16 @@ pub struct WorkflowLogRecord {
     pub started_by_user_id: Option<String>,
     /// Effective Run-As recorded on the run.
     pub run_as: WorkflowRunAs,
+    /// User UUID who granted a raised Run-As setting (`WorkflowLog.runAsGivenByUserId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as_given_by_user_id: Option<String>,
+    /// Project API key UUID that granted a raised Run-As setting (`WorkflowLog.runAsGivenByApiKeyId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as_given_by_api_key_id: Option<String>,
+    /// Display name of the API key that granted a raised Run-As setting
+    /// (`WorkflowLog.runAsGivenByApiKeyName`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_as_given_by_api_key_name: Option<String>,
     /// Whether this was a test run.
     pub is_test_run: bool,
     /// Whether this was a dry run.
