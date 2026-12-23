@@ -1278,7 +1278,8 @@ impl AuditEmitter for RecordingAuditEmitter {
 }
 
 #[tokio::test]
-async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_gates() -> TestResult {
+async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_gates() -> TestResult
+{
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1325,13 +1326,11 @@ async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_ga
         .bind(format!("sp-{}", sp_id.simple()))
         .execute(&pool)
         .await?;
-        sqlx::query(
-            r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ($1, $2)"#,
-        )
-        .bind(sp_id)
-        .bind(label_id)
-        .execute(&pool)
-        .await?;
+        sqlx::query(r#"INSERT INTO "StatusPageLabel" ("statusPageId", "labelId") VALUES ($1, $2)"#)
+            .bind(sp_id)
+            .bind(label_id)
+            .execute(&pool)
+            .await?;
         sqlx::query(
             r#"INSERT INTO "StatusPageSCIM"
                (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
@@ -1414,7 +1413,11 @@ async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_ga
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "label_a user should rotate sp_scim_a: {rot_a}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "label_a user should rotate sp_scim_a: {rot_a}"
+    );
     let (st, _, _) = send_json(
         &api_app,
         "DELETE",
@@ -1425,7 +1428,13 @@ async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_ga
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(
-        audit.tables.lock().iter().filter(|t| t.as_str() == "StatusPageSCIM").count() >= 2,
+        audit
+            .tables
+            .lock()
+            .iter()
+            .filter(|t| t.as_str() == "StatusPageSCIM")
+            .count()
+            >= 2,
         "AuditLogV2 must record both rotate and revoke through PgService"
     );
 
@@ -1438,7 +1447,11 @@ async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_ga
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND, "out-of-label rotate must fail: {err_b}");
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "out-of-label rotate must fail: {err_b}"
+    );
     let (st, _, err_b_rev) = send_json(
         &api_app,
         "DELETE",
@@ -1447,7 +1460,11 @@ async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_ga
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND, "out-of-label revoke must fail: {err_b_rev}");
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "out-of-label revoke must fail: {err_b_rev}"
+    );
 
     // 3. Billing plan gate: downgrading project plan to Free blocks OAuth secret rotation with 402!
     ids.resolver().add_project(ProjectAuthState {
@@ -1465,14 +1482,20 @@ async fn a4_t5_02_oauth_secret_routes_enforce_label_scope_billing_and_license_ga
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::PAYMENT_REQUIRED, "Free plan must be refused: {plan_err}");
+    assert_eq!(
+        st,
+        StatusCode::PAYMENT_REQUIRED,
+        "Free plan must be refused: {plan_err}"
+    );
 
     // 4. Enterprise edition gate: PgService with a denying EditionWriteGate refuses rotation!
     #[derive(Debug)]
     struct DenyScimEditionGate;
     impl EditionWriteGate for DenyScimEditionGate {
         fn check_table_write(&self, _table_name: &str) -> Result<(), DbError> {
-            Err(DbError::PaymentRequired("Enterprise license required".to_string()))
+            Err(DbError::PaymentRequired(
+                "Enterprise license required".to_string(),
+            ))
         }
         fn check_column_writes(
             &self,

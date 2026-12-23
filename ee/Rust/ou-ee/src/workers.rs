@@ -332,7 +332,9 @@ impl EnterpriseJobExecutor {
                         is_billing_enabled,
                     )
                     .allow_private_networks;
-                self.ctx.governance_store.set_webhook_ssrf_policy(ssrf_policy);
+                self.ctx
+                    .governance_store
+                    .set_webhook_ssrf_policy(ssrf_policy);
                 let is_exporting_active = self
                     .feature_is_active(EnterpriseFeature::AuditLogs, now)
                     .await;

@@ -27,11 +27,11 @@ use ou_ee::license::{
     format_seat_limit_reached_message, format_u64_commas, issue_license_token, license_may_replace,
     parse_ed25519_signing_key_pem, run_report_user_count, to_app_license_snapshot,
     verify_license_token, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter,
-    LicenseSnapshot, LicenseStatus,
-    LicenseSyncUpdate, LicenseTokenClaims, LicenseTokenSource, LicenseVerification,
-    PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore, TrustedLicenseKeyRing,
-    UpsertLicenseInstance, ACTIVITY_OFFLINE_TOKEN_ISSUED, LICENSE_TOKEN_AUDIENCE,
-    LICENSE_TOKEN_ISSUER, MAX_INSTANCES_PER_LICENSE, MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
+    LicenseSnapshot, LicenseStatus, LicenseSyncUpdate, LicenseTokenClaims, LicenseTokenSource,
+    LicenseVerification, PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore,
+    TrustedLicenseKeyRing, UpsertLicenseInstance, ACTIVITY_OFFLINE_TOKEN_ISSUED,
+    LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER, MAX_INSTANCES_PER_LICENSE,
+    MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
 };
 use ou_ee::pg_billing::BillingMailer;
 use ou_ee::pg_license::{ACTIVITY_PAGE_LINK_EMAIL, DELIVERY_SENT};

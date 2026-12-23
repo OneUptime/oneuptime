@@ -3332,9 +3332,7 @@ async fn audit_log_export_enforces_rbac_plan_secret_isolation_and_wire_contract(
     Ok(())
 }
 
-async fn read_test_mqtt_packet(
-    sock: &mut tokio::net::TcpStream,
-) -> std::io::Result<(u8, Vec<u8>)> {
+async fn read_test_mqtt_packet(sock: &mut tokio::net::TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
     let mut header_byte = [0u8; 1];
     sock.read_exact(&mut header_byte).await?;
     let mut mult = 1usize;
@@ -3378,8 +3376,8 @@ async fn seed_timeline_row(pool: &PgPool, status: &str) -> Result<Uuid, sqlx::Er
 }
 
 #[tokio::test]
-async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_timeline(
-) -> TestResult {
+async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_timeline() -> TestResult
+{
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -3388,8 +3386,8 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     };
 
     // Mock HTTP receiver capturing headers and exact raw body (verifying HMAC + unwrapped payload).
-    let captured: Arc<Mutex<Vec<(Option<String>, Option<String>, String)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    type CapturedHttpReq = (Option<String>, Option<String>, String);
+    let captured: Arc<Mutex<Vec<CapturedHttpReq>>> = Arc::new(Mutex::new(Vec::new()));
     let cap_ok = Arc::clone(&captured);
     let mock_http = Router::new()
         .route(
@@ -3410,7 +3408,10 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
                 }
             }),
         )
-        .route("/fail", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }));
+        .route(
+            "/fail",
+            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
     let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let http_addr = http_listener.local_addr()?;
     let http_srv = tokio::spawn(async move {
@@ -3466,7 +3467,7 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
              ($1, 1, 'SignedPager', 'http', $2, $3, true, false, NULL, NULL, NULL, false, NULL, NULL, NULL),
              ($4, 1, 'FailingPager', 'http', $5, $3, true, false, NULL, NULL, NULL, false, NULL, NULL, NULL),
              ($6, 1, 'DisabledPager', 'http', $2, $3, false, false, NULL, NULL, NULL, false, NULL, NULL, NULL),
-             ($7, 1, 'FactoryMqtt', 'mqtt', NULL, $3, true, false, $8, NULL, NULL, false, NULL, 'pager', $9),
+             ($7, 1, 'FactoryMqtt', 'mqtt', NULL, $3, true, false, $8, NULL, 1, false, NULL, 'pager', $9),
              ($10, 1, 'BrokenMqtt', 'mqtt', NULL, $3, true, false, NULL, NULL, NULL, false, NULL, NULL, NULL)"#,
     )
     .bind(ch_http_ok)
@@ -3513,7 +3514,10 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(unlic_body["ok"], json!(false));
-    assert_eq!(unlic_body["message"], json!(CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE));
+    assert_eq!(
+        unlic_body["message"],
+        json!(CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE)
+    );
     let (tl_status, tl_msg): (String, String) = sqlx::query_as(
         r#"SELECT status, "statusMessage" FROM "UserOnCallLogTimeline" WHERE _id = $1"#,
     )
@@ -3564,10 +3568,8 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
             json!({ "incidentId": "inc-42" }),
             "HTTP body must be raw payload, not wrapped in channelId/eventType/payload"
         );
-        let key = aws_lc_rs::hmac::Key::new(
-            aws_lc_rs::hmac::HMAC_SHA256,
-            signing_secret.as_bytes(),
-        );
+        let key =
+            aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, signing_secret.as_bytes());
         let expected_sig = format!(
             "sha256={}",
             hex::encode(aws_lc_rs::hmac::sign(&key, raw_body.as_bytes()).as_ref())

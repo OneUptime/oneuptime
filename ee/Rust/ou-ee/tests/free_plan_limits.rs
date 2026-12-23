@@ -159,7 +159,10 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
     };
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let plans = SubscriptionPlans::from_env([
-        ("SUBSCRIPTION_PLAN_FREE", "Free,plan_free_m,plan_free_y,0,0,0,0"),
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,plan_free_m,plan_free_y,0,0,0,0",
+        ),
         (
             "SUBSCRIPTION_PLAN_GROWTH",
             "Growth,plan_growth_m,plan_growth_y,22,220,2,0",
@@ -208,7 +211,14 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
     let manual_mon_id = Uuid::new_v4();
     for (mid, name, slug, mtype, disabled, archived) in [
         (api_mon_id, "API Mon", "api-mon", "API", true, true),
-        (manual_mon_id, "Manual Mon", "manual-mon", "Manual", true, true),
+        (
+            manual_mon_id,
+            "Manual Mon",
+            "manual-mon",
+            "Manual",
+            true,
+            true,
+        ),
     ] {
         sqlx::query(
             r#"INSERT INTO "Monitor"
@@ -314,7 +324,10 @@ async fn a4_t1_04_monitor_and_telemetry_key_update_hooks_enforce_payg_unpaid_and
             &root,
         )
         .await;
-    assert!(matches!(enable_key_no_card, Err(DbError::PaymentRequired(_))));
+    assert!(matches!(
+        enable_key_no_card,
+        Err(DbError::PaymentRequired(_))
+    ));
     assert_eq!(
         service
             .update_one_by_id(

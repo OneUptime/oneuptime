@@ -13,15 +13,15 @@ use crate::caller::{
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::scim::{
     bad_token_request, callers_project, generate_scim_client_secret, hash_scim_bearer_token,
-    hyphenated_uuid, is_stored_bearer_hash, merge_scim_user_attributes,
-    parse_oauth_token_params, read_scim_access_token, requested_user_active,
-    revoke_previous_secret_response, rotate_secret_response, rotated_secret_columns,
-    scim_error_response, scim_json_response, scim_resource_types_json, scim_schemas_json,
-    scim_service_provider_config_json, scim_unauthorized, sign_scim_access_token,
-    token_client_credentials, token_response, ScimBearerVerifyOutcome, ScimConnectionConfig,
-    ScimConnectionType, ScimFailure, ScimFilterTerm, ScimUserRecord, ACCESS_TOKEN_SECRET_ENDED,
-    BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM, SCIM_MAX_BODY_BYTES,
-    SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR,
+    hyphenated_uuid, is_stored_bearer_hash, merge_scim_user_attributes, parse_oauth_token_params,
+    read_scim_access_token, requested_user_active, revoke_previous_secret_response,
+    rotate_secret_response, rotated_secret_columns, scim_error_response, scim_json_response,
+    scim_resource_types_json, scim_schemas_json, scim_service_provider_config_json,
+    scim_unauthorized, sign_scim_access_token, token_client_credentials, token_response,
+    ScimBearerVerifyOutcome, ScimConnectionConfig, ScimConnectionType, ScimFailure, ScimFilterTerm,
+    ScimUserRecord, ACCESS_TOKEN_SECRET_ENDED, BEARER_REQUIRED, INVALID_CLIENT,
+    NO_CONNECTION_TAKES_THEM, SCIM_MAX_BODY_BYTES, SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA,
+    SERVER_ERROR,
 };
 use crate::scim_people::{table, write_fail};
 use crate::scim_routes;
@@ -1480,6 +1480,21 @@ async fn pg_load_owned_scim(
 const SCIM_SECRET_NOT_FOUND: &str =
     "SCIM connection not found, or you may not change its client secrets.";
 
+async fn update_scim_oauth_secrets_row(
+    service: &PgService,
+    table_name: &str,
+    id: Uuid,
+    data: Map<String, Value>,
+    server_set_columns: Map<String, Value>,
+    props: InteractionProps,
+) -> Result<u64, DbError> {
+    let table =
+        find_table(table_name).ok_or(DbError::Database(format!("{table_name} is not a table")))?;
+    let mut update_by = UpdateBy::by_id(id, data, props);
+    update_by.server_set_columns = server_set_columns;
+    service.update_by(table, update_by).await
+}
+
 async fn pg_update_scim_oauth_secrets(
     state: &PgScimApiState,
     session: &Session,
@@ -1493,17 +1508,16 @@ async fn pg_update_scim_oauth_secrets(
     } else {
         PROJECT_SCIM_TABLE
     };
-    let table = find_table(table_name)
-        .ok_or(DbError::Database(format!("{table_name} is not a table")))
-        .map_err(|err| thrown_error(&err))?;
-    let mut update_by = UpdateBy::by_id(id, data, session.props().clone());
-    update_by.server_set_columns = server_set_columns;
-    let updated = state
-        .store
-        .service()
-        .update_by(table, update_by)
-        .await
-        .map_err(|err| thrown_error(&err))?;
+    let updated = update_scim_oauth_secrets_row(
+        state.store.service(),
+        table_name,
+        id,
+        data,
+        server_set_columns,
+        session.props().clone(),
+    )
+    .await
+    .map_err(|err| thrown_error(&err))?;
     if updated == 0 {
         return Err(thrown(StatusCode::NOT_FOUND, SCIM_SECRET_NOT_FOUND));
     }

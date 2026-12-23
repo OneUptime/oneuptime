@@ -105,6 +105,13 @@ fn decrypt_channel_secret(
         .filter(|read| !read.trim().is_empty())
 }
 
+fn non_empty_or(value: Option<String>, default: &str) -> String {
+    match value {
+        Some(v) if !v.trim().is_empty() => v,
+        _ => default.to_string(),
+    }
+}
+
 type BrandingRow = (
     Option<String>,
     Option<String>,
@@ -1576,12 +1583,7 @@ impl PgGovernanceStore {
             .filter(|s| !s.is_empty())
             .unwrap_or("the custom channel");
         let is_enabled: bool = row.try_get::<bool, _>("isEnabled").unwrap_or(false);
-        let transport: String = row
-            .try_get::<Option<String>, _>("transport")
-            .ok()
-            .flatten()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| "http".to_string());
+        let transport = non_empty_or(row.try_get("transport").ok().flatten(), "http");
         let (enc_secret, prev_secret) = self.encryption_secrets();
         let read = |column: &str| {
             decrypt_channel_secret(
@@ -1597,12 +1599,10 @@ impl PgGovernanceStore {
         let mqtt = if is_mqtt {
             read("mqttBrokerUrl").map(|broker_url| MqttChannelConfig {
                 broker_url,
-                topic_template: row
-                    .try_get::<Option<String>, _>("mqttTopicTemplate")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| DEFAULT_MQTT_TOPIC_TEMPLATE.to_string()),
+                topic_template: non_empty_or(
+                    row.try_get("mqttTopicTemplate").ok().flatten(),
+                    DEFAULT_MQTT_TOPIC_TEMPLATE,
+                ),
                 qos: row
                     .try_get::<Option<i32>, _>("mqttQos")
                     .ok()
@@ -1614,12 +1614,10 @@ impl PgGovernanceStore {
                     .ok()
                     .flatten()
                     .unwrap_or(false),
-                client_id_prefix: row
-                    .try_get::<Option<String>, _>("mqttClientIdPrefix")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string()),
+                client_id_prefix: non_empty_or(
+                    row.try_get("mqttClientIdPrefix").ok().flatten(),
+                    DEFAULT_MQTT_CLIENT_ID_PREFIX,
+                ),
                 username: row.try_get("mqttUsername").ok().flatten(),
                 password: read("mqttPassword"),
                 ca_cert_pem: read("mqttCaCertPem"),
