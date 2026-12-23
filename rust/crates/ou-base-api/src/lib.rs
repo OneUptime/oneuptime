@@ -44,6 +44,6 @@ pub use pg_auth::{
 #[cfg(any(test, feature = "testkit"))]
 pub use router::NoopMarkdownFilesResolver;
 pub use router::{
-    render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState, CreateGate, CreateRefusal,
-    MarkdownFileEntry, MarkdownFilesResolver, MountedRouteSummary,
+    model_named_with_capitals, render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState,
+    CreateGate, CreateRefusal, MarkdownFileEntry, MarkdownFilesResolver, MountedRouteSummary,
 };

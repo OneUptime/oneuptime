@@ -25,6 +25,22 @@ const T1: &str = "66666666-6666-4666-8666-666666666666";
 const L1: &str = "77777777-7777-4777-8777-777777777777";
 const L2: &str = "88888888-8888-4888-8888-888888888888";
 
+/// Every model whose routes are named with capitals is found by its name in lower case, and no
+/// other model is taken for one.
+#[test]
+fn a_model_named_with_capitals_is_found_by_its_name_in_lower_case() {
+    let mut named_with_capitals = Vec::new();
+    for path in pg_tables().iter().filter_map(|table| table.crud_api_path) {
+        let name = path.trim_start_matches('/');
+        let lower = name.to_ascii_lowercase();
+        let expected = (name != lower).then_some(name);
+        assert_eq!(model_named_with_capitals(&lower), expected, "{path}");
+        named_with_capitals.extend(expected);
+    }
+    // An on-call policy's people owners: Node's route, which the Dashboard and API keys call.
+    assert_eq!(named_with_capitals, ["onCallDutyPolicy-owner-user"]);
+}
+
 #[test]
 fn a_request_s_misc_data_keeps_its_own_keys_and_never_a_hook_s() {
     let sent = json!({

@@ -36,7 +36,7 @@ use ou_wire::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
 mod handlers;
@@ -49,6 +49,26 @@ use handlers::{
     handle_markdown_files, handle_move_item, handle_record_ownership, handle_update_item,
 };
 pub use handlers::{middleware_error_answer, render_rows_as_csv, route_error_answer};
+
+/// The models whose routes are named with capitals (`/onCallDutyPolicy-owner-user`), by the name in
+/// lower case.
+static MODELS_NAMED_WITH_CAPITALS: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
+    pg_tables()
+        .iter()
+        .filter_map(|table| table.crud_api_path)
+        .map(|route| route.trim_start_matches('/'))
+        .filter(|name| name.bytes().any(|b| b.is_ascii_uppercase()))
+        .map(|name| (name.to_ascii_lowercase(), name))
+        .collect()
+});
+
+/// The name of the model `lower` stands for, as its routes are written, when they are written with
+/// capitals. Express matched a path in any case, so clients may write it in any; Axum matches it
+/// only as the route is written.
+pub fn model_named_with_capitals(lower: &str) -> Option<&'static str> {
+    MODELS_NAMED_WITH_CAPITALS.get(lower).copied()
+}
+
 /// Descriptor of an inline Markdown file returned by `GET|POST /<path>/:id/markdown-files`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
