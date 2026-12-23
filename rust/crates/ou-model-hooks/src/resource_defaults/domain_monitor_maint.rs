@@ -1002,7 +1002,10 @@ impl ModelHooks for MonitorHooks {
             return Ok(());
         }
 
-        let pool = self.postgres.as_ref().or_else(|| ctx.service.primary_pool());
+        let pool = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool());
         let data = &on_update.update_by.data;
 
         // 1. If a pause flag was set to false, make all MonitorProbes due now.

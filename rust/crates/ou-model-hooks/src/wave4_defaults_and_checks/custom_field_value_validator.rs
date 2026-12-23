@@ -330,10 +330,8 @@ pub(super) fn validate_custom_field_values(
         return Vec::new();
     };
     let stored = stored_custom_fields.and_then(Value::as_object);
-    let defs_by_name: HashMap<&str, &CustomFieldDefinition> = definitions
-        .iter()
-        .map(|d| (d.name.as_str(), d))
-        .collect();
+    let defs_by_name: HashMap<&str, &CustomFieldDefinition> =
+        definitions.iter().map(|d| (d.name.as_str(), d)).collect();
 
     let mut errors = Vec::new();
     for (field_name, value) in bag {

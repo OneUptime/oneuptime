@@ -120,7 +120,11 @@ fn resolve_provider(dest_type: &str, provider: Option<&Value>) -> Result<String,
             ));
         }
     };
-    let Some(raw) = provider.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(raw) = provider
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return Ok(default_provider.to_string());
     };
     let expected_type = match raw {
@@ -436,7 +440,9 @@ async fn validate_destination(
 
             let bucket = read_text(&config, "bucket");
             if bucket.is_empty() {
-                return Err(DbError::BadData("Configuration requires Bucket.".to_string()));
+                return Err(DbError::BadData(
+                    "Configuration requires Bucket.".to_string(),
+                ));
             }
             if !is_amazon_s3_bucket_name(&bucket) {
                 return Err(DbError::BadData(
@@ -487,7 +493,9 @@ async fn validate_destination(
 
             let bucket = read_text(&config, "bucket");
             if bucket.is_empty() {
-                return Err(DbError::BadData("Configuration requires Bucket.".to_string()));
+                return Err(DbError::BadData(
+                    "Configuration requires Bucket.".to_string(),
+                ));
             }
             if !is_s3_compatible_bucket_name(&bucket) {
                 return Err(DbError::BadData(
@@ -530,7 +538,9 @@ async fn validate_destination(
 
             let bucket = read_text(&config, "bucket");
             if bucket.is_empty() {
-                return Err(DbError::BadData("Configuration requires Bucket.".to_string()));
+                return Err(DbError::BadData(
+                    "Configuration requires Bucket.".to_string(),
+                ));
             }
             if !is_gcs_bucket_name(&bucket) {
                 return Err(DbError::BadData(
@@ -917,9 +927,10 @@ impl ModelHooks for BackupSettingHooks {
             &raw_sec,
         )
         .await?;
-        create_by
-            .data
-            .insert("destinationType".to_string(), Value::String(validated.dest_type));
+        create_by.data.insert(
+            "destinationType".to_string(),
+            Value::String(validated.dest_type),
+        );
         create_by.data.insert(
             "destinationProvider".to_string(),
             Value::String(validated.provider),

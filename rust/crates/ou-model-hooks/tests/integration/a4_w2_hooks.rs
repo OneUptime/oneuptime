@@ -178,7 +178,11 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     let updated = svc
         .update_by(
             mp_table,
-            UpdateBy::by_id(mp_id, obj(json!({ "isEnabled": true }))?, owner_props.clone()),
+            UpdateBy::by_id(
+                mp_id,
+                obj(json!({ "isEnabled": true }))?,
+                owner_props.clone(),
+            ),
         )
         .await?;
     assert_eq!(updated, 1);
@@ -264,7 +268,9 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     .bind(sp_user_id)
     .fetch_one(&pool)
     .await?;
-    assert!(sp_row.get::<Option<String>, _>("resetPasswordToken").is_none());
+    assert!(sp_row
+        .get::<Option<String>, _>("resetPasswordToken")
+        .is_none());
     assert!(sp_row
         .get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")
         .is_none());
@@ -324,7 +330,9 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     .bind(dash_user_id)
     .fetch_one(&pool)
     .await?;
-    assert!(dash_row.get::<Option<String>, _>("resetPasswordToken").is_none());
+    assert!(dash_row
+        .get::<Option<String>, _>("resetPasswordToken")
+        .is_none());
     assert!(dash_row
         .get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")
         .is_none());
@@ -379,7 +387,9 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     .bind(form_user_id)
     .fetch_one(&pool)
     .await?;
-    assert!(form_row.get::<Option<String>, _>("resetPasswordToken").is_none());
+    assert!(form_row
+        .get::<Option<String>, _>("resetPasswordToken")
+        .is_none());
     assert!(form_row
         .get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")
         .is_none());
@@ -587,7 +597,11 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
     let user_a_key = oncall_user_calendar_cache_key(&project_id, &user_a);
     let user_b_key = oncall_user_calendar_cache_key(&project_id, &user_b);
     cache
-        .set(&sched_key, "cached-ical".to_string(), Duration::from_secs(300))
+        .set(
+            &sched_key,
+            "cached-ical".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
 
     let started = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
@@ -639,10 +653,18 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
 
     // 5. Creating layer users refreshes currentUserIdOnRoster, bumps shiftConfigVersion, purges caches.
     cache
-        .set(&sched_key, "cached-ical-2".to_string(), Duration::from_secs(300))
+        .set(
+            &sched_key,
+            "cached-ical-2".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
     cache
-        .set(&user_a_key, "cached-user-a".to_string(), Duration::from_secs(300))
+        .set(
+            &user_a_key,
+            "cached-user-a".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
     let lu_a = create_row(
         &svc,
@@ -686,7 +708,11 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
 
     // Updating order puts user_b ahead of user_a -> currentUserIdOnRoster switches to user_b!
     cache
-        .set(&user_b_key, "cached-user-b".to_string(), Duration::from_secs(300))
+        .set(
+            &user_b_key,
+            "cached-user-b".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
     svc.update_by(
         layer_user_table,
@@ -706,21 +732,29 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
     .bind(schedule_uuid)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(roster_after_reorder.map(|u| u.to_string()), Some(user_b.clone()));
+    assert_eq!(
+        roster_after_reorder.map(|u| u.to_string()),
+        Some(user_b.clone())
+    );
     assert!(v3 > v2);
 
     // 6. Deleting layer user lu_b moves currentUserIdOnRoster back to user_a and bumps version!
     cache
-        .set(&sched_key, "cached-ical-3".to_string(), Duration::from_secs(300))
+        .set(
+            &sched_key,
+            "cached-ical-3".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
     cache
-        .set(&user_b_key, "cached-user-b-2".to_string(), Duration::from_secs(300))
+        .set(
+            &user_b_key,
+            "cached-user-b-2".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
-    svc.delete_by(
-        layer_user_table,
-        DeleteBy::by_id(lu_b_uuid, owner.clone()),
-    )
-    .await?;
+    svc.delete_by(layer_user_table, DeleteBy::by_id(lu_b_uuid, owner.clone()))
+        .await?;
     assert!(cache.get(&sched_key).await?.is_none());
     assert!(cache.get(&user_b_key).await?.is_none());
     let (roster_after_del_user, v4): (Option<Uuid>, i32) = sqlx::query_as(
@@ -738,10 +772,18 @@ async fn a4_t2_07_oncall_schedule_layer_and_user_validation_roster_version_and_c
 
     // 7. Deleting the layer clears currentUserIdOnRoster, bumps shiftConfigVersion, purges caches!
     cache
-        .set(&sched_key, "cached-ical-4".to_string(), Duration::from_secs(300))
+        .set(
+            &sched_key,
+            "cached-ical-4".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
     cache
-        .set(&user_a_key, "cached-user-a-2".to_string(), Duration::from_secs(300))
+        .set(
+            &user_a_key,
+            "cached-user-a-2".to_string(),
+            Duration::from_secs(300),
+        )
         .await?;
     svc.delete_by(layer_table, DeleteBy::by_id(layer_uuid, owner))
         .await?;
@@ -793,7 +835,9 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
         &owner,
     )
     .await;
-    assert!(matches!(sub_minute, Err(DbError::BadData(msg)) if msg.contains("faster than once a minute")));
+    assert!(
+        matches!(sub_minute, Err(DbError::BadData(msg)) if msg.contains("faster than once a minute"))
+    );
 
     let garbage_interval = create_row(
         &svc,
@@ -807,7 +851,9 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
         &owner,
     )
     .await;
-    assert!(matches!(garbage_interval, Err(DbError::BadData(msg)) if msg.contains("Invalid Monitoring Interval")));
+    assert!(
+        matches!(garbage_interval, Err(DbError::BadData(msg)) if msg.contains("Invalid Monitoring Interval"))
+    );
 
     let probe = create_row(
         &svc,
@@ -837,23 +883,20 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
     .await?;
     let web_mon_id = id_of(&web_mon)?;
     let web_mon_uuid = Uuid::parse_str(&web_mon_id)?;
-    let stored_interval: Option<String> = sqlx::query_scalar(
-        r#"SELECT "monitoringInterval" FROM "Monitor" WHERE "_id" = $1"#,
-    )
-    .bind(web_mon_uuid)
-    .fetch_one(&pool)
-    .await?;
+    let stored_interval: Option<String> =
+        sqlx::query_scalar(r#"SELECT "monitoringInterval" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(web_mon_uuid)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(stored_interval.as_deref(), Some("*/5 * * * *"));
 
     // 2. Pause lifted makes MonitorProbe.nextPingAt due now and marks probe pending in Valkey.
     let far_future = chrono::Utc::now() + chrono::Duration::hours(2);
-    sqlx::query(
-        r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2 WHERE "monitorId" = $1"#,
-    )
-    .bind(web_mon_uuid)
-    .bind(far_future)
-    .execute(&pool)
-    .await?;
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2 WHERE "monitorId" = $1"#)
+        .bind(web_mon_uuid)
+        .bind(far_future)
+        .execute(&pool)
+        .await?;
     let pending_key = format!("probe-pending-work:{}", probe_id.to_ascii_lowercase());
     let _ = cache.delete(&pending_key).await;
 
@@ -885,13 +928,11 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
     );
 
     // 3. Interval edit updates MonitorProbe.nextPingAt and reschedules telemetry monitor.
-    sqlx::query(
-        r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2 WHERE "monitorId" = $1"#,
-    )
-    .bind(web_mon_uuid)
-    .bind(chrono::Utc::now() + chrono::Duration::days(5))
-    .execute(&pool)
-    .await?;
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2 WHERE "monitorId" = $1"#)
+        .bind(web_mon_uuid)
+        .bind(chrono::Utc::now() + chrono::Duration::days(5))
+        .execute(&pool)
+        .await?;
     svc.update_by(
         monitor_table,
         UpdateBy::by_id(
@@ -934,13 +975,11 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
     .await?;
     let telemetry_uuid = Uuid::parse_str(&id_of(&telemetry_mon)?)?;
     let old_telemetry_next = chrono::Utc::now() + chrono::Duration::hours(20);
-    sqlx::query(
-        r#"UPDATE "Monitor" SET "telemetryMonitorNextMonitorAt" = $2 WHERE "_id" = $1"#,
-    )
-    .bind(telemetry_uuid)
-    .bind(old_telemetry_next)
-    .execute(&pool)
-    .await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "telemetryMonitorNextMonitorAt" = $2 WHERE "_id" = $1"#)
+        .bind(telemetry_uuid)
+        .bind(old_telemetry_next)
+        .execute(&pool)
+        .await?;
     svc.update_by(
         monitor_table,
         UpdateBy::by_id(
@@ -1063,7 +1102,9 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
             ),
         )
         .await;
-    assert!(matches!(non_email_err, Err(DbError::BadData(msg)) if msg.contains("Incoming Email monitors")));
+    assert!(
+        matches!(non_email_err, Err(DbError::BadData(msg)) if msg.contains("Incoming Email monitors"))
+    );
 
     // Valid name normalized to lowercase.
     svc.update_by(
@@ -1250,12 +1291,11 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
     svc.delete_by(monitor_table, DeleteBy::by_id(prov_mon_uuid, owner))
         .await?;
 
-    let spr_row: Option<Option<chrono::DateTime<chrono::Utc>>> = sqlx::query_scalar(
-        r#"SELECT "deletedAt" FROM "StatusPageResource" WHERE "_id" = $1"#,
-    )
-    .bind(spr_uuid)
-    .fetch_optional(&pool)
-    .await?;
+    let spr_row: Option<Option<chrono::DateTime<chrono::Utc>>> =
+        sqlx::query_scalar(r#"SELECT "deletedAt" FROM "StatusPageResource" WHERE "_id" = $1"#)
+            .bind(spr_uuid)
+            .fetch_optional(&pool)
+            .await?;
     assert!(
         spr_row.is_none() || spr_row.flatten().is_some(),
         "Deleting Monitor must remove or soft-delete referencing StatusPageResource, got {spr_row:?}"
@@ -1503,12 +1543,11 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
         ),
     )
     .await?;
-    let inc_cf_after_upd: serde_json::Value = sqlx::query_scalar(
-        r#"SELECT "customFields" FROM "Incident" WHERE "_id" = $1"#,
-    )
-    .bind(inc_uuid)
-    .fetch_one(&pool)
-    .await?;
+    let inc_cf_after_upd: serde_json::Value =
+        sqlx::query_scalar(r#"SELECT "customFields" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_uuid)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(inc_cf_after_upd["PriorityTier"], json!("gold"));
     assert_eq!(inc_cf_after_upd["Env"], json!("staging"));
 
@@ -1573,12 +1612,11 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
             .bind(alert_uuid)
             .fetch_one(&pool)
             .await?;
-    let sm_cf_prop: serde_json::Value = sqlx::query_scalar(
-        r#"SELECT "customFields" FROM "ScheduledMaintenance" WHERE "_id" = $1"#,
-    )
-    .bind(sm_uuid)
-    .fetch_one(&pool)
-    .await?;
+    let sm_cf_prop: serde_json::Value =
+        sqlx::query_scalar(r#"SELECT "customFields" FROM "ScheduledMaintenance" WHERE "_id" = $1"#)
+            .bind(sm_uuid)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(inc_cf_prop["PriorityTier"], json!("platinum"));
     assert_eq!(alert_cf_prop["AlertTier"], json!("platinum"));
     assert_eq!(sm_cf_prop["MaintTier"], json!("platinum"));
@@ -1807,7 +1845,9 @@ async fn a4_t5_06_backup_setting_secret_merge_type_change_and_ssrf_validation() 
         &admin,
     )
     .await;
-    assert!(matches!(missing_secret, Err(DbError::BadData(msg)) if msg.contains("Secret access key")));
+    assert!(
+        matches!(missing_secret, Err(DbError::BadData(msg)) if msg.contains("Secret access key"))
+    );
 
     let loopback_endpoint = create_row(
         &svc,
@@ -1986,8 +2026,7 @@ async fn a4_t5_06_backup_setting_secret_merge_type_change_and_ssrf_validation() 
         .and_then(|r| r.get("secrets"))
         .and_then(Value::as_str);
     assert!(
-        stored_secrets_2
-            .is_some_and(|s| s.contains("sasToken") && !s.contains("secretAccessKey")),
+        stored_secrets_2.is_some_and(|s| s.contains("sasToken") && !s.contains("secretAccessKey")),
         "Destination switch must drop previous destination's secrets, got {stored_secrets_2:?}"
     );
 
@@ -2087,12 +2126,11 @@ async fn a4_t2_16_service_telemetry_name_uniqueness_legacy_rename_blank_name_and
         ),
     )
     .await?;
-    let (renamed_name, preserved_tel): (String, Option<String>) = sqlx::query_as(
-        r#"SELECT "name", "telemetryServiceName" FROM "Service" WHERE "_id" = $1"#,
-    )
-    .bind(legacy_uuid)
-    .fetch_one(&pool)
-    .await?;
+    let (renamed_name, preserved_tel): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "name", "telemetryServiceName" FROM "Service" WHERE "_id" = $1"#)
+            .bind(legacy_uuid)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(renamed_name, "Billing Service");
     assert_eq!(preserved_tel.as_deref(), Some("legacy-billing"));
 
@@ -2144,16 +2182,14 @@ async fn a4_t2_17_label_name_sort_key_computed_on_create_and_rename() -> TestRes
     let l10_uuid = Uuid::parse_str(&id_of(&l10)?)?;
     let l2_uuid = Uuid::parse_str(&id_of(&l2)?)?;
 
-    let k10: String =
-        sqlx::query_scalar(r#"SELECT "nameSortKey" FROM "Label" WHERE "_id" = $1"#)
-            .bind(l10_uuid)
-            .fetch_one(&pool)
-            .await?;
-    let k2: String =
-        sqlx::query_scalar(r#"SELECT "nameSortKey" FROM "Label" WHERE "_id" = $1"#)
-            .bind(l2_uuid)
-            .fetch_one(&pool)
-            .await?;
+    let k10: String = sqlx::query_scalar(r#"SELECT "nameSortKey" FROM "Label" WHERE "_id" = $1"#)
+        .bind(l10_uuid)
+        .fetch_one(&pool)
+        .await?;
+    let k2: String = sqlx::query_scalar(r#"SELECT "nameSortKey" FROM "Label" WHERE "_id" = $1"#)
+        .bind(l2_uuid)
+        .fetch_one(&pool)
+        .await?;
     assert!(
         k2 < k10,
         "Natural sort key must order 'Tier 2' ({k2:?}) before 'Tier 10' ({k10:?})"
@@ -2331,8 +2367,8 @@ async fn a4_t2_19_subscriber_notification_resend_in_progress_guards() -> TestRes
     .bind(inc_state_id)
     .execute(&pool)
     .await?;
-    let ep_tl_table = find_table("IncidentEpisodeStateTimeline")
-        .ok_or("missing IncidentEpisodeStateTimeline")?;
+    let ep_tl_table =
+        find_table("IncidentEpisodeStateTimeline").ok_or("missing IncidentEpisodeStateTimeline")?;
     let ep_tl_err = svc
         .update_by(
             ep_tl_table,

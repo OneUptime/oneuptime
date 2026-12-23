@@ -1313,10 +1313,10 @@ async fn assume_role_with_options(
                     settings.connection_id
                 );
                 if keeps {
-                    clouds
-                        .aws_role_checks
-                        .lock()
-                        .insert(key.clone(), (RoleVerdict::TakesAnyExternalId, Instant::now()));
+                    clouds.aws_role_checks.lock().insert(
+                        key.clone(),
+                        (RoleVerdict::TakesAnyExternalId, Instant::now()),
+                    );
                     clouds.aws_sessions.lock().remove(&key);
                 }
                 return Err(CloudError::settings(role_without_external_id_message(

@@ -449,7 +449,8 @@ pub fn validate_written_restriction_times(
                         "{name} must be a window: {{\"startDay\", \"startTime\", \"endDay\", \"endTime\"}}."
                     )));
                 };
-                let start = parse_written_moment(win_obj.get("startTime"), &format!("{name}.startTime"))?;
+                let start =
+                    parse_written_moment(win_obj.get("startTime"), &format!("{name}.startTime"))?;
                 let end = parse_written_moment(win_obj.get("endTime"), &format!("{name}.endTime"))?;
                 if utc_second_of_week(start) == utc_second_of_week(end) {
                     return Err(DbError::BadData(format!(
@@ -638,10 +639,8 @@ fn period_bounds_at(
     let first_boundary = match rot.unit {
         RotationUnit::Hour => starts_at,
         _ => {
-            let candidate = local_to_utc(
-                tz,
-                start_local.date_naive().and_time(anchor_local.time()),
-            );
+            let candidate =
+                local_to_utc(tz, start_local.date_naive().and_time(anchor_local.time()));
             if candidate > starts_at {
                 candidate
             } else {
@@ -696,11 +695,7 @@ fn period_bounds_at(
     (period_start, period_end, turn_idx)
 }
 
-fn is_active_under_restriction(
-    restriction: Option<&Value>,
-    tz: Tz,
-    at: DateTime<Utc>,
-) -> bool {
+fn is_active_under_restriction(restriction: Option<&Value>, tz: Tz, at: DateTime<Utc>) -> bool {
     let Some(rtype) = read_stored_restriction_type(restriction) else {
         return true;
     };
@@ -836,8 +831,7 @@ pub async fn refresh_schedule_roster_and_propagate(
     schedule_id: Uuid,
     extra_user_ids: &[Uuid],
 ) {
-    if let Err(err) =
-        refresh_schedule_roster_inner(pool, cache, schedule_id, extra_user_ids).await
+    if let Err(err) = refresh_schedule_roster_inner(pool, cache, schedule_id, extra_user_ids).await
     {
         tracing::error!(
             schedule_id = %schedule_id,
@@ -1114,8 +1108,12 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
             (Some(pool), Some(sid)) => read_schedule_timezone(pool, sid).await,
             _ => None,
         };
-        let validated_rt =
-            validate_written_restriction_times(&restriction_in, None, schedule_tz.as_deref(), None)?;
+        let validated_rt = validate_written_restriction_times(
+            &restriction_in,
+            None,
+            schedule_tz.as_deref(),
+            None,
+        )?;
         create_by
             .data
             .insert("restrictionTimes".to_string(), validated_rt);
@@ -1354,10 +1352,7 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         if deleted_ids.is_empty() {
             return Ok(());
         }
-        let Some(snapshots) = on_delete
-            .carry_forward
-            .take::<Vec<DeletedLayerSnapshot>>()
-        else {
+        let Some(snapshots) = on_delete.carry_forward.take::<Vec<DeletedLayerSnapshot>>() else {
             return Ok(());
         };
         let Some(pool) = ctx.service.primary_pool() else {

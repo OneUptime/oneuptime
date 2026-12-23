@@ -1002,10 +1002,7 @@ fn read_hydrated_monitor_bags(
 
 /// Returns `Some(ids)` if the payload explicitly writes the monitor relation (even to empty/null),
 /// or `None` if the payload does not touch the monitor relation.
-fn read_monitor_ids_from_payload(
-    target: MappingTargetSpec,
-    data: &PgRow,
-) -> Option<Vec<String>> {
+fn read_monitor_ids_from_payload(target: MappingTargetSpec, data: &PgRow) -> Option<Vec<String>> {
     match target.relation {
         MonitorRelation::SingleFk { fk_column } => {
             if !data.contains_key(fk_column) && !data.contains_key("monitor") {
@@ -1237,9 +1234,10 @@ async fn restamp_target_rows_pg(
                         .and_then(|bag| bag.get(&mapping.source_field_name))
                 })
                 .collect();
-            if let Some(value) =
-                resolve_mapped_custom_field_value(&source_vals, mapping.target_field_type.as_deref())
-            {
+            if let Some(value) = resolve_mapped_custom_field_value(
+                &source_vals,
+                mapping.target_field_type.as_deref(),
+            ) {
                 resolved.insert(mapping.target_field_name.clone(), value);
             }
         }
@@ -1320,9 +1318,12 @@ async fn restamp_records_by_ids_pg(
 
     let mut total = 0usize;
     for (project_id, project_rows) in by_project {
-        let mappings =
-            load_configured_mappings_for_table(ctx, target.definition_table, &project_id.to_string())
-                .await?;
+        let mappings = load_configured_mappings_for_table(
+            ctx,
+            target.definition_table,
+            &project_id.to_string(),
+        )
+        .await?;
         if mappings.is_empty() {
             continue;
         }
@@ -1471,7 +1472,8 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
             && !create_by.props.is_root
             && has_non_empty_custom_fields_bag(create_by.data.get("customFields"))
         {
-            if let (Some(pid), Some(cf)) = (project_id.as_deref(), create_by.data.get("customFields"))
+            if let (Some(pid), Some(cf)) =
+                (project_id.as_deref(), create_by.data.get("customFields"))
             {
                 let defs = load_incident_custom_field_definitions(ctx, pid).await?;
                 let errors = validate_custom_field_values(&defs, cf, None);
@@ -1487,9 +1489,8 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
         if let Some(pid) = project_id.as_deref() {
             match load_configured_mappings_for_table(ctx, self.target.definition_table, pid).await {
                 Ok(mappings) if !mappings.is_empty() => {
-                    let monitor_ids =
-                        read_monitor_ids_from_payload(self.target, &create_by.data)
-                            .unwrap_or_default();
+                    let monitor_ids = read_monitor_ids_from_payload(self.target, &create_by.data)
+                        .unwrap_or_default();
                     let mut hydrated = read_hydrated_monitor_bags(self.target, &create_by.data);
                     match resolve_mappings_for_monitor_ids(
                         ctx,
@@ -1602,33 +1603,30 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
                     .await
                 {
                     Ok(mappings) if !mappings.is_empty() => {
-                        let monitor_ids = match read_monitor_ids_from_payload(
-                            self.target,
-                            &update_by.data,
-                        ) {
-                            Some(from_payload) => from_payload,
-                            None => {
-                                let pool = self
-                                    .postgres
-                                    .as_ref()
-                                    .or_else(|| ctx.service.primary_pool());
-                                match (pool, Uuid::try_parse(&record_id_str)) {
-                                    (Some(pool), Ok(rid)) => {
-                                        load_attached_monitor_ids_for_target_pg(
-                                            pool,
-                                            self.target,
-                                            rid,
-                                            record,
-                                        )
-                                        .await
-                                        .unwrap_or_default()
+                        let monitor_ids =
+                            match read_monitor_ids_from_payload(self.target, &update_by.data) {
+                                Some(from_payload) => from_payload,
+                                None => {
+                                    let pool = self
+                                        .postgres
+                                        .as_ref()
+                                        .or_else(|| ctx.service.primary_pool());
+                                    match (pool, Uuid::try_parse(&record_id_str)) {
+                                        (Some(pool), Ok(rid)) => {
+                                            load_attached_monitor_ids_for_target_pg(
+                                                pool,
+                                                self.target,
+                                                rid,
+                                                record,
+                                            )
+                                            .await
+                                            .unwrap_or_default()
+                                        }
+                                        _ => Vec::new(),
                                     }
-                                    _ => Vec::new(),
                                 }
-                            }
-                        };
-                        let mut hydrated =
-                            read_hydrated_monitor_bags(self.target, &update_by.data);
+                            };
+                        let mut hydrated = read_hydrated_monitor_bags(self.target, &update_by.data);
                         if let Ok(resolved) = resolve_mappings_for_monitor_ids(
                             ctx,
                             &mappings,

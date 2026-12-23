@@ -1246,7 +1246,10 @@ pub(super) async fn apply_update_provenance_and_tie_source(
                         let mut row_data = PgRow::new();
                         patch.apply_to_map(&mut row_data);
                         ctx.service
-                            .update_by(ctx.table, UpdateBy::new(row_query, row_data, root_no_hooks()))
+                            .update_by(
+                                ctx.table,
+                                UpdateBy::new(row_query, row_data, root_no_hooks()),
+                            )
                             .await?;
                     }
                 }
@@ -1630,7 +1633,10 @@ pub(super) async fn update_next_ping_at_for_monitor(
         return;
     };
     let mut query = Map::new();
-    query.insert("monitorId".to_string(), Value::String(monitor_id.to_string()));
+    query.insert(
+        "monitorId".to_string(),
+        Value::String(monitor_id.to_string()),
+    );
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
     select.insert("probeId".to_string(), Value::Bool(true));
@@ -1764,7 +1770,10 @@ pub(super) async fn prune_stale_last_monitoring_log_entries(
     };
     let valid_set: HashSet<&str> = valid_step_ids.iter().map(String::as_str).collect();
     let mut query = Map::new();
-    query.insert("monitorId".to_string(), Value::String(monitor_id.to_string()));
+    query.insert(
+        "monitorId".to_string(),
+        Value::String(monitor_id.to_string()),
+    );
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
     select.insert("lastMonitoringLog".to_string(), Value::Bool(true));

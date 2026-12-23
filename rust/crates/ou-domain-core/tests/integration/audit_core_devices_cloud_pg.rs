@@ -257,7 +257,8 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
     assert!(validate_cloud_test_settings("unknown", &json!({}), &json!({})).is_err());
 
     // Local Axum stub acting as AWS STS, Azure Entra/ARM, and GCP OAuth2/Monitoring
-    let expected_ext_id = ou_domain_core::live_clients::derive_aws_external_id(&project_id.to_string());
+    let expected_ext_id =
+        ou_domain_core::live_clients::derive_aws_external_id(&project_id.to_string());
     let stub = Router::new()
         .route(
             "/",

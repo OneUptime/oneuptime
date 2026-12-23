@@ -708,7 +708,10 @@ async fn assert_telemetry_service_name_available(
             ("name".to_string(), same_text(telemetry_service_name)),
         ]);
         if let Some(id) = exclude_id {
-            legacy_query.insert("_id".to_string(), json!({ "_type": "NotEqual", "value": id }));
+            legacy_query.insert(
+                "_id".to_string(),
+                json!({ "_type": "NotEqual", "value": id }),
+            );
         }
         let sort = Map::from_iter([("isArchived".to_string(), json!("ASC"))]);
         ctx.service
@@ -739,10 +742,7 @@ async fn assert_telemetry_service_name_available(
     );
     Err(DbError::ValueTaken {
         message,
-        key_columns: vec![
-            "projectId".to_string(),
-            "telemetryServiceName".to_string(),
-        ],
+        key_columns: vec!["projectId".to_string(), "telemetryServiceName".to_string()],
         constraint: None,
         field: Some("telemetryServiceName".to_string()),
         taken_by: Some(Box::new(taken_by(ctx, &holder, props).await)),
@@ -836,14 +836,8 @@ impl ModelHooks for ServiceHooks {
         let Some(project_id) = project_id else {
             return Ok(());
         };
-        assert_telemetry_service_name_available(
-            ctx,
-            &project_id,
-            &tel_name,
-            None,
-            &create_by.props,
-        )
-        .await
+        assert_telemetry_service_name_available(ctx, &project_id, &tel_name, None, &create_by.props)
+            .await
     }
 
     async fn on_before_update_unique_check(

@@ -381,7 +381,9 @@ fn resolve_test_clouds(
     }
     let env = Arc::new(EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new()));
     if let Some(url) = probe_override_url {
-        let has_env_creds = (env.get_non_empty("CLOUD_CONNECT_AWS_ACCESS_KEY_ID").is_some()
+        let has_env_creds = (env
+            .get_non_empty("CLOUD_CONNECT_AWS_ACCESS_KEY_ID")
+            .is_some()
             && env
                 .get_non_empty("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY")
                 .is_some())
@@ -448,24 +450,14 @@ pub(super) async fn test_aws_connection(
     {
         Ok(call) => call,
         Err(err) => {
-            return cloud_fail(
-                "aws",
-                err.kind.as_str(),
-                err.message,
-                elapsed_ms(started),
-            );
+            return cloud_fail("aws", err.kind.as_str(), err.message, elapsed_ms(started));
         }
     };
 
     let identity = match savings_aws::caller_identity(&eff_clouds, call.keys(), region).await {
         Ok(identity) => identity,
         Err(err) => {
-            return cloud_fail(
-                "aws",
-                err.kind.as_str(),
-                err.message,
-                elapsed_ms(started),
-            );
+            return cloud_fail("aws", err.kind.as_str(), err.message, elapsed_ms(started));
         }
     };
 
@@ -1880,9 +1872,16 @@ mod coverage_push_tests {
                     json!("arn:aws:iam::111122223333:role/ReadOnly"),
                 ),
             ]);
-            let no_creds =
-                test_aws_connection(None, &role_cfg, &Map::new(), None, None, None, Instant::now())
-                    .await;
+            let no_creds = test_aws_connection(
+                None,
+                &role_cfg,
+                &Map::new(),
+                None,
+                None,
+                None,
+                Instant::now(),
+            )
+            .await;
             assert_eq!(no_creds["failureKind"], "settings");
         }
 
