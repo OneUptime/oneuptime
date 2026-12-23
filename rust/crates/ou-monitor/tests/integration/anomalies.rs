@@ -13,6 +13,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
+use ou_monitor::evaluator::Evaluation;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use serde_json::{json, Value};
@@ -89,6 +90,46 @@ impl Project {
         Ok(())
     }
 
+    /// A new monitor that opens an incident by one condition on the step's `config`.
+    pub(super) async fn monitor(
+        &self,
+        monitor_type: &str,
+        config: (&str, Value),
+        condition: Value,
+    ) -> Result<Uuid, TestError> {
+        let conditions = json!([condition]);
+        let steps =
+            single_criteria_steps("step", "unusual", &self.seeded, conditions, Some(config));
+        self.monitor_with_steps(monitor_type, steps).await
+    }
+
+    pub(super) async fn monitor_with_steps(
+        &self,
+        monitor_type: &str,
+        steps: Value,
+    ) -> Result<Uuid, TestError> {
+        let (pool, store, seeded) = (&self.pool, &self.store, &self.seeded);
+        seed_monitor(pool, store, seeded, monitor_type, steps, None, true).await
+    }
+
+    /// What the check of the monitor due at a time makes of it.
+    pub(super) async fn judge(
+        &self,
+        monitor: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<Evaluation, TestError> {
+        Ok(self.telemetry.evaluate_monitor(monitor, at).await?)
+    }
+
+    /// How many incidents the monitor opens at a time.
+    pub(super) async fn incidents_opened(
+        &self,
+        monitor: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<usize, TestError> {
+        Ok(self.judge(monitor, at).await?.incidents_opened.len())
+    }
+
     /// How many incidents a new monitor opens now, by one condition on the step's `config`.
     pub(super) async fn incidents_of(
         &self,
@@ -96,13 +137,8 @@ impl Project {
         config: (&str, Value),
         condition: Value,
     ) -> Result<usize, TestError> {
-        let conditions = json!([condition]);
-        let steps =
-            single_criteria_steps("step", "unusual", &self.seeded, conditions, Some(config));
-        let (pool, store, seeded) = (&self.pool, &self.store, &self.seeded);
-        let monitor = seed_monitor(pool, store, seeded, monitor_type, steps, None, true).await?;
-        let judged = self.telemetry.evaluate_monitor(monitor, self.now).await?;
-        Ok(judged.incidents_opened.len())
+        let monitor = self.monitor(monitor_type, config, condition).await?;
+        self.incidents_opened(monitor, self.now).await
     }
 }
 

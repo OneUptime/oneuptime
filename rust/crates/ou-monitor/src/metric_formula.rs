@@ -20,7 +20,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use thiserror::Error;
@@ -30,7 +30,7 @@ use uuid::Uuid;
 pub const PROMQL_MONITOR_MAX_EVALUATIONS: usize = 60;
 /// Base step interval for PromQL monitor evaluations in milliseconds (`PROMQL_MONITOR_STEP_MS`).
 pub const PROMQL_MONITOR_STEP_MS: i64 = 60_000;
-/// Maximum series retained per PromQL check (`PROMQL_MONITOR_MAX_SERIES`).
+/// How many series of a PromQL expression a check judges (`PROMQL_MONITOR_MAX_SERIES`).
 pub const PROMQL_MONITOR_MAX_SERIES: usize = 100;
 /// Maximum raw rows fetched per PromQL selector query.
 const MAX_PROMQL_RAW_ROWS: usize = 100_000;
@@ -1163,11 +1163,39 @@ pub struct PromQLSeriesOutput {
     pub points: Vec<MetricPoint>,
 }
 
+impl PromQLSeriesOutput {
+    /// The labels its records carry, which leave out the metric's name, and their fingerprint.
+    fn identity(&self) -> (Map<String, Value>, String) {
+        let labels: Map<String, Value> = self
+            .labels
+            .iter()
+            .filter(|(name, _)| *name != "__name__")
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        let fingerprint = crate::grouping::compute_series_fingerprint(&labels);
+        (labels, fingerprint)
+    }
+}
+
 /// Result of evaluating a PromQL query over ClickHouse `MetricItemV3`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromQLResult {
     pub series: Vec<PromQLSeriesOutput>,
-    pub all_points: Vec<MetricPoint>,
+}
+
+impl PromQLResult {
+    /// Keeps the series a check judges, [`PROMQL_MONITOR_MAX_SERIES`] of them
+    /// (`limitPromQLMonitorSeries`): first those an open incident or alert is about - `open`, by
+    /// fingerprint - which would else be resolved as if they had recovered, and then the rest by
+    /// their labels, so that the same ones are judged check after check.
+    pub(crate) fn keep_judged_series(&mut self, open: &HashSet<String>) {
+        let is_open = |series: &PromQLSeriesOutput| open.contains(&series.identity().1);
+        let (mut judged, mut rest): (Vec<_>, Vec<_>) = self.series.drain(..).partition(is_open);
+        rest.sort_by(|a, b| a.labels.cmp(&b.labels));
+        judged.append(&mut rest);
+        judged.truncate(PROMQL_MONITOR_MAX_SERIES);
+        self.series = judged;
+    }
 }
 
 /// Evaluates a PromQL expression against ClickHouse `MetricItemV3` for `project_id`
@@ -1208,16 +1236,7 @@ pub async fn evaluate_promql_query(
     }
 
     let series = eval_prom_expr(client, project_id, service_ids, &expr, &eval_timestamps).await?;
-    let limited: Vec<PromQLSeriesOutput> =
-        series.into_iter().take(PROMQL_MONITOR_MAX_SERIES).collect();
-    let mut all_points = Vec::new();
-    for s in &limited {
-        all_points.extend(s.points.clone());
-    }
-    Ok(PromQLResult {
-        series: limited,
-        all_points,
-    })
+    Ok(PromQLResult { series })
 }
 
 fn eval_prom_expr<'a>(
@@ -1780,8 +1799,9 @@ async fn fetch_selector_series(
 /// expected by `MetricMonitorResponse` and `judge_metric_filter`.
 pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTime<Utc>) -> Value {
     let all_data: Vec<Value> = result
-        .all_points
+        .series
         .iter()
+        .flat_map(|series| &series.points)
         .map(|p| {
             let mut obj = Map::new();
             obj.insert("timestamp".to_string(), Value::String(p.timestamp.clone()));
@@ -1796,7 +1816,6 @@ pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTim
     let series_breakdown: Vec<Value> = result
         .series
         .iter()
-        .take(PROMQL_MONITOR_MAX_SERIES)
         .map(|s| {
             let pts: Vec<Value> = s
                 .points
@@ -1808,16 +1827,10 @@ pub fn promql_result_to_payload(result: &PromQLResult, query: &str, now: DateTim
                     })
                 })
                 .collect();
-            let mut label_map = Map::new();
-            for (k, v) in &s.labels {
-                if k != "__name__" {
-                    label_map.insert(k.clone(), Value::String(v.clone()));
-                }
-            }
-            let fp = crate::grouping::compute_series_fingerprint(&label_map);
+            let (labels, fingerprint) = s.identity();
             json!({
-                "fingerprint": fp,
-                "labels": label_map,
+                "fingerprint": fingerprint,
+                "labels": labels,
                 "aggregatedResults": [{ "alias": "a", "data": pts }],
             })
         })

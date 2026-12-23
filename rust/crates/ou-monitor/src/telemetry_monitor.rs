@@ -353,7 +353,7 @@ impl TelemetryMonitorEvaluator {
         };
 
         let response = self
-            .query_clickhouse_for_step(project_id, &mtype, step, evaluate_at)
+            .query_clickhouse_for_step((project_id, monitor_id), &mtype, step, evaluate_at)
             .await?;
 
         let evaluation = self

@@ -20,7 +20,7 @@ use crate::infra_scoping::{
 };
 use crate::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
-    NamedMetricSeries,
+    NamedMetricSeries, PROMQL_MONITOR_MAX_SERIES,
 };
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
 use crate::platform_metric_units::catalogue_unit;
@@ -598,7 +598,7 @@ impl TelemetryMonitorEvaluator {
 
     pub(super) async fn query_metrics(
         &self,
-        project_id: Uuid,
+        (project_id, monitor_id): (Uuid, Uuid),
         mtype: &str,
         step: &Map<String, Value>,
         now: DateTime<Utc>,
@@ -630,7 +630,7 @@ impl TelemetryMonitorEvaluator {
             });
         if let Some(promql) = promql_query {
             return self
-                .evaluate_promql_metric_step(project_id, cfg, promql, start, now)
+                .evaluate_promql_metric_step((project_id, monitor_id), cfg, promql, start, now)
                 .await;
         }
 
@@ -945,7 +945,7 @@ impl TelemetryMonitorEvaluator {
 
     async fn evaluate_promql_metric_step(
         &self,
-        project_id: Uuid,
+        (project_id, monitor_id): (Uuid, Uuid),
         cfg: Option<&Map<String, Value>>,
         promql: &str,
         start: DateTime<Utc>,
@@ -954,7 +954,7 @@ impl TelemetryMonitorEvaluator {
         let service_ids = cfg
             .map(|c| string_list(c.get("telemetryServiceIds")))
             .unwrap_or_default();
-        let result = evaluate_promql_query(
+        let mut result = evaluate_promql_query(
             &self.clickhouse,
             project_id,
             promql,
@@ -964,6 +964,18 @@ impl TelemetryMonitorEvaluator {
         )
         .await
         .map_err(|err| EvaluationError::Locked(err.to_string()))?;
+        if result.series.len() > PROMQL_MONITOR_MAX_SERIES {
+            tracing::warn!(
+                monitor = %monitor_id,
+                series = result.series.len(),
+                judged = PROMQL_MONITOR_MAX_SERIES,
+                "a PromQL monitor has more series than a check judges: those with an open incident \
+                 or alert are judged first, and then the rest by their labels"
+            );
+            let records = self.evaluator.records();
+            let open = records.series_with_open_records(project_id, monitor_id);
+            result.keep_judged_series(&open.await?);
+        }
         let mut payload = promql_result_to_payload(&result, promql, now);
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(

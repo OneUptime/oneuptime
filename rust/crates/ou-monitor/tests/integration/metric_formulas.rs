@@ -478,3 +478,58 @@ async fn a_threshold_is_converted_from_the_unit_of_the_platforms_catalogue() -> 
     }
     Ok(())
 }
+
+/// A check judges a hundred series of a PromQL expression. Queues whose incident is open are
+/// among them however many are named before them: left out, they would read as recovered.
+#[tokio::test]
+async fn a_promql_series_with_an_open_incident_is_always_judged() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let queues = |name: &str, count: usize, size: f64, read_at: DateTime<Utc>| -> Vec<Value> {
+        let of_queue = |number| {
+            let gauge = json!({
+                "name": "queue_size",
+                "metricPointType": "Gauge",
+                "value": size,
+                "attributes": { "queue": format!("{name}-{number:03}") },
+            });
+            project.row(service, "time", read_at, gauge)
+        };
+        (0..count).map(of_queue).collect()
+    };
+    let step = json!({
+        "rollingTime": "Past 1 Minute",
+        "metricViewConfig": { "promQLQuery": "queue_size", "queryConfigs": [] },
+    });
+    let condition = when("a", "Greater Than", 100.0);
+    let monitor = project
+        .monitor(monitor_type::METRICS, ("metricMonitor", step), condition)
+        .await?;
+
+    // Fifty of them have an incident each, and one more stands for the other ten.
+    let start = project.now;
+    let reading = start - ChronoDuration::seconds(45);
+    let too_long = queues("zones", 60, 900.0, reading);
+    project.insert("MetricItemV3", &too_long).await?;
+    let judged = project.judge(monitor, start).await?;
+    assert_eq!(judged.incidents_opened.len(), 51);
+
+    let named_before = queues("orders", 150, 1.0, reading);
+    project.insert("MetricItemV3", &named_before).await?;
+    let later = start + ChronoDuration::seconds(5);
+    let judged = project.judge(monitor, later).await?;
+    assert_eq!(judged.incidents_opened.len(), 0);
+    assert_eq!(judged.incidents_resolved.len(), 0);
+
+    let back = start + ChronoDuration::minutes(10);
+    let reading = back - ChronoDuration::seconds(45);
+    let mut all = queues("orders", 150, 1.0, reading);
+    all.extend(queues("zones", 60, 1.0, reading));
+    project.insert("MetricItemV3", &all).await?;
+    let judged = project.judge(monitor, back).await?;
+    assert_eq!(judged.incidents_resolved.len(), 51);
+    assert!(judged.status_changed_to.is_some());
+    Ok(())
+}
