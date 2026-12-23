@@ -217,6 +217,12 @@ pub struct UpdateBy {
     /// merged into `data` after caller permissions are checked so they commit atomically in the
     /// same `UPDATE` statement. Only server code / hooks set them.
     pub server_set_columns: PgRow,
+    /// Columns the audit log's entry of this update names even where the log leaves them out
+    /// because only OneUptime writes them, or because nobody may read them (Node's
+    /// `auditLogIncludeColumns`): the ones that say what a person did. One nobody may read, or a
+    /// secret, is recorded as changed and never with its value. Only server code / hooks set
+    /// them.
+    pub audit_log_include_columns: Vec<String>,
 }
 
 impl UpdateBy {
@@ -234,6 +240,7 @@ impl UpdateBy {
             heard_only_where_watched: false,
             row_write_sql: BTreeMap::new(),
             server_set_columns: PgRow::new(),
+            audit_log_include_columns: Vec::new(),
         }
     }
 

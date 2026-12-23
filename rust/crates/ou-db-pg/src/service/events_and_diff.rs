@@ -1,6 +1,8 @@
 //! Audit, workflow, and realtime event emission and pre/post-update diff computation.
 
+use super::audit_changes::{AuditedChange, ChangedRow};
 use super::*;
+use crate::heap_future::boxed;
 use crate::hooks::UpdateBy;
 use crate::metadata::{
     find_column, find_relation, is_server_owned_on_create, is_server_owned_on_update,
@@ -24,28 +26,24 @@ pub(super) struct RowUpdateDiffRequest<'a> {
     pub(super) stored_patch: &'a PgRow,
     pub(super) heard_only_where_watched: bool,
     pub(super) need_workflow_payload: bool,
+    pub(super) need_audited_change: bool,
 }
 
 impl PgService {
-    pub(super) async fn emit_post_write_events(
+    /// Tells the workflows listening for it, and the pages open on it, that a record is gone:
+    /// `row` is what was kept of it.
+    pub(super) async fn emit_delete_events(
         &self,
         table: &PgTableDescriptor,
-        (op, starts_workflows): (DatabaseRequestType, bool),
         (record_id, readers_before): (&str, Option<RealtimeWriteDecision>),
         row: &PgRow,
         props: &InteractionProps,
     ) {
+        let op = DatabaseRequestType::Delete;
         let tenant_id = Self::event_tenant_id(table, row, props);
-        self.emit_audit(table, op, record_id, tenant_id.clone(), props)
+        let workflows = (op, table.workflow_delete);
+        self.emit_workflow(table, workflows, record_id, tenant_id.clone(), row)
             .await;
-        self.emit_workflow(
-            table,
-            (op, starts_workflows),
-            record_id,
-            tenant_id.clone(),
-            row,
-        )
-        .await;
         self.emit_realtime_with(table, (op, readers_before), record_id, tenant_id)
             .await;
     }
@@ -106,12 +104,31 @@ impl PgService {
                 .project_id
                 .map(|id| id.to_string())
                 .or_else(|| props.tenant_id.clone());
-            self.emit_audit(
+            let note_before = &rule.emptied_limits_before;
+            let note_before = match rule_emptied_limits::read_rule_emptied_limits(note_before) {
+                limits if limits.is_empty() => Value::Null,
+                _ => note_before.clone(),
+            };
+            let note = rule.emptied_limits_written.iter();
+            let note = Value::Array(note.map(|limit| limit.to_json()).collect());
+            let change = AuditedChange {
+                before: Map::from_iter([
+                    ("isEnabled".to_string(), json!(rule.was_enabled)),
+                    ("emptiedLimits".to_string(), note_before),
+                ]),
+                after: Map::from_iter([
+                    ("isEnabled".to_string(), Value::Bool(false)),
+                    ("emptiedLimits".to_string(), note),
+                ]),
+            };
+            // The note is OneUptime's to write, but the delete was a person's.
+            let included = ["isEnabled", "emptiedLimits"].map(str::to_string).to_vec();
+            self.emit_audit_of_update(
                 table,
-                DatabaseRequestType::Update,
-                &rule.rule_id.to_string(),
-                project,
+                (&rule.rule_id.to_string(), project),
                 props,
+                Some(change),
+                included,
             )
             .await;
         }
@@ -145,25 +162,10 @@ impl PgService {
         tenant_id: Option<String>,
         props: &InteractionProps,
     ) {
-        if table.enable_audit_log {
-            if let Some(ref emitter) = self.config.audit_emitter {
-                let (actor_type, actor_id) = props.actor_attribution();
-                emitter
-                    .emit_audit(AuditEvent {
-                        table_name: table.table_name.to_string(),
-                        operation: op.verb().to_string(),
-                        record_id: record_id.to_string(),
-                        tenant_id,
-                        user_id: props.user_id.clone(),
-                        actor_type: actor_type.to_string(),
-                        actor_id,
-                        api_key_name: props.api_key_name.clone(),
-                        mcp_client_name: props.mcp_client_name.clone(),
-                        workflow_name: props.workflow_name.clone(),
-                        workflow_run_as_audit: props.workflow_run_as_audit.clone(),
-                    })
-                    .await;
-            }
+        if let Some(emitter) = self.audit_emitter_of(table) {
+            emitter
+                .emit_audit(AuditEvent::of_write(table, op, record_id, tenant_id, props))
+                .await;
         }
     }
 
@@ -290,10 +292,14 @@ impl PgService {
                 cols.push(col.clone());
             }
         }
+        let is_audited = self.is_audited(table);
         for stamp in spec.switch_stamps {
-            let col = stamp.switch_column.to_string();
-            if find_column(table, &col).is_some() && !cols.contains(&col) {
-                cols.push(col);
+            // Who turned the switch, and when, is told to the audit log with it.
+            let stamped = stamp.stamped_columns.iter().filter(|_| is_audited);
+            for col in std::iter::once(&stamp.switch_column).chain(stamped) {
+                if find_column(table, col).is_some() && !cols.iter().any(|known| known == col) {
+                    cols.push((*col).to_string());
+                }
             }
         }
         for col in spec.valid_row_sql_cols {
@@ -357,6 +363,7 @@ impl PgService {
             stored_patch,
             heard_only_where_watched,
             need_workflow_payload,
+            need_audited_change,
         } = req;
         let mut changed_scalar_cols: Vec<String> = Vec::new();
         let mut row_sql_after_values: PgRow = Map::new();
@@ -480,23 +487,38 @@ impl PgService {
         }
 
         let snapshot_tenant = before.tenant_id(table);
-        if !need_workflow_payload {
+        if !need_workflow_payload && !need_audited_change {
             return Some(RowUpdateChange {
                 snapshot_tenant,
+                audited: None,
                 workflow: None,
             });
         }
 
+        // Who turned the row's switch, and when: only on a row whose switch turned, which alone
+        // is written with them (`trim_unchanged_row_patch`), and only for the audit log.
+        let turned_stamps: Vec<&str> = spec
+            .switch_stamps
+            .iter()
+            .filter(|_| need_audited_change)
+            .flat_map(|stamp| stamp.stamped_columns.iter().copied())
+            .filter(|col| {
+                stored_patch.contains_key(*col) && !spec.written_scalars.contains_key(*col)
+            })
+            .collect();
+
         // Read post-update stored values for non-secret changed scalar columns so the workflow
-        // receives stored DB values rather than raw API inputs (#14146).
+        // and the audit log receive stored DB values rather than raw API inputs (#14146).
         let readable_after: Vec<String> = changed_scalar_cols
             .iter()
+            .map(String::as_str)
+            .chain(turned_stamps.iter().copied())
             .filter_map(|col| {
                 if row_sql_after_values.contains_key(col) {
                     return None;
                 }
                 let desc = find_column(table, col)?;
-                (!desc.encrypted && !desc.hashed).then(|| col.clone())
+                (!desc.encrypted && !desc.hashed).then(|| col.to_string())
             })
             .collect();
         let after_row = if !readable_after.is_empty() {
@@ -534,6 +556,47 @@ impl PgService {
             changed_data.insert(col.clone(), value);
         }
 
+        let audited = if need_audited_change {
+            let mut columns = changed_data.clone();
+            // A column the database worked out and did not hand back is not claimed at all.
+            columns.retain(|col, _| {
+                !spec.valid_row_sql_cols.contains(col)
+                    || row_sql_after_values.contains_key(col)
+                    || after_row.contains_key(col)
+            });
+            for col in turned_stamps {
+                let now = after_row.get(col).or_else(|| stored_patch.get(col));
+                let was = before.found_row().and_then(|row| row.get(col));
+                if let Some(now) = now {
+                    if is_column_value_changed(find_column(table, col), was, now) {
+                        columns.insert(col.to_string(), now.clone());
+                    }
+                }
+            }
+            let project = spec.props.normalized_tenant_id();
+            let project = project.or_else(|| snapshot_tenant.clone());
+            boxed(|| {
+                self.audited_change(ChangedRow {
+                    table,
+                    before,
+                    written: spec.written_scalars,
+                    columns,
+                    lists: &changed_m2m,
+                    project: project.and_then(|id| Uuid::parse_str(&id).ok()),
+                })
+            })
+            .await
+        } else {
+            None
+        };
+        if !need_workflow_payload {
+            return Some(RowUpdateChange {
+                snapshot_tenant,
+                audited,
+                workflow: None,
+            });
+        }
+
         for (rel_name, after_ids) in changed_m2m {
             let list: Vec<Value> = after_ids
                 .into_iter()
@@ -554,6 +617,7 @@ impl PgService {
 
         Some(RowUpdateChange {
             snapshot_tenant,
+            audited,
             workflow: Some((
                 changed_data,
                 WorkflowUpdateMeta {
@@ -786,10 +850,18 @@ impl UpdateDiffSnapshot {
         self.found_row()
             .and_then(|row| PgService::tenant_of_row(table, row))
     }
+
+    /// The records the row's `list` held, where they could be read.
+    pub(super) fn list_held(&self, list: &str) -> Option<&BTreeSet<Uuid>> {
+        self.m2m_before.get(list).and_then(Option::as_ref)
+    }
 }
 
 pub(super) struct RowUpdateChange {
     pub(super) snapshot_tenant: Option<String>,
+    /// What the audit log is told changed. `None` where the row could not be read before the
+    /// write, or where nothing keeps an audit log of its table.
+    pub(super) audited: Option<AuditedChange>,
     pub(super) workflow: Option<(PgRow, WorkflowUpdateMeta)>,
 }
 
@@ -1185,6 +1257,7 @@ mod tests {
     use super::*;
     use crate::hooks::UpdateBy;
     use crate::metadata::find_table;
+    use crate::props::WorkflowRunAsAudit;
     use crate::service::{
         InMemoryPgExecutor, RecordingAuditEmitter, RecordingRealtimeEmitter,
         RecordingWorkflowEmitter,
@@ -1414,6 +1487,82 @@ mod tests {
         Ok(())
     }
 
+    /// Every audit entry of a workflow step's change says what the workflow ran as, and with whose
+    /// permissions (`AuditLogRecorder`, #9766); nobody else's entry does.
+    #[tokio::test]
+    async fn an_audit_event_says_what_the_workflow_that_made_the_change_ran_as(
+    ) -> Result<(), String> {
+        let audit = Arc::new(RecordingAuditEmitter::default());
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig {
+                audit_emitter: Some(audit.clone()),
+                ..PgServiceConfig::default()
+            },
+        );
+        let monitor = find_table("Monitor").ok_or("Monitor")?;
+        let ran_as = WorkflowRunAsAudit {
+            run_as: "CustomRole".to_string(),
+            custom_role_name: Some("Deploy Bot".to_string()),
+            given_by_user_id: Some(U1.to_string()),
+            given_by_api_key_id: None,
+            given_by_name: Some("Alice Admin".to_string()),
+        };
+        let step = InteractionProps {
+            workflow_id: Some(P2.to_string()),
+            workflow_name: Some("Rotate keys".to_string()),
+            workflow_run_as_audit: Some(ran_as.clone()),
+            ..InteractionProps::root()
+        };
+        // The record of a Run As with no workflow beside it is nobody's.
+        let no_workflow = InteractionProps {
+            workflow_id: None,
+            ..step.clone()
+        };
+        for (props, expected) in [
+            (&step, Some(&ran_as)),
+            (&no_workflow, None),
+            (&InteractionProps::root(), None),
+        ] {
+            let (events_before, updates_before) = (audit.events().len(), audit.updates().len());
+            let created = service
+                .create(
+                    monitor,
+                    obj(json!({ "projectId": P1, "name": "Web" })),
+                    props,
+                    Vec::new(),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let id = created
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or("monitor id")?;
+            service
+                .update_one_by_id(monitor, id, obj(json!({ "name": "API" })), None, props)
+                .await
+                .map_err(|e| e.to_string())?;
+            service
+                .delete_one_by_id(monitor, id, false, props)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut events = audit.events().split_off(events_before);
+            let updates = audit.updates().split_off(updates_before);
+            events.extend(updates.into_iter().map(|update| update.event));
+            let operations: Vec<&str> = events
+                .iter()
+                .map(|event| event.operation.as_str())
+                .collect();
+            assert_eq!(operations, ["create", "delete", "update"]);
+            for event in &events {
+                assert_eq!(event.workflow_run_as_audit.as_ref(), expected, "{event:?}");
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn audit_workflow_realtime_helpers_and_compute_row_update_changes() -> Result<(), String>
     {
@@ -1487,6 +1636,23 @@ mod tests {
             )
             .await;
         assert!(audit.events().len() >= 3);
+        // The rule's switch and its note, from what they were: named, for the note is a column
+        // only OneUptime writes. A table that is none is passed over.
+        let switched_off = audit.updates();
+        assert_eq!(switched_off.len(), 1);
+        assert_eq!(switched_off[0].event.record_id, mon_id.to_string());
+        assert_eq!(
+            Value::Object(switched_off[0].before.clone()),
+            json!({ "isEnabled": true, "emptiedLimits": null })
+        );
+        assert_eq!(
+            Value::Object(switched_off[0].after.clone()),
+            json!({ "isEnabled": false, "emptiedLimits": [] })
+        );
+        assert_eq!(
+            switched_off[0].include_columns,
+            ["isEnabled", "emptiedLimits"]
+        );
 
         // start_workflows_watching: empty columns skipped, missing row skipped, existing row emits
         let before_wf = wf.events().len();

@@ -38,6 +38,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod audit_changes;
 mod create;
 mod emitters;
 mod events_and_diff;

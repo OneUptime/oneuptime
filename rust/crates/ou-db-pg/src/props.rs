@@ -275,24 +275,40 @@ pub struct UserTenantAccessPermission {
     pub is_sso_sign_in_awaited: bool,
 }
 
-/// What a workflow's step ran as, and with whose permissions, for the audit log (Node's
-/// `WorkflowRunAsAudit`).
+/// Where a write came from, when it was not made by the person's own hand (Node's `WriteSource`).
+/// For attribution only: no permission check reads it, and the write is the person's - made with
+/// their permissions, under their name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WriteSource {
+    /// Ask AI, acting for the person: a change they asked for and approved.
+    AskAi,
+    /// The postmortem editor writing back what people wrote together (#12071): the edits of an
+    /// editing session, last made by the person. The incident's feed says the postmortem was
+    /// updated once the session closes, not at each write-back.
+    PostmortemEditor,
+}
+
+/// What a workflow's step ran as, for the audit log (Node's `WorkflowRunAsAudit`, #9766): Default,
+/// Project Owner or a custom role by its name, and for the last two whose permissions it ran with -
+/// the person's or the project API key's that gave them, by name - as the run checked them when it
+/// started.
+///
+/// For the audit trail only: no permission check reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowRunAsAudit {
-    /// What the workflow ran as (`Default`, `ProjectOwner` or `CustomRole`).
-    #[serde(default)]
+    /// The Run As, as stored: `Default`, `ProjectOwner` or `CustomRole`.
     pub run_as: String,
-    /// The custom role's name, when it ran as one.
+    /// The custom role's name when the run started (`CustomRole` only).
     #[serde(default)]
     pub custom_role_name: Option<String>,
-    /// The person whose permissions it ran with.
+    /// The person who gave the permissions, when a person did.
     #[serde(default)]
     pub given_by_user_id: Option<String>,
-    /// The API key that gave it its permissions, instead of a person.
+    /// The project API key that gave them, when a key did.
     #[serde(default)]
     pub given_by_api_key_id: Option<String>,
-    /// That person's or API key's name.
+    /// The person's name (or email), or the key's name, when the run started.
     #[serde(default)]
     pub given_by_name: Option<String>,
 }
@@ -363,10 +379,16 @@ pub struct InteractionProps {
     /// Workflow name for audit attribution.
     #[serde(default)]
     pub workflow_name: Option<String>,
-    /// What a workflow's step ran as, and with whose permissions, for the audit log
-    /// (`workflowRunAsAudit`).
+    /// What the workflow whose step this is ran as, and with whose permissions, for audit
+    /// attribution. The workflow engine sets it on a step's props; a request's props are built from
+    /// its credential, never read from its body or headers, so no request sets it.
     #[serde(default)]
     pub workflow_run_as_audit: Option<WorkflowRunAsAudit>,
+    /// Where the write came from, when it was not the person's own hand. The server sets it on the
+    /// write it makes; no request does, so a hook can rely on it (a request's `miscDataProps`, which
+    /// reach the hooks as they were sent, cannot say so).
+    #[serde(default)]
+    pub write_source: Option<WriteSource>,
     /// Inbound request correlation ID.
     #[serde(default)]
     pub request_id: Option<String>,
@@ -411,6 +433,7 @@ impl InteractionProps {
             workflow_id: None,
             workflow_name: None,
             workflow_run_as_audit: None,
+            write_source: None,
             request_id: None,
             use_read_replica: false,
         }
@@ -460,6 +483,7 @@ impl InteractionProps {
             workflow_id: None,
             workflow_name: None,
             workflow_run_as_audit: None,
+            write_source: None,
             request_id: None,
             use_read_replica: false,
         }
@@ -527,7 +551,8 @@ impl InteractionProps {
 
     /// Node's `OnBehalfOfProps.get`: a write OneUptime makes because `self` asked for it, recorded
     /// as theirs. It is root, with no project on the request, and carries who acted - the person,
-    /// or the API key, MCP client or workflow they acted through - and none of their permissions.
+    /// or the API key, MCP client or workflow (with what it ran as) they acted through, and where
+    /// the write came from - and none of their permissions.
     pub fn on_behalf_of(&self) -> Self {
         Self {
             user_type: self.user_type,
@@ -539,6 +564,7 @@ impl InteractionProps {
             workflow_id: self.workflow_id.clone(),
             workflow_name: self.workflow_name.clone(),
             workflow_run_as_audit: self.workflow_run_as_audit.clone(),
+            write_source: self.write_source,
             ..Self::root()
         }
     }
@@ -1037,6 +1063,108 @@ mod tests {
             Value::Object(in_service_wire.body),
             json!({"refusalCode": "value_taken", "field": "email", "message": "Value taken"})
         );
+    }
+
+    /// A step's props with the workflow they belong to, and what it ran as.
+    fn step_props(ran_as: WorkflowRunAsAudit) -> InteractionProps {
+        InteractionProps {
+            workflow_id: Some("66666666-6666-4666-8666-666666666666".to_string()),
+            workflow_name: Some("Rotate keys".to_string()),
+            workflow_run_as_audit: Some(ran_as),
+            ..InteractionProps::public()
+        }
+    }
+
+    #[test]
+    fn a_write_made_for_a_workflow_step_says_what_the_workflow_ran_as() {
+        let ran_as = WorkflowRunAsAudit {
+            run_as: "CustomRole".to_string(),
+            custom_role_name: Some("Deploy Bot".to_string()),
+            given_by_user_id: Some("77777777-7777-4777-8777-777777777777".to_string()),
+            given_by_api_key_id: None,
+            given_by_name: Some("Alice Admin".to_string()),
+        };
+        let mut step = step_props(ran_as.clone());
+        step.is_read_only_credential = true;
+
+        let on_behalf = step.on_behalf_of();
+        assert!(on_behalf.is_root);
+        assert_eq!(on_behalf.workflow_id, step.workflow_id);
+        assert_eq!(on_behalf.workflow_name, step.workflow_name);
+        assert_eq!(on_behalf.workflow_run_as_audit, Some(ran_as));
+        // Who acted, and nothing of what they may do.
+        assert!(!on_behalf.is_read_only_credential);
+
+        // Nobody's write says a workflow ran as anything.
+        for props in [
+            InteractionProps::root(),
+            InteractionProps::root_no_hooks(),
+            InteractionProps::public(),
+            InteractionProps::for_user("u", Some("p")),
+            InteractionProps::for_api_key("p", "k", Some("CI")),
+            InteractionProps::master_admin(Some("u")),
+        ] {
+            assert_eq!(props.workflow_run_as_audit, None);
+            assert_eq!(props.on_behalf_of().workflow_run_as_audit, None);
+        }
+    }
+
+    #[test]
+    fn what_a_workflow_ran_as_is_written_with_the_names_node_uses() -> Result<(), serde_json::Error>
+    {
+        let props = step_props(WorkflowRunAsAudit {
+            run_as: "ProjectOwner".to_string(),
+            given_by_api_key_id: Some("88888888-8888-4888-8888-888888888888".to_string()),
+            given_by_name: Some("CI key".to_string()),
+            ..WorkflowRunAsAudit::default()
+        });
+        let written = serde_json::to_value(&props)?;
+        assert_eq!(
+            written["workflowRunAsAudit"],
+            json!({
+                "runAs": "ProjectOwner",
+                "customRoleName": null,
+                "givenByUserId": null,
+                "givenByApiKeyId": "88888888-8888-4888-8888-888888888888",
+                "givenByName": "CI key",
+            })
+        );
+        assert_eq!(serde_json::from_value::<InteractionProps>(written)?, props);
+
+        // Props written before the field existed are read as having none.
+        let older: InteractionProps = serde_json::from_value(json!({ "userType": "Public" }))?;
+        assert_eq!(older.workflow_run_as_audit, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_made_for_another_keeps_where_it_came_from() -> Result<(), serde_json::Error> {
+        for (source, name) in [
+            (WriteSource::AskAi, "AskAi"),
+            (WriteSource::PostmortemEditor, "PostmortemEditor"),
+        ] {
+            let props = InteractionProps {
+                write_source: Some(source),
+                ..InteractionProps::for_user("u", Some("p"))
+            };
+            assert_eq!(props.on_behalf_of().write_source, Some(source));
+            // Named as Node names it.
+            assert_eq!(serde_json::to_value(&props)?["writeSource"], json!(name));
+        }
+
+        // A write a person, a key or OneUptime makes came from nowhere else.
+        for props in [
+            InteractionProps::root(),
+            InteractionProps::root_no_hooks(),
+            InteractionProps::public(),
+            InteractionProps::for_user("u", Some("p")),
+            InteractionProps::for_api_key("p", "k", Some("CI")),
+            InteractionProps::master_admin(Some("u")),
+        ] {
+            assert_eq!(props.write_source, None);
+            assert_eq!(props.on_behalf_of().write_source, None);
+        }
+        Ok(())
     }
 
     #[test]
