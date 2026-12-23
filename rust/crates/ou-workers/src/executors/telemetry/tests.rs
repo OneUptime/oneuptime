@@ -1246,13 +1246,37 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
         blob_store.put(k, Bytes::copy_from_slice(v)).await?;
     }
 
-    // A. Fail-closed check: WITHOUT Valkey, materialize & reconcile refuse to write
-    //    and mark `CronRunReport` partial failure!
-    let no_valkey_exec = TelemetryExecutor::new(
-        test_deps(pool.clone())
-            .with_clickhouse(ch.clone())
-            .with_blob_store(blob_store.clone()),
-    );
+    // A. Fail-closed check: when the tombstone store fails (no Valkey and cache backend errors),
+    //    materialize & reconcile refuse to write and mark `CronRunReport` partial failure!
+    struct FailingTombstoneCache;
+    #[async_trait::async_trait]
+    impl CacheBackend for FailingTombstoneCache {
+        async fn get(&self, _key: &str) -> Result<Option<String>, ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend(
+                "tombstone store unreachable".into(),
+            ))
+        }
+        async fn set(
+            &self,
+            _key: &str,
+            _value: String,
+            _ttl: std::time::Duration,
+        ) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend(
+                "tombstone store unreachable".into(),
+            ))
+        }
+        async fn delete(&self, _key: &str) -> Result<(), ou_cache::CacheError> {
+            Err(ou_cache::CacheError::Backend(
+                "tombstone store unreachable".into(),
+            ))
+        }
+    }
+    let mut no_valkey_deps = test_deps(pool.clone())
+        .with_clickhouse(ch.clone())
+        .with_blob_store(blob_store.clone());
+    no_valkey_deps.cache = Arc::new(FailingTombstoneCache);
+    let no_valkey_exec = TelemetryExecutor::new(no_valkey_deps);
     let mat_spec = find_job_spec("Rum:MaterializePinnedSessions", false).ok_or("mat spec")?;
     let rec_spec = find_job_spec("Rum:ReconcilePinnedCopies", false).ok_or("rec spec")?;
     let no_vk_mat_ctx = WorkerJobContext::new(

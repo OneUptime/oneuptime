@@ -326,7 +326,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a4_t4_07_local_cache_fallback_stores_reads_and_forgets_tombstones() {
+    async fn a4_t4_07_local_cache_fallback_stores_reads_and_forgets_tombstones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let local = ou_cache::LocalCacheBackend::new(64);
         let cache: &dyn CacheBackend = &local;
 
@@ -336,15 +337,12 @@ mod tests {
             "p1",
             &["s1".to_string(), "s2".to_string()],
         )
-        .await
-        .expect("local cache write");
-        let erased = read_erased_session_ids_with_cache(None, Some(cache), "p1")
-            .await
-            .expect("local cache read");
+        .await?;
+        let erased = read_erased_session_ids_with_cache(None, Some(cache), "p1").await?;
         assert!(erased.contains("s1"));
         assert!(erased.contains("s2"));
         assert_eq!(
-            local.get("replay:erased:p1:s1").await.expect("member key"),
+            local.get("replay:erased:p1:s1").await?,
             Some("1".to_string())
         );
 
@@ -354,18 +352,14 @@ mod tests {
             "r1",
             &["u1".to_string(), "u2".to_string()],
         )
-        .await
-        .expect("remember user keys");
-        let keys = read_erasure_user_keys_with_cache(None, Some(cache), "r1")
-            .await
-            .expect("read user keys");
+        .await?;
+        let keys = read_erasure_user_keys_with_cache(None, Some(cache), "r1").await?;
         assert!(keys.contains("u1"));
         assert!(keys.contains("u2"));
 
         forget_erasure_user_keys_with_cache(None, Some(cache), "r1").await;
-        let after = read_erasure_user_keys_with_cache(None, Some(cache), "r1")
-            .await
-            .expect("read after forget");
+        let after = read_erasure_user_keys_with_cache(None, Some(cache), "r1").await?;
         assert!(after.is_empty());
+        Ok(())
     }
 }

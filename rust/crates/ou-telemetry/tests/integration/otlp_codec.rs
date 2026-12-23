@@ -2519,7 +2519,6 @@ fn a4_t4_10_profile_values_frame_types_hash_separator_lines_and_correlation(
         sample_type: Some(ProfileValueType {
             type_strindex: 1,
             unit_strindex: 2,
-            ..Default::default()
         }),
         samples: vec![
             // Empty values + 3 timestamps -> value == 3; all-zero link falls back to labels

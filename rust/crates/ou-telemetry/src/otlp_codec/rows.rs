@@ -1161,78 +1161,99 @@ pub fn metric_to_rows(
             }
         }
         OtlpMetricData::Summary(pts) => {
-            for dp in pts {
-                let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
-                let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
-                merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-                let attr_keys = attrs.keys().cloned().collect();
-                let mut quantiles = Vec::with_capacity(dp.quantile_values.len());
-                let mut values =
-                    Vec::with_capacity(if stale { 0 } else { dp.quantile_values.len() });
-                for qv in &dp.quantile_values {
-                    if !qv.quantile.is_finite() {
-                        continue;
-                    }
-                    if stale {
-                        quantiles.push(qv.quantile);
-                    } else if qv.value.is_finite() {
-                        quantiles.push(qv.quantile);
-                        values.push(qv.value);
-                    }
-                }
-                rows.push(MetricItemV3 {
-                    id: Uuid::now_v7().to_string(),
-                    created_at: created_at.clone(),
-                    project_id: ctx.project_id.clone(),
-                    primary_entity_id: ctx.primary_entity_id.clone(),
-                    primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                    name: metric.name.clone(),
-                    aggregation_temporality: None,
-                    metric_point_type: Some("Summary".to_string()),
-                    time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
-                    start_time: (dp.start_time_unix_nano > 0)
-                        .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
-                    start_time_unix_nano: (dp.start_time_unix_nano > 0)
-                        .then_some(dp.start_time_unix_nano),
-                    attributes: attrs,
-                    attribute_keys: attr_keys,
-                    monitor_step_id: String::new(),
-                    entity_keys: ctx.entity_keys.clone(),
-                    scalar_entity_keys: ctx.scalar_entity_keys.clone(),
-                    is_monotonic: None,
-                    count: if stale { None } else { Some(dp.count) },
-                    sum: if stale {
-                        None
-                    } else {
-                        finite_f64(Some(dp.sum))
-                    },
-                    value: if stale {
-                        None
-                    } else {
-                        finite_f64(Some(dp.sum))
-                    },
-                    min: None,
-                    max: None,
-                    bucket_counts: Vec::new(),
-                    explicit_bounds: Vec::new(),
-                    scale: Some(0),
-                    zero_count: Some(0),
-                    positive_offset: Some(0),
-                    positive_bucket_counts: Vec::new(),
-                    negative_offset: Some(0),
-                    negative_bucket_counts: Vec::new(),
-                    summary_quantiles: quantiles,
-                    summary_values: values,
-                    trace_id: None,
-                    span_id: None,
-                    retention_date: retention_date.clone(),
-                });
-            }
+            append_summary_metric_rows(
+                &mut rows,
+                pts,
+                metric,
+                resource,
+                scope,
+                ctx,
+                &created_at,
+                &retention_date,
+            );
         }
     }
 
     rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_summary_metric_rows(
+    rows: &mut Vec<MetricItemV3>,
+    pts: &[SummaryDataPoint],
+    metric: &OtlpMetric,
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+    ctx: &RowMaterializeContext,
+    created_at: &str,
+    retention_date: &str,
+) {
+    for dp in pts {
+        let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
+        let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
+        merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
+        let attr_keys = attrs.keys().cloned().collect();
+        let mut quantiles = Vec::with_capacity(dp.quantile_values.len());
+        let mut values = Vec::with_capacity(if stale { 0 } else { dp.quantile_values.len() });
+        for qv in &dp.quantile_values {
+            if !qv.quantile.is_finite() {
+                continue;
+            }
+            if stale {
+                quantiles.push(qv.quantile);
+            } else if qv.value.is_finite() {
+                quantiles.push(qv.quantile);
+                values.push(qv.value);
+            }
+        }
+        rows.push(MetricItemV3 {
+            id: Uuid::now_v7().to_string(),
+            created_at: created_at.to_string(),
+            project_id: ctx.project_id.clone(),
+            primary_entity_id: ctx.primary_entity_id.clone(),
+            primary_entity_type: Some(ctx.primary_entity_type.clone()),
+            name: metric.name.clone(),
+            aggregation_temporality: None,
+            metric_point_type: Some("Summary".to_string()),
+            time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
+            start_time: (dp.start_time_unix_nano > 0)
+                .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
+            time_unix_nano: dp.time_unix_nano,
+            start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
+            attributes: attrs,
+            attribute_keys: attr_keys,
+            monitor_step_id: String::new(),
+            entity_keys: ctx.entity_keys.clone(),
+            scalar_entity_keys: ctx.scalar_entity_keys.clone(),
+            is_monotonic: None,
+            count: if stale { None } else { Some(dp.count) },
+            sum: if stale {
+                None
+            } else {
+                finite_f64(Some(dp.sum))
+            },
+            value: if stale {
+                None
+            } else {
+                finite_f64(Some(dp.sum))
+            },
+            min: None,
+            max: None,
+            bucket_counts: Vec::new(),
+            explicit_bounds: Vec::new(),
+            scale: Some(0),
+            zero_count: Some(0),
+            positive_offset: Some(0),
+            positive_bucket_counts: Vec::new(),
+            negative_offset: Some(0),
+            negative_bucket_counts: Vec::new(),
+            summary_quantiles: quantiles,
+            summary_values: values,
+            trace_id: None,
+            span_id: None,
+            retention_date: retention_date.to_string(),
+        });
+    }
 }
 
 const PROFILE_STACK_FRAME_SEPARATOR: &str = "|";
