@@ -529,8 +529,11 @@ impl RunbookExecutionEngine {
         if exec.started_at.is_none() {
             exec.started_at = Some(now);
         }
+        let prior_stuck_after = exec.stuck_after;
         exec.status = RunbookExecutionStatus::Running;
-        exec.stuck_after = Some(now + ChronoDuration::minutes(10));
+        // Preserve an existing active step's `stuck_after` deadline instead of clobbering it
+        // with `now + 10m` on every check-back tick (`A4-T6-10`).
+        exec.stuck_after = prior_stuck_after.or_else(|| compute_execution_stuck_after(&exec, now));
 
         for idx in 0..exec.step_executions.len() {
             let step = exec.step_executions[idx].step.clone();
@@ -584,6 +587,7 @@ impl RunbookExecutionEngine {
                     RunbookStepType::HttpRequest | RunbookStepType::Ai => {
                         exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
                         exec.step_executions[idx].started_at = Some(now);
+                        exec.stuck_after = compute_execution_stuck_after(&exec, now);
                         let result = if step.step_type == RunbookStepType::HttpRequest {
                             let http_ctx = self.build_http_step_context(&exec, &step).await;
                             self.worker_executor
@@ -644,17 +648,23 @@ impl RunbookExecutionEngine {
                         ) {
                             StepJobLook::Finished(result) => result,
                             StepJobLook::Unclaimed => {
-                                // Still within claim window: remain parked without blocking.
+                                // Still within claim window: remain parked without blocking,
+                                // preserving the step's original `stuck_after` deadline (`A4-T6-10`).
                                 count_step(step.step_type, "waiting", step_started);
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
+                                exec.stuck_after = prior_stuck_after
+                                    .or_else(|| compute_execution_stuck_after(&exec, now));
                                 exec.version += 1;
                                 self.executions.write().insert(exec.id, exec.clone());
                                 return Ok(exec);
                             }
                             StepJobLook::Held => {
-                                // Claimed or Running: re-schedule check-back and stay parked.
+                                // Claimed or Running: re-schedule check-back and stay parked,
+                                // preserving the step's original `stuck_after` deadline (`A4-T6-10`).
                                 count_step(step.step_type, "waiting", step_started);
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
+                                exec.stuck_after = prior_stuck_after
+                                    .or_else(|| compute_execution_stuck_after(&exec, now));
                                 exec.next_look_at =
                                     Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
                                 exec.version += 1;
@@ -678,61 +688,28 @@ impl RunbookExecutionEngine {
                                     *ended_elsewhere = true;
                                     return Ok(ended);
                                 }
-                                let uses_runner = step.step_type
-                                    != RunbookStepType::ResourceCommand
-                                    && !(step.step_type == RunbookStepType::Kubectl
-                                        && step.cluster_identifier.is_some());
-                                let mut effective_runner_id = step.runner_id;
-                                if uses_runner {
-                                    if let Some(store) = self.attached_pg_store() {
-                                        match store
-                                            .resolve_step_runner(
-                                                exec.project_id,
-                                                step.step_type,
-                                                step.runner_id,
-                                            )
-                                            .await
-                                        {
-                                            Ok(StepRunnerResolution::Custom(rid)) => {
-                                                effective_runner_id = Some(rid);
-                                            }
-                                            Ok(StepRunnerResolution::Global) => {
-                                                effective_runner_id = None;
-                                            }
-                                            Ok(StepRunnerResolution::Refused(msg)) => {
-                                                record_step_result(
-                                                    &mut exec.step_executions[idx],
-                                                    failed_step_result(msg),
-                                                    now,
-                                                    step_started,
-                                                );
-                                                if !step.continue_on_error {
-                                                    break;
-                                                }
-                                                continue;
-                                            }
-                                            Err(err) => {
-                                                tracing::error!(
-                                                    execution_id = %exec.id,
-                                                    error = %err,
-                                                    "failed to resolve runner choice in PostgreSQL"
-                                                );
-                                                record_step_result(
-                                                    &mut exec.step_executions[idx],
-                                                    failed_step_result(format!(
-                                                        "Failed to resolve Runner for step: {err}"
-                                                    )),
-                                                    now,
-                                                    step_started,
-                                                );
-                                                if !step.continue_on_error {
-                                                    break;
-                                                }
-                                                continue;
-                                            }
+                                let effective_runner_id = match self
+                                    .resolve_effective_runner_for_step(
+                                        exec.project_id,
+                                        exec.id,
+                                        &step,
+                                    )
+                                    .await
+                                {
+                                    Ok(rid) => rid,
+                                    Err(msg) => {
+                                        record_step_result(
+                                            &mut exec.step_executions[idx],
+                                            failed_step_result(msg),
+                                            now,
+                                            step_started,
+                                        );
+                                        if !step.continue_on_error {
+                                            break;
                                         }
+                                        continue;
                                     }
-                                }
+                                };
                                 let parked = self
                                     .send_step_job(
                                         exec,
@@ -794,6 +771,58 @@ impl RunbookExecutionEngine {
         exec.version += 1;
         self.executions.write().insert(exec.id, exec.clone());
         Ok(exec)
+    }
+
+    /// Resolves the target Runner UUID (`None` for Global Runner) or returns a refusal
+    /// message when the chosen Runner is invalid or disallowed for `step.step_type` (`A4-T6-09`).
+    async fn resolve_effective_runner_for_step(
+        &self,
+        project_id: Uuid,
+        execution_id: Uuid,
+        step: &RunbookStep,
+    ) -> Result<Option<Uuid>, String> {
+        let uses_runner = step.step_type != RunbookStepType::ResourceCommand
+            && !(step.step_type == RunbookStepType::Kubectl && step.cluster_identifier.is_some());
+        if !uses_runner {
+            return Ok(step.runner_id);
+        }
+        let picked_global_choice = step.runner_id.is_none()
+            && step
+                .payload
+                .get("agentId")
+                .or_else(|| step.payload.get("runnerId"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("global"));
+        if let Some(store) = self.attached_pg_store() {
+            match store
+                .resolve_step_runner_choice(
+                    project_id,
+                    step.step_type,
+                    step.runner_id,
+                    picked_global_choice,
+                )
+                .await
+            {
+                Ok(StepRunnerResolution::Custom(rid)) => Ok(Some(rid)),
+                Ok(StepRunnerResolution::Global) => Ok(None),
+                Ok(StepRunnerResolution::Refused(msg)) => Err(msg),
+                Err(err) => {
+                    tracing::error!(
+                        execution_id = %execution_id,
+                        error = %err,
+                        "failed to resolve runner choice in PostgreSQL"
+                    );
+                    Err(format!("Failed to resolve Runner for step: {err}"))
+                }
+            }
+        } else if picked_global_choice && !step.step_type.is_global_runner_allowed() {
+            Err(
+                "This step picked a global Runner, but global Runners run JavaScript steps only. Open the step and pick one of your Runners."
+                    .to_owned(),
+            )
+        } else {
+            Ok(step.runner_id)
+        }
     }
 
     /// The run as stored, if it has ended in memory.
@@ -877,12 +906,38 @@ impl RunbookExecutionEngine {
             return StepJobLook::Finished(step_result_of_job(job));
         }
         if job.status != RunnerJobStatus::Pending {
+            // Check lease expiration and overall execution timeout on Claimed/Running jobs
+            // (`RunnerJobService.ts:3805-3842`, `A4-T6-10`).
+            let overall_deadline = match job.claimed_at {
+                Some(claimed_at) => {
+                    claimed_at + ChronoDuration::milliseconds(job.timeout_in_ms as i64)
+                }
+                None => {
+                    job.created_at
+                        + ChronoDuration::milliseconds(
+                            claim_timeout_ms.saturating_add(job.timeout_in_ms) as i64,
+                        )
+                }
+            };
+            let timeout_kind = if job.lease_expires_at.is_some_and(|exp| now > exp) {
+                Some(StepJobTimeoutKind::LeaseExpired)
+            } else if now > overall_deadline {
+                Some(StepJobTimeoutKind::Overall)
+            } else {
+                None
+            };
+            if let Some(kind) = timeout_kind {
+                let msg = describe_step_job_timeout(job, kind, claim_timeout_ms);
+                job.status = RunnerJobStatus::TimedOut;
+                job.result = Some(failed_step_result(msg.clone()));
+                return StepJobLook::Finished(failed_step_result(msg));
+            }
             return StepJobLook::Held;
         }
         if !claim_deadline.is_some_and(|deadline| now >= deadline) {
             return StepJobLook::Unclaimed;
         }
-        let msg = unclaimed_step_message(job, claim_timeout_ms);
+        let msg = describe_step_job_timeout(job, StepJobTimeoutKind::Unclaimed, claim_timeout_ms);
         job.status = RunnerJobStatus::TimedOut;
         job.result = Some(failed_step_result(msg.clone()));
         StepJobLook::Finished(failed_step_result(msg))
@@ -939,9 +994,9 @@ impl RunbookExecutionEngine {
         let next_look_at = now + ChronoDuration::milliseconds(claim_timeout_ms as i64);
         let stuck_after = now
             + ChronoDuration::milliseconds(
-                (claim_timeout_ms
+                claim_timeout_ms
                     .saturating_add(step_timeout_ms)
-                    .saturating_add(60_000)) as i64,
+                    .saturating_add(STUCK_EXECUTION_GRACE_MS) as i64,
             );
 
         exec.step_executions[idx].status = RunbookStepExecutionStatus::WaitingOnRunner;

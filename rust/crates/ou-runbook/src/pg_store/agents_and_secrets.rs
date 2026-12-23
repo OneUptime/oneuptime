@@ -1302,4 +1302,145 @@ impl PgRunbookStore {
 
         Ok(records)
     }
+
+    /// Reloads the decrypted secret values that were exposed to `job` from PostgreSQL
+    /// so `POST /runner-ingest/jobs/:jobId/result` scrubs secrets reliably across replicas
+    /// and restarts (`RunnerJobService.getSecretValuesGivenToJob`, `A4-T6-08`).
+    pub async fn load_secret_values_for_job(
+        &self,
+        job: &RunnerJob,
+    ) -> Result<Vec<String>, PgRunbookStoreError> {
+        if job.origin.is_ai_origin() {
+            return Ok(Vec::new());
+        }
+
+        if job.step_type == RunbookStepType::McpProxy {
+            let mut secrets: Vec<String> = Vec::new();
+            if let Some(env_map) = job
+                .payload
+                .get("stdio")
+                .and_then(Value::as_object)
+                .and_then(|s| s.get("env"))
+                .and_then(Value::as_object)
+            {
+                for env_val in env_map.values() {
+                    if let Some(s) = env_val.as_str() {
+                        if s.len() >= 4 {
+                            secrets.push(s.to_owned());
+                        }
+                    }
+                }
+            }
+
+            let server_id = job.external_mcp_server_id.or_else(|| {
+                job.payload
+                    .get("serverId")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
+            });
+            let Some(server_id) = server_id else {
+                return Ok(secrets);
+            };
+
+            let row = sqlx::query(
+                r#"
+                SELECT "bearerToken", "headers", "oauthClientSecret"
+                FROM "ExternalMcpServer"
+                WHERE "_id" = $1
+                  AND "projectId" = $2
+                  AND "deletedAt" IS NULL
+                LIMIT 1
+                "#,
+            )
+            .bind(server_id)
+            .bind(job.project_id)
+            .fetch_optional(&self.pool)
+            .await?;
+
+            let Some(row) = row else {
+                return Ok(secrets);
+            };
+
+            if let Some(token) = self.decrypted_secret(row.try_get("bearerToken")?) {
+                secrets.push(token);
+            }
+            if let Some(oauth_secret) = self.decrypted_secret(row.try_get("oauthClientSecret")?) {
+                secrets.push(oauth_secret);
+            }
+            for (_name, value) in self.decrypted_mcp_headers(row.try_get("headers")?) {
+                secrets.push(value.clone());
+                let trimmed = value.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                if let Some(rest) = lower.strip_prefix("bearer ") {
+                    let inner = trimmed[trimmed.len() - rest.len()..].trim();
+                    if inner.len() >= 4 {
+                        secrets.push(inner.to_owned());
+                    }
+                } else if let Some(rest) = lower.strip_prefix("basic ") {
+                    let inner = trimmed[trimmed.len() - rest.len()..].trim();
+                    if inner.len() >= 4 {
+                        secrets.push(inner.to_owned());
+                    }
+                }
+            }
+            return Ok(secrets);
+        }
+
+        let mut references = crate::variables::get_runbook_job_variable_references(job);
+        for raw_name in &job.secret_variable_names {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            for scope in [RunbookVariableScope::Global, RunbookVariableScope::Local] {
+                let candidate = RunbookVariableReference {
+                    scope,
+                    name: trimmed.to_owned(),
+                };
+                if !references.contains(&candidate) {
+                    references.push(candidate);
+                }
+            }
+        }
+        if references.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut runbook_id: Option<Uuid> = None;
+        let needs_local = references
+            .iter()
+            .any(|r| r.scope == RunbookVariableScope::Local);
+        if needs_local {
+            if let Some(exec_id) = job.runbook_execution_id {
+                let exec_row = sqlx::query(
+                    r#"
+                    SELECT "projectId", "runbookId"
+                    FROM "RunbookExecution"
+                    WHERE "_id" = $1 AND "deletedAt" IS NULL
+                    LIMIT 1
+                    "#,
+                )
+                .bind(exec_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                if let Some(row) = exec_row {
+                    let exec_project_id: Uuid = row.try_get("projectId")?;
+                    if exec_project_id == job.project_id {
+                        runbook_id = row.try_get("runbookId")?;
+                    }
+                }
+            }
+        }
+
+        let records = self
+            .load_runbook_variables(job.project_id, runbook_id, &references)
+            .await?;
+        let secrets = records
+            .into_iter()
+            .filter(|rec| rec.is_secret)
+            .filter_map(|rec| rec.secret_value)
+            .filter(|val| !val.is_empty())
+            .collect();
+        Ok(secrets)
+    }
 }

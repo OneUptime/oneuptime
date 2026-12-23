@@ -539,21 +539,112 @@ pub(super) fn runs_on_global_runner(runner_id: Option<Uuid>, step_type: RunbookS
     runner_id.is_none() && step_type.is_global_runner_allowed()
 }
 
-/// Why a runbook step's job timed out with no one to claim it, in the
-/// words of Node's `describeRunnerJobTimeout` (RunnerJobService.ts, kind
-/// "unclaimed"): for the global Runners, for an MCP proxy request (its
-/// claim window in whole seconds, at least one), or for the project's own
-/// runbook agent.
-pub(super) fn unclaimed_step_message(job: &RunnerJob, claim_timeout_ms: u64) -> String {
-    if runs_on_global_runner(job.runner_id, job.step_type) {
-        "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step.".to_string()
-    } else if job.step_type == RunbookStepType::McpProxy {
-        format!(
-            "The project's Runner did not pick up this MCP proxy request within {}s — it may be offline, restarting or busy with other work.",
-            (claim_timeout_ms.saturating_add(500) / 1000).max(1)
+/// Timeout category for a `RunnerJob` (`RunnerJobTimeoutKind` in `RunnerJobService.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepJobTimeoutKind {
+    /// Claim window elapsed before any Runner claimed the job.
+    Unclaimed,
+    /// Runner stopped heartbeating and its lease expired while holding the job.
+    LeaseExpired,
+    /// Overall execution timeout elapsed while the job was Claimed/Running.
+    Overall,
+}
+
+/// Grace margin added on top of an active step's maximum runtime before the stuck-execution
+/// sweeper marks the run as abandoned (`STUCK_EXECUTION_GRACE_IN_MS` = 5 minutes).
+pub(super) const STUCK_EXECUTION_GRACE_MS: u64 = 5 * 60 * 1_000;
+
+/// Computes the step-aware `stuckAfter` deadline for an active execution (`A4-T6-10`),
+/// anchored on the active step's `started_at` (matching `RunbookExecutionDeadline.ts`).
+pub(super) fn compute_execution_stuck_after(
+    exec: &RunbookExecution,
+    written_at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if !matches!(
+        exec.status,
+        RunbookExecutionStatus::Running | RunbookExecutionStatus::WaitingOnRunner
+    ) {
+        return None;
+    }
+    let active_step = exec.step_executions.iter().find(|s| {
+        matches!(
+            s.status,
+            RunbookStepExecutionStatus::Running | RunbookStepExecutionStatus::WaitingOnRunner
         )
-    } else {
-        "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.".to_string()
+    });
+    let Some(step_exec) = active_step else {
+        return Some(written_at + ChronoDuration::milliseconds(STUCK_EXECUTION_GRACE_MS as i64));
+    };
+    let step = &step_exec.step;
+    let max_runtime_ms = match step.step_type {
+        RunbookStepType::JavaScript
+        | RunbookStepType::Bash
+        | RunbookStepType::Ssh
+        | RunbookStepType::Kubernetes
+        | RunbookStepType::Kubectl
+        | RunbookStepType::McpProxy
+        | RunbookStepType::ResourceCommand => {
+            let claim_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
+            let exec_ms = if runs_on_global_runner(step.runner_id, step.step_type) {
+                resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
+            } else {
+                resolve_step_timeout_ms(step.timeout_in_ms)
+            };
+            claim_ms.saturating_add(exec_ms)
+        }
+        RunbookStepType::HttpRequest => resolve_step_timeout_ms(step.timeout_in_ms),
+        RunbookStepType::Manual => 0,
+        RunbookStepType::Ai => MAX_STEP_TIMEOUT_MS,
+    };
+    let anchor = step_exec.started_at.unwrap_or(written_at);
+    Some(
+        anchor
+            + ChronoDuration::milliseconds(
+                max_runtime_ms.saturating_add(STUCK_EXECUTION_GRACE_MS) as i64
+            ),
+    )
+}
+
+/// Formats `ms` as whole seconds (at least `1s`), matching Node's `describeSeconds`.
+fn describe_seconds(ms: u64) -> String {
+    format!("{}s", (ms.saturating_add(500) / 1_000).max(1))
+}
+
+/// Why a runbook step's job timed out, matching Node's `describeRunnerJobTimeout`
+/// (`RunnerJobService.ts`, `A4-T6-10`).
+pub(super) fn describe_step_job_timeout(
+    job: &RunnerJob,
+    kind: StepJobTimeoutKind,
+    claim_timeout_ms: u64,
+) -> String {
+    if runs_on_global_runner(job.runner_id, job.step_type) {
+        return match kind {
+            StepJobTimeoutKind::Unclaimed => "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step.".to_string(),
+            StepJobTimeoutKind::LeaseExpired => "The global Runner running this step stopped responding. It may have restarted. Check what the step was doing before you run the runbook again, or pick one of your own Runners for the step.".to_string(),
+            StepJobTimeoutKind::Overall => format!(
+                "This step did not finish within its execution timeout ({}) on a global Runner, which runs a step for {} minutes at most. Make the script finish sooner, raise the step's timeout, or pick one of your own Runners for the step.",
+                describe_seconds(job.timeout_in_ms),
+                GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS / 60_000
+            ),
+        };
+    }
+    if job.step_type == RunbookStepType::McpProxy {
+        return match kind {
+            StepJobTimeoutKind::Unclaimed => format!(
+                "The project's Runner did not pick up this MCP proxy request within {} — it may be offline, restarting or busy with other work.",
+                describe_seconds(claim_timeout_ms)
+            ),
+            StepJobTimeoutKind::LeaseExpired => "The project's Runner stopped responding while proxying this MCP request — it may have restarted or lost its connection.".to_string(),
+            StepJobTimeoutKind::Overall => format!(
+                "The project's Runner did not report a result for this MCP proxy request within {}.",
+                describe_seconds(job.timeout_in_ms)
+            ),
+        };
+    }
+    match kind {
+        StepJobTimeoutKind::Unclaimed => "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.".to_string(),
+        StepJobTimeoutKind::LeaseExpired => "The runbook agent stopped responding while this step was running. The agent may have crashed or lost its network connection — check that it is still online, then try running the runbook again.".to_string(),
+        StepJobTimeoutKind::Overall => "This step ran longer than the allowed execution window. Increase the timeout on the step or make the script complete faster.".to_string(),
     }
 }
 

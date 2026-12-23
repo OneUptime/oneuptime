@@ -18,8 +18,8 @@ use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_runbook::{
     DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RegisteredRunner, Runbook,
     RunbookExecutionEngine, RunbookJobExecutor, RunbookStep, RunbookStepType, RunbookTriggerType,
-    RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob, RunnerJobOrigin, RunnerJobStatus,
-    ServerSecurityConfig, StartRunbookRequest,
+    RunbookVariableRecord, RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob, RunnerJobOrigin,
+    RunnerJobStatus, ServerSecurityConfig, StartRunbookRequest, StepRunnerResolution,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -769,5 +769,390 @@ async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending(
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(second_claim["job"], Value::Null);
+    Ok(())
+}
+
+/// Regression test for `A4-T6-08`: submitting a job result to a replica whose in-memory engine
+/// has NO `resolved_secret_values` must still reload `RunbookVariable` (global + local) and
+/// `ExternalMcpServer` (`bearerToken`, `oauthClientSecret`, `headers`, `stdio.env`) secrets from
+/// PostgreSQL and scrub every one of them from `output` and `errorMessage`.
+#[tokio::test]
+async fn job_result_reloads_runbook_variable_and_external_mcp_secrets_from_postgres() -> TestResult
+{
+    let Some((_db, pool)) = pg_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool, true).await?;
+    let (store, claim_router, runner_id) = server_on(&pool, project_id).await?;
+
+    // Build a second independent replica Router (simulating a different pod / post-restart replica)
+    // whose in-memory engine has NEVER seen the claim or its `resolved_secret_values`.
+    let result_replica = PgRunbookServerState::with_store(
+        Arc::clone(&store),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        format!("w6-replica-2-{}:", Uuid::new_v4().simple()),
+        Arc::new(LocalCacheBackend::new(64)),
+    );
+    let result_router = result_replica.router();
+
+    // Part A: RunbookVariable secrets (both global and runbook-local).
+    let runbook_id = Uuid::new_v4();
+    let runbook = Runbook {
+        id: runbook_id,
+        project_id,
+        name: "Secret Reload Runbook".to_owned(),
+        is_enabled: true,
+        is_webhook_enabled: false,
+        webhook_secret_key: None,
+        schedule_interval_secs: None,
+        next_scheduled_run_at: None,
+        steps: vec![RunbookStep {
+            id: "bash-secrets".to_owned(),
+            name: "Run with secrets".to_owned(),
+            step_type: RunbookStepType::Bash,
+            script: "echo {{global.variables.GLOBAL_TOKEN}} {{local.variables.LOCAL_PASS}}"
+                .to_owned(),
+            payload: json!({}),
+            runner_id: Some(runner_id),
+            resource_ai_agent_id: None,
+            cluster_identifier: None,
+            resource_identifier: None,
+            external_mcp_server_id: None,
+            secret_variable_names: Vec::new(),
+            claim_timeout_ms: Some(120_000),
+            timeout_in_ms: 120_000,
+            continue_on_error: false,
+            order: Some(0),
+            require_approval_before_running: false,
+            require_approval: false,
+        }],
+    };
+    store.upsert_runbook(&runbook).await?;
+
+    let global_secret = "super-secret-global-token-778899";
+    let local_secret = "super-secret-local-pass-445566";
+    store
+        .upsert_runbook_variable(&RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: None,
+            name: "GLOBAL_TOKEN".to_owned(),
+            is_secret: true,
+            value: None,
+            secret_value: Some(global_secret.to_owned()),
+            is_available_to_global_runners: false,
+            runner_ids: vec![runner_id],
+        })
+        .await?;
+    store
+        .upsert_runbook_variable(&RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id,
+            runbook_id: Some(runbook_id),
+            name: "LOCAL_PASS".to_owned(),
+            is_secret: true,
+            value: None,
+            secret_value: Some(local_secret.to_owned()),
+            is_available_to_global_runners: false,
+            runner_ids: vec![runner_id],
+        })
+        .await?;
+
+    let (raw_engine, _queue) = RunbookExecutionEngine::in_memory();
+    let engine = Arc::new(raw_engine);
+    engine.upsert_runbook(runbook);
+    let exec = engine
+        .start_execution(
+            StartRunbookRequest {
+                project_id,
+                runbook_id,
+                trigger_type: RunbookTriggerType::Manual,
+                triggered_by_user_id: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                inputs_body: None,
+                raw_body_len: None,
+                trigger_details: None,
+            },
+            Utc::now(),
+        )
+        .await?;
+    store.upsert_execution(&exec).await?;
+
+    let mut bash_job = runner_job(
+        project_id,
+        runner_id,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Bash,
+        json!({}),
+    );
+    bash_job.runbook_execution_id = Some(exec.id);
+    bash_job.script =
+        "echo {{global.variables.GLOBAL_TOKEN}} {{local.variables.LOCAL_PASS}}".to_owned();
+    queue(&store, &pool, &bash_job, None).await?;
+
+    let claimed = claim(&claim_router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(bash_job.job_id));
+
+    // Submit result on the SECOND replica whose engine has never seen the claim.
+    let (status, resp) = send(
+        &result_router,
+        &format!("/runner-ingest/job/{}/result", bash_job.job_id),
+        json!({
+            "agentId": runner_id.to_string(),
+            "agentKey": RUNNER_KEY,
+            "success": false,
+            "output": format!("leaked {global_secret} and {local_secret}"),
+            "errorMessage": format!("failed with {global_secret} / {local_secret}"),
+            "exitCode": 1,
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(resp["accepted"], json!(true));
+
+    let (stored_bash, _) = store
+        .get_job(bash_job.job_id)
+        .await?
+        .ok_or("bash job must exist")?;
+    let bash_res = stored_bash.result.ok_or("bash result must be stored")?;
+    assert!(
+        !bash_res.output.contains(global_secret) && !bash_res.output.contains(local_secret),
+        "RunbookVariable secrets must be redacted from output: {}",
+        bash_res.output
+    );
+    let bash_err = bash_res.error_message.unwrap_or_default();
+    assert!(
+        !bash_err.contains(global_secret) && !bash_err.contains(local_secret),
+        "RunbookVariable secrets must be redacted from errorMessage: {bash_err}"
+    );
+
+    // Part B: ExternalMcpServer credentials (bearerToken, oauthClientSecret, headers Bearer inner, stdio.env).
+    let mcp_bearer = "mcp-bearer-secret-998877";
+    let mcp_oauth = "mcp-oauth-client-secret-665544";
+    let mcp_hdr_inner = "mcp-header-inner-token-332211";
+    let stdio_env_secret = "mcp-stdio-env-secret-112233";
+    let server_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer"
+           ("_id", "version", "projectId", "name", "url", "authType",
+            "bearerToken", "oauthClientSecret", "headers", "isEnabled")
+           VALUES ($1, 1, $2, 'Private MCP', 'http://mcp.internal:8080/mcp', 'BearerToken',
+                   $3, $4, $5, true)"#,
+    )
+    .bind(server_id)
+    .bind(project_id)
+    .bind(encrypt(mcp_bearer, ENCRYPTION_SECRET))
+    .bind(encrypt(mcp_oauth, ENCRYPTION_SECRET))
+    .bind(
+        json!({ "Authorization": encrypt(&format!("Bearer {mcp_hdr_inner}"), ENCRYPTION_SECRET) }),
+    )
+    .execute(&pool)
+    .await?;
+
+    let mcp_job = runner_job(
+        project_id,
+        runner_id,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::McpProxy,
+        json!({
+            "serverId": server_id.to_string(),
+            "transportMode": "PrivateHttp",
+            "operation": "CallTool",
+            "stdio": { "env": { "MCP_SECRET": stdio_env_secret } },
+            "requestId": Uuid::new_v4().simple().to_string(),
+        }),
+    );
+    queue(&store, &pool, &mcp_job, None).await?;
+    let claimed_mcp = claim(&claim_router, runner_id).await?;
+    assert_eq!(claimed_mcp["jobId"], json!(mcp_job.job_id));
+
+    // Submit result on the SECOND replica.
+    let (status, resp) = send(
+        &result_router,
+        &format!("/runner-ingest/job/{}/result", mcp_job.job_id),
+        json!({
+            "agentId": runner_id.to_string(),
+            "agentKey": RUNNER_KEY,
+            "success": true,
+            "output": format!("b={mcp_bearer} o={mcp_oauth} h={mcp_hdr_inner} e={stdio_env_secret}"),
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(resp["accepted"], json!(true));
+
+    let (stored_mcp, _) = store
+        .get_job(mcp_job.job_id)
+        .await?
+        .ok_or("mcp job must exist")?;
+    let mcp_out = stored_mcp.result.ok_or("mcp result must be stored")?.output;
+    for secret in [mcp_bearer, mcp_oauth, mcp_hdr_inner, stdio_env_secret] {
+        assert!(
+            !mcp_out.contains(secret),
+            "ExternalMcpServer secret `{secret}` leaked into output: {mcp_out}"
+        );
+    }
+    Ok(())
+}
+
+/// Regression test for `A4-T6-09`: naming a Global Runner UUID on a Bash/SSH/Kubernetes step
+/// must be REFUSED, and naming a Global Runner UUID on a JavaScript step must resolve to
+/// `StepRunnerResolution::Global` (`runsOnGlobalRunner = true`, 5-minute timeout cap, and
+/// `Project.useGlobalRunners` enforcement).
+#[tokio::test]
+async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> TestResult {
+    let Some((_db, pool)) = pg_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool, true).await?;
+    let (store, _router, project_runner_id) = server_on(&pool, project_id).await?;
+
+    // Mark the project Runner as default to confirm picking a Global Runner UUID does NOT
+    // silently bypass refusal or fall back to Custom(global_id).
+    sqlx::query(r#"UPDATE "Runner" SET "isProjectDefault" = TRUE WHERE "_id" = $1"#)
+        .bind(project_runner_id)
+        .execute(&pool)
+        .await?;
+
+    // Seed a Global Runner that can run runbooks.
+    let global_runner_id = Uuid::new_v4();
+    store
+        .upsert_runner(&RegisteredRunner {
+            id: global_runner_id,
+            project_id: None,
+            key: "w6-global-runner-key-0123456789".to_owned(),
+            is_global_runner: true,
+            is_kubernetes_agent: false,
+            cluster_identifier: None,
+            capabilities: RunnerCapabilitySet {
+                can_run_runbooks: true,
+                can_run_code_fix_tasks: false,
+                can_run_ai_commands: false,
+            },
+            version: None,
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Connected,
+            last_alive: Some(Utc::now()),
+            diagnostic_log_lines: Vec::new(),
+        })
+        .await?;
+
+    // 1. Bash, SSH, Kubernetes picking the Global Runner UUID MUST be refused!
+    for disallowed in [
+        RunbookStepType::Bash,
+        RunbookStepType::Ssh,
+        RunbookStepType::Kubernetes,
+    ] {
+        let res = store
+            .resolve_step_runner(project_id, disallowed, Some(global_runner_id))
+            .await?;
+        assert!(
+            matches!(res, StepRunnerResolution::Refused(_)),
+            "{disallowed:?} picking Global Runner UUID must be Refused, got {res:?}"
+        );
+    }
+
+    // 2. JavaScript picking the Global Runner UUID MUST resolve to Global (NOT Custom(global_id))!
+    let js_res = store
+        .resolve_step_runner(
+            project_id,
+            RunbookStepType::JavaScript,
+            Some(global_runner_id),
+        )
+        .await?;
+    assert_eq!(js_res, StepRunnerResolution::Global);
+
+    // 3. Running a JavaScript step that named the Global Runner UUID with a 10-minute timeout
+    //    must clamp to 5 minutes (300_000 ms), clear targetAgentId, and set runsOnGlobalRunner = TRUE!
+    let (raw_engine, _queue) = RunbookExecutionEngine::in_memory();
+    let engine = Arc::new(raw_engine);
+    let worker = RunbookJobExecutor::with_pg_store(Arc::clone(&engine), Arc::clone(&store));
+
+    let runbook_id = Uuid::new_v4();
+    let runbook = Runbook {
+        id: runbook_id,
+        project_id,
+        name: "Global JS Clamping".to_owned(),
+        is_enabled: true,
+        is_webhook_enabled: false,
+        webhook_secret_key: None,
+        schedule_interval_secs: None,
+        next_scheduled_run_at: None,
+        steps: vec![RunbookStep {
+            id: "js-global".to_owned(),
+            name: "Long JS".to_owned(),
+            step_type: RunbookStepType::JavaScript,
+            script: "return 42;".to_owned(),
+            payload: json!({}),
+            runner_id: Some(global_runner_id),
+            resource_ai_agent_id: None,
+            cluster_identifier: None,
+            resource_identifier: None,
+            external_mcp_server_id: None,
+            secret_variable_names: Vec::new(),
+            claim_timeout_ms: Some(60_000),
+            timeout_in_ms: 600_000,
+            continue_on_error: false,
+            order: Some(0),
+            require_approval_before_running: false,
+            require_approval: false,
+        }],
+    };
+    store.upsert_runbook(&runbook).await?;
+    engine.upsert_runbook(runbook);
+
+    let exec = engine
+        .start_execution(
+            StartRunbookRequest {
+                project_id,
+                runbook_id,
+                trigger_type: RunbookTriggerType::Manual,
+                triggered_by_user_id: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                inputs_body: None,
+                raw_body_len: None,
+                trigger_details: None,
+            },
+            Utc::now(),
+        )
+        .await?;
+    store.upsert_execution(&exec).await?;
+    worker.execute_by_id(exec.id).await?;
+
+    let row: (Option<Uuid>, bool, i32) = sqlx::query_as(
+        r#"SELECT "targetAgentId", "runsOnGlobalRunner", "timeoutInMs"
+           FROM "RunnerJob" WHERE "runbookExecutionId" = $1"#,
+    )
+    .bind(exec.id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(row.0, None, "global Runner job must not bind targetAgentId");
+    assert!(row.1, "runsOnGlobalRunner must be TRUE");
+    assert_eq!(row.2, 300_000, "global Runner timeout must clamp to 5 min");
+
+    // 4. Turning off Project.useGlobalRunners must refuse JavaScript picking Global Runner UUID!
+    sqlx::query(r#"UPDATE "Project" SET "useGlobalRunners" = FALSE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let refused_off = store
+        .resolve_step_runner(
+            project_id,
+            RunbookStepType::JavaScript,
+            Some(global_runner_id),
+        )
+        .await?;
+    assert!(
+        matches!(refused_off, StepRunnerResolution::Refused(_)),
+        "useGlobalRunners=false must refuse explicit Global Runner UUID, got {refused_off:?}"
+    );
     Ok(())
 }
