@@ -31,6 +31,7 @@ use ou_domain_core::{
 };
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
+use ou_monitor::history::CriteriaInEffect;
 use ou_monitor::infra_scoping::parse_rolling_time_seconds;
 use ou_monitor::metric_formula::evaluate_promql_query;
 use ou_monitor::probe_flow_syslog::{
@@ -1949,5 +1950,299 @@ async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> 
         name_match.series
     );
 
+    Ok(())
+}
+
+/// Issue #16883: data that is late is not data that stopped. All three hosts report 90 every
+/// minute; "All Values over the last 30 minutes" is judged for the two whose data still arrives.
+#[tokio::test]
+async fn metric_data_that_is_late_is_judged_as_long_as_it_keeps_arriving() -> TestResult {
+    let Some(pg) = TestPg::open().await? else {
+        return Ok(());
+    };
+    let Some(ch) = TestClickHouse::open().await? else {
+        return Ok(());
+    };
+    let env = setup_tel_env(&pg.pool, ch.client.clone()).await?;
+    let now = Utc::now();
+    let ago = |minutes: i64| now - ChronoDuration::minutes(minutes);
+    let row = |host: &str, measured: DateTime<Utc>, arrived: DateTime<Utc>| {
+        let host_name = json!({ "resource.host.name": host });
+        let mut row = metric_row(
+            env.project_id,
+            host,
+            "queue.depth",
+            90.0,
+            host_name,
+            measured,
+        );
+        row["createdAt"] = json!(format_ch_datetime(arrived));
+        row
+    };
+    let mut rows: Vec<Value> = (0..60)
+        .map(|minutes| row("prompt", ago(minutes), ago(minutes)))
+        .collect();
+    for minutes in 20..60 {
+        // Its collector sends each reading 20 minutes after it was made.
+        rows.push(row("late", ago(minutes), ago(minutes - 20)));
+        rows.push(row("stopped", ago(minutes), ago(minutes)));
+    }
+    insert_metric_rows(&ch.client, &rows).await?;
+
+    let step = json!({
+        "rollingTime": "Past 30 Minutes",
+        "metricViewConfig": {
+            "queryConfigs": [{
+                "metricAliasData": { "metricVariable": "a" },
+                "metricQueryData": {
+                    "filterData": { "metricName": "queue.depth", "aggegationType": "Avg" },
+                    "groupByAttributeKeys": ["resource.host.name"]
+                }
+            }]
+        }
+    });
+    for (aggregation, expected) in [
+        ("All Values", vec!["late", "prompt"]),
+        ("Average", vec!["late", "prompt"]),
+        ("Any Value", vec!["late", "prompt", "stopped"]),
+    ] {
+        let filters = json!([{
+            "checkOn": "Metric Value",
+            "filterType": "Greater Than",
+            "value": 80,
+            "metricMonitorOptions": { "metricAlias": "a", "metricAggregationType": aggregation }
+        }]);
+        let monitor = insert_mon(
+            &pg.pool,
+            &env,
+            monitor_type::METRICS,
+            aggregation,
+            "metricMonitor",
+            step.clone(),
+            filters,
+            "{{resource.host.name}}",
+        )
+        .await?;
+        let opened = env.telemetry.evaluate_monitor(monitor, now).await?;
+        let mut hosts: Vec<String> =
+            sqlx::query_scalar(r#"SELECT "title" FROM "Incident" WHERE "_id" = ANY($1)"#)
+                .bind(opened.incidents_opened)
+                .fetch_all(&pg.pool)
+                .await?;
+        hosts.sort();
+        assert_eq!(hosts, expected, "{aggregation}");
+    }
+    Ok(())
+}
+
+/// Issue #16883: which series a criteria already has a record open for, and so does not wait
+/// for again.
+#[tokio::test]
+async fn a_criteria_is_in_effect_for_the_series_of_its_open_records() -> TestResult {
+    let Some(pg) = TestPg::open().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let (monitor_id, other_monitor_id) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'P16883', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("p16883-{project_id}"))
+    .execute(&pg.pool)
+    .await?;
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
+           VALUES ($1, 1, $2, 'Offline', $3, '#ff0000', 1, false, true)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .bind(format!("offline-{status_id}"))
+    .execute(&pg.pool)
+    .await?;
+    for id in [monitor_id, other_monitor_id] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, 'm', $3, 'Metrics', $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(format!("m-{id}"))
+        .bind(status_id)
+        .execute(&pg.pool)
+        .await?;
+    }
+    let status_id = status_id.to_string();
+    // A state after the resolved one is resolved, though it has no flag that says so.
+    let [open, resolved, reviewed] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    for (id, name, order, is_created, is_resolved) in [
+        (open, "Investigating", 1i16, true, false),
+        (resolved, "Resolved", 2, false, true),
+        (reviewed, "Reviewed", 3, false, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES ($1, 1, $2, $3, '#ff0000', $4, $5, false, $6)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(order)
+        .bind(is_created)
+        .bind(is_resolved)
+        .execute(&pg.pool)
+        .await?;
+    }
+    let severity = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
+           VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1, false)"#,
+    )
+    .bind(severity)
+    .bind(project_id)
+    .bind(format!("sev-{severity}"))
+    .execute(&pg.pool)
+    .await?;
+    for (number, (monitor, state, criteria, series, rolled_up, is_deleted)) in [
+        (
+            monitor_id,
+            open,
+            Some("of-a-series"),
+            Some("s1"),
+            json!(null),
+            false,
+        ),
+        (
+            monitor_id,
+            resolved,
+            Some("of-a-series"),
+            Some("s2"),
+            json!(null),
+            false,
+        ),
+        (
+            monitor_id,
+            reviewed,
+            Some("of-a-series"),
+            Some("s3"),
+            json!(null),
+            false,
+        ),
+        (
+            monitor_id,
+            open,
+            Some("of-a-series"),
+            Some("s4"),
+            json!(null),
+            true,
+        ),
+        (
+            other_monitor_id,
+            open,
+            Some("of-a-series"),
+            Some("s5"),
+            json!(null),
+            false,
+        ),
+        (monitor_id, open, None, Some("s6"), json!(null), false),
+        (
+            monitor_id,
+            open,
+            Some("of-many"),
+            Some("m1"),
+            json!(["m1", "m2", 3, ""]),
+            false,
+        ),
+        (
+            monitor_id,
+            open,
+            Some("of-the-monitor"),
+            None,
+            json!(null),
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "monitorId", "title", "currentAlertStateId", "alertSeverityId", "createdCriteriaId", "seriesFingerprint", "rolledUpSeriesFingerprints", "alertNumber", "deletedAt")
+               VALUES ($1, 1, $2, $3, 'a', $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN NOW() END)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(monitor)
+        .bind(state)
+        .bind(severity)
+        .bind(criteria)
+        .bind(series)
+        .bind(rolled_up)
+        .bind(i32::try_from(number)?)
+        .bind(is_deleted)
+        .execute(&pg.pool)
+        .await?;
+    }
+
+    let in_effect = CriteriaInEffect::load_for_monitor(
+        &pg.pool,
+        project_id,
+        monitor_id,
+        Some(status_id.clone()),
+    )
+    .await?;
+    let alerts = json!([{ "title": "Down" }]);
+    let opens = |id: &str| json!({ "id": id, "createAlerts": true, "alerts": alerts });
+    let whole_monitor = None;
+    for (criteria, series, expected) in [
+        (opens("of-a-series"), Some("s1"), true),
+        (opens("of-a-series"), Some("s2"), false),
+        (opens("of-a-series"), Some("s3"), false),
+        (opens("of-a-series"), Some("s4"), false),
+        (opens("of-a-series"), Some("s5"), false),
+        (opens("of-a-series"), Some("s6"), false),
+        (opens("of-a-series"), whole_monitor, false),
+        (opens("of-many"), Some("m1"), true),
+        (opens("of-many"), Some("m2"), true),
+        (opens("of-many"), whole_monitor, false),
+        (opens("of-the-monitor"), whole_monitor, true),
+        (opens("of-the-monitor"), Some("s1"), false),
+        (opens("another"), whole_monitor, false),
+        // One that only sets the monitor's status is while the monitor has that status, also when
+        // it is switched on to open alerts and has none to open.
+        (
+            json!({ "id": "sets", "changeMonitorStatus": true, "monitorStatusId": status_id }),
+            Some("s1"),
+            true,
+        ),
+        (
+            json!({
+                "id": "sets",
+                "changeMonitorStatus": true,
+                "monitorStatusId": status_id,
+                "createAlerts": true,
+                "alerts": []
+            }),
+            whole_monitor,
+            true,
+        ),
+        (
+            json!({ "id": "sets", "changeMonitorStatus": true, "monitorStatusId": "another" }),
+            whole_monitor,
+            false,
+        ),
+        (
+            json!({ "id": "sets", "monitorStatusId": status_id }),
+            whole_monitor,
+            false,
+        ),
+    ] {
+        let criteria = criteria.as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            in_effect.is_in_effect_for_series(&criteria, series),
+            expected,
+            "{criteria:?} for {series:?}"
+        );
+    }
     Ok(())
 }

@@ -2125,24 +2125,32 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
         "forecastOptions": { "horizonInHours": 1 }
     }))).is_some());
 
-    // All aggregation types (plus unrecognized fallback + coverage gate)
-    for (agg, thresh) in [
-        ("All Values", 50.0),
-        ("Any Value", 250.0),
-        ("Sum", 500.0),
-        ("Maximum Value", 290.0),
-        ("Minimum Value", 90.0),
-        ("Average", 150.0),
-        ("WeirdUnknownAgg", 250.0),
+    // Every aggregation. The data points are up to four minutes apart, so "All Values" is judged
+    // without the window here; one that does not exist is read as it is.
+    let mut resp_without_window = m_resp.clone();
+    if let Some(response) = resp_without_window.as_object_mut() {
+        response.remove("startAndEndDate");
+    }
+    for (agg, thresh, matches) in [
+        ("All Values", 50.0, true),
+        ("Any Value", 250.0, true),
+        ("Sum", 500.0, true),
+        ("Maximum Value", 290.0, true),
+        ("Minimum Value", 90.0, true),
+        ("Average", 150.0, true),
+        ("WeirdUnknownAgg", 50.0, true),
+        ("WeirdUnknownAgg", 250.0, false),
     ] {
-        let mut resp_for_agg = m_resp.clone();
-        if let Some(obj) = resp_for_agg.as_object_mut() {
-            obj.insert("criteriaAlreadyInEffect".to_string(), Value::Bool(true));
-        }
-        assert!(judge_ext(monitor_type::METRICS, now, &resp_for_agg, &obj(json!({
-            "checkOn": extra_check_on::METRIC_VALUE, "filterType": filter_type::GREATER_THAN, "value": thresh,
-            "metricMonitorOptions": { "metricAlias": "a", "metricAggregationType": agg }
-        }))).is_some(), "agg {agg} should match");
+        let met = judge_ext(
+            monitor_type::METRICS,
+            now,
+            &resp_without_window,
+            &obj(json!({
+                "checkOn": extra_check_on::METRIC_VALUE, "filterType": filter_type::GREATER_THAN, "value": thresh,
+                "metricMonitorOptions": { "metricAlias": "a", "metricAggregationType": agg }
+            })),
+        );
+        assert_eq!(met.is_some(), matches, "{agg} over {thresh}");
     }
 
     // Window coverage gate returns None when points only cover a tiny fraction of a large window
@@ -2511,6 +2519,7 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
                 "name": "High Latency",
                 "changeMonitorStatus": true,
                 "createIncidents": true,
+                "incidents": [{ "title": "High latency" }],
                 "monitorStatusId": Uuid::new_v4().to_string(),
                 "filters": [{
                     "checkOn": extra_check_on::METRIC_VALUE,
@@ -2532,8 +2541,7 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
                 "labels": { "resource.host.name": "web-1", "extra": 42, "empty": Value::Null },
                 "aggregatedResults": [{ "alias": "a", "data": [{ "timestamp": now.to_rfc3339(), "value": 70.0 }] }],
                 "metricBaseline": { "mean": 10.0, "stddev": 2.0, "sampleCount": 20 },
-                "metricBaselinesByAlias": { "a": { "mean": 10.0, "stddev": 2.0, "sampleCount": 20 } },
-                "metricWindowCoverage": { "covered": true }
+                "metricBaselinesByAlias": { "a": { "mean": 10.0, "stddev": 2.0, "sampleCount": 20 } }
             },
             {
                 "labels": { "resource.host.name": "web-2" },

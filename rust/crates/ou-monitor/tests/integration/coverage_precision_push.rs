@@ -1356,14 +1356,17 @@ async fn live_pg_ch_network_walk_traps_mv_baseline_telemetry_and_probe_store_ext
         CriteriaInEffect::load_for_monitor(&pool, project_id, nd_mon, Some(down_id.to_string()))
             .await?;
     assert!(loaded_cie.is_in_effect_for_series(
-        &obj(json!({ "id": "c-cie", "createIncidents": true })),
+        &obj(json!({ "id": "c-cie", "createIncidents": true, "incidents": [{ "title": "CIE" }] })),
         Some("fp-cie")
     ));
 
     // --- 7. Precision tail: standalone minimal CH (unknown-column fallbacks + Exceptions + Metrics baseline legend + deferred ReceivingCoverage + superseded probe response + verdict change + disconnected Valkey stores) ---
     if let Ok(ch_url) = std::env::var("OU_TEST_CLICKHOUSE_URL") {
         if !ch_url.trim().is_empty() {
-            let admin = ClickHouseClient::new(ClickHouseConfig::new(ch_url.clone()))?;
+            // In the database every server has: a test server may have no `oneuptime`.
+            let mut admin_cfg = ClickHouseConfig::new(ch_url.clone());
+            admin_cfg.database = "default".to_string();
+            let admin = ClickHouseClient::new(admin_cfg)?;
             let min_db = format!("ou_cov_min_{}", Uuid::new_v4().simple());
             admin
                 .execute(&format!("CREATE DATABASE IF NOT EXISTS {min_db}"))

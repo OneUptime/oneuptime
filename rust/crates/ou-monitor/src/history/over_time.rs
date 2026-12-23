@@ -13,12 +13,19 @@ use super::{
 use crate::criteria::{check_on, convert_to_number, filter_type};
 use crate::criteria_types::extra_check_on;
 use crate::infra_scoping::MAX_MONITOR_WINDOW_MINUTES;
-use crate::metric_eval::{gaps_ms, typical_gap_ms};
+use crate::metric_eval::gaps_ms;
 use crate::monitor_metrics::names as metric_names;
 use crate::schedule::next_execution;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Map, Value};
 use uuid::Uuid;
+
+/// The lower median of some gaps: what they are most of the time (`getTypicalGapMs`).
+fn typical_gap_ms(gaps: &[i64]) -> Option<i64> {
+    let mut gaps = gaps.to_vec();
+    gaps.sort_unstable();
+    gaps.get(gaps.len().saturating_sub(1) / 2).copied()
+}
 
 /// Per-check context threaded into over-time evaluation:
 /// - `probe_id`: scopes ClickHouse queries and returned samples to the reporting probe

@@ -15,11 +15,13 @@
 use crate::criteria::{check_on, filter_type, js_number, stored_id};
 use crate::criteria_types::extra_check_on;
 use crate::evaluation_summary::MonitorEvaluationCriteriaResult;
+use crate::grouping::WHOLE_MONITOR_FINGERPRINT;
 use crate::infra_scoping::{ch_quote, ch_ts};
 use crate::json::truthy;
 use crate::monitor_metrics::{
     names as metric_names, serialize_metric_points_ndjson, MonitorMetricPoint,
 };
+use crate::records::{read_project_states, RecordKind, RecordsError};
 use crate::schedule::next_execution;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -1004,162 +1006,154 @@ pub const CRITERIA_HELD_MESSAGE: &str =
 pub const CRITERIA_RECOVERED_MESSAGE: &str =
     "Its filters no longer match, and its recovery condition is met, so it no longer acts.";
 
-/// Tracks which criteria are currently in effect for a monitor (`CriteriaInEffect.ts`):
-/// - For a criteria that opens incidents or alerts: whether an unresolved incident or
-///   alert with `createdCriteriaId == criteria.id` is currently open.
-/// - For a status-only criteria: whether `monitor.currentMonitorStatusId == criteria.monitorStatusId`.
+/// The series a record for the whole monitor is kept under in [`CriteriaInEffect`]: none.
+const WHOLE_MONITOR: &str = "";
+
+/// Which criteria are already in effect for a monitor, and for which of its series
+/// (`CriteriaInEffect.ts`):
+/// - A criteria that opens incidents or alerts is in effect for a series while one it opened for
+///   that series is still open, and for the whole monitor while one without a series is.
+/// - A criteria that only sets the monitor's status is while the monitor has that status: a
+///   status is the only trace such a criteria leaves.
 #[derive(Debug, Clone, Default)]
 pub struct CriteriaInEffect {
     current_status_id: Option<String>,
-    open_criteria_ids: HashSet<String>,
-    open_series_criteria: HashSet<(String, String)>,
+    /// The series each criteria has a record open for.
+    open_series: HashMap<String, HashSet<String>>,
 }
 
 impl CriteriaInEffect {
-    /// Creates an in-memory `CriteriaInEffect` state (used in unit tests or preloaded paths).
+    /// A monitor whose criteria have a record open for the whole of it.
     pub fn from_open(
         current_status_id: Option<String>,
         open_criteria_ids: impl IntoIterator<Item = String>,
     ) -> Self {
-        Self {
-            current_status_id,
-            open_criteria_ids: open_criteria_ids.into_iter().collect(),
-            open_series_criteria: HashSet::new(),
-        }
+        Self::from_open_with_series(current_status_id, open_criteria_ids, [])
     }
 
-    /// Creates an in-memory `CriteriaInEffect` state including per-series open pairs.
+    /// A monitor whose criteria have a record open for the whole of it, or for one of its series:
+    /// pairs of a criteria's id and the series' fingerprint.
     pub fn from_open_with_series(
         current_status_id: Option<String>,
         open_criteria_ids: impl IntoIterator<Item = String>,
         open_series_criteria: impl IntoIterator<Item = (String, String)>,
     ) -> Self {
-        Self {
+        let mut in_effect = Self {
             current_status_id,
-            open_criteria_ids: open_criteria_ids.into_iter().collect(),
-            open_series_criteria: open_series_criteria.into_iter().collect(),
+            open_series: HashMap::new(),
+        };
+        for criteria_id in open_criteria_ids {
+            in_effect.add(criteria_id, WHOLE_MONITOR.to_string());
         }
+        for (criteria_id, fingerprint) in open_series_criteria {
+            in_effect.add(criteria_id, fingerprint);
+        }
+        in_effect
     }
 
-    /// Loads open incidents & alerts for `monitor_id` from PostgreSQL (`CriteriaInEffect.forMonitor`).
+    fn add(&mut self, criteria_id: String, fingerprint: String) {
+        self.open_series
+            .entry(criteria_id)
+            .or_default()
+            .insert(fingerprint);
+    }
+
+    /// Loads the monitor's open incidents and alerts (`CriteriaInEffect.forMonitor`). Open: in a
+    /// state the project does not take as resolved, as the records are resolved by
+    /// ([`ProjectStates`]) - a state after the resolved one is resolved without its flag.
     pub async fn load_for_monitor(
         pool: &PgPool,
         project_id: Uuid,
         monitor_id: Uuid,
         current_status_id: Option<String>,
-    ) -> Result<Self, sqlx::Error> {
-        let mut open_ids: HashSet<String> = HashSet::new();
-        let mut open_series: HashSet<(String, String)> = HashSet::new();
-
-        // Unresolved alerts created by a criteria on this monitor.
-        let alert_rows = sqlx::query(
-            r#"SELECT a."createdCriteriaId", a."seriesFingerprint"
-               FROM "Alert" a
-               LEFT JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-               WHERE a."projectId" = $1
-                 AND a."monitorId" = $2
-                 AND a."deletedAt" IS NULL
-                 AND a."createdCriteriaId" IS NOT NULL
-                 AND COALESCE(s."isResolvedState", false) = false"#,
-        )
-        .bind(project_id)
-        .bind(monitor_id)
-        .fetch_all(pool)
-        .await?;
-        for row in alert_rows {
-            if let Some(cid) = row.try_get::<Option<String>, _>("createdCriteriaId")? {
-                if !cid.is_empty() {
-                    if let Some(fp) = row
-                        .try_get::<Option<String>, _>("seriesFingerprint")?
-                        .filter(|s| !s.is_empty())
-                    {
-                        open_series.insert((cid.clone(), fp));
-                    }
-                    open_ids.insert(cid);
+    ) -> Result<Self, RecordsError> {
+        let mut in_effect = Self::from_open(current_status_id, []);
+        for kind in [RecordKind::Alert, RecordKind::Incident] {
+            let states = read_project_states(pool, kind, project_id).await?;
+            let unresolved: Vec<Uuid> = states
+                .unresolved
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect();
+            let of_monitor = match kind {
+                RecordKind::Alert => r#"r."monitorId" = $1"#,
+                RecordKind::Incident => {
+                    r#"EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = r."_id" AND m."monitorId" = $1)"#
                 }
+            };
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"SELECT r."createdCriteriaId", r."seriesFingerprint", r."rolledUpSeriesFingerprints"
+                   FROM "{table}" r
+                   WHERE r."projectId" = $2 AND {of_monitor} AND r."{state}" = ANY($3)
+                     AND r."deletedAt" IS NULL AND r."createdCriteriaId" IS NOT NULL"#,
+                table = kind.table(),
+                state = kind.current_state_column(),
+            )))
+            .bind(monitor_id)
+            .bind(project_id)
+            .bind(unresolved)
+            .fetch_all(pool)
+            .await?;
+            for row in rows {
+                let criteria_id: String = row.try_get("createdCriteriaId")?;
+                let own: Option<String> = row.try_get("seriesFingerprint")?;
+                // A record that stands for the series an evaluation held back is open for each.
+                let rolled_up: Option<Value> = row.try_get("rolledUpSeriesFingerprints")?;
+                let rolled_up = rolled_up.as_ref().and_then(Value::as_array);
+                let rolled_up = rolled_up.into_iter().flatten().filter_map(Value::as_str);
+                for fingerprint in rolled_up.filter(|fingerprint| !fingerprint.is_empty()) {
+                    in_effect.add(criteria_id.clone(), fingerprint.to_string());
+                }
+                in_effect.add(criteria_id, own.unwrap_or_default());
             }
         }
-
-        // Unresolved incidents created by a criteria referencing this monitor.
-        let incident_rows = sqlx::query(
-            r#"SELECT i."createdCriteriaId", i."seriesFingerprint"
-               FROM "Incident" i
-               INNER JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
-               LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               WHERE i."projectId" = $1
-                 AND im."monitorId" = $2
-                 AND i."deletedAt" IS NULL
-                 AND i."createdCriteriaId" IS NOT NULL
-                 AND COALESCE(s."isResolvedState", false) = false"#,
-        )
-        .bind(project_id)
-        .bind(monitor_id)
-        .fetch_all(pool)
-        .await?;
-        for row in incident_rows {
-            if let Some(cid) = row.try_get::<Option<String>, _>("createdCriteriaId")? {
-                if !cid.is_empty() {
-                    if let Some(fp) = row
-                        .try_get::<Option<String>, _>("seriesFingerprint")?
-                        .filter(|s| !s.is_empty())
-                    {
-                        open_series.insert((cid.clone(), fp));
-                    }
-                    open_ids.insert(cid);
-                }
-            }
-        }
-
-        Ok(Self {
-            current_status_id,
-            open_criteria_ids: open_ids,
-            open_series_criteria: open_series,
-        })
+        Ok(in_effect)
     }
 
-    /// Returns `true` if `criteria` is currently in effect (`CriteriaInEffect.isInEffect`).
+    /// Whether `criteria` is in effect for the whole monitor.
     pub fn is_in_effect(&self, criteria: &Map<String, Value>) -> bool {
-        let Some(cid) = stored_id(criteria.get("id")) else {
-            return false;
-        };
-        let opens_records =
-            truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"));
-        if opens_records {
-            return self.open_criteria_ids.contains(&cid);
-        }
-        if truthy(criteria.get("changeMonitorStatus")) {
-            if let Some(target_status) = stored_id(criteria.get("monitorStatusId")) {
-                return self
-                    .current_status_id
-                    .as_deref()
-                    .is_some_and(|cur| cur.eq_ignore_ascii_case(&target_status));
-            }
-        }
-        false
+        self.is_in_effect_for_series(criteria, None)
     }
 
-    /// Returns `true` if `criteria` is currently in effect for a specific `series_fingerprint`.
+    /// Whether `criteria` is in effect for one series of the monitor, or for the whole of it when
+    /// none is given (`CriteriaInEffect.isInEffect`).
     pub fn is_in_effect_for_series(
         &self,
         criteria: &Map<String, Value>,
         series_fingerprint: Option<&str>,
     ) -> bool {
-        let Some(fp) = series_fingerprint
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != crate::grouping::WHOLE_MONITOR_FINGERPRINT)
-        else {
-            return self.is_in_effect(criteria);
-        };
-        let Some(cid) = stored_id(criteria.get("id")) else {
+        let Some(criteria_id) = stored_id(criteria.get("id")) else {
             return false;
         };
-        let opens_records =
-            truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"));
-        if opens_records {
-            return self.open_series_criteria.contains(&(cid, fp.to_string()));
+        if opens_records(criteria) {
+            let fingerprint = series_fingerprint
+                .filter(|fingerprint| *fingerprint != WHOLE_MONITOR_FINGERPRINT)
+                .unwrap_or(WHOLE_MONITOR);
+            return self
+                .open_series
+                .get(&criteria_id)
+                .is_some_and(|series| series.contains(fingerprint));
         }
-        self.is_in_effect(criteria)
+        if !truthy(criteria.get("changeMonitorStatus")) {
+            return false;
+        }
+        let wanted = stored_id(criteria.get("monitorStatusId"));
+        wanted.is_some_and(|wanted| {
+            let current = self.current_status_id.as_deref();
+            current.is_some_and(|current| current.eq_ignore_ascii_case(&wanted))
+        })
     }
+}
+
+/// Whether a criteria opens incidents or alerts: it is switched on to, and says which
+/// (`MonitorCriteriaInstance.opensRecords`).
+fn opens_records(criteria: &Map<String, Value>) -> bool {
+    let has_any = |key: &str| {
+        let templates = criteria.get(key).and_then(Value::as_array);
+        templates.is_some_and(|templates| !templates.is_empty())
+    };
+    (truthy(criteria.get("createIncidents")) && has_any("incidents"))
+        || (truthy(criteria.get("createAlerts")) && has_any("alerts"))
 }
 
 /// Converts a criteria with `recoveryFilters` into an equivalent criteria object whose

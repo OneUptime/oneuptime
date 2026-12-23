@@ -27,8 +27,10 @@ pub const DEFAULT_LLM_LOOKBACK_SECONDS: i64 = 900;
 pub const DEFAULT_METRICS_LOOKBACK_SECONDS: i64 = 300;
 pub const MAX_LLM_LOOKBACK_SECONDS: i64 = 7 * 86_400;
 
-/// Maximum rows fetched per aggregated metric query.
+/// Maximum rows fetched per aggregated metric query, the newest ones.
 pub const MAX_METRIC_QUERY_ROWS: usize = 100_000;
+/// Whether a metric row holds a value: a marker that its series went stale holds none.
+pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))";
 /// Maximum finished pod UIDs excluded for Kubernetes request metrics.
 const MAX_FINISHED_POD_UIDS: usize = 5_000;
 /// Maximum absent hosts / fleet entities / IoT devices injected per check.
@@ -1058,7 +1060,7 @@ pub fn build_distribution_metric_sql(
     };
 
     let mut all_where = where_clauses.to_vec();
-    all_where.push("(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))".to_string());
+    all_where.push(METRIC_ROW_HAS_VALUE_SQL.to_string());
     let where_sql = all_where.join(" AND ");
 
     let bucket_expr = match bucket_secs {
@@ -1111,7 +1113,7 @@ pub fn build_distribution_metric_sql(
         return format!(
             "SELECT {} FROM (SELECT {}, arrayJoin({fanout}) AS __pcl_pair FROM MetricItemV3 WHERE {where_sql}) \
              WHERE __pcl_pair.2 > 0 \
-             GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+             GROUP BY {} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}",
             outer_select.join(", "),
             inner_cols.join(", "),
             group_cols.join(", "),
@@ -1142,7 +1144,7 @@ pub fn build_distribution_metric_sql(
         group_cols.push(alias);
     }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {where_sql} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+        "SELECT {} FROM MetricItemV3 WHERE {where_sql} GROUP BY {} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}",
         select_cols.join(", "),
         group_cols.join(", "),
     )
@@ -1191,7 +1193,7 @@ pub fn build_scalar_metric_sql(
         group_cols.push(alias);
     }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+        "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}",
         select_cols.join(", "),
         all_where.join(" AND "),
         group_cols.join(", "),

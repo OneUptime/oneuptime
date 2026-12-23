@@ -12,13 +12,13 @@ use crate::criteria::{
     convert_to_number, filter_type, heartbeat_minutes, js_number, judged_on_the_check,
     minutes_between, JudgedMonitor, NotJudged,
 };
+use crate::infra_scoping::aggregation_bucket_seconds;
 use crate::json::truthy;
 use crate::metric_eval::{
-    check_metric_window_coverage_with_cadence, convert_metric_unit,
-    evaluate_anomaly_value_with_options, evaluate_count_anomaly_with_options,
-    evaluate_metric_forecast, monitor_interval_ms_from_series, newest_data_point_ms_from_series,
-    parse_learned_baseline, unit_conversion_factor, AnomalyEvalOptions, MetricWindowCoverageInput,
-    MonitorCadence,
+    convert_metric_unit, evaluate_anomaly_value_with_options, evaluate_count_anomaly_with_options,
+    evaluate_metric_forecast, metric_window_shortfall, parse_learned_baseline, AnomalyEvalOptions,
+    EverySeriesTimes, MetricForecastInput, MetricSeriesArrival, MetricWindowCoverageInput,
+    WindowShortfall,
 };
 use crate::server_process_watch::{
     find_process, normalize as normalize_process_value, reported_processes, ProcessFilterKind,
@@ -1222,7 +1222,10 @@ pub use infra_and_network::{
 };
 pub(crate) use infra_and_network::{interface_matches_scope, snmp_table_row_matches};
 use telemetry::*;
-pub(crate) use telemetry::{extract_anomaly_options, is_anomaly_filter_type};
+pub(crate) use telemetry::{
+    every_series_times, extract_anomaly_options, is_anomaly_filter_type, judges_freshness,
+    waits_for_window, EVERY_SERIES_TIMES,
+};
 
 #[cfg(test)]
 mod tests {

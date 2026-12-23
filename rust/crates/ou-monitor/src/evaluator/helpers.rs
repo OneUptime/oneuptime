@@ -485,19 +485,8 @@ pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
                 .flatten()
                 .filter_map(Value::as_object)
                 .any(|f| {
-                    if f.get("checkOn").and_then(Value::as_str) != Some("Metric Value") {
-                        return false;
-                    }
-                    let agg = f
-                        .get("evaluateOverTimeOptions")
-                        .and_then(|o| o.get("evaluateOverTimeType"))
-                        .or_else(|| {
-                            f.get("metricMonitorOptions")
-                                .and_then(|o| o.get("metricAggregationType"))
-                        })
-                        .and_then(Value::as_str)
-                        .unwrap_or("Any Value");
-                    matches!(agg, "All Values" | "Average")
+                    f.get("checkOn").and_then(Value::as_str) == Some(extra_check_on::METRIC_VALUE)
+                        && waits_for_window(f)
                 })
         })
 }

@@ -998,6 +998,55 @@ async fn judge_step_network_device_wildcards(
     Ok(true)
 }
 
+/// What the views of a metric response that its series are judged by share: all of it but the
+/// data points of the others, of which only how often they report and how far they reach counts.
+fn shared_metric_view(response: &Value) -> Map<String, Value> {
+    let mut view: Map<String, Value> = response
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "metricResult" | "metricResultArrivals" | "seriesBreakdown"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    view.insert(
+        EVERY_SERIES_TIMES.to_string(),
+        json!(every_series_times(response)),
+    );
+    view
+}
+
+/// The response as one of its series sees it: its own data points, when they arrived and what is
+/// normal for it.
+fn metric_series_view(
+    shared: &Map<String, Value>,
+    series: &Value,
+    labels: &Map<String, Value>,
+) -> Value {
+    let mut view = shared.clone();
+    let mut own = |key: &str, value: Option<&Value>| {
+        if let Some(value) = value {
+            view.insert(key.to_string(), value.clone());
+        }
+    };
+    let results = series
+        .get("aggregatedResults")
+        .or_else(|| series.get("metricResult"));
+    own("metricResult", results);
+    own("metricResultArrivals", series.get("arrivals"));
+    own("metricBaseline", series.get("metricBaseline"));
+    own(
+        "metricBaselinesByAlias",
+        series.get("metricBaselinesByAlias"),
+    );
+    view.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
+    Value::Object(view)
+}
+
 async fn judge_step_metric_series_breakdown(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
@@ -1028,6 +1077,7 @@ async fn judge_step_metric_series_breakdown(
     };
 
     verdict.per_series_mode = true;
+    let shared_view = shared_metric_view(response);
     let capped = &series_arr[..series_arr.len().min(MAX_PER_SERIES_EVALUATED)];
     let mut series_rows: Vec<MonitorEvaluationSeriesRow> = Vec::with_capacity(capped.len());
     type SeriesPayloadEntry = (
@@ -1052,26 +1102,7 @@ async fn judge_step_metric_series_breakdown(
             .map(ToString::to_string)
             .unwrap_or_else(|| compute_series_fingerprint(&labels));
         let context = item.get("context").and_then(Value::as_object).cloned();
-
-        let mut view = response.clone();
-        if let Some(obj) = view.as_object_mut() {
-            if let Some(agg) = item
-                .get("aggregatedResults")
-                .or_else(|| item.get("metricResult"))
-            {
-                obj.insert("metricResult".to_string(), agg.clone());
-            }
-            if let Some(b) = item.get("metricBaselinesByAlias") {
-                obj.insert("metricBaselinesByAlias".to_string(), b.clone());
-            }
-            if let Some(b) = item.get("metricBaseline") {
-                obj.insert("metricBaseline".to_string(), b.clone());
-            }
-            if let Some(cov) = item.get("metricWindowCoverage") {
-                obj.insert("metricWindowCoverage".to_string(), cov.clone());
-            }
-            obj.insert("seriesLabels".to_string(), Value::Object(labels.clone()));
-        }
+        let view = metric_series_view(&shared_view, item, &labels);
 
         let first_val = item
             .get("aggregatedResults")

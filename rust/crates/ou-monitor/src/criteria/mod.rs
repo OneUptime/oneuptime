@@ -23,9 +23,9 @@
 pub mod types;
 
 use self::types::{
-    extra_check_on, extract_anomaly_options, find_disk_metric, interface_matches_scope,
-    is_anomaly_filter_type, is_metric_backed_monitor_type, monitor_type, normalize_snmp_oid,
-    snmp_table_row_matches, to_agent_disk_path,
+    every_series_times, extra_check_on, extract_anomaly_options, find_disk_metric,
+    interface_matches_scope, is_anomaly_filter_type, is_metric_backed_monitor_type, monitor_type,
+    normalize_snmp_oid, snmp_table_row_matches, to_agent_disk_path, EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
 use crate::evaluation_summary::{
@@ -46,7 +46,7 @@ use crate::monitor_metrics::{dns_answer_fingerprint, names as metric_names};
 use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
@@ -305,9 +305,12 @@ fn compare_text(
     }
 }
 
-/// Whether Node judges the filter with what it stored of earlier checks.
+/// Whether Node judges the filter with what it stored of earlier checks. Never a metric's: the
+/// check read its window already, and the options only say how the values of it are compared.
 fn is_judged_over_time(filter: &Map<String, Value>) -> bool {
-    truthy(filter.get("evaluateOverTime")) && truthy(filter.get("evaluateOverTimeOptions"))
+    text_of(filter, "checkOn") != extra_check_on::METRIC_VALUE
+        && truthy(filter.get("evaluateOverTime"))
+        && truthy(filter.get("evaluateOverTimeOptions"))
 }
 
 /// What every synchronous filter needs before it is judged on the check alone.

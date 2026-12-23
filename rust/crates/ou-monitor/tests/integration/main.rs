@@ -17,6 +17,7 @@ mod incoming_request;
 mod incoming_request_coalescing_and_sweep;
 mod ingest_jobs;
 mod ingest_loss_ledger;
+mod metric_window_coverage;
 mod probe_scheduling_views;
 mod probe_store;
 mod probe_syslog_device_vendor;

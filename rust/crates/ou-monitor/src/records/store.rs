@@ -44,6 +44,24 @@ impl std::fmt::Debug for MonitorRecords {
     }
 }
 
+/// [`MonitorRecords::project_states`] for a caller with a database only.
+pub(crate) async fn read_project_states(
+    pool: &PgPool,
+    kind: RecordKind,
+    project_id: Uuid,
+) -> Result<ProjectStates, RecordsError> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
+           FROM "{}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        kind.state_table()
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    let rows: Result<Vec<StateRow>, sqlx::Error> = rows.iter().map(state_row).collect();
+    Ok(ProjectStates::of(&rows?))
+}
+
 impl MonitorRecords {
     /// Whether billing plan enforcement is enabled on the underlying `PgService`.
     pub(crate) fn is_billing_enabled(&self) -> bool {
@@ -124,16 +142,7 @@ impl MonitorRecords {
         kind: RecordKind,
         project_id: Uuid,
     ) -> Result<ProjectStates, RecordsError> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "_id", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
-               FROM "{}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            kind.state_table()
-        )))
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let rows: Result<Vec<StateRow>, sqlx::Error> = rows.iter().map(state_row).collect();
-        Ok(ProjectStates::of(&rows?))
+        read_project_states(&self.pool, kind, project_id).await
     }
 
     /// The monitor's records of `kind` in a state that is not resolved, the

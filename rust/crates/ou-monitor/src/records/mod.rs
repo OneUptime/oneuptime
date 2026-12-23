@@ -823,6 +823,7 @@ use formatting::*;
 pub use formatting::{
     email_message_fingerprint, extract_email_thread_fingerprints, is_auto_reply_email,
 };
+pub(crate) use store::read_project_states;
 pub use store::{EmailReplyNote, MonitorRecords};
 
 #[cfg(test)]

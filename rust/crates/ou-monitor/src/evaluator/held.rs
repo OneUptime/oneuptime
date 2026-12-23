@@ -130,7 +130,7 @@ impl PgMonitorEvaluator {
         let configured_dest = configured_destination_of_step(step);
         let criteria_in_effect = self
             .load_criteria_in_effect_if_needed(&monitor, monitor_id, step)
-            .await;
+            .await?;
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {
                 monitor_type: &monitor.identity.monitor_type,
@@ -906,7 +906,7 @@ impl PgMonitorEvaluator {
         let configured_dest = configured_destination_of_step(step);
         let criteria_in_effect = self
             .load_criteria_in_effect_if_needed(monitor, monitor_id, step)
-            .await;
+            .await?;
         let probe_id = id_in(response, "probeId");
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {
@@ -1006,37 +1006,22 @@ impl PgMonitorEvaluator {
         .filter(|s| !s.trim().is_empty())
     }
 
+    /// Which criteria are in effect already, when a criteria of the step asks. A read that fails
+    /// fails the check, and it is tried again: without the answer a criteria that holds a record
+    /// open would look as if it had recovered.
     pub(super) async fn load_criteria_in_effect_if_needed(
         &self,
         monitor: &CheckedMonitor,
         monitor_id: Uuid,
         step: &Map<String, Value>,
-    ) -> Option<CriteriaInEffect> {
+    ) -> Result<Option<CriteriaInEffect>, EvaluationError> {
         if !step_needs_criteria_in_effect(step) {
-            return None;
+            return Ok(None);
         }
-        let current = self
-            .read_current_status(monitor, monitor_id)
-            .await
-            .ok()
-            .flatten();
-        match CriteriaInEffect::load_for_monitor(
-            &self.pool,
-            monitor.project_id,
-            monitor_id,
-            current,
-        )
-        .await
-        {
-            Ok(cie) => Some(cie),
-            Err(err) => {
-                tracing::debug!(
-                    monitor_id = %monitor_id,
-                    error = %err,
-                    "could not load CriteriaInEffect for recovery evaluation"
-                );
-                None
-            }
-        }
+        let current = self.read_current_status(monitor, monitor_id).await?;
+        let in_effect =
+            CriteriaInEffect::load_for_monitor(&self.pool, monitor.project_id, monitor_id, current)
+                .await?;
+        Ok(Some(in_effect))
     }
 }

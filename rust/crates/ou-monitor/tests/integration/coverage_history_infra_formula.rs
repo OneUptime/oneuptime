@@ -24,10 +24,10 @@ use ou_monitor::infra_scoping::{
     step_anomaly_window_days, string_list, AbsenceKind,
 };
 use ou_monitor::metric_eval::{
-    build_baseline_from_samples, check_metric_window_coverage, convert_metric_unit,
-    evaluate_anomaly_value, evaluate_count_anomaly, evaluate_metric_forecast,
-    from_stored_hour_of_week, iso_hour_of_week, parse_learned_baseline, to_stored_hour_of_week,
-    unit_conversion_factor, LearnedBaseline,
+    build_baseline_from_samples, convert_metric_unit, evaluate_anomaly_value,
+    evaluate_count_anomaly, evaluate_metric_forecast, from_stored_hour_of_week, iso_hour_of_week,
+    parse_learned_baseline, to_stored_hour_of_week, unit_conversion_factor, LearnedBaseline,
+    MetricForecastInput,
 };
 use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, parse_promql_duration_secs,
@@ -789,7 +789,8 @@ async fn history_evaluate_over_time_all_modes_no_data_match_history_and_clickhou
         vec!["c-open".to_string()],
         vec![("c-open".to_string(), "fp-1".to_string())],
     );
-    let crit_alert = as_obj(json!({"id": "c-open", "createAlerts": true}));
+    let crit_alert =
+        as_obj(json!({"id": "c-open", "createAlerts": true, "alerts": [{"title": "Slow"}]}));
     let crit_status =
         as_obj(json!({"id": "c-st", "changeMonitorStatus": true, "monitorStatusId": "st-1"}));
     assert!(cie.is_in_effect(&crit_alert));
@@ -1113,41 +1114,24 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     let pts: Vec<(i64, f64)> = (0..6)
         .map(|i| (now.timestamp_millis() + i * 60_000, 50.0 + i as f64 * 10.0))
         .collect();
-    let ts_only: Vec<i64> = pts.iter().map(|(t, _)| *t).collect();
-    assert!(evaluate_metric_forecast(
-        "Disk",
-        &pts,
-        now.timestamp_millis(),
-        now.timestamp_millis() + 300_000,
-        1.0,
-        95.0,
-        "Forecast Above",
-        60_000,
-        now.timestamp_millis() + 300_000
-    )
-    .is_some());
-    assert!(evaluate_metric_forecast(
-        "Disk",
-        &pts,
-        now.timestamp_millis(),
-        now.timestamp_millis() + 300_000,
-        1.0,
-        20.0,
-        "Forecast Below",
-        60_000,
-        now.timestamp_millis() + 300_000
-    )
-    .is_none());
-    assert!(check_metric_window_coverage(
-        "Average",
-        &ts_only,
-        now.timestamp_millis(),
-        now.timestamp_millis() + 300_000,
-        60_000,
-        Some(60_000),
-        now.timestamp_millis() + 300_000,
-        false
-    ));
+    let forecast = MetricForecastInput {
+        points: &pts,
+        window_start_ms: now.timestamp_millis(),
+        window_end_ms: now.timestamp_millis() + 300_000,
+        horizon_hours: 1.0,
+        threshold: 95.0,
+        filter_type: "Forecast Above",
+        data_point_ms: 60_000,
+        monitor_newest_data_point_ms: None,
+        arrival: None,
+    };
+    assert!(evaluate_metric_forecast("Disk", &forecast).is_some());
+    let forecast_below = MetricForecastInput {
+        threshold: 20.0,
+        filter_type: "Forecast Below",
+        ..forecast
+    };
+    assert!(evaluate_metric_forecast("Disk", &forecast_below).is_none());
     assert!(parse_learned_baseline(Some(&serde_json::to_value(&baseline)?)).is_some());
 
     // 4. monitor_metrics.rs: extract points for HTTP/Port/Ping/SSL/DNS/NTP/DB/SQL/CustomCode/Synthetic/SNMP/Server/ProbeStatus

@@ -2776,12 +2776,14 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
     .execute(&pool)
     .await?;
     let cie = CriteriaInEffect::load_for_monitor(&pool, project_id, web_mon, None).await?;
-    assert!(cie.is_in_effect(
-        &json!({ "id": "crit-down", "createAlerts": true })
+    let opens_alerts =
+        json!({ "id": "crit-down", "createAlerts": true, "alerts": [{ "title": "Down" }] })
             .as_object()
             .cloned()
-            .unwrap_or_default()
-    ));
+            .unwrap_or_default();
+    // For the series the alert is about, not for the whole monitor.
+    assert!(cie.is_in_effect_for_series(&opens_alerts, Some("fp-1")));
+    assert!(!cie.is_in_effect(&opens_alerts));
 
     // Telemetry monitors: Exceptions (unknown column sessionId fallback + excludeResolvedOnly/excludeArchivedOnly/neither),
     // AI / LLM (models + model), Security Events (securityEventMonitor alias), and unknown monitor type

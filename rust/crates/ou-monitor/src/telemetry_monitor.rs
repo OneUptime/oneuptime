@@ -34,6 +34,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 mod extra_monitors;
+mod metric_arrivals;
 mod metric_queries;
 mod queries;
 

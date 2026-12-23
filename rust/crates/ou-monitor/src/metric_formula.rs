@@ -367,6 +367,18 @@ fn group_key_of(attrs: &BTreeMap<String, String>) -> String {
     out
 }
 
+/// The variables a formula reads, or none when it cannot be read.
+pub(crate) fn formula_variables(formula: &str) -> Vec<String> {
+    let tokens = to_rpn(formula).unwrap_or_default();
+    tokens
+        .into_iter()
+        .filter_map(|token| match token {
+            Token::Variable(name) => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Evaluates `formula` against `series` (matched by case-insensitive alias, with or
 /// without leading `$`), returning time-aligned (and group-aligned when multi-series)
 /// [`MetricPoint`] values.

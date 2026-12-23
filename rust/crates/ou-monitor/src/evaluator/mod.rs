@@ -18,7 +18,8 @@ use crate::criteria::{
     MetCriteria, NotJudged, PerSeriesMatch, StepVerdict,
 };
 use crate::criteria_types::{
-    is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
+    extra_check_on, is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
+    waits_for_window,
 };
 use crate::evaluation_summary::{
     MonitorEvaluationEvent, MonitorEvaluationSummary, SkippedIncomingRequestsNote,
