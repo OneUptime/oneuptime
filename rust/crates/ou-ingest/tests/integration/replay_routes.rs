@@ -12,7 +12,7 @@
 use crate::logged::Logged;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
-use chrono::Datelike as _;
+use chrono::{Datelike as _, Utc};
 use fred::prelude::{Expiration, KeysInterface, LuaInterface};
 use http_body_util::{BodyExt, Full};
 use ou_blob::{BlobBackendConfig, BlobStore};
@@ -28,8 +28,9 @@ use ou_ingest::replay_policy::{
     PolicyReadError, RumApplicationRow, SessionReplayGate, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
-    daily_project_byte_key, monthly_application_byte_key, target_key, InMemoryReplayValkey,
-    ReplayValkey, ValkeyReplay,
+    daily_project_byte_key, drop_counter_key, monthly_application_byte_key, refusal_counter_key,
+    target_key, InMemoryReplayValkey, ReplayValkey, ValkeyReplay,
+    UNRESOLVED_APPLICATION_COUNTER_SCOPE,
 };
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
@@ -1938,4 +1939,177 @@ async fn a_chunk_request_is_counted_by_the_replays_own_outcomes() -> TestResult 
         1.0
     );
     Ok(())
+}
+
+/// `A4-T4-08`: Refused and dropped session replay chunks increment the canonical
+/// `replay:refusals:{projectId}:{appScope}:{YYYY-MM-DD}` and
+/// `replay:drops:{projectId}:{appScope}:{YYYY-MM-DD}` Valkey hashes with TTL.
+#[tokio::test]
+async fn a4_t4_08_replay_routes_record_refusal_and_drop_health_counters() -> TestResult {
+    let Some(disallowed) = build(
+        Backend::Postgres,
+        Options {
+            valkey: true,
+            ..Options::default()
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let Some(replay) = build(
+        Backend::Postgres,
+        Options {
+            valkey: true,
+            ..Options::default()
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let valkey = replay.valkey.as_ref().ok_or("valkey required")?;
+    let now = Utc::now();
+    let app_ref_key = refusal_counter_key(&replay.project_id, "shop", now);
+    let unresolved_ref_key = refusal_counter_key(
+        &disallowed.project_id,
+        UNRESOLVED_APPLICATION_COUNTER_SCOPE,
+        now,
+    );
+    let app_drop_key = drop_counter_key(&replay.project_id, "shop", now);
+    let erased_key = format!("replay:erased:{}", replay.project_id);
+
+    let outcome = async {
+        // 1. Refusal before an application is resolved (`not-enabled` because project disallows replay)
+        //    must be filed under `(unresolved-application)` rather than trusting the client's appIdentifier.
+        disallowed.allow(false).await?;
+        let headers = for_app("shop");
+        let ans_unres = send(
+            &disallowed.app,
+            post(
+                CHUNK,
+                &borrowed(&headers),
+                chunk("shop", "s-unres", 0, json!({})),
+            )?,
+        )
+        .await?;
+        assert_eq!(ans_unres.status, StatusCode::NO_CONTENT);
+        let unresolved_map = valkey.hash_entries(&unresolved_ref_key).await?;
+        assert_eq!(
+            unresolved_map.get("not-enabled").map(String::as_str),
+            Some("1"),
+            "unresolved refusal map: {unresolved_map:?}"
+        );
+        let ttl: i64 = valkey.client().ttl(&unresolved_ref_key).await?;
+        assert!(ttl > 0, "refusal hash must carry 48h TTL, got {ttl}");
+
+        // 2. Proven application refusals (`session-chunk-cap`, `origin-not-allowed`, `consent-required`)
+        //    file under the proven `appIdentifier` (`shop`).
+        replay
+            .put_app(
+                "shop",
+                &json!({
+                    "sessionReplayAllowedOrigins": ["https://allowed.example"],
+                    "sessionReplayConsentMode": "RequireExplicit",
+                }),
+                42,
+            )
+            .await?;
+
+        // Origin mismatch -> origin-not-allowed (HTTP 403)
+        let mut bad_origin_hdrs = for_app("shop");
+        bad_origin_hdrs.push(("origin", "https://evil.example".to_string()));
+        let ans_orig = send(
+            &replay.app,
+            post(
+                CHUNK,
+                &borrowed(&bad_origin_hdrs),
+                chunk("shop", "s-orig", 0, json!({ "consentState": "Granted" })),
+            )?,
+        )
+        .await?;
+        assert_eq!(ans_orig.status, StatusCode::FORBIDDEN);
+
+        // Missing consent -> consent-required
+        let mut ok_hdrs = for_app("shop");
+        ok_hdrs.push(("origin", "https://allowed.example".to_string()));
+        let ans_consent = send(
+            &replay.app,
+            post(
+                CHUNK,
+                &borrowed(&ok_hdrs),
+                chunk("shop", "s-consent", 0, json!({ "consentState": "Unknown" })),
+            )?,
+        )
+        .await?;
+        assert_eq!(ans_consent.status, StatusCode::NO_CONTENT);
+
+        // Past chunk cap -> session-chunk-cap
+        let ans_cap = send(
+            &replay.app,
+            post(
+                CHUNK,
+                &borrowed(&ok_hdrs),
+                chunk("shop", "s-cap", 480, json!({ "consentState": "Granted" })),
+            )?,
+        )
+        .await?;
+        assert_eq!(ans_cap.status, StatusCode::NO_CONTENT);
+
+        let app_ref_map = valkey.hash_entries(&app_ref_key).await?;
+        assert_eq!(
+            app_ref_map.get("origin-not-allowed").map(String::as_str),
+            Some("1"),
+            "app refusals: {app_ref_map:?}"
+        );
+        assert_eq!(
+            app_ref_map.get("consent-required").map(String::as_str),
+            Some("1"),
+            "app refusals: {app_ref_map:?}"
+        );
+        assert_eq!(
+            app_ref_map.get("session-chunk-cap").map(String::as_str),
+            Some("1"),
+            "app refusals: {app_ref_map:?}"
+        );
+
+        // 3. Erased session chunk drop (`session-erased`) increments `replay:drops:{projectId}:shop:{today}`
+        //    and returns 202 without storing the chunk.
+        let store = ValkeyReplay::new(valkey.client().clone());
+        store
+            .add_members(&erased_key, &["s-erased".to_string()], 300)
+            .await?;
+        let ans_drop = send(
+            &replay.app,
+            post(
+                CHUNK,
+                &borrowed(&ok_hdrs),
+                chunk("shop", "s-erased", 0, json!({ "consentState": "Granted" })),
+            )?,
+        )
+        .await?;
+        assert_eq!(ans_drop.status, StatusCode::ACCEPTED);
+        let drop_map = valkey.hash_entries(&app_drop_key).await?;
+        assert_eq!(
+            drop_map.get("session-erased").map(String::as_str),
+            Some("1"),
+            "app drops: {drop_map:?}"
+        );
+        let drop_ttl: i64 = valkey.client().ttl(&app_drop_key).await?;
+        assert!(drop_ttl > 0, "drop hash must carry 48h TTL, got {drop_ttl}");
+
+        TestResult::Ok(())
+    }
+    .await;
+
+    let _: i64 = valkey
+        .client()
+        .del(vec![
+            app_ref_key,
+            unresolved_ref_key,
+            app_drop_key,
+            erased_key,
+        ])
+        .await?;
+    outcome
 }

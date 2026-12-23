@@ -34,8 +34,9 @@ pub(super) use crate::replay_policy::{
 };
 pub(super) use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
-    is_usable_user_ref, monthly_application_byte_key, read_byte_counter, ChargeError,
-    InMemoryReplayValkey, ReplayCounter, ReplayValkey,
+    is_usable_user_ref, monthly_application_byte_key, read_byte_counter, record_health_drop,
+    record_health_refusal, ChargeError, InMemoryReplayValkey, ReplayCounter, ReplayValkey,
+    UNRESOLVED_APPLICATION_COUNTER_SCOPE,
 };
 pub(super) use crate::rum_metrics::{
     Application, Counted, IngestRumMetricStore, RumMetrics, SIGNAL_ID_ATTRIBUTE,
