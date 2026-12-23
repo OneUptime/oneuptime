@@ -383,9 +383,12 @@ pub(super) async fn judge_filter_async(
         }
 
         if metric_name_for_filter(filter).is_some() {
-            if let Some(extra_attrs) =
-                resolve_over_time_extra_attrs(ctx.monitor.monitor_type, check_on_str, response, filter)
-            {
+            if let Some(extra_attrs) = resolve_over_time_extra_attrs(
+                ctx.monitor.monitor_type,
+                check_on_str,
+                response,
+                filter,
+            ) {
                 if let Some(reader) = ctx.series_reader {
                     match evaluate_over_time_filter_detailed(
                         reader,

@@ -802,11 +802,11 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
 
     assert_eq!(
         classify_transceiver_health(&Map::new(), Some(false)),
-        "PortDisabled"
+        "portDisabled"
     );
     assert_eq!(
         classify_transceiver_health(&Map::new(), Some(true)),
-        "NotJudged"
+        "notJudged"
     );
     let mut tr_resp = json!({
         "transceiverResults": [

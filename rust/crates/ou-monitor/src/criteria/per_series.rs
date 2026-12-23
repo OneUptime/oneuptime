@@ -309,53 +309,107 @@ pub(super) fn collect_network_device_fanout_entities(
 
     for table_key in want_tables {
         let mut seen = HashSet::new();
-        let rows: Vec<&Value> = match snmp.and_then(|s| s.get("tables")) {
-            Some(Value::Array(arr)) => arr
-                .iter()
-                .find(|t| {
-                    t.get("key")
-                        .and_then(Value::as_str)
-                        .is_some_and(|k| k.eq_ignore_ascii_case(&table_key))
-                })
-                .and_then(|t| t.get("rows").and_then(Value::as_array))
-                .map(|r| r.iter().collect())
-                .unwrap_or_default(),
-            Some(Value::Object(map)) => map
-                .get(&table_key)
-                .and_then(|t| t.get("rows").and_then(Value::as_array))
-                .map(|r| r.iter().collect())
-                .unwrap_or_default(),
-            _ => Vec::new(),
+        let snapshot: Option<&Value> = match snmp.and_then(|s| s.get("tables")) {
+            Some(Value::Array(arr)) => arr.iter().find(|t| {
+                t.get("key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k.trim().eq_ignore_ascii_case(&table_key))
+            }),
+            Some(Value::Object(map)) => map.get(&table_key),
+            _ => None,
         };
-        for row in rows {
+        let Some(snapshot) = snapshot else {
+            continue;
+        };
+        // A table this walk failed to read has no rows to fan out over (`PerEntityCriteriaFanOut.ts:483`).
+        if snapshot
+            .get("failureCause")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            continue;
+        }
+        let table_name = snapshot
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&table_key);
+        let rows: Vec<&Value> = snapshot
+            .get("rows")
+            .and_then(Value::as_array)
+            .map(|r| r.iter().collect())
+            .unwrap_or_default();
+
+        // Extract canonical `(label, index)` for every row so we can compute exact
+        // `SnmpTableListUtil.getRowScope` disambiguation on duplicate labels.
+        let extracted: Vec<(&str, &str)> = rows
+            .iter()
+            .filter_map(|row| {
+                let row_label = row
+                    .get("label")
+                    .or_else(|| row.get("name"))
+                    .or_else(|| row.get("key"))
+                    .or_else(|| row.get("index"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let row_index = row
+                    .get("index")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(row_label);
+                Some((row_label, row_index))
+            })
+            .collect();
+
+        for &(row_label, row_index) in &extracted {
             if entities.len() >= MAX_PER_SERIES_EVALUATED {
                 break;
             }
-            let Some(row_name) = row
-                .get("name")
-                .or_else(|| row.get("key"))
-                .or_else(|| row.get("index"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
+            let label_lower = row_label.to_ascii_lowercase();
+            let matching_rows = extracted
+                .iter()
+                .filter(|&&(cand_label, cand_index)| {
+                    cand_label.eq_ignore_ascii_case(row_label)
+                        || cand_index.eq_ignore_ascii_case(row_label)
+                })
+                .count();
+            let row_scope = if matching_rows == 1 && !label_lower.starts_with("index:") {
+                row_label.to_string()
+            } else {
+                format!("index:{row_index}")
             };
-            if !seen.insert(row_name.to_ascii_lowercase()) {
+            if !seen.insert(row_scope.to_ascii_lowercase()) {
                 continue;
             }
             let mut labels = Map::new();
-            labels.insert("snmpTable".to_string(), Value::String(table_key.clone()));
+            labels.insert(
+                "snmpTable".to_string(),
+                Value::String(table_name.to_string()),
+            );
             labels.insert(
                 "snmpTableRow".to_string(),
-                Value::String(row_name.to_string()),
+                Value::String(row_label.to_string()),
             );
+            if row_label != row_index {
+                labels.insert(
+                    "snmpTableRowIndex".to_string(),
+                    Value::String(row_index.to_string()),
+                );
+            }
+            let display_label = if row_label != row_index {
+                format!("{table_name}: {row_label} ({row_index})")
+            } else {
+                format!("{table_name}: {row_label}")
+            };
             entities.push(NetworkDeviceFanOutEntity {
                 kind: NetworkDeviceWildcardKind::TableRow(table_key.clone()),
-                entity_name: row_name.to_string(),
+                entity_name: row_scope,
                 value_kind: "snmp_table_row",
                 heading: "Table Row",
-                display_label: format!("{table_key}: {row_name}"),
+                display_label,
                 labels,
                 context: None,
             });

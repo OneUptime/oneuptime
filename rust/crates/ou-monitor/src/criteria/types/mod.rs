@@ -1197,11 +1197,11 @@ mod infra_and_network;
 mod telemetry;
 
 use infra_and_network::*;
-pub(crate) use infra_and_network::{interface_matches_scope, snmp_table_row_matches};
 pub use infra_and_network::{
     compute_disk_usage_percent, find_disk_metric, normalize_disk_path, normalize_snmp_oid,
     to_agent_disk_path,
 };
+pub(crate) use infra_and_network::{interface_matches_scope, snmp_table_row_matches};
 use telemetry::*;
 
 #[cfg(test)]

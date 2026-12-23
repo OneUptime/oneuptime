@@ -1439,8 +1439,8 @@ pub async fn judge_incoming_request_filter_with_coverage(
 mod async_eval;
 mod per_series;
 
-use async_eval::*;
 pub(crate) use async_eval::judge_step_async_read_only;
+use async_eval::*;
 pub use async_eval::{judge_step_async, AsyncJudgeContext};
 use per_series::*;
 
@@ -1630,6 +1630,194 @@ mod wave4_criteria_tests {
             ctx.contains("Query Error: relation \"orders\" does not exist"),
             "ctx={ctx}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn network_device_wildcard_table_fanout_uses_label_table_name_and_disambiguates_duplicates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        // A4-T7-09: two rows with the same `label` ("PSU") and distinct `index` ("1" vs "2")
+        // must BOTH fan out independently using `index:1` / `index:2`, with `snmpTable` set to
+        // `snapshot.name` ("Power Supplies") and `snmpTableRowIndex` populated.
+        let step_val = json!({
+            "id": "step-nd-tbl",
+            "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                            "id": "crit-psu",
+                            "name": "PSU Unhealthy",
+                            "filterCondition": "All",
+                            "filters": [{
+                                "checkOn": extra_check_on::SNMP_TABLE_ROW_UNHEALTHY,
+                                "filterType": "True",
+                                "snmpMonitorOptions": {
+                                    "tableKey": "psu",
+                                    "tableRow": "*"
+                                }
+                            }]
+                        }
+                    }]
+                }
+            }
+        });
+        let step = step_val.as_object().ok_or("step object")?;
+        let steps = json!({ "value": { "monitorStepsInstanceArray": [{ "value": step_val }] } });
+        let response = json!({
+            "snmpResponse": {
+                "isOnline": true,
+                "tables": [{
+                    "key": "psu",
+                    "name": "Power Supplies",
+                    "columns": [{ "oid": "1.2.3", "name": "Status", "healthyValues": ["1"] }],
+                    "rows": [
+                        { "index": "1", "label": "PSU", "cells": { "1.2.3": { "isHealthy": true } } },
+                        { "index": "2", "label": "PSU", "cells": { "1.2.3": { "isHealthy": false } } }
+                    ]
+                }]
+            }
+        });
+        let ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: monitor_type::NETWORK_DEVICE,
+                now,
+            },
+            project_id: Uuid::new_v4(),
+            monitor_id: Uuid::new_v4(),
+            probe_id: None,
+            monitoring_interval: Some("* * * * *"),
+            monitor_steps: &steps,
+            keep_response_content: false,
+            series_reader: None,
+            criteria_in_effect: None,
+            receiving_coverage: None,
+        };
+        let (verdict, _summary) = judge_step_async(&ctx, step, &response).await?;
+        assert_eq!(
+            verdict.series_matches.len(),
+            1,
+            "only index:2 is unhealthy, must match independently from healthy index:1: {:?}",
+            verdict.series_matches
+        );
+        let matched = &verdict.series_matches[0];
+        assert_eq!(
+            matched.labels.get("snmpTable"),
+            Some(&json!("Power Supplies"))
+        );
+        assert_eq!(matched.labels.get("snmpTableRow"), Some(&json!("PSU")));
+        assert_eq!(matched.labels.get("snmpTableRowIndex"), Some(&json!("2")));
+        Ok(())
+    }
+
+    #[test]
+    fn transceiver_rx_power_drop_reads_canonical_object_and_excludes_today_slot(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        // A4-T7-04: Single-day history (today only) has NO prior baseline -> must NOT trigger drop!
+        let today_only = json!({
+            "snmpResponse": {
+                "isOnline": true,
+                "transceivers": [{
+                    "interfaceIndex": 1,
+                    "interfaceName": "Te1/1",
+                    "isPresent": true,
+                    "health": "healthy",
+                    "measurements": {
+                        "rxPower": { "readings": [{ "value": -10.0 }] }
+                    },
+                    "rxPowerHistory": {
+                        "firstDay": "2026-04-15",
+                        "dailyAverageDbm": [-2.0],
+                        "lastDaySamples": 3
+                    }
+                }]
+            }
+        });
+        let filter_val = json!({
+            "checkOn": extra_check_on::SNMP_TRANSCEIVER_RX_DROP,
+            "filterType": "Greater Than",
+            "value": 3.0,
+            "snmpMonitorOptions": { "interfaceName": "Te1/1" }
+        });
+        let filter = filter_val.as_object().ok_or("filter object")?;
+        assert!(
+            self::types::judge_extended_filter(
+                JudgedMonitor {
+                    monitor_type: monitor_type::NETWORK_DEVICE,
+                    now,
+                },
+                &today_only,
+                filter,
+            )?
+            .is_none(),
+            "today's slot alone must not form a prior baseline peak"
+        );
+
+        // Two-day history: prior day -3.0 dBm, today -1.0 dBm (excluded!), current -7.0 dBm ->
+        // drop = (-3.0) - (-7.0) = 4.0 dB (NOT (-1.0) - (-7.0) = 6.0 dB!).
+        let multi_day = json!({
+            "snmpResponse": {
+                "isOnline": true,
+                "transceivers": [{
+                    "interfaceIndex": 1,
+                    "interfaceName": "Te1/1",
+                    "isPresent": true,
+                    "health": "warning",
+                    "measurements": {
+                        "rxPower": { "readings": [{ "value": -7.0 }] }
+                    },
+                    "rxPowerHistory": {
+                        "firstDay": "2026-04-14",
+                        "dailyAverageDbm": [-3.0, -1.0],
+                        "lastDaySamples": 1
+                    }
+                }]
+            }
+        });
+        // Drop > 3.0 triggers (4.0 > 3.0), while Drop > 5.0 does NOT trigger (today's -1.0 excluded!).
+        assert!(self::types::judge_extended_filter(
+            JudgedMonitor {
+                monitor_type: monitor_type::NETWORK_DEVICE,
+                now,
+            },
+            &multi_day,
+            filter,
+        )?
+        .is_some());
+        let high_filter_val = json!({
+            "checkOn": extra_check_on::SNMP_TRANSCEIVER_RX_DROP,
+            "filterType": "Greater Than",
+            "value": 5.0,
+            "snmpMonitorOptions": { "interfaceName": "Te1/1" }
+        });
+        assert!(self::types::judge_extended_filter(
+            JudgedMonitor {
+                monitor_type: monitor_type::NETWORK_DEVICE,
+                now,
+            },
+            &multi_day,
+            high_filter_val.as_object().ok_or("high filter")?,
+        )?
+        .is_none());
+
+        // camelCase health ("alarm", "warning", "portDisabled") works identically to PascalCase.
+        let camel_alarm_filter = json!({
+            "checkOn": extra_check_on::SNMP_TRANSCEIVER_WARNING,
+            "filterType": "True",
+            "snmpMonitorOptions": { "interfaceName": "Te1/1" }
+        });
+        assert!(self::types::judge_extended_filter(
+            JudgedMonitor {
+                monitor_type: monitor_type::NETWORK_DEVICE,
+                now,
+            },
+            &multi_day,
+            camel_alarm_filter.as_object().ok_or("camel filter")?,
+        )?
+        .is_some());
         Ok(())
     }
 }

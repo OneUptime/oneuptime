@@ -922,16 +922,8 @@ impl MonitorSeriesReader for RecordingSeriesReader {
             return Ok(WindowAggregate::default());
         }
         let sum: f64 = self.samples.iter().map(|s| s.value).sum();
-        let min = self
-            .samples
-            .iter()
-            .map(|s| s.value)
-            .reduce(f64::min);
-        let max = self
-            .samples
-            .iter()
-            .map(|s| s.value)
-            .reduce(f64::max);
+        let min = self.samples.iter().map(|s| s.value).reduce(f64::min);
+        let max = self.samples.iter().map(|s| s.value).reduce(f64::max);
         Ok(WindowAggregate {
             sample_count: self.samples.len() as u64,
             avg: Some(sum / (self.samples.len() as f64)),
@@ -1028,7 +1020,10 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
     let (js_verdict, _) =
         judge_step_async(&js_ctx, js_step_map, &json!({ "responseCode": 503 })).await?;
     assert_eq!(
-        js_verdict.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+        js_verdict
+            .first_met
+            .as_ref()
+            .map(|m| m.criteria_id.as_str()),
         Some("crit-js")
     );
     let js_probes = vec![
@@ -1222,10 +1217,17 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
         receiving_coverage: None,
     };
     // 350ms is below trigger (500) but above recovery (200) -> held in effect!
-    let (rec_verdict, _) =
-        judge_step_async(&rec_ctx, rec_step_map, &json!({ "responseTimeInMs": 350.0 })).await?;
+    let (rec_verdict, _) = judge_step_async(
+        &rec_ctx,
+        rec_step_map,
+        &json!({ "responseTimeInMs": 350.0 }),
+    )
+    .await?;
     assert_eq!(
-        rec_verdict.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+        rec_verdict
+            .first_met
+            .as_ref()
+            .map(|m| m.criteria_id.as_str()),
         Some("crit-rec")
     );
     let rec_probes = vec![
@@ -1264,7 +1266,10 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
         "peer recoveryFilters hold must reach 2/2 agreement: {rec_agreement:?}"
     );
     assert_eq!(rec_agreement.agreement_count, 2);
-    assert_eq!(rec_agreement.agreed_criteria_id.as_deref(), Some("crit-rec"));
+    assert_eq!(
+        rec_agreement.agreed_criteria_id.as_deref(),
+        Some("crit-rec")
+    );
     Ok(())
 }
 
@@ -1389,20 +1394,30 @@ async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> Tes
         Some("crit-snmp")
     );
     let recorded = reader.recorded_extra_attrs.lock().clone();
-    assert_eq!(recorded.len(), 3, "expected 3 scoped ClickHouse queries: {recorded:?}");
+    assert_eq!(
+        recorded.len(),
+        3,
+        "expected 3 scoped ClickHouse queries: {recorded:?}"
+    );
     assert_eq!(
         recorded[0].1,
         vec![("oid".to_string(), "1.3.6.1.4.1.9.2.1.58.0".to_string())]
     );
     assert_eq!(
         recorded[1].1,
-        vec![("interfaceName".to_string(), "GigabitEthernet0/1".to_string())]
+        vec![(
+            "interfaceName".to_string(),
+            "GigabitEthernet0/1".to_string()
+        )]
     );
     assert_eq!(
         recorded[2].1,
         vec![
             ("tableKey".to_string(), "psu".to_string()),
-            ("columnOid".to_string(), "1.3.6.1.4.1.9.9.13.1.5.1.3".to_string()),
+            (
+                "columnOid".to_string(),
+                "1.3.6.1.4.1.9.9.13.1.5.1.3".to_string()
+            ),
             ("rowIndex".to_string(), "7".to_string()),
         ]
     );
@@ -1498,7 +1513,10 @@ async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> Tes
         };
         let (db_verdict, _) = judge_step_async(&db_ctx, db_step_map, &db_offline_resp).await?;
         assert_eq!(
-            db_verdict.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+            db_verdict
+                .first_met
+                .as_ref()
+                .map(|m| m.criteria_id.as_str()),
             Some("crit-db-down"),
             "Database Is Online must still fire offline when over-time window has no data"
         );
