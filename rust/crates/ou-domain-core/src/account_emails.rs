@@ -166,17 +166,72 @@ pub fn mask_email_address(address: &str) -> String {
     format!("{name}{MASKED}@{host}{MASKED}{top_level}")
 }
 
-/// Who changed an address, as the templates read it (`getEmailAddressChangerVariables`): the
-/// account's own person, a server admin, or OneUptime itself.
-fn changer_variable(props: &InteractionProps, account: &str) -> &'static str {
-    let is_own = props
-        .user_id
-        .as_deref()
-        .is_some_and(|user| user.trim().eq_ignore_ascii_case(account));
-    match (props.is_root, is_own, props.is_master_admin) {
-        (false, true, _) => "changedByAccountOwner",
-        (false, false, true) => "changedByServerAdmin",
-        _ => "changedByOneUptime",
+/// Where OneUptime's own write of an address names who it is for: a key of the update's
+/// `misc_data_props`, under which SCIM names the identity provider. Read on a root write only: a
+/// request's `miscDataProps` are its caller's to write.
+pub const EMAIL_ADDRESS_CHANGED_BY_KEY: &str = "emailAddressChangedBy";
+
+/// What a write names there when the organization's identity provider made the change.
+pub const EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER: &str = "IdentityProvider";
+
+/// Who changed an account's address, as its emails name them: by role, never by name
+/// (`EmailAddressChangedBy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddressChanger {
+    /// The account's own person.
+    AccountOwner,
+    /// A server admin, changing somebody else's address.
+    ServerAdmin,
+    /// The organization's identity provider, through SCIM.
+    IdentityProvider,
+    /// OneUptime itself: said without a role.
+    OneUptime,
+}
+
+impl AddressChanger {
+    /// The changer a write names, or none when it names no such one (`isEmailAddressChangedBy`).
+    fn named(name: &Value) -> Option<Self> {
+        match name.as_str()? {
+            "AccountOwner" => Some(Self::AccountOwner),
+            "ServerAdmin" => Some(Self::ServerAdmin),
+            EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER => Some(Self::IdentityProvider),
+            "OneUptime" => Some(Self::OneUptime),
+            _ => None,
+        }
+    }
+
+    /// Who changed the address of `account`, from the write that did (`getEmailAddressChanger`):
+    /// OneUptime's own write says so itself, or names nobody; a request's write of its caller's
+    /// own account is the account's own change; and one of somebody else's a server admin's, the
+    /// only callers who may write another account's address.
+    fn of(update_by: &UpdateBy, account: &str) -> Self {
+        let props = &update_by.props;
+        if props.is_root {
+            return update_by
+                .misc_data_props
+                .get(EMAIL_ADDRESS_CHANGED_BY_KEY)
+                .and_then(Self::named)
+                .unwrap_or(Self::OneUptime);
+        }
+        let is_own = props
+            .user_id
+            .as_deref()
+            .is_some_and(|user| user.trim().eq_ignore_ascii_case(account));
+        match (is_own, props.is_master_admin) {
+            (true, _) => Self::AccountOwner,
+            (false, true) => Self::ServerAdmin,
+            (false, false) => Self::OneUptime,
+        }
+    }
+
+    /// The one variable the emails' templates read them by (`getEmailAddressChangerVariables`).
+    fn variable(self) -> &'static str {
+        match self {
+            Self::AccountOwner => "changedByAccountOwner",
+            Self::ServerAdmin => "changedByServerAdmin",
+            Self::IdentityProvider => "changedByIdentityProvider",
+            Self::OneUptime => "changedByOneUptime",
+        }
     }
 }
 
@@ -449,7 +504,7 @@ impl AccountEmailHooks {
                     .is_some_and(|before| !is_same_address(before, address))
             });
             if let (Some(address), Some(left)) = (moved, &account.email) {
-                let changer = changer_variable(props, &account.id);
+                let changer = AddressChanger::of(update_by, &account.id).variable();
                 if !is_proven {
                     self.verify_written_address(ctx, &sender, account, (address, changer))
                         .await?;
@@ -698,17 +753,90 @@ mod tests {
         }
     }
 
+    const ACCOUNT: &str = "5a000000-0000-4000-8000-00000000000a";
+
+    /// A write of `props` that names `named` as who changed the address of [`ACCOUNT`].
+    fn write_naming(props: InteractionProps, named: Option<Value>) -> UpdateBy {
+        let mut update_by = UpdateBy::new(Map::new(), PgRow::new(), props);
+        update_by.misc_data_props = named
+            .map(|name| (EMAIL_ADDRESS_CHANGED_BY_KEY.to_string(), name))
+            .into_iter()
+            .collect();
+        update_by
+    }
+
     #[test]
-    fn who_changed_an_address_is_said_by_role() {
-        let account = "5a000000-0000-4000-8000-000000000001";
-        let own = InteractionProps::for_user(account.to_uppercase(), None::<String>);
-        let admin = InteractionProps::master_admin(Some("5a000000-0000-4000-8000-000000000002"));
-        for (props, changer) in [
-            (own, "changedByAccountOwner"),
-            (admin, "changedByServerAdmin"),
-            (InteractionProps::root(), "changedByOneUptime"),
+    fn oneuptimes_own_write_names_who_changed_an_address_or_nobody() {
+        for (name, changer, variable) in [
+            (
+                json!("AccountOwner"),
+                AddressChanger::AccountOwner,
+                "changedByAccountOwner",
+            ),
+            (
+                json!("ServerAdmin"),
+                AddressChanger::ServerAdmin,
+                "changedByServerAdmin",
+            ),
+            (
+                json!("IdentityProvider"),
+                AddressChanger::IdentityProvider,
+                "changedByIdentityProvider",
+            ),
+            (
+                json!("OneUptime"),
+                AddressChanger::OneUptime,
+                "changedByOneUptime",
+            ),
+            // What names no such changer names nobody.
+            (
+                json!("identityProvider"),
+                AddressChanger::OneUptime,
+                "changedByOneUptime",
+            ),
+            (json!(""), AddressChanger::OneUptime, "changedByOneUptime"),
+            (json!(3), AddressChanger::OneUptime, "changedByOneUptime"),
+            (json!({}), AddressChanger::OneUptime, "changedByOneUptime"),
+            (json!(null), AddressChanger::OneUptime, "changedByOneUptime"),
         ] {
-            assert_eq!(changer_variable(&props, account), changer);
+            let write = write_naming(InteractionProps::root(), Some(name.clone()));
+            let said = AddressChanger::of(&write, ACCOUNT);
+            assert_eq!((said, said.variable()), (changer, variable), "{name}");
+        }
+        let unnamed = write_naming(InteractionProps::root(), None);
+        assert_eq!(
+            AddressChanger::of(&unnamed, ACCOUNT),
+            AddressChanger::OneUptime
+        );
+    }
+
+    #[test]
+    fn a_requests_write_is_its_callers_whoever_it_names() {
+        let somebody = "5a000000-0000-4000-8000-000000000002";
+        let names_nobody = None;
+        let blames_the_identity_provider = Some(json!(EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER));
+        for named in [names_nobody, blames_the_identity_provider] {
+            for (caller, changer) in [
+                (
+                    InteractionProps::for_user(ACCOUNT.to_uppercase(), None::<String>),
+                    AddressChanger::AccountOwner,
+                ),
+                (
+                    InteractionProps::master_admin(Some(ACCOUNT.to_uppercase())),
+                    AddressChanger::AccountOwner,
+                ),
+                (
+                    InteractionProps::master_admin(Some(somebody)),
+                    AddressChanger::ServerAdmin,
+                ),
+                (
+                    InteractionProps::for_user(somebody, None::<String>),
+                    AddressChanger::OneUptime,
+                ),
+            ] {
+                let write = write_naming(caller, named.clone());
+                assert_eq!(AddressChanger::of(&write, ACCOUNT), changer, "{named:?}");
+            }
         }
     }
 }

@@ -451,37 +451,56 @@ fn status_page_write_validation_checks_session_theme_visual_and_domains() {
 }
 
 #[test]
-fn status_page_resource_target_validation_enforces_exclusive_target() {
-    let mut neither = PgRow::new();
-    assert_eq!(
-        validate_status_page_resource_targets_on_create(&mut neither),
-        Err(DbError::BadData(
-            STATUS_PAGE_RESOURCE_NO_TARGET_MESSAGE.to_string()
-        ))
-    );
+fn a_status_page_resource_shows_one_thing_whichever_name_says_it() -> Result<(), DbError> {
+    let monitor = ResourceTarget::Monitor("m-2".to_string());
+    let group = ResourceTarget::MonitorGroup("mg-1".to_string());
+    for (sent, shows) in [
+        (json!({}), None),
+        (json!({ "monitorId": null, "monitorGroup": null }), None),
+        (json!({ "monitorId": "m-2" }), Some(monitor.clone())),
+        (
+            json!({ "monitor": { "_id": "m-2" }, "monitorGroupId": null }),
+            Some(monitor),
+        ),
+        (
+            json!({ "monitorGroupId": { "_type": "ObjectID", "value": "mg-1" } }),
+            Some(group),
+        ),
+    ] {
+        let mut data = PgRow::from_iter(sent.as_object().cloned().unwrap_or_default());
+        assert_eq!(ResourceTarget::read(&mut data)?, shows, "{sent}");
+        // The id is kept in its own column, for the checks after this one and the saved row.
+        let kept = shows.map(|target| match target {
+            ResourceTarget::Monitor(id) => ("monitorId", id),
+            ResourceTarget::MonitorGroup(id) => ("monitorGroupId", id),
+        });
+        if let Some((column, id)) = kept {
+            assert_eq!(data.get(column), Some(&json!(id)), "{sent}");
+        }
+    }
 
-    let mut both = PgRow::new();
-    both.insert("monitorId".to_string(), json!("m-1"));
-    both.insert("monitorGroupId".to_string(), json!("mg-1"));
+    let refused = |sent: Value| {
+        let mut data = PgRow::from_iter(sent.as_object().cloned().unwrap_or_default());
+        ResourceTarget::read(&mut data).map_err(|refusal| refusal.to_string())
+    };
     assert_eq!(
-        validate_status_page_resource_targets_on_create(&mut both),
-        Err(DbError::BadData(
-            STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string()
-        ))
+        refused(json!({ "monitorId": "m-1", "monitorGroupId": "mg-1" })),
+        Err(DbError::BadData(STATUS_PAGE_RESOURCE_BOTH_TARGETS_MESSAGE.to_string()).to_string())
     );
-
-    let mut rel_only = PgRow::new();
-    rel_only.insert("monitor".to_string(), json!({ "_id": "m-2" }));
+    let two_names = "Conflicting Monitor references were provided. monitorId and monitor are names for the same field and must hold the same value: send only one of them, or the same id in each.";
     assert_eq!(
-        validate_status_page_resource_targets_on_create(&mut rel_only),
-        Ok((Some("m-2".to_string()), None))
+        refused(json!({ "monitorId": "m-1", "monitor": { "_id": "m-2" } })),
+        Err(DbError::BadData(two_names.to_string()).to_string())
     );
-    assert_eq!(rel_only["monitorId"], json!("m-2"));
-
-    let mut mismatch = PgRow::new();
-    mismatch.insert("monitorId".to_string(), json!("m-1"));
-    mismatch.insert("monitor".to_string(), json!({ "_id": "m-2" }));
-    assert!(validate_status_page_resource_targets_on_create(&mut mismatch).is_err());
+    assert_eq!(
+        ResourceTarget::Monitor("m-1".to_string()).shown_already(),
+        DbError::BadData("This monitor is already added to this status page. A monitor can only be added once so it is not shown twice to your customers.".to_string())
+    );
+    assert_eq!(
+        ResourceTarget::MonitorGroup("mg-1".to_string()).shown_already(),
+        DbError::BadData("This monitor group is already added to this status page. A monitor group can only be added once so it is not shown twice to your customers.".to_string())
+    );
+    Ok(())
 }
 
 #[test]
@@ -593,46 +612,11 @@ fn subscriber_hook_language_matches_node_18_reader_languages() {
     }
 }
 
-#[test]
-fn status_page_send_next_report_by_computes_future_schedule() {
-    let now = DateTime::parse_from_rfc3339("2026-06-15T10:00:00Z")
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
-    // Future start time is kept directly.
-    let future_start = DateTime::parse_from_rfc3339("2026-06-20T08:00:00Z")
-        .map(|d| d.with_timezone(&Utc))
-        .ok();
-    let next_future = compute_status_page_send_next_report_by(
-        future_start,
-        Some(&json!({ "intervalType": "Week", "intervalCount": 1 })),
-        Some("UTC"),
-        now,
-    );
-    assert_eq!(Some(next_future), future_start);
-
-    // Past start time advances by calendar interval strictly past `now`.
-    let past_start = DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
-        .map(|d| d.with_timezone(&Utc))
-        .ok();
-    let next_weekly = compute_status_page_send_next_report_by(
-        past_start,
-        Some(&json!({ "intervalType": "Week", "intervalCount": 1 })),
-        Some("UTC"),
-        now,
-    );
-    assert_eq!(
-        next_weekly.to_rfc3339_opts(SecondsFormat::Secs, true),
-        "2026-06-22T08:00:00Z"
-    );
-}
-
 #[tokio::test]
-async fn live_pg_subscriber_notification_and_status_page_report_hooks(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn live_pg_subscriber_notification_hooks() -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
 
     let mut registry = PgHookRegistry::new();
-    registry.register("StatusPage", Arc::new(StatusPageHooks::new(false)))?;
     register_subscriber_notification_hooks(&mut registry)?;
 
     let cfg = ou_db_pg::PgServiceConfig {
@@ -737,13 +721,18 @@ async fn live_pg_subscriber_notification_and_status_page_report_hooks(
         .misc_data_props
         .insert(INCIDENT_RENOTIFY_ON_PUBLISH_KEY.to_string(), json!(true));
     svc.update_by(inc_table, show_upd).await?;
-    let created_status: String = sqlx::query_scalar(
-        r#"SELECT "subscriberNotificationStatusOnIncidentCreated" FROM "Incident" WHERE "_id" = $1"#,
+    let (created_status, created_message): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "subscriberNotificationStatusOnIncidentCreated", "subscriberNotificationStatusMessage"
+           FROM "Incident" WHERE "_id" = $1"#,
     )
     .bind(incident_id)
     .fetch_one(&pool)
     .await?;
     assert_eq!(created_status, "Pending");
+    assert_eq!(
+        created_message.as_deref(),
+        Some(INCIDENT_RENOTIFY_QUEUED_MESSAGE)
+    );
 
     // Resend to all pages while InProgress -> refused!
     sqlx::query(
@@ -771,13 +760,20 @@ async fn live_pg_subscriber_notification_and_status_page_report_hooks(
         .misc_data_props
         .insert(INCIDENT_RESEND_TO_ALL_PAGES_KEY.to_string(), json!(true));
     svc.update_by(inc_table, resend_ok).await?;
-    let (st_after, pages_after): (String, Option<Value>) = sqlx::query_as(
-        r#"SELECT "subscriberNotificationStatusOnIncidentCreated", "statusPagesNotifiedOnCreation" FROM "Incident" WHERE "_id" = $1"#,
-    )
-    .bind(incident_id)
-    .fetch_one(&pool)
-    .await?;
+    let (st_after, message_after, pages_after): (String, Option<String>, Option<Value>) =
+        sqlx::query_as(
+            r#"SELECT "subscriberNotificationStatusOnIncidentCreated",
+                      "subscriberNotificationStatusMessage", "statusPagesNotifiedOnCreation"
+               FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(incident_id)
+        .fetch_one(&pool)
+        .await?;
     assert_eq!(st_after, "Pending");
+    assert_eq!(
+        message_after.as_deref(),
+        Some(INCIDENT_RESEND_ALL_QUEUED_MESSAGE)
+    );
     assert_eq!(pages_after, Some(json!([])));
 
     // 2. StatusPageAnnouncement & IncidentPublicNote update -> sets subscriberNotificationStatusOn*Updated = Pending
@@ -837,62 +833,16 @@ async fn live_pg_subscriber_notification_and_status_page_report_hooks(
     .await?;
     assert_eq!(note_upd_st.as_deref(), Some("Pending"));
 
-    // 3. StatusPage create & update compute sendNextReportBy and clear when disabled
-    let sp_table = find_table("StatusPage").ok_or("StatusPage table")?;
-    let mut sp_data = Map::new();
-    sp_data.insert("projectId".to_string(), json!(project_id.to_string()));
-    sp_data.insert("name".to_string(), json!("Public Status"));
-    sp_data.insert("isReportEnabled".to_string(), json!(true));
-    sp_data.insert(
-        "reportStartDateTime".to_string(),
-        json!("2030-01-15T09:00:00.000Z"),
-    );
-    sp_data.insert(
-        "reportRecurringInterval".to_string(),
-        json!({ "intervalType": "Week", "intervalCount": 1 }),
-    );
-    let created_sp = svc
-        .create_with(sp_table, CreateBy::new(sp_data, root_props()))
-        .await?
-        .record;
-    let sp_id = created_sp
-        .get("_id")
-        .and_then(ou_db_pg::relation_id::read)
-        .ok_or("created status page _id")?;
-    let sp_next: Option<DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1::uuid"#)
-            .bind(&sp_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(
-        sp_next.map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, true)),
-        Some("2030-01-15T09:00:00Z".to_string())
-    );
-
-    // Disable reports -> clears sendNextReportBy to NULL
-    let mut sp_q = Map::new();
-    sp_q.insert("_id".to_string(), json!(sp_id));
-    let mut sp_off = Map::new();
-    sp_off.insert("isReportEnabled".to_string(), json!(false));
-    svc.update_by(sp_table, UpdateBy::new(sp_q, sp_off, root_props()))
-        .await?;
-    let sp_next_off: Option<DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1::uuid"#)
-            .bind(&sp_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(sp_next_off, None);
-
     Ok(())
 }
-/// What the subscriber and report hooks keep between their stages is theirs alone: a write
+
+/// What the subscriber hooks keep between their stages is theirs alone: a write
 /// whose own misc data carries their keys changes what its data names, and nothing else.
 #[tokio::test]
 async fn live_pg_hook_state_keys_are_written_by_the_hooks_never_the_request(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mut registry = PgHookRegistry::new();
-    registry.register("StatusPage", Arc::new(StatusPageHooks::new(false)))?;
     register_subscriber_notification_hooks(&mut registry)?;
     let svc = ou_db_pg::PgService::new(
         Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
@@ -1019,38 +969,6 @@ async fn live_pg_hook_state_keys_are_written_by_the_hooks_never_the_request(
         (ann_title.as_str(), ann_description.as_str(), ann_status),
         ("Maintenance", "Updated", None)
     );
-
-    // A status page without reports, made and renamed with the report hook's key.
-    let sp_table = find_table("StatusPage").ok_or("StatusPage table")?;
-    let planted_report = only(
-        STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY,
-        json!("2001-01-01T00:00:00.000Z"),
-    );
-    let mut sp_data = only("projectId", json!(project_id.to_string()));
-    sp_data.insert("name".to_string(), json!("Public Status"));
-    let mut made = CreateBy::new(sp_data, root_props());
-    made.misc_data_props = planted_report.clone();
-    let sp_id = svc
-        .create_with(sp_table, made)
-        .await?
-        .record
-        .get("_id")
-        .and_then(ou_db_pg::relation_id::read)
-        .ok_or("created status page _id")?;
-    let mut sp_renamed = UpdateBy::new(
-        by_id(sp_id.clone()),
-        only("name", json!("Status")),
-        root_props(),
-    );
-    sp_renamed.misc_data_props = planted_report;
-    assert_eq!(svc.update_by(sp_table, sp_renamed).await?, 1);
-    let (sp_name, sp_next): (String, Option<DateTime<Utc>>) = sqlx::query_as(
-        r#"SELECT "name", "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1::uuid"#,
-    )
-    .bind(&sp_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!((sp_name.as_str(), sp_next), ("Status", None));
     Ok(())
 }
 
@@ -1106,39 +1024,6 @@ fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_w
         assert!(validate_status_page_write(&mut row).is_err());
     }
 
-    assert_eq!(days_in_month_for_report(2024, 2), 29);
-    assert_eq!(days_in_month_for_report(2025, 2), 28);
-    assert_eq!(days_in_month_for_report(2025, 12), 31);
-    let ny_tz: Tz = "America/New_York".parse().unwrap_or(Tz::UTC);
-    let jan_31 = DateTime::parse_from_rfc3339("2026-01-31T02:30:00Z")
-        .map(|dt| dt.with_timezone(&ny_tz))
-        .unwrap_or_else(|_| Utc::now().with_timezone(&ny_tz));
-    let feb_clamped = add_months_tz_for_report(jan_31, 1);
-    assert_eq!(feb_clamped.month(), 2);
-    let _prev_day = add_calendar_days_tz(jan_31, -2);
-    let dst_eve = DateTime::parse_from_rfc3339("2026-03-07T07:30:00Z")
-        .map(|dt| dt.with_timezone(&ny_tz))
-        .unwrap_or_else(|_| Utc::now().with_timezone(&ny_tz));
-    let _dst_jumped = add_calendar_days_tz(dst_eve, 1);
-    let now_utc = DateTime::parse_from_rfc3339("2026-04-01T10:00:00Z")
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
-    let start_utc = now_utc - ChronoDuration::hours(3);
-    for interval in ["Hour", "Day", "Week", "Month", "Year", "CustomFallback"] {
-        let spec = json!({ "intervalType": interval, "intervalCount": 1 });
-        let next = compute_status_page_send_next_report_by(
-            Some(start_utc),
-            Some(&spec),
-            Some("UTC"),
-            now_utc,
-        );
-        assert!(next > now_utc);
-    }
-    assert!(read_report_interval_field(&only(
-        "reportRecurringTime",
-        json!({ "intervalType": "Day", "intervalCount": 1 })
-    ))
-    .is_some());
     assert_eq!(stored_bool_value(Some(&json!(true))), Some(true));
     assert_eq!(stored_bool_value(Some(&json!(1))), Some(true));
     assert_eq!(stored_bool_value(Some(&json!(0))), Some(false));
@@ -1229,22 +1114,6 @@ fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_w
         .contains("TelemetryIngestionKeyHooks"));
 
     // 3. status_page_users helpers
-    let mut mismatch = PgRow::from_iter([
-        (
-            "monitorId".into(),
-            json!("11111111-1111-4111-8111-111111111111"),
-        ),
-        (
-            "monitor".into(),
-            json!("22222222-2222-4222-8222-222222222222"),
-        ),
-    ]);
-    assert!(
-        read_consistent_relation_into(&mut mismatch, "monitorId", "monitor", "Monitor").is_err()
-    );
-    assert!(duplicate_status_page_resource_error(false)
-        .to_string()
-        .contains("monitor group"));
     assert!(validate_status_page_group_aggregation(&PgRow::from_iter([
         ("statusAggregation".into(), json!("Threshold")),
         ("offlineThresholdPercent".into(), json!("50")),

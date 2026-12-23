@@ -444,11 +444,14 @@ pub trait ChannelStore: Send + Sync {
         &self,
         id: &str,
     ) -> Result<Option<TelegramChannelRecord>, DomainError>;
-    /// Inserts or updates a Telegram channel row.
-    async fn upsert_telegram_channel(
+    /// Gives a Telegram row a new token in place of `current`, while it still has that one
+    /// and no chat has been linked to it: whether it did.
+    async fn replace_telegram_verification_token(
         &self,
-        record: TelegramChannelRecord,
-    ) -> Result<(), DomainError>;
+        id: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<bool, DomainError>;
     /// Fetches a testable workspace/webhook channel row.
     async fn get_testable_channel(
         &self,
@@ -457,13 +460,21 @@ pub trait ChannelStore: Send + Sync {
     ) -> Result<Option<TestableChannelRecord>, DomainError>;
     /// Fetches a push device row.
     async fn get_push_device(&self, id: &str) -> Result<Option<PushDeviceRecord>, DomainError>;
-    /// Lists push devices for a user.
+    /// Lists push devices for a user, oldest first.
     async fn list_push_devices_for_user(
         &self,
         user_id: &str,
     ) -> Result<Vec<PushDeviceRecord>, DomainError>;
-    /// Inserts or updates a push device.
+    /// Inserts or updates a push device, written as given.
     async fn upsert_push_device(&self, device: PushDeviceRecord) -> Result<(), DomainError>;
+    /// Makes a change on a push device while it is still as the change asks: whether it was
+    /// written. A device that is written counts as heard from now, even when nothing in it
+    /// changed.
+    async fn change_push_device(
+        &self,
+        id: &str,
+        change: PushDeviceChange,
+    ) -> Result<bool, DomainError>;
     /// Deletes a push device by ID.
     async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError>;
     /// Lists the server's custom notification channels, oldest first.

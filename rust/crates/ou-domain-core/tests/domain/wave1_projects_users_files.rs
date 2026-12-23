@@ -13,9 +13,9 @@ use ou_crypto::{generate_password_salt, hash_password};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::{
     build_router, AcmeChallengeRecord, CoreDomainConfig, CoreDomainState, CustomFieldRecordEntry,
-    CustomNotificationChannelRecord, DomainRecord, NotificationChannelRecord, ProjectRecord,
-    StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord,
-    UserRecord, VerificationChannelKind,
+    CustomNotificationChannelRecord, DomainRecord, GlobalConfigState, NotificationChannelRecord,
+    ProjectRecord, StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord,
+    TestableChannelRecord, UserRecord, VerificationChannelKind,
 };
 use ou_http_kit::sign_oneuptime_webhook;
 use serde_json::{json, Value};
@@ -192,7 +192,13 @@ fn setup_wave1() -> Result<TestFixture, Box<dyn std::error::Error>> {
         kind: "slack".to_string(),
         project_id: PROJ_ID.to_string(),
         user_id: USER_ADMIN.to_string(),
-        target: "#incidents".to_string(),
+        target: "U0INCIDENTS".to_string(),
+        is_verified: true,
+        secret: None,
+    });
+    store.insert_global_config(GlobalConfigState {
+        telegram_bot_username: Some("OneUptimeTestBot".to_string()),
+        ..GlobalConfigState::default()
     });
     store.insert_custom_notification_channel(CustomNotificationChannelRecord {
         id: CH_CUSTOM.to_string(),
@@ -593,12 +599,12 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         ),
         (
             Method::POST,
-            "/api/user-telegram/verification-info".to_string(),
+            "/api/user-telegram/resend-verification-code".to_string(),
             Some(json!({ "itemId": CH_TG })),
         ),
         (
             Method::POST,
-            "/api/user-telegram/resend-verification-code".to_string(),
+            "/api/user-telegram/verification-info".to_string(),
             Some(json!({ "itemId": CH_TG })),
         ),
         (
@@ -609,17 +615,25 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         (
             Method::POST,
             "/api/user-push/register".to_string(),
-            Some(json!({ "deviceToken": "ExponentPushToken[abc]", "deviceType": "ios" })),
+            Some(json!({
+                "projectId": PROJ_ID,
+                "deviceToken": "ExponentPushToken[abc]",
+                "deviceType": "ios"
+            })),
         ),
         (
             Method::POST,
             "/api/user-push/critical-alerts".to_string(),
-            Some(json!({ "enabled": true })),
+            Some(json!({ "deviceToken": "ExponentPushToken[abc]", "isEnabled": true })),
         ),
         (
             Method::POST,
             "/api/user-push/critical-alert-preferences".to_string(),
-            Some(json!({ "enabled": true })),
+            Some(json!({
+                "deviceToken": "ExponentPushToken[abc]",
+                "sound": "klaxon",
+                "volume": 80
+            })),
         ),
     ];
     for (method, path, body) in user_routes {

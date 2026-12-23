@@ -12,9 +12,11 @@ use super::matching::{
     InventoryCandidate,
 };
 use super::meraki::ControllerDevice;
+use super::topology::CONTROLLER_LINKS_KEY;
 use crate::infra_jobs::discovered_inventory::{
     merge_discovered_details, DiscoveredDetailsPatch, WhenHeld,
 };
+use crate::network_manufacturer::refresh_manufacturer;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -184,6 +186,44 @@ pub async fn record_inventory<'a>(
         matches,
         candidates,
     })
+}
+
+/// `NetworkDeviceService.forgetControllerReadings`: takes what a deleted connection said of the
+/// project's devices off them, and the links it read. A device can lose the maker it was
+/// listed under with it, which is worked out again.
+pub async fn forget_readings(
+    pool: &PgPool,
+    project_id: Uuid,
+    connection_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let connection_id = connection_id.to_string();
+    let forgotten: Vec<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "NetworkDevice" SET "discoveredDetails" = "discoveredDetails" - $3::text
+           WHERE "projectId" = $1 AND ("discoveredDetails" -> $3::text -> 'readBy' ->> 'id') = $2
+           RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(&connection_id)
+    .bind(CONTROLLER_KEY)
+    .fetch_all(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "NetworkDevice" SET "discoveredDetails" = "discoveredDetails" - $3::text
+           WHERE "projectId" = $1 AND ("discoveredDetails" -> $3::text -> 'readBy' ->> 'id') = $2"#,
+    )
+    .bind(project_id)
+    .bind(&connection_id)
+    .bind(CONTROLLER_LINKS_KEY)
+    .execute(pool)
+    .await?;
+    // The readings are gone all the same, and each device's next write works its maker out.
+    if let Err(error) = refresh_manufacturer(pool, &forgotten).await {
+        tracing::error!(
+            "The makers of {} network devices could not be worked out again after network controller connection {connection_id} was deleted: {error}",
+            forgotten.len()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

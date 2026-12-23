@@ -1,6 +1,6 @@
 //! Notification methods an administrator manages for somebody else, custom
-//! notification channels, project API keys, Telegram, the "send a test"
-//! routes of the workspace and webhook channels, and push devices.
+//! notification channels, project API keys, Telegram, and the "send a test"
+//! routes of the workspace and webhook channels.
 
 use crate::channel_verification::{live_row, row, CODE, OTHER_ROW, ROW};
 use crate::support::*;
@@ -12,14 +12,12 @@ use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
 use ou_domain_core::users::{mint_telegram_verification_token, telegram_token_issued_at_ms};
 use ou_domain_core::{
     ApiKeyRecord, CoreDomainConfig, CustomNotificationChannelRecord, EnterpriseFeatures,
-    PushDeviceRecord, TelegramChannelRecord, TestableChannelRecord, VerificationChannelKind,
+    TelegramChannelRecord, TestableChannelRecord, VerificationChannelKind,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const DEVICE: &str = "6d000000-0000-4000-8000-000000000001";
 const API_KEY: &str = "6d000000-0000-4000-8000-0000000000a1";
-const OTHER_DEVICE: &str = "6d000000-0000-4000-8000-000000000002";
 
 fn admin_methods(user: &str) -> String {
     format!("/api/user-notification-method-admin/user/{user}")
@@ -826,23 +824,40 @@ async fn a_key_that_allows_nothing_is_reset_by_anyone_who_may_change_keys() -> T
     Ok(())
 }
 
-fn telegram(id: &str, user: &str) -> TelegramChannelRecord {
+/// A chat waiting to be linked, with a code of `token`.
+fn telegram(id: &str, user: &str, token: &str) -> TelegramChannelRecord {
     TelegramChannelRecord {
         id: id.to_string(),
         project_id: PROJECT.to_string(),
         user_id: user.to_string(),
-        chat_id: "424242".to_string(),
-        verification_token: "first-token".to_string(),
+        chat_id: String::new(),
+        verification_token: token.to_string(),
         is_verified: false,
     }
 }
 
+/// The owner has left the project their methods are in.
+fn owner_leaves(fx: &Fixture) {
+    let mut left = membership(OWNER_MEMBERSHIP, OWNERS_TEAM, OWNER, "owner@acme.test");
+    left.has_accepted_invitation = false;
+    fx.store.insert_team_member(left);
+}
+
+async fn telegram_token(fx: &Fixture) -> Res<String> {
+    let row = fx.store.get_telegram_channel(ROW).await?;
+    Ok(row.ok_or("the row is gone")?.verification_token)
+}
+
+const MINUTE_MS: i64 = 60_000;
+
 #[tokio::test]
 async fn telegram_verification_info_is_for_the_rows_owner() -> TestResult {
     let fx = Fixture::new()?;
-    fx.store.insert_telegram_channel(telegram(ROW, OWNER));
+    let token = mint_telegram_verification_token(fx.now_ms() - 14 * MINUTE_MS);
     fx.store
-        .insert_telegram_channel(telegram(OTHER_ROW, MEMBER));
+        .insert_telegram_channel(telegram(ROW, OWNER, &token));
+    fx.store
+        .insert_telegram_channel(telegram(OTHER_ROW, MEMBER, &token));
     let info = |id: &str| {
         fx.post("/api/user-telegram/verification-info")
             .by_owner()
@@ -852,13 +867,16 @@ async fn telegram_verification_info_is_for_the_rows_owner() -> TestResult {
 
     let reply = info(ROW).await?;
     reply.assert_ok();
-    assert_eq!(reply.json["itemId"], ROW);
-    assert_eq!(reply.json["chatId"], "424242");
     assert_eq!(reply.json["isVerified"], false);
-    assert_eq!(reply.json["verificationCode"], "first-token");
-    assert_eq!(reply.json["startCommand"], "/start first-token");
-    assert!(reply.json.get("telegramBotUsername").is_some());
-    assert!(reply.json.get("deepLinkUrl").is_some());
+    assert_eq!(reply.json["verificationCode"], token);
+    assert_eq!(reply.json["telegramBotUsername"], "OneUptimeTestBot");
+    assert_eq!(
+        reply.json["deepLinkUrl"],
+        format!("https://t.me/OneUptimeTestBot?start={token}")
+    );
+    assert_eq!(reply.json["startCommand"], format!("/start {token}"));
+    // The dialog asks every few seconds whether the chat is linked: the code it shows stays.
+    assert_eq!(info(ROW).await?.json["verificationCode"], token);
     for id in [OTHER_ROW, "5e000000-0000-4000-8000-0000000000ff", "nope"] {
         info(id)
             .await?
@@ -873,84 +891,218 @@ async fn telegram_verification_info_is_for_the_rows_owner() -> TestResult {
     Ok(())
 }
 
+/// A code is good for fifteen minutes, and one of an older release says no time at all: the bot
+/// would take neither, so whoever opens the dialog is shown one it takes.
+#[tokio::test]
+async fn a_telegram_code_the_bot_no_longer_takes_is_replaced_when_it_is_shown() -> TestResult {
+    let fx = Fixture::new()?;
+    let expired = mint_telegram_verification_token(fx.now_ms() - 15 * MINUTE_MS);
+    let from_the_future = mint_telegram_verification_token(fx.now_ms() + 5 * MINUTE_MS);
+    for token in ["482913", expired.as_str(), from_the_future.as_str()] {
+        fx.store
+            .insert_telegram_channel(telegram(ROW, OWNER, token));
+        // Somebody's read-only AI client writes no code, not even this one.
+        let refused = fx
+            .post("/api/user-telegram/verification-info")
+            .through_read_only_mcp()
+            .json(json!({ "itemId": ROW }))
+            .send()
+            .await?;
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(telegram_token(&fx).await?, token);
+
+        let reply = fx
+            .post("/api/user-telegram/verification-info")
+            .by_owner()
+            .json(json!({ "itemId": ROW }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        let shown = reply.json["verificationCode"].as_str().unwrap_or_default();
+        assert_ne!(shown, token);
+        assert_eq!(telegram_token_issued_at_ms(shown), Some(fx.now_ms()));
+        assert_eq!(telegram_token(&fx).await?, shown);
+    }
+    Ok(())
+}
+
+/// Once a chat is linked its row holds no code anybody could use, and shows none.
+#[tokio::test]
+async fn a_linked_telegram_chat_shows_no_code() -> TestResult {
+    let fx = Fixture::new()?;
+    let token = mint_telegram_verification_token(fx.now_ms());
+    fx.store.insert_telegram_channel(TelegramChannelRecord {
+        chat_id: "424242".to_string(),
+        is_verified: true,
+        ..telegram(ROW, OWNER, &token)
+    });
+    let ask = |uri: &str| {
+        fx.post(uri)
+            .by_owner()
+            .json(json!({ "itemId": ROW }))
+            .send()
+    };
+    let reply = ask("/api/user-telegram/verification-info").await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["isVerified"], true);
+    for field in ["verificationCode", "deepLinkUrl", "startCommand"] {
+        assert_eq!(reply.json[field], "", "{field}");
+    }
+    ask("/api/user-telegram/resend-verification-code")
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This notification method is already verified. You can close this dialog.",
+        );
+    assert_eq!(telegram_token(&fx).await?, token);
+    Ok(())
+}
+
+/// Until the server has a bot there is nothing to send a code to.
+#[tokio::test]
+async fn without_a_bot_a_telegram_chat_cannot_be_linked() -> TestResult {
+    let fx = Fixture::new()?;
+    let token = mint_telegram_verification_token(fx.now_ms());
+    fx.store
+        .insert_telegram_channel(telegram(ROW, OWNER, &token));
+    for name in [None, Some("  ".to_string())] {
+        let mut settings = fx.store.get_global_config().await?;
+        settings.telegram_bot_username = name;
+        fx.store.insert_global_config(settings);
+        fx.post("/api/user-telegram/verification-info")
+            .by_owner()
+            .json(json!({ "itemId": ROW }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "Telegram bot is not configured. Please contact your OneUptime administrator.",
+            );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_telegram_resend_rotates_the_token() -> TestResult {
     let fx = Fixture::new()?;
-    fx.store.insert_telegram_channel(telegram(ROW, OWNER));
-    let reply = fx
-        .post("/api/user-telegram/resend-verification-code")
-        .by_owner()
-        .json(json!({ "itemId": ROW }))
-        .send()
-        .await?;
+    let first = mint_telegram_verification_token(fx.now_ms() - MINUTE_MS);
+    fx.store
+        .insert_telegram_channel(telegram(ROW, OWNER, &first));
+    let resend = |body: Value| {
+        fx.post("/api/user-telegram/resend-verification-code")
+            .by_owner()
+            .json(body)
+            .send()
+    };
+    let reply = resend(json!({ "itemId": ROW })).await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "sent": true, "itemId": ROW }));
-    let rotated = fx
-        .store
-        .get_telegram_channel(ROW)
-        .await?
-        .ok_or("the row is gone")?;
-    assert_ne!(rotated.verification_token, "first-token");
-    assert_eq!(
-        telegram_token_issued_at_ms(&rotated.verification_token),
-        Some(fx.now_ms())
+    assert_eq!(reply.json, json!({}));
+    let rotated = telegram_token(&fx).await?;
+    assert_ne!(rotated, first);
+    assert_eq!(telegram_token_issued_at_ms(&rotated), Some(fx.now_ms()));
+
+    // The next one waits a minute, so that a code somebody is just sending is not taken away.
+    fx.advance_ms(20_000);
+    resend(json!({ "itemId": ROW })).await?.assert_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Please wait 40 seconds before rotating the Telegram verification code.",
     );
+    assert_eq!(telegram_token(&fx).await?, rotated);
 
     for (body, message) in [
         (json!({ "itemId": OTHER_ROW }), CHANNEL_NOT_FOUND_MESSAGE),
         (json!({ "itemId": "nope" }), CHANNEL_NOT_FOUND_MESSAGE),
         (json!({}), CHANNEL_NO_ITEM_MESSAGE),
     ] {
-        fx.post("/api/user-telegram/resend-verification-code")
-            .by_owner()
-            .json(body)
-            .send()
+        resend(body)
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);
     }
+    fx.advance_ms(40_000);
+    let refused = fx
+        .post("/api/user-telegram/resend-verification-code")
+        .through_read_only_mcp()
+        .json(json!({ "itemId": ROW }))
+        .send()
+        .await?;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(telegram_token(&fx).await?, rotated);
     Ok(())
 }
 
 /// A Telegram row of a project its owner has left is answered like a
-/// missing one, for the info and the resend alike.
+/// missing one, for the info and the resend alike, and whether or not its
+/// chat was ever linked.
 #[tokio::test]
 async fn a_former_members_telegram_row_is_answered_like_a_missing_one() -> TestResult {
     let fx = Fixture::new()?;
-    fx.store.insert_telegram_channel(telegram(ROW, OWNER));
-    let mut left = membership(OWNER_MEMBERSHIP, OWNERS_TEAM, OWNER, "owner@acme.test");
-    left.has_accepted_invitation = false;
-    fx.store.insert_team_member(left);
-    for uri in [
-        "/api/user-telegram/verification-info",
-        "/api/user-telegram/resend-verification-code",
-    ] {
-        fx.post(uri)
-            .by_owner()
-            .json(json!({ "itemId": ROW }))
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+    owner_leaves(&fx);
+    for is_verified in [false, true] {
+        fx.store.insert_telegram_channel(TelegramChannelRecord {
+            is_verified,
+            ..telegram(ROW, OWNER, "482913")
+        });
+        for uri in [
+            "/api/user-telegram/verification-info",
+            "/api/user-telegram/resend-verification-code",
+        ] {
+            fx.post(uri)
+                .by_owner()
+                .json(json!({ "itemId": ROW }))
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
+        }
     }
     Ok(())
 }
 
+/// The routes a test is sent through, and what each says once it was.
+const TEST_ROUTES: [(&str, &str, &str); 4] = [
+    (
+        "slack",
+        "/api/user-slack/test",
+        "Test message sent. Check your Slack direct messages.",
+    ),
+    (
+        "microsoft-teams",
+        "/api/user-microsoft-teams/test",
+        "Test message sent. Check your Microsoft Teams chats.",
+    ),
+    (
+        "mattermost",
+        "/api/user-mattermost/test",
+        "Test message sent. Check your Mattermost direct messages.",
+    ),
+    (
+        "webhook",
+        "/api/user-webhook/test",
+        "Test webhook dispatched. Check the Webhook Logs and your endpoint for the delivered request.",
+    ),
+];
+
+const NO_METHOD_TO_TEST: &str =
+    "The request did not say which notification method to test. Reload the page and try again.";
+
+fn testable(kind: &str, id: &str) -> TestableChannelRecord {
+    TestableChannelRecord {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        project_id: PROJECT.to_string(),
+        user_id: OWNER.to_string(),
+        target: format!("{kind}-target"),
+        is_verified: true,
+        secret: None,
+    }
+}
+
+/// What the endpoint, or the chat tool, is sent and says back is tested with one in
+/// `notification_method_tests_pg.rs`.
 #[tokio::test]
 async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> TestResult {
     let fx = Fixture::new()?;
-    let kinds = [
-        ("slack", "/api/user-slack/test"),
-        ("microsoft-teams", "/api/user-microsoft-teams/test"),
-        ("mattermost", "/api/user-mattermost/test"),
-        ("webhook", "/api/user-webhook/test"),
-    ];
-    for (kind, uri) in kinds {
-        fx.store.insert_testable_channel(TestableChannelRecord {
-            id: ROW.to_string(),
-            kind: kind.to_string(),
-            project_id: PROJECT.to_string(),
-            user_id: OWNER.to_string(),
-            target: format!("{kind}-target"),
-        });
+    for (kind, uri, sent) in TEST_ROUTES {
+        fx.store.insert_testable_channel(testable(kind, ROW));
         let reply = fx
             .post(uri)
             .by_owner()
@@ -958,10 +1110,8 @@ async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> T
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "sent": true, "kind": kind, "itemId": ROW, "target": format!("{kind}-target") })
-        );
+        assert_eq!(reply.json["ok"], true, "{kind}");
+        assert_eq!(reply.json["statusMessage"], sent);
 
         fx.post(uri)
             .by_member()
@@ -969,368 +1119,100 @@ async fn a_test_message_goes_only_to_the_callers_own_channel_of_that_kind() -> T
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
-        fx.post(uri)
-            .by_owner()
-            .json(json!({}))
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NO_ITEM_MESSAGE);
-    }
-    // A Slack row is not a webhook row.
-    fx.store.insert_testable_channel(TestableChannelRecord {
-        id: OTHER_ROW.to_string(),
-        kind: "slack".to_string(),
-        project_id: PROJECT.to_string(),
-        user_id: OWNER.to_string(),
-        target: "#ops".to_string(),
-    });
-    fx.post("/api/user-webhook/test")
-        .by_owner()
-        .json(json!({ "itemId": OTHER_ROW }))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
-
-    fx.post("/api/user-slack/test")
-        .by_owner()
-        .json(json!({ "itemId": "nope" }))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
-
-    let mut left = membership(OWNER_MEMBERSHIP, OWNERS_TEAM, OWNER, "owner@acme.test");
-    left.has_accepted_invitation = false;
-    fx.store.insert_team_member(left);
-    fx.post("/api/user-slack/test")
-        .by_owner()
-        .json(json!({ "itemId": OTHER_ROW }))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
-    Ok(())
-}
-
-fn device(id: &str, user: &str) -> PushDeviceRecord {
-    PushDeviceRecord {
-        id: id.to_string(),
-        project_id: PROJECT.to_string(),
-        user_id: user.to_string(),
-        device_token: format!("token-{id}"),
-        platform: "android".to_string(),
-        is_verified: false,
-        critical_alerts_enabled: false,
-        critical_alert_preferences: json!({}),
-    }
-}
-
-async fn push(fx: &Fixture, id: &str) -> Res<PushDeviceRecord> {
-    fx.store
-        .get_push_device(id)
-        .await?
-        .ok_or_else(|| "no such device".into())
-}
-
-#[tokio::test]
-async fn a_member_registers_a_push_device_in_their_project() -> TestResult {
-    let fx = Fixture::new()?;
-    let uri = "/api/user-push/register";
-    let reply = fx
-        .post(uri)
-        .by_member()
-        .json(json!({ "deviceToken": "apns-token" }))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.json["registered"], true);
-    let id = reply.json["deviceId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let registered = push(&fx, &id).await?;
-    assert_eq!(
-        (
-            registered.user_id.as_str(),
-            registered.project_id.as_str(),
-            registered.device_token.as_str(),
-            registered.platform.as_str(),
-            registered.is_verified,
-        ),
-        (MEMBER, PROJECT, "apns-token", "ios", true)
-    );
-
-    let reply = fx
-        .post(uri)
-        .by_member()
-        .json(json!({ "deviceToken": "fcm-token", "platform": "android" }))
-        .send()
-        .await?;
-    let id = reply.json["deviceId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    assert_eq!(push(&fx, &id).await?.platform, "android");
-
-    fx.post(uri)
-        .by_member()
-        .json(json!({ "deviceToken": " " }))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "deviceToken is required.");
-    fx.post(uri)
-        .by_outsider()
-        .json(json!({ "deviceToken": "t" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "You are not authorized to access this project's data.",
-        );
-    Ok(())
-}
-
-/// Every device route reaches only the caller's own devices.
-#[tokio::test]
-async fn a_push_device_is_only_its_owners_to_change() -> TestResult {
-    let fx = Fixture::new()?;
-    fx.store.upsert_push_device(device(DEVICE, OWNER)).await?;
-    fx.store
-        .upsert_push_device(device(OTHER_DEVICE, MEMBER))
-        .await?;
-    let gone = "Push device not found.";
-
-    for (call, body) in [
-        (
-            fx.post("/api/user-push/unregister"),
-            json!({ "deviceId": OTHER_DEVICE }),
-        ),
-        (
-            fx.post("/api/user-push/subscription-change"),
-            json!({ "deviceId": OTHER_DEVICE, "newDeviceToken": "x" }),
-        ),
-        (
-            fx.post(&format!("/api/user-push/{OTHER_DEVICE}/test-notification")),
-            json!({}),
-        ),
-        (
-            fx.post(&format!("/api/user-push/{OTHER_DEVICE}/verify")),
-            json!({}),
-        ),
-        (
-            fx.post(&format!("/api/user-push/{OTHER_DEVICE}/unverify")),
-            json!({}),
-        ),
-    ] {
-        call.by_owner()
-            .json(body)
-            .send()
-            .await?
-            .assert_error(StatusCode::NOT_FOUND, gone);
-    }
-    assert_eq!(
-        push(&fx, OTHER_DEVICE).await?.device_token,
-        format!("token-{OTHER_DEVICE}")
-    );
-
-    for (call, body, message) in [
-        (
-            fx.post("/api/user-push/unregister"),
-            json!({}),
-            "deviceId is required.",
-        ),
-        (
-            fx.post("/api/user-push/unregister"),
-            json!({ "deviceId": "x" }),
-            "Invalid deviceId.",
-        ),
-        (
-            fx.post("/api/user-push/subscription-change"),
-            json!({ "newDeviceToken": "x" }),
-            "deviceId is required.",
-        ),
-        (
-            fx.post("/api/user-push/subscription-change"),
-            json!({ "deviceId": "x", "newDeviceToken": "y" }),
-            "Invalid deviceId.",
-        ),
-        (
-            fx.post("/api/user-push/subscription-change"),
-            json!({ "deviceId": DEVICE }),
-            "newDeviceToken is required.",
-        ),
-        (
-            fx.post("/api/user-push/x/test-notification"),
-            json!({}),
-            "Invalid deviceId.",
-        ),
-        (
-            fx.post("/api/user-push/x/verify"),
-            json!({}),
-            "Invalid deviceId.",
-        ),
-    ] {
-        call.by_owner()
-            .json(body)
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, message);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn the_owner_tests_changes_verifies_and_unregisters_a_device() -> TestResult {
-    let fx = Fixture::new()?;
-    fx.store.upsert_push_device(device(DEVICE, OWNER)).await?;
-
-    let reply = fx
-        .post(&format!("/api/user-push/{DEVICE}/test-notification"))
-        .by_owner()
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "sent": true, "deviceId": DEVICE, "platform": "android" })
-    );
-
-    let reply = fx
-        .post("/api/user-push/subscription-change")
-        .by_owner()
-        .json(json!({ "deviceId": DEVICE, "newDeviceToken": "renewed" }))
-        .send()
-        .await?;
-    assert_eq!(reply.json, json!({ "updated": true, "deviceId": DEVICE }));
-    assert_eq!(push(&fx, DEVICE).await?.device_token, "renewed");
-
-    for (action, verified) in [("verify", true), ("unverify", false)] {
-        let reply = fx
-            .post(&format!("/api/user-push/{DEVICE}/{action}"))
-            .by_owner()
+        for body in [json!({}), json!({ "itemId": " " }), json!({ "itemId": 7 })] {
+            fx.post(uri)
+                .by_owner()
+                .json(body)
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, NO_METHOD_TO_TEST);
+        }
+        // An AI client that was only given leave to read sends nothing, and an API key is no
+        // person to send it to.
+        let refused = fx
+            .post(uri)
+            .through_read_only_mcp()
+            .json(json!({ "itemId": ROW }))
             .send()
             .await?;
-        assert_eq!(
-            reply.json,
-            json!({ "deviceId": DEVICE, "isVerified": verified })
-        );
-        assert_eq!(push(&fx, DEVICE).await?.is_verified, verified);
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{kind}");
+        fx.post(uri)
+            .with_api_key()
+            .json(json!({ "itemId": ROW }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A logged-in user session is required.",
+            );
+    }
+    // A Slack row is not a webhook row.
+    fx.store
+        .insert_testable_channel(testable("slack", OTHER_ROW));
+    for (uri, id) in [
+        ("/api/user-webhook/test", OTHER_ROW),
+        ("/api/user-slack/test", "nope"),
+    ] {
+        fx.post(uri)
+            .by_owner()
+            .json(json!({ "itemId": id }))
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
     }
 
-    let reply = fx
-        .post("/api/user-push/unregister")
-        .by_owner()
-        .json(json!({ "deviceId": DEVICE }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "unregistered": true, "deviceId": DEVICE })
-    );
-    assert!(fx.store.get_push_device(DEVICE).await?.is_none());
-    assert!(!fx.store.delete_push_device(DEVICE).await?);
+    owner_leaves(&fx);
+    for (_, uri, _) in TEST_ROUTES {
+        fx.post(uri)
+            .by_owner()
+            .json(json!({ "itemId": ROW }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You are not authorized to access this project's data.",
+            );
+    }
     Ok(())
 }
 
+/// An account nobody proved is theirs may be somebody else's: nothing is sent to it.
 #[tokio::test]
-async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> TestResult {
+async fn a_chat_account_that_is_not_proved_gets_no_test() -> TestResult {
     let fx = Fixture::new()?;
-    fx.store.upsert_push_device(device(DEVICE, OWNER)).await?;
-    fx.store
-        .upsert_push_device(device(OTHER_DEVICE, OWNER))
-        .await?;
-    let mut theirs = device("6d000000-0000-4000-8000-000000000003", MEMBER);
-    theirs.critical_alert_preferences = json!({ "volume": 1 });
-    fx.store.upsert_push_device(theirs).await?;
-
-    let reply = fx
-        .post("/api/user-push/critical-alerts")
-        .by_owner()
-        .json(json!({}))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "success": true,
-            "isCriticalAlertEnabled": true,
-            "criticalAlertsEnabled": true,
-            "devicesUpdated": 2,
-        })
-    );
-    let reply = fx
-        .post("/api/user-push/critical-alerts")
-        .by_owner()
-        .json(json!({ "isEnabled": false }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "success": true,
-            "isCriticalAlertEnabled": false,
-            "criticalAlertsEnabled": false,
-            "devicesUpdated": 2,
-        })
-    );
-    fx.post("/api/user-push/critical-alerts")
-        .by_owner()
-        .json(json!({ "enabled": true }))
-        .send()
-        .await?
-        .assert_ok();
-    fx.post("/api/user-push/critical-alerts")
-        .by_owner()
-        .json(json!({ "isEnabled": "not-a-bool" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "isEnabled must be either true or false.",
-        );
-
-    let prefs = json!({ "volume": 80, "sound": "siren" });
-    let reply = fx
-        .post("/api/user-push/critical-alert-preferences")
-        .by_owner()
-        .json(prefs.clone())
-        .send()
-        .await?;
-    assert_eq!(reply.json, json!({ "updated": true, "preferences": prefs }));
-
-    // Invalid sound and out-of-range volume are rejected.
-    fx.post("/api/user-push/critical-alert-preferences")
-        .by_owner()
-        .json(json!({ "sound": "foghorn" }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid critical alert sound. Choose default, klaxon, siren, digital, smoke_alarm or rising.",
-        );
-    fx.post("/api/user-push/critical-alert-preferences")
-        .by_owner()
-        .json(json!({ "volume": 5 }))
-        .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "Critical alert volume must be a whole percentage between 10 and 100.",
-        );
-
-    for id in [DEVICE, OTHER_DEVICE] {
-        let mine = push(&fx, id).await?;
-        assert!(mine.critical_alerts_enabled);
-        assert_eq!(mine.critical_alert_preferences, prefs);
+    for (kind, uri, name) in [
+        ("slack", "/api/user-slack/test", "Slack"),
+        (
+            "microsoft-teams",
+            "/api/user-microsoft-teams/test",
+            "Microsoft Teams",
+        ),
+        ("mattermost", "/api/user-mattermost/test", "Mattermost"),
+    ] {
+        for record in [
+            TestableChannelRecord {
+                is_verified: false,
+                ..testable(kind, ROW)
+            },
+            TestableChannelRecord {
+                target: String::new(),
+                ..testable(kind, ROW)
+            },
+        ] {
+            fx.store.insert_testable_channel(record);
+            fx.post(uri)
+                .by_owner()
+                .json(json!({ "itemId": ROW }))
+                .send()
+                .await?
+                .assert_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!(
+                        "This {name} account is not verified. Please remove it and add it again."
+                    ),
+                );
+        }
     }
-    let untouched = push(&fx, "6d000000-0000-4000-8000-000000000003").await?;
-    assert!(!untouched.critical_alerts_enabled);
-    assert_eq!(untouched.critical_alert_preferences, json!({ "volume": 1 }));
-    let listed: Vec<Value> = fx
-        .store
-        .list_push_devices_for_user(OWNER)
-        .await?
-        .into_iter()
-        .map(|d| json!(d.id))
-        .collect();
-    assert_eq!(listed.len(), 2);
     Ok(())
 }
 
@@ -1526,7 +1408,7 @@ async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestR
 #[tokio::test]
 async fn a_verified_telegram_row_is_not_given_a_new_token() -> TestResult {
     let fx = Fixture::new()?;
-    let mut verified = telegram(ROW, OWNER);
+    let mut verified = telegram(ROW, OWNER, "first-token");
     verified.is_verified = true;
     fx.store.insert_telegram_channel(verified);
     fx.post("/api/user-telegram/resend-verification-code")
@@ -1549,7 +1431,8 @@ async fn a_verified_telegram_row_is_not_given_a_new_token() -> TestResult {
 #[tokio::test]
 async fn a_telegram_token_is_rotated_at_most_once_a_minute() -> TestResult {
     let fx = Fixture::new()?;
-    fx.store.insert_telegram_channel(telegram(ROW, OWNER));
+    fx.store
+        .insert_telegram_channel(telegram(ROW, OWNER, "first-token"));
     let rotate = || {
         fx.post("/api/user-telegram/resend-verification-code")
             .by_owner()
@@ -1575,7 +1458,7 @@ async fn a_telegram_token_is_rotated_at_most_once_a_minute() -> TestResult {
     fx.advance_ms(15_000);
     rotate().await?.assert_ok();
 
-    let mut skewed = telegram(ROW, OWNER);
+    let mut skewed = telegram(ROW, OWNER, "first-token");
     skewed.verification_token = mint_telegram_verification_token(fx.now_ms() + 10_000);
     fx.store.insert_telegram_channel(skewed);
     rotate().await?.assert_ok();

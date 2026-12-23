@@ -4,7 +4,7 @@ use crate::state::{
     TelegramChannelRecord, TestableChannelRecord, UserTotpAuthenticator,
 };
 use crate::CoreDomainConfig;
-use crate::GlobalConfigStore;
+use crate::{ChannelStore, GlobalConfigStore};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -195,34 +195,18 @@ fn profile_language_email_csv_and_identifier_masking_helpers() {
         "Pager is turned off."
     );
 
-    // Push helpers
+    // What a request states about critical alerts: a boolean, or its word.
+    assert_eq!(stated_critical_alert_flag(Some(&json!(true))), Some(true));
+    assert_eq!(stated_critical_alert_flag(Some(&json!("true"))), Some(true));
     assert_eq!(
-        read_stated_critical_alert_flag(Some(&json!(true))),
-        Some(true)
-    );
-    assert_eq!(
-        read_stated_critical_alert_flag(Some(&json!("true"))),
-        Some(true)
-    );
-    assert_eq!(
-        read_stated_critical_alert_flag(Some(&json!("false"))),
+        stated_critical_alert_flag(Some(&json!("false"))),
         Some(false)
     );
-    assert_eq!(read_stated_critical_alert_flag(Some(&json!(1))), None);
-    assert!(is_mobile_push_device_type("ios"));
-    assert!(!is_mobile_push_device_type("web"));
-    assert_eq!(
-        read_push_project_id(&Map::from_iter([(
-            "projectId".to_string(),
-            json!({ "value": "p1" })
-        )])),
-        Some("p1".to_string())
-    );
-    assert!(!push_device_token_matches("", "tok"));
-    let tok_hash = hash_push_device_token("expo-token-1");
-    assert!(push_device_token_matches("expo-token-1", "expo-token-1"));
-    assert!(push_device_token_matches("expo-token-1", &tok_hash));
-    assert!(push_device_token_matches(&tok_hash, "expo-token-1"));
+    assert_eq!(stated_critical_alert_flag(Some(&json!(1))), None);
+    assert_eq!(stated_critical_alert_flag(None), None);
+    assert!(is_phone("ios"));
+    assert!(is_phone("unifiedpush"));
+    assert!(!is_phone("web"));
 
     // Backup code session refusal paths
     let api_props = InteractionProps {
@@ -338,6 +322,8 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
             project_id: pid.clone(),
             user_id: uid.clone(),
             target: "https://hook.test".to_string(),
+            is_verified: true,
+            secret: None,
         });
     }
     store
@@ -545,7 +531,13 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert!(rk["apiKey"].is_string());
-    let (st, _) = send_req(
+    store
+        .set_global_config(GlobalConfigState {
+            telegram_bot_username: Some("@OneUptimeTestBot".into()),
+            ..GlobalConfigState::default()
+        })
+        .await?;
+    let (st, link) = send_req(
         &app,
         Method::POST,
         "/user-telegram/verification-info",
@@ -555,7 +547,8 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_req(
+    assert_eq!(link["telegramBotUsername"], json!("OneUptimeTestBot"));
+    let (st, resent) = send_req(
         &app,
         Method::POST,
         "/user-telegram/resend-verification-code",
@@ -564,12 +557,21 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
         Some(json!({ "itemId": tg_id })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    for path in [
-        "/user-slack/test",
-        "/user-microsoft-teams/test",
-        "/user-mattermost/test",
-        "/user-webhook/test",
+    // The code the link opened with was made just now: another waits.
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{resent}");
+    for (path, sent) in [
+        (
+            "/user-slack/test",
+            "Test message sent. Check your Slack direct messages.",
+        ),
+        (
+            "/user-microsoft-teams/test",
+            "Test message sent. Check your Microsoft Teams chats.",
+        ),
+        (
+            "/user-mattermost/test",
+            "Test message sent. Check your Mattermost direct messages.",
+        ),
     ] {
         let (st, res) = send_req(
             &app,
@@ -581,173 +583,175 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "{path}");
-        assert_eq!(res["sent"], json!(true));
+        assert_eq!(res, json!({ "ok": true, "statusMessage": sent }));
     }
-
-    // Push device full lifecycle: register, dedup, renew, prefs, critical alerts, verify/unverify, test, subscription-change, unregister
-    let (st, reg) = send_req(
+    let (st, res) = send_req(
         &app,
         Method::POST,
-        "/user-push/register",
+        "/user-webhook/test",
         &tok_alice,
-        Some(&pid),
-        Some(json!({
-            "deviceToken": "expo-tok-1",
+        None,
+        Some(json!({ "itemId": slack_id })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res["ok"], json!(true));
+
+    // Push devices: registered, registered again, renewed once its token is gone, set, tested
+    // and unregistered.
+    let post = |uri: String, body: Value| {
+        let (app, session, project) = (app.clone(), tok_alice.clone(), pid.clone());
+        async move {
+            send_req(
+                &app,
+                Method::POST,
+                &uri,
+                &session,
+                Some(&project),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (st, first) = post(
+        "/user-push/register".to_string(),
+        json!({
+            "projectId": pid,
+            "deviceToken": "ExponentPushToken[first]",
             "deviceType": "ios",
             "deviceName": "iPhone",
             "isCriticalAlertEnabled": true,
             "criticalAlertSound": "siren",
             "criticalAlertVolume": 80
-        })),
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{first}");
+    let device = first["deviceId"].as_str().ok_or("deviceId")?.to_string();
+    assert_eq!(
+        first,
+        json!({
+            "success": true,
+            "deviceId": device,
+            "alreadyRegistered": false,
+            "isVerified": true,
+            "isCriticalAlertEnabled": true
+        })
+    );
+    let (st, again) = post(
+        "/user-push/register".to_string(),
+        json!({
+            "projectId": pid,
+            "deviceToken": "ExponentPushToken[first]",
+            "deviceType": "ios",
+            "isCriticalAlertEnabled": false
+        }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    let dev_id = reg["deviceId"].as_str().ok_or("deviceId")?.to_string();
-    // Duplicate register returns alreadyRegistered=true
-    let (st, dup) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/register",
-        &tok_alice,
-        Some(&pid),
-        Some(json!({ "deviceToken": "expo-tok-1", "deviceType": "ios", "isCriticalAlertEnabled": false })),
+    assert_eq!(again["alreadyRegistered"], json!(true));
+    assert_eq!(again["isCriticalAlertEnabled"], json!(false));
+    let (st, _) = post(format!("/user-push/{device}/unverify"), json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, renewed) = post(
+        "/user-push/register".to_string(),
+        json!({
+            "projectId": pid,
+            "deviceToken": "ExponentPushToken[second]",
+            "previousDeviceToken": "ExponentPushToken[first]",
+            "deviceType": "ios"
+        }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(dup["alreadyRegistered"], json!(true));
-    // Renew via previousDeviceToken
-    let (st, ren) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/register",
-        &tok_alice,
-        Some(&pid),
-        Some(json!({ "deviceToken": "expo-tok-2", "previousDeviceToken": "expo-tok-1", "deviceType": "ios" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(ren["deviceId"], json!(dev_id));
-    // Critical alerts toggle & preferences validation
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/critical-alerts",
-        &tok_alice,
-        None,
-        Some(json!({ "isEnabled": "bad" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, ca) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/critical-alerts",
-        &tok_alice,
-        None,
-        Some(json!({ "isEnabled": true, "deviceToken": "expo-tok-2" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(ca["devicesUpdated"], json!(1));
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/critical-alert-preferences",
-        &tok_alice,
-        None,
-        Some(json!({ "sound": "bogus" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/critical-alert-preferences",
-        &tok_alice,
-        None,
-        Some(json!({ "volume": 5 })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/critical-alert-preferences",
-        &tok_alice,
-        None,
-        Some(json!({ "sound": "klaxon", "volume": 75, "deviceId": dev_id })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    // Verify, unverify, test notification, subscription change, unregister
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        &format!("/user-push/{dev_id}/unverify"),
-        &tok_alice,
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        &format!("/user-push/{dev_id}/verify"),
-        &tok_alice,
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        &format!("/user-push/{dev_id}/test-notification"),
-        &tok_alice,
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/subscription-change",
-        &tok_alice,
-        None,
-        Some(json!({ "oldDeviceToken": "expo-tok-2", "newDeviceToken": "expo-tok-3" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/unregister",
-        &tok_alice,
-        None,
-        Some(json!({ "deviceToken": "expo-tok-3" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(renewed["deviceId"], json!(device));
+    assert_eq!(renewed["isVerified"], json!(true));
 
-    // Push disabled refuses register
+    let (st, _) = post(
+        "/user-push/critical-alerts".to_string(),
+        json!({ "deviceToken": "ExponentPushToken[second]", "isEnabled": "bad" }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, set) = post(
+        "/user-push/critical-alerts".to_string(),
+        json!({ "deviceToken": "ExponentPushToken[second]", "isEnabled": true }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        set,
+        json!({ "success": true, "isCriticalAlertEnabled": true, "devicesUpdated": 1 })
+    );
+    for refused in [
+        json!({ "sound": "bogus" }),
+        json!({ "volume": 5 }),
+        json!({}),
+    ] {
+        let mut body = refused.clone();
+        body["deviceToken"] = json!("ExponentPushToken[second]");
+        let (st, _) = post("/user-push/critical-alert-preferences".to_string(), body).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    let (st, set) = post(
+        "/user-push/critical-alert-preferences".to_string(),
+        json!({ "deviceToken": "ExponentPushToken[second]", "sound": "klaxon", "volume": 75 }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        set,
+        json!({
+            "success": true,
+            "criticalAlertSound": "klaxon",
+            "criticalAlertVolume": 75,
+            "devicesUpdated": 1
+        })
+    );
+    let (st, verified) = post(format!("/user-push/{device}/verify"), json!({})).await?;
+    assert_eq!((st, verified), (StatusCode::OK, json!({})));
+    let (st, tested) = post(format!("/user-push/{device}/test-notification"), json!({})).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        tested,
+        json!({
+            "success": true,
+            "message": "Test notification sent successfully",
+            "isCriticalAlert": true
+        })
+    );
+    let (st, gone) = post(
+        "/user-push/unregister".to_string(),
+        json!({ "deviceToken": "ExponentPushToken[second]" }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        gone,
+        json!({ "success": true, "message": "Device unregistered successfully" })
+    );
+    assert!(store.list_push_devices_for_user(&uid).await?.is_empty());
+
+    // While push is off for the whole server, nothing registers.
     store
         .set_global_config(GlobalConfigState {
             disable_push_notifications: true,
             ..GlobalConfigState::default()
         })
         .await?;
-    let (st, _) = send_req(
-        &app,
-        Method::POST,
-        "/user-push/register",
-        &tok_alice,
-        Some(&pid),
-        Some(json!({ "deviceToken": "tok" })),
+    let (st, refused) = post(
+        "/user-push/register".to_string(),
+        json!({
+            "projectId": pid,
+            "deviceToken": "ExponentPushToken[third]",
+            "deviceType": "ios"
+        }),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(refused
+        .to_string()
+        .contains("Push notifications are turned off on this server."));
 
     Ok(())
 }

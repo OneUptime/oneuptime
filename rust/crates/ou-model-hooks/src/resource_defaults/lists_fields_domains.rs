@@ -1,5 +1,15 @@
 //! Numbered-list order hooks, IncidentCustomFieldHooks, WorkspaceNotificationRuleHooks, and CustomDomainHooks.
 
+use super::status_page_reports::{
+    add_report_columns_to_create, add_report_columns_to_update,
+    check_sms_is_on_where_visitors_subscribe_by_it, write_report_columns_of_pages,
+    ReportColumnsOfPages,
+};
+use super::status_page_users::object_of;
+use super::workspace_rule_updates::{
+    check_updates_to_post, check_updates_written, keep_updates_left_out, needs_the_rules_written,
+    start_on_key_updates,
+};
 use super::*;
 
 // ============================================================================
@@ -309,16 +319,11 @@ impl ModelHooks for IncidentCustomFieldHooks {
 // WorkspaceNotificationRuleHooks
 // ============================================================================
 
-/// Default updates posted for new On-Call Duty Policy workspace notification rules
-/// (`NotificationRuleUpdates.withNewRuleUpdates`, #7971).
-pub(super) const DEFAULT_ON_CALL_UPDATES_TO_POST: [&str; 2] = ["OnCallNow", "NobodyOnCall"];
-
 /// `WorkspaceNotificationRule` hooks (`WorkspaceNotificationRuleService`):
-/// - On create: defaults `notificationRule.updatesToPost` to
-///   `["OnCallNow", "NobodyOnCall"]` for `"On-Call Duty Policy"` rules when the
-///   key is absent (preserving explicit `null` and explicit lists).
-/// - On update: preserves a single rule's stored `notificationRule.updatesToPost`
-///   when the updated `notificationRule` omits that key.
+/// - On create and on update: refuses a rule saved to post updates its kind of rule has none
+///   of, or to post them in a way it cannot (`super::workspace_rule_updates`).
+/// - On create: starts an on-call policy rule on the key updates when it is sent none.
+/// - On update: keeps what on-call policy rules post when the edit leaves it out.
 /// - A rule whose `notificationRule` is written again forgets what its channel
 ///   refused (`onUpdateSuccess`, #12939): `brokenSince` and `brokenReason` are
 ///   cleared, so the next post says how the channels it names now do.
@@ -379,21 +384,16 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if let Some(event_type) = extract_str(create_by.data.get("eventType")) {
-            assert_may_set_up_security_rules(&create_by.props, &event_type)?;
+        let event_type = extract_str(create_by.data.get("eventType"));
+        if let Some(event_type) = &event_type {
+            assert_may_set_up_security_rules(&create_by.props, event_type)?;
         }
-        let is_on_call_rule =
-            extract_str(create_by.data.get("eventType")).as_deref() == Some("On-Call Duty Policy");
-        if is_on_call_rule {
-            if let Some(Value::Object(rule_obj)) = create_by.data.get_mut("notificationRule") {
-                if !rule_obj.contains_key("updatesToPost") {
-                    rule_obj.insert(
-                        "updatesToPost".to_string(),
-                        json!(DEFAULT_ON_CALL_UPDATES_TO_POST),
-                    );
-                }
-            }
-        }
+        check_updates_to_post(
+            create_by.data.get("notificationRule"),
+            event_type.as_deref(),
+            extract_str(create_by.data.get("workspaceType")).as_deref(),
+        )?;
+        start_on_key_updates(&mut create_by.data);
         Ok(OnCreate::new(create_by))
     }
 
@@ -402,49 +402,30 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let omits_updates_to_post = update_by
-            .data
-            .get("notificationRule")
-            .and_then(Value::as_object)
-            .is_some_and(|rule| !rule.contains_key("updatesToPost"));
         // A rule that posts security data, as sent or as stored, is changed only by those who
         // may set one up (`assertMaySetUpSecurityRules`).
+        let is_root = update_by.props.is_root;
         let sent_security_type = extract_str(update_by.data.get("eventType"))
             .filter(|event_type| security_rule_refusal(event_type).is_some());
-        let reads_stored_type = !update_by.props.is_root && sent_security_type.is_none();
-
-        if omits_updates_to_post || reads_stored_type {
-            let mut select = Map::new();
-            select.insert("_id".to_string(), Value::Bool(true));
-            select.insert("eventType".to_string(), Value::Bool(true));
-            select.insert("notificationRule".to_string(), Value::Bool(true));
-            let matched = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
-            if reads_stored_type {
-                if let Some(event_type) = first_security_rule_type(&matched) {
-                    assert_may_set_up_security_rules(&update_by.props, &event_type)?;
-                }
-            }
-            if omits_updates_to_post && matched.len() == 1 {
-                if let Some(stored_updates) = matched[0]
-                    .get("notificationRule")
-                    .and_then(Value::as_object)
-                    .and_then(|obj| obj.get("updatesToPost"))
-                    .cloned()
-                {
-                    if let Some(Value::Object(rule_obj)) =
-                        update_by.data.get_mut("notificationRule")
-                    {
-                        rule_obj.insert("updatesToPost".to_string(), stored_updates);
-                    }
-                }
-            }
-        }
-        if let Some(event_type) = sent_security_type.filter(|_| !update_by.props.is_root) {
+        let reads_stored_type = !is_root && sent_security_type.is_none();
+        let rules = if reads_stored_type || needs_the_rules_written(&update_by.data) {
+            let select = ["_id", "eventType", "workspaceType", "notificationRule"];
+            ctx.service
+                .find_rows_and_hold_update_to_them(
+                    ctx.table,
+                    &mut update_by,
+                    &object_of(select.map(|column| (column, json!(true)))),
+                )
+                .await?
+        } else {
+            Vec::new()
+        };
+        let security_type = sent_security_type.or_else(|| first_security_rule_type(&rules));
+        if let Some(event_type) = security_type.filter(|_| !is_root) {
             assert_may_set_up_security_rules(&update_by.props, &event_type)?;
         }
+        check_updates_written(&update_by.data, &rules)?;
+        keep_updates_left_out(&mut update_by.data, &rules)?;
         Ok(OnUpdate::new(update_by))
     }
 
@@ -951,134 +932,6 @@ pub fn validate_status_page_write(data: &mut PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Internal `misc_data_props` key carrying server-computed `sendNextReportBy` from
-/// `StatusPageHooks::on_before_create` / `on_before_update` into `on_create_permitted` /
-/// `on_update_permitted` so plan/column update gates on `sendNextReportBy` are respected.
-pub(super) const STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY: &str = "__ou_status_page_send_next_report_by";
-
-pub(super) fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
-    let target_date = if days >= 0 {
-        dt.date_naive()
-            .checked_add_days(Days::new(days as u64))
-            .unwrap_or_else(|| dt.date_naive())
-    } else {
-        dt.date_naive()
-            .checked_sub_days(Days::new(days.unsigned_abs()))
-            .unwrap_or_else(|| dt.date_naive())
-    };
-    let naive = target_date.and_time(dt.time());
-    dt.timezone()
-        .from_local_datetime(&naive)
-        .earliest()
-        .or_else(|| {
-            let shifted = naive + ChronoDuration::hours(1);
-            dt.timezone().from_local_datetime(&shifted).earliest()
-        })
-        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(days)))
-}
-
-pub(super) fn days_in_month_for_report(year: i32, month: u32) -> u32 {
-    let next = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    };
-    let cur = NaiveDate::from_ymd_opt(year, month, 1);
-    match (cur, next) {
-        (Some(c), Some(n)) => u32::try_from((n - c).num_days()).unwrap_or(28),
-        _ => 28,
-    }
-}
-
-pub(super) fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
-    let total_months = (dt.year() * 12 + (dt.month0() as i32)).saturating_add(months);
-    let new_year = total_months.div_euclid(12);
-    let new_month0 = total_months.rem_euclid(12) as u32;
-    let max_day = days_in_month_for_report(new_year, new_month0 + 1);
-    let new_day = dt.day().min(max_day);
-    let naive = NaiveDate::from_ymd_opt(new_year, new_month0 + 1, new_day)
-        .unwrap_or_else(|| dt.date_naive())
-        .and_time(dt.time());
-    dt.timezone()
-        .from_local_datetime(&naive)
-        .earliest()
-        .or_else(|| {
-            let shifted = naive + ChronoDuration::hours(1);
-            dt.timezone().from_local_datetime(&shifted).earliest()
-        })
-        .unwrap_or_else(|| ou_tz::later(dt, ChronoDuration::try_days(i64::from(months) * 30)))
-}
-
-pub(super) fn parse_report_recurring_spec(interval_json: Option<&Value>) -> (&str, i64) {
-    let val_obj = interval_json.and_then(|v| v.get("value").or(Some(v)));
-    let interval_type = val_obj
-        .and_then(|v| v.get("intervalType"))
-        .and_then(Value::as_str)
-        .unwrap_or("Week");
-    let count = val_obj
-        .and_then(|v| v.get("intervalCount"))
-        .and_then(|c| c.get("value").or(Some(c)))
-        .and_then(Value::as_i64)
-        .unwrap_or(1)
-        .max(1);
-    (interval_type, count)
-}
-
-/// Computes the next calendar-aware, DST-preserving `StatusPage.sendNextReportBy`
-/// strictly after `now` in `tz_name` (matching `StatusPageService.ts` and
-/// `ou-workers::executors::status_page_subscribers::compute_initial_next_report_date`,
-/// `#14446`).
-pub fn compute_status_page_send_next_report_by(
-    report_start_date_time: Option<DateTime<Utc>>,
-    interval_json: Option<&Value>,
-    tz_name: Option<&str>,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let tz: Tz = tz_name
-        .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(ou_tz::UTC);
-    let (interval_type, count) = parse_report_recurring_spec(interval_json);
-
-    let anchor = report_start_date_time.unwrap_or(now).with_timezone(&tz);
-    let now_tz = now.with_timezone(&tz);
-    if anchor > now_tz {
-        return anchor.with_timezone(&Utc);
-    }
-
-    for step in 1..=2000i64 {
-        let candidate = match interval_type {
-            "Hour" | "Hours" => ou_tz::later(
-                anchor,
-                ChronoDuration::try_hours(count.saturating_mul(step)),
-            ),
-            "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
-            "Week" | "Weeks" => {
-                add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
-            }
-            "Month" | "Months" => add_months_tz_for_report(
-                anchor,
-                i32::try_from(count.saturating_mul(step)).unwrap_or(1),
-            ),
-            "Year" | "Years" => add_months_tz_for_report(
-                anchor,
-                i32::try_from(count.saturating_mul(step).saturating_mul(12)).unwrap_or(12),
-            ),
-            _ => add_calendar_days_tz(anchor, step.saturating_mul(7)),
-        };
-        if candidate > now_tz {
-            return candidate.with_timezone(&Utc);
-        }
-    }
-    add_calendar_days_tz(now_tz, 7).with_timezone(&Utc)
-}
-
-pub(super) fn read_report_interval_field(data: &PgRow) -> Option<Value> {
-    data.get("reportRecurringInterval")
-        .or_else(|| data.get("reportRecurringTime"))
-        .filter(|v| !v.is_null())
-        .cloned()
-}
-
 pub(super) fn stored_bool_value(value: Option<&Value>) -> Option<bool> {
     match value? {
         Value::Bool(b) => Some(*b),
@@ -1097,12 +950,13 @@ pub(super) fn stored_bool_value(value: Option<&Value>) -> Option<bool> {
 ///   `visualTheme`, `allowedSubscriberEmailDomains`), enforces billing unpaid & Free-plan
 ///   limits, defaults `downtimeMonitorStatuses` to every non-operational `MonitorStatus` of
 ///   the project so new status pages count outages accurately (`#14443`), fills default bar color,
-///   theme (`System`), visual theme (`Modern`), and subscriber footer text, computes
-///   `sendNextReportBy` when reporting is enabled, and checks picked
+///   theme (`System`), visual theme (`Modern`), and subscriber footer text, gives a page whose
+///   reports are on their schedule and the time of the first one, and checks picked
 ///   `miscDataProps.ownerUsers` / `ownerTeams`.
 /// - On update: validates write settings (`privateUserSessionLengthInHours`, `theme`,
-///   `visualTheme`, `allowedSubscriberEmailDomains`) and recomputes or clears `sendNextReportBy`
-///   when reporting settings change.
+///   `visualTheme`, `allowedSubscriberEmailDomains`), lets visitors subscribe by SMS only where
+///   the page's project sends SMS, and works out each page's next report, and the schedule it
+///   lacks, when its reports are switched on or rescheduled.
 /// - On create success: seeds recommended `StatusPageHistoryChartBarColorRule` rows when
 ///   `miscDataProps.addRecommendedBarColorRules == true` (all-or-none) and attaches picked owners.
 #[derive(Debug, Clone, Copy)]
@@ -1142,10 +996,6 @@ impl ModelHooks for StatusPageHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        // Only this hook says when the next report is due, a stage later: never the request.
-        create_by
-            .misc_data_props
-            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY);
         let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
             return Err(DbError::BadData(
                 "The status page has no project.".to_string(),
@@ -1319,55 +1169,9 @@ impl ModelHooks for StatusPageHooks {
             );
         }
 
-        // Normalize `reportRecurringTime` alias onto the real `reportRecurringInterval` column.
-        if let Some(alias_interval) = create_by.data.remove("reportRecurringTime") {
-            if !create_by.data.contains_key("reportRecurringInterval") {
-                create_by
-                    .data
-                    .insert("reportRecurringInterval".to_string(), alias_interval);
-            }
-        }
-
-        if stored_bool_value(create_by.data.get("isReportEnabled")) == Some(true)
-            && create_by
-                .data
-                .get("sendNextReportBy")
-                .is_none_or(Value::is_null)
-        {
-            let start = parse_timestamp(create_by.data.get("reportStartDateTime"));
-            let interval = read_report_interval_field(&create_by.data);
-            let tz = extract_str(create_by.data.get("reportTimezone"));
-            let next_report = compute_status_page_send_next_report_by(
-                start,
-                interval.as_ref(),
-                tz.as_deref(),
-                Utc::now(),
-            );
-            create_by.misc_data_props.insert(
-                STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(),
-                Value::String(next_report.to_rfc3339_opts(SecondsFormat::Millis, true)),
-            );
-        }
+        add_report_columns_to_create(&mut create_by.data)?;
 
         Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        if let Some(next_val) = on_create
-            .create_by
-            .misc_data_props
-            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY)
-        {
-            on_create
-                .create_by
-                .data
-                .insert("sendNextReportBy".to_string(), next_val);
-        }
-        Ok(())
     }
 
     async fn on_create_success(
@@ -1464,100 +1268,27 @@ impl ModelHooks for StatusPageHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        // Only this hook says when the next report is due, a stage later: never the request.
-        update_by
-            .misc_data_props
-            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY);
         validate_status_page_write(&mut update_by.data)?;
-
-        // Normalize `reportRecurringTime` alias onto `reportRecurringInterval`.
-        if let Some(alias_interval) = update_by.data.remove("reportRecurringTime") {
-            if !update_by.data.contains_key("reportRecurringInterval") {
-                update_by
-                    .data
-                    .insert("reportRecurringInterval".to_string(), alias_interval);
-            }
-        }
-
-        let report_schedule_touched = update_by.data.contains_key("isReportEnabled")
-            || update_by.data.contains_key("reportStartDateTime")
-            || update_by.data.contains_key("reportRecurringInterval")
-            || update_by.data.contains_key("reportTimezone");
-        let caller_wrote_send_next = update_by.data.contains_key("sendNextReportBy");
-
-        if report_schedule_touched && !caller_wrote_send_next {
-            let mut select = Map::new();
-            select.insert("_id".to_string(), Value::Bool(true));
-            select.insert("isReportEnabled".to_string(), Value::Bool(true));
-            select.insert("reportStartDateTime".to_string(), Value::Bool(true));
-            select.insert("reportRecurringInterval".to_string(), Value::Bool(true));
-            select.insert("reportTimezone".to_string(), Value::Bool(true));
-
-            let matched = ctx
-                .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await?;
-            let stored = matched.first();
-
-            let effective_enabled = if update_by.data.contains_key("isReportEnabled") {
-                stored_bool_value(update_by.data.get("isReportEnabled")).unwrap_or(false)
-            } else {
-                stored
-                    .and_then(|row| stored_bool_value(row.get("isReportEnabled")))
-                    .unwrap_or(false)
-            };
-
-            if !effective_enabled {
-                if update_by.data.contains_key("isReportEnabled") {
-                    update_by
-                        .misc_data_props
-                        .insert(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(), Value::Null);
+        check_sms_is_on_where_visitors_subscribe_by_it(ctx, &mut update_by).await?;
+        Ok(
+            match add_report_columns_to_update(ctx, &mut update_by).await? {
+                Some(of_pages) => {
+                    OnUpdate::with_carry_forward(update_by, CarryForward::new(of_pages))
                 }
-            } else {
-                let effective_start = if update_by.data.contains_key("reportStartDateTime") {
-                    parse_timestamp(update_by.data.get("reportStartDateTime"))
-                } else {
-                    stored.and_then(|row| parse_timestamp(row.get("reportStartDateTime")))
-                };
-                let effective_interval = if update_by.data.contains_key("reportRecurringInterval") {
-                    read_report_interval_field(&update_by.data)
-                } else {
-                    stored.and_then(read_report_interval_field)
-                };
-                let effective_tz = if update_by.data.contains_key("reportTimezone") {
-                    extract_str(update_by.data.get("reportTimezone"))
-                } else {
-                    stored.and_then(|row| extract_str(row.get("reportTimezone")))
-                };
-                let next_report = compute_status_page_send_next_report_by(
-                    effective_start,
-                    effective_interval.as_ref(),
-                    effective_tz.as_deref(),
-                    Utc::now(),
-                );
-                update_by.misc_data_props.insert(
-                    STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(),
-                    Value::String(next_report.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                );
-            }
-        }
-
-        Ok(OnUpdate::new(update_by))
+                None => OnUpdate::new(update_by),
+            },
+        )
     }
 
-    async fn on_update_permitted(
+    async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
-        update_by: &mut UpdateBy,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(next_val) = update_by
-            .misc_data_props
-            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY)
-        {
-            update_by
-                .data
-                .insert("sendNextReportBy".to_string(), next_val);
+        match on_update.carry_forward.take::<ReportColumnsOfPages>() {
+            Some(of_pages) => write_report_columns_of_pages(ctx, of_pages, updated_ids).await,
+            None => Ok(()),
         }
-        Ok(())
     }
 }

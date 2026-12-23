@@ -1,0 +1,413 @@
+//! What follows from who belongs to a project's teams (`TeamMemberService`): the public notes
+//! waiting for a step that names a team ask its members as they are now; what somebody may do is
+//! built again, or else dropped, before anything else is done about them; and nobody but the
+//! identity provider changes teams it manages, for as long as it can.
+
+use super::leaving_a_project_pg::Covering;
+use async_trait::async_trait;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{
+    CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete,
+    PermissionRefreshRelay, PermissionRefresher, PgHookRegistry, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_core::hooks::{
+    register_model_hooks_with_deps, CoreHookDeps, PublicNoteApproverReconciler,
+    PublicNoteApproverReconcilerRelay, SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE,
+    SCIM_PUSH_GROUPS_INVITE_MESSAGE, SEND_INVITATION_EMAIL_KEY,
+};
+use ou_schema_ir::PgTableDescriptor;
+use ou_testkit::or_skip;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Which Enterprise features work, for a server that says so.
+type Features = Option<Arc<dyn EnterpriseFeatures>>;
+
+/// The record service over this crate's hooks, wired with `deps`, and `more` hooks beside them.
+fn service(
+    pool: &PgPool,
+    deps: CoreHookDeps,
+    more: Vec<(&'static str, Arc<dyn ModelHooks>)>,
+) -> TestResult<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_deps(&mut hooks, deps)?;
+    for (table, own) in more {
+        hooks.register_additional(table, own)?;
+    }
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+fn memberships() -> TestResult<&'static PgTableDescriptor> {
+    Ok(find_table("TeamMember").ok_or("there is no TeamMember table")?)
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// A project, and a team of it.
+async fn project_and_team(pool: &PgPool) -> TestResult<(Uuid, Uuid)> {
+    let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("acme-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    add_team(pool, project, team).await?;
+    Ok((project, team))
+}
+
+async fn add_team(pool: &PgPool, project: Uuid, team: Uuid) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Responders', $3)"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(format!("team-{}", team.simple()))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn user(pool: &PgPool) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'Someone', $2, $3)"#,
+    )
+    .bind(id)
+    .bind(format!("{}@example.com", id.simple()))
+    .bind(format!("user-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Adds `user` to `team`, as OneUptime itself and with no email: their membership.
+async fn add(
+    service: &PgService,
+    (project, team): (Uuid, Uuid),
+    user: Uuid,
+    accepted: bool,
+) -> TestResult<Uuid> {
+    let mut create = CreateBy::new(
+        object(json!({
+            "projectId": project, "teamId": team, "userId": user,
+            "hasAcceptedInvitation": accepted,
+        })),
+        InteractionProps::root(),
+    );
+    create
+        .misc_data_props
+        .insert(SEND_INVITATION_EMAIL_KEY.to_string(), json!(false));
+    let created = service.create_with(memberships()?, create).await?.record;
+    let id = created["_id"].as_str().ok_or("no id")?;
+    Ok(Uuid::parse_str(id)?)
+}
+
+/// An owner of `project`, with a plan that has everything.
+pub(super) fn owner(user: Uuid, project: Uuid) -> InteractionProps {
+    let (user, project) = (user.to_string(), project.to_string());
+    let mut props = InteractionProps::for_user(&user, Some(&project));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![project.clone()],
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    props.user_tenant_access_permission.insert(
+        project,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// The projects it was told of, each time it was.
+#[derive(Default)]
+struct Approvers(Mutex<Vec<Vec<Uuid>>>);
+
+impl Approvers {
+    fn told_since(&self) -> Vec<Vec<Uuid>> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+#[async_trait]
+impl PublicNoteApproverReconciler for Approvers {
+    async fn after_team_members_changed(&self, project_ids: &[Uuid]) {
+        self.0.lock().push(project_ids.to_vec());
+    }
+}
+
+/// A step that names a team asks whoever is in it, so the notes waiting for one are followed up
+/// once somebody joins a team, leaves it, or is moved to another; each project once, however many
+/// memberships a write changes. An invitation lets nobody approve anything, so making or
+/// withdrawing one follows nothing up.
+#[tokio::test]
+async fn notes_waiting_for_a_team_are_followed_up_as_its_members_change() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let approvers = Arc::new(Approvers::default());
+    let relay = PublicNoteApproverReconcilerRelay::default();
+    assert!(relay.fill(approvers.clone()));
+    let service = service(
+        &pool,
+        CoreHookDeps {
+            public_note_approver_reconciler: relay,
+            ..CoreHookDeps::default()
+        },
+        Vec::new(),
+    )?;
+    let ours = project_and_team(&pool).await?;
+    let theirs = project_and_team(&pool).await?;
+    let second_team = Uuid::new_v4();
+    add_team(&pool, ours.0, second_team).await?;
+    let (ada, bo) = (user(&pool).await?, user(&pool).await?);
+    let update = |membership: Uuid, data: Value| {
+        UpdateBy::by_id(membership, object(data), InteractionProps::root())
+    };
+
+    let invited = add(&service, ours, ada, false).await?;
+    assert_eq!(approvers.told_since(), Vec::<Vec<Uuid>>::new());
+    service
+        .update_by(
+            memberships()?,
+            update(invited, json!({ "hasAcceptedInvitation": true })),
+        )
+        .await?;
+    assert_eq!(approvers.told_since(), [[ours.0]]);
+    service
+        .update_by(
+            memberships()?,
+            update(invited, json!({ "teamId": second_team })),
+        )
+        .await?;
+    assert_eq!(approvers.told_since(), [[ours.0]]);
+
+    let withdrawn = add(&service, theirs, ada, false).await?;
+    service
+        .delete_one_by_id(memberships()?, withdrawn, false, &InteractionProps::root())
+        .await?;
+    assert_eq!(approvers.told_since(), Vec::<Vec<Uuid>>::new());
+
+    for team in [ours, (ours.0, second_team), theirs] {
+        add(&service, team, bo, true).await?;
+        assert_eq!(approvers.told_since(), [[team.0]]);
+    }
+    let everywhere = object(json!({ "userId": bo }));
+    let deleted = service
+        .delete_by(
+            memberships()?,
+            DeleteBy::new(everywhere, InteractionProps::root()),
+        )
+        .await?;
+    assert_eq!(deleted, 3);
+    let mut projects = [ours.0, theirs.0];
+    projects.sort_unstable();
+    assert_eq!(approvers.told_since(), [projects]);
+    Ok(())
+}
+
+/// What was done about people, in order.
+type Done = Arc<Mutex<Vec<String>>>;
+
+/// Can build nobody's permissions again; it drops them when asked to.
+struct Failing(Done);
+
+#[async_trait]
+impl PermissionRefresher for Failing {
+    async fn refresh_all_permissions(&self, _user_id: &str) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn refresh_permissions_in_project(
+        &self,
+        _user_id: &str,
+        _project_id: &str,
+    ) -> Result<(), DbError> {
+        Err(DbError::Database("connection reset".to_string()))
+    }
+
+    async fn forget_permissions_in_projects(&self, members: &[(&str, &str)]) {
+        for (user, project) in members {
+            self.0.lock().push(format!("forget {user} in {project}"));
+        }
+    }
+}
+
+/// Says when rows of its table go.
+struct Goes(Done);
+
+#[async_trait]
+impl ModelHooks for Goes {
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.0.lock().push("clean up".to_string());
+        Ok(())
+    }
+}
+
+/// A delete can take several people out of a project at once, and what they may do there goes
+/// first, for each of them: before anything is cleaned up after the first. Permissions that cannot
+/// be built again are dropped, so nobody keeps what the membership let them do - their next request
+/// builds them from what they have left.
+#[tokio::test]
+async fn what_somebody_may_do_goes_first_and_is_dropped_when_it_cannot_be_built() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let done = Done::default();
+    let permissions = PermissionRefreshRelay::new();
+    assert!(permissions.relay_to(Arc::new(Failing(done.clone()))));
+    let service = service(
+        &pool,
+        CoreHookDeps {
+            permissions,
+            ..CoreHookDeps::default()
+        },
+        vec![("UserSMS", Arc::new(Goes(done.clone())))],
+    )?;
+    let (project, team) = project_and_team(&pool).await?;
+    let mut people = Vec::new();
+    for _ in 0..2 {
+        let person = user(&pool).await?;
+        add(&service, (project, team), person, true).await?;
+        sqlx::query(
+            r#"INSERT INTO "UserSMS" ("_id", "version", "projectId", "userId", "phone",
+                   "isVerified", "verificationCode")
+               VALUES ($1, 1, $2, $3, '+15550001111', true, '000000')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(person)
+        .execute(&pool)
+        .await?;
+        people.push(person);
+    }
+    done.lock().clear();
+
+    let everybody = object(json!({ "teamId": team }));
+    let deleted = service
+        .delete_by(
+            memberships()?,
+            DeleteBy::new(everybody, InteractionProps::root()),
+        )
+        .await?;
+    assert_eq!(deleted, 2);
+    people.sort_unstable();
+    let clean_up = || "clean up".to_string();
+    assert_eq!(
+        *done.lock(),
+        [
+            format!("forget {} in {project}", people[0]),
+            format!("forget {} in {project}", people[1]),
+            clean_up(),
+            clean_up(),
+        ]
+    );
+    Ok(())
+}
+
+/// While an identity provider pushes its groups to a project, nobody else adds people to its teams
+/// or takes them out. That holds only for as long as SCIM works: on the Community Edition, or with
+/// a license that no longer covers it, the provider can change the teams no more, and with the
+/// lock they would stay as they are for good. A license that could not be read answers as one that
+/// covers it does, and a server that does not say which features work keeps the lock.
+#[tokio::test]
+async fn push_groups_holds_a_projects_teams_only_while_scim_works() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cases: [(&str, Features, bool); 4] = [
+        (
+            "the Community Edition",
+            Some(Arc::new(CommunityEditionFeatures)),
+            false,
+        ),
+        (
+            "a license without SCIM",
+            Some(Arc::new(Covering("audit-logs"))),
+            false,
+        ),
+        (
+            "a license with SCIM",
+            Some(Arc::new(Covering("scim"))),
+            true,
+        ),
+        ("a server that does not say", None, true),
+    ];
+    for (server, enterprise_features, is_held) in cases {
+        let service = service(
+            &pool,
+            CoreHookDeps {
+                enterprise_features,
+                ..CoreHookDeps::default()
+            },
+            Vec::new(),
+        )?;
+        let (project, team) = project_and_team(&pool).await?;
+        let owner = owner(user(&pool).await?, project);
+        let member = add(&service, (project, team), user(&pool).await?, true).await?;
+        sqlx::query(
+            r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "name", "bearerToken",
+                   "enablePushGroups")
+               VALUES ($1, 1, $2, 'Identity provider', $3, true)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(Uuid::new_v4().to_string())
+        .execute(&pool)
+        .await?;
+
+        let invitee = user(&pool).await?;
+        let invited = service
+            .create(
+                memberships()?,
+                object(json!({ "projectId": project, "teamId": team, "userId": invitee })),
+                &owner,
+                Vec::new(),
+            )
+            .await
+            .map(|_| ());
+        let removed = service
+            .delete_one_by_id(memberships()?, member, false, &owner)
+            .await;
+        if is_held {
+            let refused = |why: &str| Err(DbError::BadData(why.to_string()));
+            assert_eq!(
+                invited,
+                refused(SCIM_PUSH_GROUPS_INVITE_MESSAGE),
+                "{server}"
+            );
+            assert_eq!(
+                removed,
+                refused(SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE).map(|()| 0),
+                "{server}"
+            );
+        } else {
+            assert_eq!(invited, Ok(()), "{server}");
+            assert_eq!(removed, Ok(1), "{server}");
+        }
+        // The identity provider itself, whose changes OneUptime makes, is never held.
+        add(&service, (project, team), user(&pool).await?, true).await?;
+    }
+    Ok(())
+}

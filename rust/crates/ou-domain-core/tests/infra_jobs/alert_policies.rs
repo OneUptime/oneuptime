@@ -1,20 +1,27 @@
 //! Network alert policies' monitors converged (`NetworkAlertPolicy:ReconcilePolicies`), as Node's
 //! `NetworkAlertPolicyEngineService` makes them: through the monitors' own create pipeline, from
 //! the policy's Network Device template, held to the project's plan - an unpaid subscription or a
-//! plan at its limit provisions nothing more and says so on the policy.
+//! plan at its limit provisions nothing more and says so on the policy. And a deleted policy's
+//! monitors go with it, before it does (`NetworkAlertPolicyService.onBeforeDelete`).
 
-use crate::support::{keyless, AnyError, TestResult};
+use crate::support::{keyless, signed_in, AnyError, TestResult};
+use async_trait::async_trait;
 use ou_billing::SubscriptionPlans;
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete,
+    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_core::infra_jobs::alert_policies::RECONCILE_POLICIES;
 use ou_domain_core::network_alert_policy_engine::{
     MonitorPlanCheck, PolicyEngine, PolicyRunContext, UNPAID_SUBSCRIPTION_MESSAGE,
 };
+use ou_domain_core::network_parity::register_network_hooks;
 use ou_model_hooks::ModelHookDeps;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobKind};
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Value};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -459,5 +466,265 @@ async fn a_plan_at_its_limit_or_unpaid_provisions_nothing_more_and_says_so() -> 
             ping.template
         ))
     );
+    Ok(())
+}
+
+/// What the monitors' own delete was asked for, seen from one of its hooks.
+#[derive(Default)]
+struct WatchedDeletes {
+    /// Each monitor it was asked to delete, and the policy the monitor still named then.
+    asked: Mutex<Vec<(String, Option<String>)>>,
+    deleted: Mutex<Vec<Uuid>>,
+    /// A monitor whose delete is refused.
+    refuses: Option<Uuid>,
+}
+
+const MONITOR_KEPT: &str = "This monitor is kept.";
+
+#[async_trait]
+impl ModelHooks for WatchedDeletes {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("networkAlertPolicyId".to_string(), Value::Bool(true)),
+        ]);
+        let monitors = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        for monitor in &monitors {
+            let id = monitor.get("_id").and_then(ou_db_pg::relation_id::read);
+            let policy = monitor
+                .get("networkAlertPolicyId")
+                .and_then(ou_db_pg::relation_id::read);
+            if self.refuses.map(|kept| kept.to_string()) == id {
+                return Err(DbError::BadData(MONITOR_KEPT.to_string()));
+            }
+            self.asked.lock().push((id.unwrap_or_default(), policy));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.deleted.lock().extend_from_slice(deleted_ids);
+        Ok(())
+    }
+}
+
+/// The records' service with the monitors' and the policies' hooks, `watched` among the monitors'.
+fn service_watching(pool: &PgPool, watched: &Arc<WatchedDeletes>) -> Result<PgService, AnyError> {
+    let mut hooks = PgHookRegistry::new();
+    ou_model_hooks::register_model_hooks(&mut hooks, &ModelHookDeps::new())?;
+    register_network_hooks(&mut hooks)?;
+    hooks.register_additional("Monitor", Arc::clone(watched) as Arc<dyn ModelHooks>)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// An owner of `project`, signed in.
+fn owner_of(project: Uuid) -> InteractionProps {
+    signed_in(Uuid::new_v4(), project, "ProjectOwner")
+}
+
+/// Which of `ids` are still rows of `table`, of any policy or none.
+async fn left(pool: &PgPool, table: &str, ids: &[Uuid]) -> Result<Vec<Uuid>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT "_id" FROM "{table}" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+           ORDER BY array_position($1, "_id")"#
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+}
+
+/// Somebody deletes a policy: every monitor it made goes with it, through the monitors' own
+/// delete and while each still names the policy, since the reference is cleared as the policy's
+/// row goes. No other monitor goes: not another policy's, not one made by hand, not those of a
+/// policy the caller may not delete, asked for in the same delete.
+#[tokio::test]
+async fn a_deleted_policys_monitors_go_before_it_through_their_own_delete() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let ours = fleet(&db, None, None).await?;
+    let theirs = fleet(&db, None, None).await?;
+    let mut conn = keyless(&db).await?;
+    let on_covered = insert_monitor(
+        &mut conn,
+        ours.project,
+        ours.covered,
+        ours.template,
+        Some(ours.policy),
+        ours.operational,
+    )
+    .await?;
+    let other_policy: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkAlertPolicy" ("projectId", "name", "scope", "version")
+           VALUES ($1, 'Warehouse devices', '{}', 1) RETURNING "_id""#,
+    )
+    .bind(ours.project)
+    .fetch_one(&mut conn)
+    .await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "networkAlertPolicyId" = $2 WHERE "_id" = $1"#)
+        .bind(ours.unowned_monitor)
+        .bind(other_policy)
+        .execute(&mut conn)
+        .await?;
+    let by_hand = insert_monitor(
+        &mut conn,
+        ours.project,
+        ours.gone,
+        Uuid::new_v4(),
+        None,
+        ours.operational,
+    )
+    .await?;
+
+    let watched = Arc::new(WatchedDeletes::default());
+    let service = service_watching(&pool, &watched)?;
+    let policies = find_table("NetworkAlertPolicy").ok_or("NetworkAlertPolicy")?;
+    let both = json!({
+        "_id": {"_type": "Includes", "value": [ours.policy.to_string(), theirs.policy.to_string()]}
+    });
+    let deleted = service
+        .delete_by(
+            policies,
+            DeleteBy::new(
+                both.as_object().cloned().ok_or("a query")?,
+                owner_of(ours.project),
+            ),
+        )
+        .await?;
+
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        left(
+            &pool,
+            "NetworkAlertPolicy",
+            &[ours.policy, other_policy, theirs.policy]
+        )
+        .await?,
+        [other_policy, theirs.policy]
+    );
+    assert_eq!(
+        left(
+            &pool,
+            "Monitor",
+            &[
+                ours.orphan_monitor,
+                on_covered,
+                ours.unowned_monitor,
+                by_hand,
+                theirs.orphan_monitor,
+            ]
+        )
+        .await?,
+        [ours.unowned_monitor, by_hand, theirs.orphan_monitor]
+    );
+    assert_eq!(
+        policy_monitors(&pool, theirs.policy).await?,
+        [(theirs.orphan_monitor, Some(theirs.gone))]
+    );
+
+    let mut went = [ours.orphan_monitor, on_covered];
+    went.sort();
+    let mut asked = watched.asked.lock().clone();
+    asked.sort();
+    assert_eq!(
+        asked,
+        went.map(|monitor| (monitor.to_string(), Some(ours.policy.to_string())))
+    );
+    let mut deleted = watched.deleted.lock().clone();
+    deleted.sort();
+    assert_eq!(deleted, went);
+    Ok(())
+}
+
+/// A monitor that cannot be deleted keeps its policy: the policy's delete is refused with the
+/// monitor's own reason, and its monitors still say whose they are.
+#[tokio::test]
+async fn a_policy_stays_while_a_monitor_of_it_cannot_be_deleted() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, None, None).await?;
+    let watched = Arc::new(WatchedDeletes {
+        refuses: Some(fleet.orphan_monitor),
+        ..WatchedDeletes::default()
+    });
+    let service = service_watching(&pool, &watched)?;
+    let policies = find_table("NetworkAlertPolicy").ok_or("NetworkAlertPolicy")?;
+
+    let refusal = service
+        .delete_by(
+            policies,
+            DeleteBy::by_id(fleet.policy, owner_of(fleet.project)),
+        )
+        .await;
+
+    assert!(
+        matches!(&refusal, Err(DbError::BadData(message)) if message == MONITOR_KEPT),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        left(&pool, "NetworkAlertPolicy", &[fleet.policy]).await?,
+        [fleet.policy]
+    );
+    assert_eq!(
+        policy_monitors(&pool, fleet.policy).await?,
+        [(fleet.orphan_monitor, Some(fleet.gone))]
+    );
+    Ok(())
+}
+
+/// A policy of a large network: its monitors are deleted a page at a time, to the last.
+#[tokio::test]
+async fn every_page_of_a_deleted_policys_monitors_goes() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, None, None).await?;
+    let mut conn = keyless(&db).await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("projectId", "name", "slug", "monitorType",
+             "networkAlertPolicyId", "currentMonitorStatusId", "version")
+           SELECT $1, 'switch ' || n, 'switch-' || gen_random_uuid(), 'Network Device', $2, $3, 1
+           FROM generate_series(1, 500) AS n"#,
+    )
+    .bind(fleet.project)
+    .bind(fleet.policy)
+    .bind(fleet.operational)
+    .execute(&mut conn)
+    .await?;
+    // With the policy's own monitor from before: one more than a page holds.
+    assert_eq!(policy_monitors(&pool, fleet.policy).await?.len(), 501);
+
+    let watched = Arc::new(WatchedDeletes::default());
+    let service = service_watching(&pool, &watched)?;
+    let policies = find_table("NetworkAlertPolicy").ok_or("NetworkAlertPolicy")?;
+    service
+        .delete_by(
+            policies,
+            DeleteBy::by_id(fleet.policy, InteractionProps::root()),
+        )
+        .await?;
+
+    assert_eq!(watched.deleted.lock().len(), 501);
+    let kept: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(fleet.project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(kept, [fleet.unowned_monitor]);
     Ok(())
 }

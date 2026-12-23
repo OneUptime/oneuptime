@@ -12,23 +12,21 @@
 //! null in Node's tables: a row with no live code holds a digest no code
 //! makes (`ChannelVerification.getClearedCodeFields`), and has no expiry. So
 //! a digest is read only from a row whose code has an expiry, and a record
-//! with none is written with a fresh unusable digest. A webhook's address is
-//! encrypted at rest, as Node encrypts it, and read with the store's
-//! encryption secret. A push device's critical alert preferences are its
-//! `criticalAlertSound` and `criticalAlertVolume` (`sound` and `volume`).
+//! with none is written with a fresh unusable digest. A webhook's address and
+//! the secret its requests are signed with are encrypted at rest, as Node
+//! encrypts them, and read with the store's encryption secret.
 //!
 //! Kept in none of them, so read as nothing and never written: why a code
-//! last failed to go out (Node tells whoever asked, and keeps nothing), and
-//! any other critical alert preference.
+//! last failed to go out (Node tells whoever asked, and keeps nothing).
 
 use super::{
-    failed, flag, id_of, ms_of, nonempty, optional_id, required_id, text, unsigned, uuid_text,
-    PgCoreStore, SYSTEM_ACTOR,
+    failed, flag, id_of, ms_of, optional_id, required_id, text, unsigned, uuid_text, PgCoreStore,
+    SYSTEM_ACTOR,
 };
 use crate::state::{
     ChannelStore, CustomNotificationChannelRecord, FailedAttemptIncrement,
-    NotificationChannelRecord, NotificationDeletionImpact, PushDeviceRecord, TelegramChannelRecord,
-    TestableChannelRecord, VerificationChannelKind,
+    NotificationChannelRecord, NotificationDeletionImpact, PushDeviceChange, PushDeviceRecord,
+    TelegramChannelRecord, TestableChannelRecord, VerificationChannelKind,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -37,7 +35,7 @@ use ou_notifications::user_notification_rule_defaults::{
     VerifiedNotificationMethod,
 };
 use rand::RngCore;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashSet;
@@ -52,14 +50,6 @@ const VERIFIABLE_KINDS: [VerificationChannelKind; 5] = [
     VerificationChannelKind::WhatsApp,
     VerificationChannelKind::IncomingCallNumber,
 ];
-
-/// The sound a push device's critical alerts play until its person picks
-/// another (Node's `CriticalAlertSound.Default`).
-const DEFAULT_CRITICAL_ALERT_SOUND: &str = "default";
-
-/// How loud a push device's critical alerts are until its person says, in
-/// percent (Node's `DEFAULT_CRITICAL_ALERT_VOLUME_PERCENT`).
-const DEFAULT_CRITICAL_ALERT_VOLUME: i32 = 100;
 
 /// Where one kind of verifiable channel is kept.
 struct Verifiable {
@@ -201,44 +191,53 @@ fn count_failed_guess(kind: VerificationChannelKind) -> String {
     )
 }
 
-/// A Telegram row written as given, and nothing when nothing changed.
-const UPSERT_TELEGRAM: &str = r#"
-    INSERT INTO "UserTelegram" AS t ("_id", "projectId", "userId", "telegramChatId",
-      "verificationCode", "isVerified", "createdByActorType", "version", "createdAt",
-      "updatedAt")
-    VALUES ($1, $2, $3, $4, $5, $6, $7, 1, now(), now())
-    ON CONFLICT ("_id") DO UPDATE SET "telegramChatId" = EXCLUDED."telegramChatId",
-      "verificationCode" = EXCLUDED."verificationCode", "isVerified" = EXCLUDED."isVerified",
-      "version" = t."version" + 1, "updatedAt" = now()
-    WHERE (t."telegramChatId", t."verificationCode", t."isVerified")
-      IS DISTINCT FROM (EXCLUDED."telegramChatId", EXCLUDED."verificationCode",
-      EXCLUDED."isVerified")"#;
+/// A Telegram row's new token in place of the one it has. The bot links a chat with the same
+/// condition the other way round, so a chat is never linked with a token that was replaced, and
+/// a token is never replaced on a row whose chat was linked.
+const REPLACE_TELEGRAM_TOKEN: &str = r#"
+    UPDATE "UserTelegram" SET "verificationCode" = $3, "version" = "version" + 1,
+      "updatedAt" = now()
+    WHERE "_id" = $1 AND "deletedAt" IS NULL AND "isVerified" = false
+      AND "verificationCode" = $2"#;
 
 /// A push device's columns.
 const PUSH_COLUMNS: &str = r#"SELECT "_id", "projectId", "userId", "deviceToken", "deviceType",
-    "isVerified", "isCriticalAlertEnabled", "criticalAlertSound", "criticalAlertVolume"
+    "deviceName", "isVerified", "isCriticalAlertEnabled", "criticalAlertSound",
+    "criticalAlertVolume"
     FROM "UserPush" WHERE "deletedAt" IS NULL AND "#;
 
-/// A push device written as given, a preference it does not state left as
-/// it is (or Node's default, for a new one), and nothing when nothing
-/// changed.
+/// A push device written as given, and nothing when nothing changed.
 const UPSERT_PUSH: &str = r#"
     INSERT INTO "UserPush" AS p ("_id", "projectId", "userId", "deviceToken", "deviceType",
-      "isVerified", "isCriticalAlertEnabled", "criticalAlertSound", "criticalAlertVolume",
-      "createdByActorType", "version", "createdAt", "updatedAt")
-    VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, $10), COALESCE($9, $11), $12, 1, now(),
-      now())
+      "deviceName", "isVerified", "isCriticalAlertEnabled", "criticalAlertSound",
+      "criticalAlertVolume", "createdByActorType", "version", "createdAt", "updatedAt")
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, now(), now())
     ON CONFLICT ("_id") DO UPDATE SET "deviceToken" = EXCLUDED."deviceToken",
-      "deviceType" = EXCLUDED."deviceType", "isVerified" = EXCLUDED."isVerified",
+      "deviceType" = EXCLUDED."deviceType", "deviceName" = EXCLUDED."deviceName",
+      "isVerified" = EXCLUDED."isVerified",
       "isCriticalAlertEnabled" = EXCLUDED."isCriticalAlertEnabled",
-      "criticalAlertSound" = COALESCE($8, p."criticalAlertSound"),
-      "criticalAlertVolume" = COALESCE($9, p."criticalAlertVolume"),
+      "criticalAlertSound" = EXCLUDED."criticalAlertSound",
+      "criticalAlertVolume" = EXCLUDED."criticalAlertVolume",
       "version" = p."version" + 1, "updatedAt" = now()
-    WHERE (p."deviceToken", p."deviceType", p."isVerified", p."isCriticalAlertEnabled",
-      p."criticalAlertSound", p."criticalAlertVolume")
-      IS DISTINCT FROM (EXCLUDED."deviceToken", EXCLUDED."deviceType", EXCLUDED."isVerified",
-      EXCLUDED."isCriticalAlertEnabled", COALESCE($8, p."criticalAlertSound"),
-      COALESCE($9, p."criticalAlertVolume"))"#;
+    WHERE (p."deviceToken", p."deviceType", p."deviceName", p."isVerified",
+      p."isCriticalAlertEnabled", p."criticalAlertSound", p."criticalAlertVolume")
+      IS DISTINCT FROM (EXCLUDED."deviceToken", EXCLUDED."deviceType",
+      EXCLUDED."deviceName", EXCLUDED."isVerified", EXCLUDED."isCriticalAlertEnabled",
+      EXCLUDED."criticalAlertSound", EXCLUDED."criticalAlertVolume")"#;
+
+/// A change of a push device (`PushDeviceChange`), written only while the device is still as
+/// the change asks. `updatedAt` is written with it whatever it changes: it says when the device
+/// was last heard from.
+const CHANGE_PUSH: &str = r#"
+    UPDATE "UserPush" SET "deviceToken" = COALESCE($2, "deviceToken"),
+      "deviceType" = COALESCE($3, "deviceType"), "deviceName" = COALESCE($4, "deviceName"),
+      "isVerified" = COALESCE($5, "isVerified"),
+      "isCriticalAlertEnabled" = COALESCE($6, "isCriticalAlertEnabled"),
+      "criticalAlertSound" = COALESCE($7, "criticalAlertSound"),
+      "criticalAlertVolume" = COALESCE($8, "criticalAlertVolume"),
+      "version" = "version" + 1, "updatedAt" = now()
+    WHERE "_id" = $1 AND "deletedAt" IS NULL AND ($9::text IS NULL OR "deviceToken" = $9)
+      AND ($10::boolean IS NULL OR "isVerified" = $10)"#;
 
 /// A digest no code makes, for a row with no live code
 /// (`VerificationCode.generateUnusableHash`).
@@ -291,41 +290,18 @@ fn telegram_of(row: &PgRow) -> Result<TelegramChannelRecord, sqlx::Error> {
 }
 
 fn push_of(row: &PgRow) -> Result<PushDeviceRecord, sqlx::Error> {
-    // Both columns are NOT NULL, with Node's defaults.
-    let sound = row.try_get::<String, _>("criticalAlertSound")?;
-    let volume = row.try_get::<i32, _>("criticalAlertVolume")?;
     Ok(PushDeviceRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
         user_id: uuid_text(row, "userId")?.unwrap_or_default(),
         device_token: text(row, "deviceToken")?,
         platform: text(row, "deviceType")?,
+        device_name: row.try_get("deviceName")?,
         is_verified: flag(row, "isVerified")?,
         critical_alerts_enabled: flag(row, "isCriticalAlertEnabled")?,
-        critical_alert_preferences: json!({ "sound": sound, "volume": volume }),
+        critical_alert_sound: row.try_get("criticalAlertSound")?,
+        critical_alert_volume: row.try_get("criticalAlertVolume")?,
     })
-}
-
-/// The sound a device's preferences name, as Node keeps one (`CriticalAlertSound`).
-fn preferred_sound(preferences: &Value) -> Option<String> {
-    preferences
-        .get("sound")
-        .or_else(|| preferences.get("criticalAlertSound"))
-        .and_then(Value::as_str)
-        .and_then(nonempty)
-        .filter(|s| ou_notifications::push_support::is_valid_critical_alert_sound(s))
-        .map(str::to_string)
-}
-
-/// The volume a device's preferences name, when Node's column can hold it:
-/// a whole percent from 10 to 100 (`CRITICAL_ALERT_VOLUME_MIN_PERCENT..=MAX`).
-fn preferred_volume(preferences: &Value) -> Option<i32> {
-    preferences
-        .get("volume")
-        .or_else(|| preferences.get("criticalAlertVolume"))
-        .and_then(Value::as_i64)
-        .filter(|volume| (10..=100).contains(volume))
-        .and_then(|volume| i32::try_from(volume).ok())
 }
 
 /// Extracts digits from a phone string for Node's `Phone.isSameNumber`.
@@ -348,20 +324,28 @@ const fn verified_method_for_kind(
     }
 }
 
-/// The table and column a workspace or webhook channel's test message goes
-/// to.
+/// The table of a workspace or webhook channel, and what is read of a row for a test: where the
+/// message goes, whether the account is proved to be the person's, and the secret a request is
+/// signed with. A chat tool sends to an account's id. Its name is what people read, and would
+/// reach nobody, or whoever took it since.
 const fn testable(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind.as_bytes() {
-        b"slack" => ("UserSlack", r#"COALESCE("slackUserId", "slackUserName")"#),
+        b"slack" => (
+            "UserSlack",
+            r#""slackUserId" AS "target", "isVerified", NULL::text AS "secret""#,
+        ),
         b"microsoft-teams" => (
             "UserMicrosoftTeams",
-            r#"COALESCE("microsoftTeamsUserId", "microsoftTeamsUserName")"#,
+            r#""microsoftTeamsUserId" AS "target", "isVerified", NULL::text AS "secret""#,
         ),
         b"mattermost" => (
             "UserMattermost",
-            r#"COALESCE("mattermostUserId", "mattermostUserName")"#,
+            r#""mattermostUserId" AS "target", "isVerified", NULL::text AS "secret""#,
         ),
-        b"webhook" => ("UserWebhook", r#""webhookUrl""#),
+        b"webhook" => (
+            "UserWebhook",
+            r#""webhookUrl" AS "target", true AS "isVerified", "secret""#,
+        ),
         _ => return None,
     })
 }
@@ -521,22 +505,23 @@ impl ChannelStore for PgCoreStore {
         row.as_ref().map(telegram_of).transpose().map_err(failed)
     }
 
-    async fn upsert_telegram_channel(
+    async fn replace_telegram_verification_token(
         &self,
-        record: TelegramChannelRecord,
-    ) -> Result<(), DomainError> {
-        sqlx::query(UPSERT_TELEGRAM)
-            .bind(required_id(&record.id)?)
-            .bind(required_id(&record.project_id)?)
-            .bind(optional_id(Some(&record.user_id))?)
-            .bind(nonempty(&record.chat_id))
-            .bind(&record.verification_token)
-            .bind(record.is_verified)
-            .bind(SYSTEM_ACTOR)
+        id: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<bool, DomainError> {
+        let Some(id) = id_of(id) else {
+            return Ok(false);
+        };
+        let done = sqlx::query(REPLACE_TELEGRAM_TOKEN)
+            .bind(id)
+            .bind(current)
+            .bind(new)
             .execute(self.pool())
             .await
             .map_err(failed)?;
-        Ok(())
+        Ok(done.rows_affected() > 0)
     }
 
     async fn get_testable_channel(
@@ -545,11 +530,11 @@ impl ChannelStore for PgCoreStore {
         id: &str,
     ) -> Result<Option<TestableChannelRecord>, DomainError> {
         let kind = kind.trim().to_ascii_lowercase();
-        let (Some((table, target)), Some(id)) = (testable(&kind), id_of(id)) else {
+        let (Some((table, columns)), Some(id)) = (testable(&kind), id_of(id)) else {
             return Ok(None);
         };
         let statement = format!(
-            r#"SELECT "_id", "projectId", "userId", {target} AS "target" FROM "{table}"
+            r#"SELECT "_id", "projectId", "userId", {columns} FROM "{table}"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
@@ -572,6 +557,11 @@ impl ChannelStore for PgCoreStore {
                 } else {
                     target
                 },
+                is_verified: flag(&row, "isVerified")?,
+                secret: row
+                    .try_get::<Option<String>, _>("secret")?
+                    .map(|secret| self.read_stored(&secret))
+                    .filter(|secret| !secret.is_empty()),
             })
         };
         read().map(Some).map_err(failed)
@@ -616,17 +606,41 @@ impl ChannelStore for PgCoreStore {
             .bind(optional_id(Some(&device.user_id))?)
             .bind(&device.device_token)
             .bind(&device.platform)
+            .bind(&device.device_name)
             .bind(device.is_verified)
             .bind(device.critical_alerts_enabled)
-            .bind(preferred_sound(&device.critical_alert_preferences))
-            .bind(preferred_volume(&device.critical_alert_preferences))
-            .bind(DEFAULT_CRITICAL_ALERT_SOUND)
-            .bind(DEFAULT_CRITICAL_ALERT_VOLUME)
+            .bind(&device.critical_alert_sound)
+            .bind(device.critical_alert_volume)
             .bind(SYSTEM_ACTOR)
             .execute(self.pool())
             .await
             .map_err(failed)?;
         Ok(())
+    }
+
+    async fn change_push_device(
+        &self,
+        id: &str,
+        change: PushDeviceChange,
+    ) -> Result<bool, DomainError> {
+        let Some(id) = id_of(id) else {
+            return Ok(false);
+        };
+        let done = sqlx::query(CHANGE_PUSH)
+            .bind(id)
+            .bind(change.device_token)
+            .bind(change.platform)
+            .bind(change.device_name)
+            .bind(change.is_verified)
+            .bind(change.critical_alerts_enabled)
+            .bind(change.critical_alert_sound)
+            .bind(change.critical_alert_volume)
+            .bind(change.only_with_token)
+            .bind(change.only_while_verified)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
     }
 
     async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError> {
@@ -957,16 +971,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_whole_percent_is_kept_as_a_volume() {
-        assert_eq!(preferred_volume(&json!({ "volume": 40 })), Some(40));
-        assert_eq!(preferred_volume(&json!({ "volume": 0.8 })), None);
-        assert_eq!(preferred_volume(&json!({ "volume": 101 })), None);
-        assert_eq!(preferred_volume(&json!({})), None);
-        assert_eq!(
-            preferred_sound(&json!({ "sound": "siren" })).as_deref(),
-            Some("siren")
-        );
-        assert_eq!(preferred_sound(&json!({ "sound": "" })), None);
+    fn a_kind_no_test_is_sent_through_has_no_table() {
         assert!(testable("sms").is_none());
         assert_eq!(unusable_digest().len(), 64);
     }

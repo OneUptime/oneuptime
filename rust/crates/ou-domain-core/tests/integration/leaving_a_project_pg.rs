@@ -13,9 +13,10 @@ use http_body_util::BodyExt;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{PgAuthResolver, PgAuthSettings, HEADER_PROJECT_ID};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
-    CarryForward, DbError, DeleteBy, HookContext, ModelHooks, OnDelete, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    CarryForward, DbError, DeleteBy, HookContext, ModelHooks, OnDelete, PermissionRefreshRelay,
+    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_core::hooks::TeamMemberHooks;
 use ou_domain_core::projects::REMOVE_FROM_SOME_TEAMS_ONLY_MESSAGE;
@@ -32,25 +33,59 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const SECRET: &str = concat!("leaving-", "a-project-", "pg-secret");
+pub(super) const SECRET: &str = concat!("leaving-", "a-project-", "pg-secret");
 
 /// A project, the routes that take people out of it, and who asks them.
-struct Scene {
+pub(super) struct Scene {
     app: Router,
-    pool: PgPool,
-    project: Uuid,
+    pub(super) pool: PgPool,
+    pub(super) project: Uuid,
 }
 
 /// Somebody signed in: their account, and their session's bearer token.
-struct Person {
-    id: Uuid,
+pub(super) struct Person {
+    pub(super) id: Uuid,
     bearer: String,
+}
+
+/// An Enterprise server whose license covers this one feature.
+#[derive(Debug)]
+pub(super) struct Covering(pub(super) &'static str);
+
+impl EnterpriseFeatures for Covering {
+    fn is_enterprise_edition(&self) -> bool {
+        true
+    }
+
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == self.0
+    }
+}
+
+/// What a scene's server runs with beside its database: nothing on the Community Edition.
+#[derive(Default)]
+pub(super) struct Server {
+    pub(super) features: Option<Arc<dyn EnterpriseFeatures>>,
+    /// What it writes its records through, and the relay their hooks build permissions with.
+    pub(super) records: Option<(Arc<PgService>, PermissionRefreshRelay)>,
 }
 
 impl Scene {
     async fn start(pool: PgPool) -> TestResult<Self> {
+        Self::start_on(pool, Server::default()).await
+    }
+
+    async fn start_with_scim_active(pool: PgPool) -> TestResult<Self> {
+        let server = Server {
+            features: Some(Arc::new(Covering("scim"))),
+            ..Server::default()
+        };
+        Self::start_on(pool, server).await
+    }
+
+    pub(super) async fn start_on(pool: PgPool, server: Server) -> TestResult<Self> {
         let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(10_000));
         let resolver = Arc::new(
             PgAuthResolver::with_signing_key(
@@ -61,7 +96,7 @@ impl Scene {
                     billing_enabled: false,
                     subscription_plans: Vec::new(),
                     mcp_oauth_enabled: false,
-                    enterprise_edition: false,
+                    enterprise_edition: server.features.is_some(),
                 },
                 SECRET.to_string(),
             )
@@ -72,7 +107,14 @@ impl Scene {
             encryption_secret: SECRET.to_string(),
             ..CoreDomainConfig::default()
         };
-        let state = CoreDomainState::with_in_memory_providers(config, resolver.clone(), store);
+        let mut state = CoreDomainState::with_in_memory_providers(config, resolver.clone(), store);
+        if let Some(features) = server.features {
+            state.enterprise_features = features;
+        }
+        if let Some((records, permissions)) = server.records {
+            state.records = Some(records);
+            state.permissions = permissions;
+        }
         // As the app fills it: the resolver that keeps people's permissions builds them again.
         assert!(state.permissions.relay_to(resolver));
         let scene = Self {
@@ -91,7 +133,7 @@ impl Scene {
     }
 
     /// A team of the project that gives its members `permission`.
-    async fn team(&self, permission: &str) -> TestResult<Uuid> {
+    pub(super) async fn team(&self, permission: &str) -> TestResult<Uuid> {
         self.team_with(permission, false).await
     }
 
@@ -128,7 +170,7 @@ impl Scene {
     }
 
     /// Somebody signed in, a member of `teams`: each membership's id, in order.
-    async fn person(
+    pub(super) async fn person(
         &self,
         is_master_admin: bool,
         teams: &[Uuid],
@@ -220,7 +262,7 @@ impl Scene {
     }
 
     /// Asks `uri` as `person`, in the project: the status and the body.
-    async fn ask(
+    pub(super) async fn ask(
         &self,
         person: &Person,
         method: Method,
@@ -356,11 +398,11 @@ async fn somebody_taken_out_of_a_project_may_do_nothing_there_from_their_next_re
 /// something from the person, while another team keeps them in the project, lifts that block, so
 /// it needs the permission the block takes away (`assertRemoverMayLiftBlocks`); leaving a team
 /// that blocks nothing does not. While SCIM Push Groups manages the project's teams nobody leaves
-/// one by hand. What is refused removes nothing.
+/// one by hand, for as long as SCIM works. What is refused removes nothing.
 #[tokio::test]
 async fn leaving_a_team_lifts_no_block_and_leaves_no_identity_providers_team() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let scene = Scene::start(pool).await?;
+    let scene = Scene::start_with_scim_active(pool).await?;
     let members = scene.team("ProjectMember").await?;
     let kept_from_billing = scene.blocking_team("ManageProjectBilling").await?;
     let (person, memberships) = scene.person(false, &[members, kept_from_billing]).await?;
@@ -407,6 +449,25 @@ async fn leaving_a_team_lifts_no_block_and_leaves_no_identity_providers_team() -
         )
     );
     assert_eq!(scene.memberships_of(&someone).await?, 1);
+
+    // Where SCIM does not work, no identity provider can take anybody out of a team any more: the
+    // same setting, kept from a time it did, holds nobody.
+    let ce_scene = Scene::start(scene.pool.clone()).await?;
+    let ce_viewers = ce_scene.team("Viewer").await?;
+    let (ce_member, ce_theirs) = ce_scene.person(false, &[ce_viewers]).await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" ("_id", "version", "projectId", "name", "bearerToken", "enablePushGroups")
+           VALUES ($1, 1, $2, 'Stale SCIM', 'scim-bearer-token', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(ce_scene.project)
+    .execute(&ce_scene.pool)
+    .await?;
+    let (ce_status, ce_body) = ce_scene
+        .ask(&ce_member, Method::POST, &leave(ce_theirs[0]), None)
+        .await?;
+    assert_eq!(ce_status, StatusCode::OK, "{ce_body}");
+    assert_eq!(ce_scene.memberships_of(&ce_member).await?, 0);
     Ok(())
 }
 
@@ -422,7 +483,7 @@ async fn leaving_a_team_lifts_no_block_and_leaves_no_identity_providers_team() -
 async fn admin_remove_from_project_succeeds_with_cookie_and_enforces_owner_and_scim_guards(
 ) -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let scene = Scene::start(pool).await?;
+    let scene = Scene::start_with_scim_active(pool).await?;
 
     // Require SSO on the project: a master admin acting from Admin Dashboard is not a member of
     // this project and holds no project SSO token, yet must still be able to remove users (#14498).

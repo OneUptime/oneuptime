@@ -10,6 +10,7 @@
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::Router;
+use chrono::{DateTime, TimeDelta, Utc};
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
@@ -258,6 +259,18 @@ impl World {
         .await?)
     }
 
+    /// Someone's address, the one that waits for its link, and when that link stops working.
+    async fn addresses(
+        &self,
+        user: &str,
+    ) -> TestResult<(String, Option<String>, Option<DateTime<Utc>>)> {
+        let addresses = sqlx::query_as(
+            r#"SELECT "email", "newUnverifiedTemporaryEmail", "newUnverifiedTemporaryEmailExpires"
+               FROM "User" WHERE "_id" = $1::uuid"#,
+        );
+        Ok(addresses.bind(user).fetch_one(&self.pool).await?)
+    }
+
     /// Why each session of `user` ended, the live ones as none.
     async fn ends(&self, user: &str) -> TestResult<Vec<Option<String>>> {
         Ok(sqlx::query_scalar(
@@ -329,15 +342,45 @@ async fn a_new_address_waits_for_a_confirmation_but_a_saved_profile_does_not(
     world.confirms(&person).await?;
     let changed = world.change(&person, &person.id, new_address).await?;
     assert_eq!(changed.status, StatusCode::OK, "{changed:?}");
-    // It waits for its link, and the account keeps its address until then.
-    let (email, waiting): (String, Option<String>) = sqlx::query_as(
-        r#"SELECT "email", "newUnverifiedTemporaryEmail" FROM "User" WHERE "_id" = $1::uuid"#,
+    // It waits for its link, and the account keeps its address until then. The account says when
+    // the link stops working, a day from now.
+    let address = format!("{}@example.com", person.id);
+    let (email, waiting, expires) = world.addresses(&person.id).await?;
+    assert_eq!(email, address);
+    assert_eq!(waiting, Some(format!("new-{}@example.com", person.id)));
+    let link_expires: DateTime<Utc> = sqlx::query_scalar(
+        r#"SELECT "expires" FROM "EmailVerificationToken" WHERE "userId" = $1::uuid"#,
     )
     .bind(&person.id)
     .fetch_one(&world.pool)
     .await?;
-    assert_eq!(email, format!("{}@example.com", person.id));
-    assert_eq!(waiting, Some(format!("new-{}@example.com", person.id)));
+    assert_eq!(expires, Some(link_expires));
+    let lasts = link_expires - Utc::now();
+    assert!(
+        lasts <= TimeDelta::hours(24) && lasts > TimeDelta::minutes(23 * 60 + 50),
+        "{lasts}"
+    );
+
+    // Another account's address waits as a free one does: nothing tells the two apart.
+    let holder = world.person(false).await?;
+    let taken = format!("{}@example.com", holder.id);
+    let asked = world.change(&person, &person.id, json!({ "email": taken }));
+    let asked = asked.await?;
+    assert_eq!(asked.status, StatusCode::OK, "{asked:?}");
+    let (email, waiting, expires) = world.addresses(&person.id).await?;
+    assert_eq!((email, waiting), (address.clone(), Some(taken)));
+    assert!(expires.is_some_and(|expires| expires >= link_expires));
+
+    // Cancel Change.
+    let cancelled = world.change(
+        &person,
+        &person.id,
+        json!({ "newUnverifiedTemporaryEmail": null }),
+    );
+    let cancelled = cancelled.await?;
+    assert_eq!(cancelled.status, StatusCode::OK, "{cancelled:?}");
+    let nothing_waits = world.addresses(&person.id).await?;
+    assert_eq!(nothing_waits, (address, None, None));
     Ok(())
 }
 

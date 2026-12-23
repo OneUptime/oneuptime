@@ -858,11 +858,16 @@ pub struct TestableChannelRecord {
     pub project_id: String,
     /// Owner user UUID.
     pub user_id: String,
-    /// Target URL or workspace channel identifier.
+    /// Where a test goes: the person's account in the chat tool, or the webhook's address.
+    /// Empty for an account the tool has not told the id of.
     pub target: String,
+    /// Whether the person proved the account is theirs. A webhook has nothing to prove.
+    pub is_verified: bool,
+    /// What a webhook's requests are signed with, when it has a secret.
+    pub secret: Option<String>,
 }
 
-/// Registered mobile/web push device.
+/// A phone or a browser a person's push notifications go to, in one project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushDeviceRecord {
@@ -874,14 +879,43 @@ pub struct PushDeviceRecord {
     pub user_id: String,
     /// Push token / endpoint.
     pub device_token: String,
-    /// Platform (`ios`, `android`, `web`).
+    /// What kind of device it is (`ios`, `android`, `unifiedpush` or `web`).
     pub platform: String,
-    /// Whether verified.
+    /// What the device calls itself: the name its owner knows it by in their list.
+    pub device_name: Option<String>,
+    /// Whether notifications reach it. One whose push service said its token is gone is
+    /// kept, not verified, until it registers again.
     pub is_verified: bool,
-    /// Whether critical alerts are enabled.
+    /// Whether a critical page rings through silent mode on it. Phones only.
     pub critical_alerts_enabled: bool,
-    /// Critical alert preferences payload.
-    pub critical_alert_preferences: Value,
+    /// The alarm a critical page plays on it.
+    pub critical_alert_sound: String,
+    /// How loud that alarm is, in percent.
+    pub critical_alert_volume: i32,
+}
+
+/// What a change writes on a push device, and what the device must still be for it to be
+/// written. `None` leaves a column, or a condition, out.
+#[derive(Debug, Clone, Default)]
+pub struct PushDeviceChange {
+    /// Its new push token.
+    pub device_token: Option<String>,
+    /// Its new kind.
+    pub platform: Option<String>,
+    /// Its new name.
+    pub device_name: Option<String>,
+    /// Whether notifications reach it now.
+    pub is_verified: Option<bool>,
+    /// Whether a critical page rings through silent mode on it now.
+    pub critical_alerts_enabled: Option<bool>,
+    /// Its new alarm.
+    pub critical_alert_sound: Option<String>,
+    /// How loud that alarm is now, in percent.
+    pub critical_alert_volume: Option<i32>,
+    /// Written only while the device still has this push token.
+    pub only_with_token: Option<String>,
+    /// Written only while the device is still verified, or still is not.
+    pub only_while_verified: Option<bool>,
 }
 
 /// A custom notification channel: the server's own, which a master admin
@@ -1162,6 +1196,10 @@ pub struct GlobalConfigState {
     /// Whether the server's Telegram has its bot token.
     #[serde(default)]
     pub telegram_set_up: bool,
+    /// What the server's Telegram bot is called, which a person's link to it opens. Read with
+    /// the settings, and written by the form it is typed in.
+    #[serde(default)]
+    pub telegram_bot_username: Option<String>,
     /// What takes the server's email (`getEmailSentThrough`): the mail
     /// server's host, or the provider's name; none while nothing is set up.
     #[serde(default)]
@@ -1246,6 +1284,7 @@ impl Default for GlobalConfigState {
             call_set_up_problem: None,
             whatsapp_set_up: false,
             telegram_set_up: false,
+            telegram_bot_username: None,
             email_sent_through: None,
             sms_sent_through: None,
             call_sent_through: None,

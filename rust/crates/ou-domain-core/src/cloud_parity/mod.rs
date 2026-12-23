@@ -29,12 +29,14 @@ pub(super) use uuid::Uuid;
 
 mod added_metrics;
 mod connection_hooks;
+mod custom_channels;
 mod notification_hooks;
 #[cfg(test)]
 mod tests;
 
 pub use added_metrics::*;
 pub use connection_hooks::*;
+pub use custom_channels::*;
 pub use notification_hooks::*;
 
 /// How long a replaced stream key keeps working (24 hours, Node's `CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS`).

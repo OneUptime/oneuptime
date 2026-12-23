@@ -223,14 +223,16 @@ pub fn read_stored_recurring(value: Option<&Value>) -> Option<Recurring> {
 }
 
 /// `Date.parse` of the forms a client sends a date and time in: ISO 8601
-/// with its offset, or without one (read in UTC, the server's zone), or a
-/// day alone (its midnight in UTC).
+/// with its offset, or without one (read in UTC, the server's zone), a day
+/// alone (its midnight in UTC), or an email's (`Date.toUTCString()`).
 pub fn parse_date_time(text: &str) -> Option<DateTime<Utc>> {
     let text = js::trim(text);
-    if let Ok(at) = DateTime::parse_from_rfc3339(text) {
-        return Some(at.with_timezone(&Utc));
-    }
-    if let Ok(at) = DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M%:z") {
+    let with_offset = DateTime::parse_from_rfc3339(text)
+        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M%#z"))
+        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%#z"))
+        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f%#z"))
+        .or_else(|_| DateTime::parse_from_rfc2822(text));
+    if let Ok(at) = with_offset {
         return Some(at.with_timezone(&Utc));
     }
     for format in [
@@ -1684,6 +1686,25 @@ mod tests {
                     "{unit} {count}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_date_is_read_in_the_forms_clients_send_it_in() {
+        for text in [
+            "2026-10-05T03:30:00.000Z",
+            "2026-10-05T09:00:00+05:30",
+            "2026-10-05T09:00:00+0530",
+            "2026-10-05T09:00+05:30",
+            "2026-10-05 03:30:00+00",
+            "2026-10-05 03:30",
+            "Mon, 05 Oct 2026 03:30:00 GMT",
+        ] {
+            let read = parse_date_time(text).map(iso);
+            assert_eq!(read.as_deref(), Some("2026-10-05T03:30:00.000Z"), "{text}");
+        }
+        for text in ["", "soon", "2026-13-05", "tomorrow at 9"] {
+            assert_eq!(parse_date_time(text), None, "{text}");
         }
     }
 

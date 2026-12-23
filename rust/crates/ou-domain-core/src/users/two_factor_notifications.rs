@@ -229,6 +229,7 @@ pub(super) async fn reduce_routine_emails(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     let uid = assert_authenticated_project_member(&props, &project_id)?;
+    assert_credential_can_write(&props)?;
     let count = state
         .store
         .reduce_routine_emails_for_project(&project_id, &uid)

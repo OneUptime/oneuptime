@@ -1,0 +1,232 @@
+//! Saves of a workflow's graph (#16819): each is counted on the workflow it is made to, and a
+//! save made to a revision replaces nothing saved since.
+
+use super::support::{refusal, TestResult, World};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{DbError, InteractionProps, UpdateBy};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::time::Duration;
+use uuid::Uuid;
+
+const WORKFLOW: &str = "Workflow";
+
+fn graph(trigger: &str) -> Value {
+    json!({
+        "nodes": [{
+            "id": "start",
+            "data": {
+                "componentType": "Trigger",
+                "nodeType": "Node",
+                "metadataId": trigger,
+                "arguments": {}
+            }
+        }],
+        "edges": []
+    })
+}
+
+/// A workflow whose graph was saved `revision` times.
+async fn workflow(world: &World, name: &str, revision: i64) -> TestResult<Uuid> {
+    let saved =
+        json!({"name": name, "slug": name, "graph": graph("webhook"), "graphRevision": revision});
+    world.insert(WORKFLOW, saved).await
+}
+
+/// Saves `data` to each of `ids`, made to `revision`.
+async fn save_to_revision(
+    world: &World,
+    ids: &[Uuid],
+    data: Value,
+    revision: Value,
+) -> Result<u64, DbError> {
+    let rows = json!({"_id": {"_type": "Includes", "value": ids}});
+    let object = |value: Value| match value {
+        Value::Object(object) => object,
+        _ => Map::new(),
+    };
+    let mut save = UpdateBy::new(object(rows), object(data), world.as_owner());
+    save.misc_data_props
+        .insert("graphRevision".to_string(), revision);
+    let table = find_table(WORKFLOW).ok_or_else(|| DbError::Database(WORKFLOW.to_string()))?;
+    world.svc.update_by(table, save).await
+}
+
+/// Why a save was not made, where it was in conflict with another.
+fn conflict<T: std::fmt::Debug>(result: Result<T, DbError>) -> String {
+    match result {
+        Err(DbError::Conflict(sentence)) => sentence,
+        other => format!("not refused as a conflict: {other:?}"),
+    }
+}
+
+/// Waits until a statement of another connection waits for a row that is locked.
+async fn until_a_write_waits(pool: &PgPool) -> TestResult {
+    for _ in 0..600 {
+        let waiting: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock'"#,
+        )
+        .fetch_one(pool)
+        .await?;
+        if waiting > 0 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err("no write waited for the row".into())
+}
+
+#[tokio::test]
+async fn each_workflow_counts_the_saves_of_its_own_graph() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let ids = [
+        workflow(&world, "page-on-call", 3).await?,
+        workflow(&world, "open-a-ticket", 7).await?,
+    ];
+    let saved = json!({"graph": graph("schedule")});
+    let written = world
+        .update(WORKFLOW, &ids, saved, &world.as_owner())
+        .await?;
+    assert_eq!(written, 2);
+    assert_eq!(
+        world.stored(WORKFLOW, "graphRevision", &ids).await?,
+        [json!(4), json!(8)]
+    );
+    assert_eq!(
+        world.stored(WORKFLOW, "triggerId", &ids).await?,
+        [json!("schedule"), json!("schedule")]
+    );
+
+    // Anything else is no save of the graph.
+    let renamed = json!({"name": "Page"});
+    world
+        .update(WORKFLOW, &ids[..1], renamed, &world.as_owner())
+        .await?;
+    assert_eq!(
+        world.stored(WORKFLOW, "graphRevision", &ids[..1]).await?,
+        [json!(4)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_saves_that_land_together_count_two() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let id = workflow(&world, "page-on-call", 3).await?;
+    let mut other_save = world.pool.begin().await?;
+    sqlx::query(r#"UPDATE "Workflow" SET "graphRevision" = "graphRevision" + 1 WHERE "_id" = $1"#)
+        .bind(id)
+        .execute(&mut *other_save)
+        .await?;
+    let owner = world.as_owner();
+    let ids = [id];
+    let save = world.update(WORKFLOW, &ids, json!({"graph": graph("schedule")}), &owner);
+    let land = async {
+        until_a_write_waits(&world.pool).await?;
+        other_save.commit().await?;
+        TestResult::Ok(())
+    };
+    let (saved, landed) = tokio::join!(save, land);
+    landed?;
+    assert_eq!(saved?, 1);
+    assert_eq!(
+        world.stored(WORKFLOW, "graphRevision", &ids).await?,
+        [json!(5)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_save_made_to_a_revision_replaces_nothing_saved_since() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let ids = [
+        workflow(&world, "page-on-call", 3).await?,
+        workflow(&world, "open-a-ticket", 3).await?,
+    ];
+    let one = &ids[..1];
+    let saved = || json!({"graph": graph("schedule")});
+
+    let stale = save_to_revision(&world, one, saved(), json!(2)).await;
+    assert_eq!(conflict(stale), "Someone else saved this workflow's graph after you read it, so this save was not made: it was made to revision 2, and the workflow is at revision 3 now. Read the workflow again and make your change to its graph, or save without miscDataProps.graphRevision to replace what they saved.");
+    for no_revision in [
+        json!(-1),
+        json!(2.5),
+        json!("3 "),
+        json!("three"),
+        json!([3]),
+    ] {
+        let given = save_to_revision(&world, one, saved(), no_revision.clone()).await;
+        // Spaces around a number do not matter.
+        let expected = match no_revision.as_str() {
+            Some("3 ") => "not refused as a bad request: Ok(1)".to_string(),
+            _ => "miscDataProps.graphRevision is the Graph Revision you read the workflow at: a whole number, 0 or more.".to_string(),
+        };
+        assert_eq!(refusal(given), expected, "{no_revision}");
+    }
+    let without_graph = save_to_revision(&world, one, json!({"name": "Page"}), json!(4)).await;
+    assert_eq!(refusal(without_graph), "miscDataProps.graphRevision says which graph a save of the graph was made to: send it with the graph.");
+    let of_two = save_to_revision(&world, &ids, saved(), json!(4)).await;
+    assert_eq!(
+        refusal(of_two),
+        "A graph saved against a revision is saved to one workflow at a time."
+    );
+    assert_eq!(save_to_revision(&world, one, saved(), json!(4)).await?, 1);
+    assert_eq!(
+        world.stored(WORKFLOW, "graphRevision", &ids).await?,
+        [json!(5), json!(3)]
+    );
+    // No revision at all replaces whatever is there.
+    assert_eq!(
+        save_to_revision(&world, one, saved(), Value::Null).await?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_save_held_to_a_revision_is_refused_where_another_lands_first() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    for (name, written_meanwhile, refused) in [
+        (
+            "graph",
+            r#""graphRevision" = "graphRevision" + 1"#,
+            "Someone else saved this workflow's graph after you read it, so this save was not made: it was made to revision 3, and the workflow is at revision 4 now. Read the workflow again and make your change to its graph, or save without miscDataProps.graphRevision to replace what they saved.",
+        ),
+        (
+            "name",
+            r#""name" = 'Renamed'"#,
+            "The workflow changed while its graph was being saved, so this save was not made. Save it again.",
+        ),
+    ] {
+        let id = workflow(&world, name, 3).await?;
+        let mut other_write = world.pool.begin().await?;
+        let write = format!(
+            r#"UPDATE "Workflow" SET {written_meanwhile}, "version" = "version" + 1 WHERE "_id" = $1"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(write))
+            .bind(id)
+            .execute(&mut *other_write)
+            .await?;
+        let ids = [id];
+        let save = save_to_revision(&world, &ids, json!({"graph": graph("schedule")}), json!(3));
+        let land = async {
+            until_a_write_waits(&world.pool).await?;
+            other_write.commit().await?;
+            TestResult::Ok(())
+        };
+        let (saved, landed) = tokio::join!(save, land);
+        landed?;
+        assert_eq!(conflict(saved), refused, "{name}");
+        assert_eq!(world.row(WORKFLOW, id).await?["graph"], graph("webhook"));
+    }
+
+    // Held to nothing by OneUptime itself, whose saves name no revision.
+    let id = workflow(&world, "own", 3).await?;
+    let own = json!({"graph": graph("schedule")});
+    world
+        .update(WORKFLOW, &[id], own, &InteractionProps::root())
+        .await?;
+    assert_eq!(world.row(WORKFLOW, id).await?["graphRevision"], json!(4));
+    Ok(())
+}
