@@ -24,6 +24,7 @@ mod metric_groups;
 mod metric_trends_and_percentiles;
 mod metric_window_coverage;
 mod openstack_machines;
+mod openstack_parents;
 mod probe_scheduling_views;
 mod probe_store;
 mod probe_syslog_device_vendor;

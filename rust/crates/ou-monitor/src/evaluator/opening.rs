@@ -120,6 +120,22 @@ pub(super) fn opens_for(
 }
 
 impl PgMonitorEvaluator {
+    /// The monitors this one depends on that keep it from opening records.
+    pub(super) async fn parents_in_the_way(
+        &self,
+        judged: &Judged<'_>,
+    ) -> Result<DependencySuppression, EvaluationError> {
+        let monitor = judged.monitor;
+        let parents = self.records.parents_in_the_way(
+            judged.monitor_id,
+            monitor.project_id,
+            &monitor.identity,
+            &monitor.steps,
+            judged.now,
+        );
+        Ok(parents.await?)
+    }
+
     /// Opens the records in `to_open` that are not open yet, in their order, and notes them in
     /// the evaluation and, by record, the series each is about. What a record keeps of the
     /// evaluation is put together only when one opens: a monitor that stays down is checked
@@ -215,5 +231,94 @@ pub(super) fn opening_of<'a>(
         root_cause,
         check: judged.check,
         resources: &judged.resources,
+    }
+}
+
+/// Notes in the evaluation that nothing of `kind` was opened for a series, or for the monitor as
+/// a whole, because of the monitors it depends on.
+pub(super) fn record_kept_by_parents(
+    summary: &mut MonitorEvaluationSummary,
+    kind: RecordKind,
+    suppression: &DependencySuppression,
+    series: Option<&str>,
+    now: DateTime<Utc>,
+) {
+    let (noun, title) = match kind {
+        RecordKind::Incident => ("incident", "Incident suppressed by monitor dependency"),
+        RecordKind::Alert => ("alert", "Alert suppressed by monitor dependency"),
+    };
+    let skipped = match series {
+        Some(_) => format!("an {noun} for this series"),
+        None => format!("{noun}s"),
+    };
+    let reason = suppression.reason();
+    summary.push_event(MonitorEvaluationEvent {
+        event_type: format!("{noun}-skipped"),
+        title: title.to_string(),
+        message: Some(format!(
+            "Skipped creating {skipped} because {reason}. This monitor's status still updates normally; open {noun}s still auto-resolve."
+        )),
+        at: Some(now),
+        related_status_id: None,
+        related_incident_id: None,
+        related_alert_id: None,
+        series_fingerprint: series.map(str::to_string),
+        not_evaluated_reason: None,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::records::SuppressingParent;
+
+    /// The sentences are those the Dashboard has translations of.
+    #[test]
+    fn an_evaluation_says_which_parent_kept_a_record_from_being_opened() {
+        let now = DateTime::<Utc>::UNIX_EPOCH;
+        let suppression = DependencySuppression {
+            suppressing_parents: vec![SuppressingParent {
+                monitor_id: Uuid::nil(),
+                monitor_name: "RabbitMQ Down".to_string(),
+                status_name: "Offline".to_string(),
+            }],
+            ..DependencySuppression::default()
+        };
+        let mut summary = MonitorEvaluationSummary::new(now);
+        for (kind, series) in [
+            (RecordKind::Incident, None),
+            (RecordKind::Alert, Some("worker")),
+        ] {
+            record_kept_by_parents(&mut summary, kind, &suppression, series, now);
+        }
+        let told: Vec<_> = summary
+            .events
+            .iter()
+            .map(|event| {
+                (
+                    event.event_type.as_str(),
+                    event.title.as_str(),
+                    event.message.as_deref().unwrap_or_default(),
+                    event.series_fingerprint.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (
+                    "incident-skipped",
+                    "Incident suppressed by monitor dependency",
+                    "Skipped creating incidents because parent monitor \"RabbitMQ Down\" is Offline. This monitor's status still updates normally; open incidents still auto-resolve.",
+                    None,
+                ),
+                (
+                    "alert-skipped",
+                    "Alert suppressed by monitor dependency",
+                    "Skipped creating an alert for this series because parent monitor \"RabbitMQ Down\" is Offline. This monitor's status still updates normally; open alerts still auto-resolve.",
+                    Some("worker"),
+                ),
+            ]
+        );
     }
 }
