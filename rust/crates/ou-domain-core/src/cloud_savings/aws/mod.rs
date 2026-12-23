@@ -220,6 +220,7 @@ pub fn is_role_arn(value: &str) -> bool {
 }
 
 /// The STS Region for a connection: its first Region's partition's home.
+/// The home STS Region of the partition a connection reads (Node's `getStsRegion`).
 pub fn sts_region(settings: &ConnectionSettings) -> &'static str {
     let first = split_list(&settings.config_text("regions"))
         .into_iter()
@@ -227,8 +228,15 @@ pub fn sts_region(settings: &ConnectionSettings) -> &'static str {
         .unwrap_or_default()
         .to_lowercase();
     if first.starts_with("cn-") {
+        return "cn-north-1";
+    }
+    if first.starts_with("us-gov-") {
+        return "us-gov-west-1";
+    }
+    let role_arn = settings.config_text("roleArn");
+    if role_arn.starts_with("arn:aws-cn:") {
         "cn-north-1"
-    } else if first.starts_with("us-gov-") {
+    } else if role_arn.starts_with("arn:aws-us-gov:") {
         "us-gov-west-1"
     } else {
         "us-east-1"
@@ -1058,12 +1066,43 @@ pub fn role_for_account(role_arn: &str, account: &str) -> String {
     )
 }
 
+/// Options controlling role assumption caching and `#10405` ExternalId verdict retention
+/// (Node's `assumeRole({ noCache, keepsVerdict })`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AssumeRoleOptions {
+    /// Skip cached sessions and cached role verdicts so the `#10405` random-ExternalId probe
+    /// always runs afresh (`noCache`).
+    pub no_cache: bool,
+    /// When `no_cache` is set on a saved connection test, retain the fresh `#10405` verdict in
+    /// `Clouds::aws_role_checks` (and evict stale sessions on refusal) so reads pick it up
+    /// immediately (`keepsVerdict`, `#10424`).
+    pub keeps_verdict: bool,
+}
+
 /// Signs in as the connection says (Node's `signIn`).
 pub async fn sign_in(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     region: &str,
     account: &str,
+) -> Result<AwsCall, CloudError> {
+    sign_in_with_options(
+        clouds,
+        settings,
+        region,
+        account,
+        AssumeRoleOptions::default(),
+    )
+    .await
+}
+
+/// Signs in as the connection says with explicit caching / `#10405` probe options.
+pub async fn sign_in_with_options(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    region: &str,
+    account: &str,
+    options: AssumeRoleOptions,
 ) -> Result<AwsCall, CloudError> {
     if !is_role(settings) {
         if settings.config_text("readScope") == "organization" {
@@ -1107,7 +1146,7 @@ pub async fn sign_in(
     } else {
         configured_role
     };
-    let keys = assume_role(clouds, settings, &role_arn).await?;
+    let keys = assume_role_with_options(clouds, settings, &role_arn, options).await?;
     Ok(AwsCall {
         keys,
         region: region.to_string(),
@@ -1197,24 +1236,28 @@ async fn request_role_session(
 /// role refuses any other (Node's `assumeRole`). Sessions and verdicts are kept in this
 /// process: a session until five minutes before it ends, a pass for a day, a refusal for
 /// an hour.
-async fn assume_role(
+async fn assume_role_with_options(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     role_arn: &str,
+    options: AssumeRoleOptions,
 ) -> Result<AwsKeys, CloudError> {
     let project_id = settings.project_id.to_string();
     let key = format!("{}|{}|{role_arn}", project_id, settings.connection_id);
+    let keeps = !options.no_cache || options.keeps_verdict;
     let now = Utc::now();
-    if let Some(keys) = clouds
-        .aws_sessions
-        .lock()
-        .get(&key)
-        .and_then(|(keys, until)| {
-            (*until - ChronoDuration::seconds(SESSION_REUSE_MARGIN_SECONDS) > now)
-                .then(|| keys.clone())
-        })
-    {
-        return Ok(keys);
+    if !options.no_cache {
+        if let Some(keys) = clouds
+            .aws_sessions
+            .lock()
+            .get(&key)
+            .and_then(|(keys, until)| {
+                (*until - ChronoDuration::seconds(SESSION_REUSE_MARGIN_SECONDS) > now)
+                    .then(|| keys.clone())
+            })
+        {
+            return Ok(keys);
+        }
     }
     let region = sts_region(settings);
     let server = clouds.aws_server_keys(region).await.map_err(|reason| {
@@ -1224,17 +1267,21 @@ async fn assume_role(
         CloudError::settings(words::NO_SERVER_IDENTITY)
     })?;
     let session_name = role_session_name(&settings.connection_id.to_string());
-    let kept = clouds
-        .aws_role_checks
-        .lock()
-        .get(&key)
-        .and_then(|(verdict, at)| {
-            let lifetime = match verdict {
-                RoleVerdict::RequiresExternalId => ROLE_CHECK_PASS_SECONDS,
-                RoleVerdict::TakesAnyExternalId => ROLE_CHECK_REFUSAL_SECONDS,
-            };
-            (at.elapsed().as_secs() < lifetime).then_some(*verdict)
-        });
+    let kept = if options.no_cache {
+        None
+    } else {
+        clouds
+            .aws_role_checks
+            .lock()
+            .get(&key)
+            .and_then(|(verdict, at)| {
+                let lifetime = match verdict {
+                    RoleVerdict::RequiresExternalId => ROLE_CHECK_PASS_SECONDS,
+                    RoleVerdict::TakesAnyExternalId => ROLE_CHECK_REFUSAL_SECONDS,
+                };
+                (at.elapsed().as_secs() < lifetime).then_some(*verdict)
+            })
+    };
     if kept == Some(RoleVerdict::TakesAnyExternalId) {
         return Err(CloudError::settings(role_without_external_id_message(
             &project_id,
@@ -1265,10 +1312,13 @@ async fn assume_role(
                     "Cloud savings: role {role_arn} (project {project_id}, connection {}) let this OneUptime sign in with an external id no project has, so it is not used: its trust policy needs the sts:ExternalId condition. The session AWS handed out was dropped unread.",
                     settings.connection_id
                 );
-                clouds
-                    .aws_role_checks
-                    .lock()
-                    .insert(key, (RoleVerdict::TakesAnyExternalId, Instant::now()));
+                if keeps {
+                    clouds
+                        .aws_role_checks
+                        .lock()
+                        .insert(key.clone(), (RoleVerdict::TakesAnyExternalId, Instant::now()));
+                    clouds.aws_sessions.lock().remove(&key);
+                }
                 return Err(CloudError::settings(role_without_external_id_message(
                     &project_id,
                 )));
@@ -1307,7 +1357,7 @@ async fn assume_role(
             body: String::new(),
         });
     }
-    if checked_now {
+    if checked_now && keeps {
         clouds.aws_role_checks.lock().insert(
             key.clone(),
             (RoleVerdict::RequiresExternalId, Instant::now()),
@@ -1339,10 +1389,12 @@ async fn assume_role(
         secret_access_key,
         session_token: Some(session_token),
     };
-    clouds
-        .aws_sessions
-        .lock()
-        .insert(key, (keys.clone(), until));
+    if !options.no_cache {
+        clouds
+            .aws_sessions
+            .lock()
+            .insert(key, (keys.clone(), until));
+    }
     Ok(keys)
 }
 
