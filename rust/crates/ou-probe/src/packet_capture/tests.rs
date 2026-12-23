@@ -1651,10 +1651,21 @@ fn with_no_tcpdump_it_says_so_with_no_version() {
 
 #[tokio::test]
 async fn the_report_is_posted_to_the_capability_route_authenticated_as_this_probe() -> TestResult {
+    // This host's own interfaces, by the names tcpdump knows them by.
+    let interfaces_of_host = || -> Vec<String> {
+        let entries = std::fs::read_dir("/sys/class/net").into_iter().flatten();
+        entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| crate::interface_addresses::is_valid_capture_interface_name(name))
+            .collect()
+    };
     let fake = FakeTcpdump::new()?;
     let server = FakeOneUptime::default();
     let probe = probe_running(&server.start().await?, &fake, "version", &[])?;
+    let before = interfaces_of_host();
     probe.report_capability_once().await?;
+    let after = interfaces_of_host();
 
     let sent = server.capabilities.lock().clone();
     assert_eq!(sent.len(), 1);
@@ -1668,7 +1679,6 @@ async fn the_report_is_posted_to_the_capability_route_authenticated_as_this_prob
         capability["limits"],
         json!({ "maxDurationInSeconds": 1800, "maxPackets": 1_000_000, "maxFileSizeInMB": 25 })
     );
-    // This host's own interfaces, by the names tcpdump knows them by: "any" first on Linux.
     let names: Vec<&str> = capability["interfaces"]
         .as_array()
         .map(|interfaces| {
@@ -1680,20 +1690,17 @@ async fn the_report_is_posted_to_the_capability_route_authenticated_as_this_prob
         .unwrap_or_default();
     if cfg!(target_os = "linux") {
         assert_eq!(names.first(), Some(&"any"));
-        // Every interface this host has is offered, by its own name.
-        for entry in std::fs::read_dir("/sys/class/net")
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if crate::interface_addresses::is_valid_capture_interface_name(&name) {
-                assert!(
-                    names.contains(&name.as_str()),
-                    "{name} is missing: {names:?}"
-                );
-            }
-        }
+        // Every interface this host has is offered, by its own name, as far as a report holds
+        // them. A host that runs containers can have more, and they come and go meanwhile.
+        let missing: Vec<&String> = before
+            .iter()
+            .filter(|name| after.contains(name) && !names.contains(&name.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty()
+                || names.len() == crate::interface_addresses::MAX_REPORTED_CAPTURE_INTERFACES,
+            "{missing:?} missing: {names:?}"
+        );
     }
     Ok(())
 }
