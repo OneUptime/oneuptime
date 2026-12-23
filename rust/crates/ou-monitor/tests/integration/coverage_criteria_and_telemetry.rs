@@ -3598,7 +3598,7 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
             "emailSubject": "Trigger me",
             "emailBody": format!("See monitor-{cross_monitor_uuid}"),
             "emailBodyHtml": "<p>Trigger</p>",
-            "emailHeaders": "X-Trace-Id: abc-123\r\nDelivered-To: workflow-ok@inbound.test"
+            "emailHeaders": { "X-Trace-Id": "abc-123", "Delivered-To": "workflow-ok@inbound.test" }
         }))
         .await?
         .is_none());
