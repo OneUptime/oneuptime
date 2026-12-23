@@ -28,6 +28,7 @@ pub mod website_api;
 mod coverage_tests;
 
 use crate::config::ProbeConfig;
+use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
 use crate::monitors::dns_domain::{
@@ -39,9 +40,8 @@ use crate::monitors::dns_monitor::{
 };
 use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
 use crate::monitors::network::{
-    check_port, check_port_with_options, check_port_with_resolver, query_ntp,
-    query_ntp_with_resolver, sanitize_trace_route_hops, strip_ipv6_brackets, HostResolver,
-    NetworkPathMonitor, PinnedHostResolver, SystemResolver,
+    check_port_with_resolver, query_ntp, sanitize_trace_route_hops, strip_ipv6_brackets,
+    HostResolver, NetworkPathMonitor, PinnedHostResolver, SystemResolver,
 };
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
@@ -51,17 +51,18 @@ use crate::monitors::revocation::RevocationEgress;
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
-use crate::monitors::ssl::{check_certificate, check_certificate_with_resolver, SslCheckRequest};
+use crate::monitors::ssl::{check_certificate_with_resolver, SslCheckRequest};
 use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
 use crate::monitors::step_limits::{
-    resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS, LOOKUP_REQUEST_TIMEOUT_MS,
-    SHORT_REQUEST_TIMEOUT_MS,
+    can_retry, resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS,
+    LOOKUP_REQUEST_TIMEOUT_MS, RETRY_PAUSE, SHORT_REQUEST_TIMEOUT_MS,
 };
 use crate::monitors::synthetic::{BrowserRunnerClient, BrowserRunnerEndpoint, BrowserRunnerKey};
 use crate::monitors::totp::{TotpAlgorithm, TotpSecretSpec};
 use crate::monitors::website_api::{
-    execute_http_monitor, validate_target_host, ApiRequestBody, HeadRequestRefusals,
-    HttpMonitorRequestConfig, StatusCodeRange, TargetHostCheck, MONITOR_TARGET_LABEL,
+    execute_http_monitor, is_address_allowed, look_up_target_host, validate_target_host,
+    ApiRequestBody, GuardedHostResolver, HeadRequestRefusals, HttpMonitorRequestConfig,
+    StatusCodeRange, TargetHostCheck, MONITOR_TARGET_LABEL, OPAQUE_TARGET_FAILURE,
 };
 use crate::network_device::DeviceReachabilityCheck;
 use crate::outbound_proxy::ProbeProxy;
@@ -75,7 +76,7 @@ use crate::wire::{
 };
 use chrono::Utc;
 use http::Method;
-use ou_http_kit::{classify_ip, AddressTier, SsrfPolicy};
+use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::probe as metrics;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -101,7 +102,19 @@ const DEFAULT_LOOKUP_RETRIES: u32 = 2;
 /// Unified monitor step executor dispatching every OneUptime monitor type.
 #[derive(Debug, Clone)]
 pub struct MonitorExecutor {
+    /// What the requests of Website, API, External Status Page, Custom JavaScript Code and
+    /// Synthetic checks are held to: `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` is about these.
     ssrf_policy: SsrfPolicy,
+    /// What the host of any other check (Port, Ping, SSL Certificate, DNS, a database, SNMP, a
+    /// network device, ...) is held to: nothing (`None`), whatever the setting says, as in the
+    /// TS probe. Such a check is how a probe watches the machines of the network it is in. Only
+    /// a probe OneUptime hosts, where projects that do not trust each other share that network,
+    /// refuses all but public addresses ([`ProbeConfig::is_multi_tenant_global_probe`]).
+    target_policy: Option<SsrfPolicy>,
+    /// What the servers a Domain check asks are held to. A registry's answer names the next
+    /// server, and registries are on the internet. Its `opaque_errors` is on only for a probe
+    /// that projects share: see [`ProbeConfig::is_shared_probe`].
+    registry_policy: SsrfPolicy,
     private_network_hint: String,
     /// The certificate authorities of your own every check over TLS trusts beside the
     /// public ones (`NODE_EXTRA_CA_CERTS`).
@@ -145,6 +158,13 @@ impl MonitorExecutor {
             opaque_errors: !config.allow_private_network_monitors,
             ..SsrfPolicy::default()
         };
+        let registry_policy = SsrfPolicy {
+            opaque_errors: ssrf_policy.opaque_errors && config.is_shared_probe(),
+            ..ssrf_policy.clone()
+        };
+        let target_policy = config
+            .is_multi_tenant_global_probe()
+            .then(|| registry_policy.clone());
         let endpoint = config
             .browser_runner_url
             .as_deref()
@@ -159,6 +179,8 @@ impl MonitorExecutor {
         let private_network_hint = config.private_network_refusal_hint().to_string();
         Self {
             ssrf_policy,
+            target_policy,
+            registry_policy,
             private_network_hint: private_network_hint.clone(),
             trusted_cas: config.trusted_cas.clone(),
             proxy: config.proxy.clone(),
@@ -260,8 +282,18 @@ impl MonitorExecutor {
                 failure_cause: Some(format!("\"{host}\" is not a valid hostname or IP address.")),
             };
         };
+        let resolver = self.target_resolver(None);
         if self.icmp.is_fallback_active() {
-            let out = check_port(target.address(), self.icmp.fallback_port(), timeout, 0).await;
+            let port = self.icmp.fallback_port();
+            let out = check_port_with_resolver(
+                resolver.as_ref(),
+                target.address(),
+                port,
+                timeout,
+                0,
+                false,
+            )
+            .await;
             return crate::wire::PingMonitorResponse {
                 packets_sent: 1,
                 packets_received: u32::from(out.is_online),
@@ -277,6 +309,7 @@ impl MonitorExecutor {
         }
         let check = PingCheck {
             program: &self.ping_program,
+            resolver: Some(resolver.as_ref()),
             timeout,
             retries: 0,
             monitor_id: None,
@@ -321,23 +354,13 @@ impl MonitorExecutor {
         self.icmp.fallback_port()
     }
 
-    /// Filters a slice of IP addresses against `self.ssrf_policy`, returning permitted IPs
-    /// ordered IPv4-first and deduplicated.
+    /// The addresses of `ips` that a check which is not an HTTP one may connect to, IPv4 first
+    /// and each once.
     pub(crate) fn filter_approved_ips(&self, ips: &[IpAddr]) -> Vec<IpAddr> {
-        let permitted = |ip: IpAddr| -> bool {
-            if self
-                .ssrf_policy
-                .allowlist
-                .iter()
-                .any(|entry| entry.matches_ip(ip))
-            {
-                return true;
-            }
-            match classify_ip(ip) {
-                AddressTier::Public => true,
-                AddressTier::Private => self.ssrf_policy.allow_private_networks,
-                AddressTier::Forbidden => false,
-            }
+        let permitted = |ip: IpAddr| {
+            self.target_policy
+                .as_ref()
+                .is_none_or(|policy| is_address_allowed(policy, ip))
         };
         let (ipv4, ipv6): (Vec<IpAddr>, Vec<IpAddr>) = ips
             .iter()
@@ -362,7 +385,7 @@ impl MonitorExecutor {
     ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
         if PingTarget::new(host).is_none() {
             return self
-                .check_device_reachability_pinned(host, None, timeout)
+                .check_device_reachability_pinned(host, &[], timeout)
                 .await;
         }
         let port = if self.icmp.is_fallback_active() {
@@ -370,21 +393,23 @@ impl MonitorExecutor {
         } else {
             80
         };
-        let approved_ips = match self.validate_monitor_target_host(host, port, timeout).await {
-            Ok(ips) => ips,
-            Err(refusal) => {
-                return device_reachability_refused(refusal.failure_cause);
-            }
-        };
-        self.check_device_reachability_pinned(host, approved_ips.as_deref(), timeout)
+        match self
+            .resolve_monitor_target_host(host, port, timeout, 0)
             .await
+        {
+            Ok(approved_ips) => {
+                self.check_device_reachability_pinned(host, &approved_ips, timeout)
+                    .await
+            }
+            Err(refusal) => device_reachability_refused(refusal.failure_cause),
+        }
     }
 
     /// Runs a bounded ping check using pre-validated, pinned IP addresses (no unvalidated DNS).
     pub(crate) async fn check_device_reachability_pinned(
         &self,
         host: &str,
-        approved_ips: Option<&[IpAddr]>,
+        approved_ips: &[IpAddr],
         timeout: Duration,
     ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
         let Some(target) = PingTarget::new(host) else {
@@ -404,47 +429,28 @@ impl MonitorExecutor {
                 None,
             );
         };
-        let target_is_dns = target.address().parse::<IpAddr>().is_err();
-        let permitted_ips = approved_ips.map(|ips| self.filter_approved_ips(ips));
-        if let Some(ref ips) = permitted_ips {
-            if ips.is_empty() {
-                let msg = if self.ssrf_policy.opaque_errors {
-                    "Target could not be reached.".to_string()
-                } else {
-                    format!("Monitor target host {host} is not allowed.")
-                };
-                return device_reachability_refused(msg);
-            }
-        } else if !self.ssrf_policy.allow_private_networks {
-            let msg = if self.ssrf_policy.opaque_errors {
-                "Target could not be reached.".to_string()
-            } else {
-                format!("Could not resolve '{host}'")
-            };
-            return device_reachability_refused(msg);
-        }
+        let permitted_ips = self.filter_approved_ips(approved_ips);
+        let Some(&first_ip) = permitted_ips.first() else {
+            return device_reachability_refused(OPAQUE_TARGET_FAILURE.to_string());
+        };
+        // The address a name was pinned to; `None` for a target that is an address itself.
+        let pinned_ip = target
+            .address()
+            .parse::<IpAddr>()
+            .is_err()
+            .then_some(first_ip);
 
         if self.icmp.is_fallback_active() {
-            let fallback_port = self.icmp.fallback_port();
-            let (out, resolved_address) = match permitted_ips.as_deref() {
-                Some(ips) if target_is_dns => {
-                    let pinned = PinnedHostResolver(ips.to_vec());
-                    let out = check_port_with_resolver(
-                        &pinned,
-                        target.address(),
-                        fallback_port,
-                        timeout,
-                        0,
-                        false,
-                    )
-                    .await;
-                    (out, ips.first().map(ToString::to_string))
-                }
-                _ => (
-                    check_port(target.address(), fallback_port, timeout, 0).await,
-                    None,
-                ),
-            };
+            let out = check_port_with_resolver(
+                &PinnedHostResolver(permitted_ips),
+                target.address(),
+                self.icmp.fallback_port(),
+                timeout,
+                0,
+                false,
+            )
+            .await;
+            let resolved_address = pinned_ip.map(|ip| ip.to_string());
             let failure =
                 (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
             let resolved_host = resolved_address
@@ -478,23 +484,16 @@ impl MonitorExecutor {
                 Some(ping_resp),
             );
         }
-        let pinned_ip = if target_is_dns {
-            permitted_ips
-                .as_deref()
-                .and_then(|ips| ips.first().copied())
-        } else {
-            None
-        };
-        let pinned_target = pinned_ip.map(PingTarget::from_ip);
-        let effective_target = pinned_target.as_ref().unwrap_or(&target);
+        let resolver = PinnedHostResolver(permitted_ips);
         let check = PingCheck {
             program: &self.ping_program,
+            resolver: Some(&resolver),
             timeout,
             retries: 0,
             monitor_id: None,
             online_check: None,
         };
-        match ping(effective_target, check).await {
+        match ping(&target, check).await {
             Some(out) => {
                 let avg = out
                     .ping_response
@@ -514,17 +513,10 @@ impl MonitorExecutor {
                     .as_ref()
                     .map(|p| p.packets_received)
                     .or(out.packets_received);
-                let (resolved_host, resolved_address) = if target_is_dns {
-                    match pinned_ip.map(|ip| ip.to_string()).or_else(|| {
-                        out.resolved_address
-                            .filter(|ip| ip.parse::<IpAddr>().is_ok())
-                    }) {
-                        Some(ip) => (Some(target.address().to_string()), Some(ip)),
-                        None => (None, None),
-                    }
-                } else {
-                    (None, None)
-                };
+                let resolved_address = pinned_ip.map(|ip| ip.to_string());
+                let resolved_host = resolved_address
+                    .as_ref()
+                    .map(|_| target.address().to_string());
                 (
                     DeviceReachabilityCheck {
                         is_online: out.is_online,
@@ -555,10 +547,13 @@ impl MonitorExecutor {
         }
     }
 
-    /// Runs an SSRF-validated and IP-pinned traceroute path diagnostic using the executor's
-    /// bounded `NetworkPathMonitor`.
+    /// Traces the network path to `host` with the executor's bounded [`NetworkPathMonitor`], as
+    /// long as the policy lets the probe reach it.
     pub async fn trace_network_path(&self, host: &str, timeout: Duration) -> NetworkPathTrace {
-        match self.validate_monitor_target_host(host, 80, timeout).await {
+        match self
+            .validate_monitor_target_host(host, 80, timeout, 0)
+            .await
+        {
             Ok(approved_ips) => {
                 self.trace_network_path_pinned(host, approved_ips.as_deref(), timeout)
                     .await
@@ -567,40 +562,37 @@ impl MonitorExecutor {
         }
     }
 
-    /// Runs a traceroute path diagnostic against already-validated, pinned IP addresses without
-    /// performing an unpinned OS DNS lookup, and redacts non-public intermediate hops when
-    /// private networks are disallowed.
+    /// Traces the network path to `destination`: to the first of the addresses it was approved
+    /// with, or, for a name that did not resolve then, by looking it up again under the same
+    /// policy. A probe OneUptime hosts leaves out the addresses of its own network on the way.
     pub(crate) async fn trace_network_path_pinned(
         &self,
         destination: &str,
         approved_ips: Option<&[IpAddr]>,
         timeout: Duration,
     ) -> NetworkPathTrace {
-        let permitted_ips = match approved_ips {
-            Some(ips) => self.filter_approved_ips(ips),
-            None => match self
-                .validate_monitor_target_host(destination, 80, timeout)
-                .await
-            {
-                Ok(Some(ips)) => self.filter_approved_ips(&ips),
-                Ok(None) => Vec::new(),
-                Err(refusal) => return path_trace_refused(destination, refusal.failure_cause),
-            },
+        let mut trace = match approved_ips.map(|ips| self.filter_approved_ips(ips)) {
+            Some(ips) if ips.is_empty() => {
+                return path_trace_refused(destination, OPAQUE_TARGET_FAILURE.to_string());
+            }
+            Some(ips) => {
+                self.path_monitor
+                    .diagnose_pinned(destination, &ips, true, timeout)
+                    .await
+            }
+            None => {
+                self.path_monitor
+                    .diagnose(
+                        self.target_resolver(None).as_ref(),
+                        destination,
+                        true,
+                        timeout,
+                    )
+                    .await
+            }
         };
-        if permitted_ips.is_empty() {
-            let reason = if self.ssrf_policy.opaque_errors {
-                "Target could not be reached.".to_string()
-            } else {
-                format!("No permitted target addresses available for '{destination}'")
-            };
-            return path_trace_refused(destination, reason);
-        }
-        let mut trace = self
-            .path_monitor
-            .diagnose_pinned(destination, &permitted_ips, true, timeout)
-            .await;
-        if let Some(ref mut tr) = trace.trace_route {
-            sanitize_trace_route_hops(tr, &self.ssrf_policy);
+        if let (Some(trace_route), Some(policy)) = (&mut trace.trace_route, &self.target_policy) {
+            sanitize_trace_route_hops(trace_route, policy);
         }
         trace
     }
@@ -643,8 +635,10 @@ impl MonitorExecutor {
         self
     }
 
-    /// Overrides the `SsrfPolicy` (useful in loopback integration tests).
+    /// Holds every check to `policy` (useful in loopback integration tests).
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
+        self.target_policy = Some(policy.clone());
+        self.registry_policy = policy.clone();
         self.ssrf_policy = policy;
         self
     }
@@ -868,41 +862,49 @@ struct StepMeta<'a> {
     default_monitor_status_id: Option<&'a str>,
 }
 
-/// Why a non-HTTP monitor step refused to dial its target host.
+/// Why a check that is not an HTTP one does not connect to its target host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetRefusal {
     pub(crate) failure_cause: String,
-    /// True when DNS resolution failed under strict policy (not a policy block),
-    /// so an offline probe may still suppress reporting via `OnlineCheck`.
+    /// Whether the failure may be the probe's own: a check of a probe that is itself offline
+    /// reports nothing.
     pub(crate) check_probe_online: bool,
-    /// True when DNS resolution itself timed out.
+    /// Whether looking the name up ran out of time.
     pub(crate) is_timeout: bool,
 }
 
-/// Why a configured server's name gave no address to query.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ServerLookupFailure {
-    /// The lookup failed or found no address.
-    Unresolved,
-    /// The lookup did not finish within the check timeout.
-    TimedOut,
-    /// The server host or a resolved IP violated the probe's SSRF policy.
-    Refused(String),
-}
-
-impl ServerLookupFailure {
-    /// The failure cause reported for the server `host` (`role` says what it is).
-    fn cause(self, role: &str, host: &str) -> String {
-        match self {
-            Self::Unresolved => format!("Could not resolve {role} '{host}'"),
-            Self::TimedOut => format!("Timed out resolving {role} '{host}'"),
-            Self::Refused(reason) => reason,
+impl TargetRefusal {
+    /// The policy does not allow the target: the monitor's settings must change.
+    fn not_allowed(failure_cause: String) -> Self {
+        Self {
+            failure_cause,
+            check_probe_online: false,
+            is_timeout: false,
         }
     }
 
-    /// Whether the lookup ran out of time.
-    fn is_timeout(&self) -> bool {
-        *self == Self::TimedOut
+    /// The name gave no address this probe may reach. It is one failure for a name that does
+    /// not exist, one that was not answered in time and one the policy refuses the address of:
+    /// see [`TargetHostCheck::Unreachable`].
+    fn unreachable() -> Self {
+        Self {
+            failure_cause: OPAQUE_TARGET_FAILURE.to_string(),
+            check_probe_online: true,
+            is_timeout: false,
+        }
+    }
+
+    /// `name` (what it is, and the name) did not resolve, or not in time.
+    fn unresolved(name: &str, timed_out: bool) -> Self {
+        Self {
+            failure_cause: if timed_out {
+                format!("Timed out resolving {name}")
+            } else {
+                format!("Could not resolve {name}")
+            },
+            check_probe_online: true,
+            is_timeout: timed_out,
+        }
     }
 }
 
@@ -917,80 +919,135 @@ pub(super) struct ResolverFailure {
 }
 
 impl MonitorExecutor {
-    /// Validates a non-HTTP monitor target `host` against `self.ssrf_policy` before dialing.
+    /// What a check that is not an HTTP one may connect to for `host`, looked up within
+    /// `timeout`.
+    async fn check_target_host(&self, host: &str, port: u16, timeout: Duration) -> TargetHostCheck {
+        let resolver = self.host_resolver.as_ref();
+        match &self.target_policy {
+            None => look_up_target_host(host, port, resolver, timeout).await,
+            Some(policy) => {
+                validate_target_host(
+                    host,
+                    port,
+                    policy,
+                    Some(&self.private_network_hint),
+                    MONITOR_TARGET_LABEL,
+                    resolver,
+                    timeout,
+                )
+                .await
+            }
+        }
+    }
+
+    /// [`Self::check_target_host`], a second later again for a name without an address to use,
+    /// `retries` times, as a check that looks its target up on every attempt does: one failed
+    /// lookup is not to be an incident.
+    async fn check_target_host_with_retries(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+        retries: u32,
+    ) -> TargetHostCheck {
+        let mut attempt_number = 1;
+        loop {
+            let timeout = cap_attempt_timeout(timeout, Duration::ZERO);
+            let outcome = self.check_target_host(host, port, timeout).await;
+            let has_no_address = matches!(
+                outcome,
+                TargetHostCheck::Unresolved { .. } | TargetHostCheck::Unreachable
+            );
+            if !has_no_address || !can_retry(attempt_number, retries) {
+                return outcome;
+            }
+            attempt_number += 1;
+            tokio::time::sleep(RETRY_PAUSE).await;
+        }
+    }
+
+    /// Checks the target `host` of a check that looks it up on each of its `retries` + 1
+    /// attempts, before the first of them. `Ok(None)` is a name that did not resolve: the check
+    /// goes on, through [`Self::target_resolver`], and says why it could not look it up.
     pub(crate) async fn validate_monitor_target_host(
         &self,
         host: &str,
         port: u16,
         timeout: Duration,
+        retries: u32,
     ) -> Result<Option<Vec<IpAddr>>, TargetRefusal> {
-        match validate_target_host(
-            host,
-            port,
-            &self.ssrf_policy,
-            Some(&self.private_network_hint),
-            MONITOR_TARGET_LABEL,
-            self.host_resolver.as_ref(),
-            timeout,
-        )
-        .await
+        // Without opaque errors the check itself makes the retries.
+        let is_opaque = matches!(&self.target_policy, Some(policy) if policy.opaque_errors);
+        let retries = if is_opaque { retries } else { 0 };
+        match self
+            .check_target_host_with_retries(host, port, timeout, retries)
+            .await
         {
             TargetHostCheck::Allowed(ips) => Ok(Some(ips)),
-            TargetHostCheck::Refused(failure_cause) => Err(TargetRefusal {
-                failure_cause,
-                check_probe_online: false,
-                is_timeout: false,
-            }),
-            TargetHostCheck::Unresolved { timed_out } => {
-                if self.ssrf_policy.allow_private_networks {
-                    Ok(None)
-                } else {
-                    Err(TargetRefusal {
-                        failure_cause: if self.ssrf_policy.opaque_errors {
-                            "Target could not be reached.".to_string()
-                        } else if timed_out {
-                            format!("Timed out resolving '{host}'")
-                        } else {
-                            format!("Could not resolve '{host}'")
-                        },
-                        check_probe_online: true,
-                        is_timeout: timed_out,
-                    })
-                }
-            }
+            TargetHostCheck::Unresolved { .. } => Ok(None),
+            TargetHostCheck::Refused(reason) => Err(TargetRefusal::not_allowed(reason)),
+            TargetHostCheck::Unreachable => Err(TargetRefusal::unreachable()),
         }
     }
 
-    /// Resolves a configured server (an IP address, or a hostname looked up within
-    /// `timeout`, the check's) and validates the host and all resolved IPs against
-    /// `self.ssrf_policy`, returning the first approved socket address to query.
-    async fn resolve_server_addr(
+    /// The addresses the policy lets a check reach `host` at, for a check that connects to an
+    /// address it is handed: handed a name, it would look it up itself, and connect to whatever
+    /// address it got.
+    pub(crate) async fn resolve_monitor_target_host(
         &self,
         host: &str,
         port: u16,
         timeout: Duration,
-    ) -> Result<SocketAddr, ServerLookupFailure> {
-        match validate_target_host(
-            host,
-            port,
-            &self.ssrf_policy,
-            Some(&self.private_network_hint),
-            MONITOR_TARGET_LABEL,
-            self.host_resolver.as_ref(),
-            timeout,
-        )
-        .await
+        retries: u32,
+    ) -> Result<Vec<IpAddr>, TargetRefusal> {
+        match self
+            .check_target_host_with_retries(host, port, timeout, retries)
+            .await
         {
-            TargetHostCheck::Allowed(ips) => ips
-                .into_iter()
-                .next()
-                .map(|ip| SocketAddr::new(ip, port))
-                .ok_or(ServerLookupFailure::Unresolved),
-            TargetHostCheck::Refused(reason) => Err(ServerLookupFailure::Refused(reason)),
-            TargetHostCheck::Unresolved { timed_out: true } => Err(ServerLookupFailure::TimedOut),
-            TargetHostCheck::Unresolved { timed_out: false } => {
-                Err(ServerLookupFailure::Unresolved)
+            TargetHostCheck::Allowed(ips) => Ok(ips),
+            TargetHostCheck::Unresolved { timed_out } => {
+                Err(TargetRefusal::unresolved(&format!("'{host}'"), timed_out))
             }
+            TargetHostCheck::Refused(reason) => Err(TargetRefusal::not_allowed(reason)),
+            TargetHostCheck::Unreachable => Err(TargetRefusal::unreachable()),
+        }
+    }
+
+    /// Looks up the name of a target for the check that connects to it: the addresses it was
+    /// approved with, whatever the name resolves to by now, or, for a name that did not resolve
+    /// then (and for a domain's own nameservers, which the domain's owner chooses), a lookup held
+    /// to the same policy.
+    pub(crate) fn target_resolver(&self, approved_ips: Option<&[IpAddr]>) -> Arc<dyn HostResolver> {
+        match (approved_ips, &self.target_policy) {
+            (Some(ips), _) => Arc::new(PinnedHostResolver(ips.to_vec())),
+            (None, None) => Arc::clone(&self.host_resolver),
+            (None, Some(policy)) => Arc::new(GuardedHostResolver {
+                resolver: Arc::clone(&self.host_resolver),
+                policy: policy.clone(),
+                private_network_hint: self.private_network_hint.clone(),
+            }),
+        }
+    }
+
+    /// The address to query a configured server at (`role` says what it is, in a failure): an
+    /// IP address, or a host name looked up within `timeout`, the check's.
+    async fn resolve_server_addr(
+        &self,
+        role: &str,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<SocketAddr, TargetRefusal> {
+        let unresolved =
+            |timed_out| TargetRefusal::unresolved(&format!("{role} '{host}'"), timed_out);
+        match self.check_target_host(host, port, timeout).await {
+            TargetHostCheck::Allowed(ips) => ips
+                .first()
+                .map(|&ip| SocketAddr::new(ip, port))
+                .ok_or_else(|| unresolved(false)),
+            TargetHostCheck::Unresolved { timed_out } => Err(unresolved(timed_out)),
+            TargetHostCheck::Refused(reason) => Err(TargetRefusal::not_allowed(reason)),
+            TargetHostCheck::Unreachable => Err(TargetRefusal::unreachable()),
         }
     }
 
@@ -1010,30 +1067,23 @@ impl MonitorExecutor {
     ) -> Result<Vec<SocketAddr>, ResolverFailure> {
         let mut resolvers = Vec::new();
         for entry in dnssec_resolver_entries(cfg) {
+            let role = "DNSSEC resolver";
             let addr = match entry.parse::<SocketAddr>() {
-                Ok(addr) => {
-                    self.validate_monitor_target_host(&addr.ip().to_string(), addr.port(), timeout)
-                        .await
-                        .map_err(|refusal| ResolverFailure {
-                            failure_cause: refusal.failure_cause,
-                            is_timeout: Some(refusal.is_timeout),
-                            check_probe_online: refusal.check_probe_online,
-                        })?;
-                    addr
-                }
-                Err(_) if is_resolver_host(entry) => self
-                    .resolve_server_addr(entry, DNS_PORT, timeout)
+                Ok(addr) => self
+                    .resolve_server_addr(role, &addr.ip().to_string(), addr.port(), timeout)
                     .await
-                    .map_err(|failure| {
-                        let timed_out = failure.is_timeout();
-                        let check_probe_online =
-                            !matches!(failure, ServerLookupFailure::Refused(_));
-                        let failure_cause = failure.cause("DNSSEC resolver", entry);
-                        ResolverFailure {
-                            failure_cause,
-                            is_timeout: timed_out.then_some(true),
-                            check_probe_online,
-                        }
+                    .map_err(|refusal| ResolverFailure {
+                        failure_cause: refusal.failure_cause,
+                        is_timeout: Some(refusal.is_timeout),
+                        check_probe_online: refusal.check_probe_online,
+                    })?,
+                Err(_) if is_resolver_host(entry) => self
+                    .resolve_server_addr(role, entry, DNS_PORT, timeout)
+                    .await
+                    .map_err(|refusal| ResolverFailure {
+                        failure_cause: refusal.failure_cause,
+                        is_timeout: refusal.is_timeout.then_some(true),
+                        check_probe_online: refusal.check_probe_online,
                     })?,
                 Err(_) => {
                     return Err(ResolverFailure {
@@ -1509,9 +1559,13 @@ fn record_check(monitor_type: &str, response: Option<&ProbeMonitorResponse>, too
 mod tests {
     use super::*;
     use crate::monitors::probe_egress::ReferenceSitesVerdict;
+    use crate::network_device::{
+        poll_network_device, run_network_device_diagnostic, DevicePollConfig,
+    };
+    use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
     use crate::test_support::{
         dns_reply, fake_ping, joined, loopback_ssrf_policy, serve, write_script, FakeDns,
-        FakeResolver, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
+        FakeResolver, TestCa, DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
     };
     use crate::wire::PingFallbackCause;
     use async_trait::async_trait;
@@ -1531,6 +1585,8 @@ mod tests {
     use std::sync::Arc;
     use tokio::net::{TcpListener, UdpSocket};
     use tokio_rustls::TlsAcceptor;
+
+    mod private_networks;
 
     type TestResult = Result<(), crate::test_support::BoxError>;
 
@@ -2141,7 +2197,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         fake_ping(dir.path(), "ping", PING_ANSWERED, 0)?;
         fake_ping(dir.path(), "ping6", PING_ANSWERED, 0)?;
-        let exec = pinging_executor(dir.path())?;
+        let exec = pinging_executor(dir.path())?
+            .with_host_resolver(FakeResolver::answering(&[[93, 184, 216, 34].into()]));
         for (destination, reported) in [
             (
                 json!({ "_type": "IP", "value": "127.0.0.1" }),
@@ -2173,15 +2230,16 @@ mod tests {
                 .is_some_and(|stats| stats.packets_received == 5));
             assert!(res.ping_fallback.is_none());
         }
-        // Each reply waited for as long as the step says, in whole seconds.
+        // Each reply waited for as long as the step says, in whole seconds; a name's address is
+        // the one the probe looked up and may connect to (#16882).
         #[cfg(target_os = "linux")]
         let (expected_v4, expected_v6) = (
-            "-n -W 3 -c 5 -s 56 -i 0.2 -- 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 -- probe.example LANG=C\n",
+            "-n -W 3 -c 5 -s 56 -i 0.2 -- 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 -- 93.184.216.34 LANG=C\n",
             "-n -W 3 -c 5 -s 56 -i 0.2 -- ::1 LANG=C\n",
         );
         #[cfg(not(target_os = "linux"))]
         let (expected_v4, expected_v6) = (
-            "-n -W 3 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 probe.example LANG=C\n",
+            "-n -W 3 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 93.184.216.34 LANG=C\n",
             "-n -W 3 -c 5 -s 56 -i 0.2 ::1 LANG=C\n",
         );
         assert_eq!(
@@ -2421,7 +2479,6 @@ mod tests {
 
     #[tokio::test]
     async fn checks_go_through_the_proxy_where_the_node_probe_s_went() -> TestResult {
-        use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
         let ca = crate::test_support::TestCa::new()?;
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("trusted.pem");
@@ -2466,9 +2523,9 @@ mod tests {
             );
         }
 
-        // Website, API, and Domain (RDAP) checks tunnel to the address they approved (pinning
-        // DNS against rebinding); SSL Certificate tunnels to the name; Custom Code checks go
-        // directly, as on the Node probe.
+        // Website, API, SSL Certificate, and Domain (RDAP) checks all tunnel to the SSRF-approved
+        // pinned address (preventing DNS-rebinding SSRF via outbound proxies); Custom Code checks
+        // go directly, as on the Node probe.
         let address = tokio::net::lookup_host(("localhost", port))
             .await?
             .next()
@@ -2483,7 +2540,7 @@ mod tests {
             [
                 format!("CONNECT {address} HTTP/1.1"),
                 format!("CONNECT {address} HTTP/1.1"),
-                format!("CONNECT localhost:{port} HTTP/1.1"),
+                format!("CONNECT {address} HTTP/1.1"),
                 format!("CONNECT {address} HTTP/1.1"),
             ]
         );
@@ -3992,8 +4049,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_http_monitors_enforce_ssrf_policy_and_never_dial_or_traceroute_refused_targets(
-    ) -> TestResult {
+    async fn a_hosted_probe_never_dials_or_traceroutes_targets_it_refuses() -> TestResult {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::net::{TcpListener, UdpSocket};
 
@@ -4027,6 +4083,7 @@ mod tests {
             ("PROBE_ID", "probe-ssrf-strict"),
             ("PROBE_KEY", "a-strong-random-key-ssrf-strict"),
             ("REGISTER_PROBE_KEY", "reg-key-ssrf-strict"),
+            ("BILLING_ENABLED", "true"),
             ("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", "false"),
             ("PROBE_HOLD_RESULTS_WHEN_OFFLINE", "false"),
             ("PROBE_MONITOR_RETRY_LIMIT", "0"),
@@ -4235,8 +4292,15 @@ mod tests {
         }
 
         // 10. Hostname resolving to RFC1918 via DNS is also refused under strict policy.
+        //     Under `opaque_errors: true`, post-DNS private-IP refusals return the opaque
+        //     error string (no private-network hint) so tenants cannot enumerate internal DNS.
+        //     The probe itself is online: one that is not reports no failure at all.
+        let site = serve(Router::new().fallback(|| async { "up" })).await?;
+        let online = OnlineCheck::asking(vec![format!("http://{site}/")])
+            .connecting(vec![("127.0.0.1".to_string(), site.port())]);
         let rebind_exec = strict_exec
             .clone()
+            .with_online_check(online)
             .with_host_resolver(FakeResolver::answering(&[[10, 0, 0, 5].into()]));
         let rebind_port = run_step(
             &rebind_exec,
@@ -4249,10 +4313,13 @@ mod tests {
         )
         .await?;
         assert_eq!(rebind_port.is_online, Some(false));
+        assert_eq!(
+            rebind_port.failure_cause, "Target could not be reached.",
+            "post-DNS RFC1918 refusal under opaque_errors must stay opaque without private-network hint"
+        );
         assert!(
-            rebind_port.failure_cause.contains(expected_hint),
-            "rebind refusal should carry private-network hint: {}",
-            rebind_port.failure_cause
+            !rebind_port.failure_cause.contains(expected_hint),
+            "post-DNS RFC1918 refusal under opaque_errors must not leak private-network hint"
         );
 
         // Verify ZERO packets or connections reached local TCP/UDP sentinels under strict policy.
@@ -4526,6 +4593,461 @@ mod tests {
                 "traceroute must never receive rebound IP or raw hostname: {line}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ssl_step_through_proxy_pins_connect_to_approved_ip_against_dns_rebinding() -> TestResult
+    {
+        #[derive(Debug)]
+        struct RebindingResolver {
+            calls: Arc<AtomicUsize>,
+            first: IpAddr,
+            second: IpAddr,
+        }
+        #[async_trait]
+        impl HostResolver for RebindingResolver {
+            async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let ip = if n == 0 { self.first } else { self.second };
+                Ok(vec![SocketAddr::new(ip, port)])
+            }
+        }
+
+        let ca = TestCa::new()?;
+        let (cert, key) = ca.issue(
+            "rebind-ssl",
+            "/CN=rebind-ssl.invalid/O=OneUptime Test",
+            "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n\
+             extendedKeyUsage=serverAuth\nsubjectAltName=DNS:rebind-ssl.invalid\n",
+        )?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tls_port = listener.local_addr()?.port();
+        let tls_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![rustls::pki_types::CertificateDer::from(cert)], key)?;
+        let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
+        let tls_srv = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let _ = acceptor.accept(stream).await;
+            Ok::<(), std::io::Error>(())
+        });
+
+        let proxy = FakeProxy::start(
+            SocketAddr::from(([127, 0, 0, 1], tls_port)),
+            ProxyAnswer::Opens,
+            None,
+        )
+        .await?;
+        let ca_dir = tempfile::tempdir()?;
+        let ca_path = ca_dir.path().join("ca.pem");
+        std::fs::write(&ca_path, ca.pem())?;
+        let strict_policy = SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: true,
+            allowlist: AllowlistEntry::parse("127.0.0.2/32").into_iter().collect(),
+            ..SsrfPolicy::default()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let exec = executor_with(&[
+            ("HTTPS_PROXY_URL", proxy.url.as_str()),
+            ("NODE_EXTRA_CA_CERTS", &ca_path.display().to_string()),
+        ])?
+        .with_ssrf_policy(strict_policy)
+        .with_host_resolver(RebindingResolver {
+            calls: Arc::clone(&calls),
+            first: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+            second: IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        });
+
+        let res = run_step(
+            &exec,
+            "SSL Certificate",
+            json!({ "monitorDestination": format!("https://rebind-ssl.invalid:{tls_port}") }),
+        )
+        .await?;
+
+        let _ = tls_srv.await;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        assert_eq!(
+            res.ssl_response
+                .as_ref()
+                .and_then(|s| s.is_valid_certificate),
+            Some(true)
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "SSL step must resolve once during SSRF validation and reuse pinned IP through proxy"
+        );
+        let connects: Vec<String> = proxy
+            .requests()
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            connects,
+            [format!("CONNECT 127.0.0.2:{tls_port} HTTP/1.1")],
+            "SSL proxy tunnel must CONNECT to approved IP, not rebind-ssl.invalid"
+        );
+        Ok(())
+    }
+
+    /// A probe as it is started with `settings`, which finds names with `resolver`.
+    fn probe_started_with(
+        settings: &[(&str, &str)],
+        resolver: impl HostResolver + 'static,
+    ) -> Result<MonitorExecutor, crate::test_support::BoxError> {
+        let mut env = vec![
+            ("ONEUPTIME_URL", "http://127.0.0.1:3002"),
+            ("PROBE_ID", "probe-exec"),
+            ("PROBE_KEY", "a-valid-random-key-for-executor"),
+            ("PROBE_MONITOR_RETRY_LIMIT", "0"),
+        ];
+        env.extend_from_slice(settings);
+        let cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env), None)?;
+        Ok(MonitorExecutor::from_config(&cfg).with_host_resolver(resolver))
+    }
+
+    /// What a probe that comes with OneUptime is started with, beside its own name and key: it
+    /// registers itself, and every project of the installation can use it.
+    const BUNDLED: (&str, &str) = ("REGISTER_PROBE_KEY", "a-long-random-register-probe-key-123");
+
+    /// A probe of OneUptime's own cloud, which projects that do not trust each other share.
+    const HOSTED: [(&str, &str); 2] = [BUNDLED, ("BILLING_ENABLED", "true")];
+
+    /// A step of every check that is not an HTTP one, each of a target named `host`.
+    fn steps_of_a_target_named(host: &str) -> Vec<(&'static str, Value)> {
+        let database = json!({
+            "databaseType": "PostgreSQL",
+            "host": host,
+            "port": 5432,
+            "databaseName": "app",
+            "username": "monitor",
+            "password": "secret",
+            "query": "SELECT 1",
+            "connectionTimeoutInMs": 100,
+            "statementTimeoutInMs": 100
+        });
+        let snmp = json!({
+            "hostname": host,
+            "port": 161,
+            "snmpVersion": "v2c",
+            "communityString": "public",
+            "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+        });
+        let mut steps = vec![
+            (
+                "Port",
+                json!({ "monitorDestination": host, "monitorDestinationPort": 443 }),
+            ),
+            (
+                "Ping",
+                json!({ "monitorDestination": { "_type": "Hostname", "value": host } }),
+            ),
+            (
+                "SSL Certificate",
+                json!({ "monitorDestination": format!("https://{host}") }),
+            ),
+            ("NTP", json!({ "monitorDestination": host })),
+            (
+                "DNS",
+                json!({ "dnsMonitor": { "queryName": "example.com", "hostname": host } }),
+            ),
+            (
+                "DNSSEC",
+                json!({ "dnssecMonitor": { "domainName": "example.com", "resolvers": [host] } }),
+            ),
+            ("SQL Query", json!({ "sqlMonitor": database.clone() })),
+            ("Database", json!({ "databaseMonitor": database })),
+            ("SNMP", json!({ "snmpMonitor": snmp.clone() })),
+            ("Network Device", json!({ "snmpMonitor": snmp })),
+        ];
+        for (_, step) in &mut steps {
+            step["requestTimeoutInMs"] = json!(100);
+        }
+        steps
+    }
+
+    /// The reasons a name gives no address that a probe may connect to.
+    fn names_without_a_usable_address() -> Vec<(&'static str, FakeResolver)> {
+        vec![
+            (
+                "an address of a private network",
+                FakeResolver::answering(&[[10, 0, 0, 5].into()]),
+            ),
+            (
+                "the cloud's metadata service",
+                FakeResolver::answering(&[[169, 254, 169, 254].into()]),
+            ),
+            (
+                "a public address and a private one",
+                FakeResolver::answering(&[[93, 184, 216, 34].into(), [10, 0, 0, 5].into()]),
+            ),
+            ("no such name", FakeResolver::failing("no such host")),
+            ("no addresses", FakeResolver::answering(&[])),
+            ("no answer in time", FakeResolver::hanging()),
+        ]
+    }
+
+    /// Issue #16889. Whoever can add a monitor to a probe OneUptime hosts, anyone who signs up,
+    /// could otherwise list the names of the network it is in: one check for each guess.
+    #[tokio::test]
+    async fn a_hosted_probe_s_result_does_not_say_whether_a_name_exists() -> TestResult {
+        let site = serve(axum::Router::new().fallback(|| async { "up" })).await?;
+        let online = OnlineCheck::asking(vec![format!("http://{site}/")])
+            .connecting(vec![("127.0.0.1".to_string(), site.port())]);
+        let mut results: BTreeMap<&str, (Value, &str)> = BTreeMap::new();
+        for (reason, resolver) in names_without_a_usable_address() {
+            let exec = probe_started_with(&HOSTED, resolver)?;
+            let online_exec = exec.clone().with_online_check(online.clone());
+            let offline_exec = exec.with_online_check(offline_check()?);
+            for (monitor_type, step) in steps_of_a_target_named("db.corp.example") {
+                let result = run_step(&online_exec, monitor_type, step.clone()).await?;
+                let mut result = serde_json::to_value(result)?;
+                result["monitoredAt"] = Value::Null;
+                assert_eq!(result["isOnline"], json!(false), "{monitor_type}: {reason}");
+                assert_eq!(
+                    result["failureCause"], "Target could not be reached.",
+                    "{monitor_type}: {reason}"
+                );
+                let (first, first_reason) = results
+                    .entry(monitor_type)
+                    .or_insert_with(|| (result.clone(), reason));
+                assert_eq!(result, *first, "{monitor_type}: {reason}, {first_reason}");
+
+                // Nor does it show in whether there is a result: a probe that is itself offline
+                // has none, but for a DNS check's of a server it cannot find.
+                let reported = run_step(&offline_exec, monitor_type, step).await.is_ok();
+                assert_eq!(reported, monitor_type == "DNS", "{monitor_type}: {reason}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Issue #16889: a poll or a diagnostic of a network device tells as little.
+    #[tokio::test]
+    async fn a_hosted_probe_s_device_diagnostics_do_not_say_whether_a_name_exists() -> TestResult {
+        let host = "switch.corp.example";
+        let snmp = json!({
+            "hostname": host,
+            "port": 161,
+            "snmpVersion": "v2c",
+            "communityString": "public",
+            "timeout": 100,
+            "retries": 0
+        });
+        let mut first: Option<Vec<Value>> = None;
+        for (reason, resolver) in names_without_a_usable_address() {
+            let exec = probe_started_with(&HOSTED, resolver)?;
+            let mut said = Vec::new();
+            for diagnostic in ["Ping", "Traceroute", "SNMP Walk"] {
+                let job = json!({
+                    "id": "diag-1",
+                    "diagnosticType": diagnostic,
+                    "hostname": host,
+                    "timeoutInMs": 500,
+                    "snmpMonitor": snmp.clone(),
+                    "snmpWalk": { "rootOid": "1.3.6.1.2.1.1" }
+                });
+                let answer = run_network_device_diagnostic(&exec, &job)
+                    .await
+                    .ok_or("no answer")?;
+                assert_eq!(answer["status"], "Failed", "{diagnostic}: {reason}");
+                assert_eq!(
+                    answer["statusMessage"], "Target could not be reached.",
+                    "{diagnostic}: {reason}"
+                );
+                said.push(answer);
+            }
+            let device: DevicePollConfig = serde_json::from_value(json!({
+                "networkDeviceId": "device-1",
+                "hostname": host,
+                "pollMode": "snmp",
+                "snmpMonitor": snmp.clone()
+            }))?;
+            let poll = poll_network_device(&exec, &device).await.ok_or("no poll")?;
+            let mut poll = serde_json::to_value(poll)?;
+            poll["monitoredAt"] = Value::Null;
+            said.push(poll);
+            assert_eq!(first.get_or_insert_with(|| said.clone()), &said, "{reason}");
+        }
+        Ok(())
+    }
+
+    /// Any other probe says what is wrong: it is in the network of the people who read it.
+    #[tokio::test]
+    async fn a_probe_that_is_not_hosted_says_why_it_could_not_reach_a_name() -> TestResult {
+        for (monitor_type, step) in steps_of_a_target_named("db.corp.example") {
+            let unresolved = match monitor_type {
+                "Port" => "no such host",
+                "Ping" => "This probe could not resolve db.corp.example: ping: db.corp.example: Name or service not known",
+                "SSL Certificate" => "TCP connect to db.corp.example:443 failed: no such host",
+                "NTP" => "DNS resolution failed for 'db.corp.example': no such host",
+                "DNS" => "Could not resolve DNS server 'db.corp.example'",
+                "DNSSEC" => "Could not resolve DNSSEC resolver 'db.corp.example'",
+                _ => "Could not resolve 'db.corp.example'",
+            };
+            for settings in [&[BUNDLED][..], &[]] {
+                let exec = probe_started_with(settings, FakeResolver::failing("no such host"))?;
+                let result = run_step(&exec, monitor_type, step.clone()).await?;
+                assert_eq!(result.is_online, Some(false), "{monitor_type}");
+                assert!(
+                    result.failure_cause.contains(unresolved),
+                    "{monitor_type}: {}",
+                    result.failure_cause
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Who owns a domain chooses the addresses of its nameservers (issue #16889), which are in
+    /// its own network where a company looks its names up there.
+    #[tokio::test]
+    async fn only_a_hosted_probe_asks_no_nameservers_in_a_private_network() -> TestResult {
+        for ip in [[10, 0, 0, 5], [169, 254, 169, 254]] {
+            let ip: IpAddr = ip.into();
+            let found = Ok(vec![SocketAddr::new(ip, 53)]);
+            let hidden = Err(OPAQUE_TARGET_FAILURE.to_string());
+            for (settings, answer) in [
+                (&[BUNDLED][..], found.clone()),
+                (&[], found),
+                (&HOSTED, hidden),
+            ] {
+                let exec = probe_started_with(settings, FakeResolver::answering(&[ip]))?;
+                let looked_up = exec
+                    .target_resolver(None)
+                    .lookup("ns1.example.com", 53)
+                    .await;
+                assert_eq!(looked_up.map_err(|error| error.to_string()), answer);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails the first `failures` lookups of a name, then gives `answer`.
+    #[derive(Debug)]
+    struct AnsweringLate {
+        failures: usize,
+        answer: IpAddr,
+        lookups: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl HostResolver for AnsweringLate {
+        async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+            if self.lookups.fetch_add(1, Ordering::SeqCst) < self.failures {
+                return Err(std::io::Error::other("no such host"));
+            }
+            Ok(vec![SocketAddr::new(self.answer, port)])
+        }
+    }
+
+    /// Issues #16882 and #16889. A name whose first lookup failed is looked up again by the
+    /// check, or by the proxy it goes through: that answer is held to the policy as well.
+    #[tokio::test]
+    async fn a_name_that_did_not_resolve_at_first_is_not_connected_to_unchecked() -> TestResult {
+        let connections = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::clone(&connections);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                accepted.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let upstream = SocketAddr::from(([127, 0, 0, 1], port));
+        let proxy = FakeProxy::start(upstream, ProxyAnswer::Opens, None).await?;
+        let dir = tempfile::tempdir()?;
+        let pinged = dir.path().join("pinged");
+        write_script(
+            dir.path(),
+            "ping",
+            &format!("echo \"$*\" >> '{}'\n", pinged.display()),
+        )?;
+
+        for retries in ["0", "1"] {
+            for through_proxy in [false, true] {
+                for (monitor_type, mut step) in steps_of_a_target_named("rebind.example") {
+                    if monitor_type == "SSL Certificate" {
+                        step["monitorDestination"] =
+                            json!(format!("https://rebind.example:{port}"));
+                    } else {
+                        step["monitorDestinationPort"] = json!(port);
+                    }
+                    let lookups = Arc::new(AtomicUsize::new(0));
+                    let mut settings = vec![("PROBE_MONITOR_RETRY_LIMIT", retries)];
+                    if through_proxy {
+                        settings.push(("HTTPS_PROXY_URL", proxy.url.as_str()));
+                    }
+                    let exec = probe_started_with(
+                        &settings,
+                        AnsweringLate {
+                            failures: 1,
+                            answer: [127, 0, 0, 1].into(),
+                            lookups: Arc::clone(&lookups),
+                        },
+                    )?
+                    .with_ssrf_policy(SsrfPolicy::default())
+                    .with_ping_program(PingProgram::in_dir(dir.path(), Duration::from_secs(1)));
+                    let result = run_step(&exec, monitor_type, step).await?;
+                    assert_eq!(result.is_online, Some(false), "{monitor_type}");
+                    let is_looked_up_once = matches!(monitor_type, "DNS" | "DNSSEC");
+                    assert!(
+                        is_looked_up_once
+                            || retries == "0"
+                            || result.failure_cause.contains("loopback address"),
+                        "{monitor_type}: {}",
+                        result.failure_cause
+                    );
+                }
+            }
+        }
+
+        assert_eq!(connections.load(Ordering::SeqCst), 0);
+        assert_eq!(proxy.requests(), Vec::<String>::new());
+        assert!(!pinged.exists(), "{:?}", std::fs::read_to_string(&pinged));
+        server.abort();
+        Ok(())
+    }
+
+    /// A lookup that failed once is not a monitor that is down, on any probe.
+    #[tokio::test]
+    async fn a_name_is_looked_up_again_on_each_retry() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        let step = json!({
+            "monitorDestination": "app.example",
+            "monitorDestinationPort": port,
+            "requestTimeoutInMs": 500
+        });
+        let run = |opaque_errors: bool, failures: usize| {
+            let step = step.clone();
+            async move {
+                let exec = executor_with(&[("PROBE_MONITOR_RETRY_LIMIT", "1")])?
+                    .with_ssrf_policy(SsrfPolicy {
+                        opaque_errors,
+                        ..loopback_ssrf_policy()
+                    })
+                    .with_host_resolver(AnsweringLate {
+                        failures,
+                        answer: [127, 0, 0, 1].into(),
+                        lookups: Arc::default(),
+                    });
+                run_step(&exec, "Port", step).await
+            }
+        };
+        for opaque_errors in [false, true] {
+            let up = run(opaque_errors, 1).await?;
+            assert_eq!(up.is_online, Some(true), "{}", up.failure_cause);
+            assert_eq!(run(opaque_errors, 5).await?.is_online, Some(false));
+        }
+        server.abort();
         Ok(())
     }
 }

@@ -25,10 +25,8 @@ use crate::monitors::snmp::{
     poll_snmp_monitor, SnmpPollConfig, SnmpV3AuthProtocol, SnmpV3PollAuth, SnmpV3PrivProtocol,
     SnmpVersion,
 };
-use crate::monitors::website_api::format_literal_ip_refusal;
 use crate::wire::SnmpSecurityLevel;
 use futures::stream::{self, StreamExt};
-use ou_http_kit::{classify_ip, AddressTier, SsrfPolicy};
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};

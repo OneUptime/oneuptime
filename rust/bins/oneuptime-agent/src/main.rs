@@ -16,7 +16,7 @@ use clap::{Args, Parser, Subcommand};
 use ou_agent::build_default_registry;
 use ou_agent::config::{
     parse_collector_list, resolve_log_path, resolved_agent_version, AgentRuntimeConfig,
-    CollectorKind, HostConfigFile, SUPPORTED_COLLECTORS,
+    CollectorKind, ConfigError, HostConfigFile, SUPPORTED_COLLECTORS,
 };
 use ou_agent::framework::{build_http_client_with_proxy, CollectorContext, CollectorRegistry};
 use ou_agent::health::{start_health_server, HealthState};
@@ -34,7 +34,7 @@ use ou_config::EnvSource;
 use serde_json::json;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
@@ -450,6 +450,8 @@ pub(crate) fn handle_configure(
         proxy_username: args.proxy_username.trim().to_string(),
         proxy_password: args.proxy_password.trim().to_string(),
     };
+    // Before anything is saved, too: the service could only fail on a wrong port later.
+    cfg.effective_proxy_url().map_err(|e| e.to_string())?;
     let path = HostConfigFile::resolve_path(env);
     cfg.save_to_path(&path).map_err(|e| e.to_string())?;
     let exec_path = std::env::current_exe()
@@ -479,12 +481,17 @@ pub(crate) fn handle_start(
     // Not "run configure" on a system where `configure` cannot install it.
     controller.check_supported()?;
     let path = HostConfigFile::resolve_path(env);
-    let cfg = HostConfigFile::load_from_path(&path).map_err(|_| {
-        "Service configuration not found. Please run 'oneuptime-infrastructure-agent configure' to configure the service.".to_string()
-    })?;
-    cfg.validate().map_err(|_| {
-        "Service configuration not found or is incomplete. Please run 'oneuptime-infrastructure-agent configure' to configure the service.".to_string()
-    })?;
+    match HostConfigFile::load_from_path(&path) {
+        Ok(cfg) => cfg.validate().map_err(|_| {
+            "Service configuration not found or is incomplete. Please run 'oneuptime-infrastructure-agent configure' to configure the service.".to_string()
+        })?,
+        // It is there, and only its owner may read it: whether this user may start the
+        // service is for the service manager to say.
+        Err(ConfigError::Io(error)) if error.kind() == ErrorKind::PermissionDenied => {}
+        Err(_) => {
+            return Err("Service configuration not found. Please run 'oneuptime-infrastructure-agent configure' to configure the service.".to_string());
+        }
+    }
     // Ensure service stays enabled across reboots even after an in-place reconfigure.
     let _ = controller.enable(INFRA_SERVICE_NAME);
     let msg = controller.start(INFRA_SERVICE_NAME)?;
@@ -515,8 +522,9 @@ pub(crate) fn handle_status(
             "secretKey": mask_secret(&cfg.secret_key),
             "proxyConfigured": !cfg.proxy_url.is_empty(),
         }),
+        // There, but not readable by this user: not a missing one.
         Err(_) => json!({
-            "present": false,
+            "present": path.exists(),
             "path": path.display().to_string(),
         }),
     };
