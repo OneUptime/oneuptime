@@ -1219,7 +1219,8 @@ impl AwsStsClient {
             region.trim().to_ascii_lowercase()
         );
         let now = Utc::now();
-        if let Some(cached) = self.assumed_cache.lock().get(&cache_key).cloned() {
+        let cached = self.assumed_cache.lock().get(&cache_key).cloned();
+        if let Some(cached) = cached {
             let verdict_ok = self.get_role_check_verdict(&cache_key).await
                 == Some(AwsRoleCheckVerdict::RequiresExternalId);
             if cached.is_fresh(now) && verdict_ok {
@@ -1486,27 +1487,29 @@ mod aws_sts_unit_tests {
         });
 
         // 1) CLOUD_CONNECT_AWS_* takes precedence over AWS_ACCESS_KEY_ID and formats :root principal.
-        let mut client = AwsStsClient::default();
-        client.sts_origin_override = Some(base.clone());
-        client.chain = Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
-            env: AwsEnvironment::Given(BTreeMap::from([
-                (
-                    CLOUD_CONNECT_AWS_ACCESS_KEY_ID_ENV.to_owned(),
-                    "AKIACLOUDCONNECTKEY".to_owned(),
-                ),
-                (
-                    CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY_ENV.to_owned(),
-                    "cloud-connect-secret".to_owned(),
-                ),
-                (AWS_ACCESS_KEY_ID_ENV.to_owned(), "AKIAFALLBACK".to_owned()),
-                (
-                    AWS_SECRET_ACCESS_KEY_ENV.to_owned(),
-                    "fallback-secret".to_owned(),
-                ),
-                (AWS_EC2_METADATA_DISABLED_ENV.to_owned(), "true".to_owned()),
-            ])),
-            ..AwsChainOptions::default()
-        }));
+        let mut client = AwsStsClient {
+            sts_origin_override: Some(base.clone()),
+            chain: Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
+                env: AwsEnvironment::Given(BTreeMap::from([
+                    (
+                        CLOUD_CONNECT_AWS_ACCESS_KEY_ID_ENV.to_owned(),
+                        "AKIACLOUDCONNECTKEY".to_owned(),
+                    ),
+                    (
+                        CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY_ENV.to_owned(),
+                        "cloud-connect-secret".to_owned(),
+                    ),
+                    (AWS_ACCESS_KEY_ID_ENV.to_owned(), "AKIAFALLBACK".to_owned()),
+                    (
+                        AWS_SECRET_ACCESS_KEY_ENV.to_owned(),
+                        "fallback-secret".to_owned(),
+                    ),
+                    (AWS_EC2_METADATA_DISABLED_ENV.to_owned(), "true".to_owned()),
+                ])),
+                ..AwsChainOptions::default()
+            })),
+            ..AwsStsClient::default()
+        };
         client.set_role_check_cache(Arc::new(LocalCacheBackend::new(64)));
 
         let principal = client
@@ -1524,7 +1527,7 @@ mod aws_sts_unit_tests {
 
         // 2) Same-account role MUST be refused without calling AssumeRole.
         seen_bodies.lock().clear();
-        let same_acct_err = client
+        let Err(same_acct_err) = client
             .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
                 project_id,
                 config_id,
@@ -1533,7 +1536,9 @@ mod aws_sts_unit_tests {
                 checks_afresh: false,
             })
             .await
-            .expect_err("same-account role must be refused");
+        else {
+            return Err("same-account role must be refused".into());
+        };
         assert_eq!(same_acct_err.message, AMAZON_SES_ROLE_IN_SERVER_ACCOUNT);
         assert!(!same_acct_err.is_retryable);
         assert!(
@@ -1547,7 +1552,7 @@ mod aws_sts_unit_tests {
         // 3) Permissive role (takes ANY ExternalId) MUST be refused by #10405 probe & cached.
         mode.store(1, Ordering::SeqCst);
         seen_bodies.lock().clear();
-        let permissive_err = client
+        let Err(permissive_err) = client
             .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
                 project_id,
                 config_id,
@@ -1556,7 +1561,9 @@ mod aws_sts_unit_tests {
                 checks_afresh: false,
             })
             .await
-            .expect_err("permissive role must be refused");
+        else {
+            return Err("permissive role must be refused".into());
+        };
         assert_eq!(permissive_err.message, AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID);
         {
             let bodies = seen_bodies.lock();
@@ -1567,7 +1574,7 @@ mod aws_sts_unit_tests {
         }
         // Second attempt uses cached refusal without calling STS again.
         seen_bodies.lock().clear();
-        let cached_refusal = client
+        let Err(cached_refusal) = client
             .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
                 project_id,
                 config_id,
@@ -1576,7 +1583,9 @@ mod aws_sts_unit_tests {
                 checks_afresh: false,
             })
             .await
-            .expect_err("cached refusal must hold");
+        else {
+            return Err("cached refusal must hold".into());
+        };
         assert_eq!(cached_refusal.message, AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID);
         assert!(seen_bodies.lock().is_empty());
 
@@ -1605,7 +1614,7 @@ mod aws_sts_unit_tests {
 
         // 5) Raw AWS STS errors containing OneUptime's internal IAM ARN MUST be redacted.
         mode.store(3, Ordering::SeqCst);
-        let denied_err = client
+        let Err(denied_err) = client
             .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
                 project_id,
                 config_id: "cfg-denied",
@@ -1614,7 +1623,9 @@ mod aws_sts_unit_tests {
                 checks_afresh: true,
             })
             .await
-            .expect_err("denied role must fail");
+        else {
+            return Err("denied role must fail".into());
+        };
         assert_eq!(denied_err.message, AMAZON_SES_ROLE_SIGN_IN_NOT_PERMITTED);
         assert!(
             !denied_err.message.contains("111122223333")
@@ -1625,7 +1636,7 @@ mod aws_sts_unit_tests {
 
         // Throttling during probe must return retryable checkRateLimited without leaking ARN.
         mode.store(4, Ordering::SeqCst);
-        let throttle_err = client
+        let Err(throttle_err) = client
             .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
                 project_id,
                 config_id: "cfg-throttled",
@@ -1634,7 +1645,9 @@ mod aws_sts_unit_tests {
                 checks_afresh: true,
             })
             .await
-            .expect_err("throttled probe must fail");
+        else {
+            return Err("throttled probe must fail".into());
+        };
         assert_eq!(throttle_err.message, AMAZON_SES_ROLE_CHECK_RATE_LIMITED);
         assert!(throttle_err.is_retryable);
         assert!(!throttle_err.message.contains("111122223333"));
@@ -1642,7 +1655,7 @@ mod aws_sts_unit_tests {
         // 6) GetCallerIdentity failure MUST fail closed (AMAZON_SES_SERVER_ACCOUNT_UNKNOWN).
         client.clear_caches();
         mode.store(2, Ordering::SeqCst);
-        let fail_closed = client
+        let Err(fail_closed) = client
             .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
                 project_id,
                 config_id,
@@ -1651,7 +1664,9 @@ mod aws_sts_unit_tests {
                 checks_afresh: false,
             })
             .await
-            .expect_err("unknown server account must fail closed");
+        else {
+            return Err("unknown server account must fail closed".into());
+        };
         assert_eq!(fail_closed.message, AMAZON_SES_SERVER_ACCOUNT_UNKNOWN);
         assert!(fail_closed.is_retryable);
 
