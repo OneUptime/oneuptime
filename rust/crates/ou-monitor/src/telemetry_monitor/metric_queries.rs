@@ -23,6 +23,7 @@ use crate::metric_formula::{
     NamedMetricSeries,
 };
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
+use crate::platform_metric_units::catalogue_unit;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -762,7 +763,7 @@ impl TelemetryMonitorEvaluator {
                 "endValue": now.to_rfc3339(),
             },
             "dataPointIntervalMs": step_read.data_point_ms,
-            "nativeUnitsByMetricName": units_by_metric_name(&all_metric_names, &catalog),
+            "nativeUnitsByMetricName": units_by_metric_name(mtype, &specs, &catalog),
             "evaluatedAt": now.to_rfc3339(),
         });
         if let Some(obj) = payload.as_object_mut() {
@@ -1336,12 +1337,30 @@ fn group_points_by_fingerprint(points: &[MetricPoint]) -> SeriesByFingerprint {
     grouped_map
 }
 
-/// The unit each metric's values are in, by its name in lower case.
-fn units_by_metric_name(metric_names: &[String], catalog: &MetricCatalog) -> Map<String, Value> {
-    metric_names
-        .iter()
-        .filter_map(|name| Some((name.to_lowercase(), json!(catalog.declared_unit(name)?))))
-        .collect()
+/// The unit each metric's values are in, by its name in lower case: as the catalogue of the
+/// monitor's platform has it, and else as the metric's source declared it. For a metric that is
+/// read twice the first query decides.
+fn units_by_metric_name(
+    mtype: &str,
+    specs: &[MetricQuerySpec<'_>],
+    catalog: &MetricCatalog,
+) -> Map<String, Value> {
+    let mut units = Map::new();
+    for spec in specs {
+        let Some(name) = spec.metric_name.as_deref() else {
+            continue;
+        };
+        let attributes = spec
+            .filter_data
+            .and_then(|filter| filter.get("attributes")?.as_object());
+        let unit = catalogue_unit(mtype, name, attributes).or(catalog.declared_unit(name));
+        if let Some(unit) = unit {
+            units
+                .entry(name.to_lowercase())
+                .or_insert_with(|| json!(unit));
+        }
+    }
+    units
 }
 
 /// The formulas of a step in their order, each with the name that later ones and the criteria

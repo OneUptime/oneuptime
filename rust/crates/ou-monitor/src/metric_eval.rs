@@ -24,16 +24,18 @@ fn unit_scale(raw: &str) -> Option<(UnitFamily, f64)> {
     match u.to_ascii_lowercase().as_str() {
         // Bytes (canonical: B)
         "b" | "byte" | "bytes" | "by" => Some((UnitFamily::Bytes, 1.0)),
-        "kb" | "kby" => Some((UnitFamily::Bytes, 1e3)),
-        "mb" | "mby" => Some((UnitFamily::Bytes, 1e6)),
-        "gb" | "gby" => Some((UnitFamily::Bytes, 1e9)),
-        "tb" | "tby" => Some((UnitFamily::Bytes, 1e12)),
-        "pb" | "pby" => Some((UnitFamily::Bytes, 1e15)),
-        "kib" | "kiby" => Some((UnitFamily::Bytes, 1024.0)),
-        "mib" | "miby" => Some((UnitFamily::Bytes, 1024.0 * 1024.0)),
-        "gib" | "giby" => Some((UnitFamily::Bytes, 1024.0 * 1024.0 * 1024.0)),
-        "tib" | "tiby" => Some((UnitFamily::Bytes, 1024.0_f64.powi(4))),
-        "pib" | "piby" => Some((UnitFamily::Bytes, 1024.0_f64.powi(5))),
+        "kb" | "kilobyte" | "kilobytes" | "kby" => Some((UnitFamily::Bytes, 1e3)),
+        "mb" | "megabyte" | "megabytes" | "mby" => Some((UnitFamily::Bytes, 1e6)),
+        "gb" | "gigabyte" | "gigabytes" | "gby" => Some((UnitFamily::Bytes, 1e9)),
+        "tb" | "terabyte" | "terabytes" | "tby" => Some((UnitFamily::Bytes, 1e12)),
+        "pb" | "petabyte" | "petabytes" | "pby" => Some((UnitFamily::Bytes, 1e15)),
+        "kib" | "kiby" | "kibibyte" | "kibibytes" => Some((UnitFamily::Bytes, 1024.0)),
+        "mib" | "miby" | "mebibyte" | "mebibytes" => Some((UnitFamily::Bytes, 1024.0 * 1024.0)),
+        "gib" | "giby" | "gibibyte" | "gibibytes" => {
+            Some((UnitFamily::Bytes, 1024.0 * 1024.0 * 1024.0))
+        }
+        "tib" | "tiby" | "tebibyte" | "tebibytes" => Some((UnitFamily::Bytes, 1024.0_f64.powi(4))),
+        "pib" | "piby" | "pebibyte" | "pebibytes" => Some((UnitFamily::Bytes, 1024.0_f64.powi(5))),
 
         // Time (canonical: seconds)
         "ns" | "nanosecond" | "nanoseconds" => Some((UnitFamily::Time, 1e-9)),

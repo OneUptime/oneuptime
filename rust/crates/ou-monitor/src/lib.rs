@@ -61,6 +61,7 @@ pub mod monitor_metrics;
 pub mod network_device_hydration;
 pub mod network_device_stale;
 pub mod network_device_walk;
+mod platform_metric_units;
 pub mod probe_agreement;
 pub mod probe_behind;
 pub mod probe_extras;

@@ -388,3 +388,93 @@ async fn a_sum_is_that_of_a_step_as_wide_as_the_steps_of_the_chart() -> TestResu
     }
     Ok(())
 }
+
+/// Prometheus exporters do not declare what unit a metric is in, and Docker declares a ratio and
+/// sends 0 to 100. The threshold is converted from the unit that the catalogue of the monitor's
+/// platform has: compared as it is typed, "less than 50 GB" is never true of a number of bytes.
+#[tokio::test]
+async fn a_threshold_is_converted_from_the_unit_of_the_platforms_catalogue() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let (volume, memory, container) = (
+        "netapp_volume_size_available",
+        "system.memory.utilization",
+        "container.memory.percent",
+    );
+    sqlx::query(
+        r#"INSERT INTO "MetricType" ("_id", "version", "projectId", "name", "unit")
+           VALUES ($1, 1, $2, $3, '1')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.seeded.project_id)
+    .bind(container)
+    .execute(&project.pool)
+    .await?;
+    let read_at = project.now - ChronoDuration::seconds(90);
+    let rows: Vec<Value> = [
+        (volume, 40_000_000_000.0),
+        (memory, 0.95),
+        (container, 85.0),
+    ]
+    .into_iter()
+    .map(|(name, value)| {
+        let gauge = json!({
+            "name": name,
+            "metricPointType": "Gauge",
+            "value": value,
+            "attributes": { "resource.container.runtime": "docker" },
+        });
+        project.row(service, "time", read_at, gauge)
+    })
+    .collect();
+    project.insert("MetricItemV3", &rows).await?;
+
+    for (monitor_type, metric, filter_type, value, unit, incidents) in [
+        (
+            monitor_type::STORAGE_ARRAY,
+            volume,
+            "Less Than",
+            50.0,
+            "GB",
+            1,
+        ),
+        (
+            monitor_type::STORAGE_ARRAY,
+            volume,
+            "Less Than",
+            30.0,
+            "GB",
+            0,
+        ),
+        (monitor_type::HOST, memory, "Greater Than", 90.0, "%", 1),
+        (monitor_type::HOST, memory, "Greater Than", 96.0, "%", 0),
+        (
+            monitor_type::DOCKER,
+            container,
+            "Greater Than",
+            80.0,
+            "%",
+            1,
+        ),
+        (
+            monitor_type::DOCKER,
+            container,
+            "Greater Than",
+            90.0,
+            "%",
+            0,
+        ),
+    ] {
+        let step = ("metricMonitor", sums(service, &[metric], "$a"));
+        let mut condition = when("a", filter_type, value);
+        condition["metricMonitorOptions"]["thresholdUnit"] = json!(unit);
+        let opened = project.incidents_of(monitor_type, step, condition).await?;
+        assert_eq!(
+            opened, incidents,
+            "{monitor_type}: {metric} {filter_type} {value} {unit}"
+        );
+    }
+    Ok(())
+}
