@@ -12,6 +12,7 @@ import * as passOnApi from "../api/onCallPassOn";
 import type { OnCallPassOnPage } from "../api/onCallPassOn";
 import * as observerApi from "../api/onCallObserverPages";
 import type { OnCallObserverPage } from "../api/onCallObserverPages";
+import type { EpisodeMemberSummary } from "../api/incidentCommander";
 import { QueryClient } from "@tanstack/react-query";
 import IncidentEpisodeDetailScreen from "./IncidentEpisodeDetailScreen";
 import {
@@ -100,6 +101,16 @@ const mockRefetchTimeline: { current: jest.Mock } = { current: jest.fn() };
 const mockRefetchFeed: { current: jest.Mock } = { current: jest.fn() };
 const mockRefetchNotes: { current: jest.Mock } = { current: jest.fn() };
 
+interface MembersQueryState {
+  data: EpisodeMemberSummary[] | undefined;
+  isError: boolean;
+  refetch: jest.Mock;
+}
+
+const mockMembers: { current: MembersQueryState } = {
+  current: {} as MembersQueryState,
+};
+
 jest.mock("../hooks/useScreenPadding", () => {
   return {
     useScreenPadding: () => {
@@ -124,6 +135,17 @@ jest.mock("../hooks/useIncidentEpisodeDetail", () => {
     },
     useIncidentEpisodeNotes: () => {
       return { data: mockNotes.current, refetch: mockRefetchNotes.current };
+    },
+  };
+});
+
+jest.mock("../hooks/useEpisodeExtras", () => {
+  return {
+    useIncidentEpisodeMembers: () => {
+      return mockMembers.current;
+    },
+    useIncidentEpisodePublicNotes: () => {
+      return { data: [], refetch: jest.fn() };
     },
   };
 });
@@ -327,6 +349,7 @@ function episodeStateWith(
 
 beforeEach(() => {
   mockEpisodeQuery.current = episodeStateWith();
+  mockMembers.current = { data: [], isError: false, refetch: jest.fn() };
   mockStates.current = [createdState, acknowledgedState, resolvedState];
   mockFeed.current = [];
   mockNotes.current = [];
@@ -1619,5 +1642,50 @@ describe("Paged as an observer", () => {
     });
     expect(markSeenMock).not.toHaveBeenCalled();
     expect(mockChangeState).not.toHaveBeenCalled();
+  });
+});
+
+describe("what the episode holds", () => {
+  test("each incident of the episode is there, with its number, state and severity", async () => {
+    mockMembers.current.data = [1, 2, 3].map(
+      (index: number): EpisodeMemberSummary => {
+        return {
+          _id: `row-${index}`,
+          recordId: `record-${index}`,
+          title: `Member ${index}`,
+          number: `NO-${index}`,
+          stateName: `State ${index}`,
+          severityName: `Severity ${index}`,
+        };
+      },
+    );
+    await renderScreen(createSeedableClient());
+
+    for (const index of [1, 2, 3]) {
+      const member: ReturnType<typeof screen.getByTestId> = screen.getByTestId(
+        `episode-member-record-${index}`,
+      );
+      expect(within(member).getByText(`Member ${index}`)).toBeTruthy();
+      expect(within(member).getByText(`NO-${index}`)).toBeTruthy();
+      expect(within(member).getByText(`· State ${index}`)).toBeTruthy();
+      expect(within(member).getByText(`Severity ${index}`)).toBeTruthy();
+    }
+  });
+
+  test("a list of incidents that could not be read says so, and can be asked for again", async () => {
+    mockMembers.current = {
+      data: undefined,
+      isError: true,
+      refetch: jest.fn(),
+    };
+    await renderScreen(createSeedableClient());
+
+    expect(
+      screen.getByText("Could not load the incidents of this episode."),
+    ).toBeTruthy();
+    await fireEvent.press(
+      screen.getByRole("button", { name: "Retry incidents" }),
+    );
+    expect(mockMembers.current.refetch).toHaveBeenCalledTimes(1);
   });
 });
