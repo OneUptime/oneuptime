@@ -25,8 +25,8 @@ use crate::store::{
     CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
     GlobalAuthSettings, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
     PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord,
-    PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    SessionRenewal, SessionTimes, SignUpInvitationDetails, SsoDomainRecord,
+    PrivateSsoBinding, PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig,
+    SamlSessionSignIn, SessionRenewal, SessionTimes, SignUpInvitationDetails, SsoDomainRecord,
     TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
@@ -761,6 +761,11 @@ impl IdentityStore for TwinStore {
     }
 
     async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
+        if self.is_postgres_down(&self.is_revocation_down) {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
+        }
         self.ready().await?.revoke_all_sessions(user_id).await
     }
 
@@ -1257,6 +1262,32 @@ impl IdentityStore for TwinStore {
         let store = self.ready().await?;
         store
             .create_private_session(kind, resource_id, user_id)
+            .await
+    }
+
+    async fn create_private_session_with_sso(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+        sso_binding: Option<PrivateSsoBinding>,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        let store = self.ready().await?;
+        store
+            .create_private_session_with_sso(kind, resource_id, user_id, sso_binding)
+            .await
+    }
+
+    async fn is_private_sign_in_sso_valid(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        sso_binding: Option<&PrivateSsoBinding>,
+        issued_at: DateTime<Utc>,
+    ) -> Result<bool, AuthError> {
+        let store = self.ready().await?;
+        store
+            .is_private_sign_in_sso_valid(kind, resource_id, sso_binding, issued_at)
             .await
     }
 

@@ -717,7 +717,17 @@ pub(super) async fn handle_webauthn_verify_reg(
         })
         .await?;
 
-    let backup_codes = backup_codes_if_none(&state, &user, &meta.origin).await?;
+    let backup_codes = match backup_codes_if_none(&state, &user, &meta.origin).await {
+        Ok(codes) => codes,
+        Err(error) => {
+            tracing::error!(
+                user_id = %user.id,
+                %error,
+                "Failed to generate backup codes after saving WebAuthn credential."
+            );
+            Vec::new()
+        }
+    };
 
     Ok((StatusCode::OK, Json(json!({ "backupCodes": backup_codes }))).into_response())
 }

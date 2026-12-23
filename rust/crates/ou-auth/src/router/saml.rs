@@ -1157,6 +1157,7 @@ pub(super) async fn handle_dashboard_saml_start(
         .await?
         .filter(|p| p.owner_id.as_deref() == Some(dashboard_id.as_str()) && p.is_enabled)
         .ok_or_else(|| AuthError::NotFound("Dashboard SSO provider not found.".to_string()))?;
+    assert_saml_provider_startable(&provider, false)?;
     let sp = SamlServiceProvider::for_dashboard_sso(
         state.config.protocol,
         &state.config.host,
@@ -1204,6 +1205,7 @@ pub(super) async fn handle_form_saml_start(
         .await?
         .filter(|p| p.owner_id.as_deref() == Some(form_id.as_str()) && p.is_enabled)
         .ok_or_else(|| AuthError::NotFound("Form SSO provider not found.".to_string()))?;
+    assert_saml_provider_startable(&provider, false)?;
     let sp = SamlServiceProvider::for_form_sso(
         state.config.protocol,
         &state.config.host,

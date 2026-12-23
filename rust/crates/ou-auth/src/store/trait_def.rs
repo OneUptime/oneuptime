@@ -577,6 +577,18 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         self.create_private_session(kind, resource_id, user_id)
             .await
     }
+    /// Whether a private-resource sign-in or login code issued at `issued_at`
+    /// with `sso_binding` is still accepted by its resource and SSO provider
+    /// (`StatusPagePrivateUserSessionService.doesSignInStillCount`).
+    async fn is_private_sign_in_sso_valid(
+        &self,
+        _kind: PrivateResourceKind,
+        _resource_id: &str,
+        _sso_binding: Option<&PrivateSsoBinding>,
+        _issued_at: DateTime<Utc>,
+    ) -> Result<bool, AuthError> {
+        Ok(true)
+    }
     /// The live private session of `kind` that `refresh_token` names,
     /// expired or not (`findActiveSessionByRefreshToken`).
     async fn find_live_private_session(

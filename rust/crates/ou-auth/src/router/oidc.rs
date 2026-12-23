@@ -643,6 +643,7 @@ pub(super) async fn handle_dashboard_oidc_start(
         .await?
         .filter(|p| p.owner_id.as_deref() == Some(dashboard_id.as_str()) && p.is_enabled)
         .ok_or_else(|| AuthError::NotFound("Dashboard OIDC provider not found.".to_string()))?;
+    assert_oidc_provider_startable(&provider)?;
     let cb = format!(
         "{}/dashboard-oidc-callback/{dashboard_id}/{provider_id}",
         state.config.identity_address()
@@ -699,6 +700,7 @@ pub(super) async fn handle_form_oidc_start(
         .await?
         .filter(|p| p.owner_id.as_deref() == Some(form_id.as_str()) && p.is_enabled)
         .ok_or_else(|| AuthError::NotFound("Form OIDC provider not found.".to_string()))?;
+    assert_oidc_provider_startable(&provider)?;
     let cb = format!(
         "{}/form-oidc-callback/{form_id}/{provider_id}",
         state.config.identity_address()
@@ -795,6 +797,32 @@ pub(super) fn sso_message_response(
         return found(&url).unwrap_or_else(IntoResponse::into_response);
     }
     message_page::response(title, message)
+}
+
+/// Global SSO refusal screen for `invitation_required` and `no_project_access`
+/// (`SsoInviteScreen.ts`, #10865): shows the server's configured `HelpAndSupport`
+/// invite message (with safe auto-linked web/email links on HTML, plain text on
+/// mobile), falling back to `default_message` when unset or unchanged.
+pub(super) async fn sso_invite_refusal_response(
+    state: &IdentityAppState,
+    title: &str,
+    default_message: &str,
+    mobile_error: &str,
+    is_mobile: bool,
+) -> Response {
+    let custom = state.custom_sso_invite_message().await;
+    if let Some(custom_message) = custom.filter(|m| m != default_message) {
+        if is_mobile {
+            let url = MobileSsoHandOff::build_error_url(mobile_error, Some(&custom_message));
+            return found(&url).unwrap_or_else(IntoResponse::into_response);
+        }
+        let paragraphs = message_page::to_invite_message_paragraphs(&custom_message);
+        if !paragraphs.is_empty() {
+            return message_page::response_with_invite_paragraphs(title, &paragraphs);
+        }
+        return message_page::response(title, &custom_message);
+    }
+    sso_message_response(title, default_message, mobile_error, is_mobile)
 }
 
 pub(super) async fn create_sso_or_provider_user(
@@ -1296,12 +1324,14 @@ pub(super) async fn complete_global_sso_login(
             if GlobalSsoProvisioning::newcomer_refusal(disable_sign_up_with_sso, attachments)
                 .is_some()
             {
-                return Ok(sso_message_response(
+                return Ok(sso_invite_refusal_response(
+                    state,
                     "You need to be invited.",
                     DEFAULT_INVITE_MESSAGE,
                     "invitation_required",
                     is_mobile,
-                ));
+                )
+                .await);
             }
             create_sso_or_provider_user(state, email, name, None).await?
         }
@@ -1347,12 +1377,14 @@ pub(super) async fn complete_global_sso_login(
     // A member of no project, an invitation not accepted yet counting as one (Node counted every
     // membership of the person), needs an invitation first.
     if projects.is_empty() && !state.store.has_any_membership(&user.id).await? {
-        return Ok(sso_message_response(
+        return Ok(sso_invite_refusal_response(
+            state,
             "No project access.",
             DEFAULT_NO_PROJECT_MESSAGE,
             "no_project_access",
             is_mobile,
-        ));
+        )
+        .await);
     }
 
     let sign_in = SessionSignIn {

@@ -1650,6 +1650,17 @@ impl IdentityStore for PgIdentityStore {
             .await
     }
 
+    async fn is_private_sign_in_sso_valid(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        sso_binding: Option<&PrivateSsoBinding>,
+        issued_at: DateTime<Utc>,
+    ) -> Result<bool, AuthError> {
+        self.is_pg_private_sign_in_sso_valid(kind, resource_id, sso_binding, issued_at)
+            .await
+    }
+
     async fn find_live_private_session(
         &self,
         kind: PrivateResourceKind,

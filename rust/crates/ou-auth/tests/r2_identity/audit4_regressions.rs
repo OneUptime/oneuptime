@@ -1,0 +1,921 @@
+//! Regression tests for Audit Round 4 `ou-auth` findings:
+//! - `A4-T1-10`: Global SAML/OIDC `HelpAndSupport` custom invite refusal message (`SsoInviteMessageSource`)
+//! - `A4-T1-11`: Non-fatal backup-code generation after saving WebAuthn credential
+//! - `A4-T1-12`: Dashboard and Form SAML/OIDC provider config validation before redirect
+//! - `A4-T3-21`: Live SSO validity check on `/exchange-login-code` and per-resource IP allowlist wording
+//! - `A4-T8-13 [ou-auth]`: Propagating `revoke_all_sessions` / `update_user_signup_profile` and logging
+//!   `accept_project_invitations_for_user` errors on signup account claim
+
+use crate::common::{saml_provider, App, Idp, TestResult, HOST, ISSUER, SECRET};
+use async_trait::async_trait;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use chrono::{Duration, Utc};
+use ou_auth::invitation_sso_sign_in::{mint_registration_token, SIGN_UP_INVITATION_PROJECT_KEY};
+use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
+use ou_auth::router::{
+    build_identity_router, GlobalAuthSettings, IdentityAppState, IdentityStore,
+    InMemoryIdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
+    PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, SsoInviteMessageSource, UserRecord,
+};
+use ou_auth::saml::SamlServiceProvider;
+use ou_auth::{AuthConfig, HttpProtocol};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+#[derive(Debug)]
+struct StaticInviteMessage(Option<String>);
+
+#[async_trait]
+impl SsoInviteMessageSource for StaticInviteMessage {
+    async fn custom_invite_message(&self) -> Option<String> {
+        self.0.clone()
+    }
+}
+
+#[derive(Clone, Default)]
+struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_es256_cose_key(uncompressed_point: &[u8]) -> Vec<u8> {
+    let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
+    cose.extend_from_slice(&uncompressed_point[1..33]);
+    cose.extend_from_slice(&[0x22, 0x58, 0x20]);
+    cose.extend_from_slice(&uncompressed_point[33..65]);
+    cose
+}
+
+fn build_webauthn_auth_data(
+    rp_id: &str,
+    flags: u8,
+    sign_count: u32,
+    attested_cred: (&[u8], &[u8]),
+) -> Vec<u8> {
+    let mut out = Sha256::digest(rp_id.as_bytes()).to_vec();
+    out.push(flags);
+    out.extend_from_slice(&sign_count.to_be_bytes());
+    out.extend_from_slice(&[0u8; 16]); // AAGUID
+    let (cred_id, cose) = attested_cred;
+    out.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
+    out.extend_from_slice(cred_id);
+    out.extend_from_slice(cose);
+    out
+}
+
+fn encode_cbor_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let n = bytes.len();
+    if n < 24 {
+        out.push(0x40 | (n as u8));
+    } else if n <= 0xff {
+        out.push(0x58);
+        out.push(n as u8);
+    } else {
+        out.push(0x59);
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+    }
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn browser_registration(cred_id: &[u8], client_data: &[u8], auth_data: &[u8]) -> Value {
+    // Minimal CBOR map { "fmt": "none", "authData": <bytes>, "attStmt": {} }
+    let mut att = vec![
+        0xa3, 0x63, b'f', b'm', b't', 0x64, b'n', b'o', b'n', b'e', 0x68, b'a', b'u', b't', b'h',
+        b'D', b'a', b't', b'a',
+    ];
+    att.extend_from_slice(&encode_cbor_bytes(auth_data));
+    att.extend_from_slice(&[0x67, b'a', b't', b't', b'S', b't', b'm', b't', 0xa0]);
+    json!({
+        "id": URL_SAFE_NO_PAD.encode(cred_id),
+        "rawId": URL_SAFE_NO_PAD.encode(cred_id),
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+            "attestationObject": URL_SAFE_NO_PAD.encode(att),
+            "transports": ["internal"],
+        },
+        "clientExtensionResults": {},
+    })
+}
+
+/// `A4-T1-10`: Global SSO refusal screens (`invitation_required` and `no_project_access`) render
+/// the configured `SsoInviteMessageSource` message on HTML (with safe links) and mobile deep-links,
+/// falling back to defaults when `None`.
+async fn global_sso_refusal_screens_use_custom_invite_message_source() -> TestResult {
+    let custom_text =
+        "Contact IT at helpdesk@acme.test or https://it.acme.test/oneuptime.\nSecond line.";
+    let app = App::new()?.changed(|state| {
+        state.with_sso_invite_message_source(Arc::new(StaticInviteMessage(Some(
+            custom_text.to_string(),
+        ))))
+    })?;
+    let idp = Idp::new()?;
+    let provider_id = Uuid::new_v4().to_string();
+    let mut provider = saml_provider(&provider_id, &idp, &[]);
+    provider.owner_id = None;
+    provider.disable_sign_up_with_sso = true;
+    app.store.seed_saml_provider(provider);
+
+    let sp = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &provider_id);
+    let acs = format!("/api/identity/global-idp-login/{provider_id}");
+
+    // 1. Newcomer refused (`invitation_required`) — Web HTML renders `sso-message-own-words` with links.
+    let xml = STANDARD.encode(idp.response(&sp, "newcomer@acme.test")?);
+    let (status, _, body) = app.post_form(&acs, &[("SAMLResponse", &xml)]).await?;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body)?;
+    assert!(html.contains("You need to be invited."), "{html}");
+    assert!(
+        html.contains(r#"data-testid="sso-message-own-words""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"href="mailto:helpdesk@acme.test""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"href="https://it.acme.test/oneuptime""#),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"break-words\">Second line.</p>"),
+        "{html}"
+    );
+
+    // 2. Newcomer refused (`invitation_required`) — Mobile receives plain text `errorDescription`.
+    let xml_mobile = STANDARD.encode(idp.response(&sp, "mobile-new@acme.test")?);
+    let (status, headers, _) = app
+        .post_form(
+            &acs,
+            &[("SAMLResponse", &xml_mobile), ("RelayState", "mobile")],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let location = headers
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing mobile Location")?;
+    assert!(location.contains("error=invitation_required"), "{location}");
+    let parsed_loc = url::Url::parse(location)?;
+    let desc = parsed_loc
+        .query_pairs()
+        .find(|(k, _)| k == "errorDescription")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("missing errorDescription")?;
+    assert_eq!(desc, custom_text);
+
+    // 3. Existing verified user with zero project memberships (`no_project_access`) — uses custom message.
+    let orphan_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: orphan_id,
+            email: "orphan@acme.test".to_string(),
+            name: "Orphan".to_string(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: "h".to_string(),
+            password_salt: Some("s".to_string()),
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let xml_orphan = STANDARD.encode(idp.response(&sp, "orphan@acme.test")?);
+    let (status, _, body) = app
+        .post_form(&acs, &[("SAMLResponse", &xml_orphan)])
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body)?;
+    assert!(html.contains("No project access."), "{html}");
+    assert!(
+        html.contains(r#"data-testid="sso-message-own-words""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"href="mailto:helpdesk@acme.test""#),
+        "{html}"
+    );
+
+    // 4. Without a custom source, defaults render the plain single-sentence `<p>`.
+    let default_app = App::new()?;
+    let default_provider_id = Uuid::new_v4().to_string();
+    let mut default_provider = saml_provider(&default_provider_id, &idp, &[]);
+    default_provider.owner_id = None;
+    default_provider.disable_sign_up_with_sso = true;
+    default_app.store.seed_saml_provider(default_provider);
+    let default_sp =
+        SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, &default_provider_id);
+    let default_xml = STANDARD.encode(idp.response(&default_sp, "default@acme.test")?);
+    let (status, _, body) = default_app
+        .post_form(
+            &format!("/api/identity/global-idp-login/{default_provider_id}"),
+            &[("SAMLResponse", &default_xml)],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let default_html = String::from_utf8(body)?;
+    assert!(
+        !default_html.contains("sso-message-own-words"),
+        "{default_html}"
+    );
+    assert!(
+        default_html.contains("You must be invited to a project on this OneUptime instance"),
+        "{default_html}"
+    );
+    Ok(())
+}
+
+/// `A4-T1-11`: Backup-code generation errors after saving a WebAuthn credential are logged and
+/// non-fatal, returning `200 OK` with `"backupCodes": []` and keeping the saved credential.
+#[tokio::test]
+async fn webauthn_verify_registration_is_non_fatal_when_backup_codes_fail() -> TestResult {
+    let app = App::new()?;
+    let (status, headers, signup) = app
+        .post(
+            "/api/identity/signup",
+            json!({
+                "email": "webauthn-nonfatal@example.com",
+                "password": "Very-Strong-Passkey-Password-42!",
+                "name": "Passkey User"
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{signup}");
+    let user_id = signup["_id"].as_str().ok_or("user id")?.to_string();
+    let cookie = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with("user-token="))
+        .and_then(|c| c.split(';').next())
+        .and_then(|kv| kv.strip_prefix("user-token="))
+        .ok_or("missing user-token cookie")?
+        .to_string();
+    let auth_header = format!("Bearer {cookie}");
+    let sessions = app.store.list_user_sessions(&user_id).await?;
+    app.store.mark_session_reauthenticated(&sessions[0].id);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/user-webauthn/generate-registration-options")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, &auth_header)
+        .body(Body::from(json!({ "isPasskey": true }).to_string()))?;
+    let (st, _, raw) = app.send(req).await?;
+    assert_eq!(st, StatusCode::OK);
+    let opts: Value = serde_json::from_slice(&raw)?;
+    let challenge = opts["challenge"].as_str().ok_or("challenge")?;
+
+    let rng = SystemRandom::new();
+    let pkcs8 =
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).map_err(|_| "ecdsa")?;
+    let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+        .map_err(|_| "kp")?;
+    let cose = encode_es256_cose_key(kp.public_key().as_ref());
+    let cred_raw = b"nonfatal-passkey-01";
+    let client_data = serde_json::to_vec(&json!({
+        "type": "webauthn.create",
+        "challenge": challenge,
+        "origin": format!("https://{HOST}"),
+    }))?;
+    let auth_data = build_webauthn_auth_data(HOST, 0x01 | 0x04 | 0x40, 1, (cred_raw, &cose));
+
+    // Cause backup_codes_if_none to fail AFTER the WebAuthn credential is saved.
+    app.store.simulate_backup_code_outage(true);
+    let verify_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/user-webauthn/verify-registration")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, &auth_header)
+        .body(Body::from(
+            json!({
+                "name": "YubiKey",
+                "credential": browser_registration(cred_raw, &client_data, &auth_data),
+            })
+            .to_string(),
+        ))?;
+    let (st, _, raw) = app.send(verify_req).await?;
+    let body: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "must succeed despite backup code failure: {body}"
+    );
+    assert_eq!(body["backupCodes"], json!([]));
+
+    // Credential was persisted.
+    let creds = app.store.list_webauthn_credentials(&user_id).await?;
+    assert_eq!(creds.len(), 1);
+    assert_eq!(creds[0].name, "YubiKey");
+    Ok(())
+}
+
+/// `A4-T1-12`: Dashboard and Form SAML/OIDC start routes validate provider configuration
+/// (`signOnURL`, `discoveryURL`, `clientId`, `clientSecret`) before redirecting.
+async fn dashboard_and_form_sso_start_routes_validate_provider_config() -> TestResult {
+    let app = App::new()?;
+    let project_id = Uuid::new_v4().to_string();
+
+    for (kind, slug) in [
+        (PrivateResourceKind::Dashboard, "dashboard"),
+        (PrivateResourceKind::Form, "form"),
+    ] {
+        let resource_id = Uuid::new_v4().to_string();
+        app.store.seed_private_resource(PrivateResourceConfig {
+            kind,
+            resource_id: resource_id.clone(),
+            project_id: project_id.clone(),
+            require_sign_in: true,
+            allow_password_sign_in: true,
+            allow_magic_link_sign_in: false,
+            public_url: format!("https://{HOST}/{slug}/{resource_id}"),
+            name: format!("Test {slug}"),
+        });
+
+        // 1. SAML provider missing sign_on_url -> 400 BadData before redirect.
+        let saml_id = Uuid::new_v4().to_string();
+        app.store.seed_saml_provider(SamlProviderConfig {
+            id: saml_id.clone(),
+            owner_id: Some(resource_id.clone()),
+            name: "Broken SAML".to_string(),
+            description: String::new(),
+            is_enabled: true,
+            sign_on_url: String::new(),
+            sign_out_url: None,
+            sign_out_of_identity_provider: false,
+            issuer_url: ISSUER.to_string(),
+            public_certificate_pem: String::new(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+        });
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/api/identity/{slug}-sso/{resource_id}/{saml_id}"))
+            .header(header::HOST, HOST)
+            .body(Body::empty())?;
+        let (st, _, raw) = app.send(req).await?;
+        let body: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{slug} SAML: {body}");
+        assert_eq!(body["message"], json!("Sign On URL not found"));
+
+        // 2. OIDC provider missing discovery_url -> 400 BadData before redirect/discovery.
+        let oidc_no_disc = Uuid::new_v4().to_string();
+        app.store.seed_oidc_provider(OidcProviderConfig {
+            id: oidc_no_disc.clone(),
+            owner_id: Some(resource_id.clone()),
+            name: "No Discovery".to_string(),
+            description: String::new(),
+            is_enabled: true,
+            discovery_url: String::new(),
+            issuer_url: ISSUER.to_string(),
+            authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+            client_id: "cid".to_string(),
+            client_secret: "csec".to_string(),
+            scopes: "openid email".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            sign_out_of_identity_provider: false,
+            global_attachments: Vec::new(),
+        });
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/api/identity/{slug}-oidc/{resource_id}/{oidc_no_disc}"
+            ))
+            .header(header::HOST, HOST)
+            .body(Body::empty())?;
+        let (st, _, raw) = app.send(req).await?;
+        let body: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "{slug} OIDC no discovery: {body}"
+        );
+        assert_eq!(body["message"], json!("Discovery URL not configured"));
+
+        // 3. OIDC provider missing client_secret -> 400 BadData before redirect/discovery.
+        let oidc_no_secret = Uuid::new_v4().to_string();
+        app.store.seed_oidc_provider(OidcProviderConfig {
+            id: oidc_no_secret.clone(),
+            owner_id: Some(resource_id.clone()),
+            name: "No Secret".to_string(),
+            description: String::new(),
+            is_enabled: true,
+            discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
+            issuer_url: ISSUER.to_string(),
+            authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+            client_id: "cid".to_string(),
+            client_secret: String::new(),
+            scopes: "openid email".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            sign_out_of_identity_provider: false,
+            global_attachments: Vec::new(),
+        });
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/api/identity/{slug}-oidc/{resource_id}/{oidc_no_secret}"
+            ))
+            .header(header::HOST, HOST)
+            .body(Body::empty())?;
+        let (st, _, raw) = app.send(req).await?;
+        let body: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{slug} OIDC no secret: {body}");
+        assert_eq!(
+            body["message"],
+            json!("OIDC client credentials not configured")
+        );
+    }
+
+    Ok(())
+}
+
+/// `A4-T3-21`: `/exchange-login-code/:statuspageid` verifies live SSO validity before issuing
+/// session cookies, and `sign_in_resource` returns per-resource IP allowlist wording.
+async fn status_page_exchange_code_checks_sso_validity_and_ip_allowlist_wording() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    let project_id = Uuid::new_v4().to_string();
+    let sp_id = Uuid::new_v4().to_string();
+    let provider_id = Uuid::new_v4().to_string();
+
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: sp_id.clone(),
+        project_id: project_id.clone(),
+        require_sign_in: true,
+        allow_password_sign_in: false,
+        allow_magic_link_sign_in: false,
+        public_url: format!("https://{HOST}/status-page/{sp_id}"),
+        name: "Acme Status".to_string(),
+    });
+    let mut provider = saml_provider(&provider_id, &idp, &[]);
+    provider.owner_id = Some(sp_id.clone());
+    app.store.seed_saml_provider(provider.clone());
+
+    let sp =
+        SamlServiceProvider::for_status_page_sso(HttpProtocol::Https, HOST, &sp_id, &provider_id);
+    let acs = format!("/api/identity/status-page-idp-login/{sp_id}/{provider_id}");
+    let exchange_uri = format!("/status-page/exchange-login-code/{sp_id}");
+
+    let issue_code = |email: &str| {
+        let app = &app;
+        let idp = &idp;
+        let sp = &sp;
+        let acs = &acs;
+        let email = email.to_string();
+        async move {
+            let xml = STANDARD.encode(idp.response(sp, &email)?);
+            let (st, hdrs, _) = app.post_form(acs, &[("SAMLResponse", &xml)]).await?;
+            assert_eq!(st, StatusCode::FOUND);
+            let loc = hdrs
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("no Location")?;
+            crate::common::query_value(loc, "loginCode")
+        }
+    };
+
+    // 1. Disabling the provider after code issuance makes `/exchange-login-code` refuse!
+    let code_disabled = issue_code("reader1@acme.test").await?;
+    provider.is_enabled = false;
+    app.store.seed_saml_provider(provider.clone());
+    let (st, hdrs, body) = app
+        .post(&exchange_uri, json!({ "loginCode": code_disabled }))
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        json!("Sign-in code is invalid or expired.")
+    );
+    assert!(
+        hdrs.get(header::SET_COOKIE).is_none(),
+        "refused exchange must not issue session cookies"
+    );
+
+    // Re-enable provider: live code succeeds, while a non-SSO code on SSO-only page is refused.
+    provider.is_enabled = true;
+    app.store.seed_saml_provider(provider.clone());
+    let _code_user2 = issue_code("reader2@acme.test").await?;
+    let (st_ok, _, _) = app
+        .post(
+            &exchange_uri,
+            json!({ "loginCode": issue_code("reader3@acme.test").await? }),
+        )
+        .await?;
+    assert_eq!(st_ok, StatusCode::OK);
+
+    let raw_user = app
+        .store
+        .find_private_user_by_email(PrivateResourceKind::StatusPage, &sp_id, "reader2@acme.test")
+        .await?
+        .ok_or("reader2")?;
+    let non_sso_code = Uuid::new_v4().to_string();
+    app.state
+        .challenges
+        .set(
+            &format!(
+                "private-login-code-{:?}-{sp_id}-{non_sso_code}",
+                PrivateResourceKind::StatusPage
+            ),
+            json!({ "userId": raw_user.id, "issuedAt": Utc::now().to_rfc3339() }).to_string(),
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+    let (st, hdrs, body) = app
+        .post(&exchange_uri, json!({ "loginCode": non_sso_code }))
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        json!("Sign-in code is invalid or expired.")
+    );
+    assert!(hdrs.get(header::SET_COOKIE).is_none());
+
+    // 2. Per-resource IP allowlist error wording (StatusPage, Dashboard, Form — with and without IP).
+    for (kind, path_fn, with_ip_msg, without_ip_msg) in [
+        (
+            PrivateResourceKind::StatusPage,
+            (|_id: &str| "/status-page/login".to_string()) as fn(&str) -> String,
+            "Your IP address 198.51.100.42 is blocked from accessing this status page.",
+            "Unable to verify IP address for status page access.",
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            (|id: &str| format!("/api/dashboard/private-user/sign-in-methods/{id}"))
+                as fn(&str) -> String,
+            "Your IP address 198.51.100.42 is blocked from accessing this dashboard.",
+            "Unable to verify IP address for dashboard access.",
+        ),
+        (
+            PrivateResourceKind::Form,
+            (|id: &str| format!("/api/form/private-user/sign-in-methods/{id}"))
+                as fn(&str) -> String,
+            "This form can only be opened from an allowed network.",
+            "This form can only be opened from an allowed network.",
+        ),
+    ] {
+        let rid = Uuid::new_v4().to_string();
+        app.store
+            .seed_private_resource_details(PrivateResourceDetails {
+                config: PrivateResourceConfig {
+                    kind,
+                    resource_id: rid.clone(),
+                    project_id: project_id.clone(),
+                    require_sign_in: true,
+                    allow_password_sign_in: true,
+                    allow_magic_link_sign_in: false,
+                    public_url: format!("https://{HOST}/r/{rid}"),
+                    name: "IP Restricted".to_string(),
+                },
+                is_archived: false,
+                has_master_password: false,
+                ip_allowlist: vec!["203.0.113.0/24".to_string()],
+                logo_url: None,
+                smtp_config_id: None,
+            });
+
+        for (ip_hdr, expected_msg) in [(Some("198.51.100.42"), with_ip_msg), (None, without_ip_msg)]
+        {
+            let mut req_builder = Request::builder().header(header::HOST, HOST);
+            if let Some(ip) = ip_hdr {
+                req_builder = req_builder.header("x-forwarded-for", ip);
+            }
+            let req = if kind == PrivateResourceKind::StatusPage {
+                req_builder
+                    .method(Method::POST)
+                    .uri(path_fn(&rid))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "data": {
+                                "statusPageId": rid,
+                                "email": "visitor@acme.test",
+                                "password": "Some-Password-42!"
+                            }
+                        })
+                        .to_string(),
+                    ))?
+            } else {
+                req_builder
+                    .method(Method::POST)
+                    .uri(path_fn(&rid))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))?
+            };
+            let (st, _, raw) = app.send(req).await?;
+            let body: Value = serde_json::from_slice(&raw)?;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{kind:?} ip={ip_hdr:?}: {body}");
+            assert_eq!(
+                body["message"],
+                json!(expected_msg),
+                "{kind:?} ip={ip_hdr:?}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// `A4-T3-21` (in-memory): `signInsEndedAt > issued_at` refuses `/exchange-login-code`.
+#[tokio::test]
+async fn exchange_login_code_refuses_code_issued_before_provider_sign_ins_ended() -> TestResult {
+    let store = Arc::new(InMemoryIdentityStore::new());
+    let challenges = Arc::new(InMemoryChallengeStore::new());
+    let config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    let state = Arc::new(IdentityAppState::new(
+        config,
+        store.clone(),
+        challenges.clone(),
+        Arc::new(crate::common::NoFetcher),
+    )?);
+    let router = build_identity_router(state);
+
+    let sp_id = Uuid::new_v4().to_string();
+    let provider_id = Uuid::new_v4().to_string();
+    let user_id = Uuid::new_v4().to_string();
+    store.seed_private_resource(PrivateResourceConfig {
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: sp_id.clone(),
+        project_id: Uuid::new_v4().to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: false,
+        allow_magic_link_sign_in: false,
+        public_url: format!("https://{HOST}/status-page/{sp_id}"),
+        name: "Ended SSO".to_string(),
+    });
+    let idp = Idp::new()?;
+    let mut provider = saml_provider(&provider_id, &idp, &[]);
+    provider.owner_id = Some(sp_id.clone());
+    store.seed_saml_provider(provider);
+    store
+        .upsert_private_user(PrivateUserRecord {
+            id: user_id.clone(),
+            kind: PrivateResourceKind::StatusPage,
+            resource_id: sp_id.clone(),
+            project_id: Uuid::new_v4().to_string(),
+            email: "ended@acme.test".to_string(),
+            password_hash: String::new(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+
+    let code = Uuid::new_v4().to_string();
+    let issued_at = Utc::now() - Duration::seconds(30);
+    challenges
+        .set(
+            &format!(
+                "private-login-code-{:?}-{sp_id}-{code}",
+                PrivateResourceKind::StatusPage
+            ),
+            json!({
+                "userId": user_id,
+                "ssoBinding": { "method": "Saml", "provider_id": provider_id },
+                "issuedAt": issued_at.to_rfc3339(),
+            })
+            .to_string(),
+            std::time::Duration::from_secs(300),
+        )
+        .await?;
+    // Admin ends all sign-ins for this provider AFTER issued_at.
+    store.set_provider_sign_ins_ended_at(&provider_id, Utc::now());
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/status-page/exchange-login-code/{sp_id}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "loginCode": code }).to_string()))?;
+    let resp = router.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(resp.headers().get(header::SET_COOKIE).is_none());
+    Ok(())
+}
+
+/// `A4-T8-13 [ou-auth]`: Signup account claim propagates `revoke_all_sessions` failure instead
+/// of silently swallowing it with `let _ = ...`.
+#[tokio::test]
+async fn signup_account_claim_propagates_revoke_all_sessions_error() -> TestResult {
+    let app = App::new()?;
+    let project_id = Uuid::new_v4().to_string();
+    let user_id = Uuid::new_v4().to_string();
+    app.store.set_global_settings(GlobalAuthSettings {
+        disable_signup: true,
+        ..GlobalAuthSettings::default()
+    });
+    app.store
+        .upsert_user(UserRecord {
+            id: user_id.clone(),
+            email: "claim-fail@acme.test".to_string(),
+            name: String::new(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: false,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let reg_token =
+        mint_registration_token(app.store.as_ref(), &user_id, "claim-fail@acme.test").await?;
+    app.store.simulate_session_revocation_outage(true);
+
+    let (status, _, body) = app
+        .post(
+            "/api/identity/signup",
+            json!({
+                "data": {
+                    "email": "claim-fail@acme.test",
+                    "name": "Claimed User",
+                    "password": "Very-Strong-Claim-Password-42!",
+                },
+                "miscDataProps": {
+                    "registrationToken": reg_token,
+                    SIGN_UP_INVITATION_PROJECT_KEY: project_id,
+                }
+            }),
+        )
+        .await?;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "revoke_all_sessions outage must propagate on account claim, not return 200 OK: {body}"
+    );
+    Ok(())
+}
+
+/// `A4-T8-13 [ou-auth]`: Signup account claim propagates `update_user_signup_profile` failures
+/// and logs (without failing signup) when `accept_project_invitations_for_user` fails.
+#[tokio::test]
+async fn signup_account_claim_propagates_profile_error_and_logs_invitation_error() -> TestResult {
+    let mem = Arc::new(InMemoryIdentityStore::new());
+    let user_id = Uuid::new_v4().to_string();
+    mem.upsert_user(UserRecord {
+        id: user_id.clone(),
+        email: "profile-fail@acme.test".to_string(),
+        name: String::new(),
+        timezone: None,
+        clock_format: None,
+        profile_pic_id: None,
+        password_hash: String::new(),
+        password_salt: None,
+        is_password_generated: false,
+        is_email_verified: false,
+        is_blocked: false,
+        is_master_admin: false,
+        enable_two_factor_auth: false,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    })
+    .await?;
+    let reg_token =
+        mint_registration_token(mem.as_ref(), &user_id, "profile-fail@acme.test").await?;
+    mem.simulate_signup_profile_outage(true);
+
+    let config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    let state = Arc::new(IdentityAppState::new(
+        config,
+        mem.clone(),
+        Arc::new(InMemoryChallengeStore::new()),
+        Arc::new(crate::common::NoFetcher),
+    )?);
+    let router = build_identity_router(state);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/signup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "data": {
+                    "email": "profile-fail@acme.test",
+                    "name": "Claimed User",
+                    "companyName": "Acme Corp",
+                    "password": "Very-Strong-Claim-Password-42!",
+                },
+                "miscDataProps": {
+                    "registrationToken": reg_token,
+                }
+            })
+            .to_string(),
+        ))?;
+    let resp = router.clone().oneshot(req).await?;
+    assert_eq!(
+        resp.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "update_user_signup_profile failure must propagate on account claim"
+    );
+
+    // Now verify `accept_project_invitations_for_user` error is logged via tracing::error!
+    // while signup still completes (matching Node's SignUpInvitation.acceptForClaimedAccount).
+    let user2_id = Uuid::new_v4().to_string();
+    mem.upsert_user(UserRecord {
+        id: user2_id.clone(),
+        email: "invite-log@acme.test".to_string(),
+        name: String::new(),
+        timezone: None,
+        clock_format: None,
+        profile_pic_id: None,
+        password_hash: String::new(),
+        password_salt: None,
+        is_password_generated: false,
+        is_email_verified: false,
+        is_blocked: false,
+        is_master_admin: false,
+        enable_two_factor_auth: false,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    })
+    .await?;
+    let reg_token2 =
+        mint_registration_token(mem.as_ref(), &user2_id, "invite-log@acme.test").await?;
+    mem.simulate_signup_profile_outage(false);
+    mem.simulate_invitation_accept_outage(true);
+
+    let captured = LogCapture::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let req2 = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/signup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "data": {
+                    "email": "invite-log@acme.test",
+                    "name": "Invited User",
+                    "password": "Very-Strong-Claim-Password-42!",
+                },
+                "miscDataProps": {
+                    "registrationToken": reg_token2,
+                    SIGN_UP_INVITATION_PROJECT_KEY: Uuid::new_v4().to_string(),
+                }
+            })
+            .to_string(),
+        ))?;
+    let resp2 = router.oneshot(req2).await?;
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let logs = String::from_utf8_lossy(&captured.0.lock()).into_owned();
+    assert!(
+        logs.contains("Failed to accept project invitations for claimed account"),
+        "expected tracing::error! log on invitation acceptance failure, got: {logs}"
+    );
+    Ok(())
+}
+
+ou_auth::twin_tests!(
+    global_sso_refusal_screens_use_custom_invite_message_source,
+    dashboard_and_form_sso_start_routes_validate_provider_config,
+    status_page_exchange_code_checks_sso_validity_and_ip_allowlist_wording,
+);
