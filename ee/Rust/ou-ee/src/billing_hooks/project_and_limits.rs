@@ -831,4 +831,34 @@ impl ModelHooks for TelemetryIngestionKeyBillingHooks {
         }
         Ok(OnCreate::new(create_by))
     }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let runtime = self.runtime.get();
+        if !runtime.is_billing_enabled
+            || update_by.props.ignore_hooks
+            || update_by.data.get("isEnabled") != Some(&Value::Bool(true))
+        {
+            return Ok(OnUpdate::new(update_by));
+        }
+        if let Some(pool) = runtime.pool.as_ref() {
+            let select = serde_json::Map::from_iter([("projectId".to_string(), Value::Bool(true))]);
+            let keys = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let mut checked_projects = HashSet::new();
+            for key in &keys {
+                if let Some(project_id) = extract_uuid_from_row(key, "projectId") {
+                    if checked_projects.insert(project_id) {
+                        enforce_payg_required(&runtime, pool, project_id).await?;
+                    }
+                }
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
 }
