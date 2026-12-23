@@ -9,6 +9,7 @@ mod identity;
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -19,6 +20,10 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, UpdateBy};
+use ou_domain_core::account_emails::{
+    EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
+};
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, format_seat_limit_reached_message, issue_license_token,
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, LicenseTokenClaims,
@@ -28,6 +33,7 @@ use ou_ee::scim::{
     build_pg_scim_api_router, build_pg_scim_identity_router, PgScimApiState, PgScimStore,
     ScimConnectionConfig,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
@@ -1958,6 +1964,91 @@ async fn scim_makes_no_account_past_the_seats_its_server_shares() -> TestResult 
     assert_eq!(
         create("edsger@acme.test").await?,
         (StatusCode::BAD_REQUEST, refused)
+    );
+    Ok(())
+}
+
+/// Each write of an address: its table, and what the write says of who made it.
+type AddressChanges = Arc<Mutex<Vec<(String, Value)>>>;
+
+struct AddressChangeSpy(AddressChanges);
+
+#[async_trait]
+impl ModelHooks for AddressChangeSpy {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("email") {
+            let said = json!([update_by.props.is_root, update_by.misc_data_props]);
+            self.0.lock().push((ctx.table.table_name.to_string(), said));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// An address SCIM changes is the organization's identity provider's change (#16871), for the
+/// email to the address the person had to say so: an account's, and a status page private user's.
+#[tokio::test]
+async fn an_address_scim_changes_is_the_identity_providers_change() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    let (auth, users) = insert_connection(&pool, project).await?;
+    let [page, page_connection] = [Uuid::new_v4(), Uuid::new_v4()];
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Acme Status', 'acme-status')"#,
+    )
+    .bind(page)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSCIM"
+           (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+           VALUES ($1, 1, $2, $3, 'Okta', $4, true, true)"#,
+    )
+    .bind(page_connection)
+    .bind(project)
+    .bind(page)
+    .bind(ScimConnectionConfig::hash_secret("acme-okta-token"))
+    .execute(&pool)
+    .await?;
+
+    let changes = AddressChanges::default();
+    let mut hooks = scim_service::hooks(&pool, Arc::default())?;
+    for table in ["User", "StatusPagePrivateUser"] {
+        hooks.register_additional(table, Arc::new(AddressChangeSpy(Arc::clone(&changes))))?;
+    }
+    let service = scim_service::service_with(hooks, &pool, false)?;
+    let store = PgScimStore::new(pool.clone(), service, false);
+    let app = identity_app(store, make_license_provider(true)?);
+    let page_users = format!("/status-page-scim/v2/{page_connection}/Users");
+    for users in [&users, &page_users] {
+        let person = json!({ "userName": "old@acme.test" });
+        let (status, made) = send(&app, "POST", users, &[auth], Some(person)).await?;
+        assert_eq!(status, StatusCode::CREATED, "{users}: {made}");
+        let uri = format!("{users}/{}", made["id"].as_str().ok_or("an id")?);
+        // The first names it again, as SCIM does with every push: that changes nothing.
+        for name in ["old@acme.test", "new@acme.test"] {
+            let change = json!({
+                "Operations": [{ "op": "replace", "path": "userName", "value": name }]
+            });
+            let (status, body) = send(&app, "PATCH", &uri, &[auth], Some(change)).await?;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        }
+    }
+    let by_provider = json!([
+        true,
+        { EMAIL_ADDRESS_CHANGED_BY_KEY: EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER }
+    ]);
+    assert_eq!(
+        *changes.lock(),
+        [
+            ("User".to_string(), by_provider.clone()),
+            ("StatusPagePrivateUser".to_string(), by_provider)
+        ]
     );
     Ok(())
 }

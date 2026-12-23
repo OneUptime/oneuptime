@@ -44,6 +44,9 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
+use ou_domain_core::account_emails::{
+    EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
+};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -65,15 +68,8 @@ pub const PROJECT_AUTO_PROVISION_DISABLED: &str = "Auto-provisioning is disabled
 pub const PROJECT_AUTO_DEPROVISION_DISABLED: &str =
     "Auto-deprovisioning is disabled for this project";
 
-/// `UpdateBy.misc_data_props` key signaling who changed a user's email address
-/// (`EMAIL_ADDRESS_CHANGED_BY_KEY`).
-pub const EMAIL_ADDRESS_CHANGED_BY_KEY: &str = "emailAddressChangedBy";
-
-/// `UpdateBy.misc_data_props` value indicating an identity provider changed the email via SCIM.
-pub const EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER: &str = "identityProvider";
-
-/// Builds a root [`UpdateBy`] changing `email` with `emailAddressChangedBy = identityProvider`
-/// so account notification emails attribute the change to the organization's identity provider.
+/// SCIM's change of a person's address, which names the organization's identity provider as who
+/// made it: the email to the address they had says so.
 pub(crate) fn scim_email_update_by(id: Uuid, email: &str) -> UpdateBy {
     let change = Map::from_iter([("email".to_string(), Value::String(email.to_string()))]);
     let mut update = UpdateBy::by_id(id, change, InteractionProps::root());
@@ -1092,8 +1088,7 @@ impl PgScimStore {
             let lowered = candidate.to_ascii_lowercase();
             if lowered != user.email {
                 // With the hooks of every write of it: a link already mailed to the old address
-                // works no more, and the old address is told (`StatusPagePrivateUserService`)
-                // with `emailAddressChangedBy = identityProvider`.
+                // works no more, and the old address is told (`StatusPagePrivateUserService`).
                 let update = scim_email_update_by(user_id, &lowered);
                 self.service
                     .update_by(table("StatusPagePrivateUser")?, update)
