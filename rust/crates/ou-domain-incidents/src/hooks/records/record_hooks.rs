@@ -424,6 +424,13 @@ impl ModelHooks for RecordHooks {
             Some((pool, proj, rec))
         });
 
+        let starting_stage = match parsed_uuids {
+            Some((pool, proj_uuid, _)) => {
+                resolve_created_starting_stage(pool, names, proj_uuid, &created).await
+            }
+            None => StartingStage::Open,
+        };
+
         // Label rules -> owner rules -> monitor pause & SLA (incidents) -> reminder schedule.
         if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
             self.apply_post_create_rules_and_sla(
@@ -434,6 +441,7 @@ impl ModelHooks for RecordHooks {
                 rec_uuid,
                 &created,
                 &create_by.props,
+                starting_stage,
             )
             .await;
         }
@@ -458,6 +466,7 @@ impl ModelHooks for RecordHooks {
                 proj_uuid,
                 rec_uuid,
                 &created,
+                starting_stage,
             )
             .await
         } else {
@@ -725,6 +734,7 @@ impl RecordHooks {
         rec_uuid: Uuid,
         created: &PgRow,
         props: &InteractionProps,
+        stage: StartingStage,
     ) {
         let rule_kind = match self.record {
             Record::Incident => RuleRecordKind::Incident,
@@ -745,7 +755,7 @@ impl RecordHooks {
             &format!("Owner rules failed in {}.onCreateSuccess", names.service),
         );
         let now = Utc::now();
-        if self.record == Record::Incident {
+        if self.record == Record::Incident && stage != StartingStage::Resolved {
             let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
             let declared_at = created.get("declaredAt").and_then(moment_of);
             let applied = apply_monitors_on_incident_create(
@@ -796,7 +806,12 @@ impl RecordHooks {
         proj_uuid: Uuid,
         rec_uuid: Uuid,
         created: &PgRow,
+        stage: StartingStage,
     ) -> bool {
+        let is_ongoing = stage != StartingStage::Resolved;
+        let grouping_options = PgGroupingOptions {
+            may_open_episode: stage == StartingStage::Open,
+        };
         let mut is_quiet = false;
         match self.record {
             Record::Incident => {
@@ -826,53 +841,67 @@ impl RecordHooks {
                     (),
                     "On-call policy scheduling failed in IncidentService.onCreateSuccess",
                 );
-                let grouped = group_record_in_postgres_with_options(
-                    ctx.service,
-                    pool,
-                    effective_secret,
-                    EpisodeKind::Incident,
-                    proj_uuid,
-                    rec_uuid,
-                )
-                .await;
-                let outcome = or_logged(
-                    grouped.map(|(outcome, _)| Some(outcome)),
-                    None,
-                    "Episode grouping failed in IncidentService.onCreateSuccess",
-                );
-                if let Some(GroupingOutcome::CreatedEpisode {
-                    episode_id,
-                    rule_id,
-                    ..
-                }) = outcome
-                {
-                    episode_roles::give_grouping_rule_roles(ctx, project_id, &episode_id, &rule_id)
+                if is_ongoing {
+                    let grouped = group_record_in_postgres_with_grouping_options(
+                        ctx.service,
+                        pool,
+                        effective_secret,
+                        EpisodeKind::Incident,
+                        proj_uuid,
+                        rec_uuid,
+                        grouping_options,
+                    )
+                    .await;
+                    let outcome = or_logged(
+                        grouped.map(|(outcome, _)| Some(outcome)),
+                        None,
+                        "Episode grouping failed in IncidentService.onCreateSuccess",
+                    );
+                    if let Some(GroupingOutcome::CreatedEpisode {
+                        episode_id,
+                        rule_id,
+                        ..
+                    }) = outcome
+                    {
+                        episode_roles::give_grouping_rule_roles(
+                            ctx,
+                            project_id,
+                            &episode_id,
+                            &rule_id,
+                        )
                         .await;
+                    }
+                    or_logged(
+                        apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid)
+                            .await,
+                        0,
+                        "Runbook rules failed in IncidentService.onCreateSuccess",
+                    );
                 }
-                or_logged(
-                    apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid).await,
-                    0,
-                    "Runbook rules failed in IncidentService.onCreateSuccess",
-                );
             }
             Record::Alert => {
-                let grouped = group_record_in_postgres_with_options(
-                    ctx.service,
-                    pool,
-                    effective_secret,
-                    EpisodeKind::Alert,
-                    proj_uuid,
-                    rec_uuid,
-                )
-                .await;
-                let suppress_notifications = match grouped {
-                    Ok((_, suppress)) => suppress,
-                    Err(err) => {
-                        tracing::error!(
-                            "Episode grouping failed in AlertService.onCreateSuccess: {err}"
-                        );
-                        false
+                let suppress_notifications = if is_ongoing {
+                    let grouped = group_record_in_postgres_with_grouping_options(
+                        ctx.service,
+                        pool,
+                        effective_secret,
+                        EpisodeKind::Alert,
+                        proj_uuid,
+                        rec_uuid,
+                        grouping_options,
+                    )
+                    .await;
+                    match grouped {
+                        Ok((_, suppress)) => suppress,
+                        Err(err) => {
+                            tracing::error!(
+                                "Episode grouping failed in AlertService.onCreateSuccess: {err}"
+                            );
+                            false
+                        }
                     }
+                } else {
+                    false
                 };
                 is_quiet = suppress_notifications;
                 if suppress_notifications {
@@ -922,63 +951,94 @@ impl RecordHooks {
                         "On-call policy scheduling failed in AlertService.onCreateSuccess",
                     );
                 }
-                or_logged(
-                    evaluate_alert_incident_rules(
-                        pool,
-                        ctx.service,
-                        effective_secret,
-                        proj_uuid,
-                        rec_uuid,
-                        Utc::now(),
-                    )
-                    .await,
-                    AlertIncidentRuleResult::NoRuleMatched,
-                    "Alert-to-incident rules failed in AlertService.onCreateSuccess",
-                );
-                or_logged(
-                    apply_runbook_rules(pool, RuleRecordKind::Alert, proj_uuid, rec_uuid).await,
-                    0,
-                    "Runbook rules failed in AlertService.onCreateSuccess",
-                );
+                if is_ongoing {
+                    or_logged(
+                        evaluate_alert_incident_rules(
+                            pool,
+                            ctx.service,
+                            effective_secret,
+                            proj_uuid,
+                            rec_uuid,
+                            Utc::now(),
+                        )
+                        .await,
+                        AlertIncidentRuleResult::NoRuleMatched,
+                        "Alert-to-incident rules failed in AlertService.onCreateSuccess",
+                    );
+                    or_logged(
+                        apply_runbook_rules(pool, RuleRecordKind::Alert, proj_uuid, rec_uuid).await,
+                        0,
+                        "Runbook rules failed in AlertService.onCreateSuccess",
+                    );
+                }
             }
         }
 
-        // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
-        let entity = self.record.rule_entity();
-        let admission = self.project_llm.get();
-        let investigation = ou_ai::trigger_investigation_on_create(
-            pool,
-            admission.as_deref(),
-            proj_uuid,
-            entity.name(),
-            rec_uuid,
-        )
-        .await;
-        let is_investigation_queued = or_logged(
-            investigation.map(|outcome| outcome.is_queued()),
-            false,
-            &format!(
-                "AI investigation trigger failed in {}.onCreateSuccess",
-                names.service
-            ),
-        );
-
-        // The rules that fix it wait for its investigation, when one was queued.
-        or_logged(
-            ou_ai::apply_rules_to_new_record(
+        // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5,
+        // `A4-T2-06`): skipped when declared already resolved (`StartingStageUtil.isOngoing`).
+        if is_ongoing {
+            let entity = self.record.rule_entity();
+            let admission = self.project_llm.get();
+            let investigation = ou_ai::trigger_investigation_on_create(
                 pool,
+                admission.as_deref(),
                 proj_uuid,
-                entity,
+                entity.name(),
                 rec_uuid,
-                is_investigation_queued,
             )
-            .await,
-            (),
-            &format!(
-                "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
-                names.service
-            ),
-        );
+            .await;
+            let is_investigation_queued = or_logged(
+                investigation.map(|outcome| outcome.is_queued()),
+                false,
+                &format!(
+                    "AI investigation trigger failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+
+            // The rules that fix it wait for its investigation, when one was queued.
+            or_logged(
+                ou_ai::apply_rules_to_new_record(
+                    pool,
+                    proj_uuid,
+                    entity,
+                    rec_uuid,
+                    is_investigation_queued,
+                )
+                .await,
+                (),
+                &format!(
+                    "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+        }
         is_quiet
+    }
+}
+
+/// Resolves the [`StartingStage`] of a newly created `Incident` or `Alert` from its committed
+/// state column against its project's ordered state definitions (`A4-T2-06`).
+async fn resolve_created_starting_stage(
+    pool: &PgPool,
+    names: &Names,
+    proj_uuid: Uuid,
+    created: &PgRow,
+) -> StartingStage {
+    let state_id = id_of(created, names.state_keys[0]);
+    if state_id.is_empty() {
+        return StartingStage::Open;
+    }
+    match load_state_definitions(pool, names.state_table, proj_uuid).await {
+        Ok(states) => starting_stage(&states, &state_id).unwrap_or(StartingStage::Open),
+        Err(err) => {
+            tracing::error!(
+                project_id = %proj_uuid,
+                state_table = names.state_table,
+                error = %err,
+                "Failed loading state definitions to resolve StartingStage on create"
+            );
+            StartingStage::Open
+        }
     }
 }

@@ -1091,7 +1091,10 @@ mod pg_grouping;
 mod pg_helpers;
 
 use pg_grouping::*;
-pub use pg_grouping::{group_record_in_postgres, group_record_in_postgres_with_options};
+pub use pg_grouping::{
+    group_record_in_postgres, group_record_in_postgres_with_grouping_options,
+    group_record_in_postgres_with_options, PgGroupingOptions,
+};
 use pg_helpers::*;
 pub use pg_helpers::{
     EPISODE_MEMBERS_ADDED_TOGETHER, EPISODE_REOPENED_BY_NEW_ALERT,
