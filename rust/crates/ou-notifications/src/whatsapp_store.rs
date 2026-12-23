@@ -72,8 +72,25 @@ pub struct WhatsAppSentRecord<'a> {
     pub to_number: Option<&'a str>,
     /// Sender phone number or phone number ID.
     pub from_number: Option<&'a str>,
-    /// Rendered message text or template summary.
+    /// Rendered message text, template summary, or sensitive placeholder.
     pub message_text: Option<&'a str>,
+    /// Actual message cost in US cents persisted to `"WhatsAppLog"."whatsAppCostInUSDCents"`.
+    pub cost_in_usd_cents: i32,
+    /// Optional status message (e.g. `"WhatsApp message accepted by Meta (wamid...)"`).
+    pub status_message: Option<&'a str>,
+    /// Correlation IDs persisted on `"WhatsAppLog"` (`WhatsAppService.ts:310-355`, `A4-T3-14`).
+    pub user_on_call_log_timeline_id: Option<Uuid>,
+    pub incident_id: Option<Uuid>,
+    pub alert_id: Option<Uuid>,
+    pub monitor_id: Option<Uuid>,
+    pub scheduled_maintenance_id: Option<Uuid>,
+    pub status_page_id: Option<Uuid>,
+    pub status_page_announcement_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    pub team_id: Option<Uuid>,
+    pub on_call_duty_policy_id: Option<Uuid>,
+    pub on_call_duty_policy_escalation_rule_id: Option<Uuid>,
+    pub on_call_duty_policy_schedule_id: Option<Uuid>,
 }
 
 impl<'a> WhatsAppSentRecord<'a> {
@@ -87,6 +104,20 @@ impl<'a> WhatsAppSentRecord<'a> {
             to_number: None,
             from_number: None,
             message_text: None,
+            cost_in_usd_cents: 0,
+            status_message: None,
+            user_on_call_log_timeline_id: None,
+            incident_id: None,
+            alert_id: None,
+            monitor_id: None,
+            scheduled_maintenance_id: None,
+            status_page_id: None,
+            status_page_announcement_id: None,
+            user_id: None,
+            team_id: None,
+            on_call_duty_policy_id: None,
+            on_call_duty_policy_escalation_rule_id: None,
+            on_call_duty_policy_schedule_id: None,
         }
     }
 }
@@ -364,11 +395,16 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
         let db_status = whatsapp_status_db_value(record.status);
 
         if let Some(log_id) = record.whats_app_log_id {
+            let clipped_status_msg: Option<String> = record
+                .status_message
+                .map(|m| m.chars().take(MAX_WHATSAPP_STATUS_MESSAGE_LENGTH).collect());
             sqlx::query(
                 r#"
                 UPDATE "WhatsAppLog"
                 SET "whatsAppMessageId" = $1,
                     status = $2,
+                    "whatsAppCostInUSDCents" = $4,
+                    "statusMessage" = COALESCE($5, "statusMessage"),
                     "updatedAt" = NOW()
                 WHERE _id = $3
                   AND "deletedAt" IS NULL
@@ -377,6 +413,8 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             .bind(record.message_id)
             .bind(db_status)
             .bind(log_id)
+            .bind(record.cost_in_usd_cents)
+            .bind(clipped_status_msg.as_deref())
             .execute(&self.pool)
             .await?;
             return Ok(());
@@ -391,6 +429,9 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
                 .collect();
             let from_number: Option<String> =
                 record.from_number.map(|s| s.chars().take(30).collect());
+            let clipped_status_msg: Option<String> = record
+                .status_message
+                .map(|m| m.chars().take(MAX_WHATSAPP_STATUS_MESSAGE_LENGTH).collect());
             let row_id = Uuid::new_v4();
             sqlx::query(
                 r#"
@@ -401,11 +442,27 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
                     "toNumber",
                     "fromNumber",
                     "messageText",
+                    "statusMessage",
                     status,
                     "whatsAppMessageId",
-                    "whatsAppCostInUSDCents"
+                    "whatsAppCostInUSDCents",
+                    "userOnCallLogTimelineId",
+                    "incidentId",
+                    "alertId",
+                    "monitorId",
+                    "scheduledMaintenanceId",
+                    "statusPageId",
+                    "statusPageAnnouncementId",
+                    "userId",
+                    "teamId",
+                    "onCallDutyPolicyId",
+                    "onCallDutyPolicyEscalationRuleId",
+                    "onCallDutyPolicyScheduleId"
                 )
-                VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 0)
+                VALUES (
+                    $1, 1, $2, $3, $4, $5, $6, $7, $8, $9,
+                    $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+                )
                 "#,
             )
             .bind(row_id)
@@ -413,8 +470,22 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             .bind(to_number)
             .bind(from_number)
             .bind(record.message_text)
+            .bind(clipped_status_msg.as_deref())
             .bind(db_status)
             .bind(record.message_id)
+            .bind(record.cost_in_usd_cents)
+            .bind(record.user_on_call_log_timeline_id)
+            .bind(record.incident_id)
+            .bind(record.alert_id)
+            .bind(record.monitor_id)
+            .bind(record.scheduled_maintenance_id)
+            .bind(record.status_page_id)
+            .bind(record.status_page_announcement_id)
+            .bind(record.user_id)
+            .bind(record.team_id)
+            .bind(record.on_call_duty_policy_id)
+            .bind(record.on_call_duty_policy_escalation_rule_id)
+            .bind(record.on_call_duty_policy_schedule_id)
             .execute(&self.pool)
             .await?;
             return Ok(());

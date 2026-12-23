@@ -152,6 +152,31 @@ pub struct CallLogCallbackRecord {
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Fields written to `WebhookLog` when an outgoing webhook is sent through `/webhook/send`
+/// (`WebhookService.ts:154-245`, `A4-T3-13`).
+#[derive(Debug, Clone, Default)]
+pub struct NewWebhookLog {
+    pub project_id: Option<String>,
+    pub webhook_url: String,
+    pub request_body: Option<String>,
+    pub response_status_code: Option<i32>,
+    pub response_body: Option<String>,
+    pub status_message: Option<String>,
+    pub status: String,
+    pub attempts: Option<i32>,
+    pub incident_id: Option<String>,
+    pub alert_id: Option<String>,
+    pub monitor_id: Option<String>,
+    pub scheduled_maintenance_id: Option<String>,
+    pub status_page_id: Option<String>,
+    pub status_page_announcement_id: Option<String>,
+    pub user_id: Option<String>,
+    pub team_id: Option<String>,
+    pub on_call_duty_policy_id: Option<String>,
+    pub on_call_duty_policy_escalation_rule_id: Option<String>,
+    pub on_call_duty_policy_schedule_id: Option<String>,
+}
+
 /// Fields written to `WorkspaceNotificationLog` when a Slack/Teams message is sent.
 #[derive(Debug, Clone, Default)]
 pub struct NewWorkspaceLog {
@@ -431,7 +456,29 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         error_code: Option<&str>,
     ) -> Result<(), DbError>;
 
+    /// [`Self::update_call_log_status`], only while the log still says `from`, in the same
+    /// statement (`A4-T3-12`): whether this write moved it. Of two concurrent callbacks for
+    /// one call, only the first moves the row and counts the outcome / server sending health.
+    async fn move_call_log_status(
+        &self,
+        call_log_id: &str,
+        from: Option<&str>,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let _ = from;
+        self.update_call_log_status(call_log_id, status, status_message, error_code)
+            .await
+            .map(|()| true)
+    }
+
     async fn create_workspace_log(&self, record: &NewWorkspaceLog) -> Result<String, DbError>;
+
+    /// Persists an outgoing webhook delivery record in `"WebhookLog"` (`A4-T3-13`).
+    async fn create_webhook_log(&self, _record: &NewWebhookLog) -> Result<String, DbError> {
+        Ok(Uuid::new_v4().to_string())
+    }
 
     async fn find_user_contact(&self, user_id: &str) -> Result<Option<UserContactRecord>, DbError>;
 
@@ -652,6 +699,18 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         &self,
         _timeline_id: &str,
         _status: &str,
+        _status_message: &str,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Updates a `UserOnCallLogTimeline` row with the synchronous send result (`"Sent"` or
+    /// `"Error"`), guarded so only `'Sending'` (or stuck-timeout) unacknowledged rows transition
+    /// (`OnCallNotificationStatus.recordSendResult`, `A4-T3-13`, `A4-T3-14`, `A4-T3-15`).
+    async fn record_on_call_timeline_send_result(
+        &self,
+        _timeline_id: &str,
+        _is_sent: bool,
         _status_message: &str,
     ) -> Result<bool, DbError> {
         Ok(false)

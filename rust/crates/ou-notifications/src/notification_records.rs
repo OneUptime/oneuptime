@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::email_log::clip_text;
+use crate::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 
 /// How many times a write reads the notification again when it changed under it
 /// (`MAX_NOTIFICATION_WRITE_ATTEMPTS`).
@@ -19,6 +20,73 @@ const WRITE_ATTEMPTS: usize = 3;
 /// The statuses a provider's report moves a notification on from (`PROVIDER_REPORT_MOVES_ON_FROM`):
 /// one still sent, or on its way - and a call still ringing.
 pub const PROVIDER_REPORT_MOVES_ON_FROM: [&str; 3] = ["Sent", "Sending", "Calling"];
+
+/// Writes how an on-call page's notification was sent (`OnCallNotificationStatus.recordSendResult`):
+/// `"Sent"` or `"Error"`, with `status_message`, while it still says `"Sending"` (or holds the
+/// stuck-notification verdict) and is not acknowledged, at the version read, through `service`
+/// as OneUptime (`A4-T3-13`, `A4-T3-14`, `A4-T3-15`).
+pub async fn record_send_result_via_service(
+    service: &PgService,
+    timeline_id: Uuid,
+    is_sent: bool,
+    status_message: &str,
+) -> Result<bool, DbError> {
+    let table = find_table("UserOnCallLogTimeline")
+        .ok_or_else(|| DbError::Database("No table is named UserOnCallLogTimeline.".into()))?;
+    let root = InteractionProps::root();
+    let select: Map<String, Value> = [
+        "_id",
+        "status",
+        "version",
+        "isAcknowledged",
+        "statusMessage",
+    ]
+    .iter()
+    .map(|column| ((*column).to_string(), Value::Bool(true)))
+    .collect();
+    let mut data = Map::new();
+    data.insert(
+        "status".to_string(),
+        Value::String(if is_sent { "Sent" } else { "Error" }.to_string()),
+    );
+    data.insert(
+        "statusMessage".to_string(),
+        Value::String(clip_text(status_message, 500)),
+    );
+    for _ in 0..WRITE_ATTEMPTS {
+        let Some(notification) = service
+            .find_one_by_id(table, timeline_id, Some(&select), &root)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let current = notification
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let is_acknowledged = notification.get("isAcknowledged") == Some(&Value::Bool(true));
+        let prev_message = notification.get("statusMessage").and_then(Value::as_str);
+        let may_move = current == "Sending"
+            || (current == "Error" && prev_message == Some(STUCK_NOTIFICATION_STATUS_MESSAGE));
+        if is_acknowledged || !may_move {
+            return Ok(false);
+        }
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(timeline_id.to_string()));
+        query.insert("status".to_string(), Value::String(current.to_string()));
+        if let Some(version) = notification.get("version").and_then(Value::as_i64) {
+            query.insert("version".to_string(), Value::from(version));
+        }
+        if service
+            .update_one_by(table, query, data.clone(), &root)
+            .await?
+            > 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// Writes what a provider reported of an on-call page's notification (`recordProviderReport`):
 /// `status` and `status_message`, while it still has one of `from` and is not acknowledged, at
