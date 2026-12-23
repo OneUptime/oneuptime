@@ -82,18 +82,9 @@ fn assert_writable_credential(props: &InteractionProps) -> Result<(), DbError> {
 /// What a turn needs from the server: Ask AI's rows, the project's AI service, the tools, and
 /// what its actions are made with. Live PostgreSQL/ClickHouse tools execute through
 /// [`crate::evidence_for_viewer::ViewerScopedToolExecutor`] under `reader`'s `InteractionProps`
-/// (with `PgService` RBAC, `telemetry_scopes`, and `LlmConversationPrivacy`).
-pub(crate) fn turn_deps(
-    state: &AiState,
-    store: AskAiStore,
-    llm: Arc<dyn ProjectLlm>,
-    (reader, project_id): (&InteractionProps, Uuid),
-) -> TurnDeps {
-    turn_deps_for_run(state, store, llm, (reader, project_id), None)
-}
-
-/// Same as [`turn_deps`], binding an active `AIRun` ID to the viewer-scoped read-only command
-/// tools (`run_kubectl`, `run_infrastructure_command`).
+/// (with `PgService` RBAC, `telemetry_scopes`, and `LlmConversationPrivacy`), binding the active
+/// `ai_run_id` to viewer-scoped read-only command tools (`run_kubectl`,
+/// `run_infrastructure_command`).
 pub(crate) fn turn_deps_for_run(
     state: &AiState,
     store: AskAiStore,
@@ -487,7 +478,7 @@ async fn send(
     store.touch_conversation(conversation_id).await?;
 
     spawn_turn(
-        turn_deps(state, store, llm, (props, project_id)),
+        turn_deps_for_run(state, store, llm, (props, project_id), Some(ai_run_id)),
         TurnRequest {
             project_id,
             user_id,
@@ -635,7 +626,7 @@ async fn respond(
         .project_llm_service()
         .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
     spawn_resume(
-        turn_deps(state, store, llm, (props, project_id)),
+        turn_deps_for_run(state, store, llm, (props, project_id), Some(ai_run_id)),
         TurnRequest {
             project_id,
             user_id,
@@ -706,7 +697,7 @@ pub(crate) async fn resume_from_inbox(
         .project_llm_service()
         .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
     spawn_resume(
-        turn_deps(state, store, llm, (props, project_id)),
+        turn_deps_for_run(state, store, llm, (props, project_id), Some(ai_run_id)),
         TurnRequest {
             project_id,
             user_id,

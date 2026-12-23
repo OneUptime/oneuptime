@@ -1,7 +1,7 @@
 //! Regression tests for Audit Round 4 findings (`A4-T2-06`, `A4-T6-16`, `A4-T6-17`,
 //! `A4-T8-02`..`A4-T8-10`, `A4-T8-13`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -11,20 +11,28 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::ai_rules::RuleEntity;
-use ou_ai::ask_ai::actions::ask_ai_action;
+use ou_ai::ask_ai::actions::{ask_ai_action, PermissionMode};
+use ou_ai::ask_ai::page_context::RequestedPageContext;
+use ou_ai::ask_ai::page_infrastructure::{
+    INFRASTRUCTURE_OUT_OF_VIEW_SECTION, PAGE_INFRASTRUCTURE_SECTION_HEADING,
+};
+use ou_ai::ask_ai::records_seen::{workflow_record_seen, WORKFLOW_DRAFT_PROPOSED_ON_KEY};
+use ou_ai::ask_ai::store::AskAiStore;
+use ou_ai::ask_ai::turn::{run_turn, ActionDeps, TurnDeps, TurnRequest, CHAT_TITLE_FEATURE};
 use ou_ai::auto_remediation::approval::Approver;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
-use ou_ai::llm::{LLMProviderConfig, LlmType};
+use ou_ai::llm::{LLMProviderConfig, LLMToolCall, LlmType, StopReason};
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::remediation::approve_and_execute_suggestion_pg;
+use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::setup_actions::plan_limits::PlanLimits;
 use ou_ai::setup_actions::SetupActionContext;
-use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
+use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
 use ou_ai::toolbox::{
     ApproveDataSecurityProposalRequest, BranchCommitResult, CodeWriteBackend,
     CommitToBranchRequest, DataSecurityProposalBackend, DataSecurityProposalDecisionResult,
     DismissDataSecurityProposalRequest, OpenPullRequestRequest, OpenedPullRequestResult,
-    PgClickHouseToolExecutor, ToolCallerContext,
+    PgClickHouseToolExecutor, ProjectScopedToolExecutor, ToolCallerContext,
 };
 use ou_ai::{apply_rules_to_new_record, ProjectBillingState};
 use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
@@ -34,11 +42,12 @@ use ou_code_host::hosts::http::{
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -1900,6 +1909,1101 @@ async fn a4_t8_10_investigation_card_populates_viewer_scoped_cluster_access() ->
     assert_eq!(ca_alert.len(), 1);
     assert_eq!(ca_alert[0]["clusterId"], json!(cluster_id.to_string()));
     assert_eq!(ca_alert[0]["runner"]["kind"], json!("ai_agent"));
+
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+enum ScriptTurnReply {
+    Call {
+        id: String,
+        tool: String,
+        args: Map<String, Value>,
+    },
+    Answer(String),
+}
+
+#[derive(Debug)]
+struct RecordingScriptLlm {
+    replies: Mutex<VecDeque<ScriptTurnReply>>,
+    seen: Mutex<Vec<AiLogRequest>>,
+}
+
+impl RecordingScriptLlm {
+    fn new(replies: Vec<ScriptTurnReply>) -> Self {
+        Self {
+            replies: Mutex::new(replies.into()),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl ProjectLlm for RecordingScriptLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        self.seen.lock().push(request.clone());
+        let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        log.total_tokens = 120;
+        log.cost_in_usd_cents = 1;
+        if request.feature == CHAT_TITLE_FEATURE {
+            return Ok(AiLogResponse {
+                content: "Audit chat".to_string(),
+                tool_calls: None,
+                stop_reason: Some(StopReason::Stop),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: log,
+            });
+        }
+        let next = self
+            .replies
+            .lock()
+            .pop_front()
+            .unwrap_or_else(|| ScriptTurnReply::Answer("Done.".to_string()));
+        match next {
+            ScriptTurnReply::Call { id, tool, args } => Ok(AiLogResponse {
+                content: String::new(),
+                tool_calls: Some(vec![LLMToolCall {
+                    id,
+                    name: tool,
+                    arguments: args,
+                    arguments_parse_error: None,
+                }]),
+                stop_reason: Some(StopReason::ToolUse),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: log,
+            }),
+            ScriptTurnReply::Answer(content) => Ok(AiLogResponse {
+                content,
+                tool_calls: None,
+                stop_reason: Some(StopReason::Stop),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: log,
+            }),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a4_t8_07_update_workflow_preserves_secrets_positions_and_enforces_graph_revision(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id) = seed_project_and_user(&pool).await?;
+
+    let wf_id = Uuid::new_v4();
+    let initial_graph = json!({
+        "nodes": [
+            {
+                "id": "node-start-existing",
+                "type": "node",
+                "position": { "x": 111, "y": 222 },
+                "data": {
+                    "id": "start",
+                    "nodeType": "Node",
+                    "componentType": "Trigger",
+                    "metadataId": "manual",
+                    "internalId": "int-start",
+                    "arguments": {},
+                    "returnValues": {}
+                }
+            },
+            {
+                "id": "node-notify-existing",
+                "type": "node",
+                "position": { "x": 333, "y": 444 },
+                "data": {
+                    "id": "notify",
+                    "nodeType": "Node",
+                    "componentType": "Component",
+                    "metadataId": "slack-send-message-to-channel",
+                    "internalId": "int-notify",
+                    "arguments": {
+                        "webhook-url": "https://hooks.slack.com/services/REAL/SECRET/123",
+                        "text": "original text"
+                    },
+                    "returnValues": {}
+                }
+            }
+        ],
+        "edges": [
+            {
+                "id": "edge-keep-1",
+                "source": "node-start-existing",
+                "target": "node-notify-existing",
+                "sourceHandle": "success",
+                "targetHandle": "in"
+            }
+        ]
+    });
+    sqlx::query(
+        r#"INSERT INTO "Workflow" (
+               "_id", "version", "projectId", "name", "slug", "isEnabled", "graph", "graphRevision"
+           )
+           VALUES ($1, 1, $2, 'Alert Relay', $3, TRUE, $4, 1)"#,
+    )
+    .bind(wf_id)
+    .bind(project_id)
+    .bind(format!("wf-{wf_id}"))
+    .bind(&initial_graph)
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mut props = InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    let executor = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: None,
+            allow_mutations: true,
+            shared_report_of: None,
+        },
+    )
+    .with_record_writer(Arc::clone(&pg_service), props);
+
+    // 1. Update with `[hidden]` secret placeholder and matching graphRevision=1.
+    let args_v2 = json!({
+        "workflowId": wf_id.to_string(),
+        "steps": [
+            { "id": "start", "componentId": "manual" },
+            {
+                "id": "notify",
+                "componentId": "slack-send-message-to-channel",
+                "arguments": {
+                    "webhook-url": "[hidden]",
+                    "text": "updated text"
+                }
+            }
+        ],
+        "connections": [
+            { "from": "start", "to": "notify", "fromOutput": "success" }
+        ],
+        WORKFLOW_DRAFT_PROPOSED_ON_KEY: { "graphRevision": 1, "steps": [] }
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+
+    let out_v2 = executor
+        .execute_observability_tool(&project_id.to_string(), "update_workflow", &args_v2)
+        .await?;
+    let parsed_v2: Value = serde_json::from_str(&out_v2.text)?;
+    assert_eq!(parsed_v2["graphRevision"], json!(2));
+
+    let row = sqlx::query(r#"SELECT "graph", "graphRevision" FROM "Workflow" WHERE "_id" = $1"#)
+        .bind(wf_id)
+        .fetch_one(&pool)
+        .await?;
+    let rev: i32 = row.try_get("graphRevision")?;
+    let saved_graph: Value = row.try_get("graph")?;
+    assert_eq!(rev, 2);
+    let nodes = saved_graph["nodes"]
+        .as_array()
+        .ok_or("nodes array missing")?;
+    assert_eq!(nodes[0]["id"], json!("node-start-existing"));
+    assert_eq!(nodes[0]["position"], json!({ "x": 111, "y": 222 }));
+    assert_eq!(nodes[1]["id"], json!("node-notify-existing"));
+    assert_eq!(nodes[1]["position"], json!({ "x": 333, "y": 444 }));
+    assert_eq!(nodes[1]["data"]["internalId"], json!("int-notify"));
+    assert_eq!(
+        nodes[1]["data"]["arguments"]["webhook-url"],
+        json!("https://hooks.slack.com/services/REAL/SECRET/123"),
+        "secret argument must be restored from existing graph, not overwritten with [hidden]"
+    );
+    assert_eq!(nodes[1]["data"]["arguments"]["text"], json!("updated text"));
+    assert_eq!(saved_graph["edges"][0]["id"], json!("edge-keep-1"));
+
+    // 2. Stale revision (graphRevision=1 when DB is now at 2) must be rejected without overwriting!
+    let stale_err = executor
+        .execute_observability_tool(&project_id.to_string(), "update_workflow", &args_v2)
+        .await
+        .err()
+        .ok_or("expected stale graphRevision conflict")?;
+    assert!(
+        stale_err.contains("graphRevision"),
+        "stale error must explain graphRevision mismatch: {stale_err}"
+    );
+
+    // 3. Omitting arguments on an existing step preserves all saved arguments and bumps revision to 3.
+    let args_v3 = json!({
+        "workflowId": wf_id.to_string(),
+        "steps": [
+            { "id": "start", "componentId": "manual" },
+            { "id": "notify", "componentId": "slack-send-message-to-channel" }
+        ],
+        "connections": [
+            { "from": "start", "to": "notify", "fromOutput": "success" }
+        ],
+        WORKFLOW_DRAFT_PROPOSED_ON_KEY: { "graphRevision": 2, "steps": [] }
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let out_v3 = executor
+        .execute_observability_tool(&project_id.to_string(), "update_workflow", &args_v3)
+        .await?;
+    let parsed_v3: Value = serde_json::from_str(&out_v3.text)?;
+    assert_eq!(parsed_v3["graphRevision"], json!(3));
+    let saved_v3: Value = sqlx::query_scalar(r#"SELECT "graph" FROM "Workflow" WHERE "_id" = $1"#)
+        .bind(wf_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        saved_v3["nodes"][1]["data"]["arguments"]["webhook-url"],
+        json!("https://hooks.slack.com/services/REAL/SECRET/123")
+    );
+    assert_eq!(
+        saved_v3["nodes"][1]["data"]["arguments"]["text"],
+        json!("updated text")
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unseen_workflow_or_code(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id) = seed_project_and_user(&pool).await?;
+
+    let wf_id = Uuid::new_v4();
+    let wf_graph = json!({
+        "nodes": [
+            {
+                "id": "n-start",
+                "type": "node",
+                "position": { "x": 100, "y": 100 },
+                "data": {
+                    "id": "start",
+                    "nodeType": "Node",
+                    "componentType": "Trigger",
+                    "metadataId": "manual",
+                    "arguments": {}
+                }
+            },
+            {
+                "id": "n-log",
+                "type": "node",
+                "position": { "x": 300, "y": 100 },
+                "data": {
+                    "id": "log1",
+                    "nodeType": "Node",
+                    "componentType": "Component",
+                    "metadataId": "log",
+                    "arguments": { "value": "secret-val" }
+                }
+            }
+        ],
+        "edges": [{
+            "id": "e1",
+            "source": "n-start",
+            "target": "n-log",
+            "sourceHandle": "success",
+            "targetHandle": "in"
+        }]
+    });
+    sqlx::query(
+        r#"INSERT INTO "Workflow" (
+               "_id", "version", "projectId", "name", "slug", "isEnabled", "graph", "graphRevision"
+           )
+           VALUES ($1, 1, $2, 'AutoRun Flow', $3, TRUE, $4, 1)"#,
+    )
+    .bind(wf_id)
+    .bind(project_id)
+    .bind(format!("ar-wf-{wf_id}"))
+    .bind(&wf_graph)
+    .execute(&pool)
+    .await?;
+
+    let repo_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (
+               "_id", "version", "projectId", "name", "slug",
+               "organizationName", "repositoryName", "repositoryHostedAt", "mainBranchName"
+           )
+           VALUES ($1, 1, $2, 'App', 'app', 'acme', 'app', 'GitHub', 'main')"#,
+    )
+    .bind(repo_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mut owner_props =
+        InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    owner_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    let store = AskAiStore::new(pool.clone());
+    let conv_id = store
+        .create_conversation(
+            project_id,
+            user_id,
+            ("User", Some(user_id)),
+            "Workflow edit",
+            "AutoRun",
+            None,
+        )
+        .await?;
+
+    // Seed an earlier completed answer carrying a `recordSeen` citation (stale rev 0) so we can
+    // verify `pausedState.recordsSeenBeforeTurn` is populated from kept history instead of `[]`.
+    let other_wf_id = Uuid::new_v4();
+    let prior_seen = workflow_record_seen(other_wf_id, 0, Some(&wf_graph));
+    let prior_msg_id = store
+        .create_message(
+            project_id,
+            conv_id,
+            user_id,
+            "Assistant",
+            "InProgress",
+            None,
+            None,
+        )
+        .await?;
+    store
+        .complete_message(
+            prior_msg_id,
+            "Looked at another workflow earlier.",
+            json!([{
+                "id": "C1",
+                "toolName": "query_workflows",
+                "label": "Workflows",
+                "rowCount": 1,
+                "recordSeen": prior_seen,
+            }]),
+            json!([]),
+            json!([]),
+        )
+        .await?;
+    store
+        .create_message(
+            project_id,
+            conv_id,
+            user_id,
+            "User",
+            "Completed",
+            Some("Update AutoRun Flow"),
+            None,
+        )
+        .await?;
+
+    let make_action_deps = || ActionDeps {
+        service: Arc::clone(&pg_service),
+        pool: pool.clone(),
+        billing_enabled: false,
+        products: None,
+        public_origin: None,
+        plan_limits: PlanLimits::default(),
+        run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
+    };
+
+    // Part A: In AutoRun, proposing `update_workflow` WITHOUT reading `wf_id` first MUST pause!
+    let run_a = store.create_chat_run(project_id, user_id, conv_id).await?;
+    let msg_a = store
+        .create_message(
+            project_id,
+            conv_id,
+            user_id,
+            "Assistant",
+            "InProgress",
+            None,
+            Some(run_a),
+        )
+        .await?;
+    let llm_a = Arc::new(RecordingScriptLlm::new(vec![ScriptTurnReply::Call {
+        id: "call-unseen-wf".to_string(),
+        tool: "update_workflow".to_string(),
+        args: json!({
+            "workflowId": wf_id.to_string(),
+            "steps": [
+                { "id": "start", "componentId": "manual" },
+                { "id": "log1", "componentId": "log", "arguments": { "value": "changed" } }
+            ],
+            "connections": [{ "from": "start", "to": "log1", "fromOutput": "success" }],
+            WORKFLOW_DRAFT_PROPOSED_ON_KEY: { "graphRevision": 999 }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    }]));
+    let tools_exec = Arc::new(PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: Some(run_a),
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    ));
+    run_turn(
+        TurnDeps {
+            store: store.clone(),
+            llm: llm_a,
+            tools: tools_exec,
+            run_limits: None,
+            external_mcp: None,
+            actions: Some(make_action_deps()),
+        },
+        TurnRequest {
+            project_id,
+            user_id,
+            conversation_id: conv_id,
+            assistant_message_id: msg_a,
+            ai_run_id: run_a,
+            llm_provider_id: None,
+            page_context: RequestedPageContext::Keep,
+            language: Some("en"),
+            timezone: None,
+            offered_tools: vec!["query_workflows".to_string()],
+            shared_thread: None,
+            may_use_mcp_servers: false,
+            permission_mode: PermissionMode::AutoRun,
+            props: owner_props.clone(),
+        },
+    )
+    .await;
+
+    let (status_a, paused_state_a): (String, Option<Value>) =
+        sqlx::query_as(r#"SELECT "status", "pausedState" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_a)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        status_a, "WaitingForApproval",
+        "AutoRun must pause for approval when updating an unseen workflow"
+    );
+    let paused_a = paused_state_a.ok_or("pausedState must be stored")?;
+    let before_turn = paused_a["recordsSeenBeforeTurn"]
+        .as_array()
+        .ok_or("recordsSeenBeforeTurn array missing")?;
+    assert_eq!(
+        before_turn.len(),
+        1,
+        "pausedState.recordsSeenBeforeTurn must preserve prior turn recordSeen: {paused_a}"
+    );
+    assert_eq!(before_turn[0]["recordId"], json!(other_wf_id.to_string()));
+    assert_eq!(
+        paused_a["pendingToolCalls"][0]["arguments"][WORKFLOW_DRAFT_PROPOSED_ON_KEY]
+            ["graphRevision"],
+        json!(1),
+        "OneUptime must overwrite spoofed model proposedOn revision with real DB revision=1"
+    );
+    let wf_rev_after_a: i32 =
+        sqlx::query_scalar(r#"SELECT "graphRevision" FROM "Workflow" WHERE "_id" = $1"#)
+            .bind(wf_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        wf_rev_after_a, 1,
+        "unseen workflow must not have been saved"
+    );
+
+    // Part B: After reading `wf_id` via `query_workflows(includeSteps=true)` in the SAME turn,
+    // `AutoRun` executes `update_workflow` unattended and attaches `recordSeen` to citations!
+    let conv_b = store
+        .create_conversation(
+            project_id,
+            user_id,
+            ("User", Some(user_id)),
+            "Read then update",
+            "AutoRun",
+            None,
+        )
+        .await?;
+    store
+        .create_message(
+            project_id,
+            conv_b,
+            user_id,
+            "User",
+            "Completed",
+            Some("Read and update AutoRun Flow"),
+            None,
+        )
+        .await?;
+    let run_b = store.create_chat_run(project_id, user_id, conv_b).await?;
+    let msg_b = store
+        .create_message(
+            project_id,
+            conv_b,
+            user_id,
+            "Assistant",
+            "InProgress",
+            None,
+            Some(run_b),
+        )
+        .await?;
+    let llm_b = Arc::new(RecordingScriptLlm::new(vec![
+        ScriptTurnReply::Call {
+            id: "call-read-wf".to_string(),
+            tool: "query_workflows".to_string(),
+            args: json!({ "workflowId": wf_id.to_string(), "includeSteps": true })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        },
+        ScriptTurnReply::Call {
+            id: "call-update-wf".to_string(),
+            tool: "update_workflow".to_string(),
+            args: json!({
+                "workflowId": wf_id.to_string(),
+                "steps": [
+                    { "id": "start", "componentId": "manual" },
+                    { "id": "log1", "componentId": "log", "arguments": { "value": "[hidden]" } }
+                ],
+                "connections": [{ "from": "start", "to": "log1", "fromOutput": "success" }]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        },
+        ScriptTurnReply::Answer("Updated the workflow cleanly.".to_string()),
+    ]));
+    let tools_exec_b = Arc::new(PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: Some(run_b),
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    ));
+    run_turn(
+        TurnDeps {
+            store: store.clone(),
+            llm: llm_b,
+            tools: tools_exec_b,
+            run_limits: None,
+            external_mcp: None,
+            actions: Some(make_action_deps()),
+        },
+        TurnRequest {
+            project_id,
+            user_id,
+            conversation_id: conv_b,
+            assistant_message_id: msg_b,
+            ai_run_id: run_b,
+            llm_provider_id: None,
+            page_context: RequestedPageContext::Keep,
+            language: Some("en"),
+            timezone: None,
+            offered_tools: vec!["query_workflows".to_string()],
+            shared_thread: None,
+            may_use_mcp_servers: false,
+            permission_mode: PermissionMode::AutoRun,
+            props: owner_props.clone(),
+        },
+    )
+    .await;
+
+    let status_b: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+        .bind(run_b)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        status_b, "Completed",
+        "AutoRun must succeed once the workflow was read in the same turn"
+    );
+    let citations_b: Value =
+        sqlx::query_scalar(r#"SELECT "citations" FROM "AIConversationMessage" WHERE "_id" = $1"#)
+            .bind(msg_b)
+            .fetch_one(&pool)
+            .await?;
+    let cits = citations_b
+        .as_array()
+        .ok_or("citations array missing on completed message")?;
+    assert!(
+        cits.iter()
+            .any(|c| c["toolName"] == json!("query_workflows") && c.get("recordSeen").is_some()),
+        "query_workflows citation must record recordSeen: {citations_b}"
+    );
+    assert!(
+        cits.iter()
+            .any(|c| c["toolName"] == json!("update_workflow") && c.get("recordSeen").is_some()),
+        "update_workflow citation must record recordSeen: {citations_b}"
+    );
+    let (wf_rev_b, wf_graph_b): (i32, Value) =
+        sqlx::query_as(r#"SELECT "graphRevision", "graph" FROM "Workflow" WHERE "_id" = $1"#)
+            .bind(wf_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(wf_rev_b, 2);
+    assert_eq!(
+        wf_graph_b["nodes"][1]["data"]["arguments"]["value"],
+        json!("secret-val"),
+        "[hidden] argument must be preserved through AutoRun update_workflow"
+    );
+
+    // Part C: Unseen code file in AutoRun pauses instead of calling `open_code_pull_request`.
+    let conv_c = store
+        .create_conversation(
+            project_id,
+            user_id,
+            ("User", Some(user_id)),
+            "Code PR",
+            "AutoRun",
+            None,
+        )
+        .await?;
+    store
+        .create_message(
+            project_id,
+            conv_c,
+            user_id,
+            "User",
+            "Completed",
+            Some("Fix src/app.ts"),
+            None,
+        )
+        .await?;
+    let run_c = store.create_chat_run(project_id, user_id, conv_c).await?;
+    let msg_c = store
+        .create_message(
+            project_id,
+            conv_c,
+            user_id,
+            "Assistant",
+            "InProgress",
+            None,
+            Some(run_c),
+        )
+        .await?;
+    let llm_c = Arc::new(RecordingScriptLlm::new(vec![ScriptTurnReply::Call {
+        id: "call-unseen-pr".to_string(),
+        tool: "open_code_pull_request".to_string(),
+        args: json!({
+            "repositoryId": repo_id.to_string(),
+            "title": "Blind fix",
+            "changes": [{ "filePath": "src/app.ts", "content": "export const x = 1;\n" }]
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    }]));
+    let tools_exec_c = Arc::new(PgClickHouseToolExecutor::new(
+        pool.clone(),
+        None,
+        ToolCallerContext {
+            project_id,
+            user_id: Some(user_id),
+            ai_run_id: Some(run_c),
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    ));
+    run_turn(
+        TurnDeps {
+            store: store.clone(),
+            llm: llm_c,
+            tools: tools_exec_c,
+            run_limits: None,
+            external_mcp: None,
+            actions: Some(make_action_deps()),
+        },
+        TurnRequest {
+            project_id,
+            user_id,
+            conversation_id: conv_c,
+            assistant_message_id: msg_c,
+            ai_run_id: run_c,
+            llm_provider_id: None,
+            page_context: RequestedPageContext::Keep,
+            language: Some("en"),
+            timezone: None,
+            offered_tools: vec!["read_code_file".to_string()],
+            shared_thread: None,
+            may_use_mcp_servers: false,
+            permission_mode: PermissionMode::AutoRun,
+            props: owner_props,
+        },
+    )
+    .await;
+
+    let status_c: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+        .bind(run_c)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        status_c, "WaitingForApproval",
+        "AutoRun must pause for approval when opening a PR touching an unread code file"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t8_08_personal_ask_ai_attaches_page_infra_tools_and_binds_ai_run_id() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, owner_id) = seed_project_and_user(&pool).await?;
+
+    let limited_user_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+           VALUES ($1, 1, $2, 'Limited Viewer', $3)"#,
+    )
+    .bind(limited_user_id)
+    .bind(format!("lim-{limited_user_id}@example.test"))
+    .bind(format!("lim-{limited_user_id}"))
+    .execute(&pool)
+    .await?;
+
+    let state_id = Uuid::new_v4();
+    let sev_id = Uuid::new_v4();
+    let inc_id = Uuid::new_v4();
+    let cluster_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "isGlobalLlm")
+           VALUES ($1, 1, $2, 'Project OpenAI', 'proj-openai', 'OpenAI', FALSE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState")
+           VALUES ($1, 1, $2, 'Investigating', 'inv', '#dc2626', 1, TRUE)"#,
+    )
+    .bind(state_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'SEV1', 'sev1', '#dc2626', 1)"#,
+    )
+    .bind(sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1, 1, $2, 'Pod crashloop', 'pod-crash', $3, $4)"#,
+    )
+    .bind(inc_id)
+    .bind(project_id)
+    .bind(state_id)
+    .bind(sev_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" (
+               "_id", "version", "projectId", "name", "slug", "clusterIdentifier",
+               "isAiInvestigationEnabled", "aiRemediationMode"
+           )
+           VALUES ($1, 1, $2, 'prod-eks-cluster', 'prod-eks', 'eks-prod-1', TRUE, 'Disabled')"#,
+    )
+    .bind(cluster_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesAiAgent" (
+               "_id", "version", "projectId", "kubernetesClusterId",
+               "connectionStatus", "lastAliveAt", "agentVersion", "posture"
+           )
+           VALUES ($1, 1, $2, $3, 'connected', NOW(), '18.8.0', $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(cluster_id)
+    .bind(json!({"inCluster": true, "allowWrites": false, "clusterIdentifier": "eks-prod-1"}))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(inc_id)
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let pg_store = Arc::new(PgAiPipelinesStore::with_service(
+        pool.clone(),
+        Arc::clone(&pg_service),
+    ));
+    let (auth, owner_token) = make_auth(project_id, owner_id)?;
+    auth.set_user_global_permissions(
+        limited_user_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        limited_user_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("IncidentViewer"),
+                UserPermission::allow("ProjectMember"),
+                UserPermission::block("ReadKubernetesCluster"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let limited_token = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: limited_user_id.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+    })?;
+
+    // Scripted replies:
+    // Turn 1 (owner): calls `run_kubectl` on `cluster_id`, then answers.
+    // Turn 2 (limited viewer): answers immediately so we can inspect offered tools + system prompt.
+    let llm = Arc::new(RecordingScriptLlm::new(vec![
+        ScriptTurnReply::Call {
+            id: "call-kubectl".to_string(),
+            tool: "run_kubectl".to_string(),
+            args: json!({
+                "clusterId": cluster_id.to_string(),
+                "command": "kubectl get pods",
+                "timeoutInMs": 10_000
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        },
+        ScriptTurnReply::Answer("Pods are healthy.".to_string()),
+        ScriptTurnReply::Answer("Cluster is out of view.".to_string()),
+    ]));
+
+    let live_exec = Arc::new(ProjectScopedToolExecutor::new(pool.clone(), None));
+    let state = Arc::new(
+        AiState::new(test_provider())
+            .with_store(pg_store)
+            .with_observability_executor(live_exec)
+            .with_auth_resolver(auth)
+            .with_project_llm(Arc::clone(&llm) as Arc<dyn ProjectLlm>),
+    );
+    let app = build_app_pipelines_router(state);
+    let pid_str = project_id.to_string();
+    let owner_bearer = format!("Bearer {owner_token}");
+    let limited_bearer = format!("Bearer {limited_token}");
+
+    // 1. Personal Ask AI for owner on KubernetesCluster page.
+    let (st_owner, body_owner) = post_json(
+        &app,
+        "/api/ai-chat/send-message",
+        json!({
+            "content": "Check pods in this cluster",
+            "pageContext": {
+                "type": "Resource",
+                "resourceType": "KubernetesCluster",
+                "entityId": cluster_id.to_string(),
+                "entityTitle": "prod-eks-cluster"
+            }
+        }),
+        &[("authorization", &owner_bearer), ("tenantid", &pid_str)],
+    )
+    .await?;
+    assert_eq!(st_owner, StatusCode::OK, "body_owner={body_owner}");
+    let owner_run_id = Uuid::parse_str(
+        body_owner["aiRunId"]
+            .as_str()
+            .ok_or("aiRunId missing in send-message response")?,
+    )?;
+
+    // Background mock agent: mark the enqueued RunnerJob as Succeeded and capture its aiRunId!
+    let mut observed_job_ai_run_id: Option<Uuid> = None;
+    for _ in 0..100 {
+        let maybe_job = sqlx::query(
+            r#"SELECT "_id", "aiRunId" FROM "RunnerJob"
+               WHERE "projectId" = $1 AND "kubernetesClusterId" = $2 AND "status" = 'Pending'
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(cluster_id)
+        .fetch_optional(&pool)
+        .await?;
+        if let Some(job) = maybe_job {
+            let job_id: Uuid = job.try_get("_id")?;
+            observed_job_ai_run_id = job.try_get("aiRunId")?;
+            sqlx::query(
+                r#"UPDATE "RunnerJob"
+                   SET "status" = 'Succeeded', "output" = 'NAME   READY\nweb-1  1/1', "exitCode" = 0
+                   WHERE "_id" = $1"#,
+            )
+            .bind(job_id)
+            .execute(&pool)
+            .await?;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let run_events: Vec<(String, Option<String>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "eventType", "toolName", "resultSummary" FROM "AIRunEvent" WHERE "aiRunId" = $1 ORDER BY "sequence" ASC"#,
+    )
+    .bind(owner_run_id)
+    .fetch_all(&pool)
+    .await?;
+    let all_jobs: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "_id", "status", "aiRunId" FROM "RunnerJob" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        observed_job_ai_run_id,
+        Some(owner_run_id),
+        "RunnerJob enqueued from personal Ask AI must bind the active aiRunId (events={run_events:?}, jobs={all_jobs:?}, seen={:?})",
+        llm.seen.lock().len()
+    );
+
+    // Wait for owner's AIRun to finish.
+    let mut owner_status = String::new();
+    for _ in 0..100 {
+        owner_status = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(owner_run_id)
+            .fetch_one(&pool)
+            .await?;
+        if owner_status != "Running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(owner_status, "Completed");
+
+    let owner_req = llm
+        .seen
+        .lock()
+        .iter()
+        .find(|r| r.ai_run_id == Some(owner_run_id) && r.feature != CHAT_TITLE_FEATURE)
+        .cloned()
+        .ok_or("expected owner LLM request")?;
+    let owner_tool_names: Vec<String> = owner_req
+        .tools
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(
+        owner_tool_names.iter().any(|n| n == "list_command_targets"),
+        "personal Ask AI on cluster page must offer list_command_targets: {owner_tool_names:?}"
+    );
+    assert!(
+        owner_tool_names.iter().any(|n| n == "run_kubectl"),
+        "personal Ask AI on cluster page must offer run_kubectl: {owner_tool_names:?}"
+    );
+    let owner_sys = owner_req
+        .messages
+        .first()
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    assert!(
+        owner_sys.contains(PAGE_INFRASTRUCTURE_SECTION_HEADING),
+        "owner system prompt must include page infrastructure section"
+    );
+    assert!(owner_sys.contains("prod-eks-cluster"));
+
+    // 2. Limited viewer on Incident page whose linked cluster is blocked for them:
+    //    must NOT offer `run_kubectl` / `list_command_targets` and MUST include `# Infrastructure out of view`.
+    let (st_lim, body_lim) = post_json(
+        &app,
+        "/api/ai-chat/send-message",
+        json!({
+            "content": "Why are pods crashing?",
+            "pageContext": {
+                "type": "Incident",
+                "entityId": inc_id.to_string(),
+                "entityTitle": "Pod crashloop"
+            }
+        }),
+        &[("authorization", &limited_bearer), ("tenantid", &pid_str)],
+    )
+    .await?;
+    assert_eq!(st_lim, StatusCode::OK, "body_lim={body_lim}");
+    let lim_run_id = Uuid::parse_str(
+        body_lim["aiRunId"]
+            .as_str()
+            .ok_or("aiRunId missing for limited viewer")?,
+    )?;
+    let mut lim_status = String::new();
+    for _ in 0..100 {
+        lim_status = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(lim_run_id)
+            .fetch_one(&pool)
+            .await?;
+        if lim_status != "Running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(lim_status, "Completed");
+
+    let lim_req = llm
+        .seen
+        .lock()
+        .iter()
+        .find(|r| r.ai_run_id == Some(lim_run_id) && r.feature != CHAT_TITLE_FEATURE)
+        .cloned()
+        .ok_or("expected limited viewer LLM request")?;
+    let lim_tool_names: Vec<String> = lim_req
+        .tools
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(
+        !lim_tool_names.iter().any(|n| n == "run_kubectl"),
+        "viewer blocked from KubernetesCluster must NOT be offered run_kubectl"
+    );
+    assert!(
+        !lim_tool_names.iter().any(|n| n == "list_command_targets"),
+        "viewer blocked from KubernetesCluster must NOT be offered list_command_targets"
+    );
+    let lim_sys = lim_req
+        .messages
+        .first()
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    assert!(
+        lim_sys.contains(INFRASTRUCTURE_OUT_OF_VIEW_SECTION),
+        "viewer blocked from linked cluster must receive `# Infrastructure out of view` section"
+    );
+    assert!(
+        !lim_sys.contains("prod-eks-cluster"),
+        "cluster name must not be leaked into prompt of viewer blocked from KubernetesCluster"
+    );
 
     Ok(())
 }

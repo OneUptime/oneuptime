@@ -5,6 +5,7 @@
 use super::action_tools::{format_db_error, pg_select, pg_table, row_str, row_uuid};
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
+use crate::ask_ai::records_seen::{merge_graph_with_existing, WORKFLOW_DRAFT_PROPOSED_ON_KEY};
 use crate::insight_scan::change_rollback::{
     build_kubernetes_rollback_command_plan, find_later_change_of_deployment,
     read_cluster_remediation_status, read_kubernetes_rollback_target,
@@ -699,7 +700,9 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Updates an existing `Workflow` (name, description, and/or validated draft graph)
-    /// through `PgService` under the caller's `InteractionProps`.
+    /// through `PgService` under the caller's `InteractionProps`, preserving existing secret
+    /// arguments, omitted step arguments, and canvas positions while enforcing optimistic
+    /// `graphRevision` concurrency (`A4-T8-07`).
     pub(super) async fn tool_update_workflow(
         &self,
         args: &Value,
@@ -708,7 +711,14 @@ impl PgClickHouseToolExecutor {
         let workflow_id = arg_uuid(args, "workflowId")
             .ok_or_else(|| "workflowId (UUID) is required.".to_string())?;
         let table = pg_table("Workflow")?;
-        let select = pg_select(&["_id", "name", "description", "isEnabled", "graphRevision"]);
+        let select = pg_select(&[
+            "_id",
+            "name",
+            "description",
+            "isEnabled",
+            "graph",
+            "graphRevision",
+        ]);
         let existing = service
             .find_one_updatable_by_id(table, workflow_id, &select, &props)
             .await
@@ -716,6 +726,10 @@ impl PgClickHouseToolExecutor {
             .ok_or_else(|| {
                 "Workflow not found (or you do not have permission to edit it).".to_string()
             })?;
+        let existing_revision = existing
+            .get("graphRevision")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
 
         let mut patch = Map::new();
         if let Some(name) = arg_str(args, "name") {
@@ -731,7 +745,20 @@ impl PgClickHouseToolExecutor {
         }
 
         let mut lint_messages = Vec::new();
-        if args.get("steps").and_then(Value::as_array).is_some() {
+        let updates_graph = args.get("steps").and_then(Value::as_array).is_some();
+        if updates_graph {
+            let expected_revision = args
+                .get(WORKFLOW_DRAFT_PROPOSED_ON_KEY)
+                .and_then(|v| v.get("graphRevision"))
+                .and_then(Value::as_i64)
+                .or_else(|| args.get("expectedGraphRevision").and_then(Value::as_i64));
+            if let Some(expected) = expected_revision {
+                if expected != existing_revision {
+                    return Err(format!(
+                        "This workflow was saved since this change was proposed (expected graphRevision {expected}, found {existing_revision}). Read it again with query_workflows and try again."
+                    ));
+                }
+            }
             let args_map = args.as_object().cloned().unwrap_or_default();
             let draft = read_workflow_draft(&args_map);
             let problems = check_workflow_draft(&draft);
@@ -742,7 +769,8 @@ impl PgClickHouseToolExecutor {
                 ));
             }
             let mut gen_id = || Uuid::new_v4().to_string();
-            let graph = build_graph_from_draft(&draft, &mut gen_id);
+            let raw_graph = build_graph_from_draft(&draft, &mut gen_id);
+            let graph = merge_graph_with_existing(raw_graph, &draft, existing.get("graph"));
             let issues = lint_graph(&graph);
             for issue in issues {
                 let target = issue
@@ -762,8 +790,14 @@ impl PgClickHouseToolExecutor {
             );
         }
 
+        let mut update_by = ou_db_pg::UpdateBy::by_id(workflow_id, patch.clone(), props.clone());
+        if updates_graph {
+            update_by
+                .misc_data_props
+                .insert("graphRevision".to_string(), json!(existing_revision));
+        }
         let updated = service
-            .update_one_by_id(table, workflow_id, patch.clone(), None, &props)
+            .update_by(table, update_by)
             .await
             .map_err(|e| format_db_error("update_workflow", e))?;
         if updated == 0 {
@@ -771,6 +805,40 @@ impl PgClickHouseToolExecutor {
                 "Workflow not found (or you do not have permission to edit it).".to_string(),
             );
         }
+
+        let mut final_revision = existing_revision;
+        if updates_graph {
+            let current_rev: Option<i32> = sqlx::query_scalar(
+                r#"SELECT "graphRevision" FROM "Workflow" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(workflow_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| format!("Failed to read updated workflow revision: {e}"))?;
+            let existing_rev_i32 = i32::try_from(existing_revision).unwrap_or(0);
+            if current_rev == Some(existing_rev_i32) {
+                let bumped = sqlx::query(
+                    r#"UPDATE "Workflow"
+                       SET "graphRevision" = $2 + 1
+                       WHERE "_id" = $1 AND "graphRevision" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(workflow_id)
+                .bind(existing_rev_i32)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| format!("Failed to increment workflow graphRevision: {e}"))?;
+                if bumped.rows_affected() == 0 {
+                    return Err(
+                        "This workflow was saved concurrently while applying your changes. Read it again with query_workflows and try again."
+                            .to_string(),
+                    );
+                }
+                final_revision = existing_revision + 1;
+            } else if let Some(rev) = current_rev {
+                final_revision = i64::from(rev);
+            }
+        }
+
         let final_name = patch
             .get("name")
             .and_then(Value::as_str)
@@ -780,6 +848,7 @@ impl PgClickHouseToolExecutor {
             json!({
                 "workflowId": workflow_id.to_string(),
                 "name": final_name,
+                "graphRevision": final_revision,
                 "updatedFields": patch.keys().collect::<Vec<_>>(),
                 "lintNotes": lint_messages,
             }),

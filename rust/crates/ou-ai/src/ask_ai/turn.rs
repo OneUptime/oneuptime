@@ -47,7 +47,7 @@ use crate::project_llm_backend::{
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
-use crate::setup_actions::words::CardWords;
+use crate::setup_actions::words::{text as sentence_text, CardWords, Sentence};
 use crate::setup_actions::workflow::{
     check_workflow_draft_text, find_workflow_components, is_workflow_read, CHECK_WORKFLOW_DRAFT,
 };
@@ -70,7 +70,14 @@ use super::history::{
     MAX_SHARED_THREAD_HISTORY_MESSAGES,
 };
 use super::page_context::{utf16_prefix, PageContext, RequestedPageContext};
+use super::page_infrastructure::{
+    attach_page_infrastructure_tools, resolve_page_infrastructure, PageInfrastructureAccess,
+};
 use super::prompt::{build_system_prompt, PromptInputs};
+use super::records_seen::{
+    extract_records_seen_from_citations, latest_records_seen, mark_from_earlier_answers,
+    prepare_record_seen_guard, record_seen_for_tool_result, RecordSeen,
+};
 use super::store::{AskAiStore, ProjectAiSettings, RunCounts, RunEvent};
 use super::tools::citation_label;
 
@@ -229,6 +236,9 @@ struct Tally {
     tool_actions: ToolActions,
     /// The cards the turn's actions left (`state.widgets`), each tied to its citation.
     widgets: Vec<Value>,
+    /// Records (workflows and code files) seen in kept earlier turns of this conversation
+    /// (`state.recordsSeenBeforeTurn`).
+    records_seen_before_turn: Vec<RecordSeen>,
 }
 
 /// A turn being answered.
@@ -349,6 +359,37 @@ impl Turn {
             .any(|offered| offered.name == name)
             .then(|| ask_ai_action(name))
             .flatten()
+    }
+
+    /// What the model has seen of workflows and code files across kept earlier turns and this
+    /// turn's citations (`ChatAgentRunner.getRecordsSeen`).
+    fn current_records_seen(&self) -> Vec<RecordSeen> {
+        let tally = self.tally.lock();
+        let mut combined = mark_from_earlier_answers(&tally.records_seen_before_turn);
+        combined.extend(extract_records_seen_from_citations(&tally.citations));
+        latest_records_seen(combined)
+    }
+
+    /// Resolves viewer-scoped page infrastructure command access for personal conversations
+    /// (`ChatAgentRunner.withPageInfrastructure`, `A4-T8-08`).
+    async fn page_infrastructure(
+        &self,
+        page_context: Option<&PageContext>,
+    ) -> PageInfrastructureAccess {
+        if self.request.shared_thread.is_some() {
+            return PageInfrastructureAccess::default();
+        }
+        let (Some(pc), Some(actions)) = (page_context, self.deps.actions.as_ref()) else {
+            return PageInfrastructureAccess::default();
+        };
+        resolve_page_infrastructure(
+            &actions.pool,
+            &actions.service,
+            self.request.project_id,
+            &self.request.props,
+            pc,
+        )
+        .await
     }
 
     /// Where the turn's actions run: the project, as the person, with the plan of the answer
@@ -597,18 +638,29 @@ impl ObservabilityToolExecutor for TurnTools {
             )
         };
         let row_count = outcome.row_count.unwrap_or(0);
+        let record_seen = record_seen_for_tool_result(
+            tool_name,
+            arguments,
+            &outcome.text,
+            turn.action_context(Vec::new()).as_ref(),
+        )
+        .await;
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
             let citation_id = format!("C{}", tally.citations.len() + 1);
             let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
             let bytes_sent = text.len();
-            tally.citations.push(json!({
+            let mut citation = json!({
                 "id": citation_id,
                 "toolName": tool_name,
                 "label": citation_label(tool_name),
                 "queryArguments": tool_arguments,
                 "rowCount": row_count,
-            }));
+            });
+            if let Some(seen) = record_seen {
+                citation["recordSeen"] = seen;
+            }
+            tally.citations.push(citation);
             tally.egress.push(json!({
                 "toolName": tool_name,
                 "rowCount": row_count,
@@ -814,6 +866,13 @@ impl TurnTools {
             RedactionOptions::default(),
         );
         let row_count = result.row_count;
+        let record_seen = record_seen_for_tool_result(
+            tool_name,
+            arguments,
+            &result.text_for_llm,
+            turn.action_context(Vec::new()).as_ref(),
+        )
+        .await;
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
             let citation_id = format!("C{}", tally.citations.len() + 1);
@@ -829,6 +888,9 @@ impl TurnTools {
             });
             if let Some(target) = &result.citation_target {
                 citation["target"] = target.clone();
+            }
+            if let Some(seen) = record_seen {
+                citation["recordSeen"] = seen;
             }
             tally.citations.push(citation);
             tally.egress.push(json!({
@@ -951,6 +1013,7 @@ async fn initial_messages(
     page_context: Option<&PageContext>,
     ai_context: Option<&AiContextActivity>,
     offered_tools: &[String],
+    page_infra_instructions: Option<&str>,
     mcp_instructions: Option<&str>,
 ) -> Result<Vec<LLMMessage>, DbError> {
     let request = &turn.request;
@@ -964,16 +1027,27 @@ async fn initial_messages(
         .history(request.project_id, request.conversation_id, reader, limit)
         .await?;
     let fetched = history.len();
-    let replayable: Vec<ReplayedMessage> = history
-        .iter()
-        .rev()
-        .filter_map(if request.shared_thread.is_some() {
-            replay_shared
-        } else {
-            replay
-        })
-        .collect();
+    let replayer = if request.shared_thread.is_some() {
+        replay_shared
+    } else {
+        replay
+    };
+    let mut replayable: Vec<ReplayedMessage> = Vec::new();
+    let mut records_seen_by_entry: Vec<Vec<RecordSeen>> = Vec::new();
+    for message in history.iter().rev() {
+        if let Some(entry) = replayer(message) {
+            replayable.push(entry);
+            records_seen_by_entry.push(extract_records_seen_from_citations(&message.citations));
+        }
+    }
     let (kept, budget_dropped) = apply_token_budget(replayable, MAX_HISTORY_TOKENS);
+    turn.tally.lock().records_seen_before_turn = latest_records_seen(
+        records_seen_by_entry
+            .into_iter()
+            .skip(budget_dropped)
+            .flatten()
+            .collect(),
+    );
     let dropped = usize::try_from(total)
         .unwrap_or(0)
         .saturating_sub(fetched)
@@ -997,9 +1071,13 @@ async fn initial_messages(
         .shared_thread
         .as_ref()
         .and_then(|thread| thread.instructions.as_deref());
-    for instructions in [thread_instructions, mcp_instructions]
-        .into_iter()
-        .flatten()
+    for instructions in [
+        thread_instructions,
+        page_infra_instructions,
+        mcp_instructions,
+    ]
+    .into_iter()
+    .flatten()
     {
         prompt.push_str("\n\n");
         prompt.push_str(instructions);
@@ -1064,13 +1142,15 @@ async fn answer(turn: &Arc<Turn>) -> Result<TurnEnd, String> {
         .await;
     }
     let page_context = resolve_page_context(turn).await;
+    let page_infra = turn.page_infrastructure(page_context.as_ref()).await;
     let mcp = answer_mcp_servers(turn).await;
-    let offered_tools = turn_tool_names(turn, &mcp);
+    let offered_tools = turn_tool_names(turn, &mcp, &page_infra);
     let messages = initial_messages(
         turn,
         page_context.as_ref(),
         ai_context.as_ref(),
         &offered_tools,
+        page_infra.instructions.as_deref(),
         mcp.instructions.as_deref(),
     )
     .await
@@ -1089,9 +1169,15 @@ async fn answer_mcp_servers(turn: &Turn) -> AnswerMcpServers {
     }
 }
 
-/// The tools that read which the turn offers: the person's, then the MCP servers'.
-fn turn_tool_names(turn: &Turn, mcp: &AnswerMcpServers) -> Vec<String> {
+/// The tools that read which the turn offers: the person's, then page infrastructure command
+/// tools for personal conversations, then the MCP servers'.
+fn turn_tool_names(
+    turn: &Turn,
+    mcp: &AnswerMcpServers,
+    page_infra: &PageInfrastructureAccess,
+) -> Vec<String> {
     let mut offered_tools = turn.request.offered_tools.clone();
+    attach_page_infrastructure_tools(&mut offered_tools, page_infra);
     if mcp.toolkit.is_some() {
         offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
     }
@@ -1286,7 +1372,7 @@ async fn pause(
             "toolActions": tally.tool_actions.to_json(),
             "egressToolEntries": tally.egress,
             "startedAtMs": Utc::now().timestamp_millis(),
-            "recordsSeenBeforeTurn": [],
+            "recordsSeenBeforeTurn": tally.records_seen_before_turn,
         });
         (counts, state, sequence)
     };
@@ -1415,12 +1501,22 @@ impl ActionGate for TurnActionGate {
         } else {
             call.arguments.clone()
         };
-        let prepared = action.prepare(arguments, &ctx).await;
+        let mut prepared = action.prepare(arguments, &ctx).await;
         call.arguments = prepared.arguments;
-        // Asked for approval: every action in Ask for approval, plus setup actions and
-        // high-risk Data Security actions in every mode. Auto-run runs any other at once,
-        // recorded as approved just before it runs.
-        let asks_for_approval = turn.request.permission_mode == PermissionMode::AskForApproval
+        let records_seen = turn.current_records_seen();
+        let (force_ask_unseen, unseen_note) =
+            prepare_record_seen_guard(&call.name, &mut call.arguments, &ctx, &records_seen).await;
+        if let Some(note) = unseen_note {
+            prepared.words.description.push(Sentence::of(
+                "{{note}}",
+                vec![("note", sentence_text(&note))],
+            ));
+        }
+        // Asked for approval: every action in Ask for approval, plus setup actions, high-risk
+        // Data Security actions, and unseen workflow/code edits in every mode. Auto-run runs
+        // any other at once, recorded as approved just before it runs.
+        let asks_for_approval = force_ask_unseen
+            || turn.request.permission_mode == PermissionMode::AskForApproval
             || action.asks_in_every_mode(&call.arguments, &ctx).await;
         if !asks_for_approval {
             turn.tally.lock().tool_actions.upsert(
@@ -1502,6 +1598,10 @@ fn restore_paused(turn: &Turn, state: &Value) -> Option<PausedTurn> {
     tally.widgets = list("widgets");
     tally.egress = list("egressToolEntries");
     tally.tool_actions = ToolActions::from_json(state.get("toolActions"));
+    tally.records_seen_before_turn = state
+        .get("recordsSeenBeforeTurn")
+        .and_then(|v| serde_json::from_value::<Vec<RecordSeen>>(v.clone()).ok())
+        .unwrap_or_default();
     Some(PausedTurn {
         messages,
         pending_calls,
@@ -1625,7 +1725,13 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
         }
     }
     turn.save_progress().await;
-    let offered_tools = turn_tool_names(turn, &mcp);
+    let page_context = if request.shared_thread.is_none() {
+        resolve_page_context(turn).await
+    } else {
+        None
+    };
+    let page_infra = turn.page_infrastructure(page_context.as_ref()).await;
+    let offered_tools = turn_tool_names(turn, &mcp, &page_infra);
     run_loop(
         turn,
         messages,
