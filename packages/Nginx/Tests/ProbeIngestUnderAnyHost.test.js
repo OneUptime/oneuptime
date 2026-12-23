@@ -224,7 +224,10 @@ function probePaths() {
     "the Probe no longer sends its reports to /probe-ingest",
   );
   assert.ok(
-    incoming.includes('"{}/incoming-request-ingest/incoming-request/{}"'),
+    incoming.includes('segments.push("incoming-request-ingest")') &&
+      incoming.includes(
+        '"{trimmed_base}/incoming-request-ingest/incoming-request/{encoded}"',
+      ),
     "the Probe no longer forwards heartbeats to /incoming-request-ingest",
   );
 
