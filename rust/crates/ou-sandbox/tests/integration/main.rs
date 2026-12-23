@@ -18,6 +18,7 @@ mod large_values;
 mod literals;
 mod memory_accounting;
 mod methods;
+mod node_scripts;
 mod numbers;
 mod oneuptime_api;
 mod operators;

@@ -104,7 +104,7 @@ async fn run_script(
     let res = tokio::time::timeout_at(deadline, evaluator.run_program(&stmts, root_env)).await;
     evaluator.cancel_all_timers();
 
-    match res {
+    let outcome = match res {
         Ok(Ok(js_val)) => match host
             .memory
             .check()
@@ -124,7 +124,9 @@ async fn run_script(
         },
         Ok(Err(err)) => Err(err),
         Err(_) => Err(host.overall_timeout()),
-    }
+    };
+    evaluator.end();
+    outcome
 }
 
 /// The script's thread or its runtime could not be started.

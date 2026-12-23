@@ -2386,6 +2386,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_script_may_answer_with_a_chain_of_promises() -> TestResult {
+        let ca = crate::test_support::TestCa::new()?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("trusted.pem");
+        std::fs::write(&file, ca.pem())?;
+        let file = file.display().to_string();
+        let (server, task) = crate::test_support::serve_https(&ca, "{}").await?;
+        let exec = executor_with(&[("NODE_EXTRA_CA_CERTS", file.as_str())])?;
+        let run = async |script: String| {
+            run_step(
+                &exec,
+                "Custom JavaScript Code",
+                json!({ "customCode": script }),
+            )
+            .await
+        };
+        // The answer comes after the script's last line.
+        let res = run(format!(
+            "return axios.get('https://{server}/')
+               .then(answer => {{ console.log('answered'); return answer.status; }})
+               .then(status => status === 200 ? 'up' : 'down')
+               .catch(error => 'failed: ' + error.message);"
+        ))
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let answer = res.custom_code_monitor_response.ok_or("no answer")?;
+        assert_eq!(answer.script_error, None);
+        assert_eq!(answer.log_messages, ["answered"]);
+        assert_eq!(answer.result.map(|result| json!(result)), Some(json!("up")));
+        task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn checks_go_through_the_proxy_where_the_node_probe_s_went() -> TestResult {
         use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
         let ca = crate::test_support::TestCa::new()?;

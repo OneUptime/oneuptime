@@ -19,7 +19,10 @@
 //! `o.self = o`) before releasing the tracker.
 
 use crate::host::MemoryTracker;
-use crate::js::value::{JsClass, JsFunction, JsValue, PromiseState};
+use crate::js::value::{
+    AsyncGenerator, Code, EntryTable, Generator, JsClass, JsFunction, JsPromise, JsValue,
+    PromiseReaction,
+};
 use parking_lot::{Mutex, MutexGuard};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -44,19 +47,15 @@ pub fn bump_nesting_epoch() {
     NESTING_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Insertion-ordered `(key, value)` backing vector for an ES6 `Map`.
-pub type MapEntries = Vec<(JsValue, JsValue)>;
-/// Backing vector for an ES6 `WeakMap` keyed by heap object identity address.
-pub type WeakMapEntries = Vec<(usize, JsValue)>;
-
 #[derive(Debug)]
 enum TrackedCell {
     Array(Weak<Mutex<Tracked<JsArrayData>>>),
     Object(Weak<Mutex<Tracked<JsObjectData>>>),
-    Promise(Weak<Mutex<PromiseState>>),
-    Map(Weak<Mutex<Tracked<MapEntries>>>),
-    Set(Weak<Mutex<Tracked<Vec<JsValue>>>>),
-    WeakMap(Weak<Mutex<Tracked<WeakMapEntries>>>),
+    Promise(Weak<JsPromise>),
+    Generator(Weak<Generator>),
+    AsyncGenerator(Weak<AsyncGenerator>),
+    Map(Weak<Mutex<Tracked<EntryTable<JsValue>>>>),
+    Set(Weak<Mutex<Tracked<EntryTable<()>>>>),
 }
 
 impl TrackedCell {
@@ -65,9 +64,10 @@ impl TrackedCell {
             Self::Array(w) => w.strong_count() > 0,
             Self::Object(w) => w.strong_count() > 0,
             Self::Promise(w) => w.strong_count() > 0,
+            Self::Generator(w) => w.strong_count() > 0,
+            Self::AsyncGenerator(w) => w.strong_count() > 0,
             Self::Map(w) => w.strong_count() > 0,
             Self::Set(w) => w.strong_count() > 0,
-            Self::WeakMap(w) => w.strong_count() > 0,
         }
     }
 
@@ -94,32 +94,29 @@ impl TrackedCell {
                 }
             }
             Self::Promise(w) => {
-                if let Some(arc) = w.upgrade() {
-                    let dropped = arc.lock().clear_for_drop();
-                    drop(dropped);
+                if let Some(promise) = w.upgrade() {
+                    promise.clear();
+                }
+            }
+            Self::Generator(w) => {
+                if let Some(generator) = w.upgrade() {
+                    generator.clear();
+                }
+            }
+            Self::AsyncGenerator(w) => {
+                if let Some(generator) = w.upgrade() {
+                    generator.clear();
                 }
             }
             Self::Map(w) => {
                 if let Some(arc) = w.upgrade() {
-                    let mut guard = arc.lock();
-                    let dropped = guard.edit(std::mem::take);
-                    drop(guard);
+                    let dropped = arc.lock().edit(EntryTable::clear);
                     drop(dropped);
                 }
             }
             Self::Set(w) => {
                 if let Some(arc) = w.upgrade() {
-                    let mut guard = arc.lock();
-                    let dropped = guard.edit(std::mem::take);
-                    drop(guard);
-                    drop(dropped);
-                }
-            }
-            Self::WeakMap(w) => {
-                if let Some(arc) = w.upgrade() {
-                    let mut guard = arc.lock();
-                    let dropped = guard.edit(std::mem::take);
-                    drop(guard);
+                    let dropped = arc.lock().edit(EntryTable::clear);
                     drop(dropped);
                 }
             }
@@ -127,9 +124,18 @@ impl TrackedCell {
     }
 }
 
+/// What [`let_go`] still has to drop.
+#[derive(Default)]
+struct LettingGo {
+    waiting: Vec<Held>,
+    is_under_way: bool,
+}
+
 thread_local! {
     static TRACKER: RefCell<Option<Arc<MemoryTracker>>> = const { RefCell::new(None) };
     static CELLS: RefCell<Vec<TrackedCell>> = const { RefCell::new(Vec::new()) };
+    static LETTING_GO: RefCell<LettingGo> =
+        const { RefCell::new(LettingGo { waiting: Vec::new(), is_under_way: false }) };
 }
 
 fn register_cell(cell: TrackedCell) {
@@ -150,17 +156,14 @@ fn register_cell(cell: TrackedCell) {
 /// Tracked shared backing storage for a JavaScript `ArrayBuffer` (and `TypedArray` / `DataView`).
 pub type ArrayBufferCell = Arc<Mutex<Tracked<Vec<u8>>>>;
 
-/// Tracked shared backing storage for an ES6 `Map`, registered for cycle-breaking at teardown.
-pub type MapCell = Arc<Mutex<Tracked<MapEntries>>>;
+/// The entries of a `Map` or a `WeakMap`, registered for cycle-breaking at teardown.
+///
+/// A `WeakMap` keeps its keys as a `Map` does: a script cannot tell, and its
+/// run ends long before that matters.
+pub type MapCell = Arc<Mutex<Tracked<EntryTable<JsValue>>>>;
 
-/// Tracked shared backing storage for an ES6 `Set`, registered for cycle-breaking at teardown.
-pub type SetCell = Arc<Mutex<Tracked<Vec<JsValue>>>>;
-
-/// Tracked shared backing storage for an ES6 `WeakMap`, registered for cycle-breaking at teardown.
-pub type WeakMapCell = Arc<Mutex<Tracked<WeakMapEntries>>>;
-
-/// Tracked shared backing storage for an ES6 `WeakSet`.
-pub type WeakSetCell = Arc<Mutex<Tracked<Vec<usize>>>>;
+/// The values of a `Set` or a `WeakSet`, registered for cycle-breaking at teardown.
+pub type SetCell = Arc<Mutex<Tracked<EntryTable<()>>>>;
 
 /// Allocates a tracked `ArrayBuffer` backing cell whose bytes are charged to the active
 /// [`MemoryTracker`] and released automatically when the last view drops.
@@ -168,36 +171,119 @@ pub fn new_array_buffer(bytes: Vec<u8>) -> ArrayBufferCell {
     Arc::new(Mutex::new(Tracked::new(bytes)))
 }
 
-/// Allocates a tracked `Map` cell and registers it for reference-cycle teardown.
-pub fn new_map_cell(entries: Vec<(JsValue, JsValue)>) -> MapCell {
-    let arc = Arc::new(Mutex::new(Tracked::new(entries)));
+/// Allocates an empty `Map` cell and registers it for reference-cycle teardown.
+pub fn new_map_cell() -> MapCell {
+    let arc = Arc::new(Mutex::new(Tracked::new(EntryTable::default())));
     register_cell(TrackedCell::Map(Arc::downgrade(&arc)));
     arc
 }
 
-/// Allocates a tracked `Set` cell and registers it for reference-cycle teardown.
-pub fn new_set_cell(values: Vec<JsValue>) -> SetCell {
-    let arc = Arc::new(Mutex::new(Tracked::new(values)));
+/// Allocates an empty `Set` cell and registers it for reference-cycle teardown.
+pub fn new_set_cell() -> SetCell {
+    let arc = Arc::new(Mutex::new(Tracked::new(EntryTable::default())));
     register_cell(TrackedCell::Set(Arc::downgrade(&arc)));
     arc
 }
 
-/// Allocates a tracked `WeakMap` cell and registers it for reference-cycle teardown.
-pub fn new_weak_map_cell(entries: Vec<(usize, JsValue)>) -> WeakMapCell {
-    let arc = Arc::new(Mutex::new(Tracked::new(entries)));
-    register_cell(TrackedCell::WeakMap(Arc::downgrade(&arc)));
-    arc
-}
-
-/// Allocates a tracked `WeakSet` cell.
-pub fn new_weak_set_cell(values: Vec<usize>) -> WeakSetCell {
-    Arc::new(Mutex::new(Tracked::new(values)))
-}
-
-/// Registers a promise cell on the current thread so any reference cycle
-/// through promise reactions or values is broken when the run ends.
-pub fn register_promise_cell(promise: &Arc<Mutex<PromiseState>>) {
+/// Registers a promise on the current thread, so that a reference cycle
+/// through what it holds is broken when the run ends.
+pub fn register_promise(promise: &Arc<JsPromise>) {
     register_cell(TrackedCell::Promise(Arc::downgrade(promise)));
+}
+
+/// Registers a generator, as [`register_promise`] does a promise.
+pub fn register_generator(generator: &Arc<Generator>) {
+    register_cell(TrackedCell::Generator(Arc::downgrade(generator)));
+}
+
+/// Registers an async generator, as [`register_promise`] does a promise.
+pub fn register_async_generator(generator: &Arc<AsyncGenerator>) {
+    register_cell(TrackedCell::AsyncGenerator(Arc::downgrade(generator)));
+}
+
+/// What a cell held when the script let go of it.
+#[derive(Debug)]
+pub enum Held {
+    /// The variables of a scope, or what an array has beside its items.
+    Named(BTreeMap<String, JsValue>),
+    /// A value.
+    Value(JsValue),
+    /// The items of an array or a set.
+    Values(Vec<JsValue>),
+    /// The entries of a map.
+    Entries(Vec<(JsValue, JsValue)>),
+    /// The properties of an object, and its prototype.
+    Object(JsObjectData),
+    /// What waited for a promise.
+    Reaction(PromiseReaction),
+    /// Code that waited.
+    Code(Code),
+}
+
+/// Drops what a cell held. A script can chain cells as long as it likes (a
+/// list's node holds the next one, a function's scope the function it wraps,
+/// a promise what waits for it), and each would drop the next one inside of
+/// its own drop, deeper than any stack is. So what is let go meanwhile waits
+/// its turn.
+pub fn let_go(held: Held) {
+    let is_first = LETTING_GO.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        slot.waiting.push(held);
+        !std::mem::replace(&mut slot.is_under_way, true)
+    });
+    if !is_first {
+        return;
+    }
+    while let Some(next) = LETTING_GO.with(|slot| slot.borrow_mut().waiting.pop()) {
+        drop(next);
+    }
+    LETTING_GO.with(|slot| slot.borrow_mut().is_under_way = false);
+}
+
+/// [`let_go`] for a value, which most often holds no cell.
+pub fn let_go_of(value: JsValue) {
+    if value.may_hold_a_cell() {
+        let_go(Held::Value(value));
+    }
+}
+
+/// [`let_go`] for the items of an array or a set.
+pub fn let_go_of_values(values: Vec<JsValue>) {
+    if values.iter().any(JsValue::may_hold_a_cell) {
+        let_go(Held::Values(values));
+    }
+}
+
+/// Bytes a script holds outside of its values, given back when this is
+/// dropped.
+#[derive(Debug)]
+pub struct Charged(usize);
+
+impl Charged {
+    /// Charges `bytes` to this thread's tracker.
+    pub fn new(bytes: usize) -> Self {
+        charge(bytes);
+        Self(bytes)
+    }
+
+    /// Charges `bytes` in place of what it charged before.
+    pub fn change(&mut self, bytes: usize) {
+        charge(bytes);
+        release(self.0);
+        self.0 = bytes;
+    }
+}
+
+impl Clone for Charged {
+    fn clone(&self) -> Self {
+        Self::new(self.0)
+    }
+}
+
+impl Drop for Charged {
+    fn drop(&mut self) {
+        release(self.0);
+    }
 }
 
 /// Bytes an object entry costs besides its key's characters: the key's
@@ -290,6 +376,9 @@ pub fn release(bytes: usize) {
 pub trait Footprint {
     /// Bytes this payload owns directly.
     fn footprint(&self) -> usize;
+
+    /// Hands the cells this payload holds to [`let_go`], when it is dropped.
+    fn let_go_of_cells(&mut self) {}
 }
 
 impl Footprint for String {
@@ -308,25 +397,34 @@ impl Footprint for Vec<JsValue> {
     fn footprint(&self) -> usize {
         self.capacity().saturating_mul(size_of::<JsValue>())
     }
-}
 
-impl Footprint for Vec<(JsValue, JsValue)> {
-    fn footprint(&self) -> usize {
-        self.capacity()
-            .saturating_mul(size_of::<(JsValue, JsValue)>())
+    fn let_go_of_cells(&mut self) {
+        let_go_of_values(std::mem::take(self));
     }
 }
 
-impl Footprint for Vec<(usize, JsValue)> {
+impl Footprint for EntryTable<JsValue> {
     fn footprint(&self) -> usize {
-        self.capacity()
-            .saturating_mul(size_of::<(usize, JsValue)>())
+        self.bytes()
+    }
+
+    fn let_go_of_cells(&mut self) {
+        if self
+            .iter()
+            .any(|(key, value)| key.may_hold_a_cell() || value.may_hold_a_cell())
+        {
+            let_go(Held::Entries(self.clear()));
+        }
     }
 }
 
-impl Footprint for Vec<usize> {
+impl Footprint for EntryTable<()> {
     fn footprint(&self) -> usize {
-        self.capacity().saturating_mul(size_of::<usize>())
+        self.bytes()
+    }
+
+    fn let_go_of_cells(&mut self) {
+        let_go_of_values(self.clear().into_iter().map(|(key, ())| key).collect());
     }
 }
 
@@ -384,6 +482,15 @@ impl Footprint for JsArrayData {
             }
         }
         total
+    }
+
+    fn let_go_of_cells(&mut self) {
+        let_go_of_values(std::mem::take(&mut self.items));
+        if let Some(extra) = self.extra.take() {
+            if extra.values().any(JsValue::may_hold_a_cell) {
+                let_go(Held::Named(*extra));
+            }
+        }
     }
 }
 
@@ -805,6 +912,21 @@ impl Footprint for JsObjectData {
             .fold(0, usize::saturating_add);
         idx_bytes.saturating_add(str_bytes)
     }
+
+    fn let_go_of_cells(&mut self) {
+        let holds_a_cell = |entry: &PropEntry| entry.value.may_hold_a_cell();
+        if self.accessors.is_some()
+            || matches!(self.proto, ObjectProto::Class(_) | ObjectProto::Custom(_))
+            || self.index_props.values().any(holds_a_cell)
+            || self
+                .string_props
+                .iter()
+                .flatten()
+                .any(|(_, entry)| holds_a_cell(entry))
+        {
+            let_go(Held::Object(std::mem::take(self)));
+        }
+    }
 }
 
 /// A nesting depth not known (see [`Tracked::known_nesting`]).
@@ -887,6 +1009,7 @@ impl<T: Footprint> Tracked<T> {
 impl<T: Footprint> Drop for Tracked<T> {
     fn drop(&mut self) {
         release(self.charged);
+        self.value.let_go_of_cells();
     }
 }
 
@@ -1092,6 +1215,35 @@ impl SharedCell<JsObjectData> {
         self.0.lock().get(key).cloned()
     }
 
+    /// What `look` finds first on its way through this object and what it
+    /// inherits from: other objects, as many as the script has linked, up to
+    /// one whose prototype is none of the script's own objects.
+    pub fn find_in_chain<T>(&self, mut look: impl FnMut(&JsObjectData) -> Option<T>) -> Option<T> {
+        let mut inherited: Option<Self> = None;
+        loop {
+            let next = {
+                let object = inherited.as_ref().unwrap_or(self).lock();
+                if let Some(found) = look(&object) {
+                    return Some(found);
+                }
+                match &object.proto {
+                    ObjectProto::Custom(next) => next.clone(),
+                    _ => return None,
+                }
+            };
+            inherited = Some(next);
+        }
+    }
+
+    /// Whether `other` is one of the objects this one inherits from.
+    pub fn inherits_from(&self, other: &Self) -> bool {
+        let found = self.find_in_chain(|object| match &object.proto {
+            ObjectProto::Custom(next) => Self::ptr_eq(next, other).then_some(()),
+            _ => None,
+        });
+        found.is_some()
+    }
+
     /// Whether the object has own property `key`.
     pub fn contains_key(&self, key: &str) -> bool {
         self.0.lock().contains_key(key)
@@ -1210,27 +1362,26 @@ mod tests {
         let (weak_map, weak_set, weak_wm, weak_buf) = {
             let _scope = track_on_this_thread(Arc::clone(&tracker));
             let buf = new_array_buffer(vec![0u8; 1024 * 1024]);
-            let map = new_map_cell(Vec::new());
-            let set = new_set_cell(Vec::new());
-            let wm = new_weak_map_cell(Vec::new());
+            let map = new_map_cell();
+            let set = new_set_cell();
+            let wm = new_map_cell();
 
             let map_val = JsValue::Native(NativeHandle::Map(Arc::clone(&map)));
             let set_val = JsValue::Native(NativeHandle::Set(Arc::clone(&set)));
             let wm_val = JsValue::Native(NativeHandle::WeakMap(Arc::clone(&wm)));
             let buf_val = JsValue::Native(NativeHandle::ArrayBuffer(Arc::clone(&buf)));
 
-            map.lock().edit(|e| {
-                e.push((JsValue::string("self"), map_val.clone()));
-                e.push((JsValue::string("buf"), buf_val.clone()));
+            map.lock().edit(|entries| {
+                entries.insert(JsValue::string("self"), map_val.clone());
+                entries.insert(JsValue::string("buf"), buf_val.clone());
             });
-            set.lock().edit(|v| {
-                v.push(set_val.clone());
-                v.push(map_val.clone());
+            set.lock().edit(|values| {
+                values.insert(set_val.clone(), ());
+                values.insert(map_val.clone(), ());
             });
-            let wm_addr = Arc::as_ptr(&wm) as usize;
-            wm.lock().edit(|e| {
-                e.push((wm_addr, wm_val.clone()));
-                e.push((wm_addr + 1, buf_val));
+            wm.lock().edit(|entries| {
+                entries.insert(wm_val.clone(), wm_val.clone());
+                entries.insert(map_val.clone(), buf_val);
             });
 
             assert!(tracker.current_bytes() >= 1024 * 1024);

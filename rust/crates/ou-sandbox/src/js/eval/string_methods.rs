@@ -1,5 +1,6 @@
 //! HTTP/Axios bridge, `Buffer`/bytes methods, iteration helpers, and `String.prototype` methods.
 
+use super::event_loop::{PendingRequest, RequestAnswer};
 use super::*;
 
 impl Evaluator {
@@ -24,22 +25,25 @@ impl Evaluator {
             let merged = axios::merge_config(defaults, given);
             return Ok(JsValue::Native(NativeHandle::Axios(merged.map(Arc::new))));
         }
-        match self.spawn_axios_request(defaults, method_name, args) {
-            Ok(deferred) => Ok(JsValue::Promise(PromiseState::new_deferred(deferred))),
-            Err(err) if is_catchable(&err) => {
-                let val = self.caught_from_error(&err);
-                Ok(JsValue::Promise(PromiseState::new_rejected(val, Some(err))))
-            }
-            Err(fatal) => Err(fatal),
-        }
+        Ok(JsValue::Promise(
+            match self.send_request(defaults, method_name, args) {
+                Ok(promise) => promise,
+                Err(error) => {
+                    let promise = JsPromise::pending();
+                    self.settle(&promise, Err(self.rejection(error)?));
+                    promise
+                }
+            },
+        ))
     }
 
-    pub(super) fn spawn_axios_request(
+    /// Sends a request on its way. Gives the promise of its answer.
+    fn send_request(
         &self,
         defaults: Option<&JsValue>,
         method_name: &str,
         args: Vec<JsValue>,
-    ) -> Result<DeferredPromiseOp, SandboxError> {
+    ) -> Result<Arc<JsPromise>, SandboxError> {
         let lower_method = method_name.to_ascii_lowercase();
 
         let has_body_arg = matches!(lower_method.as_str(), "post" | "put" | "patch");
@@ -66,7 +70,6 @@ impl Evaluator {
         if let Some(path) = function_at {
             return Err(axios::function_refused(&path));
         }
-        self.host.begin_wait();
         let data_json = match raw_body_val.filter(|body| body.is_truthy()) {
             Some(body) => body.to_json(&self.host.memory)?,
             None => None,
@@ -139,8 +142,10 @@ impl Evaluator {
         } else {
             None
         };
+        // `post`, `put` and `patch` send no body for `null`, `0`, `false` and
+        // an empty text, as VMRunner's did; a config's `data` is sent as it is.
         let body_js: Option<&JsValue> = if has_body_arg {
-            raw_body_val
+            raw_body_val.filter(|body| body.is_truthy())
         } else {
             config_data_js.as_ref()
         };
@@ -181,46 +186,41 @@ impl Evaluator {
             tls_options: sanitized.tls_options.clone(),
         };
 
-        // Spawn concurrently on Tokio so Promise.all runs requests in parallel and
-        // Promise.race settles immediately when a competing timer fires!
-        let result_slot = Arc::new(Mutex::new(None));
-        let op_notify = Arc::new(tokio::sync::Notify::new());
-        let eval_notify = Arc::clone(&self.http_notify);
-        let slot_clone = Arc::clone(&result_slot);
-        let op_notify_clone = Arc::clone(&op_notify);
+        // The request goes on while the script does: many can be on their way
+        // at once, and a timer can come before any of them.
+        let answer = Arc::new(Mutex::new(None));
+        let place = Arc::clone(&answer);
+        let answered = Arc::clone(&self.answered);
         let bridge = Arc::clone(&self.host.http_bridge);
-        let handle = tokio::spawn(async move {
-            let _guard = in_flight_guard;
-            let res = match request_timeout {
-                Some(ms) => {
-                    match tokio::time::timeout(Duration::from_millis(ms), bridge.execute(req)).await
-                    {
-                        Ok(r) => r,
-                        Err(_) => Err(SandboxError::HttpError(timeout_message)),
-                    }
-                }
+        let sent = tokio::spawn(async move {
+            let _in_flight = in_flight_guard;
+            let result = match request_timeout {
+                Some(ms) => tokio::time::timeout(Duration::from_millis(ms), bridge.execute(req))
+                    .await
+                    .unwrap_or(Err(SandboxError::HttpError(timeout_message))),
                 None => bridge.execute(req).await,
             };
-            *slot_clone.lock() = Some(res);
-            op_notify_clone.notify_waiters();
-            eval_notify.notify_waiters();
+            *place.lock() = Some(RequestAnswer {
+                at: Instant::now(),
+                result,
+            });
+            answered.notify_one();
         });
-        let abort = handle.abort_handle();
-        self.bg_http_aborts.lock().push(abort.clone());
-
-        Ok(DeferredPromiseOp::Http(Box::new(PendingHttpOp {
-            result: result_slot,
-            notify: op_notify,
-            abort,
+        let promise = JsPromise::pending();
+        self.requests.lock().push(PendingRequest {
+            promise: Arc::clone(&promise),
+            answer,
+            abort: sent.abort_handle(),
             sanitized,
             response_config,
-        })))
+        });
+        Ok(promise)
     }
 
     pub(super) fn finalize_http_response(
         &self,
         bridge_res: Result<HttpBridgeResponse, SandboxError>,
-        sanitized: &crate::http_bridge::SanitizedAxiosConfig,
+        sanitized: &SanitizedAxiosConfig,
         response_config: JsValue,
     ) -> Result<JsValue, SandboxError> {
         let HttpBridgeResponse {
@@ -296,6 +296,9 @@ impl Evaluator {
                 let slice = raw.get(start..end).unwrap_or_default().to_vec();
                 Ok(JsValue::bytes(slice))
             }
+            "keys" => self.iterator_of_items(JsValue::Bytes(raw.clone()), Part::Keys),
+            "values" => self.iterator_of_items(JsValue::Bytes(raw.clone()), Part::Values),
+            "entries" => self.iterator_of_items(JsValue::Bytes(raw.clone()), Part::Entries),
             "toJSON" => {
                 let mut out = JsObjectData::new();
                 out.insert("type".to_string(), JsValue::string("Buffer"));
@@ -309,6 +312,7 @@ impl Evaluator {
         }
     }
 
+    /// Every item of a built-in value that is no iterator.
     pub(super) fn iterated(&self, value: JsValue) -> Result<Option<Vec<JsValue>>, SandboxError> {
         Ok(Some(match value {
             JsValue::Array(cell) => cell.snapshot(),
@@ -323,25 +327,20 @@ impl Evaluator {
                     .collect()
             }
             JsValue::Native(NativeHandle::Set(values)) => {
-                let guard = values.lock();
-                self.charge_scan_count(guard.len())?;
+                let count = values.lock().size();
+                self.charge_scan_count(count)?;
                 self.host
                     .memory
-                    .ensure_room(guard.len().saturating_mul(size_of::<JsValue>()))?;
-                guard.to_vec()
+                    .ensure_room(count.saturating_mul(size_of::<JsValue>()))?;
+                ListIterator::over_set(&values, Part::Values).collect()
             }
             JsValue::Native(NativeHandle::Map(entries)) => {
-                let guard = entries.lock();
-                self.charge_scan_count(guard.len())?;
-                self.host.memory.ensure_room(
-                    guard
-                        .len()
-                        .saturating_mul(size_of::<JsValue>().saturating_mul(3)),
-                )?;
-                guard
-                    .iter()
-                    .map(|(k, v)| JsValue::array(vec![k.clone(), v.clone()]))
-                    .collect()
+                let count = entries.lock().size();
+                self.charge_scan_count(count)?;
+                self.host
+                    .memory
+                    .ensure_room(count.saturating_mul(size_of::<JsValue>().saturating_mul(3)))?;
+                ListIterator::over_map(&entries, Part::Entries).collect()
             }
             JsValue::Native(NativeHandle::TypedArray(ta)) => {
                 self.charge_scan_count(ta.length)?;
@@ -353,92 +352,8 @@ impl Evaluator {
                     .map(|i| ta.kind.read_element(&bytes, ta.byte_offset, i))
                     .collect()
             }
-            JsValue::Native(NativeHandle::Generator(gen)) => {
-                let mut guard = gen.lock();
-                if guard.done {
-                    Vec::new()
-                } else {
-                    let start = guard.index;
-                    guard.index = guard.items.len();
-                    guard.done = true;
-                    guard.items[start..].to_vec()
-                }
-            }
             _ => return Ok(None),
         }))
-    }
-
-    pub(super) fn iterated_async<'a>(
-        &'a self,
-        value: JsValue,
-        is_async: bool,
-        depth: usize,
-    ) -> IterFuture<'a> {
-        Box::pin(async move {
-            if let Some(items) = self.iterated(value.clone())? {
-                return Ok(Some(items));
-            }
-            if let JsValue::Object(_) = &value {
-                let iter_key = if is_async {
-                    JsSymbol::well_known("asyncIterator").property_key()
-                } else {
-                    JsSymbol::well_known("iterator").property_key()
-                };
-                let mut method = self
-                    .get_property_async(&value, &iter_key, depth + 1)
-                    .await?;
-                if !method.is_function() && is_async {
-                    let sync_key = JsSymbol::well_known("iterator").property_key();
-                    method = self
-                        .get_property_async(&value, &sync_key, depth + 1)
-                        .await?;
-                }
-                if method.is_function() {
-                    let iterator = self
-                        .call_value(
-                            &method,
-                            value.clone(),
-                            Vec::new(),
-                            depth + 1,
-                            Callee::Callback(&method),
-                        )
-                        .await?;
-                    let mut out = Vec::new();
-                    loop {
-                        self.host.check_budget(1)?;
-                        let next_fn = self
-                            .get_property_async(&iterator, "next", depth + 1)
-                            .await?;
-                        if !next_fn.is_function() {
-                            break;
-                        }
-                        let mut step = self
-                            .call_value(
-                                &next_fn,
-                                iterator.clone(),
-                                Vec::new(),
-                                depth + 1,
-                                Callee::Callback(&next_fn),
-                            )
-                            .await?;
-                        if is_async && matches!(step, JsValue::Promise(_)) {
-                            step = self.await_value(step, depth + 1).await?;
-                        }
-                        let done = self
-                            .get_property_async(&step, "done", depth + 1)
-                            .await?
-                            .is_truthy();
-                        if done {
-                            break;
-                        }
-                        let item = self.get_property_async(&step, "value", depth + 1).await?;
-                        out.push(item);
-                    }
-                    return Ok(Some(out));
-                }
-            }
-            Ok(None)
-        })
     }
 
     pub(super) fn own_entries(
@@ -782,6 +697,9 @@ impl Evaluator {
                     }
                 }
             }
+            "[Symbol.iterator]" => {
+                ListIterator::over("String Iterator", self.chars_of(s)?).into_value()
+            }
             "matchAll" => {
                 let re = match args.first() {
                     Some(JsValue::RegExp(re)) => {
@@ -797,11 +715,11 @@ impl Evaluator {
                     Some(v) => JsRegExp::compile(&v.to_js_string(), "g")?,
                 };
                 let matches = re.find_all_with_host(s, &self.host)?;
-                let out: Vec<JsValue> = matches
+                let items = matches
                     .into_iter()
                     .map(|m| match_to_js_array(m, s))
                     .collect();
-                JsValue::array(out)
+                ListIterator::over("RegExp String Iterator", items).into_value()
             }
             "search" => {
                 let re = match args.first() {

@@ -26,9 +26,7 @@ impl Evaluator {
         depth: usize,
     ) -> ChainFuture<'a> {
         Box::pin(async move {
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
             self.host.check_budget(1)?;
 
             let value = match expr {
@@ -78,17 +76,11 @@ impl Evaluator {
                         None => JsValue::Undefined,
                     };
                     if *delegate {
-                        let items = self
-                            .iterated_async(val, false, depth + 1)
-                            .await?
-                            .unwrap_or_default();
-                        if let Some(buf) = self.yield_stack.lock().last_mut() {
-                            buf.extend(items);
-                        }
-                    } else if let Some(buf) = self.yield_stack.lock().last_mut() {
-                        buf.push(val);
+                        self.yield_each(val, depth + 1).await?
+                    } else {
+                        let sent = self.yield_value(val, depth + 1).await?;
+                        self.received(sent, depth + 1).await?
                     }
-                    JsValue::Undefined
                 }
                 Expr::Sequence(exprs) => {
                     let mut value = JsValue::Undefined;
@@ -120,7 +112,7 @@ impl Evaluator {
                                 let items = self
                                     .iterated_async(v, false, depth + 1)
                                     .await?
-                                    .ok_or_else(|| not_iterable(e))?;
+                                    .ok_or_else(|| not_iterable(e, false))?;
                                 cell.edit(|d| d.items.extend(items));
                             }
                         }
@@ -306,13 +298,19 @@ impl Evaluator {
                             .await?;
                         cell.insert(key, v);
                     }
-                    ObjEntry::Getter(k, def) => {
+                    ObjEntry::Getter(key, def) | ObjEntry::Setter(key, def) => {
+                        let key = match key {
+                            PropertyKey::Named(name) => name.clone(),
+                            PropertyKey::Computed(expr) => self
+                                .eval_expr(expr, Arc::clone(&env), depth + 1)
+                                .await?
+                                .to_property_key(),
+                        };
                         let func = self.make_function(def, &env, None);
-                        cell.edit(|d| d.define_getter(k.clone(), func));
-                    }
-                    ObjEntry::Setter(k, def) => {
-                        let func = self.make_function(def, &env, None);
-                        cell.edit(|d| d.define_setter(k.clone(), func));
+                        cell.edit(|data| match entry {
+                            ObjEntry::Getter(..) => data.define_getter(key, func),
+                            _ => data.define_setter(key, func),
+                        });
                     }
                     ObjEntry::Spread(e) => {
                         let spread_entries: Vec<(String, JsValue)> =
@@ -544,11 +542,9 @@ impl Evaluator {
             let JsValue::Object(cell) = val else {
                 return Ok(val.clone());
             };
-            if depth > MAX_RECURSION_DEPTH {
-                return Err(stack_exceeded());
-            }
+            self.check_depth(depth)?;
             // Check `[Symbol.toPrimitive]` first.
-            let to_prim_key = JsSymbol::well_known("toPrimitive").property_key();
+            let to_prim_key = JsSymbol::well_known_key("toPrimitive");
             if has_property_in_chain(cell, &to_prim_key) {
                 let method = self
                     .get_property_async(val, &to_prim_key, depth + 1)
@@ -608,8 +604,8 @@ impl Evaluator {
     ) -> Pin<Box<dyn Future<Output = Result<String, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             if let JsValue::Object(cell) = val {
-                if depth <= MAX_RECURSION_DEPTH {
-                    let to_prim_key = JsSymbol::well_known("toPrimitive").property_key();
+                if self.check_depth(depth).is_ok() {
+                    let to_prim_key = JsSymbol::well_known_key("toPrimitive");
                     if has_property_in_chain(cell, &to_prim_key) {
                         let method = self
                             .get_property_async(val, &to_prim_key, depth + 1)
