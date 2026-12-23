@@ -2885,3 +2885,147 @@ async fn a_deleted_rule_and_a_deleted_slo() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t3_19_calendar_month_monitor_uptime_uses_full_month_error_budget_denominator(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch).await?;
+    // Pick a deterministic mid-month timestamp (10th of a 31-day month = 10 days elapsed vs 31 full days).
+    let now = chrono::DateTime::parse_from_rfc3339("2026-07-11T00:00:00Z")?.with_timezone(&Utc);
+    let project_id = seed_project(&pool).await?;
+    let statuses = seed_monitor_statuses(&pool, project_id).await?;
+    let monitor_id = seed_monitor_down_for_the_last_hour(&pool, project_id, statuses, now).await?;
+
+    let slo_id = seed_slo(&pool, project_id, "Calendar Month Uptime", "Monitor Uptime").await?;
+    sqlx::query(
+        r#"UPDATE "ServiceLevelObjective"
+           SET "windowType" = 'Calendar Month',
+               "targetPercentage" = 99.0,
+               "timezone" = 'UTC'
+           WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await?;
+
+    ou_domain_platform::slo_evaluator::evaluate_single_slo(&deps, project_id, slo_id, now)
+        .await
+        .map_err(|e| format!("evaluate_single_slo failed: {e}"))?;
+
+    // July has 31 days = 2,678,400 seconds. At 99.0% target, 1% error budget = 26,784 seconds
+    // (NOT 1% of 10 elapsed days = 8,640 seconds!).
+    let budget_total_seconds: f64 = sqlx::query_scalar(
+        r#"SELECT "errorBudgetTotalSeconds"::float8 FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .fetch_one(&pool)
+    .await?;
+    let expected_full_month_budget = 31.0 * 86_400.0 * 0.01;
+    assert!(
+        (budget_total_seconds - expected_full_month_budget).abs() < 1.0,
+        "CalendarMonth errorBudgetTotalSeconds should use full 31-day month ({expected_full_month_budget}s), got {budget_total_seconds}s"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t3_22_burn_rate_recommendations_exclude_archived_severity_and_use_pg_service(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = seed_project(&pool).await?;
+    let slo_id = seed_slo(&pool, project_id, "Burn Rate Recs SLO", "Monitor Uptime").await?;
+
+    let archived_sev = Uuid::new_v4();
+    let active_high = Uuid::new_v4();
+    let active_low = Uuid::new_v4();
+    for (sid, name, order, archived) in [
+        (archived_sev, "Archived Critical", 0, true),
+        (active_high, "Active Critical", 1, false),
+        (active_low, "Active Warning", 2, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" (
+                   "_id", "projectId", "name", "slug", "color", "order", "isArchived",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, $4, '#ef4444', $5, $6, NOW(), NOW(), 1)"#,
+        )
+        .bind(sid)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("sev-{}", sid.simple()))
+        .bind(order)
+        .bind(archived)
+        .execute(&pool)
+        .await?;
+    }
+
+    let audit = Arc::new(ou_db_pg::RecordingAuditEmitter::default());
+    let pg_cfg = ou_domain_platform::state::PlatformConfig::default();
+    let store = Arc::new(ou_domain_platform::pg_store::PgPlatformStore::new(
+        pool.clone(),
+        &pg_cfg,
+    ));
+    let svc_cfg = ou_db_pg::PgServiceConfig {
+        audit_emitter: Some(audit.clone()),
+        ..ou_db_pg::PgServiceConfig::default()
+    };
+    let hooked = Arc::new(ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        svc_cfg,
+    ));
+    let mut state = ou_domain_platform::state::PlatformDomainState::in_memory();
+    state.config = pg_cfg;
+    state.store = store;
+    state.hooked_service = Some(hooked);
+    let app = crate::common::router(Arc::new(state));
+    let user_str = Uuid::new_v4().to_string();
+    let project_str = project_id.to_string();
+    let hdrs = crate::common::member_headers(&user_str, &project_str, "ProjectOwner");
+
+    let resp = crate::common::send_json(
+        &app,
+        axum::http::Method::POST,
+        "/api/service-level-objective-burn-rate-rule/recommended-rules/add",
+        &hdrs,
+        &json!({ "serviceLevelObjectiveId": slo_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(
+        resp.status,
+        axum::http::StatusCode::OK,
+        "body={}",
+        resp.text()?
+    );
+    let sev_ids: Vec<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "alertSeverityId"
+           FROM "ServiceLevelObjectiveBurnRateRule"
+           WHERE "serviceLevelObjectiveId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(slo_id)
+    .fetch_all(&pool)
+    .await?;
+    assert!(!sev_ids.is_empty());
+    assert!(
+        sev_ids.iter().all(|s| *s != Some(archived_sev)),
+        "archived AlertSeverity must never be assigned: {sev_ids:?}"
+    );
+    assert!(
+        sev_ids.contains(&Some(active_high)),
+        "MostSevere rule must use non-archived active_high: {sev_ids:?}"
+    );
+    assert!(
+        !audit.events().is_empty(),
+        "PgService create must emit audit events for recommended burn-rate rules"
+    );
+    Ok(())
+}

@@ -833,6 +833,119 @@ async fn lookup_recommended_alert_severity_names(
     Ok((most_severe, least_severe))
 }
 
+/// Resolves non-archived `(most_severe_id, least_severe_id)` alert severities in a project
+/// (`ServiceLevelObjectiveBurnRateRuleService.ts:276-295`, `A4-T3-22`).
+async fn lookup_recommended_alert_severity_ids(
+    pool: &sqlx::PgPool,
+    project_id: &str,
+) -> Result<(Option<Uuid>, Option<Uuid>), PlatformError> {
+    let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+        return Ok((None, None));
+    };
+    let rows = sqlx::query(
+        r#"SELECT "_id", "order"
+           FROM "AlertSeverity"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("isArchived", FALSE) = FALSE
+           ORDER BY "order" ASC NULLS LAST, "createdAt" ASC"#,
+    )
+    .bind(project_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| {
+        PlatformError::Internal(format!("Failed reading project alert severities: {err}"))
+    })?;
+    let mut most_severe: Option<Uuid> = None;
+    let mut least_severe_ordered: Option<Uuid> = None;
+    for row in rows {
+        let id: Option<Uuid> = row.try_get::<Option<Uuid>, _>("_id").ok().flatten();
+        let order: Option<i16> = row.try_get::<Option<i16>, _>("order").ok().flatten();
+        if most_severe.is_none() {
+            most_severe = id;
+        }
+        if order.is_some() {
+            least_severe_ordered = id;
+        }
+    }
+    let least_severe = least_severe_ordered.or(most_severe);
+    Ok((most_severe, least_severe))
+}
+
+/// Persists recommended burn-rate rules through `PgService` (firing audit logs, workflows,
+/// and feed hooks) when backed by PostgreSQL (`A4-T3-22`), or falls back to `PlatformStore`
+/// for in-memory test harnesses.
+async fn persist_recommended_burn_rate_rules(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    project_id: &str,
+    records: Vec<SloBurnRateRuleRecord>,
+) -> Result<Vec<String>, PlatformError> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let (Some(pool), Some(table)) = (state.store.pg_pool(), find_table(BURN_RATE_RULE_TABLE)) {
+        let service = state
+            .hooked_service
+            .clone()
+            .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
+        let props = headers.props()?;
+        let (most_id, least_id) = lookup_recommended_alert_severity_ids(pool, project_id).await?;
+        let mut created_ids = Vec::with_capacity(records.len());
+        for rec in records {
+            let mut data = Map::new();
+            data.insert("projectId".to_string(), Value::String(rec.project_id));
+            data.insert(
+                "serviceLevelObjectiveId".to_string(),
+                Value::String(rec.slo_id),
+            );
+            data.insert("name".to_string(), Value::String(rec.name));
+            data.insert("isEnabled".to_string(), Value::Bool(rec.is_enabled));
+            data.insert(
+                "burnRateThreshold".to_string(),
+                json!(rec.burn_rate_threshold),
+            );
+            data.insert(
+                "longWindowInMinutes".to_string(),
+                json!(rec.long_window_in_minutes),
+            );
+            data.insert(
+                "shortWindowInMinutes".to_string(),
+                json!(rec.short_window_in_minutes),
+            );
+            if let Some(refire) = rec.refire_suppression_minutes {
+                data.insert("refireSuppressionMinutes".to_string(), json!(refire));
+            }
+            let sev_id = match rec.alert_severity.trim() {
+                "LeastSevere" => least_id,
+                "MostSevere" => most_id,
+                other => Uuid::parse_str(other).ok(),
+            };
+            if let Some(sid) = sev_id {
+                data.insert(
+                    "alertSeverityId".to_string(),
+                    Value::String(sid.to_string()),
+                );
+            }
+            let created = service
+                .create(table, data, props, Vec::new())
+                .await
+                .map_err(map_db_error)?;
+            let created_id = created
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or(rec.id);
+            created_ids.push(created_id);
+        }
+        return Ok(created_ids);
+    }
+    let ids = records.iter().map(|r| r.id.clone()).collect();
+    state.store.add_burn_rate_rules(records).await?;
+    Ok(ids)
+}
+
 fn severity_name_for_rule<'a>(
     rule: &RecommendedBurnRateRule,
     most_severe: Option<&'a str>,
@@ -907,28 +1020,36 @@ pub(super) async fn add_recommended_rules_handler(
     let (most_sev, least_sev) =
         lookup_recommended_alert_severity_names(&state, &project_id).await?;
     let mut created_records = Vec::with_capacity(missing.len());
-    let mut rules_json = Vec::with_capacity(missing.len());
-    for r in missing {
+    for r in &missing {
         let id = Uuid::new_v4().to_string();
-        let sev_name = severity_name_for_rule(&r, most_sev.as_deref(), least_sev.as_deref());
-        rules_json.push(recommended_burn_rate_rule_to_json(&r, sev_name, Some(&id)));
         created_records.push(SloBurnRateRuleRecord {
             id,
             slo_id: slo.id.clone(),
             project_id: project_id.clone(),
-            name: r.name,
+            name: r.name.clone(),
             budget_percentage: r.budget_percentage,
             burn_rate_threshold: r.burn_rate_threshold,
             long_window_in_minutes: r.long_window_in_minutes,
             short_window_in_minutes: r.short_window_in_minutes,
             refire_suppression_minutes: r.refire_suppression_minutes,
-            alert_severity: r.alert_severity,
+            alert_severity: r.alert_severity.clone(),
             is_enabled: true,
         });
     }
-    if !created_records.is_empty() {
-        state.store.add_burn_rate_rules(created_records).await?;
-    }
+    let created_ids =
+        persist_recommended_burn_rate_rules(&state, &headers, &project_id, created_records).await?;
+    let rules_json: Vec<Value> = missing
+        .iter()
+        .enumerate()
+        .map(|(idx, r)| {
+            let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
+            recommended_burn_rate_rule_to_json(
+                r,
+                sev_name,
+                created_ids.get(idx).map(String::as_str),
+            )
+        })
+        .collect();
 
     Ok(Json(json!({ "rules": rules_json })))
 }
@@ -1025,22 +1146,19 @@ pub(super) async fn bulk_add_recommended_rules_handler(
         let missing =
             missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
         let mut created_records = Vec::with_capacity(missing.len());
-        let mut rules_json = Vec::with_capacity(missing.len());
-        for r in missing {
+        for r in &missing {
             let id = Uuid::new_v4().to_string();
-            let sev_name = severity_name_for_rule(&r, most_sev.as_deref(), least_sev.as_deref());
-            rules_json.push(recommended_burn_rate_rule_to_json(&r, sev_name, Some(&id)));
             created_records.push(SloBurnRateRuleRecord {
                 id,
                 slo_id: slo.id.clone(),
                 project_id: project_id.clone(),
-                name: r.name,
+                name: r.name.clone(),
                 budget_percentage: r.budget_percentage,
                 burn_rate_threshold: r.burn_rate_threshold,
                 long_window_in_minutes: r.long_window_in_minutes,
                 short_window_in_minutes: r.short_window_in_minutes,
                 refire_suppression_minutes: r.refire_suppression_minutes,
-                alert_severity: r.alert_severity,
+                alert_severity: r.alert_severity.clone(),
                 is_enabled: true,
             });
         }
@@ -1049,9 +1167,21 @@ pub(super) async fn bulk_add_recommended_rules_handler(
         } else {
             "Added"
         };
-        if !created_records.is_empty() {
-            state.store.add_burn_rate_rules(created_records).await?;
-        }
+        let created_ids =
+            persist_recommended_burn_rate_rules(&state, &headers, &project_id, created_records)
+                .await?;
+        let rules_json: Vec<Value> = missing
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| {
+                let sev_name = severity_name_for_rule(r, most_sev.as_deref(), least_sev.as_deref());
+                recommended_burn_rate_rule_to_json(
+                    r,
+                    sev_name,
+                    created_ids.get(idx).map(String::as_str),
+                )
+            })
+            .collect();
         results.push(json!({
             "serviceLevelObjectiveId": slo_id,
             "status": status,
