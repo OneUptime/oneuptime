@@ -3,8 +3,11 @@
 use super::*;
 
 /// Tables registered by [`register_subscriber_notification_hooks`].
-pub const SUBSCRIBER_NOTIFICATION_HOOK_TABLES: [&str; 5] = [
+pub const SUBSCRIBER_NOTIFICATION_HOOK_TABLES: [&str; 8] = [
     "Incident",
+    "IncidentStateTimeline",
+    "IncidentEpisodeStateTimeline",
+    "IncidentEpisode",
     "StatusPageAnnouncement",
     "IncidentPublicNote",
     "IncidentEpisodePublicNote",
@@ -17,6 +20,14 @@ pub fn register_subscriber_notification_hooks(
     registry: &mut PgHookRegistry,
 ) -> Result<(), HookRegistryError> {
     registry.register_additional("Incident", Arc::new(IncidentSubscriberNotificationHooks))?;
+    for &(table, status_col) in SUBSCRIBER_RESEND_GUARD_SPECS {
+        registry.register_additional(
+            table,
+            Arc::new(SubscriberNotificationResendGuardHooks {
+                status_column: status_col,
+            }),
+        )?;
+    }
     for spec in SUBSCRIBER_UPDATE_NOTIFICATION_SPECS {
         registry.register_additional(
             spec.table,
@@ -25,6 +36,18 @@ pub fn register_subscriber_notification_hooks(
     }
     Ok(())
 }
+
+const SUBSCRIBER_RESEND_GUARD_SPECS: &[(&str, &str)] = &[
+    ("IncidentStateTimeline", "subscriberNotificationStatus"),
+    (
+        "IncidentEpisodeStateTimeline",
+        "subscriberNotificationStatus",
+    ),
+    (
+        "IncidentEpisode",
+        "subscriberNotificationStatusOnEpisodeCreated",
+    ),
+];
 
 /// Misc data key asking an `Incident` update that publishes a hidden incident to queue its
 /// creation notification (`IncidentCreatedRenotify.miscDataKey`).
@@ -207,6 +230,12 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
                 .get("subscriberNotificationStatusOnIncidentCreated")
                 .and_then(Value::as_str)
                 == Some("Pending");
+        let direct_postmortem_resend = !update_by.props.is_root
+            && update_by
+                .data
+                .get("subscriberNotificationStatusOnPostmortemPublished")
+                .and_then(Value::as_str)
+                == Some("Pending");
 
         if wants_resend_all
             && update_by
@@ -223,6 +252,7 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
             && !wants_renotify_on_publish
             && !wants_resend_all
             && !direct_created_resend
+            && !direct_postmortem_resend
         {
             return Ok(OnUpdate::new(update_by));
         }
@@ -255,7 +285,19 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
         let mut recheck_meanwhile: Vec<String> = Vec::new();
         let mut recheck_hidden: Vec<String> = Vec::new();
 
-        // 1 & 2. Incident-created resend / hidden->shown renotify.
+        // 1 & 2. Incident-created & postmortem resend / hidden->shown renotify.
+        if direct_postmortem_resend {
+            for row in &matched {
+                let stored_pm_status = row
+                    .get("subscriberNotificationStatusOnPostmortemPublished")
+                    .and_then(Value::as_str);
+                if is_notification_in_progress(stored_pm_status) {
+                    return Err(DbError::BadData(
+                        SUBSCRIBER_NOTIFICATION_BEING_SENT_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
         apply_incident_created_resend_and_renotify(
             &matched,
             &update_by.data,
@@ -372,6 +414,50 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
         }
 
         Ok(())
+    }
+}
+
+/// Refuses non-root updates that queue a subscriber notification (`Pending`) while the
+/// notification is currently `InProgress` (`SubscriberNotificationResendAccess.assertNotQueuedWhileBeingSent`).
+#[derive(Debug, Clone, Copy)]
+pub struct SubscriberNotificationResendGuardHooks {
+    status_column: &'static str,
+}
+
+#[async_trait]
+impl ModelHooks for SubscriberNotificationResendGuardHooks {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.props.is_root {
+            return Ok(OnUpdate::new(update_by));
+        }
+        if update_by
+            .data
+            .get(self.status_column)
+            .and_then(Value::as_str)
+            != Some("Pending")
+        {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert(self.status_column.to_string(), Value::Bool(true));
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        for row in &matched {
+            let current = row.get(self.status_column).and_then(Value::as_str);
+            if is_notification_in_progress(current) {
+                return Err(DbError::BadData(
+                    SUBSCRIBER_NOTIFICATION_BEING_SENT_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
     }
 }
 

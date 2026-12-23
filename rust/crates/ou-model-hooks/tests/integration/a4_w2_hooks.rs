@@ -2188,3 +2188,182 @@ async fn a4_t2_17_label_name_sort_key_computed_on_create_and_rename() -> TestRes
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t2_19_subscriber_notification_resend_in_progress_guards() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let svc = service_with_cache(&pool, Arc::clone(&cache))?;
+    let (project_id, user_id) = seed_project_and_user(&pool, &svc).await?;
+    let project_uuid = Uuid::parse_str(&project_id)?;
+    let owner = member_props(&user_id, &project_id, &["ProjectOwner"]);
+    let admin = InteractionProps::master_admin(Some(user_id));
+
+    let inc_state_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "isCreatedState", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', true, 1)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    let inc_sev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Sev1', 'sev1', '#ff0000', 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    // 1. Incident postmortem resend refused while InProgress.
+    let inc = create_row(
+        &svc,
+        "Incident",
+        json!({
+            "projectId": project_id,
+            "title": "Postmortem Incident",
+            "currentIncidentStateId": inc_state_id.to_string(),
+            "incidentSeverityId": inc_sev_id.to_string(),
+        }),
+        &owner,
+    )
+    .await?;
+    let inc_uuid = Uuid::parse_str(&id_of(&inc)?)?;
+    sqlx::query(
+        r#"UPDATE "Incident" SET "subscriberNotificationStatusOnPostmortemPublished" = 'InProgress' WHERE "_id" = $1"#,
+    )
+    .bind(inc_uuid)
+    .execute(&pool)
+    .await?;
+    let incident_table = find_table("Incident").ok_or("missing Incident table")?;
+    let pm_err = svc
+        .update_by(
+            incident_table,
+            UpdateBy::by_id(
+                inc_uuid,
+                json!({ "subscriberNotificationStatusOnPostmortemPublished": "Pending" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner.clone(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(pm_err, Err(DbError::BadData(ref msg)) if msg.contains("being sent right now")),
+        "Postmortem resend while InProgress must fail, got {pm_err:?}"
+    );
+
+    // 2. IncidentStateTimeline resend refused while InProgress.
+    let tl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentStateTimeline" ("_id", "version", "projectId", "incidentId", "incidentStateId", "subscriberNotificationStatus", "startsAt")
+           VALUES ($1, 1, $2, $3, $4, 'InProgress', now())"#,
+    )
+    .bind(tl_id)
+    .bind(project_uuid)
+    .bind(inc_uuid)
+    .bind(inc_state_id)
+    .execute(&pool)
+    .await?;
+    let tl_table = find_table("IncidentStateTimeline").ok_or("missing IncidentStateTimeline")?;
+    let tl_err = svc
+        .update_by(
+            tl_table,
+            UpdateBy::by_id(
+                tl_id,
+                json!({ "subscriberNotificationStatus": "Pending" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                owner,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(tl_err, Err(DbError::BadData(ref msg)) if msg.contains("being sent right now")),
+        "IncidentStateTimeline resend while InProgress must fail, got {tl_err:?}"
+    );
+
+    // 3. IncidentEpisode resend refused while InProgress (even for master admin).
+    let ep_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentEpisode" ("_id", "version", "projectId", "title", "currentIncidentStateId", "incidentSeverityId", "subscriberNotificationStatusOnEpisodeCreated")
+           VALUES ($1, 1, $2, 'Ep 1', $3, $4, 'InProgress')"#,
+    )
+    .bind(ep_id)
+    .bind(project_uuid)
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+    let ep_table = find_table("IncidentEpisode").ok_or("missing IncidentEpisode")?;
+    let ep_err = svc
+        .update_by(
+            ep_table,
+            UpdateBy::by_id(
+                ep_id,
+                json!({ "subscriberNotificationStatusOnEpisodeCreated": "Pending" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                admin.clone(),
+            ),
+        )
+        .await;
+    assert!(
+        matches!(ep_err, Err(DbError::BadData(ref msg)) if msg.contains("being sent right now")),
+        "IncidentEpisode resend while InProgress must fail, got {ep_err:?}"
+    );
+
+    // 4. IncidentEpisodeStateTimeline resend refused while InProgress (even for master admin).
+    let ep_tl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentEpisodeStateTimeline" ("_id", "version", "projectId", "incidentEpisodeId", "incidentStateId", "subscriberNotificationStatus", "startsAt")
+           VALUES ($1, 1, $2, $3, $4, 'InProgress', now())"#,
+    )
+    .bind(ep_tl_id)
+    .bind(project_uuid)
+    .bind(ep_id)
+    .bind(inc_state_id)
+    .execute(&pool)
+    .await?;
+    let ep_tl_table = find_table("IncidentEpisodeStateTimeline")
+        .ok_or("missing IncidentEpisodeStateTimeline")?;
+    let ep_tl_err = svc
+        .update_by(
+            ep_tl_table,
+            UpdateBy::by_id(
+                ep_tl_id,
+                json!({ "subscriberNotificationStatus": "Pending" })
+                    .as_object()
+                    .cloned()
+                    .ok_or("map")?,
+                admin,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(ep_tl_err, Err(DbError::BadData(ref msg)) if msg.contains("being sent right now")),
+        "IncidentEpisodeStateTimeline resend while InProgress must fail, got {ep_tl_err:?}"
+    );
+
+    // Root writes still pass (workers settling status).
+    svc.update_by(
+        ep_tl_table,
+        UpdateBy::by_id(
+            ep_tl_id,
+            json!({ "subscriberNotificationStatus": "Pending" })
+                .as_object()
+                .cloned()
+                .ok_or("map")?,
+            InteractionProps::root(),
+        ),
+    )
+    .await?;
+
+    Ok(())
+}
