@@ -1753,7 +1753,7 @@ test("$spa_cache_control adds nothing to a file the App says anyone may keep and
 
 test("$spa_cache_control is no-store on every page, env.js, an error, and anything the App does not call public", () => {
   const environment = sourceConstant(
-    "rust/crates/ou-frontend-host/src/spa.rs",
+    "rust/crates/ou-frontend-host/src/spa/env_and_assets.rs",
     "FRONTEND_ENVIRONMENT_CACHE_CONTROL",
   );
   const revalidated = sourceConstant(
