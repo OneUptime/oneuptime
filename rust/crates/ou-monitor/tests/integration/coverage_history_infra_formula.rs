@@ -25,6 +25,7 @@ use ou_monitor::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, parse_promql_duration_secs,
     promql_evaluation_times, promql_result_to_payload, MetricPoint, NamedMetricSeries,
 };
+use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_metrics::{
     extract_monitor_metric_points, names as metric_names, serialize_metric_points_ndjson,
     MonitorMetricPoint,
@@ -876,12 +877,16 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             }],
         },
     ];
-    let f_out = evaluate_metric_formula("($a + $b * 2) / ($b - 2) + -1 ^ 2 % 3 + +$b", &series)?;
+    let f_out = evaluate_metric_formula(
+        "($a + $b * 2) / ($b - 2) + -1 ^ 2 % 3 + +$b",
+        &series,
+        &ZeroFill::default(),
+    )?;
     assert!(!f_out.is_empty());
-    assert!(evaluate_metric_formula("$unknown + 1", &series).is_err());
-    assert!(evaluate_metric_formula("((a + b)", &series).is_err());
-    assert!(evaluate_metric_formula("", &series)?.is_empty());
-    assert!(evaluate_metric_formula("1 + * 2", &series).is_err());
+    assert!(evaluate_metric_formula("$unknown + 1", &series, &ZeroFill::default()).is_err());
+    assert!(evaluate_metric_formula("((a + b)", &series, &ZeroFill::default()).is_err());
+    assert!(evaluate_metric_formula("", &series, &ZeroFill::default())?.is_empty());
+    assert!(evaluate_metric_formula("1 + * 2", &series, &ZeroFill::default()).is_err());
 
     Ok(())
 }

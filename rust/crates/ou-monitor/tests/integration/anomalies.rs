@@ -25,18 +25,18 @@ type TestError = Box<dyn Error + Send + Sync>;
 type TestResult = Result<(), TestError>;
 
 /// A project whose telemetry is judged now.
-struct Project {
+pub(super) struct Project {
     _databases: (TestPgDatabase, TestClickHouseDatabase),
-    pool: PgPool,
+    pub(super) pool: PgPool,
     clickhouse: ClickHouseClient,
-    seeded: SeededProject,
+    pub(super) seeded: SeededProject,
     store: Arc<InMemoryCoreStore>,
     telemetry: TelemetryMonitorEvaluator,
-    now: DateTime<Utc>,
+    pub(super) now: DateTime<Utc>,
 }
 
 impl Project {
-    async fn open() -> Result<Option<Self>, TestError> {
+    pub(super) async fn open() -> Result<Option<Self>, TestError> {
         let Some((pg_database, pool)) = fresh_pool().await? else {
             return Ok(None);
         };
@@ -58,7 +58,13 @@ impl Project {
     }
 
     /// A row of one of the telemetry tables, with `fields` of its own.
-    fn row(&self, service: Uuid, time_column: &str, at: DateTime<Utc>, fields: Value) -> Value {
+    pub(super) fn row(
+        &self,
+        service: Uuid,
+        time_column: &str,
+        at: DateTime<Utc>,
+        fields: Value,
+    ) -> Value {
         let of_second = |time: DateTime<Utc>| time.format("%Y-%m-%d %H:%M:%S").to_string();
         let mut row = json!({
             "_id": Uuid::now_v7().to_string(),
@@ -75,7 +81,7 @@ impl Project {
         row
     }
 
-    async fn insert(&self, table: &str, rows: &[Value]) -> TestResult {
+    pub(super) async fn insert(&self, table: &str, rows: &[Value]) -> TestResult {
         let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
         self.clickhouse
             .insert_json_each_row_bytes(table, lines.as_bytes())
@@ -84,7 +90,7 @@ impl Project {
     }
 
     /// How many incidents a new monitor opens now, by one condition on the step's `config`.
-    async fn incidents_of(
+    pub(super) async fn incidents_of(
         &self,
         monitor_type: &str,
         config: (&str, Value),

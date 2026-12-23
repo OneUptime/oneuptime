@@ -6,11 +6,12 @@ use crate::criteria::stored_id;
 use crate::criteria_types::monitor_type;
 use crate::grouping::compute_series_fingerprint;
 use crate::metric_eval::convert_metric_unit;
+use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
@@ -992,17 +993,19 @@ pub async fn fetch_kubernetes_finished_pod_uids(
         .collect()
 }
 
-/// Loads native metric units from PostgreSQL `"MetricType"` for `metric_names`.
-pub async fn load_native_units_for_metrics(
+/// What the project's catalogue (`MetricType`) says of the metrics a step reads: the unit of each
+/// and what its points count. Empty when it cannot be read: values are then compared as they are,
+/// and nothing is taken for 0.
+pub(crate) async fn load_metric_catalog(
     pool: &PgPool,
     project_id: Uuid,
     metric_names: &[String],
-) -> HashMap<String, String> {
+) -> MetricCatalog {
     if metric_names.is_empty() {
-        return HashMap::new();
+        return MetricCatalog::default();
     }
     let rows = sqlx::query(
-        r#"SELECT "name", "unit" FROM "MetricType"
+        r#"SELECT "name", "unit", "isMonotonic", "aggregationTemporality" FROM "MetricType"
            WHERE "projectId" = $1
              AND "name" = ANY($2::text[])
              AND "deletedAt" IS NULL"#,
@@ -1010,21 +1013,23 @@ pub async fn load_native_units_for_metrics(
     .bind(project_id)
     .bind(metric_names)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut out = HashMap::new();
-    for row in rows {
-        let name: Option<String> = row.try_get("name").ok();
-        let unit: Option<String> = row.try_get("unit").ok().flatten();
-        if let (Some(n), Some(u)) = (name, unit) {
-            let trimmed = u.trim();
-            if !trimmed.is_empty() {
-                out.insert(n, trimmed.to_string());
-            }
-        }
-    }
-    out
+    .await;
+    let rows = rows.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "Could not read the units of a monitor's metrics.");
+        Vec::new()
+    });
+    rows.iter()
+        .filter_map(|row| {
+            let unit: Option<String> = row.try_get("unit").ok()?;
+            let unit = unit.map(|unit| unit.trim().to_string());
+            let entry = MetricCatalogEntry {
+                unit: unit.filter(|unit| !unit.is_empty()),
+                is_monotonic: row.try_get("isMonotonic").ok()?,
+                aggregation_temporality: row.try_get("aggregationTemporality").ok()?,
+            };
+            Some((row.try_get("name").ok()?, entry))
+        })
+        .collect()
 }
 
 /// Builds the distribution-aware ClickHouse SQL query for `MetricItemV3` (`#14431` Finding 2),

@@ -12,7 +12,7 @@ use crate::infra_scoping::{
     aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
     ch_quote, ch_ts, compile_security_watchlist_clauses, convert_value_for_legend,
     default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
-    fetch_kubernetes_finished_pod_uids, load_absent_series_labels, load_native_units_for_metrics,
+    fetch_kubernetes_finished_pod_uids, load_absent_series_labels, load_metric_catalog,
     metric_config_for_step, names_services, non_empty_str, of_services, resolve_infra_scope,
     string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
     DEFAULT_PROFILES_LOOKBACK_SECONDS, DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
@@ -22,6 +22,7 @@ use crate::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
     NamedMetricSeries,
 };
+use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -125,6 +126,7 @@ struct MetricSeriesBreakdownInput<'a> {
     named_series: &'a [NamedMetricSeries],
     per_query_series: &'a [(String, SeriesByFingerprint)],
     parsed_formulas: &'a [(String, String)],
+    zero_fill: &'a ZeroFill,
     query_arrivals: &'a [(String, Option<QueryArrivals>)],
     baselines: &'a StepBaselines,
     judge_latest_reading: bool,
@@ -142,8 +144,7 @@ struct MetricStepRead<'a> {
     bucket_secs: Option<i64>,
     /// How long one data point stands for.
     data_point_ms: i64,
-    native_units: &'a HashMap<String, String>,
-    judge_latest_reading: bool,
+    catalog: &'a MetricCatalog,
     baselines_asked: &'a BaselinesAsked,
     judges_freshness: bool,
 }
@@ -660,8 +661,7 @@ impl TelemetryMonitorEvaluator {
             .and_then(|vc| vc.get("queryConfigs"))
             .and_then(Value::as_array);
         let all_metric_names = collect_metric_names(query_configs, cfg);
-        let native_units =
-            load_native_units_for_metrics(&self.pool, project_id, &all_metric_names).await;
+        let catalog = load_metric_catalog(&self.pool, project_id, &all_metric_names).await;
 
         let specs = extract_metric_query_specs(query_configs, cfg, mtype);
         let baselines_asked = BaselinesAsked::by_step(step, view_config);
@@ -673,13 +673,12 @@ impl TelemetryMonitorEvaluator {
             now,
             bucket_secs,
             data_point_ms: bucket_secs.unwrap_or(lookback).saturating_mul(1_000),
-            native_units: &native_units,
-            judge_latest_reading,
+            catalog: &catalog,
             baselines_asked: &baselines_asked,
             judges_freshness: step_judges_freshness(step),
         };
-        let mut metric_results = Vec::new();
         let mut named_series: Vec<NamedMetricSeries> = Vec::new();
+        let mut counting: Vec<String> = Vec::new();
         let mut query_arrivals: Vec<(String, Option<QueryArrivals>)> = Vec::new();
         let mut complete_from_ms: Option<i64> = None;
         let mut query_group_keys: Vec<String> = Vec::new();
@@ -698,6 +697,13 @@ impl TelemetryMonitorEvaluator {
             }
             // The latest of them: past it, every query's data is whole.
             complete_from_ms = complete_from_ms.max(read.complete_from_ms);
+            // What a read was cut by is not nothing.
+            let metric_name = spec.metric_name.as_deref().unwrap_or_default();
+            if read.complete_from_ms.is_none()
+                && catalog.is_counting(metric_name, spec.agg_type.as_deref())
+            {
+                counting.push(spec.alias.clone());
+            }
             query_arrivals.push((spec.alias.clone(), read.arrivals));
             if !spec.group_by.is_empty() {
                 if query_group_keys.is_empty() {
@@ -706,7 +712,6 @@ impl TelemetryMonitorEvaluator {
                 let by_series = group_points_by_fingerprint(&read.points);
                 per_query_series.push((spec.alias.clone(), by_series));
             }
-            metric_results.push(series_to_metric_result_json(&spec.alias, &read.points));
             named_series.push(NamedMetricSeries {
                 alias: spec.alias.clone(),
                 points: read.points,
@@ -717,13 +722,17 @@ impl TelemetryMonitorEvaluator {
         let formula_configs = view_config
             .and_then(|vc| vc.get("formulaConfigs"))
             .and_then(Value::as_array);
-        let parsed_formulas = evaluate_metric_formulas(
-            formula_configs,
-            judge_latest_reading,
-            any_grouped,
-            &mut metric_results,
-            &mut named_series,
-        )?;
+        let zero_fill = ZeroFill::new(
+            bucket_secs.map(|secs| secs * 1_000),
+            now.timestamp_millis(),
+            counting,
+        );
+        let parsed_formulas = named_formulas(formula_configs);
+        append_formulas(&parsed_formulas, &zero_fill, any_grouped, &mut named_series);
+        let metric_results: Vec<Value> = named_series
+            .iter()
+            .map(|series| judged_result(series, judge_latest_reading))
+            .collect();
 
         let series_breakdown = if any_grouped {
             self.build_metric_series_breakdown(&MetricSeriesBreakdownInput {
@@ -735,6 +744,7 @@ impl TelemetryMonitorEvaluator {
                 named_series: &named_series,
                 per_query_series: &per_query_series,
                 parsed_formulas: &parsed_formulas,
+                zero_fill: &zero_fill,
                 query_arrivals: &query_arrivals,
                 baselines: &baselines,
                 judge_latest_reading,
@@ -752,7 +762,7 @@ impl TelemetryMonitorEvaluator {
                 "endValue": now.to_rfc3339(),
             },
             "dataPointIntervalMs": step_read.data_point_ms,
-            "nativeUnitsByMetricName": native_units,
+            "nativeUnitsByMetricName": units_by_metric_name(&all_metric_names, &catalog),
             "evaluatedAt": now.to_rfc3339(),
         });
         if let Some(obj) = payload.as_object_mut() {
@@ -762,8 +772,9 @@ impl TelemetryMonitorEvaluator {
                     Value::String(from.to_rfc3339()),
                 );
             }
+            let whole = WHOLE_MONITOR_FINGERPRINT;
             if let Some(arrivals) =
-                slot_arrivals(&query_arrivals, &parsed_formulas, WHOLE_MONITOR_FINGERPRINT)
+                slot_arrivals(&query_arrivals, &parsed_formulas, &zero_fill, whole)
             {
                 obj.insert("metricResultArrivals".to_string(), arrivals);
             }
@@ -882,17 +893,13 @@ impl TelemetryMonitorEvaluator {
             None
         };
 
-        let native_unit = step.native_units.get(name).map(String::as_str);
+        let native_unit = step.catalog.declared_unit(name);
         let legend_unit = spec.legend_unit.as_deref().filter(|_| !spec.has_transform);
         if let Some(legend) = legend_unit {
             for point in &mut points {
                 point.value = convert_value_for_legend(point.value, native_unit, Some(legend));
             }
         }
-        if step.judge_latest_reading && !points.is_empty() {
-            points = retain_latest_per_series(points);
-        }
-
         let windows = step.baselines_asked.of_query(place);
         if !windows.is_empty() {
             let is_grouped = !spec.group_by.is_empty();
@@ -982,6 +989,7 @@ impl TelemetryMonitorEvaluator {
             named_series,
             per_query_series,
             parsed_formulas,
+            zero_fill,
             query_arrivals,
             baselines,
             judge_latest_reading,
@@ -1024,7 +1032,6 @@ impl TelemetryMonitorEvaluator {
 
         let mut series_breakdown: Vec<Value> = Vec::new();
         for (fp, labels) in all_series_labels {
-            let mut s_results: Vec<Value> = Vec::new();
             let mut s_named: Vec<NamedMetricSeries> = Vec::new();
             for spec in specs {
                 let pts = if spec.group_by.is_empty() {
@@ -1042,25 +1049,17 @@ impl TelemetryMonitorEvaluator {
                         .map(|(_, pts)| pts.clone())
                         .unwrap_or_default()
                 };
-                s_results.push(series_to_metric_result_json(&spec.alias, &pts));
                 s_named.push(NamedMetricSeries {
                     alias: spec.alias.clone(),
                     points: pts,
                     is_grouped: false,
                 });
             }
-            for (f_alias, f_expr) in parsed_formulas {
-                let mut f_pts = evaluate_metric_formula(f_expr, &s_named).unwrap_or_default();
-                if judge_latest_reading && !f_pts.is_empty() {
-                    f_pts = retain_latest_per_series(f_pts);
-                }
-                s_results.push(series_to_metric_result_json(f_alias, &f_pts));
-                s_named.push(NamedMetricSeries {
-                    alias: f_alias.clone(),
-                    points: f_pts,
-                    is_grouped: false,
-                });
-            }
+            append_formulas(parsed_formulas, zero_fill, false, &mut s_named);
+            let s_results: Vec<Value> = s_named
+                .iter()
+                .map(|series| judged_result(series, judge_latest_reading))
+                .collect();
 
             let mut entry = json!({
                 "fingerprint": fp,
@@ -1069,7 +1068,9 @@ impl TelemetryMonitorEvaluator {
                 "isAbsent": absent_fps.contains(&fp),
             });
             if let Some(obj) = entry.as_object_mut() {
-                if let Some(arrivals) = slot_arrivals(query_arrivals, parsed_formulas, &fp) {
+                if let Some(arrivals) =
+                    slot_arrivals(query_arrivals, parsed_formulas, zero_fill, &fp)
+                {
                     obj.insert("arrivals".to_string(), arrivals);
                 }
             }
@@ -1159,6 +1160,17 @@ impl TelemetryMonitorEvaluator {
                 timestamp: ts,
                 value: val,
                 attributes: attrs,
+            });
+        }
+        // Nothing counted in a whole window is a total of 0, which a formula can add up: a cloud
+        // writes no point for a period without a failure (`MetricWholeWindow.ts`).
+        let reads_whole_window = bucket_secs.is_none() && group_by.is_empty();
+        if points.is_empty() && reads_whole_window && is_total(aggregation_type) {
+            let end = DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now);
+            points.push(MetricPoint {
+                timestamp: end.to_rfc3339(),
+                value: 0.0,
+                attributes: BTreeMap::new(),
             });
         }
         Ok(AggregatedMetricRead {
@@ -1324,42 +1336,65 @@ fn group_points_by_fingerprint(points: &[MetricPoint]) -> SeriesByFingerprint {
     grouped_map
 }
 
-fn evaluate_metric_formulas(
-    formula_configs: Option<&Vec<Value>>,
-    judge_latest_reading: bool,
-    any_grouped: bool,
-    metric_results: &mut Vec<Value>,
-    named_series: &mut Vec<NamedMetricSeries>,
-) -> Result<Vec<(String, String)>, EvaluationError> {
-    let mut parsed_formulas: Vec<(String, String)> = Vec::new();
-    if let Some(fcs) = formula_configs {
-        for (idx, fc) in fcs.iter().enumerate() {
-            let alias = fc
+/// The unit each metric's values are in, by its name in lower case.
+fn units_by_metric_name(metric_names: &[String], catalog: &MetricCatalog) -> Map<String, Value> {
+    metric_names
+        .iter()
+        .filter_map(|name| Some((name.to_lowercase(), json!(catalog.declared_unit(name)?))))
+        .collect()
+}
+
+/// The formulas of a step in their order, each with the name that later ones and the criteria
+/// call it by.
+fn named_formulas(formula_configs: Option<&Vec<Value>>) -> Vec<(String, String)> {
+    let configs = formula_configs.into_iter().flatten().enumerate();
+    configs
+        .map(|(place, config)| {
+            let alias = config
                 .pointer("/metricAliasData/metricVariable")
                 .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("f{idx}"));
-            let formula_expr = fc
+                .map_or_else(|| format!("f{place}"), ToString::to_string);
+            let formula = config
                 .pointer("/metricFormulaData/metricFormula")
+                .or_else(|| config.get("metricFormula"))
                 .and_then(Value::as_str)
-                .or_else(|| fc.get("metricFormula").and_then(Value::as_str))
-                .unwrap_or_default()
-                .to_string();
-            let mut points = evaluate_metric_formula(&formula_expr, named_series)
-                .map_err(|err| EvaluationError::Locked(err.to_string()))?;
-            if judge_latest_reading && !points.is_empty() {
-                points = retain_latest_per_series(points);
-            }
-            metric_results.push(series_to_metric_result_json(&alias, &points));
-            named_series.push(NamedMetricSeries {
-                alias: alias.clone(),
-                points,
-                is_grouped: any_grouped,
-            });
-            parsed_formulas.push((alias, formula_expr));
-        }
+                .unwrap_or_default();
+            (alias, formula.to_string())
+        })
+        .collect()
+}
+
+/// Works out the formulas over the queries before them. One that cannot be read has no data: the
+/// rest of the monitor is judged all the same.
+fn append_formulas(
+    formulas: &[(String, String)],
+    zero_fill: &ZeroFill,
+    is_grouped: bool,
+    named_series: &mut Vec<NamedMetricSeries>,
+) {
+    for (alias, formula) in formulas {
+        let points = evaluate_metric_formula(formula, named_series, zero_fill);
+        let points = points.unwrap_or_else(|err| {
+            tracing::error!(error = %err, alias, "Failed to evaluate a metric monitor's formula.");
+            Vec::new()
+        });
+        named_series.push(NamedMetricSeries {
+            alias: alias.clone(),
+            points,
+            is_grouped,
+        });
     }
-    Ok(parsed_formulas)
+}
+
+/// What the criteria read of a query or a formula: all of it, or the latest reading of each
+/// series. The formulas were worked out over all of it before.
+fn judged_result(series: &NamedMetricSeries, judges_latest_reading: bool) -> Value {
+    if judges_latest_reading {
+        let latest = retain_latest_per_series(series.points.clone());
+        series_to_metric_result_json(&series.alias, &latest)
+    } else {
+        series_to_metric_result_json(&series.alias, &series.points)
+    }
 }
 
 #[cfg(test)]
@@ -1376,7 +1411,6 @@ mod metric_queries_unit_tests {
         let grouped = group_points_by_fingerprint(&pts);
         assert_eq!(grouped.len(), 1);
 
-        let mut results = Vec::new();
         let mut named = vec![NamedMetricSeries {
             alias: "a".to_string(),
             points: pts,
@@ -1386,10 +1420,14 @@ mod metric_queries_unit_tests {
             "metricAliasData": { "metricVariable": "f1" },
             "metricFormulaData": { "metricFormula": "$a * 2" }
         })];
-        let parsed =
-            evaluate_metric_formulas(Some(&formulas), true, true, &mut results, &mut named);
-        assert!(parsed.is_ok());
-        assert_eq!(results.len(), 1);
+        let formulas = named_formulas(Some(&formulas));
+        append_formulas(&formulas, &ZeroFill::default(), true, &mut named);
+        let results: Vec<Value> = named
+            .iter()
+            .map(|series| judged_result(series, true))
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[1]["data"][0]["value"], 20.0);
     }
 
     #[test]

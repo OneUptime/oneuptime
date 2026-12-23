@@ -268,7 +268,7 @@ pub(super) fn resolve_metric_alias_meta(response: &Value, alias: Option<&str>) -
                 .map(str::to_string);
             native_unit = metric_name
                 .as_deref()
-                .and_then(|mn| native_units.and_then(|nu| nu.get(mn)))
+                .and_then(|name| native_units?.get(&name.to_lowercase()))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())

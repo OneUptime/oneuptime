@@ -165,6 +165,17 @@ impl MetricSeriesArrival {
             arrival_interval_ms: later(a.arrival_interval_ms, b.arrival_interval_ms),
         })
     }
+
+    /// The arrival of a formula that reads nothing but counts: it has a point wherever any of
+    /// them has one, so it is as fresh as the freshest. `None`, which is fresh, when the arrivals
+    /// of one were not read.
+    pub(crate) fn freshest(arrivals: impl IntoIterator<Item = Option<Self>>) -> Option<Self> {
+        let arrivals: Option<Vec<Self>> = arrivals.into_iter().collect();
+        let since = |arrival: &Self| arrival.since_newest_arrival_ms;
+        arrivals?
+            .into_iter()
+            .min_by(|a, b| since(a).total_cmp(&since(b)))
+    }
 }
 
 // ============================================================================
