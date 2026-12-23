@@ -123,6 +123,29 @@ pub(crate) async fn authenticate_user(
     headers: &HeaderMap,
     body: Option<&Map<String, Value>>,
 ) -> Result<Option<InteractionProps>, AiError> {
+    refuse_anonymous(identify_caller(state, headers, body).await?)
+}
+
+/// `caller`, unless they sent no credentials: 401 (`CommonAPI.assertCredentialsPresent`).
+pub(crate) fn refuse_anonymous(
+    caller: Option<InteractionProps>,
+) -> Result<Option<InteractionProps>, AiError> {
+    if caller.as_ref().is_some_and(InteractionProps::is_anonymous) {
+        return Err(AiError::Unauthorized(
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(caller)
+}
+
+/// Who calls, by the credentials they sent alone: somebody who sent none too, for a route that
+/// answers something else before it asks them to sign in. `None` where nobody is asked to, as some
+/// tests mount the routes.
+pub(crate) async fn identify_caller(
+    state: &AiState,
+    headers: &HeaderMap,
+    body: Option<&Map<String, Value>>,
+) -> Result<Option<InteractionProps>, AiError> {
     if !state.auth_required() {
         return Ok(None);
     }
@@ -146,15 +169,10 @@ pub(crate) async fn authenticate_user(
         headers: sanitized,
         body: body.cloned(),
     };
-    let props = resolve_caller(resolver.as_ref(), &input)
+    resolve_caller(resolver.as_ref(), &input)
         .await
-        .map_err(|refusal| AiError::from(refusal.error))?;
-    if props.is_anonymous() {
-        return Err(AiError::Unauthorized(
-            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
-        ));
-    }
-    Ok(Some(props))
+        .map(Some)
+        .map_err(|refusal| AiError::from(refusal.error))
 }
 
 pub(super) fn authorize_project(

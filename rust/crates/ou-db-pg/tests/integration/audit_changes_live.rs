@@ -3,9 +3,10 @@
 //! now, whatever its type.
 
 use ou_db_pg::{
-    InteractionProps, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+    join_table_columns, InteractionProps, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor,
 };
-use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -283,5 +284,42 @@ async fn the_audit_log_is_told_all_a_deleted_record_held() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(left, 0);
+    Ok(())
+}
+
+/// A delete reads its rows whole first, and every record they name, and deletes nothing when it
+/// cannot: so every column and every list the server knows a table by is in the database.
+#[tokio::test]
+async fn every_table_is_read_whole() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = harness(pool.clone()).await?;
+    let mut unread = Vec::new();
+    for table in pg_tables() {
+        let nobody = object(json!({ "_id": Uuid::new_v4().to_string() }))?;
+        let props = InteractionProps::root();
+        let read = h
+            .service
+            .find_by(table, nobody, None, None, 0, 1, &props, false)
+            .await;
+        match read {
+            Ok(found) => assert!(found.rows.is_empty(), "{}", table.table_name),
+            Err(error) => unread.push(format!("{}: {error:?}", table.table_name)),
+        }
+        for relation in table.relations() {
+            let Some(join_table) = relation.join_table else {
+                continue;
+            };
+            let (row, record) = join_table_columns(table, relation);
+            let sql = format!("SELECT \"{row}\", \"{record}\" FROM \"{join_table}\" LIMIT 0");
+            let read = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .execute(&pool)
+                .await;
+            if let Err(error) = read {
+                let list = relation.property_name;
+                unread.push(format!("{}.{list}: {error}", table.table_name));
+            }
+        }
+    }
+    assert_eq!(unread, Vec::<String>::new());
     Ok(())
 }

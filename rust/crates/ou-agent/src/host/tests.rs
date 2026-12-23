@@ -17,6 +17,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -891,6 +892,21 @@ fn host_config_falls_back_to_the_runtime_proxy() -> TestResult {
     let cfg = HostCollector::new().resolve_host_config(&ctx)?;
     assert_eq!(cfg.proxy_url, "http://proxy.local:3128");
     assert_eq!(cfg.secret_key, "k");
+
+    // The port and the credentials config.json has for a proxy it does not name were never
+    // the environment's proxy's: that one is used as it is given.
+    HostConfigFile {
+        proxy_port: "8080".to_string(),
+        proxy_username: "ops".to_string(),
+        proxy_password: "pw".to_string(),
+        ..HostConfigFile::default()
+    }
+    .save_to_path(&missing)?;
+    let cfg = HostCollector::new().resolve_host_config(&ctx)?;
+    assert_eq!(
+        cfg.effective_proxy_url()?.as_deref(),
+        Some("http://proxy.local:3128/")
+    );
     Ok(())
 }
 
@@ -1581,5 +1597,107 @@ udp6       0      0  *.123                  *.*
     // Zero delta returns None from `bsd_cpu_metrics_from_delta`.
     let ticks = parse_bsd_cp_time_ticks("100 0 50 0 850").ok_or("ticks")?;
     assert!(bsd_cpu_metrics_from_delta(ticks, ticks, 2).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn host_collector_honors_proxy_port_username_and_password_end_to_end() -> TestResult {
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let proxy_port = proxy_listener.local_addr()?.port();
+    let captured_request = Arc::new(parking_lot::Mutex::new(Option::<String>::None));
+    let captured_bg = Arc::clone(&captured_request);
+    let proxy_task = tokio::spawn(async move {
+        let Ok((mut stream, _)) = proxy_listener.accept().await else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap_or(0);
+        let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+        *captured_bg.lock() = Some(head);
+        let _ = stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            )
+            .await;
+    });
+
+    let dir = tempdir()?;
+    let cfg_path = dir.path().join("config.json");
+    HostConfigFile {
+        secret_key: "valid-key".to_string(),
+        oneuptime_url: "http://oneuptime-proxy-target.invalid".to_string(),
+        proxy_url: "http://127.0.0.1".to_string(),
+        proxy_port: proxy_port.to_string(),
+        proxy_username: "ops@corp".to_string(),
+        proxy_password: "p:ss/word#1%41".to_string(),
+    }
+    .save_to_path(&cfg_path)?;
+
+    let ctx = host_ctx(EnvSource::from_pairs([(
+        "ONEUPTIME_AGENT_CONFIG_PATH",
+        cfg_path.to_string_lossy().as_ref(),
+    )]))?;
+    let (tx, rx) = watch::channel(false);
+    let collector = HostCollector::with_intervals(
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+        Duration::ZERO,
+    );
+    let run = tokio::spawn(async move { collector.run(ctx, rx).await });
+    wait_until(|| captured_request.lock().is_some()).await?;
+    tx.send(true)?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), proxy_task).await;
+
+    let raw = captured_request
+        .lock()
+        .clone()
+        .ok_or("proxy never received request")?;
+    let expected_b64 = base64::engine::general_purpose::STANDARD.encode("ops@corp:p:ss/word#1%41");
+    let expected_header = format!("proxy-authorization: basic {expected_b64}");
+    assert!(
+        raw.to_ascii_lowercase()
+            .contains(&expected_header.to_ascii_lowercase()),
+        "proxy request must carry decoded Basic credentials from proxy_username/proxy_password; got:\n{raw}"
+    );
+    assert!(
+        raw.contains("http://oneuptime-proxy-target.invalid/"),
+        "proxy request must target oneuptime_url through configured proxy_port; got:\n{raw}"
+    );
+    Ok(())
+}
+
+/// The words the troubleshooting guide quotes name the proxy, whose URL may hold a password:
+/// the agent's log can be read by every user of the host.
+#[tokio::test]
+async fn a_refused_secret_key_names_the_proxy_without_its_credentials() -> TestResult {
+    let logs = LogCapture::start()?;
+    let refusing = Router::new().fallback(|| async { StatusCode::NOT_FOUND });
+    let proxy = serve(refusing).await?;
+    let host = proxy.trim_start_matches("http://");
+
+    let dir = tempdir()?;
+    let cfg_path = dir.path().join("config.json");
+    HostConfigFile {
+        secret_key: "unknown-key".to_string(),
+        oneuptime_url: "http://oneuptime.invalid".to_string(),
+        proxy_url: format!("http://ops:hunter2@{host}"),
+        ..HostConfigFile::default()
+    }
+    .save_to_path(&cfg_path)?;
+    let ctx = host_ctx(EnvSource::from_pairs([(
+        "ONEUPTIME_AGENT_CONFIG_PATH",
+        cfg_path.to_string_lossy().as_ref(),
+    )]))?;
+    let (_tx, rx) = watch::channel(false);
+    let collector = HostCollector::new();
+    let ended = tokio::time::timeout(Duration::from_secs(10), collector.run(ctx, rx)).await?;
+    assert!(ended.is_err(), "a refused key ends the collector");
+    let text = logs.text()?;
+    assert!(
+        text.contains(&format!("Proxy URL (http://{host})")),
+        "{text}"
+    );
+    assert!(!text.contains("hunter2"), "{text}");
     Ok(())
 }

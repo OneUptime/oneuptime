@@ -217,7 +217,7 @@ impl AiNotificationSender for MailServiceAiNotificationSender {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -242,12 +242,14 @@ mod tests {
 
     use super::{build_ai_notifier, BillingProviderAiCreditCharger};
 
-    type RecordedMarketplaceCall = (String, MarketplaceBalanceType, f64, bool);
+    /// The project, the balance, the amount in US dollars, and whether it recharged by itself.
+    pub(crate) type RecordedMarketplaceCall = (String, MarketplaceBalanceType, f64, bool);
     type RecordedInvoiceCall = (String, String, f64, bool, Vec<String>);
 
+    /// A payment provider that charges everything and keeps what it charged.
     #[derive(Debug, Default)]
-    struct RecordingBillingProvider {
-        marketplace_calls: Mutex<Vec<RecordedMarketplaceCall>>,
+    pub(crate) struct RecordingBillingProvider {
+        pub(crate) marketplace_calls: Mutex<Vec<RecordedMarketplaceCall>>,
         invoice_calls: Mutex<Vec<RecordedInvoiceCall>>,
     }
 

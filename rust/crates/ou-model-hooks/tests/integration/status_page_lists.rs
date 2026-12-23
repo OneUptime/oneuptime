@@ -247,10 +247,11 @@ async fn a_person_deletes_one_resource_or_group_at_a_time() -> TestResult {
 async fn groups_moved_by_one_update_are_each_held_to_their_own_page() -> TestResult {
     let pages = ou_testkit::or_skip!(Pages::new().await?);
     let (world, owner) = (&pages.world, pages.world.as_owner());
-    let group = |page: Uuid, name: &str| json!({"statusPageId": page, "name": name, "slug": name, "order": 1});
-    let parent = world.insert(GROUP, group(pages.first, "europe")).await?;
-    let same_page = world.insert(GROUP, group(pages.first, "france")).await?;
-    let other_page = world.insert(GROUP, group(pages.second, "japan")).await?;
+    let group = |page: Uuid, name: &str, order: i32| json!({"statusPageId": page, "name": name, "slug": name, "order": order});
+    let parent = world.insert(GROUP, group(pages.first, "europe", 1)).await?;
+    // The newer one comes first in the lists too, so an update reads it first either way.
+    let other_page = world.insert(GROUP, group(pages.second, "japan", 3)).await?;
+    let same_page = world.insert(GROUP, group(pages.first, "france", 2)).await?;
 
     let under_parent = || json!({"parentStatusPageGroup": {"_id": parent}});
     let both = [same_page, other_page];
@@ -263,6 +264,13 @@ async fn groups_moved_by_one_update_are_each_held_to_their_own_page() -> TestRes
         .stored(GROUP, "parentStatusPageGroupId", &both)
         .await?;
     assert_eq!(parents, [Value::Null, Value::Null]);
+    // An update of the first of them alone is not held to what the other would be refused for.
+    let moved = world.update_first(GROUP, &both, under_parent()).await?;
+    assert_eq!(moved, 1);
+    let parents = world
+        .stored(GROUP, "parentStatusPageGroupId", &both)
+        .await?;
+    assert_eq!(parents, [json!(parent), Value::Null]);
     world
         .update(GROUP, &both[..1], under_parent(), &owner)
         .await?;

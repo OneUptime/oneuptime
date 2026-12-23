@@ -1,6 +1,7 @@
 //! Unit tests for PostgreSQL RBAC permission and withholding rules.
 
 use super::*;
+use crate::metadata::OWNER_ONLY_COLUMNS;
 use crate::props::{
     PermissionScope, PlanType, UserGlobalAccessPermission, UserTenantAccessPermission,
 };
@@ -464,23 +465,73 @@ fn labelled_blocks_are_matched_by_permission_or_wildcard() -> Result<(), Box<dyn
     Ok(())
 }
 
-/// @OwnerOnlyColumn: the column stays on the caller's own row and nowhere else.
+/// The columns holding how a person is reached (their phone number, address or device), with the
+/// table of each: without the codes that verify them, which nobody reads.
+fn contact_details() -> Vec<(&'static PgTableDescriptor, &'static str)> {
+    OWNER_ONLY_COLUMNS
+        .iter()
+        .filter_map(|(table, columns)| Some((find_table(table)?, *columns)))
+        .flat_map(|(table, columns)| columns.iter().map(move |column| (table, *column)))
+        .filter(|(table, column)| {
+            find_column(table, column).is_some_and(|column| {
+                !effective_column_permissions(table, column, DatabaseRequestType::Read).is_empty()
+            })
+        })
+        .collect()
+}
+
+/// A person reads their own phone number, address or device, whether the read names whose rows it
+/// is of or not, and whatever else it selects: also when that is not whose the row is. Nobody
+/// reads another person's.
 #[test]
-fn owner_only_columns_stay_on_the_callers_own_rows() {
-    let plan = ColumnWithholdingPlan {
-        owner_only_columns: vec!["email".to_string()],
-        caller_user_id: Some(U1.to_uppercase()),
-        ..ColumnWithholdingPlan::default()
-    };
-    let mut mine = object(json!({"userId": U1, "email": "me@example.com"}));
-    plan.apply_to_row(&mut mine, &[], &[], &[]);
-    assert_eq!(
-        Value::Object(mine),
-        json!({"userId": U1, "email": "me@example.com"})
-    );
-    let mut theirs = object(json!({"userId": U2, "email": "them@example.com"}));
-    plan.apply_to_row(&mut theirs, &[], &[], &[]);
-    assert_eq!(Value::Object(theirs), json!({"userId": U2}));
+fn a_person_reads_their_own_contact_details_whatever_else_the_read_selects(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let contact_details = contact_details();
+    let tables: BTreeSet<&str> = contact_details
+        .iter()
+        .map(|(table, _)| table.table_name)
+        .collect();
+    assert_eq!(tables.len(), OWNER_ONLY_COLUMNS.len(), "{tables:?}");
+    for role in ["ProjectMember", "ProjectOwner"] {
+        let caller = user_with_perms(P1, vec![UserPermission::allow(role)]);
+        for (table, column) in &contact_details {
+            let select = object(json!({ *column: true }));
+            let read = |query: Value| {
+                rbac.check_query_permissions(
+                    table,
+                    &object(query),
+                    Some(&select),
+                    None,
+                    &caller,
+                    DatabaseRequestType::Read,
+                    None,
+                )
+            };
+            for mine in [
+                json!({}),
+                json!({ "userId": U1 }),
+                json!({ "userId": { "_type": "ObjectID", "value": U1 } }),
+            ] {
+                let allowed = read(mine)?;
+                assert!(allowed.branches[0].query.contains_key("userId"));
+                let selected = object(json!({ "_id": T1, *column: "+15550001111" }));
+                let mut answered = selected.clone();
+                allowed
+                    .withholding
+                    .apply_to_row(&mut answered, &[], &[], &[]);
+                assert_eq!(answered, selected, "{role} {}", table.table_name);
+            }
+            assert_eq!(
+                read(json!({ "userId": U2 })).err(),
+                Some(DbError::NotAuthorized(format!(
+                    "You do not have permission to access another user's {}.",
+                    table.singular_name
+                )))
+            );
+        }
+    }
+    Ok(())
 }
 
 /// A read across projects asks each project on its own: one that refuses is left out, and
@@ -1029,7 +1080,8 @@ fn filters_name_only_columns_the_caller_may_read() -> Result<(), Box<dyn std::er
 }
 
 /// `readableColumnsOnly`: a relation stays when its table may be read, and a column the
-/// caller may not read is left out.
+/// caller may not read is left out. A name the table has no column by stays, for the read to
+/// refuse.
 #[test]
 fn unreadable_columns_are_left_out_of_a_select() -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();
@@ -1039,7 +1091,10 @@ fn unreadable_columns_are_left_out_of_a_select() -> Result<(), Box<dyn std::erro
         json!({"title": true, "project": true, "aiInvestigationDecision": true, "nowhere": true});
     let select = object(select);
     let kept = rbac.without_unreadable_columns(incident, &select, &owner);
-    assert_eq!(Value::Object(kept), json!({"title": true, "project": true}));
+    assert_eq!(
+        Value::Object(kept),
+        json!({"title": true, "project": true, "nowhere": true})
+    );
     Ok(())
 }
 
@@ -1112,7 +1167,7 @@ fn a_protected_column_hidden_under_a_composite_key_reaches_no_sql(
     let direct = check(json!({"apiKey": prefix})).err().ok_or("refused")?;
     assert_eq!(
         direct.to_string(),
-        "Cannot query protected column 'apiKey' on API Key."
+        "You do not have permissions to query on - apiKey. No permission allows it: the column cannot be filtered on through the API."
     );
     let hidden = json!({"filterGroups": {"match": "AnyOf", "groups": [{"apiKey": prefix}]}});
     let scoped = check(hidden)?;
@@ -1570,12 +1625,8 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
         400
     );
 
-    // 6. Per-record column withholding & @OwnerOnlyColumn
-    let mut plan = ColumnWithholdingPlan {
-        caller_user_id: Some(U1.to_string()),
-        owner_only_columns: vec!["phone".to_string()],
-        ..ColumnWithholdingPlan::default()
-    };
+    // 6. Per-record column withholding
+    let mut plan = ColumnWithholdingPlan::default();
     plan.columns_kept_to_labels
         .insert("postmortemNote".to_string(), vec![validate_uuid(L1)?]);
     plan.columns_blocked_on_labels
@@ -1587,8 +1638,6 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
 
     let mut row = json!({
         "_id": P1,
-        "userId": U2,
-        "phone": "+15551234",
         "postmortemNote": "secret note",
         "rootCause": "blocked cause",
         "remediationNotes": "owner only"
@@ -1597,7 +1646,6 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
     .cloned()
     .ok_or("obj")?;
     plan.apply_to_row(&mut row, &[validate_uuid(L2)?], &[], &[validate_uuid(T2)?]);
-    assert!(!row.contains_key("phone"));
     assert!(!row.contains_key("postmortemNote"));
     assert!(!row.contains_key("rootCause"));
     assert!(!row.contains_key("remediationNotes"));
@@ -3771,5 +3819,362 @@ fn audit4_rbac_regressions_depth2_workflow_current_user_readonly_and_user_dates(
         );
     }
 
+    Ok(())
+}
+
+/// How a person is reached, by the record that says so: the relation of a notification rule to it,
+/// and the column holding it.
+const REACHED_BY: &[(&str, &str)] = &[
+    ("userCall", "phone"),
+    ("userEmail", "email"),
+    ("userMattermost", "mattermostUserId"),
+    ("userMicrosoftTeams", "microsoftTeamsUserId"),
+    ("userSlack", "slackUserId"),
+    ("userSms", "phone"),
+    ("userTelegram", "telegramChatId"),
+    ("userWhatsApp", "phone"),
+];
+
+/// `OwnerOnlyColumnPermission`: an administrator reads everybody's notification rules, but through
+/// them, and in what they filter and sort them by, how one person is reached only when the read is
+/// of their own rules. The query of the read says whose they are, by naming the caller alone.
+#[test]
+fn how_a_person_is_reached_is_read_only_of_the_callers_own_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let rule = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let check = |query: &Value, select: &Value, sort: &Value, props: &InteractionProps| {
+        rbac.check_query_permissions(
+            rule,
+            &object(query.clone()),
+            Some(&object(select.clone())),
+            Some(&object(sort.clone())),
+            props,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .map(|_| ())
+    };
+    let with = |query: &Value, relation: &str, filter: Value| {
+        let mut query = object(query.clone());
+        query.insert(relation.to_string(), filter);
+        Value::Object(query)
+    };
+    let (none, id) = (json!({}), json!({ "_id": true }));
+    let everybodys = [
+        json!({}),
+        json!({ "userId": U2 }),
+        json!({ "userId": { "_type": "NotEqual", "value": U1 } }),
+        json!({ "userId": { "_type": "Includes", "value": [U1] } }),
+    ];
+    let their_own = [
+        json!({ "userId": U1 }),
+        json!({ "userId": { "_type": "ObjectID", "value": U1.to_uppercase() } }),
+    ];
+    for (relation, column) in REACHED_BY {
+        let method = find_relation(rule, relation)
+            .and_then(target_table_of)
+            .ok_or("no notification method")?
+            .singular_name;
+        let select = json!({ *relation: { *column: true } });
+        let sort = json!({ *relation: { *column: "ASC" } });
+        let filter = json!({ *column: "+15550001111" });
+        for query in &everybodys {
+            let refused = |answer: Result<(), DbError>, sentence: String| {
+                assert_eq!(answer, Err(DbError::NotAuthorized(sentence)), "{query}");
+            };
+            refused(
+                check(query, &select, &none, &owner),
+                format!("You do not have permissions to read {column} of {method} through {relation} on Notification Rule. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records."),
+            );
+            let by_it = format!("You do not have permissions to query on {column} of {method} through {relation} on Notification Rule. This column belongs to the user it was created for, so it can only be queried by a request restricted to your own records.");
+            for filter in [filter.clone(), json!([filter])] {
+                let filtered = with(query, relation, filter);
+                refused(check(&filtered, &id, &none, &owner), by_it.clone());
+            }
+            refused(
+                check(query, &id, &sort, &owner),
+                format!("You do not have permissions to sort on - {column} of {method} through {relation}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records."),
+            );
+        }
+        for query in &their_own {
+            let filtered = with(query, relation, filter.clone());
+            assert_eq!(check(&filtered, &select, &sort, &owner), Ok(()), "{query}");
+        }
+        // OneUptime itself and a server admin read everybody's.
+        let filtered = with(&none, relation, filter);
+        let mut server_admin = owner.clone();
+        server_admin.is_master_admin = true;
+        for props in [InteractionProps::root(), server_admin] {
+            assert_eq!(check(&filtered, &select, &sort, &props), Ok(()));
+        }
+    }
+    Ok(())
+}
+
+/// The same of the records that hold it, asked by what names them: selected, sorted by, compared by
+/// itself or inside a search, a group of filters or a filter by linked records.
+#[test]
+fn how_a_person_is_reached_is_named_only_in_a_read_of_the_callers_own_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let caller = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let held = RbacEngine::held_permissions_for(&caller, Some(P1));
+    for (table, column) in contact_details() {
+        let refused = DbError::NotAuthorized(format!("You do not have permissions to read {column} on {}. This column belongs to the user it was created for, so it can only be read by a query restricted to your own records.", table.singular_name));
+        let selected =
+            rbac.check_select_permission(table, &object(json!({ column: true })), &caller, &held);
+        assert_eq!(selected.err(), Some(refused.clone()));
+        let sorted =
+            rbac.check_sort_permission(table, &object(json!({ column: "ASC" })), &caller, &held);
+        assert_eq!(sorted, Err(DbError::NotAuthorized(format!("You do not have permissions to sort on - {column}. This column belongs to the user it was created for, so a list can be sorted by it only when the query is restricted to your own records."))));
+        let is_protected = find_column(table, column)
+            .is_some_and(|column| column.encrypted || column.secret || column.hashed);
+        for (key, filter) in [
+            (column, json!("+15550001111")),
+            (column, json!({ "_type": "Search", "value": "+1555" })),
+            (
+                "multiSearch",
+                json!({ "_type": "MultiSearch", "value": "+1555", "fields": ["_id", column] }),
+            ),
+            (
+                "filterGroups",
+                json!({ "_type": "FilterGroups", "match": "AnyOf", "groups": [{ "_id": T1 }, { column: "+15550001111" }] }),
+            ),
+            (
+                "linkedTo",
+                json!({ "_type": "LinkedTo", "match": "AnyOf", "relations": { column: [T1] } }),
+            ),
+        ] {
+            let query = |whose: &str| object(json!({ "userId": whose, key: filter }));
+            let check = |query: Map<String, Value>| {
+                rbac.check_query_columns_permission(table, &query, &caller, &held)
+            };
+            assert_eq!(
+                check(object(json!({ key: filter }))),
+                Err(refused.clone()),
+                "{key}"
+            );
+            assert_eq!(check(query(U2)), Err(refused.clone()), "{key}");
+            // In their own rows a person finds one by it, unless it is stored encrypted: a filter
+            // compares the stored text.
+            let own = check(query(U1));
+            assert_eq!(own.is_err(), is_protected, "{key} {column}: {own:?}");
+        }
+    }
+    Ok(())
+}
+
+/// `QueryPermission.checkRelationPermission`: records are found by what they link to with the read
+/// of the relation that links them, as a select of it is. The linked record's own read is not
+/// asked: who sees an incident's monitors filters by one without reading monitors, and who does not
+/// see which teams a sign-on adds people to does not find out by reading teams.
+#[test]
+fn records_are_found_by_what_they_link_to_with_the_read_of_the_relation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let check = |table: &str, permissions: &[&str], relation: &str| {
+        let table = find_table(table).ok_or(DbError::BadData(format!("no table {table}")))?;
+        let permissions = permissions.iter().map(|name| UserPermission::allow(*name));
+        let filter =
+            json!({ "_type": "LinkedTo", "match": "AnyOf", "relations": { relation: [T2] } });
+        rbac.check_query_permissions(
+            table,
+            &object(json!({ "linkedTo": filter })),
+            Some(&object(json!({ "_id": true }))),
+            None,
+            &user_with_perms(P1, permissions.collect()),
+            DatabaseRequestType::Read,
+            None,
+        )
+        .map(|_| ())
+    };
+    for (table, permission, relation) in [
+        ("Incident", "IncidentViewer", "monitors"),
+        ("Incident", "IncidentViewer", "labels"),
+        ("Alert", "AlertViewer", "monitorId"),
+        ("StatusPage", "StatusPageViewer", "labels"),
+        ("Probe", "MonitorViewer", "labels"),
+        ("ProjectSSO", "Viewer", "teams"),
+        ("AIAgent", "ProjectOwner", "createdByUserId"),
+        // The people of a team, through the table that holds them.
+        ("Team", "Viewer", "members"),
+        ("Team", "ReadProjectTeam", "members"),
+    ] {
+        assert_eq!(
+            check(table, &[permission], relation),
+            Ok(()),
+            "{table}.{relation}"
+        );
+    }
+    let need = |column: &str, permissions: &str| {
+        Err(DbError::NotAuthorized(format!("You do not have permissions to query on - {column}. You need one of these permissions: {permissions}.")))
+    };
+    assert_eq!(
+        check("ProjectSSO", &["ProjectUser", "ReadProjectTeam"], "teams"),
+        need("teams", "Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Project SSO")
+    );
+    assert_eq!(
+        check("ProjectOIDC", &["ProjectUser", "ReadProjectDomain"], "domains"),
+        need("domains", "Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Project OIDC")
+    );
+    assert_eq!(
+        check("Probe", &["ReadProjectMonitor", "ReadProjectLabel"], "labels"),
+        need("labels", "Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Settings Admin, Settings Member, Settings Viewer, Read Probe")
+    );
+    assert_eq!(
+        check("AIAgent", &["ProjectAdmin"], "createdByUserId"),
+        need("createdByUserId", "Project Owner")
+    );
+    // Every list of linked records, by every permission that reads the list.
+    let mut lists = 0;
+    for table in ou_schema_ir::pg_tables() {
+        for relation in table.relations() {
+            if relation.relation_type != "many-to-many" {
+                continue;
+            }
+            lists += 1;
+            let readers =
+                effective_relation_permissions(table, relation, DatabaseRequestType::Read);
+            let caller = user_with_perms(P1, Vec::new());
+            for reader in readers.into_iter().filter(|name| *name != "Public") {
+                let held = HeldPermissions::from_rows(&[UserPermission::allow(reader)], &[]);
+                let filter = json!({ "_type": "LinkedTo", "match": "NoneOf", "relations": { relation.property_name: [T2] } });
+                let filter = object(json!({ "linkedTo": filter }));
+                assert_eq!(
+                    rbac.check_query_columns_permission(table, &filter, &caller, &held),
+                    Ok(()),
+                    "{}.{} by {reader}",
+                    table.table_name,
+                    relation.property_name
+                );
+            }
+        }
+    }
+    assert!(lists > 400, "{lists} lists of linked records");
+    Ok(())
+}
+
+/// `QueryPermission.checkLinkTableRelationPermission`: the people of a team are the rows of its
+/// members, so finding the teams they are in reads those rows: with the read of them, and not
+/// against a block on it.
+#[test]
+fn the_teams_somebody_is_in_are_found_with_the_read_of_the_members(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let team = find_table("Team").ok_or("Team")?;
+    let filter = json!({ "_type": "LinkedTo", "match": "AnyOf", "relations": { "members": [U2] } });
+    let filter = object(json!({ "linkedTo": filter }));
+    let check = |permissions: Vec<UserPermission>| {
+        let caller = user_with_perms(P1, permissions);
+        let held = RbacEngine::held_permissions_for(&caller, Some(P1));
+        rbac.check_query_columns_permission(team, &filter, &caller, &held)
+    };
+    assert_eq!(check(vec![UserPermission::allow("ProjectMember")]), Ok(()));
+    let block = UserPermission::block("ReadProjectTeam").with_team(T1, Some("Ops"));
+    assert_eq!(
+        check(vec![UserPermission::allow("Viewer"), block]),
+        Err(DbError::NotAuthorized("You are not authorized to read Team Member because Read Teams is in the \"Ops\" team's permission block list.".to_string()))
+    );
+    // Reading their own membership says nothing of anybody else's.
+    assert_eq!(
+        check(Vec::new()),
+        Err(DbError::NotAuthorized("You do not have permissions to query on - teamId of Team Member through members. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Project User, Settings Admin, Settings Member, Settings Viewer, Read Teams.".to_string()))
+    );
+    Ok(())
+}
+
+/// `QueryPermission.checkRelationQueryPermission`: a select follows a relation once. A relation of
+/// the related record is read by nobody, not even the id it holds: what the caller may see of that
+/// record is asked of nobody.
+#[test]
+fn a_relation_of_a_related_record_is_read_by_nobody() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let sms = find_table("SmsLog").ok_or("SmsLog")?;
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let read = |table: &PgTableDescriptor, select: Value| {
+        rbac.check_query_permissions(
+            table,
+            &Map::new(),
+            Some(&object(select)),
+            None,
+            &owner,
+            DatabaseRequestType::Read,
+            None,
+        )
+        .map(|_| ())
+    };
+    let deep = "You cannot query deep relations. Querying deep relations is not supported.";
+    for (table, select, refusal) in [
+        (sms, json!({ "userOnCallLogTimeline": { "triggeredByIncident": true } }), "Column triggeredByIncident on User On-Call Log Timeline does not support read on relation query."),
+        // Read as true, or as anything the compiler takes for selected.
+        (sms, json!({ "userOnCallLogTimeline": { "userSms": 1 } }), "Column userSms on User On-Call Log Timeline does not support read on relation query."),
+        (incident, json!({ "monitors": { "labels": true } }), "Column labels on Monitor does not support read on relation query."),
+        (incident, json!({ "project": { "createdByUser": true } }), "Column createdByUser on Project does not support read on relation query."),
+        (sms, json!({ "userOnCallLogTimeline": { "userSms": { "phone": true } } }), deep),
+        (sms, json!({ "userOnCallLogTimeline": { "userSms": {} } }), deep),
+        (sms, json!({ "userOnCallLogTimeline": { "userSms": [] } }), deep),
+        (sms, json!({ "userOnCallLogTimeline": { "nowhere": true } }), "Column nowhere not found on User On-Call Log Timeline"),
+    ] {
+        assert_eq!(
+            read(table, select.clone()),
+            Err(DbError::BadData(refusal.to_string())),
+            "{select}"
+        );
+    }
+    for select in [
+        json!({ "userOnCallLogTimeline": { "_id": true, "userSmsId": true } }),
+        json!({ "userOnCallLogTimeline": { "_id": true, "userSms": false } }),
+        json!({ "userOnCallLogTimeline": true }),
+    ] {
+        assert_eq!(read(sms, select.clone()), Ok(()), "{select}");
+    }
+    Ok(())
+}
+
+/// `SelectPermission.withoutUnreadableColumns`: a read that asks for what its caller may read is
+/// left without the rest in one project, whose permissions the caller holds. A read across
+/// projects is weighed in each of them, and one of OneUptime's own or a server admin's in none:
+/// their select is left whole, for the check of each to say what is wrong with it.
+#[test]
+fn only_a_read_of_one_project_is_left_without_what_its_caller_may_not_read(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let repository = find_table("CodeRepository").ok_or("CodeRepository")?;
+    let select = json!({ "_id": true, "createdAt": true, "name": true, "project": true, "labels": { "name": true }, "gitHubAppInstallationId": true, "secretToken": true, "nowhere": true });
+    let kept = |props: &InteractionProps| {
+        let select = object(select.clone());
+        Value::Object(rbac.without_unreadable_columns(repository, &select, props))
+    };
+    let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
+    // A name the table does not have is refused, and not left out: the caller misspelled it.
+    assert_eq!(
+        kept(&viewer),
+        json!({ "_id": true, "createdAt": true, "name": true, "project": true, "labels": { "name": true }, "nowhere": true })
+    );
+    let nobody = user_with_perms(P1, Vec::new());
+    assert_eq!(
+        kept(&nobody),
+        json!({ "_id": true, "createdAt": true, "nowhere": true })
+    );
+    let props = |change: fn(&mut InteractionProps)| {
+        let mut props = viewer.clone();
+        change(&mut props);
+        props
+    };
+    for whole in [
+        props(|props| props.is_multi_tenant_request = true),
+        props(|props| {
+            props.is_multi_tenant_request = true;
+            props.tenant_id = None;
+        }),
+        props(|props| props.tenant_id = None),
+        props(|props| props.is_root = true),
+        props(|props| props.is_master_admin = true),
+    ] {
+        assert_eq!(kept(&whole), select, "{whole:?}");
+    }
     Ok(())
 }

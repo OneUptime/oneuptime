@@ -960,6 +960,7 @@ async fn an_incident_s_action_items_calls_and_approvals_are_node_s() -> TestResu
 
     // Only a public note is approved.
     let step = |order: u32, name: &str, user: &str| PublicNoteApprovalPolicyStep {
+        id: None,
         order,
         name: name.to_string(),
         approver_user_ids: vec![user.to_string()],
@@ -997,6 +998,7 @@ async fn an_incident_s_action_items_calls_and_approvals_are_node_s() -> TestResu
                    hour: u32|
      -> Result<PublicNoteApprovalStepRecord, Box<dyn std::error::Error>> {
         Ok(PublicNoteApprovalStepRecord {
+            step_id: None,
             order,
             status: status.to_string(),
             decided_by_user_id: Some(user.to_string()),

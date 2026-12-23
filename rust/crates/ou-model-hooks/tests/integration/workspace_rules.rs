@@ -149,20 +149,23 @@ async fn a_rule_is_saved_to_post_only_updates_its_kind_of_rule_has() -> TestResu
         "updatesToPost is a list of the updates the rule posts, any of: OnCallNow, OnCallNext, NobodyOnCall, Overrides, PolicyChanges, Owners. Send null to post every update."
     );
 
-    // An edit that does not say what kind of rule it writes is held to each rule's own.
+    // An edit that does not say what kind of rule it writes is held to each rule's own,
+    // whichever of them it reads first.
     let incidents = world.insert(RULE, rule("Incident", json!({}))).await?;
     let alerts = world.insert(RULE, rule("Alert", json!({}))).await?;
-    let both = [incidents, alerts];
+    let more_incidents = world.insert(RULE, rule("Incident", json!({}))).await?;
     let postmortems = json!({"notificationRule": posts(json!(["Postmortem"]))});
-    let given = world.update(RULE, &both, postmortems.clone(), &owner).await;
-    assert_eq!(
-        refusal(given),
-        "updatesToPost lists \"Postmortem\", which Alert rules cannot choose. They choose any of: ResolvedAndReopened, StateChanges, SeverityChanges, PrivateNotes, Owners, Paging, AI, Edits, CustomFields, Reminders, Other."
-    );
-    assert_eq!(
-        world.stored(RULE, "notificationRule", &both).await?,
-        [json!({}), json!({})]
-    );
+    for both in [[incidents, alerts], [alerts, more_incidents]] {
+        let given = world.update(RULE, &both, postmortems.clone(), &owner).await;
+        assert_eq!(
+            refusal(given),
+            "updatesToPost lists \"Postmortem\", which Alert rules cannot choose. They choose any of: ResolvedAndReopened, StateChanges, SeverityChanges, PrivateNotes, Owners, Paging, AI, Edits, CustomFields, Reminders, Other."
+        );
+        assert_eq!(
+            world.stored(RULE, "notificationRule", &both).await?,
+            [json!({}), json!({})]
+        );
+    }
     let given = world
         .update(RULE, &[incidents], postmortems, &owner)
         .await?;

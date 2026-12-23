@@ -114,6 +114,9 @@ pub struct PgClickHouseToolExecutor {
     pub(super) public_origin: Option<String>,
     /// Deployment plan limits enforced by setup actions when `billing_enabled` is `true`.
     pub(super) plan_limits: crate::setup_actions::plan_limits::PlanLimits,
+    /// Active Enterprise Edition features (gates SCIM Push Groups team locks in setup actions).
+    pub(super) enterprise_features:
+        Option<Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>>,
 }
 
 /// Structured ClickHouse `SELECT` query executed by [`PgClickHouseToolExecutor::run_ch_select`].
@@ -208,6 +211,7 @@ impl PgClickHouseToolExecutor {
             products: None,
             public_origin: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
+            enterprise_features: None,
         }
     }
 
@@ -458,6 +462,17 @@ impl PgClickHouseToolExecutor {
         plan_limits: crate::setup_actions::plan_limits::PlanLimits,
     ) -> Self {
         self.plan_limits = plan_limits;
+        self
+    }
+
+    /// Configures active Enterprise Edition features for setup actions (such as gating SCIM
+    /// Push Groups team locks).
+    #[must_use]
+    pub fn with_enterprise_features(
+        mut self,
+        enterprise_features: Option<Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>>,
+    ) -> Self {
+        self.enterprise_features = enterprise_features;
         self
     }
 

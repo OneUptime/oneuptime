@@ -1037,6 +1037,17 @@ pub(super) fn is_postmortem_status_written_by(data: &PgRow) -> bool {
         .any(|key| data.contains_key(*key))
 }
 
+/// `IncidentPostmortemPublication.isNoteChanged`: whether an update writes a note that reads
+/// differently from the one `stored` holds. The Edit Postmortem form sends the note with every
+/// save, so writing back the note the incident holds is no change.
+pub(super) fn is_postmortem_note_changed(stored: &PgRow, written: &PgRow) -> bool {
+    written.contains_key("postmortemNote")
+        && normalize_postmortem_note(written.get("postmortemNote"))
+            != normalize_postmortem_note(stored.get("postmortemNote"))
+}
+
+/// `IncidentPostmortemPublication.normalizeNote`: the note as the status page reads it - line
+/// endings as `\n`, without the white space around it, and empty for no note.
 fn normalize_postmortem_note(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(note)) => {

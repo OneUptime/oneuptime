@@ -1,11 +1,13 @@
 //! What Node's StatusAPI says of the datastores.
 //!
-//! `/status/ready` is ready once the boot has finished and PostgreSQL and
-//! Valkey answer (Node's `readyCheck`: not ClickHouse); the runtime's probe
-//! asks [`Health::ready_check`], which reads what [`Health::watch`] last
-//! found. `/status/database`, `/status/global-cache` and
-//! `/status/analytics-database` (and their `/api/` twins) ask the datastore
-//! itself, as Node's do.
+//! `/status/ready` is ready once the boot has finished and PostgreSQL
+//! answers; the runtime's probe asks [`Health::ready_check`], which reads
+//! what [`Health::watch`] last found. Node's `readyCheck` asked Valkey too,
+//! without which it could do nothing. This server goes on without it, and
+//! Kubernetes sends no request to a pod that is not ready: every pod would
+//! have been left out at once. `/status/database`, `/status/global-cache`
+//! and `/status/analytics-database` (and their `/api/` twins) ask the
+//! datastore itself, as Node's do.
 
 use ou_runtime::faults::caught;
 use std::sync::Arc;
@@ -43,31 +45,28 @@ pub struct Health {
     board: Arc<Board>,
 }
 
-/// What the last checks found: `None` when the datastore answered.
+/// What the last check found: `None` when PostgreSQL answered.
 #[derive(Debug)]
 struct Board {
     postgres: watch::Sender<Option<String>>,
-    cache: watch::Sender<Option<String>>,
 }
 
 impl Health {
-    /// Checks for `datastores`; until the first ones run, PostgreSQL (and
-    /// Valkey, when there is one) count as not answering.
+    /// Checks for `datastores`; until the first one runs, PostgreSQL counts
+    /// as not answering.
     pub fn new(datastores: &Datastores) -> Self {
-        let not_checked = || Some("not checked yet".to_string());
         Self {
             postgres: datastores.postgres.clone(),
             postgres_tls: datastores.postgres_tls.clone(),
             clickhouse: datastores.clickhouse.clone(),
             cache: datastores.cache.clone(),
             board: Arc::new(Board {
-                postgres: watch::Sender::new(not_checked()),
-                cache: watch::Sender::new(datastores.cache.as_ref().and_then(|_| not_checked())),
+                postgres: watch::Sender::new(Some("not checked yet".to_string())),
             }),
         }
     }
 
-    /// Checks PostgreSQL and Valkey now and every `interval` after, for
+    /// Checks PostgreSQL now and every `interval` after, for
     /// [`Health::ready_check`].
     pub fn watch(&self, interval: Duration) {
         let health = self.clone();
@@ -80,18 +79,16 @@ impl Health {
         });
     }
 
-    /// Checks PostgreSQL and Valkey once, and keeps what they answered.
+    /// Checks PostgreSQL once, and keeps what it answered.
     pub async fn check_now(&self) {
         let postgres = check_postgres_with_tls(&self.postgres, &self.postgres_tls)
             .await
             .err();
-        let cache = check_cache(self.cache.as_deref()).await.err();
         self.board.postgres.send_replace(postgres);
-        self.board.cache.send_replace(cache);
     }
 
-    /// `/status/ready`'s check: the boot has finished, and the last checks
-    /// found PostgreSQL and Valkey answering.
+    /// `/status/ready`'s check: the boot has finished, and the last check
+    /// found PostgreSQL answering.
     pub fn ready_check(&self, boot: &Boot) -> HealthCheckFn {
         let board = Arc::clone(&self.board);
         let boot = boot.clone();
@@ -101,9 +98,6 @@ impl Health {
             }
             if let Some(error) = board.postgres.borrow().as_ref() {
                 return Err(format!("PostgreSQL is not ready: {error}"));
-            }
-            if let Some(error) = board.cache.borrow().as_ref() {
-                return Err(format!("Valkey is not ready: {error}"));
             }
             Ok(())
         })

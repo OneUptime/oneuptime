@@ -8,7 +8,10 @@ mod policies_schedules;
 mod readiness_ladder;
 mod rows;
 
-pub(crate) use policies_schedules::mark_schedules_off_on_holiday_calendars;
+pub(crate) use policies_schedules::{
+    get_schedule_ids_off_on_holiday_calendars, mark_schedules_for_roster_refresh,
+    mark_schedules_off_on_holiday_calendars,
+};
 
 pub(super) use super::{
     decode, decode_all, failed, fit, id_to_write, ids_to_write, optional_id, uuid_of, IN_ORDER,

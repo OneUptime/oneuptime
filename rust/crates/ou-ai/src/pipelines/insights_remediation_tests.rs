@@ -21,6 +21,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::*;
+use crate::code_webhooks::ProductNameSource;
 use crate::governance::ProjectBillingState;
 use crate::llm::{LLMProviderConfig, LlmType};
 use crate::pipelines::{
@@ -494,23 +495,19 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["status"], "Dismissed");
 
-    // try-again validation + in-memory success
-    let (st, _, _) = post_json(
-        &app,
-        "/api/auto-remediation/try-again",
+    // Try again: about one record, and never said to be done where no decision is kept.
+    for asked_about in [
         json!({ "projectId": project_id, "incidentId": inc_id, "alertId": Uuid::new_v4() }),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _, _) = post_json(
-        &app,
-        "/api/auto-remediation/try-again",
         json!({ "projectId": project_id }),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    ] {
+        let (st, body, _) =
+            post_json(&app, "/api/auto-remediation/try-again", asked_about, None).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["message"],
+            "Send exactly one of incidentId and alertId."
+        );
+    }
     let (st, body, _) = post_json(
         &app,
         "/api/auto-remediation/try-again",
@@ -518,8 +515,7 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["result"], "Evaluated");
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
 
     // round & round-try-again on Planning + failed AIRun
     let sugg3_id = Uuid::new_v4().to_string();
@@ -896,7 +892,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["status"], "Dismissed");
 
-    // 4. PG try-again on incident and alert
+    // 4. Try again on an incident and an alert: decided once, and not again a moment later.
     let (st, body, _) = post_json(
         &app,
         "/api/auto-remediation/try-again",
@@ -906,6 +902,19 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["result"], "Evaluated");
+
+    let (st, body, _) = post_json(
+        &app,
+        "/api/auto-remediation/try-again",
+        json!({ "projectId": project_id, "incidentId": inc_id }),
+        hdr_ref,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        "OneUptime AI has just checked this incident. Try again in a moment."
+    );
 
     let (st, body, _) = post_json(
         &app,
@@ -1192,7 +1201,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Read-only viewer cannot try-again -> 403 Forbidden
+    // Somebody who may only read the incident does not try again.
     let viewer_id = Uuid::new_v4();
     let viewer_token = auth.sign_user_jwt(&UserSessionClaims {
         user_id: viewer_id.to_string(),
@@ -1224,7 +1233,7 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
         Some((viewer_hdr.0, viewer_hdr.1.as_str())),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // 9. Additional insights_remediation.rs branches:
     //    - 404 NotFound across status, approve, dry-run, dismiss, reject, save-as-runbook, round
@@ -1300,7 +1309,16 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // With WorkspaceMessagingRelay attached -> exercises refresh_kept_messages on both approve & dismiss!
+    // With a chat app, a dashboard address and a name of the installation's own, the messages kept
+    // about a fix are refreshed when it is approved and when it is dismissed.
+    #[derive(Debug)]
+    struct CustomEnterpriseBrand;
+    #[async_trait]
+    impl ProductNameSource for CustomEnterpriseBrand {
+        async fn product_name(&self) -> Option<String> {
+            Some("Acme Status".to_string())
+        }
+    }
     let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(WorkspaceMessagingRelay::default());
     let dyn_store: Arc<dyn AiPipelineStore> = pipeline_store.clone();
     let dyn_auth: Arc<dyn ou_base_api::AuthResolver> = auth.clone();
@@ -1308,6 +1326,8 @@ async fn covers_live_postgres_page_now_dismiss_dry_run_save_runbook_and_round_re
         AiState::new(test_provider())
             .with_store(Arc::clone(&dyn_store))
             .with_auth_resolver(Arc::clone(&dyn_auth))
+            .with_dashboard_url("https://ops.acme.example/dashboard")
+            .with_product_name(Arc::new(CustomEnterpriseBrand))
             .with_workspace_messaging(messaging),
     );
     state_msg

@@ -156,10 +156,18 @@ impl ReplayValkey for CacheReplayValkey {
             .map_err(|err| ValkeyError(err.to_string()))
     }
 
-    /// The only set asked about is a project's erased sessions, and an erasure waits for a Valkey
-    /// to mark them in: without one, none is erased.
-    async fn is_member(&self, _key: &str, _member: &str) -> Result<bool, ValkeyError> {
-        Ok(false)
+    /// Whether an erasure took a session, which is all a set is asked. Without a Valkey the
+    /// erasure writes that into this process's cache (`write_erasure_tombstones_with_cache`): each
+    /// session at a key of its own, as [`Self::add_members`] keeps a member, and all of a
+    /// project's as a list at the set's key.
+    async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError> {
+        if self.get(&format!("{key}:{member}")).await?.is_some() {
+            return Ok(true);
+        }
+        let listed = self.get(key).await?;
+        Ok(listed
+            .and_then(|listed| serde_json::from_str::<Vec<String>>(&listed).ok())
+            .is_some_and(|members| members.iter().any(|known| known == member)))
     }
 
     async fn charge(&self, counters: &[ReplayCounter]) -> Result<Option<usize>, ChargeError> {
@@ -1508,6 +1516,10 @@ mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_ingest::replay_valkey::is_session_erased;
+    use ou_telemetry_jobs::rum::tombstone::{
+        erased_sessions_key, write_erasure_tombstones_with_cache,
+    };
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2037,6 +2049,43 @@ mod tests {
                 )
                 .await;
         }
+        Ok(())
+    }
+
+    /// Without a Valkey, what an erasure took is written in this process's cache, and a chunk of
+    /// an erased session that arrives later is known by it: taken in, it would bring part of the
+    /// recording back.
+    #[tokio::test]
+    async fn an_erased_session_stays_erased_on_an_installation_without_a_valkey(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let local = Arc::new(LocalCacheBackend::new(128));
+        let replay = CacheReplayValkey {
+            cache: Arc::new(AppCache::Local(Arc::clone(&local))),
+            charging: tokio::sync::Mutex::new(()),
+        };
+        let [project, another] = [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()];
+        assert!(!is_session_erased(&replay, &project, "session-1").await?);
+
+        let erased = ["session-1".to_string(), "session-2".to_string()];
+        write_erasure_tombstones_with_cache(None, Some(local.as_ref()), &project, &erased).await?;
+        for (of, session, is_erased) in [
+            (&project, "session-1", true),
+            (&project, "session-2", true),
+            (&project, "session-3", false),
+            (&another, "session-1", false),
+        ] {
+            assert_eq!(
+                is_session_erased(&replay, of, session).await?,
+                is_erased,
+                "{session}"
+            );
+        }
+
+        // Of a session whose own key the cache let go, the project's list still says it.
+        local
+            .delete(&format!("{}:session-1", erased_sessions_key(&project)))
+            .await?;
+        assert!(is_session_erased(&replay, &project, "session-1").await?);
         Ok(())
     }
 }

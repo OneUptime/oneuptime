@@ -11,7 +11,6 @@ use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses;
-use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
     permission_snapshot_router, AuthResolver, BaseApiConfig, BaseApiRouter,
@@ -30,7 +29,7 @@ use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::site_links::DocsSiteLinksReader;
-use ou_frontend_host::spa::InstallScriptHost;
+use ou_frontend_host::spa::{InstallScriptHost, ProductBrandingProvider};
 use ou_notifications::email_service::MailService;
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::messaging_push::{
@@ -64,7 +63,7 @@ use sqlx::PgPool;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
-use crate::enterprise::{EnterpriseContext, EnterpriseModule};
+use crate::enterprise::{EnterpriseBranding, EnterpriseContext, EnterpriseModule};
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
@@ -72,8 +71,7 @@ use crate::licensing::{LicenseResponseSettings, LicenseRoute};
 use crate::{identity, ingest, keys, probes};
 
 use super::ai_and_analytics::{
-    ai, analytics, build_ai_core, cloud_budgets, cloud_cost_groups, cloud_cost_reports, cloud_tags,
-    code_fix_readiness, ExceptionAi,
+    ai, analytics, cloud_budgets, cloud_cost_groups, cloud_cost_reports, cloud_tags, ExceptionAi,
 };
 use super::*;
 
@@ -151,8 +149,7 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.database,
             Some(context.datastores.cache_backend()),
         )),
-    )))
-    .with_pg_installation_health(HealthThresholds::default());
+    )));
     let state = match context.migrations {
         Some(runner) => state.with_migrations_runner(runner.clone()),
         None => state,
@@ -244,6 +241,9 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.edition,
         context.datastores.cache_backend(),
     ));
+    // Last, with every source above attached: `/status/health`, which an outside monitor watches,
+    // then finds what OneUptime Health's page finds.
+    let state = state.with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -409,34 +409,24 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     // OneUptime AI in Slack (`/oneuptime ask`, `@mention`, DM) and Microsoft Teams (`#15091`):
     // read-only observability tools, project AI context, external read-only MCP servers, and
     // per-run limits capped at the chat app's 25-minute window.
-    let chat_ai_core = build_ai_core(context);
-    let chat_ai_ch = ai_clickhouse_query_client(env, &context.datastores.clickhouse);
-    let chat_ai_telemetry_scopes = Arc::new(ReadScopes::new(Arc::new(PgResourceScopeStore::new(
-        context.datastores.postgres.clone(),
-    ))));
-    let chat_ai_tools: Arc<dyn ou_ai::ObservabilityToolExecutor> = Arc::new(
-        ou_ai::ProjectScopedToolExecutor::new(
-            context.datastores.postgres.clone(),
-            chat_ai_ch.clone(),
-        )
-        .with_telemetry_read_scopes(chat_ai_telemetry_scopes),
-    );
+    let chat_ai = builder.shared(context).ai.clone();
+    let reads_telemetry = ai_clickhouse_query_client(env, &context.datastores.clickhouse).is_some();
     let chat_ai_run_limits: Arc<dyn ou_ai::run_limits::AiRunLimitsSource> = Arc::new(
         ou_ai::run_limits::PgAiRunLimitsReader::new(context.datastores.postgres.clone())
-            .with_dashboard_url(Some(chat_ai_core.dashboard_url.clone())),
+            .with_dashboard_url(Some(chat_ai.dashboard_url.clone())),
     );
     let chat_ai_mcp = external_mcp_access(env, context.datastores, context.database);
     let chat_ai_answerer = Arc::new(
         ou_ai::chat_ops::LiveChatAiAnswerer::new(
-            Arc::clone(&chat_ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
-            chat_ai_tools,
+            Arc::clone(&chat_ai.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+            read_only_ai_tools(WiringParts::of(context)),
             context.datastores.postgres.clone(),
             context.database.service(),
-            chat_ai_ch.is_some(),
+            reads_telemetry,
             chat_ai_run_limits,
         )
         .with_external_mcp(Some(chat_ai_mcp))
-        .with_dashboard_url(Some(chat_ai_core.dashboard_url)),
+        .with_dashboard_url(Some(chat_ai.dashboard_url)),
     );
     let state = NotificationRouterState {
         mail_service: Some(mail),
@@ -612,61 +602,37 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
             settings: LicenseResponseSettings::from_env(context.env),
         }),
     );
-    let ai_core = build_ai_core(context);
-    let ai_service_for_core = Arc::clone(&ai_core.ai_service);
+    let shared = builder.shared(context);
     // What the AI buttons of an exception's page, and Code's, read (#14436).
-    let code_fix_readiness = code_fix_readiness(context, &ai_core);
     let exception_ai = ExceptionAi {
-        llm: Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
-        readiness: Arc::clone(&code_fix_readiness),
+        llm: Arc::clone(&shared.ai.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        readiness: Arc::clone(&shared.code_fix_readiness),
     };
+    builder.mount(
+        feature_set,
+        INCIDENTS_ROUTER,
+        crate::incidents::router(Arc::clone(&shared.incidents.state)),
+    );
+    builder.wired(INCIDENTS_ROUTER, shared.incidents.state.wiring());
+    ai(context, builder, &shared);
+    builder.mount(
+        feature_set,
+        PLATFORM_ROUTER,
+        crate::platform::router(Arc::clone(&shared.platform), Arc::clone(&resolver)),
+    );
+    builder.wired(PLATFORM_ROUTER, shared.platform_wiring.clone());
     let billing_provider_for_core = context
         .edition
         .module()
         .and_then(|module| module.billing_provider(&EnterpriseContext::of(context)));
-    match crate::incidents::router(
-        context,
-        Arc::clone(&resolver),
-        Arc::clone(&ai_core.ai_service),
-    ) {
-        Ok((incidents, wiring, ai_outcomes)) => {
-            builder.mount(feature_set, INCIDENTS_ROUTER, incidents);
-            builder.wired(INCIDENTS_ROUTER, wiring);
-            builder.ai_outcomes = Some(ai_outcomes);
-        }
-        Err(error) => builder.mount_built::<ou_domain_incidents::state::DomainError>(
-            feature_set,
-            INCIDENTS_ROUTER,
-            Err(error),
-            "its token signing key, set once as the server starts",
-        ),
-    }
-    let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
-    let code_tasks = ai(
-        context,
-        builder,
-        Arc::clone(&resolver),
-        ai_core,
-        code_fix_readiness,
-    );
-    builder.code_tasks = Some(Arc::clone(&code_tasks));
-    let app_cache = context.datastores.app_cache();
-    let (platform, platform_wiring) = crate::platform::router(
-        context,
-        Arc::clone(&resolver),
-        Arc::clone(&app_cache),
-        Some(project_llm_for_platform),
-        Some(Arc::clone(&code_tasks)),
-    );
-    builder.mount(feature_set, PLATFORM_ROUTER, platform);
-    builder.wired(PLATFORM_ROUTER, platform_wiring);
     let (core, core_wiring) = crate::core_domain::router_with_providers(
         context,
         Arc::clone(&resolver),
-        app_cache,
+        context.datastores.app_cache(),
         billing_provider_for_core,
-        Some(ai_service_for_core),
-        Some(code_tasks),
+        Some(Arc::clone(&shared.ai.ai_service)),
+        // A saving's pull request starts its task through Code's own state (#14929).
+        Some(Arc::clone(&shared.code_tasks)),
     );
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
@@ -909,9 +875,7 @@ pub(super) fn frontend(context: &Context<'_>, builder: &mut Builder) {
         OnCallCalendarFeedRateLimitConfig::from_env(env),
     ));
     if let Some(module) = context.edition.module() {
-        host = host.with_branding(Arc::new(crate::enterprise::EnterpriseBranding(Arc::clone(
-            module,
-        ))));
+        host = host.with_branding(Arc::new(EnterpriseBranding(Arc::clone(module))));
     }
     for frontend in host.missing_pages().iter().map(|missing| missing.folder()) {
         tracing::error!(frontend, "{}", PAGE_NOT_IN_IMAGE);
@@ -1138,7 +1102,8 @@ const WORKFLOW_ROUTER: &str = "ou_workflow::api::build_router (/workflow and /ap
 
 pub(super) fn workflow(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Workflow);
-    let (router, wiring) = crate::workflow::router(context);
+    let shared = builder.shared(context);
+    let (router, wiring) = crate::workflow::router(context, Arc::clone(&shared.ai.ai_service));
     builder.mount(feature_set, WORKFLOW_ROUTER, router);
     builder.wired(WORKFLOW_ROUTER, wiring);
 }
@@ -1159,11 +1124,10 @@ struct BrandedRemediationApprovalPresses {
 impl RemediationApprovalPresses for BrandedRemediationApprovalPresses {
     async fn press(&self, press: RemediationPress<'_>) -> RemediationPressOutcome {
         let product_name = match &self.enterprise {
-            Some(module) => module
-                .product_branding()
+            Some(module) => EnterpriseBranding(Arc::clone(module))
+                .current_branding()
                 .await
-                .and_then(|branding| branding.product_name)
-                .filter(|name| !name.trim().is_empty()),
+                .and_then(|branding| branding.product_name),
             None => None,
         }
         .or_else(|| {
@@ -1215,9 +1179,7 @@ mod tests {
         async fn product_branding(&self) -> Option<ProductBranding> {
             self.product_name.as_ref().map(|name| ProductBranding {
                 product_name: Some(name.clone()),
-                favicon_url: None,
-                logo_url: None,
-                dark_logo_url: None,
+                ..ProductBranding::default()
             })
         }
     }

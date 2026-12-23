@@ -1193,6 +1193,7 @@ async fn r3_t5_04_fix_data_security_issue_with_ai_runs_code_task_gate_and_enqueu
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
     let unwired = execute_setup_action(action, &args, &unwired_ctx).await;
     assert!(

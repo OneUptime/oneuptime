@@ -100,6 +100,7 @@ pub struct ProjectLlmBackend {
     llm: Arc<dyn ProjectLlm>,
     context: ProjectLlmCallContext,
     last_provider_name: Arc<Mutex<Option<String>>>,
+    last_llm_log_id: Arc<Mutex<Option<Uuid>>>,
 }
 
 impl ProjectLlmBackend {
@@ -109,6 +110,7 @@ impl ProjectLlmBackend {
             llm,
             context,
             last_provider_name: Arc::new(Mutex::new(None)),
+            last_llm_log_id: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -120,6 +122,11 @@ impl ProjectLlmBackend {
     /// The provider name reported by the last completed call (`llmLog.llmProviderName`), if any.
     pub fn last_provider_name(&self) -> Option<String> {
         self.last_provider_name.lock().clone()
+    }
+
+    /// The `LlmLog` UUID recorded by the last completed call, if any.
+    pub fn last_llm_log_id(&self) -> Option<Uuid> {
+        *self.last_llm_log_id.lock()
     }
 
     /// The provider configuration to put on the requests a runner sends this backend: it is
@@ -196,6 +203,7 @@ impl LlmCompletionBackend for ProjectLlmBackend {
         {
             *self.last_provider_name.lock() = Some(provider_name.to_string());
         }
+        *self.last_llm_log_id.lock() = Some(answer.llm_log_id);
         Ok(completion_response_of(answer))
     }
 
@@ -293,6 +301,7 @@ mod tests {
         assert_eq!(answer.content, "the answer");
         assert_eq!(answer.model_name.as_deref(), Some("gpt-test"));
         assert_eq!(backend.last_provider_name().as_deref(), Some("OpenAI"));
+        assert!(backend.last_llm_log_id().is_some());
         let usage = answer.usage.unwrap_or_default();
         assert_eq!(usage.total_tokens, 120);
         assert_eq!(usage.completion_tokens, 20);

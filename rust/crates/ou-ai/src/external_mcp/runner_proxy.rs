@@ -4,6 +4,7 @@
 //! sent to it as an `McpProxy` Runner job, waited for as `RunnerJobService.pollUntilTerminal`
 //! waits, and its answer read in Node's words.
 
+use ou_runtime::job_places::WaitsOutside;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -1194,7 +1195,7 @@ impl ProxyClient<'_> {
                         other(format!("RunnerJob {job_id} not found while timing out."))
                     });
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            tokio::time::sleep(POLL_INTERVAL).outside().await;
         }
     }
 

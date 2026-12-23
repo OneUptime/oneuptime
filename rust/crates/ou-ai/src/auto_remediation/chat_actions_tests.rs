@@ -49,17 +49,6 @@ fn pure_chat_actions_helpers_cover_subject_words_capitalization_and_refusals() {
     assert_eq!(fix_subject_words(None, None), "its incident or alert");
     assert_eq!(capitalize_first("the alert"), "The alert");
     assert_eq!(capitalize_first(""), "");
-    assert_eq!(
-        db_refusal_message(DbError::NotAuthorized("denied".to_string())),
-        "denied"
-    );
-    assert_eq!(
-        db_refusal_message(DbError::BadData("bad".to_string())),
-        "bad"
-    );
-    assert!(
-        db_refusal_message(DbError::Database("pg down".to_string())).contains("could not check")
-    );
 }
 
 #[tokio::test]
@@ -323,10 +312,31 @@ async fn chat_actions_press_handles_dialog_dismiss_late_press_two_person_and_aut
             workspace_type: WorkspaceType::Slack,
         })
         .await;
+    let changed_since = format!(
+        "This fix changed after the message you pressed was posted, so nothing was done. Open it in {} to see what it runs now.",
+        handler.product_name
+    );
     assert!(matches!(
         plan_changed,
-        RemediationPressOutcome::Answer { .. }
+        RemediationPressOutcome::Answer { text, .. } if text == changed_since
     ));
+
+    // What they may not do is said as it is refused, and a check that failed by our own name.
+    assert_eq!(
+        handler.refusal_message(DbError::NotAuthorized("denied".to_string())),
+        "denied"
+    );
+    assert_eq!(
+        handler.refusal_message(DbError::BadData("bad".to_string())),
+        "bad"
+    );
+    assert_eq!(
+        handler.refusal_message(DbError::Database("pg down".to_string())),
+        format!(
+            "{} could not check what you may do in this project. Please try again in a minute.",
+            handler.product_name
+        )
+    );
 
     let dismissed = handler
         .press(RemediationPress {

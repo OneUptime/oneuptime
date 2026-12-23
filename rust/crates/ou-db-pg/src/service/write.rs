@@ -854,11 +854,12 @@ impl PgService {
         };
 
         // What the audit log, the workflows and the open pages are told of the rows once they are
-        // gone, read while they are there. A delete for good tells nobody.
+        // gone, read while they are there: nothing is deleted that could not be read. A delete for
+        // good tells nobody.
         let (told, mut snapshots) = if hard_delete {
             Default::default()
         } else {
-            boxed(|| self.read_before_delete(table, &ids, delete_by)).await
+            boxed(|| self.read_before_delete(table, &ids, delete_by)).await?
         };
 
         // Snapshot attached files & custom-field files (`#14406` Finding 5) and
@@ -972,8 +973,8 @@ impl PgService {
         table: &'static PgTableDescriptor,
         ids: &[Uuid],
         delete_by: &DeleteBy,
-    ) -> (HashMap<Uuid, PgRow>, HashMap<Uuid, PgRow>) {
-        let whole = self.rows_told_of_delete(table, ids, delete_by).await;
+    ) -> Result<(HashMap<Uuid, PgRow>, HashMap<Uuid, PgRow>), DbError> {
+        let whole = self.rows_told_of_delete(table, ids, delete_by).await?;
         let is_told = self.config.workflow_emitter.is_some()
             || self.config.audit_emitter.is_some()
             || self.config.realtime_emitter.is_some();
@@ -991,16 +992,14 @@ impl PgService {
                 None if is_told && !columns.is_empty() => self
                     .executor
                     .snapshot_row_for_diff(table, *id, &columns)
-                    .await
-                    .ok()
-                    .flatten()
+                    .await?
                     .unwrap_or_default(),
                 None => PgRow::new(),
             };
             snapshot.insert("_id".to_string(), Value::String(id.to_string()));
             snapshots.insert(*id, snapshot);
         }
-        (whole, snapshots)
+        Ok((whole, snapshots))
     }
 
     /// Node's `getUnwrittenByIdError`: why a write of the record `id` changed nothing - answered

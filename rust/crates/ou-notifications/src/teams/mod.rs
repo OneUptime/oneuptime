@@ -5,6 +5,8 @@
 //! Adaptive Card v1.5 with `[40 KiB, 20 KiB, 0]` UTF-16 retry ladder, and
 //! allowlisted Incoming Webhook `MessageCard` sender (`24 KiB` budget).
 
+use ou_runtime::job_places::WaitsOutside;
+
 pub(super) use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 pub(super) use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub(super) use base64::Engine as _;
@@ -532,6 +534,7 @@ impl BotFrameworkTokenVerifier {
             .client
             .get(&self.openid_metadata_url)
             .send()
+            .outside()
             .await
             .map_err(|e| TeamsError::Transport(format!("OpenID metadata fetch failed: {e}")))?
             .json()
@@ -550,6 +553,7 @@ impl BotFrameworkTokenVerifier {
             .client
             .get(jwks_uri)
             .send()
+            .outside()
             .await
             .map_err(|e| TeamsError::Transport(format!("JWKS fetch failed: {e}")))?
             .json()

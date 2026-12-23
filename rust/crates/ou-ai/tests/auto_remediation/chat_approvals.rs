@@ -272,16 +272,17 @@ async fn chat_actions_approve_two_person_approve_and_dismiss_fixes_in_place() ->
             workspace_type: WorkspaceType::Slack,
         })
         .await;
-    assert!(
-        matches!(
-            stale_outcome,
-            RemediationPressOutcome::Answer {
-                log_button_action: None,
-                ..
-            }
+    match stale_outcome {
+        RemediationPressOutcome::Answer {
+            markdown,
+            log_button_action: None,
+            ..
+        } => assert_eq!(
+            markdown,
+            "This fix changed after the message you pressed was posted, so nothing was done. Open it in OneUptime to see what it runs now."
         ),
-        "expected stale fingerprint refusal, got {stale_outcome:?}"
-    );
+        other => return Err(format!("expected stale fingerprint refusal, got {other:?}").into()),
+    }
 
     // Alice submits the real approval value: suggestion becomes Approved & kept message refreshes.
     let approved_outcome = presses

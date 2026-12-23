@@ -803,6 +803,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
                 project_id: PROJ_ID.to_string(),
                 is_enabled: true,
                 steps: vec![PublicNoteApprovalPolicyStep {
+                    id: None,
                     order: 1,
                     name: "Owner Sign-off".to_string(),
                     approver_user_ids: vec![USER_OWNER.to_string()],
@@ -820,6 +821,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             status: PublicNoteApprovalStatus::PendingApproval,
             current_step_order: 1,
             step_records: vec![PublicNoteApprovalStepRecord {
+                step_id: None,
                 order: 1,
                 status: "Pending".to_string(),
                 decided_by_user_id: None,
@@ -1275,6 +1277,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             status: PublicNoteApprovalStatus::PendingApproval,
             current_step_order: 1,
             step_records: vec![PublicNoteApprovalStepRecord {
+                step_id: None,
                 order: 1,
                 status: "Pending".to_string(),
                 decided_by_user_id: None,

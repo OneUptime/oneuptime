@@ -18,6 +18,7 @@ use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient, SlackError};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
+use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{redirect, Client};
 use serde_json::{json, Map, Value};
@@ -285,6 +286,7 @@ impl DestinationPoster {
                 .headers(header_map.clone())
                 .body(text.clone())
                 .send()
+                .outside()
                 .await
             {
                 Ok(response) => response,

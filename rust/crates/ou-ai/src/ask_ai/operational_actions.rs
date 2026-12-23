@@ -709,6 +709,7 @@ impl SetupAction for OperationalAction {
         .with_server_products(ctx.products.clone())
         .with_public_origin(ctx.public_origin.clone())
         .with_plan_limits(ctx.plan_limits.clone())
+        .with_enterprise_features(ctx.enterprise_features.clone())
         .with_viewer_resource_access(Arc::clone(&ctx.service), ctx.props.clone())
         .with_run_feed(ctx.run_feed.clone());
         if let Some(code_tasks) = &ctx.code_tasks {
@@ -1215,6 +1216,7 @@ mod tests {
             is_outside_chat: false,
             run_feed: OnCallRunFeedRelay::default(),
             code_tasks: None,
+            enterprise_features: None,
         };
 
         // Missing or unknown finding -> fail closed to true.

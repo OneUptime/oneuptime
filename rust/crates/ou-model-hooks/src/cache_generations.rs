@@ -5,7 +5,6 @@
 //! peer replica invalidates its in-memory copy immediately.
 
 use crate::deps::HookCache;
-use ou_cache::CacheBackend;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -23,30 +22,6 @@ pub fn format_cache_key(namespace: &str, key: &str) -> String {
         key.to_string()
     } else {
         format!("{namespace}-{key}")
-    }
-}
-
-/// Writes a new cache generation token via [`CacheBackend`] when only a cache backend
-/// (without Pub/Sub) is available. Errors are logged and swallowed.
-pub async fn bump_cache_generation_backend(
-    cache: &dyn CacheBackend,
-    namespace: &str,
-    key: &str,
-    ttl: Duration,
-) {
-    let trimmed = key.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let token = Uuid::new_v4().to_string();
-    let full_key = format_cache_key(namespace, trimmed);
-    if let Err(err) = cache.set(&full_key, token, ttl).await {
-        tracing::warn!(
-            namespace,
-            key = trimmed,
-            error = %err,
-            "failed to write cache generation token"
-        );
     }
 }
 

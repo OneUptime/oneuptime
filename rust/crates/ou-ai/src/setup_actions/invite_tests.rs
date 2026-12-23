@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
@@ -71,6 +72,36 @@ fn make_ctx(
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
+    }
+}
+
+/// `ServerSendingStatusUtil.getState` and `canSendPublicly`, on what a server remembers.
+#[test]
+fn email_counts_as_broken_for_an_invitation_only_while_it_fails_and_never_worked() {
+    const AT: &str = "2026-10-01T00:00:00.000Z";
+    for failing in [
+        json!({ "failingSince": AT }),
+        json!({ "deliveryFailingSince": AT }),
+        json!({ "credentialsProblem": "The provider refused the credentials." }),
+    ] {
+        assert!(has_only_ever_failed(&failing), "{failing}");
+        // The key Node stored, and the copy this server writes beside it.
+        for worked in ["lastSucceededAt", "lastWorkedAt"] {
+            let mut entry = failing.clone();
+            entry[worked] = json!(AT);
+            assert!(!has_only_ever_failed(&entry), "{entry}");
+        }
+    }
+    // Working, untested, and blank values, which say nothing.
+    for fine in [
+        json!({ "lastSucceededAt": AT }),
+        json!({ "credentialsCheckedAt": AT, "credentialsUnchecked": "Timed out." }),
+        json!({ "failingSince": "  ", "credentialsProblem": null }),
+        json!({}),
+        json!(null),
+    ] {
+        assert!(!has_only_ever_failed(&fine), "{fine}");
     }
 }
 
@@ -303,13 +334,32 @@ async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycl
         sqlx::query(sql).bind(gc_id).execute(&pool).await?;
         assert!(can_send_invitation_email(&owner_ctx).await, "sql={sql}");
     }
-    // Health failingSince with no lastWorkedAt -> false!
-    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverSendingHealth" = $2 WHERE "_id" = $1"#)
-        .bind(gc_id)
-        .bind(json!({"email": {"failingSince": "2026-10-01T00:00:00Z"}}))
-        .execute(&pool)
-        .await?;
-    assert!(!can_send_invitation_email(&owner_ctx).await);
+    // Failing now, on a server that came from Node: email that went out before still works for
+    // an invitation, and email that never did does not.
+    for (health, can_send) in [
+        (
+            json!({"email": {
+                "failingSince": "2026-10-01T00:00:00Z",
+                "lastSucceededAt": "2026-09-30T00:00:00Z",
+            }}),
+            true,
+        ),
+        (
+            json!({"email": {"failingSince": "2026-10-01T00:00:00Z"}}),
+            false,
+        ),
+    ] {
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "serverSendingHealth" = $2 WHERE "_id" = $1"#)
+            .bind(gc_id)
+            .bind(&health)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            can_send_invitation_email(&owner_ctx).await,
+            can_send,
+            "{health}"
+        );
+    }
 
     // 2. Seat limit refusal (seatLimit = 1, 1 existing member + 1 new -> LIMIT_REACHED).
     assert_eq!(
@@ -353,6 +403,28 @@ async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycl
     .await?;
     assert_eq!(
         get_invitation_refusal(&owner_ctx, &["new@acme.com".to_string()]).await?,
+        Some(SCIM_PUSH_GROUPS_INVITE_MESSAGE)
+    );
+    // When Enterprise SCIM feature is NOT active (Community Edition or lapsed license past grace),
+    // Push Groups team lock is relaxed so teams are never deadlocked.
+    let mut ce_ctx = owner_ctx.clone();
+    ce_ctx.enterprise_features = Some(Arc::new(CommunityEditionFeatures));
+    assert_eq!(
+        get_invitation_refusal(&ce_ctx, &["new@acme.com".to_string()]).await?,
+        None
+    );
+
+    #[derive(Debug)]
+    struct ScimActiveFeatures;
+    impl EnterpriseFeatures for ScimActiveFeatures {
+        fn is_feature_active(&self, feature: &str) -> bool {
+            feature == "scim"
+        }
+    }
+    let mut ee_scim_ctx = owner_ctx.clone();
+    ee_scim_ctx.enterprise_features = Some(Arc::new(ScimActiveFeatures));
+    assert_eq!(
+        get_invitation_refusal(&ee_scim_ctx, &["new@acme.com".to_string()]).await?,
         Some(SCIM_PUSH_GROUPS_INVITE_MESSAGE)
     );
     // InvitePeople.check surfaces SCIM refusal without ToolRefusal::Plan!

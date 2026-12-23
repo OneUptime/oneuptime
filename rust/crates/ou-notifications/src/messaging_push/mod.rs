@@ -3,6 +3,8 @@
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
+use ou_runtime::job_places::WaitsOutside;
+
 pub(super) use crate::rules::is_js_truthy;
 pub(super) use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 pub(super) use aws_lc_rs::agreement::{
@@ -208,7 +210,7 @@ impl NeverReachedRetry {
         let first_tried_at = Instant::now();
         let mut retries = 0;
         loop {
-            let error = match request().send().await {
+            let error = match request().send().outside().await {
                 Ok(response) => return Ok(response),
                 Err(error) => error,
             };
@@ -383,6 +385,7 @@ impl TelegramClient {
             .timeout(timeout)
             .json(body)
             .send()
+            .outside()
             .await
             .map_err(|e| {
                 MessagingError::Transport(scrub_telegram_bot_token(
@@ -409,7 +412,7 @@ impl TelegramClient {
             ));
         }
         let url = format!("{}/bot{}/getMe", self.base_url.trim_end_matches('/'), token);
-        let resp = self.client.get(&url).send().await.map_err(|e| {
+        let resp = self.client.get(&url).send().outside().await.map_err(|e| {
             MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
         })?;
         let status = resp.status();
@@ -470,6 +473,7 @@ impl TelegramClient {
             .post(&url)
             .json(&payload)
             .send()
+            .outside()
             .await
             .map_err(|e| {
                 MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
@@ -501,6 +505,7 @@ impl TelegramClient {
             .post(&url)
             .json(&json!({}))
             .send()
+            .outside()
             .await
             .map_err(|e| {
                 MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
@@ -530,7 +535,7 @@ impl TelegramClient {
             self.base_url.trim_end_matches('/'),
             token
         );
-        let resp = self.client.get(&url).send().await.map_err(|e| {
+        let resp = self.client.get(&url).send().outside().await.map_err(|e| {
             MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
         })?;
         let status = resp.status();

@@ -180,6 +180,7 @@ async fn setup_action_gates_check_before_approval_and_execute_branches() -> Test
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
 
     let fake_ok = FakeAction { mode: "ok" };

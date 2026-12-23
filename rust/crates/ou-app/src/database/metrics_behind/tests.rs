@@ -1,0 +1,509 @@
+use super::super::analytics_sink::{
+    INCIDENT_COUNT, INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_IN_STATE, INCIDENT_TTR,
+};
+use super::*;
+use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::{ChParamType, ClickHouseConfig, ClickHouseError, QuerySettings, Statement};
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{find_table, InteractionProps, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::{
+    register_model_hooks, FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay,
+    IncidentsHookDeps,
+};
+use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use serde_json::{json, Map, Value};
+use std::time::Instant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// A way to the test's ClickHouse that can be held: it then hangs, as a server does that takes
+/// connections and requests and answers nothing.
+struct Gate {
+    url: String,
+    is_open: watch::Sender<bool>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        self.serving.abort();
+    }
+}
+
+impl Gate {
+    async fn to(server: &str) -> TestResult<Self> {
+        let server = server.trim_start_matches("http://").to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let is_open = watch::Sender::new(true);
+        let opened = is_open.subscribe();
+        let serving = tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                tokio::spawn(pass_on(client, server.clone(), opened.clone()));
+            }
+        });
+        Ok(Self {
+            url,
+            is_open,
+            serving,
+        })
+    }
+
+    fn close(&self) {
+        self.is_open.send_replace(false);
+    }
+
+    fn open(&self) {
+        self.is_open.send_replace(true);
+    }
+}
+
+/// Passes on what `client` sends while the gate is open, and every answer.
+async fn pass_on(client: TcpStream, server: String, mut is_open: watch::Receiver<bool>) {
+    let Ok(server) = TcpStream::connect(server).await else {
+        return;
+    };
+    let (mut from_client, mut to_client) = client.into_split();
+    let (mut from_server, mut to_server) = server.into_split();
+    let answers = tokio::io::copy(&mut from_server, &mut to_client);
+    let requests = async {
+        let mut chunk = [0_u8; 16 * 1024];
+        while let Ok(read) = from_client.read(&mut chunk).await {
+            if read == 0 || is_open.wait_for(|is_open| *is_open).await.is_err() {
+                return;
+            }
+            if to_server.write_all(&chunk[..read]).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = answers => {}
+        () = requests => {}
+    }
+}
+
+#[derive(Debug, Default)]
+struct RecordingFormFollowUpNotifier {
+    events: Mutex<Vec<(String, String, String, String)>>,
+}
+
+#[async_trait]
+impl FormFollowUpStateChangeNotifier for RecordingFormFollowUpNotifier {
+    async fn notify_state_change(
+        &self,
+        project_id: &str,
+        record_type: &str,
+        record_id: &str,
+        state_id: &str,
+    ) {
+        self.events.lock().push((
+            project_id.to_owned(),
+            record_type.to_owned(),
+            record_id.to_owned(),
+            state_id.to_owned(),
+        ));
+    }
+}
+
+/// A project with its incidents' states and severities, and a service whose hooks write the
+/// metrics through a gate.
+struct Setup {
+    pool: PgPool,
+    _database: TestPgDatabase,
+    _analytics: TestClickHouseDatabase,
+    /// Straight to ClickHouse.
+    clickhouse: ClickHouseClient,
+    gate: Gate,
+    metrics: MetricsBehind,
+    service: Arc<PgService>,
+    follow_ups: Arc<RecordingFormFollowUpNotifier>,
+    project: Uuid,
+    created: Uuid,
+    resolved: Uuid,
+    severities: [Uuid; 2],
+}
+
+async fn set_up(request_timeout: Duration) -> TestResult<Option<Setup>> {
+    let Some((database, pool)) = fresh_pool().await? else {
+        return Ok(None);
+    };
+    let Some((analytics, clickhouse)) = fresh_clickhouse_tables(&["MutableMetricItem"]).await?
+    else {
+        return Ok(None);
+    };
+    let gate = Gate::to(&analytics.server().base_url).await?;
+    let mut config = ClickHouseConfig::new(gate.url.clone());
+    config.database = analytics.database().to_string();
+    config.username = analytics.server().username.clone();
+    config.password = analytics.server().password.clone();
+    config.request_timeout = request_timeout;
+    let metrics = MetricsBehind::new(pool.clone(), ClickHouseClient::new(config)?);
+
+    let [project, created, resolved, minor, major] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Metrics', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("metrics-{}", project.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ($1, 1, $3, 'Investigating', 'investigating', '#ef4444', 1, true, false),
+                  ($2, 1, $3, 'Resolved', 'resolved', '#22c55e', 2, false, true)"#,
+    )
+    .bind(created)
+    .bind(resolved)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $3, 'Sev 2', 'sev-2', '#f59e0b', 2),
+                  ($2, 1, $3, 'Sev 1', 'sev-1', '#dc2626', 1)"#,
+    )
+    .bind(minor)
+    .bind(major)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentMeasurement" ("_id", "version", "projectId", "name", "key", "unit", "metricName", "startAnchorType", "endAnchorType", "endIncidentStateRole", "endStateOccurrence")
+           VALUES ($1, 1, $2, 'Open for', 'open-for', 'minutes', 'oneuptime.incident.open-for', 'Created At', 'State Role Entered', 'Resolved', 'First')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(&pool)
+    .await?;
+
+    let form_relay = FormFollowUpStateChangeRelay::new();
+    let follow_ups = Arc::new(RecordingFormFollowUpNotifier::default());
+    form_relay.fill(Arc::clone(&follow_ups) as Arc<dyn FormFollowUpStateChangeNotifier>);
+    let deps = IncidentsHookDeps::new(false)
+        .with_postgres(pool.clone())
+        .with_measurement_and_analytics_sink(Arc::new(metrics.clone()))
+        .with_form_follow_up_state_changes(form_relay);
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &deps)?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = Arc::new(PgService::new(executor, config));
+    metrics.set_service(&service);
+    Ok(Some(Setup {
+        pool,
+        _database: database,
+        clickhouse,
+        _analytics: analytics,
+        gate,
+        metrics,
+        service,
+        follow_ups,
+        project,
+        created,
+        resolved,
+        severities: [minor, major],
+    }))
+}
+
+fn row(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+impl Setup {
+    async fn create(&self, table: &str, data: Value) -> TestResult<Uuid> {
+        let table = find_table(table).ok_or("the table is missing")?;
+        let props = InteractionProps::root();
+        let created = self
+            .service
+            .create(table, row(data), &props, Vec::new())
+            .await?;
+        let id = created.record.get("_id").and_then(Value::as_str);
+        Ok(Uuid::parse_str(id.ok_or("a record has no id")?)?)
+    }
+
+    async fn open_incident(&self) -> TestResult<Uuid> {
+        let incident = json!({
+            "projectId": self.project,
+            "title": "Checkout down",
+            "currentIncidentStateId": self.created,
+            "incidentSeverityId": self.severities[0],
+        });
+        self.create("Incident", incident).await
+    }
+
+    async fn resolve(&self, incident: Uuid) -> TestResult {
+        let resolved = json!({
+            "projectId": self.project,
+            "incidentId": incident,
+            "incidentStateId": self.resolved,
+            "startsAt": (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339(),
+        });
+        self.create("IncidentStateTimeline", resolved).await?;
+        Ok(())
+    }
+
+    /// Gives `incident` its other severity.
+    async fn worsen(&self, incident: Uuid) -> TestResult {
+        let table = find_table("Incident").ok_or("the table is missing")?;
+        let query = row(json!({ "_id": incident }));
+        let change = row(json!({ "incidentSeverityId": self.severities[1] }));
+        self.service
+            .update_one_by(table, query, change, &InteractionProps::root())
+            .await?;
+        Ok(())
+    }
+
+    async fn delete(&self, incident: Uuid) -> TestResult {
+        let table = find_table("Incident").ok_or("the table is missing")?;
+        self.service
+            .delete_one_by_id(table, incident, false, &InteractionProps::root())
+            .await?;
+        Ok(())
+    }
+
+    async fn finished(&self) -> TestResult {
+        Ok(tokio::time::timeout(Duration::from_secs(60), self.metrics.finish()).await?)
+    }
+
+    /// How many points of `metric` count for `incident`.
+    async fn points(&self, incident: Uuid, metric: &str) -> TestResult<u64> {
+        let mut points = Statement::from_sql(
+            "SELECT toUInt32(count()) AS points FROM (SELECT metricPointId, argMax(isDeleted, version) AS isDeleted FROM MutableMetricItem WHERE primaryEntityId = ",
+        );
+        points.push_param(ChParamType::String, incident.to_string());
+        points.push_sql(" AND name = ");
+        points.push_param(ChParamType::String, metric.to_string());
+        points.push_sql(" GROUP BY metricPointId HAVING isDeleted = false)");
+        let rows = self
+            .clickhouse
+            .query_statement_json_values(&points, &QuerySettings::default())
+            .await?;
+        let points = rows.first().and_then(|row| row.get("points"));
+        Ok(points.and_then(Value::as_u64).ok_or("no count")?)
+    }
+
+    async fn status_of_measurement(&self, incident: Uuid) -> TestResult<Vec<String>> {
+        let statuses = sqlx::query_scalar(
+            r#"SELECT "status" FROM "IncidentMeasurementValue"
+               WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(incident)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(statuses)
+    }
+}
+
+#[tokio::test]
+async fn the_metrics_of_an_incident_follow_its_changes_and_go_with_it() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let incident = setup.open_incident().await?;
+    // The first state is no move of it, so nobody who followed a form is told.
+    assert!(setup.follow_ups.events.lock().is_empty());
+    setup.finished().await?;
+    assert_eq!(setup.points(incident, INCIDENT_COUNT).await?, 1);
+    assert_eq!(setup.points(incident, INCIDENT_TTR).await?, 0);
+
+    setup.resolve(incident).await?;
+    let told = setup.follow_ups.events.lock().clone();
+    let (project, resolved) = (setup.project.to_string(), setup.resolved.to_string());
+    let expected = (project, "Incident".into(), incident.to_string(), resolved);
+    assert_eq!(told, [expected]);
+    setup.finished().await?;
+    assert_eq!(setup.points(incident, INCIDENT_TTR).await?, 1);
+    assert_eq!(setup.points(incident, INCIDENT_TIME_IN_STATE).await?, 1);
+    let open_for = "oneuptime.incident.open-for";
+    assert_eq!(setup.points(incident, open_for).await?, 1);
+
+    setup.worsen(incident).await?;
+    setup.finished().await?;
+    assert_eq!(setup.points(incident, INCIDENT_SEVERITY_CHANGE).await?, 1);
+
+    setup.delete(incident).await?;
+    setup.finished().await?;
+    for metric in [
+        INCIDENT_COUNT,
+        INCIDENT_TTR,
+        INCIDENT_SEVERITY_CHANGE,
+        open_for,
+    ] {
+        assert_eq!(setup.points(incident, metric).await?, 0, "{metric}");
+    }
+    Ok(())
+}
+
+/// #17211: nobody could open, acknowledge or resolve an incident while ClickHouse hung.
+#[tokio::test]
+async fn an_incident_is_opened_and_resolved_while_clickhouse_hangs() -> TestResult {
+    // Each try gives up soon, so that several do while it hangs.
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_millis(500)).await?);
+    setup.gate.close();
+    let started = Instant::now();
+    let incident = setup.open_incident().await?;
+    setup.worsen(incident).await?;
+    setup.resolve(incident).await?;
+    let took = started.elapsed();
+    // ClickHouse would have been waited for four times, for 500 ms each.
+    assert!(took < Duration::from_millis(1_500), "{took:?}");
+    // The record's page shows how long it was open at once.
+    assert_eq!(setup.status_of_measurement(incident).await?, ["Recorded"]);
+
+    tokio::time::sleep(Duration::from_millis(1_800)).await;
+    assert!(setup.metrics.waiting() > 0);
+    setup.gate.open();
+    setup.finished().await?;
+    assert_eq!(setup.metrics.waiting(), 0);
+    for (metric, points) in [
+        (INCIDENT_COUNT, 1),
+        (INCIDENT_TTR, 1),
+        (INCIDENT_TIME_IN_STATE, 1),
+        // Sent again and again while it hung, and one change all the same.
+        (INCIDENT_SEVERITY_CHANGE, 1),
+    ] {
+        assert_eq!(setup.points(incident, metric).await?, points, "{metric}");
+    }
+    Ok(())
+}
+
+/// Another server may write an older state last: it has to see that, and write again.
+#[tokio::test]
+async fn the_metrics_of_an_older_state_do_not_stay() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let incident = setup.open_incident().await?;
+    setup.finished().await?;
+
+    // This server reads the open incident, and ClickHouse keeps it waiting.
+    setup.gate.close();
+    let record = super::incident(setup.project, incident);
+    let shared = Arc::clone(&setup.metrics.0);
+    let service = Arc::clone(&setup.service);
+    let slow = tokio::spawn(async move { shared.metrics.refresh(&service, record).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!slow.is_finished());
+
+    // Meanwhile another server resolves it. That one's metrics are not what this looks at.
+    sqlx::query(
+        r#"INSERT INTO "IncidentStateTimeline" ("_id", "version", "projectId", "incidentId", "incidentStateId", "startsAt")
+           VALUES ($1, 1, $2, $3, $4, now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(setup.project)
+    .bind(incident)
+    .bind(setup.resolved)
+    .execute(&setup.pool)
+    .await?;
+    setup.gate.open();
+    tokio::time::timeout(Duration::from_secs(60), slow).await???;
+    assert_eq!(setup.points(incident, INCIDENT_TTR).await?, 1);
+
+    // One that is gone by then takes its metrics along.
+    sqlx::query(r#"UPDATE "Incident" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(incident)
+        .execute(&setup.pool)
+        .await?;
+    let metrics = &setup.metrics.0.metrics;
+    metrics.refresh(&setup.service, record).await?;
+    assert_eq!(setup.points(incident, INCIDENT_COUNT).await?, 0);
+    assert_eq!(setup.points(incident, INCIDENT_TTR).await?, 0);
+    Ok(())
+}
+
+/// Every record's state is read the same way.
+#[tokio::test]
+async fn a_change_of_any_measured_record_is_seen() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let metrics = &setup.metrics.0.metrics;
+    for kind in [
+        MeasuredRecordKind::Incident,
+        MeasuredRecordKind::Alert,
+        MeasuredRecordKind::ScheduledMaintenance,
+    ] {
+        let record = MeasuredRecordRef {
+            kind,
+            project_id: setup.project,
+            id: Uuid::new_v4(),
+        };
+        // None is there, so there is nothing to work out and nothing left to delete.
+        assert_eq!(metrics.stands_at(record).await?, None, "{kind:?}");
+        metrics.refresh(&setup.service, record).await?;
+    }
+    let incident = setup.open_incident().await?;
+    let record = super::incident(setup.project, incident);
+    let opened = metrics.stands_at(record).await?;
+    assert!(opened.is_some());
+    assert_eq!(metrics.stands_at(record).await?, opened);
+    setup.resolve(incident).await?;
+    assert_ne!(metrics.stands_at(record).await?, opened);
+    Ok(())
+}
+
+fn work(id: u128, what: What) -> Work {
+    Work {
+        record: super::incident(Uuid::nil(), Uuid::from_u128(id)),
+        what,
+        postgres_tries: 0,
+    }
+}
+
+#[test]
+fn a_record_waits_once_and_no_two_tasks_write_it() {
+    let mut queue = Queue::default();
+    assert!(queue.add(work(1, What::Refresh)));
+    assert!(queue.add(work(1, What::Refresh)));
+    assert!(queue.add(work(1, What::Tombstone)));
+    assert!(queue.add(work(2, What::Refresh)));
+    assert_eq!(queue.len(), 3);
+
+    let taken = |queue: &mut Queue| {
+        let work = queue.take()?;
+        Some((work.record.id.as_u128(), work.what))
+    };
+    assert_eq!(taken(&mut queue), Some((1, What::Refresh)));
+    // The first record is being written: the other goes first.
+    assert_eq!(taken(&mut queue), Some((2, What::Refresh)));
+    assert_eq!(taken(&mut queue), None);
+    // What changes while it is written is written after.
+    assert!(queue.add(work(1, What::Refresh)));
+    assert_eq!(queue.len(), 4);
+    queue.busy.clear();
+    assert_eq!(taken(&mut queue), Some((1, What::Tombstone)));
+    queue.busy.clear();
+    assert_eq!(taken(&mut queue), Some((1, What::Refresh)));
+    queue.busy.clear();
+    assert_eq!((taken(&mut queue), queue.len()), (None, 0));
+}
+
+#[test]
+fn the_queue_has_an_end() {
+    let mut queue = Queue::default();
+    for id in 0..MOST_WAITING as u128 {
+        assert!(queue.add(work(id, What::Refresh)));
+    }
+    assert!(!queue.add(work(u128::MAX, What::Refresh)));
+    // One that waits already needs no room, and one that was left out may come again.
+    assert!(queue.add(work(0, What::Refresh)));
+    assert!(queue.take().is_some());
+    assert!(queue.add(work(u128::MAX, What::Refresh)));
+}
+
+#[test]
+fn what_is_only_away_is_tried_again() {
+    let refresh = work(1, What::Refresh);
+    let away = MetricsError::ClickHouse(ClickHouseError::Timeout("60 s".into()));
+    let refused = MetricsError::ClickHouse(ClickHouseError::BadQuery("no such column".into()));
+    let postgres = MetricsError::Postgres(sqlx::Error::PoolTimedOut);
+    let mut again = super::again(refresh, &away);
+    for _ in 0..100 {
+        again = again.and_then(|work| super::again(work, &away));
+    }
+    assert_eq!(again.map(|work| work.postgres_tries), Some(0));
+    assert!(super::again(refresh, &refused).is_none());
+    let tries = std::iter::successors(Some(refresh), |work| super::again(*work, &postgres));
+    assert_eq!(tries.count(), MOST_POSTGRES_TRIES as usize);
+}

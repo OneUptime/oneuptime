@@ -44,6 +44,16 @@ const TRACEROUTE_PROGRAM: &str = "traceroute";
 pub(crate) trait HostResolver: Send + Sync + std::fmt::Debug {
     /// Resolves `host` into socket addresses carrying `port`.
     async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>>;
+
+    /// [`Self::lookup`] in at most `timeout`: an error of the kind `TimedOut` after it.
+    async fn lookup_within(
+        &self,
+        timeout: Duration,
+        host: &str,
+        port: u16,
+    ) -> std::io::Result<Vec<SocketAddr>> {
+        tokio::time::timeout(timeout, self.lookup(host, port)).await?
+    }
 }
 
 /// The operating system resolver (`getaddrinfo`).
@@ -286,14 +296,14 @@ pub(crate) fn describe_probe_network_failure(
     ))
 }
 
-/// Connects to `host` (an IP literal, or a name resolved through `resolver`) on `port` by
-/// `deadline`, trying its addresses as Node's `net.connect` does.
-pub(crate) async fn connect_host(
+/// The addresses of `host` (an IP literal, or a name resolved through `resolver` by
+/// `deadline`), in the order Node's `net.connect` tries them, and when a lookup gave them.
+pub(crate) async fn addresses_of(
     resolver: &dyn HostResolver,
     host: &str,
     port: u16,
     deadline: tokio::time::Instant,
-) -> Result<HostConnection, HostConnectError> {
+) -> Result<(Vec<SocketAddr>, Option<Instant>), HostConnectError> {
     let clean_host = strip_ipv6_brackets(host);
     let (addrs, resolved_at) = match clean_host.parse::<IpAddr>() {
         Ok(ip) => (vec![SocketAddr::new(ip, port)], None),
@@ -309,6 +319,18 @@ pub(crate) async fn connect_host(
     if order.is_empty() {
         return Err(HostConnectError::NoAddresses);
     }
+    Ok((order, resolved_at))
+}
+
+/// Connects to `host` (an IP literal, or a name resolved through `resolver`) on `port` by
+/// `deadline`, trying its addresses as Node's `net.connect` does.
+pub(crate) async fn connect_host(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    deadline: tokio::time::Instant,
+) -> Result<HostConnection, HostConnectError> {
+    let (order, resolved_at) = addresses_of(resolver, host, port, deadline).await?;
     let first_attempt_at = Instant::now();
     match tokio::time::timeout_at(deadline, connect_in_order(&order, CONNECT_ATTEMPT_TIMEOUT)).await
     {
@@ -375,28 +397,9 @@ pub async fn check_port(
     .await
 }
 
-/// [`check_port`] with the cloud SMTP fallback flag (`treat_port_25_timeout_as_online`):
-/// when a probe cannot ping (cloud provider blocking ICMP & outbound SMTP), a port-25
-/// deadline counts as online (`PortMonitor.ts:381-545`).
-pub(crate) async fn check_port_with_options(
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    retries: u32,
-    treat_port_25_timeout_as_online: bool,
-) -> PortMonitorOutcome {
-    check_port_with_resolver(
-        &SystemResolver,
-        host,
-        port,
-        timeout,
-        retries,
-        treat_port_25_timeout_as_online,
-    )
-    .await
-}
-
-/// [`check_port_with_options`] resolving `host` through `resolver` (used to pin validated IPs).
+/// [`check_port`] resolving `host` through `resolver`, with the cloud SMTP fallback flag
+/// (`treat_port_25_timeout_as_online`): when a probe cannot ping (cloud provider blocking ICMP
+/// and outbound SMTP), a port-25 deadline counts as online (`PortMonitor.ts:381-545`).
 pub(crate) async fn check_port_with_resolver(
     resolver: &dyn HostResolver,
     host: &str,
@@ -947,34 +950,12 @@ impl NtpPacket {
     }
 }
 
-/// Checks the NTP server at `host:port` as the TS probe's `NtpMonitor.query` does: a server
-/// that does not answer is asked again a second later, `retries` times; one that still does
-/// not answer is reported with the number of attempts, unless `online_check` says this probe
-/// itself is offline (`canProbeMonitorPortMonitors`), when nothing is reported.
+/// Checks the NTP server at `host:port`, its name resolved through `resolver`, as the TS probe's
+/// `NtpMonitor.query` does: a server that does not answer is asked again a second later,
+/// `retries` times; one that still does not answer is reported with the number of attempts,
+/// unless `online_check` says this probe itself is offline (`canProbeMonitorPortMonitors`),
+/// when nothing is reported.
 pub(crate) async fn query_ntp(
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    retries: u32,
-    online_check: Option<&OnlineCheck>,
-) -> Option<NtpMonitorResponse> {
-    query_ntp_with(&SystemResolver, host, port, timeout, retries, online_check).await
-}
-
-/// [`query_ntp`] resolving `host` through `resolver`.
-pub(crate) async fn query_ntp_with_resolver(
-    resolver: &dyn HostResolver,
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    retries: u32,
-    online_check: Option<&OnlineCheck>,
-) -> Option<NtpMonitorResponse> {
-    query_ntp_with(resolver, host, port, timeout, retries, online_check).await
-}
-
-/// [`query_ntp`] resolving `host` through `resolver`.
-async fn query_ntp_with(
     resolver: &dyn HostResolver,
     host: &str,
     port: u16,
@@ -1509,15 +1490,16 @@ impl NetworkPathMonitor {
         }
     }
 
-    /// Runs a DNS lookup and optional traceroute diagnostic for `destination`.
-    pub async fn diagnose(
+    /// Looks `destination` up through `resolver` and, if asked, runs a traceroute to its address.
+    pub(crate) async fn diagnose(
         &self,
+        resolver: &dyn HostResolver,
         destination: &str,
         run_traceroute: bool,
         timeout: Duration,
     ) -> NetworkPathTrace {
         self.diagnose_with(
-            &SystemResolver,
+            resolver,
             &self.traceroute_program,
             destination,
             run_traceroute,
@@ -1526,7 +1508,7 @@ impl NetworkPathMonitor {
         .await
     }
 
-    /// [`Self::diagnose`] resolving through `resolver` and running `traceroute` as traceroute.
+    /// [`Self::diagnose`] running `traceroute` as traceroute.
     async fn diagnose_with(
         &self,
         resolver: &dyn HostResolver,
@@ -1788,7 +1770,7 @@ mod tests {
         let paths = NetworkPathMonitor::new(1);
         let _running = paths.concurrency_sem.try_acquire()?;
         let trace = paths
-            .diagnose("127.0.0.1", true, Duration::from_secs(1))
+            .diagnose(&SystemResolver, "127.0.0.1", true, Duration::from_secs(1))
             .await;
         let failure = trace.trace_route.and_then(|route| route.failure_message);
         assert!(
@@ -2306,9 +2288,16 @@ mod tests {
         let port = socket.local_addr()?.port();
         let server = tokio::spawn(serve_ntp(socket, valid_reply));
 
-        let ntp_res = query_ntp("127.0.0.1", port, Duration::from_secs(5), 3, None)
-            .await
-            .ok_or("no result")?;
+        let ntp_res = query_ntp(
+            &SystemResolver,
+            "127.0.0.1",
+            port,
+            Duration::from_secs(5),
+            3,
+            None,
+        )
+        .await
+        .ok_or("no result")?;
 
         joined(server).await??;
         assert!(ntp_res.is_online, "{}", ntp_res.failure_cause);
@@ -2387,6 +2376,7 @@ mod tests {
         let started = Instant::now();
 
         let ntp_res = query_ntp(
+            &SystemResolver,
             "127.0.0.1",
             addr.port(),
             Duration::from_millis(100),
@@ -2430,6 +2420,7 @@ mod tests {
         let offline = OnlineCheck::asking(Vec::new())
             .connecting(vec![("127.0.0.1".to_string(), closed.port())]);
         let ntp_res = query_ntp(
+            &SystemResolver,
             "127.0.0.1",
             addr.port(),
             Duration::from_millis(50),
@@ -2444,6 +2435,7 @@ mod tests {
         let online = OnlineCheck::asking(Vec::new())
             .connecting(vec![("127.0.0.1".to_string(), open.local_addr()?.port())]);
         let ntp_res = query_ntp(
+            &SystemResolver,
             "127.0.0.1",
             addr.port(),
             Duration::from_millis(50),
@@ -2770,7 +2762,7 @@ mod tests {
     async fn diagnose_uses_ip_literals_without_dns_or_traceroute() -> TestResult {
         // Zero concurrency is clamped to one permit.
         let trace = NetworkPathMonitor::new(0)
-            .diagnose("127.0.0.1", false, Duration::from_secs(1))
+            .diagnose(&SystemResolver, "127.0.0.1", false, Duration::from_secs(1))
             .await;
         let dns = trace.dns_lookup.ok_or("missing DNS lookup")?;
         assert!(dns.is_success);

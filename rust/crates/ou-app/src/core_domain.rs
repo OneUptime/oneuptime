@@ -110,7 +110,7 @@ pub fn state_with_providers<C>(
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    let state = Arc::new(core_state(CoreStateInputs {
+    Arc::new(core_state(CoreStateInputs {
         app,
         env,
         datastores,
@@ -122,10 +122,7 @@ where
         ai_service,
         events,
         token_signing_key,
-    }));
-    // OneUptime AI reads a cloud account live through the clouds this state reaches.
-    crate::cloud_live_reads::install(&state, datastores.postgres.clone());
-    state
+    }))
 }
 
 struct CoreStateInputs<'a, C> {
@@ -180,6 +177,7 @@ where
         env,
     );
     core.records = Some(database.service());
+    core.monitor_locks = datastores.lock_while_away_too();
     core.custom_domains = token_signing_key.map(|key| {
         CertificateParts {
             env,

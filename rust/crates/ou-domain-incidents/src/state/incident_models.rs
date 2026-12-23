@@ -479,6 +479,10 @@ pub enum PublicNoteApprovalStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicNoteApprovalPolicyStep {
+    /// Step UUID, by which an approval names the step it was given for wherever the step is
+    /// moved to; none in a store that tells steps apart by their order alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Step order (1-based).
     pub order: u32,
     /// Step display name.
@@ -505,7 +509,10 @@ pub struct PublicNoteApprovalPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicNoteApprovalStepRecord {
-    /// Step order (1-based).
+    /// Step UUID; none in a store that tells steps apart by their order alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<String>,
+    /// Step order (1-based) as the steps are now; 0 for a step that was taken out since.
     pub order: u32,
     /// Decision (`"Approved"`, `"Rejected"`, or `"Pending"`).
     pub status: String,
@@ -515,6 +522,16 @@ pub struct PublicNoteApprovalStepRecord {
     pub text: Option<String>,
     /// Decision timestamp.
     pub decided_at: Option<DateTime<Utc>>,
+}
+
+impl PublicNoteApprovalStepRecord {
+    /// Whether the decision was made for `step`, wherever the step is among the steps now.
+    pub(crate) fn is_for(&self, step: &PublicNoteApprovalPolicyStep) -> bool {
+        match (&self.step_id, &step.id) {
+            (Some(decided), Some(id)) => decided.eq_ignore_ascii_case(id),
+            _ => self.order == step.order,
+        }
+    }
 }
 
 /// Stored approval request for a public note.
@@ -540,15 +557,6 @@ pub struct PublicNoteApprovalRequestRecord {
     /// person sent it (an API key).
     #[serde(default)]
     pub submitted_by_user_id: Option<String>,
-}
-
-/// Write source tag (mirrors `WriteSource.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WriteSource {
-    /// Normal user/API write.
-    Api,
-    /// Postmortem collaborative editor write-back (suppresses per-write feed spam).
-    PostmortemEditor,
 }
 
 /// Feed item written for an incident/alert/episode.

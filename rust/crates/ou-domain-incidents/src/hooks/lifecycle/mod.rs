@@ -36,7 +36,7 @@ pub(super) use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceReco
 pub(super) use ou_db_pg::PgService;
 pub(super) use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 pub(super) use ou_model_hooks::entry_words::{
     alert_link_changed, declared_from_alerts, incident_link_changed, linked_mention, with_number,

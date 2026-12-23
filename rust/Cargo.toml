@@ -257,6 +257,15 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = 0
 
+# scrypt hashes every password. Unoptimized, one hash takes over a second, and a test that signs
+# somebody in makes several: those of `ou-auth` took five seconds each on a CI runner. Optimized,
+# a hash takes a twentieth of a second. The release build is optimized as a whole.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

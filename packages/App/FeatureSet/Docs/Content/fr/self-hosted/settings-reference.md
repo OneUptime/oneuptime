@@ -364,7 +364,7 @@ Sur Kubernetes, un paramètre défini différemment pour différentes parties de
 | `REDIS_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
 | `REDIS_TLS_SENTINEL_MODE` |  | text |  |  | npm start / helm upgrade |
 | `REDIS_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_COMMAND_TIMEOUT_MS` | How long a command to Valkey may take. Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `VALKEY_COMMAND_TIMEOUT_MS` | How long a command to Valkey may take while Valkey is connected; 0, no limit. OneUptime does not wait for a Valkey it has no connection to. | a whole number of milliseconds, 0 or more | `5000` |  | npm start / helm upgrade |
 | `VALKEY_CONNECT_TIMEOUT_MS` | How long a connection to Valkey may take to open. | a whole number of milliseconds, 1 or more | `10000` |  | npm start / helm upgrade |
 | `VALKEY_SENTINELS` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_NAME` |  | text |  |  | npm start / helm upgrade |

@@ -1484,6 +1484,7 @@ async fn a4_t8_09_scrub_data_security_finding_enforces_scrub_impact_guard() -> T
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
 
     let scrub = ask_ai_action("scrub_data_security_finding")
@@ -2324,6 +2325,7 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
         plan_limits: PlanLimits::default(),
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
 
     // Part A: In AutoRun, proposing `update_workflow` WITHOUT reading `wf_id` first MUST pause!

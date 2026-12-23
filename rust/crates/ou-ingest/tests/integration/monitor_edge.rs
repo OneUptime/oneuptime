@@ -13,6 +13,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::interfaces::KeysInterface;
+use fred::types::Builder;
 use http_body_util::BodyExt;
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
@@ -1339,5 +1340,61 @@ async fn incoming_request_endpoint_coalesces_in_valkey_and_advances_received_at(
         keys_to_del.push(rk);
     }
     let _: i64 = valkey.client().del(keys_to_del).await?;
+    Ok(())
+}
+
+/// A request is not turned away for a Valkey that is away: no sender but a few sends it again.
+/// The queue is PostgreSQL's, so the request waits there, on its own and with its content.
+#[tokio::test]
+async fn a_request_that_comes_while_valkey_is_away_is_queued_on_its_own() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let (secret, secrets) = key_secrets();
+    let project = seed_project(&pool, false).await?;
+    let (_, key) = seed_monitor(
+        &pool,
+        &secret,
+        project,
+        "Incoming Request",
+        "incomingRequestSecretKey",
+    )
+    .await?;
+
+    let not_connected = Builder::default_centralized().build()?;
+    let mut state = MonitorIngestState::on_postgres(
+        pool.clone(),
+        secrets,
+        None::<Arc<LocalCacheBackend>>,
+        &signing_key(),
+        ClientIpResolver::default(),
+    )
+    .with_pending_store(
+        IncomingRequestPendingStore::valkey(not_connected.clone(), PendingRequestLimits::default()),
+        true,
+        PendingRequestLimits::default(),
+    )
+    .with_received_at_store(IncomingRequestReceivedAtStore::valkey(not_connected));
+    state.clock = node_now;
+    let app = monitor_ingest::router(state);
+
+    for body in [r#"{"seq":1}"#, r#"{"seq":2}"#] {
+        let (status, _, answer) = send(&app, post(&key, "198.51.100.42", &[], body)?).await?;
+        assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    }
+    let queued: Vec<(Value,)> = sqlx::query_as(
+        r#"SELECT "payload" FROM "ou_jobs" WHERE "queue" = 'MonitorIngest' AND "status" = 'queued' ORDER BY "id" ASC"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let queued: Vec<(&Value, &Value)> = queued
+        .iter()
+        .map(|(job,)| (&job["jobName"], &job["data"]["requestBody"]["seq"]))
+        .collect();
+    let own_job = json!(jobs::INCOMING_REQUEST_INGEST);
+    assert_eq!(queued, [(&own_job, &json!(1)), (&own_job, &json!(2))]);
     Ok(())
 }

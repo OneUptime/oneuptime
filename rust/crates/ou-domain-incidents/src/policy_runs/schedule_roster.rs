@@ -9,12 +9,14 @@ use crate::policy_runs::schedule_handoff::{
     single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
 };
 use crate::policy_runs::shift_reminders::{propagate_shift_config_change, ShiftReminderDeps};
+use crate::public_note_approvals::PublicNoteAsks;
 use crate::schedule_math::{
     is_turn_pausing, is_turn_resuming, roster_turn_key, ScheduleResolution, UserOverrideRecord,
 };
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::{
     groups_following_schedules, request_sync_for_schedules, SyncCache, WorkspaceUserGroupSync,
 };
@@ -425,12 +427,17 @@ pub async fn run_refresh_handoff_time(
 /// (`ScheduleLayersSave`): the database, how people are told through their notification
 /// settings, and the locks that keep two refreshes of one schedule apart. The server gives
 /// it to the API; without it a save is held for `TellLayerChanges`.
+///
+/// With it goes what asks the people who approve public notes
+/// ([`public_note_asks`](Self::public_note_asks)): it tells them through the same settings and
+/// channels, from the same hooks.
 pub struct ScheduleChangeTeller {
     pool: PgPool,
     notifications: UserNotificationService,
     locks: Semaphore,
     channels: PolicyChannels,
     user_groups: Option<Arc<WorkspaceUserGroupSync>>,
+    public_notes: PublicNoteAsks,
 }
 
 impl std::fmt::Debug for ScheduleChangeTeller {
@@ -450,13 +457,30 @@ impl ScheduleChangeTeller {
         locks: Semaphore,
         channels: PolicyChannels,
     ) -> Self {
+        let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&channels.service));
+        let public_notes =
+            PublicNoteAsks::new(pool.clone(), notifications.clone(), &channels, posts);
         Self {
             pool,
             notifications,
             locks,
             channels,
             user_groups: None,
+            public_notes,
         }
+    }
+
+    /// The same, replacing the messages that asked people to approve a public note through
+    /// `posts`.
+    #[must_use]
+    pub fn with_bot_posts(mut self, posts: WorkspaceBotPosts) -> Self {
+        self.public_notes = PublicNoteAsks::new(
+            self.pool.clone(),
+            self.notifications.clone(),
+            &self.channels,
+            posts,
+        );
+        self
     }
 
     /// The same, putting whoever comes on call in the Slack user groups and Microsoft Teams
@@ -492,6 +516,11 @@ impl ScheduleChangeTeller {
             user_groups: self.user_groups.as_ref(),
         };
         tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
+    }
+
+    /// What asks the people who approve public notes.
+    pub fn public_note_asks(&self) -> &PublicNoteAsks {
+        &self.public_notes
     }
 
     /// The policies' feeds and channels it tells.

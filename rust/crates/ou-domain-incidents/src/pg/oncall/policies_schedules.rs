@@ -1194,6 +1194,56 @@ async fn replace_owner_teams(
     Ok(())
 }
 
+/// The schedules with a layer that is off on one of these holiday calendars
+/// (`getScheduleIdsOffOnHolidayCalendars`).
+pub(crate) async fn get_schedule_ids_off_on_holiday_calendars<'e, E>(
+    executor: E,
+    calendar_ids: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    if calendar_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT "onCallDutyPolicyScheduleId"
+           FROM "OnCallDutyPolicyScheduleLayer"
+           WHERE "holidayCalendarId" = ANY($1) AND "deletedAt" IS NULL"#,
+    )
+    .bind(calendar_ids)
+    .fetch_all(executor)
+    .await
+}
+
+/// Has the next roster run work out who is on call on these schedules, and tell them; their
+/// shifts' version moves on, so calendar feeds and reminders read them again. Returns how
+/// many schedules it marked.
+pub(crate) async fn mark_schedules_for_roster_refresh<'e, E>(
+    executor: E,
+    schedule_ids: &[Uuid],
+) -> Result<u64, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    if schedule_ids.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "rosterRefreshDueAt" = now(),
+               "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
+               "version" = "version" + 1,
+               "updatedAt" = now()
+           WHERE "deletedAt" IS NULL
+             AND "_id" = ANY($1)"#,
+    )
+    .bind(schedule_ids)
+    .execute(executor)
+    .await?;
+    Ok(res.rows_affected())
+}
+
 /// Tells the schedules that are off on `calendar_ids`' holidays that their holidays changed,
 /// as Node's `HolidayService.tellCalendarsChanged` does: the schedules of the layers on those
 /// calendars (`getScheduleIdsOffOnHolidayCalendars`; a schedule has no calendar of its own)

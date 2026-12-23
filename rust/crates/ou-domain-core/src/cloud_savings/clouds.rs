@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_notifications::aws_sts::AwsStsClient;
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -324,13 +325,17 @@ impl Clouds {
     /// Waits before a call's next try.
     pub(crate) async fn pause(&self, attempt: u32) {
         let factor = 2u32.saturating_pow(attempt.saturating_sub(1));
-        tokio::time::sleep(self.retry_base.saturating_mul(factor)).await;
+        tokio::time::sleep(self.retry_base.saturating_mul(factor))
+            .outside()
+            .await;
     }
 
     /// Waits as long as a cloud's limits ask: in full against the real clouds, and a hundredth
     /// of it against a test's fake cloud, whose tries come a hundred times as quickly.
     pub(crate) async fn wait_as_asked(&self, wait: Duration) {
-        tokio::time::sleep(wait.mul_f64(self.retry_base.as_secs_f64())).await;
+        tokio::time::sleep(wait.mul_f64(self.retry_base.as_secs_f64()))
+            .outside()
+            .await;
     }
 
     /// Waits before the next of a call's three tries as long as the cloud asked (`asked`, its
@@ -338,7 +343,11 @@ impl Clouds {
     /// the first - or else the try's own wait (Node's `withCloudRetries`).
     pub(crate) async fn pause_as_asked(&self, attempt: u32, asked: Option<Duration>) {
         match asked.filter(|wait| !wait.is_zero()) {
-            Some(wait) => tokio::time::sleep(wait.min(self.retry_base.saturating_mul(4))).await,
+            Some(wait) => {
+                tokio::time::sleep(wait.min(self.retry_base.saturating_mul(4)))
+                    .outside()
+                    .await
+            }
             None => self.pause(attempt).await,
         }
     }

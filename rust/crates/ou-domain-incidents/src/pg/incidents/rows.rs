@@ -173,22 +173,26 @@ pub(super) struct NoteApprovalRow {
     pub(super) approval: Option<Value>,
 }
 
-/// One step's approval of a note in a round (`PublicNoteApprovalGiven`).
+/// One step's approval of a note in a round (`PublicNoteApprovalGiven`). One given in chat was
+/// written with its time as `approvedAt`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ApprovalGiven {
     pub(super) step_id: String,
     pub(super) user_id: String,
+    #[serde(alias = "approvedAt")]
     pub(super) at: DateTime<Utc>,
     pub(super) comment: Option<String>,
 }
 
-/// A round's rejection (`PublicNoteApprovalRejection`).
+/// A round's rejection (`PublicNoteApprovalRejection`). One made in chat was written as
+/// `rejected`, with its time as `rejectedAt`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ApprovalRejection {
     pub(super) step_id: Option<String>,
     pub(super) user_id: String,
+    #[serde(alias = "rejectedAt")]
     pub(super) at: DateTime<Utc>,
     pub(super) reason: String,
 }
@@ -199,6 +203,7 @@ pub(super) struct ApprovalRejection {
 pub(super) struct ApprovalRound {
     pub(super) submitted_by_user_id: Option<String>,
     pub(super) approvals: Vec<ApprovalGiven>,
+    #[serde(alias = "rejected")]
     pub(super) rejection: Option<ApprovalRejection>,
 }
 
@@ -715,8 +720,10 @@ pub(super) const ACTION_ITEMS: &str = r#"SELECT jsonb_build_object('id', a."_id"
     FROM "IncidentPostmortemActionItem" a"#;
 
 /// A note's approval as this crate reads it, from the round Node keeps: the approvals and
-/// rejection of the round, each at its step's place; the step it waits on next, the one
-/// after the last approved (the first when none is), or the rejected one.
+/// rejection of the round, each at the place its step has now; the step it waits for, the first
+/// one in the steps' order now that has not approved it in the round (the last, asked again,
+/// when every one has: `PublicNoteApproval.getPosition`); or the step that rejected it, or the
+/// last one that approved a note that is approved.
 pub(super) fn request_of(
     row: NoteApprovalRow,
     note_kind: NoteKind,
@@ -733,6 +740,7 @@ pub(super) fn request_of(
         .approvals
         .iter()
         .map(|given| PublicNoteApprovalStepRecord {
+            step_id: Some(given.step_id.to_lowercase()),
             order: order_of(&given.step_id),
             status: "Approved".to_string(),
             decided_by_user_id: Some(given.user_id.to_lowercase()),
@@ -745,21 +753,25 @@ pub(super) fn request_of(
         "Rejected" => PublicNoteApprovalStatus::Rejected,
         _ => PublicNoteApprovalStatus::PendingApproval,
     };
-    let last_approved = step_records.iter().map(|record| record.order).max();
-    let mut current_step_order = match last_approved {
-        Some(last) => steps
+    let is_approved_by = |step: &&ApprovalStepRow| {
+        round
+            .approvals
             .iter()
-            .map(|step| step.order)
-            .find(|order| *order > last)
-            .unwrap_or(last),
-        None => steps.first().map_or(0, |step| step.order),
+            .any(|given| given.step_id.eq_ignore_ascii_case(&step.id))
     };
+    let mut current_step_order = match status {
+        PublicNoteApprovalStatus::Approved => steps.iter().rfind(is_approved_by),
+        _ => steps.iter().find(|step| !is_approved_by(step)),
+    }
+    .or(steps.last())
+    .map_or(0, |step| step.order);
     if let Some(rejection) = round.rejection {
         current_step_order = rejection
             .step_id
             .as_deref()
             .map_or(current_step_order, order_of);
         step_records.push(PublicNoteApprovalStepRecord {
+            step_id: rejection.step_id.map(|id| id.to_lowercase()),
             order: current_step_order,
             status: "Rejected".to_string(),
             decided_by_user_id: Some(rejection.user_id.to_lowercase()),
@@ -798,15 +810,26 @@ pub(super) fn round_of(req: &PublicNoteApprovalRequestRecord, steps: &[ApprovalS
         (_, Some(at)) => &records[at + 1..],
         (_, None) => records,
     };
-    let step_of = |order: u32| steps.iter().find(|step| step.order == order);
+    // A decision keeps the step it names, also one that was taken out since.
+    let step_of = |record: &PublicNoteApprovalStepRecord| {
+        steps.iter().find(|step| match &record.step_id {
+            Some(id) => step.id.eq_ignore_ascii_case(id),
+            None => step.order == record.order,
+        })
+    };
+    let step_id_of = |record: &PublicNoteApprovalStepRecord| {
+        record
+            .step_id
+            .clone()
+            .or_else(|| step_of(record).map(|step| step.id.clone()))
+    };
     let approvals: Vec<Value> = round
         .iter()
         .filter(|record| record.status == "Approved")
         .map(|record| {
-            let step = step_of(record.order);
             json!({
-                "stepId": step.map(|s| s.id.clone()).unwrap_or_default(),
-                "stepName": step.and_then(|s| s.name.clone()),
+                "stepId": step_id_of(record).unwrap_or_default(),
+                "stepName": step_of(record).and_then(|s| s.name.clone()),
                 "userId": record.decided_by_user_id.clone().unwrap_or_default(),
                 "at": record.decided_at.unwrap_or_else(Utc::now).to_rfc3339(),
                 "comment": record.text,
@@ -817,10 +840,9 @@ pub(super) fn round_of(req: &PublicNoteApprovalRequestRecord, steps: &[ApprovalS
         .iter()
         .filter(|record| record.status == "Rejected")
         .map(|record| {
-            let step = step_of(record.order);
             json!({
-                "stepId": step.map(|s| s.id.clone()),
-                "stepName": step.and_then(|s| s.name.clone()),
+                "stepId": step_id_of(record),
+                "stepName": step_of(record).and_then(|s| s.name.clone()),
                 "userId": record.decided_by_user_id.clone().unwrap_or_default(),
                 "at": record.decided_at.unwrap_or_else(Utc::now).to_rfc3339(),
                 "reason": record.text.clone().unwrap_or_default(),

@@ -3,6 +3,8 @@
 //! fallback, delivery event webhook verifiers and BroadcastEmail (batches of 100).
 //! Emails are rendered from Node's own templates (`email_templates`).
 
+use ou_runtime::job_places::WaitsOutside;
+
 pub(super) use crate::credentials_checks::{read_smtp_failure, run, CredentialsCheckOutcome};
 pub(super) use crate::email_providers::mail_error_words;
 pub(super) use async_trait::async_trait;
@@ -772,6 +774,7 @@ impl HttpMailApi {
                 .headers(headers.clone())
                 .body(body.clone())
                 .send()
+                .outside()
                 .await;
             let (asked_secs, answer_headers) = match answer {
                 Ok(resp) => {

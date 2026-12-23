@@ -150,6 +150,8 @@ pub struct ActionDeps {
     pub run_feed: OnCallRunFeedRelay,
     /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
     pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
+    /// Active Enterprise Edition features (gates SCIM Push Groups locks).
+    pub enterprise_features: Option<Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>>,
 }
 
 impl std::fmt::Debug for ActionDeps {
@@ -412,6 +414,7 @@ impl Turn {
             is_outside_chat: false,
             run_feed: deps.run_feed.clone(),
             code_tasks: deps.code_tasks.clone(),
+            enterprise_features: deps.enterprise_features.clone(),
         })
     }
 }

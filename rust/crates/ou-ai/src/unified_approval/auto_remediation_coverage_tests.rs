@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::testing::RecordedChannels;
@@ -11,7 +12,18 @@ use serde_json::{json, Map};
 use uuid::Uuid;
 
 use super::*;
+use crate::code_webhooks::ProductNameSource;
 use crate::unified_approval::UnifiedApprovalDecisionRequest;
+
+#[derive(Debug)]
+struct CustomBrandName;
+
+#[async_trait]
+impl ProductNameSource for CustomBrandName {
+    async fn product_name(&self) -> Option<String> {
+        Some("Acme Enterprise".to_string())
+    }
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -360,7 +372,8 @@ async fn auto_remediation_approvals_live_pg_list_find_dismiss_approve_and_produc
         .with_workspace_messaging(
             Arc::new(RecordedChannels::default()),
             Some("https://oneuptime.test".to_string()),
-        );
+        )
+        .with_product_name(Arc::new(CustomBrandName));
     assert_eq!(source.engine(), UnifiedApprovalEngine::AutoRemediation);
 
     let now = Utc::now();

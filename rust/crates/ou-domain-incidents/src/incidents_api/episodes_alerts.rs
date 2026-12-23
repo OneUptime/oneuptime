@@ -1158,6 +1158,24 @@ impl PublicNoteRoute {
     }
 }
 
+/// The note `note_id` was decided on, sent again or its edit dropped: whoever it waits for now is
+/// asked to approve it, and the chat messages that asked about it say what became of it. Nobody
+/// waits for either.
+fn follow_up_public_note(state: &IncidentsDomainState, note_kind: NoteKind, note_id: &str) {
+    let kind = match note_kind {
+        NoteKind::IncidentPublicNote => PublicNoteKind::Incident,
+        NoteKind::IncidentEpisodePublicNote => PublicNoteKind::IncidentEpisode,
+        NoteKind::ScheduledMaintenancePublicNote => PublicNoteKind::ScheduledMaintenance,
+        NoteKind::IncidentInternalNote | NoteKind::AlertInternalNote => return,
+    };
+    if let (Some(teller), Ok(note_id)) = (state.schedule_change_teller(), Uuid::try_parse(note_id))
+    {
+        teller
+            .public_note_asks()
+            .after_notes_written(kind, &[note_id]);
+    }
+}
+
 /// `POST <note path>/:noteId/approve` and `/reject`: the caller is a signed-in member of the
 /// project before the note ID and the comment (reason) are read.
 pub(super) async fn handle_public_note_decide(
@@ -1195,6 +1213,7 @@ pub(super) async fn handle_public_note_decide(
         .approval_engine
         .decide(notes.note_kind, &note_id, approve, &text, &props, &teams)
         .await?;
+    follow_up_public_note(&state, notes.note_kind, &note_id);
     Ok(json_no_cache(&outcome))
 }
 
@@ -1230,6 +1249,7 @@ pub(super) async fn handle_public_note_edit_action(
             .resubmit(notes.note_kind, &note_id, &props, &teams)
             .await?
     };
+    follow_up_public_note(&state, notes.note_kind, &note_id);
     Ok(json_no_cache(&outcome))
 }
 

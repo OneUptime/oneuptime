@@ -14,8 +14,6 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceType};
 use ou_db_pg::{DbError, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::DashboardUrl;
 use ou_notifications::remediation_approval::{
     RemediationApprovalDialog, RemediationApprovalPresses, RemediationPress,
     RemediationPressOutcome, BUTTON_APPROVE, BUTTON_APPROVE_AND_RUN, BUTTON_CANCEL, DIALOG_TITLE,
@@ -28,7 +26,8 @@ use uuid::Uuid;
 
 use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_approval_step, determine_approvals_needed,
-    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, PLAN_CHANGED_MESSAGE,
+    is_valid_plan_fingerprint, post_remediation_feed_with_feeds, record_feeds_for_remediation,
+    PLAN_CHANGED_MESSAGE,
 };
 
 use super::approval::{Approver, Decision, Person};
@@ -84,6 +83,29 @@ impl AiRemediationApprovalPresses {
                 .map(|n| n.trim().to_owned())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| DEFAULT_PRODUCT_NAME.to_owned()),
+        }
+    }
+
+    /// Why a press on a message about a fix did nothing: the fix no longer runs what the message
+    /// showed, so what the person read is not what they would approve (`getFixChangedSinceMessage`).
+    fn changed_since_message(&self) -> String {
+        format!(
+            "This fix changed after the message you pressed was posted, so nothing was done. Open it in {} to see what it runs now.",
+            self.product_name
+        )
+    }
+
+    /// What somebody is told who may not decide about a fix, or of whom that could not be checked.
+    fn refusal_message(&self, error: DbError) -> String {
+        match error {
+            DbError::NotAuthorized(msg)
+            | DbError::Forbidden(msg)
+            | DbError::BadData(msg)
+            | DbError::NotFound(msg) => msg,
+            _ => format!(
+                "{} could not check what you may do in this project. Please try again in a minute.",
+                self.product_name
+            ),
         }
     }
 
@@ -455,16 +477,6 @@ fn capitalize_first(text: &str) -> String {
     }
 }
 
-fn db_refusal_message(error: DbError) -> String {
-    match error {
-        DbError::NotAuthorized(msg)
-        | DbError::Forbidden(msg)
-        | DbError::BadData(msg)
-        | DbError::NotFound(msg) => msg,
-        _ => "OneUptime could not check what you may do in this project. Please try again in a minute.".to_owned(),
-    }
-}
-
 #[async_trait]
 impl RemediationApprovalPresses for AiRemediationApprovalPresses {
     async fn press(&self, press: RemediationPress<'_>) -> RemediationPressOutcome {
@@ -500,7 +512,7 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
             )
             .await
         {
-            return plain_answer(db_refusal_message(err));
+            return plain_answer(self.refusal_message(err));
         }
         if decision == Decision::Approve {
             if let Some(plan) = loaded.fix.command_plan.as_ref() {
@@ -508,7 +520,7 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                     .assert_may_change_what(press.member.project_id, plan)
                     .await
                 {
-                    return plain_answer(db_refusal_message(err));
+                    return plain_answer(self.refusal_message(err));
                 }
             }
         }
@@ -626,6 +638,9 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                                 return plain_answer(changed);
                             }
                         }
+                        if msg == PLAN_CHANGED_MESSAGE {
+                            return plain_answer(self.changed_since_message());
+                        }
                         plain_answer(msg)
                     }
                 }
@@ -634,7 +649,7 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                 let current_fp = fix_fingerprint(&loaded.fix);
                 if !is_valid_plan_fingerprint(&value.fingerprint) || value.fingerprint != current_fp
                 {
-                    return plain_answer(PLAN_CHANGED_MESSAGE.to_owned());
+                    return plain_answer(self.changed_since_message());
                 }
                 let now = Utc::now();
                 let res = sqlx::query(
@@ -664,8 +679,10 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                             WorkspaceType::Mattermost => " from Mattermost",
                             WorkspaceType::Matrix => " from Matrix",
                         };
-                        let feeds =
-                            RecordFeeds::new(DashboardUrl::default(), Arc::clone(&self.messaging));
+                        let feeds = record_feeds_for_remediation(
+                            self.dashboard_url.as_deref(),
+                            Some(&self.messaging),
+                        );
                         let _ = post_remediation_feed_with_feeds(
                             &self.pool,
                             &feeds,

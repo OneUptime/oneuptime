@@ -1,9 +1,14 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry,
+    PgService, PgServiceConfig, SqlxPgExecutor, WriteSource,
+};
 use ou_workflow::builder::Argument;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -17,6 +22,23 @@ use crate::setup_actions::plan_limits::PlanLimits;
 use crate::setup_actions::{SetupAction, SetupActionContext};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// What the hooks of Workflow are told of whose change each write is, which its version history
+/// keeps.
+#[derive(Debug, Default)]
+struct WhoseChange(Mutex<Vec<Option<WriteSource>>>);
+
+#[async_trait]
+impl ModelHooks for WhoseChange {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        self.0.lock().push(create_by.props.write_source);
+        Ok(OnCreate::new(create_by))
+    }
+}
 
 fn obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
@@ -181,12 +203,18 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
     let mut props = InteractionProps::root();
     props.tenant_id = Some(project_id.to_string());
     props.user_id = Some(user_id.to_string());
+    let whose_change = Arc::new(WhoseChange::default());
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Workflow", whose_change.clone())?;
     let ctx = SetupActionContext {
         project_id,
         props,
         service: Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
         )),
         pool: pool.clone(),
         language: None,
@@ -198,6 +226,7 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
+        enterprise_features: None,
     };
 
     // Exercise describe_custom_fields through find_workflow_components on incident-create-one
@@ -239,6 +268,8 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
     assert_eq!(executed.row_count, 1);
     assert!(executed.text_for_llm.contains("The Builder says"));
     assert!(executed.card.is_some());
+    // The person's workflow, made by Ask AI: its history says so.
+    assert_eq!(*whose_change.0.lock(), [Some(WriteSource::AskAi)]);
 
     // Cleanup
     sqlx::query(r#"DELETE FROM "Workflow" WHERE "projectId" = $1"#)

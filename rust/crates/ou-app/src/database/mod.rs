@@ -25,9 +25,10 @@
 
 mod analytics_sink;
 mod hooks;
+mod metrics_behind;
 
-pub use analytics_sink::LiveMeasurementAndAnalyticsSink;
 pub use hooks::*;
+pub use metrics_behind::MetricsBehind;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -47,7 +48,7 @@ use ou_billing::{
     SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockWhileAwayToo};
 use ou_code_host::hosts::http::GuardedTransport;
 use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_config::EnvSource;
@@ -60,13 +61,17 @@ use ou_db_pg::{
     ReadReplicaRouter, RealtimeEventEmitter, RehashOnUse, SqlxPgExecutor, WorkflowTriggerEmitter,
     WorkspaceMessagingRelay,
 };
-use ou_domain_core::hooks::ProjectBillingConfig;
+use ou_domain_core::hooks::{
+    CoreHookDeps, ProjectBillingConfig, PublicNoteApproverReconcilerRelay,
+};
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRelay};
-use ou_domain_incidents::hooks::{FormFollowUpStateChangeRelay, MeasurementAndAnalyticsSink};
+use ou_domain_incidents::hooks::{
+    FormFollowUpStateChangeRelay, PostmortemExternalNoteChangeCallback,
+};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -82,14 +87,15 @@ use ou_domain_platform::data_security::linked_fixes::{
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
-    DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, StatusPageSubscriberMessagesRelay,
+    DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, ScheduleRosterRefresherRelay,
+    StatusPageSubscriberMessagesRelay,
 };
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{
-    create_ydoc_from_state, ydoc_to_markdown, PgPostmortemDocumentStore, RealtimeBus,
-    RealtimeModelEventEmitter,
+    create_ydoc_from_state, publish_external_postmortem_change, ydoc_to_markdown,
+    PgPostmortemDocumentStore, RealtimeBus, RealtimeModelEventEmitter,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver};
 use ou_telemetry::{CacheClock, PgBillingProjectAdmission, SystemClock};
@@ -103,6 +109,7 @@ use uuid::Uuid;
 
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
+use crate::features::WiredParts;
 use crate::keys;
 use crate::licensing::{AppEditionWriteGate, EnterpriseLicensing, LicensingRelay};
 
@@ -448,6 +455,12 @@ pub(super) struct HookRelays {
     pub(super) project_llm: ProjectLlmRelay,
     /// What tells a change of who is on call at once.
     pub(super) schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What works out who is on call again in a schedule whose layers changed, or somebody of
+    /// which left the project, and tells whoever that puts on call.
+    pub(super) schedule_rosters: ScheduleRosterRefresherRelay,
+    /// What asks the approvers of the public notes waiting for approval again, once who belongs
+    /// to a project's teams changes.
+    pub(super) public_note_approvers: PublicNoteApproverReconcilerRelay,
     /// What moves a run on from a level whose every page was reported undelivered.
     pub(super) undelivered_levels: UndeliveredLevelsRelay,
     /// The work on incidents' call transcripts, which takes back what was posted of a deleted
@@ -472,24 +485,26 @@ pub(super) struct HookRelays {
     pub(super) oneuptime_hosts: (String, String),
     /// Public & team message rate limits for `TeamMember` invitations.
     pub(super) message_limits: Option<Arc<MessageLimits>>,
-    /// Live measurement recomputation & ClickHouse analytics metric sink (`A4-T2-04`).
-    pub(super) analytics_sink: Option<Arc<dyn MeasurementAndAnalyticsSink>>,
+    /// Writes the measurements and the metrics of incidents, alerts and scheduled maintenance
+    /// (`A4-T2-04`), behind the requests that change them.
+    pub(super) metrics_behind: Option<MetricsBehind>,
     /// Relay notifying public form followers when an incident, alert, or scheduled maintenance
     /// moves to a new current state (`A4-T3-02`).
     pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
+    /// The locks a monitor's status is changed under: a result's status change takes them too.
+    pub(super) status_locks: Option<Arc<LockWhileAwayToo>>,
+    /// The bus an open postmortem hears on of a note written outside its editor.
+    pub(super) realtime_bus: Option<RealtimeBus>,
 }
 
-fn build_hook_relays(env: &EnvSource, datastores: &Datastores) -> HookRelays {
+fn build_hook_relays(env: &EnvSource, datastores: &Datastores, bus: &RealtimeBus) -> HookRelays {
     let message_limits = Arc::new(MessageLimits::new(
         Arc::new(CacheRateLimitStore::new(datastores.app_cache())),
         MessageLimitConfig::from_env(env),
         ClientIpResolver::from_env(env),
     ));
-    let analytics_sink: Arc<dyn MeasurementAndAnalyticsSink> =
-        Arc::new(LiveMeasurementAndAnalyticsSink::new(
-            datastores.postgres.clone(),
-            Some(datastores.clickhouse.clone()),
-        ));
+    let metrics_behind =
+        MetricsBehind::new(datastores.postgres.clone(), datastores.clickhouse.clone());
     HookRelays {
         ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
         oneuptime_hosts: (
@@ -498,7 +513,9 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores) -> HookRelays {
                 .unwrap_or_default(),
         ),
         message_limits: Some(message_limits),
-        analytics_sink: Some(analytics_sink),
+        metrics_behind: Some(metrics_behind),
+        status_locks: Some(datastores.lock_while_away_too()),
+        realtime_bus: Some(bus.clone()),
         ..HookRelays::default()
     }
 }
@@ -535,6 +552,43 @@ fn live_postmortem_markdown_reader(
     })
 }
 
+/// Merges a postmortem note written outside the editor - over the API, by a workflow or by
+/// OneUptime AI - into its live document, and sends the change to everyone who has the
+/// postmortem open, on any server (`PostmortemCollaboration.onNoteWrittenElsewhere`). The write
+/// that changed the note never waits for it: this waits for the document, which the editor holds
+/// while it saves the note through the same hooks. A document that could not take the note reads
+/// it again when it is next opened.
+fn postmortem_note_written_elsewhere(
+    pool: PgPool,
+    bus: RealtimeBus,
+) -> PostmortemExternalNoteChangeCallback {
+    Arc::new(
+        move |project_id: String, incident_id: String, note: String| {
+            let (pool, bus) = (pool.clone(), bus.clone());
+            tokio::spawn(async move {
+                let store = PgPostmortemDocumentStore::new(pool);
+                if let Err(error) = publish_external_postmortem_change(
+                    &store,
+                    &bus,
+                    &project_id,
+                    &incident_id,
+                    &note,
+                )
+                .await
+                {
+                    tracing::error!(
+                        %error,
+                        project_id,
+                        incident_id,
+                        "a postmortem note written outside the editor was not merged into its live document"
+                    );
+                }
+            });
+            Box::pin(std::future::ready(()))
+        },
+    )
+}
+
 pub(super) fn register_model_hooks_inner(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
@@ -555,13 +609,19 @@ pub(super) fn register_model_hooks_inner(
         .with_undelivered_levels(relays.undelivered_levels.clone())
         .with_call_transcripts(relays.call_transcripts.clone())
         .with_form_follow_up_state_changes(relays.form_follow_up_state_changes.clone());
-    if let Some(sink) = &relays.analytics_sink {
-        incidents = incidents.with_measurement_and_analytics_sink(Arc::clone(sink));
+    if let Some(metrics) = &relays.metrics_behind {
+        incidents = incidents.with_measurement_and_analytics_sink(Arc::new(metrics.clone()));
     }
     if let Some(pool) = &deps.postgres {
         incidents = incidents
             .with_postgres(pool.clone())
             .with_postmortem_markdown_reader(live_postmortem_markdown_reader(pool.clone()));
+        // A note written outside the postmortem's editor goes into its live document.
+        if let Some(bus) = &relays.realtime_bus {
+            incidents = incidents.with_postmortem_external_note_change(
+                postmortem_note_written_elsewhere(pool.clone(), bus.clone()),
+            );
+        }
     }
     if let Some(cache) = &deps.cache {
         incidents = incidents.with_cache(Arc::clone(cache) as Arc<dyn CacheBackend>);
@@ -569,12 +629,17 @@ pub(super) fn register_model_hooks_inner(
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry, &deps.server_products)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
-    ou_domain_core::hooks::register_model_hooks_with_billing_and_limits(
+    ou_domain_core::hooks::register_model_hooks_with_deps(
         registry,
-        deps.permissions.clone(),
-        deps.access_changes.clone(),
-        project_billing,
-        relays.message_limits.clone(),
+        CoreHookDeps {
+            permissions: deps.permissions.clone(),
+            access_changes: deps.access_changes.clone(),
+            billing: project_billing,
+            message_limits: relays.message_limits.clone(),
+            enterprise_features: deps.enterprise_features.clone(),
+            schedule_roster_refresher: deps.schedule_roster_refresher.clone(),
+            public_note_approver_reconciler: relays.public_note_approvers.clone(),
+        },
     )?;
     // A network alert policy's monitors are held to the project's plan, as Node's engine holds them.
     register_network_hooks_with_plans(registry, Arc::new(monitor_plans))?;
@@ -591,11 +656,9 @@ pub(super) fn register_model_hooks_inner(
     // `ou_model_hooks` owns the primary `"Monitor"` hook slot; attach
     // `MonitorLifecycleHooks` via `register_additional` so both run in order.
     registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
-    // A monitor's status, changed under the lock a result's status change takes: the
-    // server's Valkey, or this process's own where none is set.
-    let status_locks = match &deps.cache {
-        Some(cache) => Arc::clone(cache) as Arc<dyn DistributedLock>,
-        None => Arc::new(LocalCacheBackend::new(1_000)) as Arc<dyn DistributedLock>,
+    let status_locks: Arc<dyn DistributedLock> = match &relays.status_locks {
+        Some(locks) => Arc::clone(locks) as Arc<dyn DistributedLock>,
+        None => Arc::new(LocalCacheBackend::new(1_000)),
     };
     ou_domain_core::monitor_status_hooks::register_monitor_status_hooks(
         registry,
@@ -912,14 +975,21 @@ impl AppDatabase {
         let workspace_messaging = WorkspaceMessagingRelay::new();
         let private_user_invitations = PrivateUserInvitationsRelay::new();
         let status_page_subscriber_messages = StatusPageSubscriberMessagesRelay::new();
+        let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
+        let relays = build_hook_relays(env, datastores, &bus);
+        let billing_enabled = crate::billing_enabled(env);
+        let enterprise_features =
+            crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
         let deps = model_hook_deps(env, datastores)
             .with_workspace_messaging(workspace_messaging.clone())
             .with_private_user_invitations(private_user_invitations.clone())
             .with_status_page_subscriber_messages(status_page_subscriber_messages.clone())
+            .with_enterprise_features(Arc::clone(&enterprise_features))
+            .with_schedule_roster_refresher(relays.schedule_rosters.clone())
+            .with_on_call_run_feed(relays.on_call_run_feed.clone())
             .with_seat_limit_checker(Arc::new(crate::identity::LicensingRelaySeatLimitChecker(
                 licensing.clone(),
             )));
-        let billing_enabled = deps.billing_enabled;
         let billing_relay = BillingProviderRelay::new();
         let billing_settings = BillingSettings::new(
             billing_enabled,
@@ -951,7 +1021,6 @@ impl AppDatabase {
         }
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
-        let relays = build_hook_relays(env, datastores);
         let monitor_plans = MonitorPlanCheck::from_env(env, billing_enabled);
         register_model_hooks_inner(
             &mut hooks,
@@ -992,13 +1061,10 @@ impl AppDatabase {
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
-        let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
         let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
         let realtime_bus = Some(bus);
-        let enterprise_features =
-            crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
         let edition_gate = Arc::new(AppEditionWriteGate::new(
             module.is_some(),
             billing_enabled,
@@ -1108,6 +1174,9 @@ impl AppDatabase {
                 .with_milestones(Arc::clone(&milestones))
                 .with_server_products(server_products),
         );
+        if let Some(metrics) = &relays.metrics_behind {
+            metrics.set_service(&service);
+        }
         // Install the server's shared PgService for discovered resource label/owner rules so
         // auto-discovery paths emit full hooks, audit logs, workflow triggers, and realtime updates
         // instead of falling back to an ephemeral PgServiceConfig::default() (#16632).
@@ -1316,6 +1385,11 @@ impl AppDatabase {
         self.billing_provider.set(provider);
     }
 
+    /// Returns the live [`BillingProvider`] once installed during Enterprise boot, if any.
+    pub fn billing_provider(&self) -> Option<Arc<dyn BillingProvider>> {
+        self.billing_provider.inner.read().clone()
+    }
+
     /// Hands the project's AI service to the model hooks: a new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
@@ -1326,6 +1400,18 @@ impl AppDatabase {
     /// tells through it at once whoever it puts on call.
     pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
         self.relays.schedule_change_teller.fill(teller);
+    }
+
+    /// Where the hooks of a schedule's layers, and of somebody who leaves a project, find what
+    /// works out who is on call again and tells them, for the incidents domain to fill.
+    pub(crate) fn schedule_rosters(&self) -> ScheduleRosterRefresherRelay {
+        self.relays.schedule_rosters.clone()
+    }
+
+    /// Where the hooks of a project's teams find what asks the approvers of the public notes
+    /// waiting for approval again, for the incidents domain to fill.
+    pub(crate) fn public_note_approvers(&self) -> PublicNoteApproverReconcilerRelay {
+        self.relays.public_note_approvers.clone()
     }
 
     /// What answers a key pressed on the call of an on-call page that another provider than
@@ -1379,11 +1465,56 @@ impl AppDatabase {
         self.status_page_subscriber_messages.clone()
     }
 
+    /// What writes the metrics of incidents, alerts and scheduled maintenance behind the requests
+    /// that change them, so that the server finishes it before it stops.
+    pub fn metrics_behind(&self) -> Option<MetricsBehind> {
+        self.relays.metrics_behind.clone()
+    }
+
     /// Where incident, alert, and scheduled-maintenance state-timeline hooks find what notifies
     /// followers of public form requests on a state move, for the platform domain to fill
     /// (`A4-T3-02`).
     pub fn form_follow_up_state_changes(&self) -> FormFollowUpStateChangeRelay {
         self.relays.form_follow_up_state_changes.clone()
+    }
+
+    /// Which of the parts the models' hooks reach through a relay are in place, for the report
+    /// of what the server is wired with.
+    pub(crate) fn filled_relays(&self) -> WiredParts {
+        vec![
+            (
+                "asks_project_ai_from_hooks",
+                self.relays.project_llm.get().is_some(),
+            ),
+            (
+                "tells_schedule_changes",
+                self.relays.schedule_change_teller.get().is_some(),
+            ),
+            (
+                "works_out_schedule_rosters",
+                self.relays.schedule_rosters.get().is_some(),
+            ),
+            (
+                "tells_on_call_runs",
+                self.relays.on_call_run_feed.get().is_some(),
+            ),
+            (
+                "answers_keypads",
+                self.relays.keypad_answers.get().is_some(),
+            ),
+            (
+                "takes_back_call_transcripts",
+                self.relays.call_transcripts.get().is_some(),
+            ),
+            (
+                "invites_private_users",
+                self.private_user_invitations.get().is_some(),
+            ),
+            (
+                "messages_new_subscribers",
+                self.status_page_subscriber_messages.get().is_some(),
+            ),
+        ]
     }
 }
 

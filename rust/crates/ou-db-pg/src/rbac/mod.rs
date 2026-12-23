@@ -15,7 +15,8 @@ use crate::metadata::{
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_replaced_on_create,
     is_retired_column, is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
+    BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry, OwnerTableRegistry,
+    ParentAccessRule, ParentListRule,
 };
 use crate::owned_scope::{has_owners, narrows_records, owned_records_condition, owned_through};
 use crate::pending_invitee_profiles;
@@ -24,11 +25,13 @@ use crate::props::{
     UserTenantAccessPermission, UserType,
 };
 use crate::query::{
-    extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
+    extract_uuid, is_selected, sanitize_retired_query, validate_uuid, ScopePredicate,
+    ScopedQueryBranch,
 };
 use crate::related_columns::{
-    check_owner_only_columns, check_select_depth, is_held_to_caller, is_held_to_its_own_read,
-    is_read_by_every_reader_of_relation, related_reach,
+    check_owner_only_filter, check_owner_only_names, is_held_to_caller, is_held_to_its_own_read,
+    is_read_by_every_reader_of_relation, owner_only_refusal, owner_only_relation_refusal,
+    owner_only_sort_refusal, related_reach,
 };
 use crate::server_products::ServerProducts;
 use crate::table_permission::{
@@ -737,6 +740,15 @@ impl HeldPermissions {
         None
     }
 
+    /// Whether a column or relation of `table` that `readers` read is one the caller reads (Node's
+    /// `ColumnPermissions.getModelColumnsByPermissions`): one of its readers is held, none is
+    /// blocked with no labels, and the table's operational wildcard counts for a column that lets
+    /// in everybody its table does.
+    pub(crate) fn reads_column(&self, table: &PgTableDescriptor, readers: &[&str]) -> bool {
+        let wildcard = column_wildcard_for(table, DatabaseRequestType::Read, readers);
+        self.find_table_wide_block(readers).is_none() && self.is_granted_any(readers, wildcard)
+    }
+
     /// Returns `true` if caller holds an unblocked allow for any permission in `accepted`
     /// (or the operational wildcard if non-empty and unblocked).
     pub fn is_granted_any(&self, accepted: &[&str], wildcard: Option<&str>) -> bool {
@@ -804,10 +816,6 @@ pub struct ColumnWithholdingPlan {
     pub columns_blocked_on_labels: HashMap<String, Vec<Uuid>>,
     /// Columns restricted to rows owned by caller (`user_id` or strictly grant-row `team_ids`).
     pub columns_kept_to_owners: HashMap<String, (Option<Uuid>, Vec<Uuid>)>,
-    /// `@OwnerOnlyColumn` columns stripped whenever `row.userId != caller.user_id`.
-    pub owner_only_columns: Vec<String>,
-    /// Caller user UUID for `@OwnerOnlyColumn` checks.
-    pub caller_user_id: Option<String>,
 }
 
 impl ColumnWithholdingPlan {
@@ -816,7 +824,6 @@ impl ColumnWithholdingPlan {
         self.columns_kept_to_labels.is_empty()
             && self.columns_blocked_on_labels.is_empty()
             && self.columns_kept_to_owners.is_empty()
-            && self.owner_only_columns.is_empty()
     }
 
     /// Adds `other`'s rules to this plan: a column kept back by either is kept back, on the
@@ -855,9 +862,63 @@ impl ColumnWithholdingPlan {
             entry.0 = entry.0.or(*user);
             add(&mut entry.1, teams);
         }
-        add(&mut self.owner_only_columns, &other.owner_only_columns);
-        if self.caller_user_id.is_none() {
-            self.caller_user_id.clone_from(&other.caller_user_id);
+    }
+
+    /// Leaves `column`, whose readers are `readers`, out of the records the caller reads by other
+    /// grants than theirs: those a block with labels takes it away on, and those no grant of its
+    /// readers reaches (Node's `AccessControlPermission.getColumnsKeptToLabels` and
+    /// `OwnedScopePermission.getColumnsKeptToOwners`).
+    fn hold_to_readers(
+        &mut self,
+        (table, column): (&PgTableDescriptor, &PgColumnDescriptor),
+        readers: &[&str],
+        props: &InteractionProps,
+        held: &HeldPermissions,
+        reach: &ColumnReach<'_>,
+    ) {
+        let wildcard = column_wildcard_for(table, DatabaseRequestType::Read, readers);
+        let blocked_labels = held.matching_labelled_block_ids(readers, wildcard);
+        if !blocked_labels.is_empty() {
+            self.columns_blocked_on_labels
+                .insert(column.name.to_string(), blocked_labels);
+        }
+
+        let granting = held.matching_allow_rows(readers, wildcard);
+        let is_read_by_everyone = readers.iter().any(|&reader| {
+            matches!(reader, "Public" | "CurrentUser") && held.allowed_project_wide.contains(reader)
+        });
+        if is_read_by_everyone
+            || granting.is_empty()
+            || granting.iter().any(|row| row.is_project_wide())
+            || reach.reads_wherever_the_record_is(readers, &granting)
+        {
+            return;
+        }
+        let as_uuid = |id: &str| Uuid::parse_str(id.trim()).ok();
+        // A grant that reaches less than the project is limited to labels, or scoped to Owned
+        // (`UserPermission::is_project_wide`).
+        let (labelled, owned): (Vec<_>, Vec<_>) = granting
+            .into_iter()
+            .partition(|row| row.is_limited_to_labels());
+        let labels: BTreeSet<Uuid> = labelled
+            .iter()
+            .flat_map(|row| &row.label_ids)
+            .filter_map(|id| as_uuid(id))
+            .collect();
+        if !labels.is_empty() {
+            self.columns_kept_to_labels
+                .insert(column.name.to_string(), labels.into_iter().collect());
+        }
+        if !owned.is_empty() {
+            let teams: BTreeSet<Uuid> = owned
+                .iter()
+                .filter_map(|row| row.team_id.as_deref().and_then(as_uuid))
+                .collect();
+            let caller = props.user_id.as_deref().and_then(as_uuid);
+            self.columns_kept_to_owners.insert(
+                column.name.to_string(),
+                (caller, teams.into_iter().collect()),
+            );
         }
     }
 
@@ -895,21 +956,6 @@ impl ColumnWithholdingPlan {
                 || tids.iter().any(|t| row_owner_team_ids.contains(t));
             if !owner_ok {
                 row.remove(col);
-            }
-        }
-        if !self.owner_only_columns.is_empty() {
-            let row_uid = row
-                .get("userId")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase());
-            let caller_uid = self
-                .caller_user_id
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase());
-            if row_uid != caller_uid || caller_uid.is_none() {
-                for col in &self.owner_only_columns {
-                    row.remove(col);
-                }
             }
         }
     }

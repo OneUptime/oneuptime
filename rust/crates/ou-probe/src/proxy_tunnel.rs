@@ -403,6 +403,8 @@ pub(crate) mod tests {
     #[derive(Clone, Copy)]
     pub(crate) enum ProxyAnswer {
         Opens,
+        /// Opens tunnels, but never answers a request that names this.
+        OpensUnless(&'static str),
         Answers(&'static str),
         Closes,
         Rambles,
@@ -489,9 +491,16 @@ pub(crate) mod tests {
             None => Box::new(stream),
         };
         let head = read_head(&mut client).await.unwrap_or_default();
+        let is_ignored = matches!(answer, ProxyAnswer::OpensUnless(name) if head.contains(name));
         recorded.lock().push(head);
+        if is_ignored {
+            // Until the client hangs up.
+            return client.read_to_end(&mut Vec::new()).await.map(drop);
+        }
         let answer = match answer {
-            ProxyAnswer::Opens => "HTTP/1.1 200 Connection established\r\n\r\n",
+            ProxyAnswer::Opens | ProxyAnswer::OpensUnless(_) => {
+                "HTTP/1.1 200 Connection established\r\n\r\n"
+            }
             ProxyAnswer::Answers(answer) => answer,
             ProxyAnswer::Closes => return Ok(()),
             ProxyAnswer::Rambles => return client.write_all(&[b'x'; MAX_HEAD_BYTES]).await,

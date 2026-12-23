@@ -83,22 +83,33 @@ pub(crate) fn cache_error(error: CacheError) -> DbError {
     DbError::Database(error.to_string())
 }
 
+/// What came of a change to a kept set. While Valkey is away, sets are read from the database,
+/// and `ou_cache` deletes there what could not be changed before it reads anything again: the
+/// change is as good as made.
+fn changed(kept: Result<(), CacheError>) -> Result<(), DbError> {
+    match kept {
+        Err(error) if error.is_away() => Ok(()),
+        kept => kept.map_err(cache_error),
+    }
+}
+
 /// `permissionSetExpiresInSeconds`.
 fn permission_set_ttl() -> Duration {
     let seconds = (PERMISSION_SET_TTL_SECONDS * (1.0 + rand::random::<f64>() * 0.25)).ceil();
     Duration::from_secs(seconds as u64)
 }
 
-/// The JSON object Valkey keeps under `key`, if it keeps one.
+/// The JSON object Valkey keeps under `key`, if it keeps one; none while Valkey is away, so
+/// that the set is read from the database.
 async fn read_cached_object(
     cache: &dyn CacheBackend,
     key: &str,
 ) -> Result<Option<Map<String, Value>>, DbError> {
-    Ok(cache
-        .get(key)
-        .await
-        .map_err(cache_error)?
-        .and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok()))
+    let kept = match cache.get(key).await {
+        Err(error) if error.is_away() => None,
+        kept => kept.map_err(cache_error)?,
+    };
+    Ok(kept.and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok()))
 }
 
 /// An `ObjectID` as `JSONFunctions.serialize` writes one.
@@ -444,14 +455,9 @@ impl PgAuthResolver {
             global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
         };
         if let Some(cache) = &self.shared_cache {
-            cache
-                .set(
-                    &format!("user-{user_id}"),
-                    global_json(&permission),
-                    permission_set_ttl(),
-                )
-                .await
-                .map_err(cache_error)?;
+            let key = format!("user-{user_id}");
+            let set = cache.set(&key, global_json(&permission), permission_set_ttl());
+            changed(set.await)?;
         }
         self.global_permissions.lock().set(
             &user_id.to_lowercase(),
@@ -539,20 +545,18 @@ impl PgAuthResolver {
             if clear_if_not_member {
                 self.tenant_permissions.lock().delete(&l1_key);
                 if let Some(cache) = &self.shared_cache {
-                    cache.delete(&key).await.map_err(cache_error)?;
+                    changed(cache.delete(&key).await)?;
                 }
             }
             return Ok(None);
         };
         if let Some(cache) = &self.shared_cache {
-            cache
-                .set(
-                    &key,
-                    tenant_json(project_id, &permission),
-                    permission_set_ttl(),
-                )
-                .await
-                .map_err(cache_error)?;
+            let set = cache.set(
+                &key,
+                tenant_json(project_id, &permission),
+                permission_set_ttl(),
+            );
+            changed(set.await)?;
         }
         self.tenant_permissions
             .lock()
@@ -686,11 +690,10 @@ impl PgAuthResolver {
                     cache.set(key, set, permission_set_ttl())
                 });
             }
-            let written: Result<Vec<()>, CacheError> = futures::future::join_all(writes)
+            futures::future::join_all(writes)
                 .await
                 .into_iter()
-                .collect();
-            written.map_err(cache_error)?;
+                .try_for_each(changed)?;
         }
         self.announce(AccessChange::PermissionsChanged {
             user_id: Some(user_id.to_string()),
@@ -795,7 +798,8 @@ impl PgAuthResolver {
                 cache.delete(&format!("project-permissions-{user_id}:{project_id}")),
             )
             .await;
-            global.and(tenant).map_err(cache_error)?;
+            changed(global)?;
+            changed(tenant)?;
         }
         self.announce(AccessChange::PermissionsChanged {
             user_id: Some(user_id.to_string()),
@@ -859,7 +863,7 @@ impl PgAuthResolver {
             return;
         };
         let key = format!("project-permissions-{user_id}:{project_id}");
-        if let Err(error) = cache.delete(&key).await {
+        if let Err(error) = changed(cache.delete(&key).await) {
             tracing::error!(%error, user_id, project_id, "A person's permission set could not be dropped from Valkey; it is served until it runs out.");
         }
     }

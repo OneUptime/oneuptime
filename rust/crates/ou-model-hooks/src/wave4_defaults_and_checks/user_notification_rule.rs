@@ -460,25 +460,23 @@ async fn tell_change(
         workflow_name: props.workflow_name.clone(),
         workflow_run_as_audit: props.workflow_run_as_audit.clone(),
     };
-    let (before, after) = match change {
+    match change {
         // The new rule is there for the audit log to read.
-        RuleChange::Created => return audit_log.emit_audit(event).await,
+        RuleChange::Created => audit_log.emit_audit(event).await,
         RuleChange::Updated(written) => {
             let mut before = rule.clone();
             before.retain(|column, _| written.contains_key(column));
-            (before, written.clone())
+            let update = AuditUpdate {
+                event,
+                before,
+                after: written.clone(),
+                include_columns: Vec::new(),
+            };
+            audit_log.record_update(update).await;
         }
         // The rule is gone, so the entry is all that is left to say what it was.
-        RuleChange::Deleted => (rule.clone(), Map::new()),
-    };
-    audit_log
-        .record_update(AuditUpdate {
-            event,
-            before,
-            after,
-            include_columns: Vec::new(),
-        })
-        .await;
+        RuleChange::Deleted => audit_log.record_delete(event, rule.clone()).await,
+    }
 }
 
 #[derive(Debug, Default)]
