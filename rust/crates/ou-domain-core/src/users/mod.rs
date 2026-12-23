@@ -1,16 +1,23 @@
 //! Wave 1 (`#13739`) — `UserAPI` (self & admin), 2FA (`UserTotpAuth`, `UserTwoFactorBackupCode`,
 //! `UserWebAuthn`), `UserNotificationSetting`, `UserNotificationMethodAdmin`,
 //! `CustomNotificationChannel`, `ApiKeyAPI`, `ChannelVerification` engine (Email/SMS/Call/WhatsApp/
-//! IncomingCallNumber), `UserTelegramAPI`, workspace/webhook test APIs, and `UserPushAPI`.
+//! IncomingCallNumber), a person's Telegram chat (`telegram_linking`), the tests they send to
+//! their chat tools and their webhook (`test_sends`), and their push devices (`push_devices`).
 
-mod api_keys_channels;
+mod api_keys;
 mod profile_admin;
+mod push_devices;
+mod telegram_linking;
+mod test_sends;
 #[cfg(test)]
 mod tests;
 mod two_factor_notifications;
 
-use api_keys_channels::*;
+use api_keys::*;
 pub(crate) use profile_admin::*;
+use push_devices::*;
+use telegram_linking::*;
+use test_sends::*;
 pub use two_factor_notifications::*;
 
 pub(super) use crate::files_settings::build_file_response;
@@ -21,7 +28,8 @@ pub(super) use crate::reauthentication::{
 pub(super) use crate::sign_in_clearing;
 pub(super) use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
-    StoredFileRecord, UserRecord, VerificationChannelKind,
+    StoredFileRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
+    VerificationChannelKind,
 };
 pub(super) use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
@@ -52,16 +60,13 @@ pub(super) use ou_auth::two_factor_wrong_codes;
 pub(super) use ou_auth::HttpProtocol;
 pub(super) use ou_cache::LocalCacheBackend;
 pub(super) use ou_config::{should_block_private_addresses, EnvSource};
-pub(super) use ou_crypto::{
-    encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
-};
+pub(super) use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
 pub(super) use ou_db_pg::enterprise_features::{
     custom_channels_are_active, custom_channels_are_available,
 };
 pub(super) use ou_db_pg::{
     validate_uuid, InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType,
 };
-pub(super) use ou_http_kit::ssrf::SsrfPolicy;
 pub(super) use ou_notifications::custom_channel::{
     build_custom_channel_test_payload, record_custom_channel_health, send_custom_channel,
     webhook_ssrf_policy_from_process_env, CustomChannelConfig, CustomChannelPerson,
@@ -77,18 +82,11 @@ pub(super) use ou_notifications::email_settings::{
 };
 pub(super) use ou_notifications::email_store::PgEmailStore;
 pub(super) use ou_notifications::email_templates::EmailRenderSettings;
-pub(super) use ou_notifications::messaging_push::PushDeliveryLevel;
 pub(super) use ou_notifications::operator_slack::UserCreatedNotice;
-pub(super) use ou_notifications::push_support::{
-    build_expo_push_client, deactivate_gone_push_device, hash_push_device_token,
-    is_valid_critical_alert_sound, load_or_create_vapid_keys_with_pool, send_push_to_device,
-    DevicePushMessage, DEFAULT_VAPID_SUBJECT,
-};
 pub(super) use ou_notifications::smtp_egress::EgressPolicy;
 pub(super) use ou_notifications::telephony_config::{
     build_channel_verification_call, build_channel_verification_email,
     build_channel_verification_sms, build_telegram_verification_info,
-    load_server_telephony_config_with_pool,
 };
 pub(super) use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
 pub(super) use ou_security::{
@@ -281,13 +279,13 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             post(telegram_resend_verification_code),
         )
         // Workspace & webhook test channels
-        .route("/user-slack/test", post(test_slack_channel))
+        .route("/user-slack/test", post(test_slack_account))
         .route(
             "/user-microsoft-teams/test",
-            post(test_microsoft_teams_channel),
+            post(test_microsoft_teams_account),
         )
-        .route("/user-mattermost/test", post(test_mattermost_channel))
-        .route("/user-webhook/test", post(test_webhook_channel))
+        .route("/user-mattermost/test", post(test_mattermost_account))
+        .route("/user-webhook/test", post(test_webhook))
         // Push devices
         .route("/user-push/register", post(push_register))
         .route("/user-push/unregister", post(push_unregister))

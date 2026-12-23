@@ -76,6 +76,7 @@ use ou_domain_core::{
     GitHubInstallationRepository, GitHubUserInstallation, InMemoryCoreStore, ProjectRecord,
     TeamMemberRecord, UserRecord,
 };
+use ou_model_hooks::ScheduleRosterRefresherRelay;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::slack::SlackClient;
 use ou_security::ManualClock;
@@ -856,13 +857,19 @@ async fn async_guards_cover_call_voice_creator_approval_oncall_secrets_retention
 async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resources() -> TestResult {
     let (_db, pool_owned) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let pool = &pool_owned;
+    let service = make_service(pool);
+    let rosters = ScheduleRosterRefresherRelay::new();
 
     // Invalid UUIDs safely return default report / 0
     assert_eq!(
         end_on_call_time_logs_for_team(pool, "bad", "bad", "bad").await,
         0
     );
-    assert!(!leave_project(pool, "bad", "bad", true).await.ran);
+    assert!(
+        !leave_project(&service, &rosters, "bad", "bad", true)
+            .await
+            .ran
+    );
 
     let project_id = insert_project(pool, "LeaveCo").await?;
     let user_id = insert_user(pool, "departing@leaveco.test", "Departing", false).await?;
@@ -1083,7 +1090,8 @@ async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resourc
     .await?;
 
     // Run leave_project (user has 0 remaining accepted memberships)
-    let report = leave_project(pool, &user_id.to_string(), &project_id.to_string(), true).await;
+    let (user, project) = (user_id.to_string(), project_id.to_string());
+    let report = leave_project(&service, &rosters, &user, &project, true).await;
     assert!(report.ran);
     assert_eq!(report.ended_time_logs, 1);
     assert!(report.personal_feed_disabled);
@@ -1130,7 +1138,7 @@ async fn leave_project_respects_smallint_post_resolved_states_and_cleans_resourc
     .execute(pool)
     .await?;
     assert!(
-        !leave_project(pool, &user_id.to_string(), &project_id.to_string(), true)
+        !leave_project(&service, &rosters, &user, &project, true)
             .await
             .ran
     );
@@ -3214,8 +3222,8 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
     // 2. PG user channel tests: slack, microsoft-teams, mattermost, webhook
     let slack_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "UserSlack" ("_id", "version", "projectId", "userId", "slackUserId")
-           VALUES ($1, 1, $2, $3, 'U12345TEST')"#,
+        r#"INSERT INTO "UserSlack" ("_id", "version", "projectId", "userId", "slackUserId",
+           "isVerified") VALUES ($1, 1, $2, $3, 'U12345TEST', true)"#,
     )
     .bind(slack_id)
     .bind(project_id)
@@ -3224,8 +3232,8 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
     .await?;
     let teams_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "UserMicrosoftTeams" ("_id", "version", "projectId", "userId", "microsoftTeamsUserId")
-           VALUES ($1, 1, $2, $3, 'T12345TEST')"#,
+        r#"INSERT INTO "UserMicrosoftTeams" ("_id", "version", "projectId", "userId",
+           "microsoftTeamsUserId", "isVerified") VALUES ($1, 1, $2, $3, 'T12345TEST', true)"#,
     )
     .bind(teams_id)
     .bind(project_id)
@@ -3234,8 +3242,8 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
     .await?;
     let mm_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "UserMattermost" ("_id", "version", "projectId", "userId", "mattermostUserId")
-           VALUES ($1, 1, $2, $3, 'M12345TEST')"#,
+        r#"INSERT INTO "UserMattermost" ("_id", "version", "projectId", "userId",
+           "mattermostUserId", "isVerified") VALUES ($1, 1, $2, $3, 'M12345TEST', true)"#,
     )
     .bind(mm_id)
     .bind(project_id)
@@ -3265,7 +3273,7 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
         Some(json!({ "itemId": slack_id.to_string() })),
     )
     .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Add target_id as an accepted TeamMember of project_id
     let team_id = Uuid::new_v4();
@@ -3304,11 +3312,15 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
             Some(json!({ "itemId": id.to_string() })),
         )
         .await?;
+        // The project is connected to no chat tool, and nothing listens at the webhook's
+        // address: each says that it was not sent, and why.
         assert_eq!(st, StatusCode::OK, "path {path}: {res}");
-        assert!(res.get("sent").is_some());
+        assert_eq!(res["ok"], json!(false), "path {path}: {res}");
+        assert_ne!(res["statusMessage"].as_str().unwrap_or_default(), "");
     }
 
-    // 3. PG push register + dedup + token renewal + test-notification (exercises VAPID load/create + send_push_to_device)
+    // 3. PG push register + dedup + token renewal (a test notification reaches a push service
+    // in push_devices_pg.rs)
     let (st, reg1) = req_json(
         &app,
         Method::POST,
@@ -3316,8 +3328,9 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
         &target_tok,
         Some(&pid_str),
         Some(json!({
+            "projectId": pid_str,
             "deviceToken": "ExponentPushToken[audit-tok-1]",
-            "deviceType": "expo",
+            "deviceType": "ios",
             "deviceName": "Audit Phone",
             "isCriticalAlertEnabled": true,
             "criticalAlertSound": "default",
@@ -3336,8 +3349,9 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
         &target_tok,
         Some(&pid_str),
         Some(json!({
+            "projectId": pid_str,
             "deviceToken": "ExponentPushToken[audit-tok-1]",
-            "deviceType": "expo",
+            "deviceType": "ios",
             "isCriticalAlertEnabled": false
         })),
     )
@@ -3345,7 +3359,17 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
     assert_eq!(st, StatusCode::OK);
     assert_eq!(reg_dup["alreadyRegistered"], json!(true));
 
-    // Renew with previousDeviceToken
+    // Renew with previousDeviceToken, once the push service has said the first token is gone
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/user-push/{dev_id}/unverify"),
+        &target_tok,
+        Some(&pid_str),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
     let (st, reg_renew) = req_json(
         &app,
         Method::POST,
@@ -3353,28 +3377,16 @@ async fn users_pg_channels_push_custom_channels_admin_and_billing_delete_cover_d
         &target_tok,
         Some(&pid_str),
         Some(json!({
+            "projectId": pid_str,
             "deviceToken": "ExponentPushToken[audit-tok-2]",
             "previousDeviceToken": "ExponentPushToken[audit-tok-1]",
-            "deviceType": "expo",
+            "deviceType": "ios",
             "isCriticalAlertEnabled": true
         })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(reg_renew["deviceId"], json!(dev_id));
-
-    // Test notification on PG (invalid/unreachable expo token still exercises full PG VAPID + send_push_to_device path)
-    let (st, push_test) = req_json(
-        &app,
-        Method::POST,
-        &format!("/user-push/{dev_id}/test-notification"),
-        &target_tok,
-        Some(&pid_str),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "push_test: {push_test}");
-    assert_eq!(push_test["deviceId"], json!(dev_id));
 
     // 4. PG CustomNotificationChannel instance test (DB HTTP row, DB MQTT row, explicit URL, explicit MQTT, missing ID)
     let http_chan_id = Uuid::new_v4();

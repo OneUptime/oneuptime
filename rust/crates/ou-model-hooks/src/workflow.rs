@@ -9,8 +9,9 @@
 //! - Generates `webhookSecretKey` (UUID v4) on create (`PgService::protect_write_columns`
 //!   computes the keyed `webhookSecretKeyHash` and `incomingEmailSecretKeyHash` lookup hashes).
 //! - Denormalizes `triggerId` and `triggerArguments` from `graph`.
-//! - Increments `graphRevision` when `graph` is updated and enforces optimistic concurrency via
-//!   `misc_data_props.graphRevision` (`409 Conflict` on mismatch).
+//! - Counts each save of a `graph` in the workflow's own `graphRevision`, and holds a save made to
+//!   a revision (`misc_data_props.graphRevision`) to it: `409 Conflict` where somebody else saved
+//!   the graph since.
 
 use crate::js;
 use async_trait::async_trait;
@@ -48,6 +49,15 @@ const SERVER_ONLY_WORKFLOW_COLUMNS: &[&str] = &[
 ];
 
 const VALID_RUN_AS: &[&str] = &["Default", "ProjectOwner", "CustomRole"];
+
+const GRAPH_REVISION_NOT_A_NUMBER_PROBLEM: &str = "miscDataProps.graphRevision is the Graph Revision you read the workflow at: a whole number, 0 or more.";
+const GRAPH_REVISION_WITHOUT_GRAPH_PROBLEM: &str = "miscDataProps.graphRevision says which graph a save of the graph was made to: send it with the graph.";
+const GRAPH_REVISION_ONE_WORKFLOW_PROBLEM: &str =
+    "A graph saved against a revision is saved to one workflow at a time.";
+const GRAPH_CHANGED_WHILE_SAVING_PROBLEM: &str = "The workflow changed while its graph was being saved, so this save was not made. Save it again.";
+
+/// The largest whole number JavaScript counts one by one (`Number.MAX_SAFE_INTEGER`).
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 #[derive(Debug, Clone)]
 struct WorkflowCreateCarry {
@@ -983,20 +993,103 @@ fn normalize_run_as_value(value: Option<&Value>) -> Result<String, DbError> {
     Ok(trimmed.to_string())
 }
 
-fn parse_expected_graph_revision(val: &Value) -> Result<i64, DbError> {
-    match val {
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64().filter(|i| *i >= 0) {
-                Ok(i)
-            } else {
-                Err(DbError::BadData(
-                    "miscDataProps.graphRevision must be a non-negative whole number.".to_string(),
-                ))
-            }
+/// The revision a save of the graph says it was made to (`readBasedOnGraphRevision`): `None` when
+/// it names none, and is made over whatever the workflow holds.
+fn based_on_graph_revision(misc_data_props: &Map<String, Value>) -> Result<Option<i64>, DbError> {
+    let revision = match misc_data_props.get("graphRevision") {
+        None | Some(Value::Null) => return Ok(None),
+        // A number JSON writes as `3.0` is the whole number 3.
+        Some(Value::Number(sent)) => sent
+            .as_f64()
+            .filter(|number| number.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER).contains(number))
+            .map(|number| number as i64),
+        // At most 15 digits, so the number it is stays exact.
+        Some(Value::String(sent)) => Some(js::trim(sent))
+            .filter(|digits| (1..=15).contains(&digits.len()))
+            .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|digits| digits.parse().ok()),
+        Some(_) => None,
+    };
+    revision
+        .map(Some)
+        .ok_or_else(|| DbError::BadData(GRAPH_REVISION_NOT_A_NUMBER_PROBLEM.to_string()))
+}
+
+/// A workflow's revision as read: 0 for a row without one.
+fn stored_graph_revision(row: &PgRow) -> i64 {
+    row.get("graphRevision")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
+/// Why a save made to an older graph was not made (`getStaleGraphRevisionProblem`).
+fn stale_graph_revision(based_on: i64, current: i64) -> DbError {
+    DbError::Conflict(format!(
+        "Someone else saved this workflow's graph after you read it, so this save was not made: it was made to revision {based_on}, and the workflow is at revision {current} now. Read the workflow again and make your change to its graph, or save without miscDataProps.graphRevision to replace what they saved."
+    ))
+}
+
+/// Holds a save made to the graph at the revision `based_on` to it (`holdGraphSaveToRevision`):
+/// refused when the workflow is at another one. Otherwise the write names the row's version as it
+/// was just read, which the `UPDATE` asks again: a save landing between this check and the write
+/// makes the write reach no row (`refuse_graph_save_that_missed_its_row`).
+fn hold_graph_save_to_revision(
+    update_by: &mut UpdateBy,
+    rows: &[PgRow],
+    based_on: i64,
+) -> Result<(), DbError> {
+    let row = match rows {
+        [] => return Ok(()),
+        [row] => row,
+        _ => {
+            return Err(DbError::BadData(
+                GRAPH_REVISION_ONE_WORKFLOW_PROBLEM.to_string(),
+            ))
         }
-        _ => Err(DbError::BadData(
-            "miscDataProps.graphRevision must be a non-negative whole number.".to_string(),
+    };
+    let current = stored_graph_revision(row);
+    if current != based_on {
+        return Err(stale_graph_revision(based_on, current));
+    }
+    if let Some(version) = row.get("version").filter(|version| version.is_number()) {
+        update_by
+            .query
+            .insert("version".to_string(), version.clone());
+    }
+    Ok(())
+}
+
+/// A save held to the revision `based_on` that did not reach `workflow_id`: the workflow was
+/// written between the check and the write, by another save of its graph or by anything else,
+/// which moves its version too. Refused, so the sender reads it again and decides. A workflow
+/// deleted meanwhile is answered as a missing one, as any update of a row that is gone.
+async fn refuse_graph_save_that_missed_its_row(
+    ctx: HookContext<'_>,
+    workflow_id: Uuid,
+    based_on: i64,
+) -> Result<(), DbError> {
+    let found = ctx
+        .service
+        .find_by(
+            ctx.table,
+            Map::from_iter([("_id".to_string(), Value::String(workflow_id.to_string()))]),
+            Some(&Map::from_iter([(
+                "graphRevision".to_string(),
+                Value::Bool(true),
+            )])),
+            None,
+            0,
+            1,
+            &InteractionProps::root_no_hooks(),
+            false,
+        )
+        .await?;
+    match found.rows.first().map(stored_graph_revision) {
+        None => Ok(()),
+        Some(current) if current == based_on => Err(DbError::Conflict(
+            GRAPH_CHANGED_WHILE_SAVING_PROBLEM.to_string(),
         )),
+        Some(current) => Err(stale_graph_revision(based_on, current)),
     }
 }
 
@@ -1243,13 +1336,14 @@ impl ModelHooks for WorkflowHooks {
             }
         }
 
+        // A revision to save against says which graph a save of the graph was made to: asked of
+        // anything else it would guard nothing, and whoever sent it would think it did.
         let updates_graph = update_by.data.contains_key("graph");
-        let expected_rev = update_by
-            .misc_data_props
-            .get("graphRevision")
-            .filter(|v| !v.is_null())
-            .map(parse_expected_graph_revision)
-            .transpose()?;
+        if based_on_graph_revision(&update_by.misc_data_props)?.is_some() && !updates_graph {
+            return Err(DbError::BadData(
+                GRAPH_REVISION_WITHOUT_GRAPH_PROBLEM.to_string(),
+            ));
+        }
 
         let mut graph_saves: Vec<GraphSaveSnapshot> = Vec::new();
         if updates_graph || custom_role_needs_existing_check {
@@ -1257,7 +1351,6 @@ impl ModelHooks for WorkflowHooks {
                 ("_id".to_string(), Value::Bool(true)),
                 ("projectId".to_string(), Value::Bool(true)),
                 ("graph".to_string(), Value::Bool(true)),
-                ("graphRevision".to_string(), Value::Bool(true)),
                 ("runAsCustomRoleId".to_string(), Value::Bool(true)),
             ]);
             let rows = ctx
@@ -1281,26 +1374,6 @@ impl ModelHooks for WorkflowHooks {
             }
 
             if updates_graph {
-                if let Some(expected) = expected_rev {
-                    if rows.len() > 1 {
-                        return Err(DbError::BadData(
-                            "Optimistic graphRevision check can only be used when updating a single workflow."
-                                .to_string(),
-                        ));
-                    }
-                    if let Some(row) = rows.first() {
-                        let current = row
-                            .get("graphRevision")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0);
-                        if current != expected {
-                            return Err(DbError::Conflict(
-                                "This workflow was updated by someone else. Please reload and try again."
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                }
                 for row in &rows {
                     let id_str = row.get("_id").and_then(Value::as_str);
                     let project_id = row.get("projectId").and_then(Value::as_str);
@@ -1352,32 +1425,24 @@ impl ModelHooks for WorkflowHooks {
         }
 
         if let Some(graph) = update_by.data.get("graph").cloned() {
-            let select = Map::from_iter([
-                ("_id".to_string(), Value::Bool(true)),
-                ("graphRevision".to_string(), Value::Bool(true)),
-            ]);
-            let found = ctx
-                .service
-                .find_by(
-                    ctx.table,
-                    update_by.query.clone(),
-                    Some(&select),
-                    None,
-                    0,
-                    update_by.limit,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?;
-            let max_rev = found
-                .rows
-                .iter()
-                .filter_map(|row| row.get("graphRevision").and_then(Value::as_i64))
-                .max()
-                .unwrap_or(0);
-            update_by
-                .data
-                .insert("graphRevision".to_string(), Value::from(max_rev + 1));
+            if let Some(based_on) = based_on_graph_revision(&update_by.misc_data_props)? {
+                let select = Map::from_iter(
+                    ["_id", "graphRevision", "version"]
+                        .map(|column| (column.to_string(), Value::Bool(true))),
+                );
+                let rows = ctx
+                    .service
+                    .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+                    .await?;
+                hold_graph_save_to_revision(update_by, &rows, based_on)?;
+            }
+            // One more save of each workflow's own graph, counted by the database in the row's
+            // write: two saves landing together count two, and one save of several workflows
+            // moves each on by one from where it was.
+            update_by.row_write_sql.insert(
+                "graphRevision".to_string(),
+                r#""graphRevision" + 1"#.to_string(),
+            );
 
             if let Some((trigger_id, trigger_args)) = extract_trigger_from_graph(&graph) {
                 update_by.data.insert(
@@ -1411,6 +1476,16 @@ impl ModelHooks for WorkflowHooks {
         else {
             return Ok(());
         };
+        // A save held to a revision that did not land is refused before anything else.
+        if let (Some(based_on), [save]) = (
+            based_on_graph_revision(&on_update.update_by.misc_data_props)?,
+            carry.graph_saves.as_slice(),
+        ) {
+            if !updated_ids.contains(&save.workflow_id) {
+                return refuse_graph_save_that_missed_its_row(ctx, save.workflow_id, based_on)
+                    .await;
+            }
+        }
         let user_id = on_update.update_by.props.user_id.as_deref();
         for snapshot in &carry.graph_saves {
             if !updated_ids.contains(&snapshot.workflow_id) {

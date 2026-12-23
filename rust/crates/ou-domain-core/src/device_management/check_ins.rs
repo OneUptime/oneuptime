@@ -26,6 +26,9 @@ const METRIC_TABLE: &str = "MetricItemV3";
 /// Rows one insert takes (`INSERT_BATCH_SIZE`).
 const INSERT_BATCH: usize = 5000;
 
+/// The attribute that names the connection a reading is of.
+pub(crate) const CONNECTION_ID: &str = "oneuptime.managed_device.connection.id";
+
 /// A metric: its name, what it is, and its unit.
 type Metric = (&'static str, &'static str, &'static str);
 
@@ -54,6 +57,26 @@ const STORAGE_USED: Metric = (
     "How much of a managed device's own storage is in use, in percent, as its device management service last heard it at the last read of its connection. One reading per device in service that reports its storage and its free space, at every read.",
     "%",
 );
+
+/// Whether a metric tells how a connection's devices are
+/// (`MANAGED_DEVICE_READING_METRIC_NAMES`).
+pub(crate) fn is_device_metric(name: &str) -> bool {
+    [
+        CHECK_IN_AGE,
+        SECURITY_PATCH_AGE,
+        BATTERY_LEVEL,
+        BATTERY_CHARGING,
+        STORAGE_USED,
+    ]
+    .iter()
+    .any(|metric| metric.0 == name)
+}
+
+/// Whether a metric tells how a connection's own reads went
+/// (`MANAGED_DEVICE_CONNECTION_METRIC_NAMES`).
+pub(crate) fn is_connection_metric(name: &str) -> bool {
+    name == CONNECTION_READ_AGE.0
+}
 
 /// What a read found of a device (`ManagedDeviceCheckInReading`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -167,10 +190,7 @@ fn attributes_of(
     let mut put = |key: &str, value: &str| {
         attributes.insert(key.to_string(), json!(value));
     };
-    put(
-        "oneuptime.managed_device.connection.id",
-        &owner.connection_id.to_string(),
-    );
+    put(CONNECTION_ID, &owner.connection_id.to_string());
     put("oneuptime.managed_device.provider", provider.as_str());
     put("oneuptime.managed_device.name", &reading.name);
     put(
@@ -369,6 +389,8 @@ pub enum ReadWent {
     Failed(&'static str, String),
     /// It is due: what the last one failed with, if it did.
     Due(Option<String>),
+    /// The connection was turned off: nothing is due of it.
+    Off,
 }
 
 /// A connection, as its alert's readings tell of it
@@ -389,6 +411,16 @@ pub struct ReadConnection {
     pub last_successful_read_at: Option<DateTime<Utc>>,
 }
 
+impl ReadConnection {
+    /// What it is called: its name, or its service's when it has none.
+    pub(crate) fn shown_name(&self) -> &str {
+        match self.name.trim() {
+            "" => self.provider.title(),
+            name => name,
+        }
+    }
+}
+
 const CONNECTION_READ_AGE: Metric = (
     "oneuptime.managed_device.connection.read.age",
     "Minutes since a device management connection last read its devices: 0 at a read that worked, more at each read that failed and whenever a read is due, and 0 once more when it is turned off, as nothing is due of it then. One reading per connection at every read, and each time a read of it is queued.",
@@ -403,6 +435,7 @@ fn connection_reading(
     as_of: DateTime<Utc>,
 ) -> (i64, Map<String, Value>) {
     let has_worked = matches!(went, ReadWent::Success | ReadWent::Partial);
+    let is_overdue = matches!(went, ReadWent::Failed(..) | ReadWent::Due(_));
     let mut attributes = Map::new();
     let mut put = |key: &str, value: String| {
         attributes.insert(
@@ -412,21 +445,13 @@ fn connection_reading(
     };
     put("connection.id", connection.owner.connection_id.to_string());
     put("provider", connection.provider.as_str().to_string());
-    let name = connection.name.trim();
-    put(
-        "connection.name",
-        if name.is_empty() {
-            connection.provider.title()
-        } else {
-            name
-        }
-        .to_string(),
-    );
+    put("connection.name", connection.shown_name().to_string());
     let (outcome, error) = match went {
         ReadWent::Success => ("success", None),
         ReadWent::Partial => ("partial", None),
         ReadWent::Failed(_, error) => ("failed", Some(error)),
         ReadWent::Due(error) => ("due", error.as_ref()),
+        ReadWent::Off => ("off", None),
     };
     put("connection.read.outcome", outcome.to_string());
     put(
@@ -452,7 +477,7 @@ fn connection_reading(
     }
     let since = connection.last_successful_read_at.or(connection.created_at);
     let age = match since {
-        Some(since) if !has_worked => (as_of - since).num_minutes().max(0),
+        Some(since) if is_overdue => (as_of - since).num_minutes().max(0),
         _ => 0,
     };
     (age, attributes)
@@ -639,6 +664,19 @@ mod tests {
         assert_eq!(
             attributes["oneuptime.managed_device.connection.last_successful_read_at"],
             "2025-12-17T10:00:00.000Z"
+        );
+        let (age, attributes) = reading(ReadWent::Off);
+        assert_eq!(age, 0);
+        assert_eq!(
+            Value::Object(attributes),
+            json!({
+                "oneuptime.managed_device.connection.id": owner().connection_id.to_string(),
+                "oneuptime.managed_device.provider": "soti",
+                "oneuptime.managed_device.connection.name": "SOTI MobiControl",
+                "oneuptime.managed_device.connection.read.outcome": "off",
+                "oneuptime.managed_device.connection.read_interval": "15",
+                "oneuptime.managed_device.connection.last_successful_read_at": "2025-12-17T09:15:00.000Z",
+            })
         );
         let never = ReadConnection {
             last_successful_read_at: None,

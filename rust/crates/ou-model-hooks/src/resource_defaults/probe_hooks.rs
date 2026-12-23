@@ -13,6 +13,7 @@
 //!   immediately.
 
 use super::*;
+use crate::monitor_probe::PROBE_DISCONNECTED;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -49,7 +50,6 @@ const AUTH_INVALIDATING_PROBE_COLUMNS: &[&str] =
     &["key", "isGlobalProbe", "projectId", "project", "deletedAt"];
 
 const REFRESH_PROBE_STATUS_BATCH_SIZE: i64 = 1_000;
-const PROBE_CONNECTION_STATUS_DISCONNECTED: &str = "Disconnected";
 
 const PROBED_MONITOR_TYPES: &[&str] = &[
     "Website",
@@ -304,7 +304,7 @@ impl ProbeHooks {
             .bind(&batch)
             .bind(&probable_types)
             .bind(self.billing_enabled)
-            .bind(PROBE_CONNECTION_STATUS_DISCONNECTED)
+            .bind(PROBE_DISCONNECTED)
             .execute(pool)
             .await;
 

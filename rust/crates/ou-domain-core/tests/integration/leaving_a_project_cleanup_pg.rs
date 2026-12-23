@@ -1,0 +1,700 @@
+//! What somebody who leaves a project leaves behind in it, whether they leave on their own or are
+//! removed (`TeamMemberService`'s delete hook and its leave cleanups): their places in its on-call
+//! schedules and policies, what they own, their chat accounts and how they are notified go, each
+//! through its own hooks; who is on call is worked out again; what is over stays as it was.
+
+use super::leaving_a_project_pg::{Person, Scene, Server, TestResult, SECRET};
+use async_trait::async_trait;
+use axum::http::{Method, StatusCode};
+use chrono::{DateTime, Utc};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{
+    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete, PermissionRefreshRelay,
+    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
+use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
+use ou_model_hooks::{ScheduleRosterRefresher, ScheduleRosterRefresherRelay};
+use ou_schema_ir::pg_tables;
+use ou_testkit::or_skip;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// What was asked of [`Rosters`], and how things stood as it was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asked {
+    project: Uuid,
+    schedule: Uuid,
+    people: Vec<Uuid>,
+    /// How many layer places and overrides still put these people on call.
+    places_left: i64,
+    /// Who the schedule's stored roster named.
+    on_roster: Option<Uuid>,
+}
+
+/// Works out no roster, but keeps what it was asked.
+#[derive(Debug)]
+struct Rosters {
+    pool: PgPool,
+    asked: Mutex<Vec<Asked>>,
+}
+
+#[async_trait]
+impl ScheduleRosterRefresher for Rosters {
+    async fn refresh_schedule(&self, project: Uuid, schedule: Uuid, people: &[Uuid]) {
+        let places_left = sqlx::query_scalar(
+            r#"SELECT (SELECT COUNT(*) FROM "OnCallDutyPolicyScheduleLayerUser"
+                       WHERE "projectId" = $1 AND "userId" = ANY($2))
+                    + (SELECT COUNT(*) FROM "OnCallDutyPolicyUserOverride"
+                       WHERE "projectId" = $1 AND "endsAt" > now()
+                         AND ("overrideUserId" = ANY($2) OR "routeAlertsToUserId" = ANY($2)))"#,
+        )
+        .bind(project)
+        .bind(people)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(-1);
+        let on_roster = sqlx::query_scalar(
+            r#"SELECT "currentUserIdOnRoster" FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+        )
+        .bind(schedule)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        self.asked.lock().push(Asked {
+            project,
+            schedule,
+            people: people.to_vec(),
+            places_left,
+            on_roster,
+        });
+    }
+}
+
+/// The deletes a table's own hooks saw: the table, and how many of its rows each removed.
+type SeenDeletes = Arc<Mutex<Vec<(&'static str, usize)>>>;
+
+struct Watching(&'static str, SeenDeletes);
+
+#[async_trait]
+impl ModelHooks for Watching {
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.1.lock().push((self.0, deleted_ids.len()));
+        Ok(())
+    }
+}
+
+/// Lets none of its table's rows go.
+struct Refusing;
+
+#[async_trait]
+impl ModelHooks for Refusing {
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        _delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        Err(DbError::BadData("These rows stay.".to_string()))
+    }
+}
+
+/// A project whose records are written through this crate's hooks, and what those ask of the rest
+/// of the server.
+struct World {
+    scene: Scene,
+    records: Arc<PgService>,
+    rosters: Arc<Rosters>,
+    deletes: SeenDeletes,
+}
+
+impl World {
+    async fn start(pool: PgPool) -> TestResult<Self> {
+        Self::start_with(pool, &[]).await
+    }
+
+    /// The same, where these tables let none of their rows go.
+    async fn start_with(pool: PgPool, refusing: &[&'static str]) -> TestResult<Self> {
+        let rosters = Arc::new(Rosters {
+            pool: pool.clone(),
+            asked: Mutex::default(),
+        });
+        let schedule_roster_refresher = ScheduleRosterRefresherRelay::new();
+        assert!(schedule_roster_refresher.fill(rosters.clone()));
+        let permissions = PermissionRefreshRelay::new();
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks_with_deps(
+            &mut hooks,
+            CoreHookDeps {
+                permissions: permissions.clone(),
+                schedule_roster_refresher,
+                ..CoreHookDeps::default()
+            },
+        )?;
+        let deletes = SeenDeletes::default();
+        for table in [
+            "OnCallDutyPolicyEscalationRuleUser",
+            "OnCallDutyPolicyUserOverride",
+        ] {
+            hooks.register_additional(table, Arc::new(Watching(table, deletes.clone())))?;
+        }
+        for table in refusing {
+            hooks.register_additional(table, Arc::new(Refusing))?;
+        }
+        let records = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: SECRET.to_string(),
+                ..PgServiceConfig::default()
+            },
+        ));
+        let server = Server {
+            records: Some((Arc::clone(&records), permissions)),
+            ..Server::default()
+        };
+        Ok(Self {
+            scene: Scene::start_on(pool, server).await?,
+            records,
+            rosters,
+            deletes,
+        })
+    }
+
+    /// `person` leaves the team of `membership` on their own.
+    async fn leave(&self, person: &Person, membership: Uuid) -> TestResult {
+        let uri = format!("/api/team-member/{membership}/leave");
+        let (status, body) = self.scene.ask(person, Method::POST, &uri, None).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(())
+    }
+
+    /// `owner` removes `person` from the project.
+    async fn remove(&self, owner: &Person, person: Uuid) -> TestResult {
+        let (status, body) = self
+            .scene
+            .ask(
+                owner,
+                Method::POST,
+                "/api/team-member/remove-user-from-project",
+                Some(json!({ "userId": person })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(())
+    }
+}
+
+/// Puts a row in `table` holding `given` and, in every other column that must hold something,
+/// anything. Its connection checks no foreign key ([`unchecked`]): what it names need not exist.
+async fn put(conn: &mut PgConnection, table: &str, given: Value) -> TestResult<Uuid> {
+    let required: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT column_name::text, data_type::text FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = $1 AND is_nullable = 'NO'"#,
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await?;
+    assert!(!required.is_empty(), "there is no table {table}");
+    let id = Uuid::new_v4();
+    let mut row = Map::new();
+    for (column, data_type) in required {
+        let anything = match data_type.as_str() {
+            "uuid" => json!(Uuid::new_v4()),
+            "boolean" => json!(false),
+            "integer" | "smallint" => json!(1),
+            "timestamp with time zone" => json!(Utc::now()),
+            "jsonb" => json!({}),
+            _ => json!(id.simple().to_string()[..8]),
+        };
+        row.insert(column, anything);
+    }
+    row.insert("_id".to_string(), json!(id));
+    row.extend(given.as_object().cloned().unwrap_or_default());
+    sqlx::query(AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" SELECT * FROM jsonb_populate_record(NULL::"{table}", $1)"#
+    )))
+    .bind(Value::Object(row))
+    .execute(conn)
+    .await
+    .map_err(|err| format!("{table}: {err}"))?;
+    Ok(id)
+}
+
+/// Whether `conn` leaves foreign keys unchecked from now on.
+async fn unchecked(conn: &mut PgConnection, unchecked: bool) -> TestResult {
+    let role = if unchecked { "replica" } else { "origin" };
+    sqlx::query(AssertSqlSafe(format!(
+        "SET session_replication_role = {role}"
+    )))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The rows naming somebody on a record that opens and closes: their table, the column naming the
+/// record, and the record's table.
+const ON_RECORDS: [(&str, &str, &str); 7] = [
+    ("AlertEpisodeOwnerUser", "alertEpisodeId", "AlertEpisode"),
+    ("AlertOwnerUser", "alertId", "Alert"),
+    (
+        "IncidentEpisodeOwnerUser",
+        "incidentEpisodeId",
+        "IncidentEpisode",
+    ),
+    (
+        "IncidentEpisodeRoleMember",
+        "incidentEpisodeId",
+        "IncidentEpisode",
+    ),
+    ("IncidentMember", "incidentId", "Incident"),
+    ("IncidentOwnerUser", "incidentId", "Incident"),
+    (
+        "ScheduledMaintenanceOwnerUser",
+        "scheduledMaintenanceId",
+        "ScheduledMaintenance",
+    ),
+];
+
+/// Every table that says who owns something, or that is a person's own in a project, by its name;
+/// and the others that hold what somebody has in one.
+fn tables_naming_a_member() -> Vec<&'static str> {
+    pg_tables()
+        .iter()
+        .filter(|table| {
+            ["projectId", "userId"]
+                .iter()
+                .all(|name| table.columns().iter().any(|column| column.name == *name))
+        })
+        .map(|table| table.table_name)
+        .filter(|name| {
+            name.ends_with("OwnerUser")
+                || name.starts_with("User")
+                || [
+                    "IncidentEpisodeRoleMember",
+                    "IncidentMember",
+                    "McpOAuthGrant",
+                    "OnCallDutyPolicyEscalationRuleUser",
+                    "OnCallDutyPolicyScheduleLayerUser",
+                    "OnCallDutyPolicyTimeLog",
+                    "WorkspaceUserAuthToken",
+                ]
+                .contains(name)
+        })
+        .collect()
+}
+
+/// An open record and one that is over, of each table that opens and closes.
+struct Records(BTreeMap<&'static str, [Uuid; 2]>);
+
+impl Records {
+    async fn put(conn: &mut PgConnection, project: Uuid) -> TestResult<Self> {
+        let mut records = BTreeMap::new();
+        for (states, over, column, tables) in [
+            (
+                "IncidentState",
+                "isResolvedState",
+                "currentIncidentStateId",
+                ["Incident", "IncidentEpisode"].as_slice(),
+            ),
+            (
+                "AlertState",
+                "isResolvedState",
+                "currentAlertStateId",
+                ["Alert", "AlertEpisode"].as_slice(),
+            ),
+            (
+                "ScheduledMaintenanceState",
+                "isEndedState",
+                "currentScheduledMaintenanceStateId",
+                ["ScheduledMaintenance"].as_slice(),
+            ),
+        ] {
+            let is_open = json!({ "projectId": project, "order": 1 });
+            let open = put(conn, states, is_open).await?;
+            let is_over = json!({ "projectId": project, "order": 2, over: true });
+            let closed = put(conn, states, is_over).await?;
+            for table in tables {
+                let in_state = |state: Uuid| json!({ "projectId": project, column: state });
+                let pair = [
+                    put(conn, table, in_state(open)).await?,
+                    put(conn, table, in_state(closed)).await?,
+                ];
+                records.insert(*table, pair);
+            }
+        }
+        Ok(Self(records))
+    }
+
+    /// Gives `user` a row in every table that names a member of a project: one of an open record
+    /// and one of a closed one where a record opens and closes, and an email still waiting to go
+    /// out beside one that went.
+    async fn name(&self, conn: &mut PgConnection, project: Uuid, user: Uuid) -> TestResult {
+        for table in tables_naming_a_member() {
+            let theirs = json!({ "projectId": project, "userId": user });
+            let mut rows = vec![Map::new()];
+            if let Some((_, column, record)) = ON_RECORDS.iter().find(|(name, ..)| *name == table) {
+                rows = self.0[record]
+                    .iter()
+                    .map(|id| Map::from_iter([((*column).to_string(), json!(id))]))
+                    .collect();
+            } else if table == "UserNotificationEmailRollupItem" {
+                rows.push(Map::from_iter([("sentAt".to_string(), json!(Utc::now()))]));
+            } else if table == "UserOnCallCalendarFeed" {
+                rows[0].insert("isEnabled".to_string(), json!(true));
+            }
+            for mut row in rows {
+                row.extend(theirs.as_object().cloned().unwrap_or_default());
+                put(conn, table, Value::Object(row)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// How many rows of `user` still name an open record.
+    async fn open_ones_naming(&self, pool: &PgPool, user: Uuid) -> TestResult<i64> {
+        let mut found: i64 = 0;
+        for (table, column, record) in ON_RECORDS {
+            let [open, _] = self.0[record];
+            let sql = format!(
+                r#"SELECT COUNT(*) FROM "{table}" WHERE "userId" = $1 AND "{column}" = $2"#
+            );
+            let count: i64 = sqlx::query_scalar(AssertSqlSafe(sql))
+                .bind(user)
+                .bind(open)
+                .fetch_one(pool)
+                .await?;
+            found += count;
+        }
+        Ok(found)
+    }
+}
+
+/// How many rows name `user` in each table that does.
+async fn rows_naming(pool: &PgPool, user: Uuid) -> TestResult<BTreeMap<&'static str, i64>> {
+    let mut found = BTreeMap::new();
+    for table in tables_naming_a_member() {
+        let sql = format!(r#"SELECT COUNT(*) FROM "{table}" WHERE "userId" = $1"#);
+        let count: i64 = sqlx::query_scalar(AssertSqlSafe(sql))
+            .bind(user)
+            .fetch_one(pool)
+            .await?;
+        if count > 0 {
+            found.insert(table, count);
+        }
+    }
+    Ok(found)
+}
+
+/// However somebody leaves, the same is left of them: what is over, and what was sent to them.
+/// Who owns what, who is on call and how they are notified no longer name them, their calendar is
+/// off and their on-call time has ended. Whoever stays keeps all of theirs. A new table of a
+/// person's own, or of who owns something, has to be dealt with here too.
+#[tokio::test]
+async fn leaving_and_being_removed_leave_the_same_behind() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let project = world.scene.project;
+    let owners = world.scene.team("ProjectOwner").await?;
+    let members = world.scene.team("ProjectMember").await?;
+    let (owner, _) = world.scene.person(false, &[owners]).await?;
+    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
+    let (removed, _) = world.scene.person(false, &[members]).await?;
+    let (stays, _) = world.scene.person(false, &[members]).await?;
+
+    let mut conn = pool.acquire().await?;
+    unchecked(&mut conn, true).await?;
+    let records = Records::put(&mut conn, project).await?;
+    for person in [&leaver, &removed, &stays] {
+        records.name(&mut conn, project, person.id).await?;
+    }
+    unchecked(&mut conn, false).await?;
+    drop(conn);
+    let had = rows_naming(&pool, stays.id).await?;
+    assert_eq!(had.len(), tables_naming_a_member().len());
+
+    world.leave(&leaver, memberships[0]).await?;
+    world.remove(&owner, removed.id).await?;
+
+    let left = BTreeMap::from([
+        // On a record that is over: who ran it and owned it stays on the record.
+        ("AlertEpisodeOwnerUser", 1),
+        ("AlertOwnerUser", 1),
+        ("IncidentEpisodeOwnerUser", 1),
+        ("IncidentEpisodeRoleMember", 1),
+        ("IncidentMember", 1),
+        ("IncidentOwnerUser", 1),
+        ("ScheduledMaintenanceOwnerUser", 1),
+        // What they did, and what was sent to them.
+        ("OnCallDutyPolicyTimeLog", 1),
+        ("UserNotificationEmailRollupBatch", 1),
+        ("UserNotificationEmailRollupItem", 1),
+        ("UserOnCallLog", 1),
+        ("UserOnCallLogTimeline", 1),
+        ("UserOnCallShiftReminderLog", 1),
+        // Turned off, so that whatever subscribed to it empties itself.
+        ("UserOnCallCalendarFeed", 1),
+    ]);
+    for (how, person) in [("left", &leaver), ("was removed", &removed)] {
+        assert_eq!(rows_naming(&pool, person.id).await?, left, "who {how}");
+        assert_eq!(
+            records.open_ones_naming(&pool, person.id).await?,
+            0,
+            "who {how}"
+        );
+        let (calendar_is_on, waiting_emails, open_time_logs): (bool, i64, i64) = sqlx::query_as(
+            r#"SELECT (SELECT "isEnabled" FROM "UserOnCallCalendarFeed" WHERE "userId" = $1),
+                      (SELECT COUNT(*) FROM "UserNotificationEmailRollupItem"
+                       WHERE "userId" = $1 AND "sentAt" IS NULL),
+                      (SELECT COUNT(*) FROM "OnCallDutyPolicyTimeLog"
+                       WHERE "userId" = $1 AND "endsAt" IS NULL)"#,
+        )
+        .bind(person.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (calendar_is_on, waiting_emails, open_time_logs),
+            (false, 0, 0),
+            "who {how}"
+        );
+    }
+    assert_eq!(rows_naming(&pool, stays.id).await?, had);
+    Ok(())
+}
+
+/// Somebody who leaves is taken out of the on-call schedules they were in, whose layers close the
+/// gaps, and off the overrides still to come or running, on either side of them; those that ended
+/// stay. Only then is who is on call worked out again, once for each schedule: whoever comes on
+/// call is told by who the stored roster still names, so that is left as it is until then.
+#[tokio::test]
+async fn who_is_on_call_is_worked_out_again_once_nothing_puts_the_leaver_on_call() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let project = world.scene.project;
+    let members = world.scene.team("ProjectMember").await?;
+    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
+    let (ada, _) = world.scene.person(false, &[members]).await?;
+    let (bo, _) = world.scene.person(false, &[members]).await?;
+
+    let mut conn = pool.acquire().await?;
+    unchecked(&mut conn, true).await?;
+    let mut schedules = Vec::new();
+    // One they are in a layer of; one that names them only for somebody they cover; one that is
+    // none of theirs.
+    for on_roster in [leaver.id, leaver.id, ada.id] {
+        let given = json!({ "projectId": project, "currentUserIdOnRoster": on_roster });
+        schedules.push(put(&mut conn, "OnCallDutyPolicySchedule", given).await?);
+    }
+    let layer = Uuid::new_v4();
+    for (order, person) in [&ada, &leaver, &bo].into_iter().enumerate() {
+        let given = json!({
+            "projectId": project, "userId": person.id, "order": order + 1,
+            "onCallDutyPolicyScheduleId": schedules[0],
+            "onCallDutyPolicyScheduleLayerId": layer,
+        });
+        put(&mut conn, "OnCallDutyPolicyScheduleLayerUser", given).await?;
+    }
+    let rule_place = json!({ "projectId": project, "userId": leaver.id });
+    put(&mut conn, "OnCallDutyPolicyEscalationRuleUser", rule_place).await?;
+    let (now, hour) = (Utc::now(), chrono::Duration::hours(1));
+    let mut overrides = Vec::new();
+    for (away, covers, from, until) in [
+        // They cover for somebody, and somebody will cover for them.
+        (ada.id, leaver.id, now - hour, now + hour),
+        (leaver.id, bo.id, now + hour, now + hour * 2),
+        // Over.
+        (ada.id, leaver.id, now - hour * 3, now - hour * 2),
+        // Nobody who leaves.
+        (ada.id, bo.id, now + hour * 3, now + hour * 4),
+    ] {
+        let given = json!({
+            "projectId": project, "overrideUserId": away, "routeAlertsToUserId": covers,
+            "startsAt": from, "endsAt": until,
+        });
+        overrides.push(put(&mut conn, "OnCallDutyPolicyUserOverride", given).await?);
+    }
+    unchecked(&mut conn, false).await?;
+    drop(conn);
+
+    world.leave(&leaver, memberships[0]).await?;
+
+    let order: Vec<(Uuid, i32)> = sqlx::query_as(
+        r#"SELECT "userId", "order"::int4 FROM "OnCallDutyPolicyScheduleLayerUser"
+           WHERE "onCallDutyPolicyScheduleLayerId" = $1 ORDER BY "order""#,
+    )
+    .bind(layer)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(order, [(ada.id, 1), (bo.id, 2)]);
+    let mut kept: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OnCallDutyPolicyUserOverride" ORDER BY "startsAt""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    kept.sort_unstable();
+    let mut expected = vec![overrides[2], overrides[3]];
+    expected.sort_unstable();
+    assert_eq!(kept, expected);
+
+    let mut asked = world.rosters.asked.lock().clone();
+    asked.sort_by_key(|asked| schedules.iter().position(|id| *id == asked.schedule));
+    let as_it_was = |schedule: Uuid| Asked {
+        project,
+        schedule,
+        people: vec![leaver.id],
+        places_left: 0,
+        on_roster: Some(leaver.id),
+    };
+    assert_eq!(asked, [as_it_was(schedules[0]), as_it_was(schedules[1])]);
+    // What was worked out is not also left for the job that does it.
+    let due: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicySchedule" WHERE "rosterRefreshDueAt" IS NOT NULL"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(due, 0);
+
+    // The hooks of each ran, which say in a policy's feed who was taken off it and put the person
+    // they covered for on call again: both overrides at once, when neither names them any more.
+    assert_eq!(
+        *world.deletes.lock(),
+        [
+            ("OnCallDutyPolicyEscalationRuleUser", 1),
+            ("OnCallDutyPolicyUserOverride", 2)
+        ]
+    );
+    Ok(())
+}
+
+/// A shared on-call calendar, as it is stored.
+type StoredFeed = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+);
+
+/// Whoever leaves may have kept the links of the project's shared on-call calendars: each that is
+/// on and asks for it gets a new one, stored as such links are - encrypted, and found by its hash -
+/// and the old one still answers for a while, with an empty calendar. Somebody who only declined an
+/// invitation never had one, so nobody else's calendar goes quiet for them.
+#[tokio::test]
+async fn shared_calendars_get_a_new_link_when_a_member_leaves_and_not_for_an_invitation(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let project = world.scene.project;
+    let members = world.scene.team("ProjectMember").await?;
+    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
+    let (invited, invitations) = world.scene.person(false, &[members]).await?;
+    sqlx::query(r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false WHERE "_id" = $1"#)
+        .bind(invitations[0])
+        .execute(&pool)
+        .await?;
+
+    let mut conn = pool.acquire().await?;
+    unchecked(&mut conn, true).await?;
+    let mut feeds = Vec::new();
+    for (table, is_on, asks) in [
+        ("OnCallDutyPolicyScheduleCalendarFeed", true, true),
+        ("ProjectOnCallCalendarFeed", true, true),
+        ("OnCallDutyPolicyScheduleCalendarFeed", false, true),
+        ("OnCallDutyPolicyScheduleCalendarFeed", true, false),
+    ] {
+        let hash = format!("hash-{}", feeds.len());
+        let given = json!({
+            "projectId": project, "isEnabled": is_on, "rotateWhenMemberLeaves": asks,
+            "tokenHash": hash, "token": "the old link", "tokenHint": "link",
+        });
+        feeds.push((table, put(&mut conn, table, given).await?, hash));
+    }
+    unchecked(&mut conn, false).await?;
+    drop(conn);
+    let stored = |table: &'static str, id: Uuid| {
+        let sql = format!(
+            r#"SELECT "tokenHash", "token", "previousTokenHash", "previousTokenExpiresAt"
+               FROM "{table}" WHERE "_id" = $1"#
+        );
+        sqlx::query_as::<_, StoredFeed>(AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(&pool)
+    };
+
+    world.leave(&invited, invitations[0]).await?;
+    for (table, id, hash) in &feeds {
+        assert_eq!(stored(table, *id).await?.0, *hash);
+    }
+
+    let before = Utc::now();
+    world.leave(&leaver, memberships[0]).await?;
+    for (table, id, hash) in &feeds[..2] {
+        let (token_hash, token, previous, answers_until) = stored(table, *id).await?;
+        assert_ne!(token_hash, *hash, "{table}");
+        assert_eq!(previous.as_deref(), Some(hash.as_str()), "{table}");
+        let grace = answers_until.ok_or("the old link ends at once")? - before;
+        assert!((29..=30).contains(&grace.num_days()), "{table}: {grace}");
+
+        let row = world
+            .records
+            .find_by(
+                find_table(table).ok_or("no such table")?,
+                Map::from_iter([("_id".to_string(), json!(id))]),
+                Some(&Map::from_iter([
+                    ("token".to_string(), json!(true)),
+                    ("tokenHint".to_string(), json!(true)),
+                ])),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?
+            .rows
+            .pop()
+            .ok_or("the calendar is gone")?;
+        let link = row["token"].as_str().ok_or("no link")?;
+        assert_eq!(hex::encode(Sha256::digest(link)), token_hash, "{table}");
+        assert!(link.ends_with(row["tokenHint"].as_str().ok_or("no hint")?));
+        assert_ne!(token.as_deref(), Some(link), "{table}: stored as it is");
+    }
+    for (table, id, hash) in &feeds[2..] {
+        assert_eq!(stored(table, *id).await?.0, *hash);
+    }
+    Ok(())
+}
+
+/// Rows that cannot be removed keep nothing else, and nobody, from leaving.
+#[tokio::test]
+async fn what_cannot_be_removed_keeps_nothing_else_from_going() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start_with(pool.clone(), &["McpOAuthGrant", "UserEmail"]).await?;
+    let project = world.scene.project;
+    let members = world.scene.team("ProjectMember").await?;
+    let (leaver, memberships) = world.scene.person(false, &[members]).await?;
+    let mut conn = pool.acquire().await?;
+    unchecked(&mut conn, true).await?;
+    for table in ["McpOAuthGrant", "MonitorOwnerUser", "UserEmail", "UserSMS"] {
+        let theirs = json!({ "projectId": project, "userId": leaver.id });
+        put(&mut conn, table, theirs).await?;
+    }
+    unchecked(&mut conn, false).await?;
+    drop(conn);
+
+    world.leave(&leaver, memberships[0]).await?;
+    assert_eq!(
+        rows_naming(&pool, leaver.id).await?,
+        BTreeMap::from([("McpOAuthGrant", 1), ("UserEmail", 1)])
+    );
+    Ok(())
+}

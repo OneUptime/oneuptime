@@ -2426,7 +2426,7 @@ async fn audit_batch3_custom_role_sync_backup_api_key_cloud_and_wave4_guards() -
         .await
         .is_err());
 
-    // UserNotificationRule update: root bypass, negative startAfterMinutes, non-member user
+    // UserNotificationRule update: root opt-out rule, negative notifyAfterMinutes, non-member user
     sqlx::query(
         r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
            VALUES ($1, 1, $2, $3, $4, true)"#,
@@ -2445,7 +2445,8 @@ async fn audit_batch3_custom_role_sync_backup_api_key_cloud_and_wave4_guards() -
                 "projectId": pid,
                 "userId": user_id.to_string(),
                 "ruleType": "When incident is created",
-                "startAfterMinutes": 0,
+                "isOptOut": true,
+                "notifyAfterMinutes": 0,
             })),
             &root,
             vec![],
@@ -2458,7 +2459,7 @@ async fn audit_batch3_custom_role_sync_backup_api_key_cloud_and_wave4_guards() -
             unr_tbl,
             UpdateBy::by_id(
                 unr_id,
-                row_obj(json!({ "startAfterMinutes": -5 })),
+                row_obj(json!({ "notifyAfterMinutes": -5 })),
                 owner.clone()
             ),
         )
@@ -2494,11 +2495,9 @@ async fn audit_batch3_custom_role_sync_backup_api_key_cloud_and_wave4_guards() -
             UpdateBy::by_id(
                 iocr_id,
                 row_obj(json!({
-                    "workingHoursEnabled": true,
-                    "workingHoursStartTime": "09:00",
-                    "workingHoursEndTime": "17:00",
+                    "whenToPage": "Working Hours",
                     "workingHoursTimezone": "UTC",
-                    "workingHoursDays": [],
+                    "workingHours": { "_type": "RestrictionTimes", "value": { "restictionType": "Weekly", "weeklyRestrictionTimes": [] } },
                 })),
                 owner.clone(),
             ),
@@ -3396,7 +3395,7 @@ async fn audit_batch6_global_config_wave4_guards_and_resource_rules() -> TestRes
     let unr_tbl = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
     for bad_unr in [
         json!({ "projectId": pid, "userId": u1_id, "userEmailId": email_method_u1, "userSmsId": sms_method_u2, "ruleType": "WhenIncidentCreated" }),
-        json!({ "projectId": pid, "userId": u1_id, "userEmailId": email_method_u1, "startAfterMinutes": -5, "ruleType": "WhenIncidentCreated" }),
+        json!({ "projectId": pid, "userId": u1_id, "userEmailId": email_method_u1, "notifyAfterMinutes": -5, "ruleType": "WhenIncidentCreated" }),
         json!({ "projectId": pid, "userId": u2_id, "userEmailId": email_method_u1, "ruleType": "WhenIncidentCreated" }),
         json!({ "projectId": pid, "userId": u1_id, "userSmsId": sms_method_u2, "ruleType": "WhenIncidentCreated" }),
     ] {
@@ -3427,9 +3426,9 @@ async fn audit_batch6_global_config_wave4_guards_and_resource_rules() -> TestRes
 
     let ior_tbl = find_table("IncidentOnCallRule").ok_or("IncidentOnCallRule")?;
     for bad_ior in [
-        json!({ "projectId": pid, "name": "R1", "useWorkingHours": true }),
-        json!({ "projectId": pid, "name": "R2", "useWorkingHours": true, "workingHoursTimezone": "UTC", "workingHoursDays": [] }),
-        json!({ "projectId": pid, "name": "R3", "aiAgentHoldTimeInMinutes": 2000 }),
+        json!({ "projectId": pid, "name": "R1", "whenToPage": "Working Hours" }),
+        json!({ "projectId": pid, "name": "R2", "whenToPage": "Working Hours", "workingHoursTimezone": "UTC", "workingHours": { "_type": "RestrictionTimes", "value": { "restictionType": "Weekly", "weeklyRestrictionTimes": [] } } }),
+        json!({ "projectId": pid, "name": "R3", "whenToPage": "After OneUptime AI", "aiHoldTimeInMinutes": 2000 }),
     ] {
         assert!(service
             .create(ior_tbl, row_obj(bad_ior), &root, vec![])

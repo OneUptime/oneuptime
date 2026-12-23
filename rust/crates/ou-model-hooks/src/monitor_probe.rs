@@ -10,20 +10,24 @@
 //! - On find success: redacts response/request bodies and headers inside `lastMonitoringLog` for
 //!   non-root callers when the monitor's `keepResponseContent` is `false`.
 //! - On create/update success: records a probe pending-work hint in Valkey (`deps.cache`).
+//! - On create/update/delete success: the monitor says again whether a probe checks it
+//!   ([`refresh_probe_flags`]).
 
 use crate::deps::HookCache;
 use crate::js;
 use crate::probe_pending_work;
+use crate::service_references::table_named;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, FindBy, HookContext, InteractionProps, ModelHooks, OnCreate,
-    OnFind, OnUpdate, PgRow, UpdateBy,
+    relation_id, CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_schema_ir::find_pg_table;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use sqlx::PgPool;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -50,12 +54,21 @@ pub const PROBEABLE_MONITOR_TYPES: &[&str] = &[
     "External Status Page",
 ];
 
+/// The answer to a probe a monitor has already.
+const PROBE_ALREADY_ADDED: &str = "Probe is already added to this monitor.";
+
 const REDACTED_MONITOR_LOG_FIELDS: &[&str] = &[
     "responseBody",
     "requestBody",
     "responseHeaders",
     "requestHeaders",
 ];
+
+/// The monitor a monitor probe's row belongs to.
+fn monitor_of(row: &PgRow) -> Option<Uuid> {
+    let id = row.get("monitorId").and_then(relation_id::read)?;
+    Uuid::parse_str(id.trim()).ok()
+}
 
 /// Returns `true` if `monitor_type` is probeable (`MonitorTypeHelper.isProbableMonitor`).
 pub fn is_probable_monitor(monitor_type: &str) -> bool {
@@ -105,12 +118,97 @@ impl MonitorProbeHooks {
 #[derive(Debug, Clone)]
 struct MonitorProbeUpdateCarry {
     probe_changed_row_ids: Vec<String>,
+    /// The monitors whose probe is another one now, or was switched on or off.
+    monitors_to_refresh: Vec<Uuid>,
     affected_probe_ids: Vec<String>,
 }
+
+/// The monitors a delete takes probes off, read while their rows are still there.
+#[derive(Debug, Clone)]
+struct MonitorProbeDeleteCarry(Vec<Uuid>);
 
 #[derive(Debug, Clone)]
 struct MonitorProbeFindCarry {
     added_monitor_id: bool,
+}
+
+/// `Probe.connectionStatus` of a probe OneUptime stopped hearing from (Node's
+/// `ProbeConnectionStatus.Disconnected`).
+pub(crate) const PROBE_DISCONNECTED: &str = "disconnected";
+
+/// Has each of `monitor_ids` say again whether a probe checks it: no probe is switched on for it
+/// (`isNoProbeEnabledOnThisMonitor`), or every one that is stopped answering
+/// (`isAllProbesDisconnectedFromThisMonitor`). Node's `MonitorService.syncMonitorProbeFlags`.
+///
+/// Only these monitors, never every monitor of the probe: a global probe checks thousands. What
+/// changed is written as the monitor's own update, so its open pages and its workflows hear of
+/// it. The probe's row is saved by now, so a failure is logged and is not the request's.
+async fn refresh_probe_flags(service: &PgService, monitor_ids: &[Uuid]) {
+    let (Some(pool), false) = (service.primary_pool(), monitor_ids.is_empty()) else {
+        return;
+    };
+    if let Err(err) = write_changed_probe_flags(service, pool, monitor_ids).await {
+        tracing::error!(error = %err, "could not refresh which monitors no probe checks");
+    }
+}
+
+async fn write_changed_probe_flags(
+    service: &PgService,
+    pool: &PgPool,
+    monitor_ids: &[Uuid],
+) -> Result<(), DbError> {
+    let monitors: Vec<(Uuid, bool, bool, bool, bool, bool)> = sqlx::query_as(
+        r#"SELECT m."_id",
+                  COALESCE(m."isNoProbeEnabledOnThisMonitor", false),
+                  COALESCE(m."isAllProbesDisconnectedFromThisMonitor", false),
+                  COUNT(mp."_id") > 0,
+                  COALESCE(BOOL_OR(p."isGlobalProbe"), false),
+                  COUNT(mp."_id") > COUNT(mp."_id") FILTER (WHERE p."connectionStatus" = $3)
+           FROM "Monitor" m
+           LEFT JOIN "MonitorProbe" mp
+             ON mp."monitorId" = m."_id" AND mp."isEnabled" AND mp."deletedAt" IS NULL
+           LEFT JOIN "Probe" p ON p."_id" = mp."probeId" AND p."deletedAt" IS NULL
+           WHERE m."_id" = ANY($1) AND m."deletedAt" IS NULL AND m."monitorType" = ANY($2)
+           GROUP BY m."_id""#,
+    )
+    .bind(monitor_ids)
+    .bind(PROBEABLE_MONITOR_TYPES)
+    .bind(PROBE_DISCONNECTED)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| DbError::Database(err.to_string()))?;
+    let table = table_named("Monitor")?;
+    for (monitor, said_no_probe, said_all_gone, has_probe, has_global, hears_of_one) in monitors {
+        let all_gone = if !has_probe {
+            // That no probe is on says it already.
+            false
+        } else if has_global && service.rbac().is_billing_enabled {
+            // OneUptime Cloud looks after its global probes itself.
+            said_all_gone
+        } else {
+            !hears_of_one
+        };
+        let mut changes = PgRow::new();
+        if said_no_probe == has_probe {
+            changes.insert(
+                "isNoProbeEnabledOnThisMonitor".to_string(),
+                Value::Bool(!has_probe),
+            );
+        }
+        if said_all_gone != all_gone {
+            changes.insert(
+                "isAllProbesDisconnectedFromThisMonitor".to_string(),
+                Value::Bool(all_gone),
+            );
+        }
+        if !changes.is_empty() {
+            let root = InteractionProps::root();
+            service
+                .update_one_by_id(table, monitor, changes, None, &root)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 fn redact_log_entry(map: &mut Map<String, Value>) {
@@ -211,9 +309,7 @@ impl ModelHooks for MonitorProbeHooks {
                 .await?
                 .count;
             if existing_count > 0 {
-                return Err(DbError::BadData(
-                    "Probe is already added to this monitor.".to_string(),
-                ));
+                return Err(DbError::BadData(PROBE_ALREADY_ADDED.to_string()));
             }
         }
 
@@ -254,10 +350,13 @@ impl ModelHooks for MonitorProbeHooks {
 
     async fn on_create_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
+        if let Some(monitor) = monitor_of(&created) {
+            refresh_probe_flags(ctx.service, &[monitor]).await;
+        }
         if let Some(probe_id) = created.get("probeId").and_then(Value::as_str) {
             self.mark_probes_pending([probe_id.to_string()]).await;
         }
@@ -271,6 +370,7 @@ impl ModelHooks for MonitorProbeHooks {
     ) -> Result<OnUpdate, DbError> {
         let touches_probe =
             update_by.data.contains_key("probeId") || update_by.data.contains_key("probe");
+        let switches = update_by.data.contains_key("isEnabled");
         let new_probe_id = if touches_probe {
             let parsed = read_consistent(&update_by.data, &["probeId", "probe"], "Probe")?;
             let Some(pid) = parsed else {
@@ -292,12 +392,18 @@ impl ModelHooks for MonitorProbeHooks {
             .await?;
 
         let mut probe_changed_row_ids = Vec::new();
+        let mut monitors_to_refresh = Vec::new();
+        let mut monitors_given_the_probe = HashSet::new();
         let mut affected_probe_ids = BTreeSet::new();
 
         for row in &rows {
             let Some(row_id) = row.get("_id").and_then(Value::as_str) else {
                 continue;
             };
+            let monitor = monitor_of(row);
+            if switches {
+                monitors_to_refresh.extend(monitor);
+            }
             let old_probe_id = row.get("probeId").and_then(Value::as_str).unwrap_or("");
             if !old_probe_id.is_empty() {
                 affected_probe_ids.insert(old_probe_id.to_string());
@@ -307,6 +413,10 @@ impl ModelHooks for MonitorProbeHooks {
                 affected_probe_ids.insert(target_probe_id.clone());
                 if !old_probe_id.eq_ignore_ascii_case(target_probe_id) {
                     if let Some(monitor_id) = row.get("monitorId").and_then(Value::as_str) {
+                        // Two rows of one monitor cannot both be given it.
+                        if !monitors_given_the_probe.insert(monitor_id.to_ascii_lowercase()) {
+                            return Err(DbError::BadData(PROBE_ALREADY_ADDED.to_string()));
+                        }
                         let mut dup_query = Map::new();
                         dup_query.insert(
                             "monitorId".to_string(),
@@ -332,12 +442,11 @@ impl ModelHooks for MonitorProbeHooks {
                             .await?
                             .count;
                         if dup_count > 0 {
-                            return Err(DbError::BadData(
-                                "Probe is already added to this monitor.".to_string(),
-                            ));
+                            return Err(DbError::BadData(PROBE_ALREADY_ADDED.to_string()));
                         }
                     }
                     probe_changed_row_ids.push(row_id.to_string());
+                    monitors_to_refresh.extend(monitor);
                 }
             }
         }
@@ -353,6 +462,7 @@ impl ModelHooks for MonitorProbeHooks {
             update_by,
             CarryForward::new(MonitorProbeUpdateCarry {
                 probe_changed_row_ids,
+                monitors_to_refresh,
                 affected_probe_ids: affected_probe_ids.into_iter().collect(),
             }),
         ))
@@ -362,7 +472,7 @@ impl ModelHooks for MonitorProbeHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(carry) = on_update
             .carry_forward
@@ -372,12 +482,17 @@ impl ModelHooks for MonitorProbeHooks {
             return Ok(());
         };
 
-        if !carry.probe_changed_row_ids.is_empty() {
+        let reassigned: Vec<String> = carry
+            .probe_changed_row_ids
+            .into_iter()
+            .filter(|id| Uuid::parse_str(id).is_ok_and(|id| updated_ids.contains(&id)))
+            .collect();
+        if !reassigned.is_empty() {
             let now = Value::String(Utc::now().to_rfc3339());
             let mut reset_query = Map::new();
             reset_query.insert(
                 "_id".to_string(),
-                json!({ "_type": "Includes", "value": carry.probe_changed_row_ids }),
+                json!({ "_type": "Includes", "value": reassigned }),
             );
             let mut reset_data = PgRow::new();
             reset_data.insert("lastMonitoringLog".to_string(), Value::Object(Map::new()));
@@ -385,18 +500,48 @@ impl ModelHooks for MonitorProbeHooks {
             reset_data.insert("lastPingAt".to_string(), now.clone());
             reset_data.insert("nextPingAt".to_string(), now);
 
-            ctx.service
-                .update_by(
-                    ctx.table,
-                    UpdateBy::new(reset_query, reset_data, InteractionProps::root_no_hooks()),
-                )
-                .await?;
+            let reset = UpdateBy::new(reset_query, reset_data, InteractionProps::root_no_hooks());
+            // The new probe is saved: this failing does not undo it.
+            if let Err(err) = ctx.service.update_by(ctx.table, reset).await {
+                tracing::error!(error = %err, "could not clear the last check of another probe");
+            }
         }
+
+        refresh_probe_flags(ctx.service, &carry.monitors_to_refresh).await;
 
         if !carry.affected_probe_ids.is_empty() {
             self.mark_probes_pending(carry.affected_probe_ids).await;
         }
 
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = Map::from_iter([("monitorId".to_string(), Value::Bool(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let monitors = rows.iter().filter_map(monitor_of).collect();
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(MonitorProbeDeleteCarry(monitors)),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(MonitorProbeDeleteCarry(monitors)) = on_delete.carry_forward.take() {
+            refresh_probe_flags(ctx.service, &monitors).await;
+        }
         Ok(())
     }
 

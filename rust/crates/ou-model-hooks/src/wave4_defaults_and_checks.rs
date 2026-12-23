@@ -28,6 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod auto_remediation_rule;
 mod calendar_feed;
 mod custom_field_mapping;
 mod custom_field_value_validator;
@@ -35,8 +36,11 @@ mod incoming_request_secret;
 mod inventory_item;
 mod measurements;
 mod network_device_role;
+mod on_call_rule;
+mod user_notification_rule;
 mod validations_and_guards;
 
+use auto_remediation_rule::AutoRemediationRuleHooks;
 use calendar_feed::ScheduledMaintenanceCalendarFeedHooks;
 pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
 use custom_field_mapping::{
@@ -51,13 +55,14 @@ pub use incoming_request_secret::{
 use inventory_item::InventoryItemHooks;
 use measurements::{MeasurementHooks, MEASUREMENT_SPECS};
 use network_device_role::NetworkDeviceRoleHooks;
+use on_call_rule::{OnCallRuleHooks, OnCallRuleKind};
+use user_notification_rule::UserNotificationRuleHooks;
 #[cfg(test)]
 use validations_and_guards::{validate_totp_secret_value, BlockedEmailDomains};
 use validations_and_guards::{
-    AutoRemediationRuleHooks, CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks,
-    MonitorTestLimitHooks, OnCallRuleHooks, ReminderIntervalValidationHooks,
-    TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks, UserEmailChangeHooks,
-    UserNotificationRuleHooks, UserNotificationSettingHooks,
+    CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks, MonitorTestLimitHooks,
+    ReminderIntervalValidationHooks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
+    UserEmailChangeHooks, UserNotificationSettingHooks,
 };
 
 /// `miscDataProps` key carrying renamed dropdown custom-field options (`CustomFieldOptionEdit.ts`).
@@ -177,6 +182,8 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "UserNotificationSetting",
     "IncidentOnCallRule",
     "AlertOnCallRule",
+    "IncidentEpisodeOnCallRule",
+    "AlertEpisodeOnCallRule",
     "IncidentReminderRule",
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
@@ -285,14 +292,32 @@ pub fn register_wave4_hooks(
         "UserNotificationSetting",
         Arc::new(UserNotificationSettingHooks),
     )?;
-    registry.register_additional("IncidentOnCallRule", Arc::new(OnCallRuleHooks))?;
-    registry.register_additional("AlertOnCallRule", Arc::new(OnCallRuleHooks))?;
+    for (table, kind) in [
+        ("AlertOnCallRule", OnCallRuleKind::ALERT),
+        ("IncidentOnCallRule", OnCallRuleKind::INCIDENT),
+        ("AlertEpisodeOnCallRule", OnCallRuleKind::EPISODE),
+        ("IncidentEpisodeOnCallRule", OnCallRuleKind::EPISODE),
+    ] {
+        registry.register_additional(
+            table,
+            Arc::new(OnCallRuleHooks {
+                kind,
+                handoff: deps.ai_first_responder_handoff.clone(),
+                run_feed: deps.on_call_run_feed.clone(),
+            }),
+        )?;
+    }
     for &table in REMINDER_RULE_TABLES {
         registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
     }
     registry.register_additional("AutoRemediationRule", Arc::new(AutoRemediationRuleHooks))?;
     registry.register_additional("CodeRepository", Arc::new(CodeRepositoryHooks))?;
-    registry.register_additional("Team", Arc::new(TeamBuiltInProtectionHooks))?;
+    registry.register_additional(
+        "Team",
+        Arc::new(TeamBuiltInProtectionHooks {
+            enterprise_features: deps.enterprise_features.clone(),
+        }),
+    )?;
     registry.register_additional("TeamOwnerUser", Arc::new(TeamOwnerBuiltInGuardHooks))?;
     registry.register_additional("TeamOwnerTeam", Arc::new(TeamOwnerBuiltInGuardHooks))?;
     registry.register_additional("User", Arc::new(UserEmailChangeHooks::default()))?;

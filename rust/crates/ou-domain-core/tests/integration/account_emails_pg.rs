@@ -12,8 +12,13 @@ use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{DbError, PgHookRegistry, PgRow, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_core::account_emails::AccountEmailHooks;
+use ou_db_pg::{
+    find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy,
+};
+use ou_domain_core::account_emails::{
+    AccountEmailHooks, EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
+};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
@@ -40,7 +45,7 @@ const SECRET: &str = concat!("account-", "emails-", "secret");
 const NEW_PASSWORD: &str = "a quiet harbour at dusk";
 
 /// The emails handed to the mail server.
-type Sent = Arc<Mutex<Vec<EmailMessage>>>;
+pub(super) type Sent = Arc<Mutex<Vec<EmailMessage>>>;
 
 /// A mail server set up in the admin's settings.
 #[derive(Debug)]
@@ -113,10 +118,49 @@ impl MailTransports for Outbox {
     }
 }
 
+/// What sends the emails of a server that has a mail server, and the emails it was handed.
+pub(super) fn mail_service() -> (Arc<MailService>, Sent) {
+    let sent = Sent::default();
+    let mail = MailService::new(
+        Arc::new(Settings),
+        Arc::new(Outbox(sent.clone())),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.example.com/admin".to_string(),
+    );
+    (Arc::new(mail), sent)
+}
+
+/// The `emails` a change sends, in order of whom they go to. One more than that would be handed
+/// back with them.
+pub(super) async fn emails_sent(sent: &Sent, emails: usize) -> Vec<EmailMessage> {
+    // They are sent once the change is answered.
+    for _ in 0..200 {
+        if sent.lock().len() >= emails {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut sent = std::mem::take(&mut *sent.lock());
+    sent.sort_by(|one, other| one.to.cmp(&other.to));
+    assert_eq!(
+        sent.len(),
+        emails,
+        "{:?}",
+        sent.iter()
+            .map(|email| (&email.to, &email.subject))
+            .collect::<Vec<_>>()
+    );
+    sent
+}
+
 struct World {
     _db: TestPgDatabase,
     pool: PgPool,
     app: Router,
+    /// What OneUptime itself writes with, SCIM among it: the same hooks as the routes'.
+    service: PgService,
     cache: Arc<LocalCacheBackend>,
     sent: Sent,
 }
@@ -141,18 +185,8 @@ async fn world() -> TestResult<Option<World>> {
             .with_postgres(pool.clone())
             .with_cache(hook_cache),
     )?;
-    let sent = Sent::default();
-    let mail = MailService::new(
-        Arc::new(Settings),
-        Arc::new(Outbox(sent.clone())),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.example.com/admin".to_string(),
-    );
-    hooks.register_additional(
-        "User",
-        Arc::new(AccountEmailHooks::with_mail_service(Arc::new(mail))),
-    )?;
+    let (mail, sent) = mail_service();
+    hooks.register_additional("User", Arc::new(AccountEmailHooks::with_mail_service(mail)))?;
     let resolver = PgAuthResolver::with_signing_key(
         pool.clone(),
         PgAuthSettings {
@@ -165,14 +199,16 @@ async fn world() -> TestResult<Option<World>> {
         },
         SECRET.to_string(),
     );
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service_config = PgServiceConfig {
+        encryption_secret: SECRET.to_string(),
+        hooks,
+        ..PgServiceConfig::default()
+    };
     let app = BaseApiRouter::build(BaseApiConfig {
-        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        executor: executor.clone(),
         auth_resolver: Arc::new(resolver),
-        service_config: PgServiceConfig {
-            encryption_secret: SECRET.to_string(),
-            hooks,
-            ..PgServiceConfig::default()
-        },
+        service_config: service_config.clone(),
         hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
@@ -181,6 +217,7 @@ async fn world() -> TestResult<Option<World>> {
         _db: db,
         pool,
         app,
+        service: PgService::new(executor, service_config),
         cache,
         sent,
     }))
@@ -243,8 +280,7 @@ impl World {
         Ok(person)
     }
 
-    /// `by` saves `data` on `whose` account, and the `emails` it sends are handed back, in order
-    /// of whom they go to. One more than that would be handed back with them.
+    /// `by` saves `data` on `whose` account, and the `emails` it sends are handed back.
     async fn saves(
         &self,
         by: &Person,
@@ -252,12 +288,23 @@ impl World {
         data: Value,
         emails: usize,
     ) -> TestResult<Vec<EmailMessage>> {
+        self.asks(by, whose, json!({ "data": data }), emails).await
+    }
+
+    /// The same, of a request whose whole body is `body`.
+    async fn asks(
+        &self,
+        by: &Person,
+        whose: &Person,
+        body: Value,
+        emails: usize,
+    ) -> TestResult<Vec<EmailMessage>> {
         let request = Request::builder()
             .method(Method::PUT)
             .uri(format!("/api/user/{}", whose.id))
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {}", by.token))
-            .body(Body::from(serde_json::to_vec(&json!({ "data": data }))?))?;
+            .body(Body::from(serde_json::to_vec(&body)?))?;
         let response = self.app.clone().oneshot(request).await?;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
@@ -267,25 +314,30 @@ impl World {
             "{}",
             String::from_utf8_lossy(&bytes)
         );
-        // They are sent once the change is answered.
-        for _ in 0..200 {
-            if self.sent.lock().len() >= emails {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let mut sent = std::mem::take(&mut *self.sent.lock());
-        sent.sort_by(|one, other| one.to.cmp(&other.to));
-        assert_eq!(
-            sent.len(),
-            emails,
-            "{:?}",
-            sent.iter()
-                .map(|email| (&email.to, &email.subject))
-                .collect::<Vec<_>>()
+        Ok(emails_sent(&self.sent, emails).await)
+    }
+
+    /// OneUptime itself moves `whose` account to `address`, naming `changer` as who did, and the
+    /// two emails of it are handed back.
+    async fn moves(
+        &self,
+        whose: &Person,
+        address: &str,
+        changer: Option<&str>,
+    ) -> TestResult<Vec<EmailMessage>> {
+        let mut update = UpdateBy::by_id(
+            Uuid::parse_str(&whose.id)?,
+            PgRow::from_iter([("email".to_string(), json!(address))]),
+            InteractionProps::root(),
         );
-        Ok(sent)
+        if let Some(changer) = changer {
+            update
+                .misc_data_props
+                .insert(EMAIL_ADDRESS_CHANGED_BY_KEY.to_string(), json!(changer));
+        }
+        let users = find_table("User").ok_or("no User table")?;
+        assert_eq!(self.service.update_by(users, update).await?, 1);
+        Ok(emails_sent(&self.sent, 2).await)
     }
 
     async fn text<T>(&self, sql: &str, id: &str) -> TestResult<T>
@@ -425,6 +477,96 @@ async fn an_address_and_a_profile_a_server_admin_changed_are_told_to_their_perso
     Ok(())
 }
 
+/// Who moved an address is named, by role, in both emails of it: to the address the account left,
+/// and to the one it moved to. Only OneUptime's own write says who that was: a request that says
+/// it is told of as its caller's.
+async fn who_moved_an_address_is_named_by_role_whatever_the_request_says(
+    world: &World,
+) -> TestResult {
+    let admin = world.person("changer", (true, true)).await?;
+    let nora = world.person("nora", (false, true)).await?;
+    let blaming = |address: &str| {
+        json!({
+            "data": { "email": address },
+            "miscDataProps": {
+                EMAIL_ADDRESS_CHANGED_BY_KEY: EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER,
+            },
+        })
+    };
+    let provider = Some(EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER);
+    for (sent, (left, left_says), (reached, reached_says), blames_the_provider) in [
+        // SCIM, naming the identity provider.
+        (
+            world.moves(&nora, "nora@one.example.com", provider).await?,
+            (
+                "nora@example.com",
+                "identity provider changed the email address of your OneUptime account",
+            ),
+            (
+                "nora@one.example.com",
+                "identity provider made this the email address of your OneUptime account",
+            ),
+            true,
+        ),
+        // A server admin's requests, blaming it: of somebody else's address, and of their own.
+        (
+            world
+                .asks(&admin, &nora, blaming("nora@two.example.com"), 2)
+                .await?,
+            (
+                "nora@one.example.com",
+                "A server admin changed the email address of your OneUptime account",
+            ),
+            (
+                "nora@two.example.com",
+                "A server admin made this the email address of your OneUptime account",
+            ),
+            false,
+        ),
+        (
+            world
+                .asks(&admin, &admin, blaming("changer@two.example.com"), 2)
+                .await?,
+            (
+                "changer@example.com",
+                "If this was you, there is nothing else to do",
+            ),
+            (
+                "changer@two.example.com",
+                "You made this the email address of your OneUptime account",
+            ),
+            false,
+        ),
+        // Another write of OneUptime's, naming nobody.
+        (
+            world.moves(&nora, "nora@three.example.com", None).await?,
+            (
+                "nora@two.example.com",
+                "The email address of your OneUptime account was changed",
+            ),
+            (
+                "nora@three.example.com",
+                "This is now the email address of your OneUptime account",
+            ),
+            false,
+        ),
+    ] {
+        for (address, says) in [(left, left_says), (reached, reached_says)] {
+            let email = sent
+                .iter()
+                .find(|email| email.to == address)
+                .ok_or_else(|| format!("no email went to {address}"))?;
+            assert!(email.html.contains(says), "{address}: {}", email.html);
+            assert_eq!(
+                email.html.contains("identity provider"),
+                blames_the_provider,
+                "{address}"
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn verifying_email_via_user_update_seeds_default_notification_settings(
     world: &World,
 ) -> TestResult {
@@ -508,5 +650,6 @@ async fn an_accounts_person_is_emailed_what_changed_of_it() -> TestResult {
     a_new_address_is_emailed_its_link_or_that_it_is_taken(&world).await?;
     a_changed_password_is_told_to_its_person_and_a_first_one_is_not(&world).await?;
     an_address_and_a_profile_a_server_admin_changed_are_told_to_their_person(&world).await?;
+    who_moved_an_address_is_named_by_role_whatever_the_request_says(&world).await?;
     verifying_email_via_user_update_seeds_default_notification_settings(&world).await
 }

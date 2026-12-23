@@ -1792,7 +1792,7 @@ async fn cloud_parity_notification_hooks_and_core_team_delete_guards_work_on_pg(
                 "name": "Good MQTT",
                 "transport": "mqtt",
                 "mqttBrokerUrl": "mqtts://broker.example.com:8883",
-                "mqttTopicTemplate": "alerts/{{projectId}}",
+                "mqttTopicTemplate": "alerts/{{project.id}}",
                 "mqttQos": 1,
                 "mqttRetain": false,
                 "secret": "sec-2"

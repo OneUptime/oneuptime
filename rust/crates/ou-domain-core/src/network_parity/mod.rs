@@ -134,6 +134,10 @@ pub fn clickhouse_client_from_env(env: &EnvSource) -> Option<ClickHouseClient> {
     cfg.database = ds.clickhouse.database;
     cfg.username = ds.clickhouse.username;
     cfg.password = ds.clickhouse.password;
+    if let Some(tls) = ds.clickhouse.tls {
+        cfg.tls_ca_pem = Some(tls.ca_pem);
+        cfg.tls_client_pem = tls.client_pem;
+    }
     ClickHouseClient::new(cfg).ok()
 }
 

@@ -93,15 +93,22 @@ impl ChannelStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn upsert_telegram_channel(
+    async fn replace_telegram_verification_token(
         &self,
-        record: TelegramChannelRecord,
-    ) -> Result<(), DomainError> {
-        self.inner
-            .write()
+        id: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.inner.write();
+        let Some(row) = guard
             .telegram_channels
-            .insert(record.id.to_ascii_lowercase(), record);
-        Ok(())
+            .get_mut(&id.to_ascii_lowercase())
+            .filter(|row| !row.is_verified && row.verification_token == current)
+        else {
+            return Ok(false);
+        };
+        row.verification_token = new.to_string();
+        Ok(true)
     }
 
     async fn get_testable_channel(
@@ -146,6 +153,51 @@ impl ChannelStore for InMemoryCoreStore {
             .push_devices
             .insert(device.id.to_ascii_lowercase(), device);
         Ok(())
+    }
+
+    async fn change_push_device(
+        &self,
+        id: &str,
+        change: PushDeviceChange,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.inner.write();
+        let Some(device) = guard
+            .push_devices
+            .get_mut(&id.to_ascii_lowercase())
+            .filter(|device| {
+                change
+                    .only_with_token
+                    .as_ref()
+                    .is_none_or(|token| *token == device.device_token)
+                    && change
+                        .only_while_verified
+                        .is_none_or(|verified| verified == device.is_verified)
+            })
+        else {
+            return Ok(false);
+        };
+        if let Some(token) = change.device_token {
+            device.device_token = token;
+        }
+        if let Some(platform) = change.platform {
+            device.platform = platform;
+        }
+        if change.device_name.is_some() {
+            device.device_name = change.device_name;
+        }
+        if let Some(is_verified) = change.is_verified {
+            device.is_verified = is_verified;
+        }
+        if let Some(is_enabled) = change.critical_alerts_enabled {
+            device.critical_alerts_enabled = is_enabled;
+        }
+        if let Some(sound) = change.critical_alert_sound {
+            device.critical_alert_sound = sound;
+        }
+        if let Some(volume) = change.critical_alert_volume {
+            device.critical_alert_volume = volume;
+        }
+        Ok(true)
     }
 
     async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError> {

@@ -126,7 +126,7 @@ async fn probe_hooks_key_rotation_delete_trap_gen_and_connection_status_refresh(
             "projectId": project_id,
             "name": "R3 T2 Probe",
             "key": old_key,
-            "connectionStatus": "Connected",
+            "connectionStatus": "connected",
             "shouldAutoEnableProbeOnNewMonitors": false,
         }),
         &InteractionProps::root(),
@@ -250,7 +250,7 @@ async fn probe_hooks_key_rotation_delete_trap_gen_and_connection_status_refresh(
         probe_table,
         UpdateBy::by_id(
             probe_uuid,
-            obj(json!({ "connectionStatus": "Disconnected" }))?,
+            obj(json!({ "connectionStatus": "disconnected" }))?,
             InteractionProps::root(),
         ),
     )
@@ -270,7 +270,7 @@ async fn probe_hooks_key_rotation_delete_trap_gen_and_connection_status_refresh(
         probe_table,
         UpdateBy::by_id(
             probe_uuid,
-            obj(json!({ "connectionStatus": "Connected" }))?,
+            obj(json!({ "connectionStatus": "connected" }))?,
             InteractionProps::root(),
         ),
     )

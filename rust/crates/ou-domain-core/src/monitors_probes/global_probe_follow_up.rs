@@ -14,22 +14,22 @@
 //! add response.
 
 use super::{
-    CoreDomainState, DateTime, HashMap, HashSet, PgPool, RenewableLockGuard, RenewableLockOptions,
-    Uuid, Value, PROBED_MONITOR_TYPES,
+    find_table, json, pg_service_for_monitors, CoreDomainState, DateTime, HashMap, HashSet,
+    InteractionProps, Map, PgPool, PgService, UpdateBy, Uuid, Value, PROBED_MONITOR_TYPES,
 };
 use chrono::Utc;
+use ou_config::EnvSource;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::feed::{GRAY_500, NO_PROJECT_TO_LINK};
+use ou_model_hooks::feed::{create_feed_item, FeedItem, GRAY_500, NO_PROJECT_TO_LINK};
+use ou_model_hooks::monitor_owner_feeds::MONITOR_FEED;
 use ou_model_hooks::DashboardUrl;
 use sqlx::Row as _;
-use std::sync::Arc;
-use std::time::Duration;
 
 /// Batch size for set-based `refreshProbeStatus` pagination (`REFRESH_PROBE_STATUS_BATCH_SIZE`).
 const REFRESH_PROBE_STATUS_BATCH_SIZE: i64 = 1_000;
 
-/// Value stored in `Probe.connectionStatus` when a probe is disconnected.
-const PROBE_CONNECTION_STATUS_DISCONNECTED: &str = "Disconnected";
+/// What `Probe.connectionStatus` holds for a probe that is not heard from.
+const PROBE_CONNECTION_STATUS_DISCONNECTED: &str = "disconnected";
 
 /// Address-checking monitor types whose `monitorDestination` names a host/IP directly
 /// (`DEVICE_ADDRESS_MONITOR_TYPES`).
@@ -39,11 +39,11 @@ const DEVICE_ADDRESS_MONITOR_TYPES: &[&str] = &["Ping", "IP", "Port", "NTP"];
 /// (`DEVICE_URL_MONITOR_TYPES`).
 const DEVICE_URL_MONITOR_TYPES: &[&str] = &["Website", "API", "SSL Certificate"];
 
-/// Per-monitor lock lease (`MONITOR_TIE_LOCK_TIMEOUT_MS`).
-const MONITOR_TIE_LOCK_TTL: Duration = Duration::from_secs(60);
+/// What `Monitor.networkDeviceTieSource` holds for a tie that OneUptime made or took off.
+pub(crate) const AUTOMATIC_TIE: &str = "Automatic";
 
-/// Best-effort acquisition wait for a per-monitor tie lock before falling back to CAS.
-const MONITOR_TIE_LOCK_WAIT: Duration = Duration::from_secs(5);
+/// How often one monitor's tie is worked out at most, while other changes of it come between.
+const MOST_TIES_WORKED_OUT: usize = 5;
 
 /// Runs all three Node follow-up steps after a global probe monitor move or add:
 /// pending-work hint, set-based probe status flag refresh, and automatic network-device tie
@@ -87,7 +87,11 @@ pub(super) async fn follow_up_global_probe_monitors(
     }
 
     // 3. Re-evaluate automatic network-device ties (`MonitorTieOnProbeChange.followProbesOf`).
-    follow_probes_of_monitors(state, pool, affected_monitor_ids).await;
+    let monitors: Vec<Uuid> = affected_monitor_ids
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+        .collect();
+    follow_probes_of(&pg_service_for_monitors(state, pool), &monitors).await;
 }
 
 /// Set-based recomputation of `Monitor.isNoProbeEnabledOnThisMonitor` and
@@ -201,25 +205,72 @@ pub(super) async fn refresh_probe_status(
     Ok(updated_total)
 }
 
-/// Re-evaluates automatic network-device ties for every unique monitor in `monitor_ids`
-/// (`MonitorTieOnProbeChange.followProbesOf`).
-async fn follow_probes_of_monitors(state: &CoreDomainState, pool: &PgPool, monitor_ids: &[String]) {
-    let mut seen = HashSet::new();
-    for raw_id in monitor_ids {
-        let Ok(monitor_id) = Uuid::parse_str(raw_id.trim()) else {
-            continue;
-        };
-        if !seen.insert(monitor_id) {
+/// What became of a monitor's tie when it was worked out again.
+enum WorkedOut {
+    /// Nothing: it is right as it is, or it is somebody's own choice.
+    Stays,
+    /// Somebody else changed it before it was written, and theirs stays.
+    ChangedMeanwhile,
+    Changed(ChangedTie),
+}
+
+/// A tie that OneUptime changed, and what it was changed for.
+struct ChangedTie {
+    project: Uuid,
+    monitor: Uuid,
+    change: TieChange,
+    /// The one address the monitor checks; empty when it checks no single one.
+    host: String,
+    seen: SeenFromProbes,
+}
+
+/// Works out again which network device each of `monitors` checks, each once, now that it has
+/// other probes (`MonitorTieOnProbeChange.followProbesOf`), and has its feed say what changed.
+/// Its probes are saved by now, so what goes wrong is logged and fails nothing.
+pub(crate) async fn follow_probes_of(service: &PgService, monitors: &[Uuid]) {
+    let Some(pool) = service.primary_pool() else {
+        return;
+    };
+    let mut followed = HashSet::new();
+    for &monitor in monitors {
+        if !followed.insert(monitor) {
             continue;
         }
-        if let Err(err) = follow_probes_of_one_monitor(state, pool, monitor_id).await {
-            tracing::error!(
-                monitor_id = %monitor_id,
-                error = %err,
-                "Network device tie: failed to re-evaluate tie after probes changed"
-            );
+        // Two probes added at once are two changes, each followed by itself. Whoever changes a
+        // tie looks at the probes once more after it, so the last change is made with all of
+        // them seen, whatever the order, and neither waits for the other.
+        for _ in 0..MOST_TIES_WORKED_OUT {
+            match work_out_tie(service, pool, monitor).await {
+                Ok(WorkedOut::Stays) => break,
+                Ok(WorkedOut::ChangedMeanwhile) => {}
+                Ok(WorkedOut::Changed(tie)) => record_tie_change_on_feed(service, pool, &tie).await,
+                Err(error) => {
+                    log_tie_not_worked_out(monitor, &*error);
+                    break;
+                }
+            }
         }
     }
+}
+
+/// Ties a new monitor to the device that the probes it was created with see at the address it
+/// checks, and says which. Its feed says nothing of it: no probe of it changed.
+pub(crate) async fn tie_new_monitor(service: &PgService, monitor: Uuid) -> Option<Uuid> {
+    match work_out_tie(service, service.primary_pool()?, monitor).await {
+        Ok(WorkedOut::Changed(tie)) => tie.change.device(),
+        Ok(WorkedOut::Stays | WorkedOut::ChangedMeanwhile) => None,
+        Err(error) => {
+            log_tie_not_worked_out(monitor, &*error);
+            None
+        }
+    }
+}
+
+fn log_tie_not_worked_out(monitor: Uuid, error: &(dyn std::error::Error + Send + Sync)) {
+    tracing::error!(
+        monitor_id = %monitor,
+        "Network device tie: could not work out which device a monitor checks: {error}"
+    );
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +301,16 @@ enum TieChange {
     },
 }
 
+impl TieChange {
+    /// The device the monitor is tied to from now on.
+    fn device(&self) -> Option<Uuid> {
+        match *self {
+            Self::Tie { device_id } | Self::Retie { device_id, .. } => Some(device_id),
+            Self::Untie { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct MultiProbeReach {
     sites: HashSet<Option<Uuid>>,
@@ -267,7 +328,7 @@ fn may_oneuptime_change_tie(
         return false;
     }
     match tie_source.map(str::trim) {
-        Some(src) if src.eq_ignore_ascii_case("Automatic") => true,
+        Some(src) if src.eq_ignore_ascii_case(AUTOMATIC_TIE) => true,
         Some(src) if src.eq_ignore_ascii_case("Person") => false,
         Some(_) => false,
         None => linked_device_id.is_none(),
@@ -517,23 +578,14 @@ async fn probe_reach_multi(
     })
 }
 
-async fn follow_probes_of_one_monitor(
-    state: &CoreDomainState,
+/// Works out which device a monitor checks, and ties it to that one when it is another. Only a
+/// tie that OneUptime may change is changed, and only while it is as it was read: a change
+/// somebody makes meanwhile stays.
+async fn work_out_tie(
+    service: &PgService,
     pool: &PgPool,
     monitor_id: Uuid,
-) -> Result<(), sqlx::Error> {
-    let lock_key = format!("NetworkDeviceTie:Monitor:{monitor_id}");
-    let _lock = RenewableLockGuard::acquire_with_retry(
-        Arc::clone(&state.monitor_locks),
-        &lock_key,
-        MONITOR_TIE_LOCK_TTL,
-        MONITOR_TIE_LOCK_WAIT,
-        RenewableLockOptions::default(),
-    )
-    .await
-    .ok()
-    .flatten();
-
+) -> Result<WorkedOut, Box<dyn std::error::Error + Send + Sync>> {
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "monitorType", "monitorSteps",
                   "networkDeviceId", "networkDeviceTieSource", "autoProvisionedNetworkDeviceId"
@@ -545,7 +597,7 @@ async fn follow_probes_of_one_monitor(
     .await?;
 
     let Some(row) = row else {
-        return Ok(());
+        return Ok(WorkedOut::Stays);
     };
     let project_id: Uuid = row.try_get("projectId")?;
     let monitor_type: String = row
@@ -557,7 +609,7 @@ async fn follow_probes_of_one_monitor(
     let auto_prov_id: Option<Uuid> = row.try_get("autoProvisionedNetworkDeviceId")?;
 
     if !may_oneuptime_change_tie(linked_device_id, tie_source.as_deref(), auto_prov_id) {
-        return Ok(());
+        return Ok(WorkedOut::Stays);
     }
 
     let host = monitor_checked_host(&monitor_type, monitor_steps.as_ref());
@@ -576,59 +628,54 @@ async fn follow_probes_of_one_monitor(
         auto_prov_id,
         seen_device_id,
     ) else {
-        return Ok(());
+        return Ok(WorkedOut::Stays);
     };
 
-    let new_device_id: Option<Uuid> = match change {
-        TieChange::Tie { device_id } | TieChange::Retie { device_id, .. } => Some(device_id),
-        TieChange::Untie { .. } => None,
-    };
-
-    // Compare-and-set on the exact tie fields read above so a concurrent edit by a person stays.
-    let res = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "networkDeviceId" = $4,
-               "networkDeviceTieSource" = 'Automatic',
-               "updatedAt" = NOW(),
-               "version" = "version" + 1
-           WHERE "_id" = $1
-             AND "projectId" = $2
-             AND "deletedAt" IS NULL
-             AND "networkDeviceId" IS NOT DISTINCT FROM $3
-             AND "networkDeviceTieSource" IS NOT DISTINCT FROM $5
-             AND "autoProvisionedNetworkDeviceId" IS NULL"#,
-    )
-    .bind(monitor_id)
-    .bind(project_id)
-    .bind(linked_device_id)
-    .bind(new_device_id)
-    .bind(tie_source.as_deref())
-    .execute(pool)
-    .await?;
-
-    if res.rows_affected() == 0 {
-        return Ok(());
+    // The monitor's own update, so that its open pages, its workflows and the audit log hear of
+    // it as of any other.
+    let table = find_table("Monitor").ok_or("there is no table of monitors")?;
+    let or_none = |value: Option<Value>| value.unwrap_or_else(|| json!({ "_type": "IsNull" }));
+    let as_it_was_read = [
+        ("_id", json!(monitor_id)),
+        ("projectId", json!(project_id)),
+        (
+            "networkDeviceId",
+            or_none(linked_device_id.map(|id| json!(id))),
+        ),
+        (
+            "networkDeviceTieSource",
+            or_none(tie_source.map(Value::String)),
+        ),
+        ("autoProvisionedNetworkDeviceId", or_none(None)),
+    ];
+    let tie = [
+        ("networkDeviceId", json!(change.device())),
+        ("networkDeviceTieSource", json!(AUTOMATIC_TIE)),
+    ];
+    let mut update = UpdateBy::new(
+        Map::from_iter(as_it_was_read.map(|(column, value)| (column.to_string(), value))),
+        Map::from_iter(tie.map(|(column, value)| (column.to_string(), value))),
+        InteractionProps::root(),
+    );
+    update.limit = 1;
+    if service.update_by(table, update).await? == 0 {
+        return Ok(WorkedOut::ChangedMeanwhile);
     }
 
+    let host = host.unwrap_or_default();
     tracing::info!(
         project_id = %project_id,
         monitor_id = %monitor_id,
-        host = host.as_deref().unwrap_or(""),
-        "Network device tie updated after probes changed: {change:?}"
+        host,
+        "Network device tie: worked out again: {change:?}"
     );
-
-    record_tie_change_on_feed(
-        state,
-        pool,
-        project_id,
-        monitor_id,
-        &change,
-        host.as_deref().unwrap_or(""),
-        &seen,
-    )
-    .await;
-
-    Ok(())
+    Ok(WorkedOut::Changed(ChangedTie {
+        project: project_id,
+        monitor: monitor_id,
+        change,
+        host,
+        seen,
+    }))
 }
 
 async fn see_device_at(
@@ -671,12 +718,12 @@ async fn see_device_at(
         });
     }
 
+    // All its probes: one that is switched off is the monitor's still.
     let probe_ids_vec: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT DISTINCT "probeId"
            FROM "MonitorProbe"
            WHERE "projectId" = $1
              AND "monitorId" = $2
-             AND "isEnabled" = true
              AND "deletedAt" IS NULL
              AND "probeId" IS NOT NULL"#,
     )
@@ -710,15 +757,14 @@ async fn see_device_at(
 
 /// Writes the tie-change line on `MonitorFeed` (best effort, matching Node
 /// `MonitorTieOnProbeChange.recordOnFeed`).
-async fn record_tie_change_on_feed(
-    state: &CoreDomainState,
-    pool: &PgPool,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    change: &TieChange,
-    host: &str,
-    seen: &SeenFromProbes,
-) {
+async fn record_tie_change_on_feed(service: &PgService, pool: &PgPool, tie: &ChangedTie) {
+    let ChangedTie {
+        project: project_id,
+        monitor: monitor_id,
+        change,
+        host,
+        seen,
+    } = tie;
     let device_ids: Vec<Uuid> = match *change {
         TieChange::Tie { device_id } => vec![device_id],
         TieChange::Untie { from_device_id } => vec![from_device_id],
@@ -755,7 +801,8 @@ async fn record_tie_change_on_feed(
         }
     };
 
-    let dashboard_url = dashboard_url_of(state);
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    let dashboard_url = DashboardUrl::from_env(&env);
     let device_link = |device_id: Uuid| -> MarkdownText {
         let name = names
             .get(&device_id)
@@ -832,27 +879,15 @@ async fn record_tie_change_on_feed(
         }
     };
 
-    if let Err(err) = sqlx::query(
-        r#"INSERT INTO "MonitorFeed" (
-               "_id", "projectId", "monitorId", "feedInfoInMarkdown",
-               "monitorFeedEventType", "displayColor", "postedAt",
-               "version", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, 'MonitorUpdated', $5, NOW(), 1, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(monitor_id)
-    .bind(markdown.as_str())
-    .bind(GRAY_500)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
-            monitor_id = %monitor_id,
-            error = %err,
-            "Network device tie: could not record MonitorFeed item"
-        );
-    }
+    let item = FeedItem {
+        record_id: monitor_id.to_string(),
+        project_id: project_id.to_string(),
+        event_type: "MonitorUpdated".to_string(),
+        feed_info_in_markdown: markdown.to_string(),
+        display_color: Some(GRAY_500.to_string()),
+        ..FeedItem::default()
+    };
+    create_feed_item(service, MONITOR_FEED, item).await;
 }
 
 /// Builds the server's `DashboardUrl` from `state.config`.

@@ -213,6 +213,7 @@ impl Fixture {
                 &config.encryption_secret,
             )),
             is_master_api_key_enabled: true,
+            telegram_bot_username: Some("OneUptimeTestBot".to_string()),
             ..GlobalConfigState::default()
         });
         store.insert_project(ProjectRecord::new(PROJECT, "Acme Prod"));

@@ -847,6 +847,20 @@ pub async fn release_devices(pool: &PgPool, devices: &[&StoredDevice]) -> Result
     Ok(())
 }
 
+/// `releaseConnection`: lets go of the hosts of all of a connection's devices, before the
+/// devices are deleted with it.
+pub async fn release_connection(pool: &PgPool, owner: Owner) -> Result<(), sqlx::Error> {
+    let devices = super::sync::load_devices(pool, owner).await?;
+    let hosts: Vec<&StoredDevice> = devices
+        .iter()
+        .filter(|device| device.inventory_item_id.is_some())
+        .collect();
+    for page in hosts.chunks(PAGE) {
+        release_devices(pool, page).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

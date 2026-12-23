@@ -14,6 +14,8 @@ mod monitors_probes;
 mod network_inventory;
 #[path = "../domain/projects.rs"]
 mod projects;
+#[path = "../domain/push_devices.rs"]
+mod push_devices;
 #[path = "../domain/reauthentication.rs"]
 mod reauthentication;
 #[path = "../domain/store.rs"]

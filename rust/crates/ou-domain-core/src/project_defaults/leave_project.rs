@@ -1,15 +1,22 @@
-//! Leave-project cleanup and on-call time log termination.
+//! What somebody who left a project leaves behind in it, taken away (`TeamMemberService`'s leave
+//! cleanups, `ProjectLeaveAccessCleanup`, `ProjectLeaveResourceCleanup` and
+//! `ProjectLeaveNotificationCleanup`).
+//!
+//! However somebody leaves - on their own, removed by somebody else, by SCIM, or with a team that
+//! is deleted - it is the delete of their memberships that comes here (`TeamMemberHooks`), so all
+//! of it ends the same way. Every row goes through the record service as OneUptime itself, so
+//! what its removal by hand sets off happens here too: an on-call policy's feed says who was
+//! taken off it, their on-call time ends, and a colleague they covered for is on call again.
 
 use super::*;
+use chrono::Duration;
+use ou_db_pg::DeleteBy;
+use ou_model_hooks::ScheduleRosterRefresherRelay;
+use std::collections::BTreeSet;
+use std::fmt::Display;
 
-// ============================================================================
-// Leave-project cleanup (`#14486` Finding 5, Node `TeamMemberService` +
-// `ProjectLeaveAccessCleanup` + `ProjectLeaveResourceCleanup` +
-// `ProjectLeaveNotificationCleanup`)
-// ============================================================================
-
-/// Non-lifecycle `<Resource>OwnerUser` tables whose rows for a departed user
-/// are deleted unconditionally (`ProjectLeaveResourceCleanup.getOwnerUserTables`).
+/// The owners of what does not open and close: somebody who left owns none of it any more
+/// (`ProjectLeaveResourceCleanup.getOwnerUserTables`, those with no lifecycle).
 pub(super) const UNCONDITIONAL_OWNER_USER_TABLES: &[&str] = &[
     "AIAgentOwnerUser",
     "CephClusterOwnerUser",
@@ -52,17 +59,78 @@ pub(super) const UNCONDITIONAL_OWNER_USER_TABLES: &[&str] = &[
     "XcpNgPoolOwnerUser",
 ];
 
-/// Personal per-project access tables deleted first when a user leaves a
-/// project (`ProjectLeaveAccessCleanup.getPersonalAccessTables`).
+/// Rows naming somebody on a record that opens and closes. Only an open one loses them: a
+/// resolved incident keeps the record of who ran it, and who owned it.
+struct LifecycleRows {
+    table: &'static str,
+    record_column: &'static str,
+    record_table: &'static str,
+    state_column: &'static str,
+}
+
+impl LifecycleRows {
+    const fn new(
+        table: &'static str,
+        (record_column, record_table): (&'static str, &'static str),
+        state_column: &'static str,
+    ) -> Self {
+        Self {
+            table,
+            record_column,
+            record_table,
+            state_column,
+        }
+    }
+}
+
+const INCIDENT_STATE: &str = "currentIncidentStateId";
+const ALERT_STATE: &str = "currentAlertStateId";
+const MAINTENANCE_STATE: &str = "currentScheduledMaintenanceStateId";
+
+const EPISODE_ROLES: LifecycleRows = LifecycleRows::new(
+    "IncidentEpisodeRoleMember",
+    ("incidentEpisodeId", "IncidentEpisode"),
+    INCIDENT_STATE,
+);
+const INCIDENT_ROLES: LifecycleRows =
+    LifecycleRows::new("IncidentMember", ("incidentId", "Incident"), INCIDENT_STATE);
+
+/// The owners of what opens and closes (`getOwnerUserTables`, those with a lifecycle).
+const LIFECYCLE_OWNER_USER_TABLES: &[LifecycleRows] = &[
+    LifecycleRows::new(
+        "IncidentOwnerUser",
+        ("incidentId", "Incident"),
+        INCIDENT_STATE,
+    ),
+    LifecycleRows::new(
+        "IncidentEpisodeOwnerUser",
+        ("incidentEpisodeId", "IncidentEpisode"),
+        INCIDENT_STATE,
+    ),
+    LifecycleRows::new("AlertOwnerUser", ("alertId", "Alert"), ALERT_STATE),
+    LifecycleRows::new(
+        "AlertEpisodeOwnerUser",
+        ("alertEpisodeId", "AlertEpisode"),
+        ALERT_STATE,
+    ),
+    LifecycleRows::new(
+        "ScheduledMaintenanceOwnerUser",
+        ("scheduledMaintenanceId", "ScheduledMaintenance"),
+        MAINTENANCE_STATE,
+    ),
+];
+
+/// What lets somebody, or a client acting for them, into a project on their own
+/// (`ProjectLeaveAccessCleanup.getPersonalAccessTables`).
 pub(super) const PERSONAL_ACCESS_TABLES: &[&str] = &[
     "McpOAuthGrant",
     "UserProjectSsoConsent",
     "UserProjectSsoIdentity",
 ];
 
-/// Personal per-project notification tables deleted in order when a user leaves
-/// a project (`ProjectLeaveNotificationCleanup.getPersonalNotificationTables`).
-/// `UserNotificationEmailRollupItem` is handled separately with `"sentAt" IS NULL`.
+/// How somebody hears of a project, in the order it goes: the rules before the methods they name
+/// (`ProjectLeaveNotificationCleanup.getPersonalNotificationTables`). The emails still waiting to
+/// be rolled up for them go too; those sent already stay, as the record of what went out.
 pub(super) const PERSONAL_NOTIFICATION_TABLES: &[&str] = &[
     "UserNotificationRule",
     "UserEmail",
@@ -77,22 +145,34 @@ pub(super) const PERSONAL_NOTIFICATION_TABLES: &[&str] = &[
     "UserMattermost",
     "UserNotificationSetting",
     "UserNotificationEmailRollupSetting",
+    EMAIL_ROLLUP_ITEMS,
     "UserIncomingCallNumber",
     "UserOnCallShiftReminder",
 ];
 
-/// Summary of rows cleaned up by [`leave_project`], returned for logging and
-/// integration tests.
+/// The emails kept to be sent to somebody together.
+const EMAIL_ROLLUP_ITEMS: &str = "UserNotificationEmailRollupItem";
+
+/// How long a shared calendar's replaced link still answers, with an empty calendar
+/// (`PREVIOUS_TOKEN_GRACE_DAYS`).
+const REPLACED_CALENDAR_LINK_GRACE_DAYS: i64 = 30;
+
+/// A schedule and the layer of it somebody is in.
+type PlaceInLayer = (Option<Uuid>, Option<Uuid>);
+
+/// What [`leave_project`] took away, for the log and the tests. Each count is as far as it got: a
+/// step that fails is logged, and the next ones still run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LeaveProjectReport {
-    /// Whether the user had no remaining accepted memberships in the project
-    /// and leave-project cleanup ran.
+    /// Whether they had left: nothing is taken from somebody still in one of the project's teams.
     pub ran: bool,
     pub ended_time_logs: u64,
     pub removed_access_rows: u64,
     pub removed_layer_users: u64,
     pub removed_escalation_rule_users: u64,
     pub removed_user_overrides: u64,
+    /// The schedules they were in, whose on-call person is worked out again.
+    pub refreshed_schedule_ids: Vec<Uuid>,
     pub personal_feed_disabled: bool,
     pub rotated_shared_feeds: u64,
     pub removed_open_incident_episode_roles: u64,
@@ -310,149 +390,272 @@ pub(super) async fn open_scheduled_maintenance_state_ids(
         .collect())
 }
 
-/// Cleans up everything attached to `(user_id, project_id)` once the user no
-/// longer holds ANY accepted membership in `project_id` (`#14486` Finding 5,
-/// matching Node's `TeamMemberService.onDeleteSuccess` leave cleanups).
+/// Takes away what `user_id` leaves behind in `project_id`, once they are in none of its teams any
+/// more; somebody who left one team of several keeps everything.
 ///
-/// Each step is isolated and best-effort so a single table error never leaves
-/// standing access or notification channels behind.
+/// In Node's order: their own ways into the project first, then their places in its on-call
+/// schedules and policies, their roles and what they own, their chat accounts - after the posts
+/// about those, which may still mention them - and last how they hear of the project. Whether they
+/// are still out of it is asked again before each, so somebody who joins again meanwhile keeps the
+/// rest.
+///
+/// `rosters` works out who is on call in the schedules they were in, and tells whoever comes on
+/// call; while nothing has filled it, that is left to the job that tells such changes.
+/// `had_accepted_membership` is whether a membership that went was accepted: somebody who never
+/// joined never had the links of the project's shared calendars, so those stay as they are.
 pub async fn leave_project(
-    pool: &PgPool,
+    service: &PgService,
+    rosters: &ScheduleRosterRefresherRelay,
     user_id: &str,
     project_id: &str,
     had_accepted_membership: bool,
 ) -> LeaveProjectReport {
     let mut report = LeaveProjectReport::default();
-    let (Ok(uid), Ok(pid)) = (
+    let (Some(pool), Ok(user_id), Ok(project_id)) = (
+        service.primary_pool(),
         Uuid::parse_str(user_id.trim()),
         Uuid::parse_str(project_id.trim()),
     ) else {
         return report;
     };
-
-    // Only run once the user holds zero accepted memberships in the project.
-    let remaining: i64 = match sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "TeamMember"
-           WHERE "projectId" = $1 AND "userId" = $2
-             AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .fetch_one(pool)
-    .await
-    {
-        Ok(n) => n,
-        Err(err) => {
-            warn!(
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "failed to check remaining memberships in leave_project"
-            );
-            return report;
-        }
+    let leaver = Leaver {
+        service,
+        pool,
+        user_id,
+        project_id,
     };
-    if remaining > 0 {
+    if !leaver.has_left().await {
         return report;
     }
     report.ran = true;
-
-    cleanup_on_call_access_and_calendars(
-        pool,
-        pid,
-        uid,
-        project_id,
-        user_id,
-        had_accepted_membership,
-        &mut report,
-    )
-    .await;
-    cleanup_open_resource_roles_and_owners(pool, pid, uid, project_id, user_id, &mut report).await;
-    cleanup_workspace_and_notifications(pool, pid, uid, project_id, user_id, &mut report).await;
-
+    for table in PERSONAL_ACCESS_TABLES {
+        report.removed_access_rows += leaver.remove_own(table).await;
+    }
+    if !leaver.has_left().await {
+        return report;
+    }
+    leaver
+        .leave_on_call(rosters, had_accepted_membership, &mut report)
+        .await;
+    if !leaver.has_left().await {
+        return report;
+    }
+    leaver.leave_records(&mut report).await;
+    if !leaver.has_left().await {
+        return report;
+    }
+    report.removed_workspace_tokens = leaver.remove_own("WorkspaceUserAuthToken").await;
+    if !leaver.has_left().await {
+        return report;
+    }
+    leaver.forget_how_they_are_notified(&mut report).await;
     report
 }
 
-async fn cleanup_on_call_access_and_calendars(
-    pool: &PgPool,
-    pid: Uuid,
-    uid: Uuid,
-    project_id: &str,
-    user_id: &str,
-    had_accepted_membership: bool,
-    report: &mut LeaveProjectReport,
-) {
-    // 0. End any open on-call time logs for this user in the project.
-    if let Ok(res) = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyTimeLog"
-           SET "endsAt" = now(), "updatedAt" = now(), "version" = "version" + 1
-           WHERE "projectId" = $1 AND "userId" = $2
-             AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .execute(pool)
-    .await
-    {
-        report.ended_time_logs = res.rows_affected();
-    }
+/// Somebody who left a project, and what their cleanup reads and writes through.
+struct Leaver<'a> {
+    service: &'a PgService,
+    pool: &'a PgPool,
+    user_id: Uuid,
+    project_id: Uuid,
+}
 
-    // 1. Personal project access (MCP grants, SSO consent, SSO identity).
-    for table in PERSONAL_ACCESS_TABLES {
-        let sql = format!(
-            r#"DELETE FROM "{table}" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#
-        );
-        match sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(pid)
-            .bind(uid)
-            .execute(pool)
-            .await
-        {
-            Ok(res) => report.removed_access_rows += res.rows_affected(),
-            Err(err) => warn!(
-                table = %table,
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "leave_project: failed to remove personal access rows (best-effort)"
-            ),
+impl Leaver<'_> {
+    /// Whether they hold no accepted membership of any team of the project
+    /// (`isUserMemberOfProject`). When that cannot be read, they are left as they are.
+    async fn has_left(&self) -> bool {
+        let is_member: Result<bool, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "TeamMember"
+                 WHERE "projectId" = $1 AND "userId" = $2
+                   AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL)"#,
+        )
+        .bind(self.project_id)
+        .bind(self.user_id)
+        .fetch_one(self.pool)
+        .await;
+        match is_member {
+            Ok(is_member) => !is_member,
+            Err(err) => {
+                self.log_failure("could not read whether they are still a member", &err);
+                false
+            }
         }
     }
 
-    // 2. On-call schedule layers, resequence layer order, clear schedule roster pointer.
-    if let Ok(layer_rows) = sqlx::query(
-        r#"SELECT DISTINCT "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId"
-           FROM "OnCallDutyPolicyScheduleLayerUser"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .fetch_all(pool)
-    .await
-    {
-        let layer_ids: Vec<Uuid> = layer_rows
-            .iter()
-            .filter_map(|r| {
-                r.try_get::<Option<Uuid>, _>("onCallDutyPolicyScheduleLayerId")
-                    .ok()
-                    .flatten()
-            })
-            .collect();
-        if let Ok(res) = sqlx::query(
-            r#"DELETE FROM "OnCallDutyPolicyScheduleLayerUser"
+    fn log_failure(&self, what: &str, err: &dyn Display) {
+        warn!(
+            project_id = %self.project_id,
+            user_id = %self.user_id,
+            error = %err,
+            "cleaning up after somebody who left a project: {what} (best-effort)"
+        );
+    }
+
+    /// Their rows of a table: `{ projectId, userId }`.
+    fn own_rows(&self) -> Map<String, Value> {
+        Map::from_iter([
+            ("projectId".to_string(), json!(self.project_id.to_string())),
+            ("userId".to_string(), json!(self.user_id.to_string())),
+        ])
+    }
+
+    /// Deletes every row of theirs in `table_name`, and answers how many went.
+    async fn remove_own(&self, table_name: &str) -> u64 {
+        self.remove(table_name, self.own_rows(), root_props()).await
+    }
+
+    /// Deletes the rows of `table_name` that `query` names, and answers how many went. A failure
+    /// is logged: one table that will not give its rows up keeps no other from doing so.
+    async fn remove(
+        &self,
+        table_name: &str,
+        query: Map<String, Value>,
+        props: InteractionProps,
+    ) -> u64 {
+        match self.try_remove(table_name, query, props).await {
+            Ok(removed) => removed,
+            Err(err) => {
+                self.log_failure(&format!("could not remove their {table_name} rows"), &err);
+                0
+            }
+        }
+    }
+
+    async fn try_remove(
+        &self,
+        table_name: &str,
+        query: Map<String, Value>,
+        props: InteractionProps,
+    ) -> Result<u64, DbError> {
+        let table = self.table(table_name)?;
+        // A table with nothing of theirs is not written to, and its hooks are not run.
+        let held = self
+            .service
+            .count_by(table, query.clone(), Some(1), &root_no_hooks(), false)
+            .await?;
+        if held.count == 0 {
+            return Ok(0);
+        }
+        let mut removed: u64 = 0;
+        loop {
+            let mut delete = DeleteBy::new(query.clone(), props.clone());
+            delete.limit = LIMIT_MAX;
+            let page = self.service.delete_by(table, delete).await?;
+            removed = removed.saturating_add(page);
+            if page < u64::from(LIMIT_MAX) {
+                return Ok(removed);
+            }
+        }
+    }
+
+    /// Deletes the rows of `table_name` that `found` names, and answers how many went.
+    async fn remove_found(&self, table_name: &str, found: Result<Vec<Uuid>, sqlx::Error>) -> u64 {
+        let found = match found {
+            Ok(found) => found,
+            Err(err) => {
+                self.log_failure(&format!("could not read their {table_name} rows"), &err);
+                return 0;
+            }
+        };
+        let mut removed: u64 = 0;
+        for page in found.chunks(LIMIT_MAX as usize) {
+            let ids: Vec<String> = page.iter().map(Uuid::to_string).collect();
+            let query = Map::from_iter([(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": ids }),
+            )]);
+            removed = removed.saturating_add(self.remove(table_name, query, root_props()).await);
+        }
+        removed
+    }
+
+    fn table(&self, name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+        find_table(name).ok_or_else(|| DbError::NotFound(name.to_string()))
+    }
+
+    /// Their places in the project's on-call schedules and policies
+    /// (`cleanupOnCallAssignmentsForUserLeavingProject`).
+    async fn leave_on_call(
+        &self,
+        rosters: &ScheduleRosterRefresherRelay,
+        had_accepted_membership: bool,
+        report: &mut LeaveProjectReport,
+    ) {
+        report.ended_time_logs = self.end_time_logs().await;
+        let mut schedules = BTreeSet::new();
+        report.removed_layer_users = self.leave_layers(&mut schedules).await;
+        report.removed_escalation_rule_users =
+            self.remove_own("OnCallDutyPolicyEscalationRuleUser").await;
+        report.removed_user_overrides = self.leave_overrides().await;
+        // Once nothing puts them on call any more: worked out earlier, a roster could still name
+        // them.
+        self.refresh_rosters(rosters, schedules, report).await;
+        report.personal_feed_disabled = self.turn_off_their_calendar().await;
+        if had_accepted_membership {
+            for table_name in [
+                "OnCallDutyPolicyScheduleCalendarFeed",
+                "ProjectOnCallCalendarFeed",
+            ] {
+                match self.renew_shared_calendar_links(table_name).await {
+                    Ok(renewed) => report.rotated_shared_feeds += renewed,
+                    Err(err) => self
+                        .log_failure(&format!("could not renew the links of {table_name}"), &err),
+                }
+            }
+        }
+    }
+
+    /// Ends whatever on-call time of theirs is still open.
+    async fn end_time_logs(&self) -> u64 {
+        let ended = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyTimeLog"
+               SET "endsAt" = now(), "updatedAt" = now(), "version" = "version" + 1
+               WHERE "projectId" = $1 AND "userId" = $2
+                 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.project_id)
+        .bind(self.user_id)
+        .execute(self.pool)
+        .await;
+        match ended {
+            Ok(ended) => ended.rows_affected(),
+            Err(err) => {
+                self.log_failure("could not end their on-call time", &err);
+                0
+            }
+        }
+    }
+
+    /// Takes them out of every schedule layer, closes the gaps they leave in the layers' order,
+    /// and adds the schedules they were in to `schedules`. Without the layer's own hooks: those
+    /// would work a schedule's roster out before the overrides that name them are gone, and again
+    /// for each place in it.
+    async fn leave_layers(&self, schedules: &mut BTreeSet<Uuid>) -> u64 {
+        const TABLE: &str = "OnCallDutyPolicyScheduleLayerUser";
+        let places = sqlx::query_as::<_, PlaceInLayer>(
+            r#"SELECT DISTINCT "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId"
+               FROM "OnCallDutyPolicyScheduleLayerUser"
                WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
         )
-        .bind(pid)
-        .bind(uid)
-        .execute(pool)
-        .await
-        {
-            report.removed_layer_users = res.rows_affected();
-        }
-        for layer_id in layer_ids {
-            let _ = sqlx::query(
+        .bind(self.project_id)
+        .bind(self.user_id)
+        .fetch_all(self.pool)
+        .await;
+        let places = match places {
+            Ok(places) => places,
+            Err(err) => {
+                self.log_failure("could not read which on-call schedules they are in", &err);
+                return 0;
+            }
+        };
+        let removed = self.remove(TABLE, self.own_rows(), root_no_hooks()).await;
+        schedules.extend(places.iter().filter_map(|(schedule, _)| *schedule));
+        let layers: BTreeSet<Uuid> = places.iter().filter_map(|(_, layer)| *layer).collect();
+        for layer in layers {
+            let renumbered = sqlx::query(
                 r#"WITH ranked AS (
-                     SELECT "_id", ROW_NUMBER() OVER (ORDER BY "order" ASC NULLS LAST, "createdAt" ASC, "_id" ASC) AS rn
+                     SELECT "_id", ROW_NUMBER() OVER (
+                       ORDER BY "order" ASC NULLS LAST, "createdAt" ASC, "_id" ASC) AS rn
                      FROM "OnCallDutyPolicyScheduleLayerUser"
                      WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "deletedAt" IS NULL
                    )
@@ -461,347 +664,256 @@ async fn cleanup_on_call_access_and_calendars(
                    FROM ranked
                    WHERE t."_id" = ranked."_id" AND t."order" IS DISTINCT FROM ranked.rn::int"#,
             )
-            .bind(layer_id)
-            .execute(pool)
+            .bind(layer)
+            .execute(self.pool)
             .await;
+            if let Err(err) = renumbered {
+                self.log_failure(
+                    "could not renumber who is left in an on-call schedule layer",
+                    &err,
+                );
+            }
         }
-        let _ = sqlx::query(
-            r#"UPDATE "OnCallDutyPolicySchedule"
-               SET "currentUserIdOnRoster" = CASE WHEN "currentUserIdOnRoster" = $2 THEN NULL ELSE "currentUserIdOnRoster" END,
-                   "nextUserIdOnRoster" = CASE WHEN "nextUserIdOnRoster" = $2 THEN NULL ELSE "nextUserIdOnRoster" END,
-                   "updatedAt" = now()
-               WHERE "projectId" = $1
-                 AND ("currentUserIdOnRoster" = $2 OR "nextUserIdOnRoster" = $2)
-                 AND "deletedAt" IS NULL"#,
+        removed
+    }
+
+    /// Takes them out of the overrides still to come or running, both those that send their pages
+    /// to somebody and those that send somebody's pages to them; what has ended is history, and
+    /// stays. In one delete: its hooks work out who is on call once none of them is left.
+    async fn leave_overrides(&self) -> u64 {
+        let found = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "OnCallDutyPolicyUserOverride"
+               WHERE "projectId" = $1 AND ("overrideUserId" = $2 OR "routeAlertsToUserId" = $2)
+                 AND "endsAt" > now() AND "deletedAt" IS NULL"#,
         )
-        .bind(pid)
-        .bind(uid)
-        .execute(pool)
+        .bind(self.project_id)
+        .bind(self.user_id)
+        .fetch_all(self.pool)
         .await;
+        self.remove_found("OnCallDutyPolicyUserOverride", found)
+            .await
     }
 
-    // 3. On-call escalation-rule user rows.
-    if let Ok(res) = sqlx::query(
-        r#"DELETE FROM "OnCallDutyPolicyEscalationRuleUser"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .execute(pool)
-    .await
-    {
-        report.removed_escalation_rule_users = res.rows_affected();
+    /// Works out who is on call in each of `schedules`, and in any other that still names them.
+    ///
+    /// Whoever comes on call is told as the new roster is stored, and only when it differs from
+    /// the stored one. So while there is no `rosters` to do both, the stored one is left as it is
+    /// and the schedule is marked due for the job that does, which runs every minute.
+    async fn refresh_rosters(
+        &self,
+        rosters: &ScheduleRosterRefresherRelay,
+        mut schedules: BTreeSet<Uuid>,
+        report: &mut LeaveProjectReport,
+    ) {
+        let still_naming_them: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND ("currentUserIdOnRoster" = $2 OR "nextUserIdOnRoster" = $2)"#,
+        )
+        .bind(self.project_id)
+        .bind(self.user_id)
+        .fetch_all(self.pool)
+        .await;
+        match still_naming_them {
+            Ok(found) => schedules.extend(found),
+            Err(err) => {
+                self.log_failure("could not read which on-call rosters name them", &err);
+            }
+        }
+        report.refreshed_schedule_ids = schedules.into_iter().collect();
+        if report.refreshed_schedule_ids.is_empty() {
+            return;
+        }
+        if let Some(refresher) = rosters.get() {
+            for schedule in &report.refreshed_schedule_ids {
+                refresher
+                    .refresh_schedule(self.project_id, *schedule, &[self.user_id])
+                    .await;
+            }
+            return;
+        }
+        // The version is what the on-call calendars are kept under: they show the change now.
+        let marked = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule"
+               SET "rosterRefreshDueAt" = now(), "updatedAt" = now(),
+                   "shiftConfigVersion" = "shiftConfigVersion" + 1
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&report.refreshed_schedule_ids)
+        .execute(self.pool)
+        .await;
+        if let Err(err) = marked {
+            self.log_failure("could not have on-call rosters worked out again", &err);
+        }
     }
 
-    // 4. Non-ended on-call user overrides naming the user on either side.
-    if let Ok(res) = sqlx::query(
-        r#"DELETE FROM "OnCallDutyPolicyUserOverride"
-           WHERE "projectId" = $1
-             AND ("overrideUserId" = $2 OR "routeAlertsToUserId" = $2)
-             AND "endsAt" > now()
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .execute(pool)
-    .await
-    {
-        report.removed_user_overrides = res.rows_affected();
+    /// Turns their own on-call calendar off, so what subscribed to it empties itself; it is not
+    /// deleted. Answers whether there was one to turn off.
+    async fn turn_off_their_calendar(&self) -> bool {
+        let turned_off = async {
+            let mut query = self.own_rows();
+            query.insert("isEnabled".to_string(), json!(true));
+            let data = PgRow::from_iter([("isEnabled".to_string(), json!(false))]);
+            let table = self.table("UserOnCallCalendarFeed")?;
+            self.service
+                .update_by(table, UpdateBy::new(query, data, root_props()))
+                .await
+        };
+        match turned_off.await {
+            Ok(turned_off) => turned_off > 0,
+            Err(err) => {
+                self.log_failure("could not turn their on-call calendar off", &err);
+                false
+            }
+        }
     }
 
-    // 5. Personal calendar feed: disable (do not delete).
-    if let Ok(res) = sqlx::query(
-        r#"UPDATE "UserOnCallCalendarFeed"
-           SET "isEnabled" = false, "updatedAt" = now(), "version" = "version" + 1
-           WHERE "projectId" = $1 AND "userId" = $2
-             AND "isEnabled" = true AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .execute(pool)
-    .await
-    {
-        report.personal_feed_disabled = res.rows_affected() > 0;
-    }
-
-    // 6. Rotate opted-in shared calendar feeds when an accepted membership ended.
-    if had_accepted_membership {
-        for feed_table in [
-            "OnCallDutyPolicyScheduleCalendarFeed",
-            "ProjectOnCallCalendarFeed",
-        ] {
-            let select_sql = format!(
-                r#"SELECT "_id" FROM "{feed_table}"
-                   WHERE "projectId" = $1 AND "isEnabled" = true
-                     AND "rotateWhenMemberLeaves" = true AND "deletedAt" IS NULL"#
-            );
-            if let Ok(feed_ids) = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(select_sql))
-                .bind(pid)
-                .fetch_all(pool)
+    /// Gives the shared on-call calendars of `table_name` that ask for it a new link when a member
+    /// leaves, who may have kept the old one (`rotateFeedsForMemberLeave`). The old link serves an
+    /// empty calendar for a while, so whoever still subscribes to it sees it end. Answers how many
+    /// were renewed.
+    async fn renew_shared_calendar_links(&self, table_name: &str) -> Result<u64, DbError> {
+        let table = self.table(table_name)?;
+        let query = Map::from_iter([
+            ("projectId".to_string(), json!(self.project_id.to_string())),
+            ("isEnabled".to_string(), json!(true)),
+            ("rotateWhenMemberLeaves".to_string(), json!(true)),
+        ]);
+        let select = Map::from_iter([
+            ("_id".to_string(), json!(true)),
+            ("tokenHash".to_string(), json!(true)),
+        ]);
+        let feeds = self
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                LIMIT_MAX,
+                &root_no_hooks(),
+                false,
+            )
+            .await?;
+        let mut renewed: u64 = 0;
+        for feed in feeds.rows {
+            let Some(feed_id) = feed
+                .get("_id")
+                .and_then(ou_db_pg::relation_id::read)
+                .and_then(|id| Uuid::parse_str(&id).ok())
+            else {
+                continue;
+            };
+            let (token, token_hash, token_hint) = mint_calendar_feed_token();
+            let now = Utc::now();
+            let replaced = feed
+                .get("tokenHash")
+                .and_then(Value::as_str)
+                .filter(|hash| !hash.is_empty());
+            let until = now + Duration::days(REPLACED_CALENDAR_LINK_GRACE_DAYS);
+            let data = PgRow::from_iter([
+                ("token".to_string(), json!(token)),
+                ("tokenHash".to_string(), json!(token_hash)),
+                ("tokenHint".to_string(), json!(token_hint)),
+                ("rotatedAt".to_string(), json!(now.to_rfc3339())),
+                ("previousTokenHash".to_string(), json!(replaced)),
+                (
+                    "previousTokenExpiresAt".to_string(),
+                    json!(replaced.map(|_| until.to_rfc3339())),
+                ),
+            ]);
+            match self
+                .service
+                .update_one_by_id(table, feed_id, data, None, &root_props())
                 .await
             {
-                for feed_id in feed_ids {
-                    let (token, token_hash, token_hint) = mint_calendar_feed_token();
-                    let update_sql = format!(
-                        r#"UPDATE "{feed_table}"
-                           SET "previousTokenHash" = "tokenHash",
-                               "previousTokenExpiresAt" = CASE WHEN "tokenHash" IS NOT NULL THEN now() + interval '30 days' ELSE NULL END,
-                               "token" = $2,
-                               "tokenHash" = $3,
-                               "tokenHint" = $4,
-                               "rotatedAt" = now(),
-                               "updatedAt" = now(),
-                               "version" = "version" + 1
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                Ok(written) => renewed = renewed.saturating_add(written),
+                Err(err) => {
+                    self.log_failure(
+                        "could not renew the link of a shared on-call calendar",
+                        &err,
                     );
-                    if let Ok(res) = sqlx::query(sqlx::AssertSqlSafe(update_sql))
-                        .bind(feed_id)
-                        .bind(token)
-                        .bind(token_hash)
-                        .bind(token_hint)
-                        .execute(pool)
-                        .await
-                    {
-                        report.rotated_shared_feeds += res.rows_affected();
-                    }
                 }
             }
         }
+        Ok(renewed)
     }
-}
 
-async fn cleanup_open_resource_roles_and_owners(
-    pool: &PgPool,
-    pid: Uuid,
-    uid: Uuid,
-    project_id: &str,
-    user_id: &str,
-    report: &mut LeaveProjectReport,
-) {
-    // 7. Resource assignments: open incident episode roles, open incident roles,
-    //    open lifecycle owner rows, and all non-lifecycle owner rows.
-    let open_inc_states = match open_incident_state_ids(pool, pid).await {
-        Ok(ids) => ids,
-        Err(err) => {
-            warn!(
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "leave_project: failed to query open IncidentState rows; skipping open incident role/owner cleanup"
-            );
+    /// Their roles on open incidents and episodes, and whatever they own
+    /// (`ProjectLeaveResourceCleanup.cleanupForUserLeavingProject`).
+    async fn leave_records(&self, report: &mut LeaveProjectReport) {
+        let incident_states =
+            self.open_states(open_incident_state_ids(self.pool, self.project_id).await);
+        let alert_states = self.open_states(open_alert_state_ids(self.pool, self.project_id).await);
+        let maintenance_states = self
+            .open_states(open_scheduled_maintenance_state_ids(self.pool, self.project_id).await);
+        // An episode's roles first: one taken off an episode comes off its incidents with it.
+        report.removed_open_incident_episode_roles = self
+            .remove_from_open(&EPISODE_ROLES, &incident_states)
+            .await;
+        report.removed_open_incident_roles = self
+            .remove_from_open(&INCIDENT_ROLES, &incident_states)
+            .await;
+        for rows in LIFECYCLE_OWNER_USER_TABLES {
+            let open_states = match rows.state_column {
+                ALERT_STATE => &alert_states,
+                MAINTENANCE_STATE => &maintenance_states,
+                _ => &incident_states,
+            };
+            report.removed_owner_user_rows += self.remove_from_open(rows, open_states).await;
+        }
+        for table in UNCONDITIONAL_OWNER_USER_TABLES {
+            report.removed_owner_user_rows += self.remove_own(table).await;
+        }
+    }
+
+    /// The states a record is open in, or none when they cannot be read: then nothing is known to
+    /// be open, and what names them stays.
+    fn open_states(&self, read: Result<Vec<Uuid>, sqlx::Error>) -> Vec<Uuid> {
+        read.unwrap_or_else(|err| {
+            self.log_failure("could not read which states count as open", &err);
             Vec::new()
-        }
-    };
-    if !open_inc_states.is_empty() {
-        if let Ok(res) = sqlx::query(
-            r#"DELETE FROM "IncidentEpisodeRoleMember" m
-               USING "IncidentEpisode" ep
-               WHERE m."incidentEpisodeId" = ep."_id"
-                 AND m."projectId" = $1 AND m."userId" = $2
-                 AND ep."projectId" = $1
-                 AND ep."currentIncidentStateId" = ANY($3::uuid[])
-                 AND m."deletedAt" IS NULL AND ep."deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(uid)
-        .bind(&open_inc_states)
-        .execute(pool)
-        .await
-        {
-            report.removed_open_incident_episode_roles = res.rows_affected();
-        }
-
-        if let Ok(res) = sqlx::query(
-            r#"DELETE FROM "IncidentMember" m
-               USING "Incident" inc
-               WHERE m."incidentId" = inc."_id"
-                 AND m."projectId" = $1 AND m."userId" = $2
-                 AND inc."projectId" = $1
-                 AND inc."currentIncidentStateId" = ANY($3::uuid[])
-                 AND m."deletedAt" IS NULL AND inc."deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(uid)
-        .bind(&open_inc_states)
-        .execute(pool)
-        .await
-        {
-            report.removed_open_incident_roles = res.rows_affected();
-        }
-
-        for (owner_table, fk_col, parent_table) in [
-            ("IncidentOwnerUser", "incidentId", "Incident"),
-            (
-                "IncidentEpisodeOwnerUser",
-                "incidentEpisodeId",
-                "IncidentEpisode",
-            ),
-        ] {
-            let sql = format!(
-                r#"DELETE FROM "{owner_table}" o
-                   USING "{parent_table}" p
-                   WHERE o."{fk_col}" = p."_id"
-                     AND o."projectId" = $1 AND o."userId" = $2
-                     AND p."projectId" = $1
-                     AND p."currentIncidentStateId" = ANY($3::uuid[])
-                     AND o."deletedAt" IS NULL AND p."deletedAt" IS NULL"#
-            );
-            if let Ok(res) = sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(pid)
-                .bind(uid)
-                .bind(&open_inc_states)
-                .execute(pool)
-                .await
-            {
-                report.removed_owner_user_rows += res.rows_affected();
-            }
-        }
+        })
     }
 
-    let open_alert_states = match open_alert_state_ids(pool, pid).await {
-        Ok(ids) => ids,
-        Err(err) => {
-            warn!(
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "leave_project: failed to query open AlertState rows; skipping open alert owner cleanup"
-            );
-            Vec::new()
+    /// Deletes their `rows` on the records in one of `open_states`, and answers how many went.
+    async fn remove_from_open(&self, rows: &LifecycleRows, open_states: &[Uuid]) -> u64 {
+        if open_states.is_empty() {
+            return 0;
         }
-    };
-    if !open_alert_states.is_empty() {
-        for (owner_table, fk_col, parent_table) in [
-            ("AlertOwnerUser", "alertId", "Alert"),
-            ("AlertEpisodeOwnerUser", "alertEpisodeId", "AlertEpisode"),
-        ] {
-            let sql = format!(
-                r#"DELETE FROM "{owner_table}" o
-                   USING "{parent_table}" p
-                   WHERE o."{fk_col}" = p."_id"
-                     AND o."projectId" = $1 AND o."userId" = $2
-                     AND p."projectId" = $1
-                     AND p."currentAlertStateId" = ANY($3::uuid[])
-                     AND o."deletedAt" IS NULL AND p."deletedAt" IS NULL"#
-            );
-            if let Ok(res) = sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(pid)
-                .bind(uid)
-                .bind(&open_alert_states)
-                .execute(pool)
-                .await
-            {
-                report.removed_owner_user_rows += res.rows_affected();
-            }
-        }
-    }
-
-    let open_sm_states = match open_scheduled_maintenance_state_ids(pool, pid).await {
-        Ok(ids) => ids,
-        Err(err) => {
-            warn!(
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "leave_project: failed to query open ScheduledMaintenanceState rows; skipping open maintenance owner cleanup"
-            );
-            Vec::new()
-        }
-    };
-    if !open_sm_states.is_empty() {
-        if let Ok(res) = sqlx::query(
-            r#"DELETE FROM "ScheduledMaintenanceOwnerUser" o
-               USING "ScheduledMaintenance" p
-               WHERE o."scheduledMaintenanceId" = p."_id"
-                 AND o."projectId" = $1 AND o."userId" = $2
-                 AND p."projectId" = $1
-                 AND p."currentScheduledMaintenanceStateId" = ANY($3::uuid[])
-                 AND o."deletedAt" IS NULL AND p."deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(uid)
-        .bind(&open_sm_states)
-        .execute(pool)
-        .await
-        {
-            report.removed_owner_user_rows += res.rows_affected();
-        }
-    }
-
-    for owner_table in UNCONDITIONAL_OWNER_USER_TABLES {
+        let LifecycleRows {
+            table,
+            record_column,
+            record_table,
+            state_column,
+        } = rows;
         let sql = format!(
-            r#"DELETE FROM "{owner_table}" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#
+            r#"SELECT named."_id" FROM "{table}" named
+               INNER JOIN "{record_table}" record ON record."_id" = named."{record_column}"
+               WHERE named."projectId" = $1 AND named."userId" = $2 AND named."deletedAt" IS NULL
+                 AND record."projectId" = $1 AND record."{state_column}" = ANY($3)
+                 AND record."deletedAt" IS NULL"#
         );
-        match sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(pid)
-            .bind(uid)
-            .execute(pool)
-            .await
-        {
-            Ok(res) => report.removed_owner_user_rows += res.rows_affected(),
-            Err(err) => warn!(
-                table = %owner_table,
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "leave_project: failed to remove owner rows (best-effort)"
-            ),
-        }
-    }
-}
-
-async fn cleanup_workspace_and_notifications(
-    pool: &PgPool,
-    pid: Uuid,
-    uid: Uuid,
-    project_id: &str,
-    user_id: &str,
-    report: &mut LeaveProjectReport,
-) {
-    // 8. Workspace account links (Slack / Microsoft Teams).
-    if let Ok(res) = sqlx::query(
-        r#"DELETE FROM "WorkspaceUserAuthToken"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .execute(pool)
-    .await
-    {
-        report.removed_workspace_tokens = res.rows_affected();
+        let found = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(self.project_id)
+            .bind(self.user_id)
+            .bind(open_states)
+            .fetch_all(self.pool)
+            .await;
+        self.remove_found(table, found).await
     }
 
-    // 9. Personal notification rules, methods, settings, rollups, shift reminders.
-    for table in PERSONAL_NOTIFICATION_TABLES {
-        let sql = format!(
-            r#"DELETE FROM "{table}" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#
-        );
-        match sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(pid)
-            .bind(uid)
-            .execute(pool)
-            .await
-        {
-            Ok(res) => report.removed_notification_rows += res.rows_affected(),
-            Err(err) => warn!(
-                table = %table,
-                project_id = %project_id,
-                user_id = %user_id,
-                error = %err,
-                "leave_project: failed to remove personal notification rows (best-effort)"
-            ),
+    /// Their notification rules, methods and settings, and the emails still waiting for them
+    /// (`removePersonalNotificationSettings`): nothing of the project reaches them through these,
+    /// and joining again starts from the defaults.
+    async fn forget_how_they_are_notified(&self, report: &mut LeaveProjectReport) {
+        for table in PERSONAL_NOTIFICATION_TABLES {
+            let mut query = self.own_rows();
+            if *table == EMAIL_ROLLUP_ITEMS {
+                query.insert("sentAt".to_string(), json!({ "_type": "IsNull" }));
+            }
+            report.removed_notification_rows += self.remove(table, query, root_props()).await;
         }
-    }
-    if let Ok(res) = sqlx::query(
-        r#"DELETE FROM "UserNotificationEmailRollupItem"
-           WHERE "projectId" = $1 AND "userId" = $2
-             AND "sentAt" IS NULL AND "deletedAt" IS NULL"#,
-    )
-    .bind(pid)
-    .bind(uid)
-    .execute(pool)
-    .await
-    {
-        report.removed_notification_rows += res.rows_affected();
     }
 }

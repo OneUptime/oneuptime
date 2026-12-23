@@ -633,7 +633,7 @@ fn refused_value(text: &str) -> String {
 }
 
 /// Unwraps a `{ value: { ... } }` or `{ data: { ... } }` envelope, or returns the object itself.
-fn unwrap_step_container(val: &Value) -> Option<&Map<String, Value>> {
+pub(crate) fn unwrap_step_container(val: &Value) -> Option<&Map<String, Value>> {
     let obj = val.as_object()?;
     if let Some(inner) = obj.get("value").and_then(Value::as_object) {
         Some(inner)
