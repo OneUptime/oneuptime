@@ -5,6 +5,8 @@ use ou_agent::config::{CollectorKind, HostConfigFile};
 use ou_agent::framework::{CollectorContext, CollectorRegistry};
 use ou_config::EnvSource;
 use std::fs::{self};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::process::ExitCode;
@@ -190,6 +192,34 @@ async fn configure_status_service_commands_and_uninstall_work(
     )
     .await
     .is_err());
+
+    let wrong_port = execute_cli(
+        [
+            "oneuptime-agent",
+            "configure",
+            "--secret-key",
+            "abc12345",
+            "--oneuptime-url",
+            "https://oneuptime.com",
+            "--proxy-url",
+            "http://proxy.local",
+            "--proxy-port",
+            "80a",
+        ],
+        env.clone(),
+        &ctrl,
+        &reg,
+        rx.clone(),
+    )
+    .await;
+    assert_eq!(
+        wrong_port,
+        Err(
+            "invalid configuration for proxy_port: '80a' is not a port between 1 and 65535"
+                .to_string()
+        )
+    );
+    assert!(!cfg_path.exists(), "a wrong port is not saved");
 
     // Valid configure writes config.json, installs service, and prints documented message
     let cfg_human = execute_cli(
@@ -695,6 +725,38 @@ async fn configure_reports_a_config_path_it_cannot_write() -> TestResult {
     .err()
     .ok_or("a config path below a regular file cannot be written")?;
     assert!(err.starts_with("config I/O error"), "{err}");
+    Ok(())
+}
+
+/// config.json holds the secret key, so only its owner reads it. Another user is told what the
+/// service manager says, not to configure an agent that is configured.
+#[cfg(unix)]
+#[test]
+fn start_and_status_do_not_call_a_config_this_user_may_not_read_missing() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config.json");
+    let env = EnvSource::from_pairs([("ONEUPTIME_AGENT_CONFIG_PATH", path.display().to_string())]);
+    let ctrl = MockController::default();
+    let missing = handle_start(&ctrl, &env);
+    assert!(missing.is_err_and(|e| e.starts_with("Service configuration not found.")));
+
+    HostConfigFile {
+        secret_key: "abc12345".to_string(),
+        oneuptime_url: "https://oneuptime.com".to_string(),
+        ..HostConfigFile::default()
+    }
+    .save_to_path(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+    if fs::read(&path).is_ok() {
+        // Root reads every file, so there is nothing to tell apart.
+        return Ok(());
+    }
+    let started: serde_json::Value = serde_json::from_str(&handle_start(&ctrl, &env)?)?;
+    assert_eq!(started["output"], "started");
+    let status: serde_json::Value =
+        serde_json::from_str(&handle_status(&StatusArgs { json: true }, &ctrl, &env)?)?;
+    assert_eq!(status["config"]["present"], true);
+    assert_eq!(status["config"].get("secretKey"), None);
     Ok(())
 }
 

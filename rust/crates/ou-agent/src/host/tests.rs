@@ -892,6 +892,21 @@ fn host_config_falls_back_to_the_runtime_proxy() -> TestResult {
     let cfg = HostCollector::new().resolve_host_config(&ctx)?;
     assert_eq!(cfg.proxy_url, "http://proxy.local:3128");
     assert_eq!(cfg.secret_key, "k");
+
+    // The port and the credentials config.json has for a proxy it does not name were never
+    // the environment's proxy's: that one is used as it is given.
+    HostConfigFile {
+        proxy_port: "8080".to_string(),
+        proxy_username: "ops".to_string(),
+        proxy_password: "pw".to_string(),
+        ..HostConfigFile::default()
+    }
+    .save_to_path(&missing)?;
+    let cfg = HostCollector::new().resolve_host_config(&ctx)?;
+    assert_eq!(
+        cfg.effective_proxy_url()?.as_deref(),
+        Some("http://proxy.local:3128/")
+    );
     Ok(())
 }
 
@@ -1614,7 +1629,7 @@ async fn host_collector_honors_proxy_port_username_and_password_end_to_end() -> 
         proxy_url: "http://127.0.0.1".to_string(),
         proxy_port: proxy_port.to_string(),
         proxy_username: "ops@corp".to_string(),
-        proxy_password: "p:ss/word#1".to_string(),
+        proxy_password: "p:ss/word#1%41".to_string(),
     }
     .save_to_path(&cfg_path)?;
 
@@ -1638,7 +1653,7 @@ async fn host_collector_honors_proxy_port_username_and_password_end_to_end() -> 
         .lock()
         .clone()
         .ok_or("proxy never received request")?;
-    let expected_b64 = base64::engine::general_purpose::STANDARD.encode("ops@corp:p:ss/word#1");
+    let expected_b64 = base64::engine::general_purpose::STANDARD.encode("ops@corp:p:ss/word#1%41");
     let expected_header = format!("proxy-authorization: basic {expected_b64}");
     assert!(
         raw.to_ascii_lowercase()
@@ -1649,5 +1664,40 @@ async fn host_collector_honors_proxy_port_username_and_password_end_to_end() -> 
         raw.contains("http://oneuptime-proxy-target.invalid/"),
         "proxy request must target oneuptime_url through configured proxy_port; got:\n{raw}"
     );
+    Ok(())
+}
+
+/// The words the troubleshooting guide quotes name the proxy, whose URL may hold a password:
+/// the agent's log can be read by every user of the host.
+#[tokio::test]
+async fn a_refused_secret_key_names_the_proxy_without_its_credentials() -> TestResult {
+    let logs = LogCapture::start()?;
+    let refusing = Router::new().fallback(|| async { StatusCode::NOT_FOUND });
+    let proxy = serve(refusing).await?;
+    let host = proxy.trim_start_matches("http://");
+
+    let dir = tempdir()?;
+    let cfg_path = dir.path().join("config.json");
+    HostConfigFile {
+        secret_key: "unknown-key".to_string(),
+        oneuptime_url: "http://oneuptime.invalid".to_string(),
+        proxy_url: format!("http://ops:hunter2@{host}"),
+        ..HostConfigFile::default()
+    }
+    .save_to_path(&cfg_path)?;
+    let ctx = host_ctx(EnvSource::from_pairs([(
+        "ONEUPTIME_AGENT_CONFIG_PATH",
+        cfg_path.to_string_lossy().as_ref(),
+    )]))?;
+    let (_tx, rx) = watch::channel(false);
+    let collector = HostCollector::new();
+    let ended = tokio::time::timeout(Duration::from_secs(10), collector.run(ctx, rx)).await?;
+    assert!(ended.is_err(), "a refused key ends the collector");
+    let text = logs.text()?;
+    assert!(
+        text.contains(&format!("Proxy URL (http://{host})")),
+        "{text}"
+    );
+    assert!(!text.contains("hunter2"), "{text}");
     Ok(())
 }

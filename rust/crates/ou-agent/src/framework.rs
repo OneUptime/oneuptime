@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::trusting_process_roots;
-use percent_encoding::percent_decode_str;
 use reqwest::{redirect, Client, NoProxy, Proxy};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -206,22 +205,7 @@ pub fn build_http_client(
     };
     let mut builder = agent_http_builder().timeout(timeout).redirect(policy);
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|p| !p.is_empty()) {
-        let mut proxy = match Url::parse(raw_proxy) {
-            Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
-                let username = percent_decode_str(parsed.username())
-                    .decode_utf8_lossy()
-                    .into_owned();
-                let password = percent_decode_str(parsed.password().unwrap_or_default())
-                    .decode_utf8_lossy()
-                    .into_owned();
-                let _ = parsed.set_username("");
-                let _ = parsed.set_password(None);
-                Proxy::all(parsed.as_str())
-                    .map_err(http_error("invalid proxy URL"))?
-                    .basic_auth(&username, &password)
-            }
-            _ => Proxy::all(raw_proxy).map_err(http_error("invalid proxy URL"))?,
-        };
+        let mut proxy = Proxy::all(raw_proxy).map_err(http_error("invalid proxy URL"))?;
         if let Some(no_proxy) = NoProxy::from_env() {
             proxy = proxy.no_proxy(Some(no_proxy));
         }
