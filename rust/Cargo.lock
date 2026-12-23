@@ -4432,6 +4432,7 @@ dependencies = [
  "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
+ "ou-telemetry",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
