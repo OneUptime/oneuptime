@@ -260,10 +260,9 @@ impl LiveSubscriberNotifier {
             year: None,
         };
         let mut warnings = Vec::new();
-        let block_private = parts.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+        let block_private = ou_config::should_block_private_addresses(
+            parts.env,
             parts.is_billing_enabled,
-            false,
             &mut warnings,
         );
         for warning in &warnings {
