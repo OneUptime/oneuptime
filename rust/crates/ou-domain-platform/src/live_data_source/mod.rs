@@ -33,7 +33,7 @@ use ou_analytics_api::caller::CallerResolver;
 use ou_analytics_api::promql_loki::build_promql_loki_router;
 use ou_analytics_api::scope::CallerContext;
 use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};
-use ou_config::{DatastoreConfig, EnvSource};
+use ou_config::{should_block_private_addresses, DatastoreConfig, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::Value;
@@ -164,12 +164,8 @@ impl LiveDataSourceExecutor {
     /// `BILLING_ENABLED`, and ClickHouse settings).
     pub fn from_config_and_env(config: &PlatformConfig, env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        let block_private = env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            config.is_billing_enabled,
-            false,
-            &mut warnings,
-        );
+        let block_private =
+            should_block_private_addresses(env, config.is_billing_enabled, &mut warnings);
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }

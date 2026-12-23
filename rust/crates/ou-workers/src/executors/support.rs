@@ -14,7 +14,7 @@ use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFi
 use ou_admin::health_history::HealthCheck;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
-use ou_config::EnvSource;
+use ou_config::{should_block_private_addresses, EnvSource};
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
@@ -432,12 +432,8 @@ impl ExecutorDeps {
             return Arc::clone(mail);
         }
         let mut warnings = Vec::new();
-        let block_private = self.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            self.billing_enabled,
-            false,
-            &mut warnings,
-        );
+        let block_private =
+            should_block_private_addresses(&self.env, self.billing_enabled, &mut warnings);
         let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
             .iter()
             .filter_map(|&name| Some((name.to_string(), self.env.get(name)?.to_string())))
@@ -710,6 +706,12 @@ async fn delete_blobs_strictly_under_prefix(
 mod tests {
     use super::*;
     use axum::body::Bytes;
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{InMemoryPgExecutor, PgServiceConfig};
+    use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+    use ou_notifications::email_settings::{EmailServer, MailTransportType};
+    use ou_notifications::email_templates::EmailEnvelope;
+    use sqlx::postgres::PgPoolOptions;
 
     #[test]
     fn base36_is_javascripts() {
@@ -848,6 +850,74 @@ mod tests {
                 .as_ref(),
             b"keep-neighbor"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn effective_mail_service_blocks_private_smtp_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let cloud_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::new(LocalCacheBackend::new(64)),
+        )
+        .with_env(cloud_env)
+        .with_billing_enabled(true);
+        let cloud_mail = cloud_deps.effective_mail_service();
+        assert!(format!("{cloud_mail:?}").contains("block_private_addresses: true"));
+        for host in ["10.0.0.1", "192.168.1.10"] {
+            let email = OutgoingEmail {
+                to_email: "ops@acme.test".to_string(),
+                envelope: EmailEnvelope {
+                    subject: "Alert".to_string(),
+                    is_subject_literal: true,
+                    body: Some("<p>alert</p>".to_string()),
+                    ..EmailEnvelope::default()
+                },
+                ..OutgoingEmail::default()
+            };
+            let opts = EmailSendOptions {
+                email_server: Some(EmailServer {
+                    id: Some("smtp-1".to_string()),
+                    transport_type: MailTransportType::Smtp,
+                    host: Some(host.to_string()),
+                    port: Some(2525),
+                    from_email: "noreply@acme.test".to_string(),
+                    from_name: "Acme".to_string(),
+                    ..EmailServer::default()
+                }),
+                ..EmailSendOptions::default()
+            };
+            let err = cloud_mail
+                .send(&email, &opts)
+                .await
+                .err()
+                .ok_or("expected private SMTP refusal")?;
+            assert!(
+                err.to_string().contains("private network address"),
+                "expected private network refusal for {host}, got: {err}"
+            );
+        }
+
+        let self_hosted_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let self_hosted_deps =
+            ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+                .with_env(self_hosted_env)
+                .with_billing_enabled(false);
+        let self_hosted_mail = self_hosted_deps.effective_mail_service();
+        assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
         Ok(())
     }
 }

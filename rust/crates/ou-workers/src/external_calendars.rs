@@ -19,7 +19,7 @@
 use crate::execution::JobDeadline;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration as Span, NaiveTime, SecondsFormat, Utc};
-use ou_config::EnvSource;
+use ou_config::{should_block_private_addresses, EnvSource};
 use ou_crypto::decrypt_with_rotation;
 use ou_http_kit::{
     outbound_user_agent, send_pinned_request, HttpClientError, RetryConfig, SsrfError, SsrfPolicy,
@@ -200,12 +200,7 @@ impl LinkAccess {
     /// where the server may reach its own network - which OneUptime Cloud, and a server told
     /// so, may not.
     pub fn from_env(env: &EnvSource, billing_enabled: bool) -> Self {
-        let block_private = env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            billing_enabled,
-            false,
-            &mut Vec::new(),
-        );
+        let block_private = should_block_private_addresses(env, billing_enabled, &mut Vec::new());
         Self {
             policy: SsrfPolicy {
                 allow_private_networks: !block_private,
@@ -811,5 +806,40 @@ mod tests {
             assert_eq!(target(location), None, "{location}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn link_access_blocks_private_addresses_when_billing_enabled_even_if_env_false() {
+        let cloud_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let cloud = LinkAccess::from_env(&cloud_env, true);
+        assert!(!cloud.policy.allow_private_networks);
+        for ip in [IpAddr::from([10, 0, 0, 1]), IpAddr::from([192, 168, 1, 10])] {
+            assert!(
+                cloud
+                    .policy
+                    .validate_url_and_ips(&format!("http://{ip}/cal.ics"), &[ip])
+                    .is_err(),
+                "cloud LinkAccess must block RFC1918 {ip} even when DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false"
+            );
+        }
+
+        let self_hosted_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let self_hosted = LinkAccess::from_env(&self_hosted_env, false);
+        assert!(self_hosted.policy.allow_private_networks);
+        for ip in [IpAddr::from([10, 0, 0, 1]), IpAddr::from([192, 168, 1, 10])] {
+            assert!(
+                self_hosted
+                    .policy
+                    .validate_url_and_ips(&format!("http://{ip}/cal.ics"), &[ip])
+                    .is_ok(),
+                "self-hosted LinkAccess must allow RFC1918 {ip} when both flags are false"
+            );
+        }
     }
 }

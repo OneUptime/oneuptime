@@ -40,6 +40,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::escape::escape_html;
+use ou_config::{should_block_private_addresses, EnvSource};
 use ou_db_pg::project_people::{users_holding, ProjectPerson};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
@@ -373,25 +374,15 @@ pub fn broken_email(
     )
 }
 
-/// The server's own mail service, as the process's settings configure it (`MailService`): its
-/// `GLOBAL_EMAIL_` variables, else the email settings saved in OneUptime.
-fn server_mail_service(service: Arc<PgService>) -> MailService {
-    let setting = |name: &str| std::env::var(name).ok();
-    let switch = |name: &str, default: bool| match setting(name)
-        .map(|value| value.trim().to_lowercase())
-        .as_deref()
-    {
-        Some("true") => true,
-        Some("false") => false,
-        _ => default,
-    };
-    let is_billing_enabled = setting("BILLING_ENABLED").as_deref() == Some("true");
-    let block_private = switch("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", is_billing_enabled);
+fn server_mail_service_from_env(service: Arc<PgService>, env: &EnvSource) -> MailService {
+    let mut warnings = Vec::new();
+    let is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
+    let block_private = should_block_private_addresses(env, is_billing_enabled, &mut warnings);
     let environment: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
         .iter()
-        .filter_map(|&name| Some((name.to_string(), setting(name)?)))
+        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
         .collect();
-    let notice = BrokenNotice::from_settings(setting);
+    let notice = BrokenNotice::from_settings(|name| env.get(name).map(str::to_string));
     let admin_dashboard_url = notice
         .dashboard_url
         .as_deref()
@@ -415,6 +406,13 @@ fn server_mail_service(service: Arc<PgService>) -> MailService {
         },
         admin_dashboard_url,
     )
+}
+
+/// The server's own mail service, as the process's settings configure it (`MailService`): its
+/// `GLOBAL_EMAIL_` variables, else the email settings saved in OneUptime.
+fn server_mail_service(service: Arc<PgService>) -> MailService {
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    server_mail_service_from_env(service, &env)
 }
 
 /// Writes how the posts of one message went (`recordPosts`): on the project's connections and on
@@ -711,7 +709,9 @@ async fn tell_owners_and_admins(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::email_settings::{EmailServer, MailTransportType};
     use chrono::TimeZone;
+    use ou_db_pg::{InMemoryPgExecutor, PgServiceConfig};
 
     const SLACK: WorkspaceType = WorkspaceType::Slack;
 
@@ -945,6 +945,62 @@ mod tests {
             let mail = server_mail_service(svc);
             let _ = mail.is_server_email_configured().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn broken_state_mail_service_blocks_private_smtp_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let svc = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let cloud_mail = server_mail_service_from_env(Arc::clone(&svc), &cloud_env);
+        assert!(format!("{cloud_mail:?}").contains("block_private_addresses: true"));
+        for host in ["10.0.0.1", "192.168.1.10"] {
+            let email = OutgoingEmail {
+                to_email: "admin@acme.test".to_string(),
+                envelope: EmailEnvelope {
+                    subject: "Workspace disconnected".to_string(),
+                    is_subject_literal: true,
+                    body: Some("<p>reconnect</p>".to_string()),
+                    ..EmailEnvelope::default()
+                },
+                ..OutgoingEmail::default()
+            };
+            let opts = EmailSendOptions {
+                email_server: Some(EmailServer {
+                    id: Some("smtp-1".to_string()),
+                    transport_type: MailTransportType::Smtp,
+                    host: Some(host.to_string()),
+                    port: Some(2525),
+                    from_email: "noreply@acme.test".to_string(),
+                    from_name: "Acme".to_string(),
+                    ..EmailServer::default()
+                }),
+                ..EmailSendOptions::default()
+            };
+            let err = cloud_mail
+                .send(&email, &opts)
+                .await
+                .err()
+                .ok_or("expected private SMTP refusal")?;
+            assert!(
+                err.to_string().contains("private network address"),
+                "expected private network refusal for {host}, got: {err}"
+            );
+        }
+
+        let self_hosted_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let self_hosted_mail = server_mail_service_from_env(svc, &self_hosted_env);
+        assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
         Ok(())
     }
 }

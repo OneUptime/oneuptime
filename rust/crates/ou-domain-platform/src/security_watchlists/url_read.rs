@@ -33,6 +33,7 @@ use axum::http::Method;
 use chrono::{DateTime, Duration, Utc};
 use futures::stream::{self, StreamExt};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_config::should_block_private_addresses;
 use ou_db_pg::{DbError, InteractionProps, PgRow};
 use ou_http_kit::outbound_user_agent;
 use ou_security::log_parsers::js::{is_js_whitespace, js_lower, js_prefix, js_trim};
@@ -253,12 +254,8 @@ impl WatchlistUrlReads {
     /// bills its projects.
     pub fn new(deps: ExecutorDeps) -> Self {
         let mut warnings = Vec::new();
-        let block_private = deps.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            deps.billing_enabled,
-            false,
-            &mut warnings,
-        );
+        let block_private =
+            should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
         let user_agent = outbound_user_agent(&deps.env.app_version());
         Self {
             deps,
@@ -612,6 +609,10 @@ pub fn read_file(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::EnvSource;
+    use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+    use sqlx::postgres::PgPoolOptions;
 
     #[test]
     fn a_list_is_read_again_on_its_schedule_and_within_the_hour_after_a_failure() {
@@ -703,5 +704,51 @@ mod tests {
                 "added": 0, "removed": 0, "unchanged": 0, "problemCount": 0, "valueCount": 0,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn watchlist_url_reads_blocks_private_addresses_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let cloud = WatchlistUrlReads::new(
+            ExecutorDeps::new(
+                pool.clone(),
+                Arc::clone(&service),
+                Arc::new(LocalCacheBackend::new(64)),
+            )
+            .with_env(cloud_env)
+            .with_billing_enabled(true),
+        );
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                cloud.transport.assert_url_allowed(url).await.is_err(),
+                "cloud WatchlistUrlReads must block {url}"
+            );
+        }
+
+        let self_hosted_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let self_hosted = WatchlistUrlReads::new(
+            ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+                .with_env(self_hosted_env)
+                .with_billing_enabled(false),
+        );
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                self_hosted.transport.assert_url_allowed(url).await.is_ok(),
+                "self-hosted WatchlistUrlReads must allow {url}"
+            );
+        }
+        Ok(())
     }
 }

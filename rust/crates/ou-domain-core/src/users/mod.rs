@@ -51,7 +51,7 @@ pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 pub(super) use ou_auth::two_factor_wrong_codes;
 pub(super) use ou_auth::HttpProtocol;
 pub(super) use ou_cache::LocalCacheBackend;
-pub(super) use ou_config::EnvSource;
+pub(super) use ou_config::{should_block_private_addresses, EnvSource};
 pub(super) use ou_crypto::{
     encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
 };
@@ -809,11 +809,12 @@ pub(super) fn build_live_mail_service(
     ))
 }
 
-pub(super) fn build_live_channel_dispatcher(
+pub(super) fn build_live_channel_dispatcher_with_env(
     state: &CoreDomainState,
     pool: &PgPool,
-) -> ChannelDispatcher {
-    let mut env = EnvSource::from_process_env().unwrap_or_default();
+    env: &EnvSource,
+) -> (ChannelDispatcher, Arc<MailService>) {
+    let mut env = env.clone();
     if !state.config.encryption_secret.is_empty() && env.encryption_secret().is_none() {
         env.set("ENCRYPTION_SECRET", state.config.encryption_secret.clone());
     }
@@ -823,17 +824,13 @@ pub(super) fn build_live_channel_dispatcher(
         }
     }
     let mut warnings = Vec::new();
-    let block_private = env.parse_switch(
-        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-        state.config.billing_enabled,
-        false,
-        &mut warnings,
-    );
+    let block_private =
+        should_block_private_addresses(&env, state.config.billing_enabled, &mut warnings);
     let base_url = public_base_url_of(state);
     let mail_service = build_live_mail_service(state, pool, &env, block_private, &base_url);
     let mut dispatcher = ChannelDispatcher::new(
         pool.clone(),
-        Some(mail_service),
+        Some(Arc::clone(&mail_service)),
         &env,
         state.config.billing_enabled,
         base_url,
@@ -841,7 +838,15 @@ pub(super) fn build_live_channel_dispatcher(
     if let Some(cache) = state.cache.clone() {
         dispatcher = dispatcher.with_cache(cache);
     }
-    dispatcher
+    (dispatcher, mail_service)
+}
+
+pub(super) fn build_live_channel_dispatcher(
+    state: &CoreDomainState,
+    pool: &PgPool,
+) -> ChannelDispatcher {
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    build_live_channel_dispatcher_with_env(state, pool, &env).0
 }
 
 /// Dispatches the freshly issued 6-digit verification code for `channel` through

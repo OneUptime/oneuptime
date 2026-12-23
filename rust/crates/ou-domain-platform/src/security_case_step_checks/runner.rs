@@ -28,6 +28,7 @@ use crate::security_data_hooks::security_case_feed::{
 use crate::security_signals::entities::read_security_entities;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use ou_config::should_block_private_addresses;
 use ou_db_pg::{InteractionProps, RealtimeEvent, RealtimeEventEmitter, UpdateBy};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::outbound_user_agent;
@@ -137,12 +138,8 @@ impl SecurityCaseStepCheckRunner {
     /// Builds a runner from `ExecutorDeps`.
     pub fn from_executor_deps(deps: &ExecutorDeps) -> Self {
         let mut warnings = Vec::new();
-        let block_private = deps.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            deps.billing_enabled,
-            false,
-            &mut warnings,
-        );
+        let block_private =
+            should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
         let user_agent = outbound_user_agent(&deps.env.app_version());
         let transport: Arc<dyn ConnectorTransport> =
             Arc::new(GuardedTransport::new(block_private, user_agent));
@@ -1238,5 +1235,69 @@ impl DomainJobExecutor for SecurityCaseStepCheckExecutor {
                 "SecurityCaseStepCheckExecutor received unexpected job {other}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use ou_config::EnvSource;
+    use ou_db_pg::{InMemoryPgExecutor, PgService, PgServiceConfig};
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn step_check_runner_blocks_private_addresses_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://127.0.0.1:1/unused")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let cloud_deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::new(LocalCacheBackend::new(64)),
+        )
+        .with_env(cloud_env)
+        .with_billing_enabled(true);
+        let cloud = SecurityCaseStepCheckRunner::from_executor_deps(&cloud_deps);
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                cloud
+                    .evidence_deps
+                    .transport
+                    .assert_url_allowed(url)
+                    .await
+                    .is_err(),
+                "cloud SecurityCaseStepCheckRunner must block {url}"
+            );
+        }
+
+        let self_hosted_env = Arc::new(EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]));
+        let self_hosted_deps =
+            ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64)))
+                .with_env(self_hosted_env)
+                .with_billing_enabled(false);
+        let self_hosted = SecurityCaseStepCheckRunner::from_executor_deps(&self_hosted_deps);
+        for url in ["http://10.0.0.1/", "http://192.168.1.10/"] {
+            assert!(
+                self_hosted
+                    .evidence_deps
+                    .transport
+                    .assert_url_allowed(url)
+                    .await
+                    .is_ok(),
+                "self-hosted SecurityCaseStepCheckRunner must allow {url}"
+            );
+        }
+        Ok(())
     }
 }

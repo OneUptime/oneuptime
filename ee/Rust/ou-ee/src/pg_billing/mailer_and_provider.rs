@@ -14,7 +14,7 @@ use crate::pg_marketplace::PgMarketplaceStore;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_config::EnvSource;
+use ou_config::{should_block_private_addresses, EnvSource};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::saas_analytics::{
@@ -130,13 +130,8 @@ impl NotificationBillingMailer {
         enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     ) -> Self {
         let mut warnings = Vec::new();
-        let billing_enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
-        let block_private = env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            billing_enabled,
-            false,
-            &mut warnings,
-        );
+        let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
+        let block_private = should_block_private_addresses(env, billing_enabled, &mut warnings);
         let cache_backend: Arc<dyn CacheBackend> =
             cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(64)));
         let mut email_store = PgEmailStore::new(pg_service);
@@ -991,5 +986,87 @@ impl BillingProvider for EnterpriseBillingProvider {
         coupon: ResellerCouponRequest<'_>,
     ) -> Result<String, BillingError> {
         self.stripe.create_coupon(coupon).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::InMemoryPgExecutor;
+    use ou_notifications::email_settings::{EmailServer, MailTransportType};
+
+    #[tokio::test]
+    async fn notification_billing_mailer_blocks_private_smtp_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let cloud_mailer = NotificationBillingMailer::from_service(
+            Arc::clone(&pg_service),
+            &cloud_env,
+            None,
+            "https://app.test",
+            None,
+        );
+        assert!(
+            format!("{:?}", cloud_mailer.service).contains("block_private_addresses: true"),
+            "cloud NotificationBillingMailer must set block_private_addresses=true even when DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false"
+        );
+        for host in ["10.0.0.1", "192.168.1.10"] {
+            let email = OutgoingEmail {
+                to_email: "owner@acme.test".to_string(),
+                envelope: EmailEnvelope {
+                    subject: "Invoice".to_string(),
+                    is_subject_literal: true,
+                    body: Some("<p>hi</p>".to_string()),
+                    ..EmailEnvelope::default()
+                },
+                ..OutgoingEmail::default()
+            };
+            let opts = EmailSendOptions {
+                email_server: Some(EmailServer {
+                    id: Some("smtp-1".to_string()),
+                    transport_type: MailTransportType::Smtp,
+                    host: Some(host.to_string()),
+                    port: Some(2525),
+                    from_email: "noreply@acme.test".to_string(),
+                    from_name: "Acme".to_string(),
+                    ..EmailServer::default()
+                }),
+                ..EmailSendOptions::default()
+            };
+            let err = cloud_mailer
+                .service
+                .send(&email, &opts)
+                .await
+                .err()
+                .ok_or("expected private SMTP refusal")?;
+            assert!(
+                err.to_string().contains("private network address"),
+                "expected private network refusal for {host}, got: {err}"
+            );
+        }
+
+        let self_hosted_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let self_hosted_mailer = NotificationBillingMailer::from_service(
+            pg_service,
+            &self_hosted_env,
+            None,
+            "https://app.test",
+            None,
+        );
+        assert!(
+            format!("{:?}", self_hosted_mailer.service).contains("block_private_addresses: false"),
+            "self-hosted NotificationBillingMailer must permit private addresses when both flags are false"
+        );
+        Ok(())
     }
 }

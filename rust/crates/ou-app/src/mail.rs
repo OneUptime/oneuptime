@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ou_auth::account_mail::AccountMailer;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_config::{AppConfig, EnvSource};
+use ou_config::{should_block_private_addresses, AppConfig, EnvSource};
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::PgService;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
@@ -67,12 +67,7 @@ pub fn mail_service_from_parts_with_features(
 ) -> MailService {
     let billing_enabled = crate::billing_enabled(env);
     let mut warnings = Vec::new();
-    let block_private = env.parse_switch(
-        "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-        billing_enabled,
-        false,
-        &mut warnings,
-    );
+    let block_private = should_block_private_addresses(env, billing_enabled, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -129,4 +124,71 @@ pub fn account_mailer(
 ) -> Arc<dyn AccountMailer> {
     let service = mail_service(config, env, database, cache);
     Arc::new(NotificationAccountMailer::new(service, config.base_url()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::{InMemoryPgExecutor, PgServiceConfig};
+    use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
+    use ou_notifications::email_settings::{EmailServer, MailTransportType};
+    use ou_notifications::email_templates::EmailEnvelope;
+
+    #[tokio::test]
+    async fn mail_service_blocks_private_smtp_when_billing_enabled_even_if_env_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        ));
+        let cloud_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let cloud_mail =
+            mail_service_from_parts(&cloud_env, Arc::clone(&pg_service), None, "https://ou.test");
+        assert!(format!("{cloud_mail:?}").contains("block_private_addresses: true"));
+        for host in ["10.0.0.1", "192.168.1.10"] {
+            let email = OutgoingEmail {
+                to_email: "user@acme.test".to_string(),
+                envelope: EmailEnvelope {
+                    subject: "Hello".to_string(),
+                    is_subject_literal: true,
+                    body: Some("<p>hi</p>".to_string()),
+                    ..EmailEnvelope::default()
+                },
+                ..OutgoingEmail::default()
+            };
+            let opts = EmailSendOptions {
+                email_server: Some(EmailServer {
+                    id: Some("smtp-1".to_string()),
+                    transport_type: MailTransportType::Smtp,
+                    host: Some(host.to_string()),
+                    port: Some(2525),
+                    from_email: "noreply@acme.test".to_string(),
+                    from_name: "Acme".to_string(),
+                    ..EmailServer::default()
+                }),
+                ..EmailSendOptions::default()
+            };
+            let err = cloud_mail
+                .send(&email, &opts)
+                .await
+                .err()
+                .ok_or("expected private SMTP refusal")?;
+            assert!(
+                err.to_string().contains("private network address"),
+                "expected private network refusal for {host}, got: {err}"
+            );
+        }
+
+        let self_hosted_env = EnvSource::from_pairs([
+            ("BILLING_ENABLED", "false"),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+        ]);
+        let self_hosted_mail =
+            mail_service_from_parts(&self_hosted_env, pg_service, None, "https://ou.test");
+        assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
+        Ok(())
+    }
 }

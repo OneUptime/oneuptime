@@ -1501,3 +1501,47 @@ async fn live_executor_env_dispatch_promql_and_all_sql_cell_converters(
     assert!(parse_elasticsearch_time_series(&serde_json::json!({}), 5, 5).is_err());
     Ok(())
 }
+
+#[test]
+fn live_data_source_executor_blocks_private_addresses_when_billing_enabled_even_if_env_false() {
+    let cloud_env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "true"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+    ]);
+    let cloud_cfg = PlatformConfig {
+        is_billing_enabled: true,
+        ..PlatformConfig::default()
+    };
+    let cloud_exec = LiveDataSourceExecutor::from_config_and_env(&cloud_cfg, &cloud_env);
+    assert!(!cloud_exec.ssrf_policy.allow_private_networks);
+    for ip in [IpAddr::from([10, 0, 0, 1]), IpAddr::from([192, 168, 1, 10])] {
+        assert!(
+            cloud_exec
+                .ssrf_policy
+                .validate_url_and_ips(&format!("http://{ip}/"), &[ip])
+                .is_err(),
+            "cloud LiveDataSourceExecutor must block RFC1918 {ip} even when DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false"
+        );
+    }
+
+    let self_hosted_env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "false"),
+        ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false"),
+    ]);
+    let self_hosted_cfg = PlatformConfig {
+        is_billing_enabled: false,
+        ..PlatformConfig::default()
+    };
+    let self_hosted_exec =
+        LiveDataSourceExecutor::from_config_and_env(&self_hosted_cfg, &self_hosted_env);
+    assert!(self_hosted_exec.ssrf_policy.allow_private_networks);
+    for ip in [IpAddr::from([10, 0, 0, 1]), IpAddr::from([192, 168, 1, 10])] {
+        assert!(
+            self_hosted_exec
+                .ssrf_policy
+                .validate_url_and_ips(&format!("http://{ip}/"), &[ip])
+                .is_ok(),
+            "self-hosted LiveDataSourceExecutor must allow RFC1918 {ip} when both flags are false"
+        );
+    }
+}
