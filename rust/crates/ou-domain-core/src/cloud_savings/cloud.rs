@@ -193,6 +193,20 @@ pub enum FailureKind {
     Other,
 }
 
+impl FailureKind {
+    /// Canonical wire string matching Node's `CloudConnectionFailureKind`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Authentication => "authentication",
+            Self::Permission => "permission",
+            Self::Settings => "settings",
+            Self::RateLimited => "rate-limited",
+            Self::Unavailable => "unavailable",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// A step that failed, said in words a person reads on the change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudError {
@@ -269,12 +283,16 @@ fn without_url(error: &reqwest::Error) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct Endpoints {
     local_base: Option<String>,
+    aws_sts_override: Option<String>,
 }
 
 impl Endpoints {
     /// The clouds' own hosts.
     pub fn real() -> Self {
-        Self { local_base: None }
+        Self {
+            local_base: None,
+            aws_sts_override: None,
+        }
     }
 
     /// Every cloud answered at `base` (a test's fake cloud): AWS's services under
@@ -286,11 +304,24 @@ impl Endpoints {
     pub fn local(base: impl Into<String>) -> Self {
         Self {
             local_base: Some(base.into().trim_end_matches('/').to_string()),
+            aws_sts_override: None,
         }
+    }
+
+    /// Directs AWS STS requests to an exact local URL (used by connection-test mocks).
+    #[must_use]
+    pub fn with_aws_sts_override(mut self, url: impl Into<String>) -> Self {
+        self.aws_sts_override = Some(url.into());
+        self
     }
 
     /// The endpoint of an AWS query API in a Region (Node's `getAwsHost`).
     pub fn aws(&self, service: &str, region: &str) -> String {
+        if service == "sts" {
+            if let Some(ref url) = self.aws_sts_override {
+                return url.clone();
+            }
+        }
         match &self.local_base {
             Some(base) => format!("{base}/aws/{service}/{region}/"),
             None => {

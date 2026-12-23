@@ -10,6 +10,9 @@
 //!   and `"Worker"` queue `read_now`.
 
 pub(super) use crate::cloud_parity::normalize_cloud_provider;
+pub(super) use crate::cloud_savings::aws::{self as savings_aws, AssumeRoleOptions, AwsKeys};
+pub(super) use crate::cloud_savings::cloud::ConnectionSettings as SavingsConnectionSettings;
+pub(super) use crate::cloud_savings::clouds::{AwsIdentity, Clouds};
 pub(super) use crate::state::{CloudConnectionClient, ConnectionTestContext, ControllerProber};
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
@@ -23,10 +26,11 @@ pub(super) use chrono::Utc;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
-pub(super) use ou_notifications::sign_aws_sigv4;
+pub(super) use ou_notifications::aws_sts::AwsStsClient;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
 pub(super) use std::collections::{BTreeMap, HashSet};
+pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
 pub(super) use tokio::sync::OnceCell;
 pub(super) use url::Url;
@@ -284,21 +288,6 @@ pub fn derive_aws_external_id(project_id: &str) -> String {
     crate::cloud_savings::aws::external_id_for_project(project_id)
 }
 
-/// Extracts text inside a simple `<Tag>...</Tag>` XML element.
-fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)? + open.len();
-    let rest = &xml[start..];
-    let end = rest.find(&close)?;
-    let val = rest[..end].trim();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val.to_string())
-    }
-}
-
 fn is_valid_aws_role_arn(role_arn: &str) -> bool {
     let parts: Vec<&str> = role_arn.split(':').collect();
     if parts.len() < 6 {
@@ -501,12 +490,7 @@ mod helper_tests {
         );
         assert!(parse_optional_object(None).is_empty());
 
-        // XML extraction, scrubbing, role ARN, STS region, SigV4
-        assert_eq!(
-            extract_xml_tag("<Root><Code>Ok</Code></Root>", "Code").as_deref(),
-            Some("Ok")
-        );
-        assert_eq!(extract_xml_tag("<Root><Code></Code></Root>", "Code"), None);
+        // Scrubbing, role ARN, STS region, SigV4
         assert_eq!(
             scrub_secrets("token=abcd1234", &["abcd1234", "ab"]),
             "token=[REDACTED]"
@@ -526,7 +510,7 @@ mod helper_tests {
             aws_sts_region_and_url(Some("arn:aws-cn:iam::123456789012:role/R")).0,
             "cn-north-1"
         );
-        let sig_hdrs = sign_aws_sigv4(
+        let sig_hdrs = ou_notifications::sign_aws_sigv4(
             "POST",
             "https://sts.us-east-1.amazonaws.com/",
             "us-east-1",

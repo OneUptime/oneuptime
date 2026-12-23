@@ -257,30 +257,35 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
     assert!(validate_cloud_test_settings("unknown", &json!({}), &json!({})).is_err());
 
     // Local Axum stub acting as AWS STS, Azure Entra/ARM, and GCP OAuth2/Monitoring
+    let expected_ext_id =
+        ou_domain_core::live_clients::derive_aws_external_id(&project_id.to_string());
     let stub = Router::new()
         .route(
             "/",
-            any(|body: Bytes| async move {
-                let s = String::from_utf8_lossy(&body);
-                if s.contains("Action=AssumeRole") {
-                    if s.contains("BadRole") {
+            any(move |body: Bytes| {
+                let expected_ext_id = expected_ext_id.clone();
+                async move {
+                    let s = String::from_utf8_lossy(&body);
+                    if s.contains("Action=AssumeRole") {
+                        if s.contains("BadRole") || !s.contains(&format!("ExternalId={expected_ext_id}")) {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized</Message></Error></ErrorResponse>".to_string(),
+                            );
+                        }
                         return (
-                            StatusCode::FORBIDDEN,
-                            "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized</Message></Error></ErrorResponse>".to_string(),
+                            StatusCode::OK,
+                            "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIATEMP123</AccessKeyId><SecretAccessKey>tmpsec</SecretAccessKey><SessionToken>tmptok</SessionToken></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
                         );
                     }
-                    return (
-                        StatusCode::OK,
-                        "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIATEMP123</AccessKeyId><SecretAccessKey>tmpsec</SecretAccessKey><SessionToken>tmptok</SessionToken></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_string(),
-                    );
+                    if s.contains("Action=GetCallerIdentity") {
+                        return (
+                            StatusCode::OK,
+                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:sts::123456789012:assumed-role/ReadOnly/test</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
+                        );
+                    }
+                    (StatusCode::BAD_REQUEST, "unexpected".to_string())
                 }
-                if s.contains("Action=GetCallerIdentity") {
-                    return (
-                        StatusCode::OK,
-                        "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:sts::123456789012:assumed-role/ReadOnly/test</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
-                    );
-                }
-                (StatusCode::BAD_REQUEST, "unexpected".to_string())
             }),
         )
         .route(

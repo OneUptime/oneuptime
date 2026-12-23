@@ -1358,24 +1358,152 @@ impl ModelHooks for LlmObservabilityConnectionHooks {
 
 // ---------- 7. AuditLogExportHooks ----------
 
+const AUDIT_LOG_EXPORT_DEFAULT_SCHEMA_VERSION: i64 = 3;
+const AUDIT_LOG_EXPORT_MIN_SCHEMA_VERSION: i64 = 1;
+const AUDIT_LOG_EXPORT_MAX_SCHEMA_VERSION: i64 = 3;
+
+fn parse_audit_log_export_schema_version(
+    val: Option<&Value>,
+    allow_default: bool,
+) -> Result<i64, DbError> {
+    match val {
+        None | Some(Value::Null) if allow_default => Ok(AUDIT_LOG_EXPORT_DEFAULT_SCHEMA_VERSION),
+        Some(Value::Number(n)) => {
+            if let Some(v) = n.as_i64() {
+                if (AUDIT_LOG_EXPORT_MIN_SCHEMA_VERSION..=AUDIT_LOG_EXPORT_MAX_SCHEMA_VERSION)
+                    .contains(&v)
+                {
+                    return Ok(v);
+                }
+            } else if let Some(f) = n.as_f64() {
+                if f.is_finite()
+                    && f.fract() == 0.0
+                    && f >= AUDIT_LOG_EXPORT_MIN_SCHEMA_VERSION as f64
+                    && f <= AUDIT_LOG_EXPORT_MAX_SCHEMA_VERSION as f64
+                {
+                    return Ok(f as i64);
+                }
+            }
+            Err(DbError::BadData(
+                "Schema version must be 1, 2 or 3.".to_string(),
+            ))
+        }
+        _ => Err(DbError::BadData(
+            "Schema version must be 1, 2 or 3.".to_string(),
+        )),
+    }
+}
+
+fn should_block_private_addresses_for_project_export(is_billing_enabled: bool) -> bool {
+    let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
+    let mut warnings = Vec::new();
+    ou_config::should_block_private_addresses(&env, is_billing_enabled, &mut warnings)
+}
+
+fn audit_log_export_allow_private(is_instance_export: bool, is_billing_enabled: bool) -> bool {
+    if is_instance_export {
+        true
+    } else {
+        !should_block_private_addresses_for_project_export(is_billing_enabled)
+    }
+}
+
+fn validate_syslog_host_egress(raw_host: &str, allow_private: bool) -> Result<(), DbError> {
+    let trimmed = raw_host.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 253
+        || trimmed.bytes().any(|b| b <= 32 || b == 127)
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('@')
+    {
+        return Err(DbError::BadData(
+            "Host must be a host name or an IP address, without a scheme or a port, such as syslog.example.com."
+                .to_string(),
+        ));
+    }
+    let bare = trimmed.trim_start_matches('[').trim_end_matches(']');
+    let colon_count = bare.matches(':').count();
+    if colon_count == 1 {
+        return Err(DbError::BadData(
+            "Host must be a host name or an IP address, without a scheme or a port, such as syslog.example.com."
+                .to_string(),
+        ));
+    }
+    if is_forbidden_hostname(bare) {
+        return Err(DbError::BadData(
+            "Syslog host cannot target an internal or loopback address.".to_string(),
+        ));
+    }
+    if !allow_private && is_private_hostname(bare) {
+        return Err(DbError::BadData(
+            "Syslog host cannot target an internal or private network host.".to_string(),
+        ));
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        match classify_ip(ip) {
+            AddressTier::Forbidden => {
+                return Err(DbError::BadData(
+                    "Syslog host cannot target a loopback, link-local, or metadata address."
+                        .to_string(),
+                ));
+            }
+            AddressTier::Private if !allow_private => {
+                return Err(DbError::BadData(
+                    "Syslog host cannot target a private network address.".to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_audit_log_export_egress(
+    dest_type: &str,
+    cfg: &Map<String, Value>,
+    allow_private: bool,
+) -> Result<(), DbError> {
+    validate_config_urls(cfg, allow_private)?;
+    if dest_type.eq_ignore_ascii_case("syslog") {
+        let host = cfg
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !host.is_empty() {
+            validate_syslog_host_egress(host, allow_private)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct AuditLogExportHooks;
 
 #[async_trait]
 impl ModelHooks for AuditLogExportHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let has_project = extract_uuid_value(create_by.data.get("projectId")).is_some();
+        let has_project = extract_uuid_value(create_by.data.get("projectId")).is_some()
+            || create_by.props.normalized_tenant_id().is_some();
         if !has_project && !create_by.props.is_root && !create_by.props.is_master_admin {
             return Err(DbError::NotAuthorized(
                 "Only a master admin can export the audit log of the whole instance.".to_string(),
             ));
         }
-        if row_str(&create_by.data, "destinationType").is_empty() {
+        let dest_type = row_str(&create_by.data, "destinationType").to_string();
+        if dest_type.is_empty() {
             return Err(DbError::BadData("destinationType is required.".to_string()));
         }
+        let schema_version =
+            parse_audit_log_export_schema_version(create_by.data.get("schemaVersion"), true)?;
+        create_by
+            .data
+            .insert("schemaVersion".to_string(), Value::from(schema_version));
+
         if let Some(raw_starts) = create_by.data.get("startsAt").and_then(Value::as_str) {
             let parsed = DateTime::parse_from_rfc3339(raw_starts)
                 .map_err(|_| DbError::BadData("startsAt must be a valid timestamp.".to_string()))?
@@ -1386,8 +1514,13 @@ impl ModelHooks for AuditLogExportHooks {
                 ));
             }
         }
+        let is_instance_export = !has_project;
+        let allow_private = audit_log_export_allow_private(
+            is_instance_export,
+            ctx.service.rbac().is_billing_enabled,
+        );
         let cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        validate_config_urls(&cfg, true)?;
+        validate_audit_log_export_egress(&dest_type, &cfg, allow_private)?;
         let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
         create_by
             .data
@@ -1410,6 +1543,13 @@ impl ModelHooks for AuditLogExportHooks {
         let touches_cfg = update_by.data.contains_key("config");
         let touches_sec = update_by.data.contains_key("secrets");
         let touches_dest = update_by.data.contains_key("destinationType");
+        if update_by.data.contains_key("schemaVersion") {
+            let schema_version =
+                parse_audit_log_export_schema_version(update_by.data.get("schemaVersion"), false)?;
+            update_by
+                .data
+                .insert("schemaVersion".to_string(), Value::from(schema_version));
+        }
         if let Some(v) = update_by.data.get("startsAt") {
             if v.is_null() {
                 return Err(DbError::BadData("startsAt cannot be cleared.".to_string()));
@@ -1445,10 +1585,15 @@ impl ModelHooks for AuditLogExportHooks {
             }
         }
         if touches_cfg {
+            let is_instance_export = extract_uuid_value(current.get("projectId")).is_none();
+            let allow_private = audit_log_export_allow_private(
+                is_instance_export,
+                ctx.service.rbac().is_billing_enabled,
+            );
             let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
             let inc_cfg = parse_json_object(update_by.data.get("config"), "config")?;
             let merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
-            validate_config_urls(&merged_cfg, true)?;
+            validate_audit_log_export_egress(&stored_dest, &merged_cfg, allow_private)?;
             update_by
                 .data
                 .insert("config".to_string(), Value::Object(merged_cfg));

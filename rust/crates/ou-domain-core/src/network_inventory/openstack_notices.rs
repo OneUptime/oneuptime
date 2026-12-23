@@ -69,14 +69,21 @@ pub(super) async fn openstack_notice_preview(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    rbac::assert_caller_may_read_row(
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_server_product_is_on(&state, ProductKey::OpenStack).await?;
+    check_dynamic_model_permission(
+        "OpenStackProjectNotice",
+        &props,
+        DatabaseRequestType::Update,
+    )?;
+    rbac::assert_caller_may_update_row(
         &state,
         "OpenStackProjectNotice",
         &nid,
         &project_id,
         &props,
         "OpenStack project notice not found.",
+        "You do not have permission to edit this OpenStack project notice.",
     )
     .await?;
 
@@ -458,6 +465,312 @@ pub(super) async fn openstack_notice_turn_off(
     Ok(Json(json!({})))
 }
 
+#[derive(Clone, Copy)]
+struct StatusPageServiceSpec {
+    service: &'static str,
+    api_name: &'static str,
+    template_ids: &'static [&'static str],
+    check_template_ids: &'static [&'static str],
+}
+
+/// Exact port of `OPENSTACK_STATUS_PAGE_SERVICES` (`Types/OpenStack/OpenStackStatusPageService.ts`).
+const OPENSTACK_STATUS_PAGE_SERVICES: [StatusPageServiceSpec; 6] = [
+    StatusPageServiceSpec {
+        service: "Compute",
+        api_name: "compute",
+        template_ids: &[
+            "openstack-compute-api-down",
+            "openstack-compute-service-down",
+        ],
+        check_template_ids: &["openstack-instance-boot-failing"],
+    },
+    StatusPageServiceSpec {
+        service: "Networking",
+        api_name: "network",
+        template_ids: &["openstack-network-api-down", "openstack-network-agent-down"],
+        check_template_ids: &["openstack-floating-ip-unreachable"],
+    },
+    StatusPageServiceSpec {
+        service: "Block Storage",
+        api_name: "volume",
+        template_ids: &[
+            "openstack-block-storage-api-down",
+            "openstack-block-storage-service-down",
+        ],
+        check_template_ids: &["openstack-volume-attach-failing"],
+    },
+    StatusPageServiceSpec {
+        service: "Images",
+        api_name: "image",
+        template_ids: &["openstack-image-api-down"],
+        check_template_ids: &[],
+    },
+    StatusPageServiceSpec {
+        service: "Identity",
+        api_name: "identity",
+        template_ids: &["openstack-identity-api-down"],
+        check_template_ids: &["openstack-token-issue-failing"],
+    },
+    StatusPageServiceSpec {
+        service: "Load Balancing",
+        api_name: "load-balancer",
+        template_ids: &["openstack-load-balancer-api-down"],
+        check_template_ids: &[],
+    },
+];
+
+fn status_page_template_name(template_id: &str) -> Option<&'static str> {
+    match template_id {
+        "openstack-compute-api-down" => Some("Compute API Down"),
+        "openstack-compute-service-down" => Some("Compute Service Down"),
+        "openstack-network-api-down" => Some("Network API Down"),
+        "openstack-network-agent-down" => Some("Network Agent Down"),
+        "openstack-block-storage-api-down" => Some("Block Storage API Down"),
+        "openstack-block-storage-service-down" => Some("Block Storage Service Down"),
+        "openstack-image-api-down" => Some("Image API Down"),
+        "openstack-identity-api-down" => Some("Identity API Down"),
+        "openstack-load-balancer-api-down" => Some("Load Balancers API Down"),
+        "openstack-instance-boot-failing" => Some("Instance Boot Failing"),
+        "openstack-floating-ip-unreachable" => Some("Floating IP Unreachable"),
+        "openstack-volume-attach-failing" => Some("Volume Attach Failing"),
+        "openstack-token-issue-failing" => Some("Token Issue Failing"),
+        _ => None,
+    }
+}
+
+fn is_status_page_template_offered(
+    template_id: &str,
+    is_api_check_on: bool,
+    is_lifecycle_check_on: bool,
+) -> bool {
+    match template_id {
+        "openstack-token-issue-failing" => is_api_check_on,
+        "openstack-instance-boot-failing"
+        | "openstack-floating-ip-unreachable"
+        | "openstack-volume-attach-failing" => is_lifecycle_check_on,
+        _ => true,
+    }
+}
+
+struct ExistingStatusPageMonitor {
+    id: String,
+    name: String,
+    template_id: String,
+    region_name: Option<String>,
+}
+
+fn monitor_steps_array(monitor_steps: Option<&Value>) -> &[Value] {
+    let Some(root) = monitor_steps.and_then(Value::as_object) else {
+        return &[];
+    };
+    let inner = root
+        .get("value")
+        .or_else(|| root.get("data"))
+        .and_then(Value::as_object)
+        .unwrap_or(root);
+    inner
+        .get("monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn openstack_monitor_from_step(step: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let obj = step.as_object()?;
+    let inner = obj
+        .get("value")
+        .or_else(|| obj.get("data"))
+        .and_then(Value::as_object)
+        .unwrap_or(obj);
+    inner.get("openstackMonitor").and_then(Value::as_object)
+}
+
+fn infer_template_id_from_openstack_monitor(
+    steps: &[Value],
+    cloud_name: &str,
+    monitor_name: &str,
+) -> Option<&'static str> {
+    for step in steps {
+        let Some(os_mon) = openstack_monitor_from_step(step) else {
+            continue;
+        };
+        let queries = os_mon
+            .get("metricQueries")
+            .or_else(|| os_mon.get("queries"))
+            .and_then(Value::as_array);
+        if let Some(queries) = queries {
+            for q in queries {
+                let metric = q
+                    .get("metricName")
+                    .or_else(|| q.get("value").and_then(|v| v.get("metricName")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let attrs = q
+                    .get("attributes")
+                    .or_else(|| q.get("value").and_then(|v| v.get("attributes")))
+                    .and_then(Value::as_object);
+                let matched = match metric {
+                    "openstack_check_token_success" => Some("openstack-token-issue-failing"),
+                    "openstack_check_lifecycle_phase_success" => {
+                        match attrs.and_then(|a| a.get("phase")).and_then(Value::as_str) {
+                            Some("boot") => Some("openstack-instance-boot-failing"),
+                            Some("volume") => Some("openstack-volume-attach-failing"),
+                            Some("floating_ip") => Some("openstack-floating-ip-unreachable"),
+                            _ => None,
+                        }
+                    }
+                    "openstack_identity_up" => Some("openstack-identity-api-down"),
+                    "openstack_nova_up" => Some("openstack-compute-api-down"),
+                    "openstack_nova_agent_state" => Some("openstack-compute-service-down"),
+                    "openstack_neutron_up" => Some("openstack-network-api-down"),
+                    "openstack_neutron_agent_state" => Some("openstack-network-agent-down"),
+                    "openstack_cinder_up" => Some("openstack-block-storage-api-down"),
+                    "openstack_cinder_agent_state" => Some("openstack-block-storage-service-down"),
+                    "openstack_glance_up" => Some("openstack-image-api-down"),
+                    "openstack_loadbalancer_up" => Some("openstack-load-balancer-api-down"),
+                    _ => None,
+                };
+                if matched.is_some() {
+                    return matched;
+                }
+            }
+        }
+    }
+
+    let prefix = format!("{cloud_name} - ");
+    let rest = monitor_name.strip_prefix(&prefix)?;
+    for spec in OPENSTACK_STATUS_PAGE_SERVICES {
+        for tid in spec
+            .template_ids
+            .iter()
+            .chain(spec.check_template_ids.iter())
+        {
+            if let Some(tname) = status_page_template_name(tid) {
+                if rest == tname || rest.starts_with(&format!("{tname} (")) {
+                    return Some(tid);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_existing_status_page_monitor(
+    id: Uuid,
+    name: &str,
+    monitor_steps: Option<&Value>,
+    cloud_name: &str,
+) -> Option<ExistingStatusPageMonitor> {
+    let steps = monitor_steps_array(monitor_steps);
+    let mut matched_cloud = false;
+    let mut region_name: Option<String> = None;
+
+    for step in steps {
+        let Some(os_mon) = openstack_monitor_from_step(step) else {
+            continue;
+        };
+        if let Some(cid_str) = os_mon.get("cloudIdentifier").and_then(Value::as_str) {
+            if cid_str != cloud_name {
+                return None;
+            }
+            matched_cloud = true;
+        }
+        if let Some(filters) = os_mon.get("resourceFilters").and_then(Value::as_object) {
+            for (k, v) in filters {
+                let truthy = match v {
+                    Value::Null => false,
+                    Value::Bool(b) => *b,
+                    Value::String(s) => !s.is_empty(),
+                    _ => true,
+                };
+                if !truthy {
+                    continue;
+                }
+                if k != "regionName" {
+                    // Narrowed to a host or project, not a whole-service monitor.
+                    return None;
+                }
+                region_name = v.as_str().map(str::to_string);
+            }
+        }
+    }
+
+    if !matched_cloud && !name.starts_with(&format!("{cloud_name} - ")) {
+        return None;
+    }
+    if region_name.is_none() {
+        if let Some(paren_start) = name.rfind(" (") {
+            if name.ends_with(')') && paren_start + 2 < name.len() - 1 {
+                region_name = Some(name[paren_start + 2..name.len() - 1].to_string());
+            }
+        }
+    }
+    let template_id = infer_template_id_from_openstack_monitor(steps, cloud_name, name)?;
+    Some(ExistingStatusPageMonitor {
+        id: id.to_string(),
+        name: name.to_string(),
+        template_id: template_id.to_string(),
+        region_name,
+    })
+}
+
+fn plan_status_page_monitor(
+    template_id: &str,
+    region_name: Option<&str>,
+    cloud_name: &str,
+    region_count: usize,
+    existing: &[ExistingStatusPageMonitor],
+) -> Option<Value> {
+    let template_name = status_page_template_name(template_id)?;
+    let of_template: Vec<&ExistingStatusPageMonitor> = existing
+        .iter()
+        .filter(|m| m.template_id == template_id)
+        .collect();
+
+    if let Some(same_region) = of_template
+        .iter()
+        .find(|m| m.region_name.as_deref() == region_name)
+    {
+        return Some(json!({
+            "templateId": template_id,
+            "name": same_region.name,
+            "regionName": region_name,
+            "existingMonitorId": same_region.id,
+        }));
+    }
+
+    let whole_cloud = of_template.iter().find(|m| m.region_name.is_none());
+    if let (Some(wc), 1) = (whole_cloud, region_count) {
+        return Some(json!({
+            "templateId": template_id,
+            "name": wc.name,
+            "regionName": region_name,
+            "existingMonitorId": wc.id,
+        }));
+    }
+
+    let base_name = format!("{cloud_name} - {template_name}");
+    let planned_name = match region_name {
+        Some(reg) => format!("{base_name} ({reg})"),
+        None => base_name,
+    };
+    let mut entry = json!({
+        "templateId": template_id,
+        "name": planned_name,
+        "regionName": region_name,
+        "existingMonitorId": null,
+    });
+    if let Some(wc) = whole_cloud {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert(
+                "incidentsOpenedBy".to_string(),
+                Value::String(wc.name.clone()),
+            );
+        }
+    }
+    Some(entry)
+}
+
 pub(super) async fn build_openstack_status_page_plan(
     state: &CoreDomainState,
     pool: &PgPool,
@@ -467,91 +780,156 @@ pub(super) async fn build_openstack_status_page_plan(
     cloud_name: &str,
     props: &InteractionProps,
 ) -> Result<(Value, String), DomainError> {
-    let api_rows: Vec<(String, String)> = sqlx::query_as(
-        r#"SELECT COALESCE(NULLIF(TRIM("regionName"), ''), 'default') AS "reg",
-                  COALESCE(NULLIF(TRIM("name"), ''), "externalId") AS "svc"
+    let api_rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "regionName", "name"
            FROM "OpenStackResource"
-           WHERE "openStackCloudId" = $1
-             AND "kind" IN ('Api', 'Service')
-             AND "deletedAt" IS NULL
-           ORDER BY "reg" ASC, "svc" ASC"#,
+           WHERE "projectId" = $1
+             AND "openStackCloudId" = $2
+             AND "kind" = 'Api'
+             AND "deletedAt" IS NULL"#,
     )
+    .bind(project_id)
     .bind(cloud_id)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
 
+    let (is_api_check_on, is_lifecycle_check_on): (bool, bool) = sqlx::query_as(
+        r#"SELECT COALESCE("isApiCheckEnabled", false), COALESCE("isLifecycleCheckEnabled", false)
+           FROM "OpenStackCloudCheck"
+           WHERE "projectId" = $1
+             AND "openStackCloudId" = $2
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(cloud_id)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or(None)
+    .unwrap_or((false, false));
+
     let visible_monitors =
         rbac::visible_ids_if_permitted(state, "Monitor", project_id_str, props, None, 20_000)
             .await?
             .unwrap_or_default();
-    let existing_monitors: Vec<(Uuid, String)> = if visible_monitors.is_empty() {
+    let existing_monitors: Vec<ExistingStatusPageMonitor> = if visible_monitors.is_empty() {
         Vec::new()
     } else {
         let allowed_monitors: Vec<Uuid> = visible_monitors.into_iter().collect();
-        sqlx::query_as(
-            r#"SELECT "_id", "name" FROM "Monitor"
+        let rows: Vec<(Uuid, String, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "_id", "name", "monitorSteps"
+               FROM "Monitor"
                WHERE "projectId" = $1
                  AND "_id" = ANY($2)
                  AND "monitorType" = 'OpenStack'
-                 AND "deletedAt" IS NULL"#,
+                 AND COALESCE("disableActiveMonitoring", false) = false
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC"#,
         )
         .bind(project_id)
         .bind(&allowed_monitors)
         .fetch_all(pool)
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+        rows.into_iter()
+            .filter_map(|(id, name, steps)| {
+                parse_existing_status_page_monitor(id, &name, steps.as_ref(), cloud_name)
+            })
+            .collect()
     };
 
-    let mut by_region: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (reg, svc) in api_rows {
-        by_region.entry(reg).or_default().insert(svc);
+    let mut by_region: BTreeMap<String, (Option<String>, BTreeSet<String>)> = BTreeMap::new();
+    for (reg_opt, api_opt) in api_rows {
+        let normalized_reg = reg_opt
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        let key = normalized_reg.clone().unwrap_or_default();
+        let entry = by_region
+            .entry(key)
+            .or_insert_with(|| (normalized_reg, BTreeSet::new()));
+        if let Some(api_name) = api_opt
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+        {
+            entry.1.insert(api_name);
+        }
     }
 
+    let region_count = by_region.len();
     let mut groups: Vec<Value> = Vec::new();
     let mut monitors_to_make = 0usize;
-    let mut monitors_reused = 0usize;
+    let mut reused_monitor_ids: BTreeSet<String> = BTreeSet::new();
 
-    for (reg, services) in by_region {
+    for (_, (region_name, api_names)) in by_region {
         let mut rows: Vec<Value> = Vec::new();
-        for svc in services {
-            let expected_name = format!("{cloud_name} - {reg} - {svc}");
-            let matched: Vec<Value> = existing_monitors
-                .iter()
-                .filter(|(_, mname)| {
-                    mname.eq_ignore_ascii_case(&expected_name)
-                        || (mname
-                            .to_ascii_lowercase()
-                            .contains(&cloud_name.to_ascii_lowercase())
-                            && mname
-                                .to_ascii_lowercase()
-                                .contains(&svc.to_ascii_lowercase()))
-                })
-                .map(|(id, n)| json!({ "id": id.to_string(), "name": n }))
-                .collect();
-            if matched.is_empty() {
-                monitors_to_make += 1;
-            } else {
-                monitors_reused += matched.len();
+        for spec in OPENSTACK_STATUS_PAGE_SERVICES {
+            if !api_names.contains(spec.api_name) {
+                continue;
             }
+            let monitors: Vec<Value> = spec
+                .template_ids
+                .iter()
+                .filter(|tid| {
+                    is_status_page_template_offered(tid, is_api_check_on, is_lifecycle_check_on)
+                })
+                .filter_map(|tid| {
+                    plan_status_page_monitor(
+                        tid,
+                        region_name.as_deref(),
+                        cloud_name,
+                        region_count,
+                        &existing_monitors,
+                    )
+                })
+                .collect();
+            if monitors.is_empty() {
+                continue;
+            }
+            for mon in &monitors {
+                if let Some(eid) = mon.get("existingMonitorId").and_then(Value::as_str) {
+                    reused_monitor_ids.insert(eid.to_string());
+                } else {
+                    monitors_to_make += 1;
+                }
+            }
+            let check_monitors: Vec<Value> = spec
+                .check_template_ids
+                .iter()
+                .filter(|tid| {
+                    is_status_page_template_offered(tid, is_api_check_on, is_lifecycle_check_on)
+                })
+                .filter_map(|tid| {
+                    plan_status_page_monitor(
+                        tid,
+                        region_name.as_deref(),
+                        cloud_name,
+                        region_count,
+                        &existing_monitors,
+                    )
+                })
+                .collect();
+
             rows.push(json!({
-                "service": svc,
-                "monitors": matched,
-                "checkMonitors": [],
+                "service": spec.service,
+                "monitors": monitors,
+                "checkMonitors": check_monitors,
             }));
         }
-        groups.push(json!({
-            "regionName": reg,
-            "name": reg,
-            "rows": rows,
-        }));
+        if !rows.is_empty() {
+            groups.push(json!({
+                "regionName": region_name,
+                "name": region_name.as_deref().unwrap_or(cloud_name),
+                "rows": rows,
+            }));
+        }
     }
 
     let plan = json!({
-        "name": format!("{cloud_name} Status"),
+        "name": format!("{cloud_name} status"),
         "groups": groups,
         "monitorsToMake": monitors_to_make,
-        "monitorsReused": monitors_reused,
+        "monitorsReused": reused_monitor_ids.len(),
     });
     let mut hasher = Sha256::new();
     hasher.update(cloud_id.as_bytes());

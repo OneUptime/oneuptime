@@ -15,6 +15,8 @@
 
 mod domain_monitor_maint;
 mod lists_fields_domains;
+mod monitor_lifecycle_helpers;
+mod oncall_schedule_layers;
 mod probe_hooks;
 mod slo_secrets_keys;
 mod status_page_users;
@@ -25,6 +27,7 @@ mod tests;
 
 pub use domain_monitor_maint::*;
 pub use lists_fields_domains::*;
+pub use oncall_schedule_layers::*;
 pub use probe_hooks::*;
 pub use slo_secrets_keys::*;
 pub use status_page_users::*;

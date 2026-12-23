@@ -13,13 +13,116 @@ use crate::{HookCache, ModelHookDeps};
 use async_trait::async_trait;
 use ou_db_pg::{
     find_table, relation_id, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks,
-    OnDelete, PermissionRefreshRelay,
+    OnCreate, OnDelete, PermissionRefreshRelay, UpdateBy,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
+
+const NATURAL_SORT_KEY_MAX_UTF16: usize = 500;
+const NATURAL_SORT_MAX_NUMBER_DIGITS: usize = 99;
+const NATURAL_SORT_NUMBERED_TIER: char = '0';
+const NATURAL_SORT_UNNUMBERED_TIER: char = '1';
+const NATURAL_SORT_SEPARATOR: char = '\u{0001}';
+
+fn clean_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn read_up_to_utf16(value: &str, max_utf16: usize) -> &str {
+    let mut units = 0usize;
+    let mut end_byte = 0usize;
+    for (idx, ch) in value.char_indices() {
+        let len16 = ch.len_utf16();
+        if units + len16 > max_utf16 {
+            return &value[..idx];
+        }
+        units += len16;
+        end_byte = idx + ch.len_utf8();
+    }
+    &value[..end_byte]
+}
+
+fn transliterate_to_ascii(text: &str) -> String {
+    let mut replaced = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            'ß' | 'ẞ' => replaced.push_str("ss"),
+            'æ' | 'Æ' => replaced.push_str("ae"),
+            'œ' | 'Œ' => replaced.push_str("oe"),
+            'ø' | 'Ø' => replaced.push('o'),
+            'đ' | 'Đ' | 'ð' | 'Ð' => replaced.push('d'),
+            'þ' | 'Þ' => replaced.push_str("th"),
+            'ł' | 'Ł' => replaced.push('l'),
+            'ı' => replaced.push('i'),
+            'ħ' | 'Ħ' => replaced.push('h'),
+            'ŧ' | 'Ŧ' => replaced.push('t'),
+            'ŋ' | 'Ŋ' => replaced.push_str("ng"),
+            'ĸ' => replaced.push('k'),
+            other => replaced.push(other),
+        }
+    }
+    replaced
+        .nfkd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .collect()
+}
+
+fn fold_name(written_name: &str) -> String {
+    let lowered = transliterate_to_ascii(&written_name.to_lowercase()).to_lowercase();
+    let mut out = String::with_capacity(lowered.len());
+    let mut in_space = false;
+    for ch in lowered.chars() {
+        if ch.is_whitespace() {
+            if !in_space && !out.is_empty() {
+                out.push(' ');
+                in_space = true;
+            }
+        } else if !ch.is_control() {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn encode_numbers(folded: &str) -> String {
+    let mut out = String::with_capacity(folded.len() + 16);
+    let mut chars = folded.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !ch.is_ascii_digit() {
+            out.push(ch);
+            continue;
+        }
+        let mut digits = String::new();
+        digits.push(ch);
+        while let Some(next) = chars.next_if(char::is_ascii_digit) {
+            digits.push(next);
+        }
+        let trimmed = digits.trim_start_matches('0');
+        let significant = if trimmed.is_empty() { "0" } else { trimmed };
+        let capped = &significant[..significant.len().min(NATURAL_SORT_MAX_NUMBER_DIGITS)];
+        out.push_str(&format!("{:02}{capped}", capped.len()));
+    }
+    out
+}
+
+/// Computes `Label.nameSortKey` matching Node's `Common/Utils/NaturalOrder.getNaturalSortKey`.
+pub fn label_natural_sort_key(text: &str) -> String {
+    let written = clean_line(text);
+    let folded = encode_numbers(&fold_name(&written));
+    let tier = if folded.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        NATURAL_SORT_NUMBERED_TIER
+    } else {
+        NATURAL_SORT_UNNUMBERED_TIER
+    };
+    let full = format!("{tier}{folded}{NATURAL_SORT_SEPARATOR}{written}");
+    read_up_to_utf16(&full, NATURAL_SORT_KEY_MAX_UTF16).to_string()
+}
 
 /// The permissions of one table, and how they name their labels.
 struct LimitedPermissions {
@@ -195,6 +298,38 @@ impl LabelDeleteHooks {
 
 #[async_trait]
 impl ModelHooks for LabelDeleteHooks {
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let name = on_create
+            .create_by
+            .data
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        on_create.create_by.data.insert(
+            "nameSortKey".to_string(),
+            Value::String(label_natural_sort_key(name)),
+        );
+        Ok(())
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(name) = update_by.data.get("name").and_then(Value::as_str) {
+            update_by.server_set_columns.insert(
+                "nameSortKey".to_string(),
+                Value::String(label_natural_sort_key(name)),
+            );
+        }
+        Ok(())
+    }
+
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,

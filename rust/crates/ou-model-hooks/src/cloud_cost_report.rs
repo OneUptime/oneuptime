@@ -352,15 +352,25 @@ pub fn check_outside_recipients(
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<(), DbError> {
+    if let Some(value) = outside_recipients_setter(write, props, project_id)? {
+        write.insert("outsideRecipientsSetByUserId".to_string(), value);
+    }
+    Ok(())
+}
+
+fn outside_recipients_setter(
+    write: &Map<String, Value>,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<Option<Value>, DbError> {
     if !touches_outside_recipients(write) {
-        return Ok(());
+        return Ok(None);
     }
     if !names_outside_recipients(write) {
-        write.insert("outsideRecipientsSetByUserId".to_string(), Value::Null);
-        return Ok(());
+        return Ok(Some(Value::Null));
     }
     if props.is_root {
-        return Ok(());
+        return Ok(None);
     }
     let Some(user_id) = props.user_id.clone() else {
         return Err(DbError::NotAuthorized(
@@ -372,11 +382,7 @@ pub fn check_outside_recipients(
             CLOUD_COST_REPORT_OUTSIDE_REFUSAL.to_string(),
         ));
     }
-    write.insert(
-        "outsideRecipientsSetByUserId".to_string(),
-        Value::String(user_id),
-    );
-    Ok(())
+    Ok(Some(Value::String(user_id)))
 }
 
 /// `getCloudCostReportIntervalProblem`: a report goes out weekly or monthly.
@@ -539,7 +545,11 @@ impl ModelHooks for CloudCostReportHooks {
         }
         if let Some(project_id) = project_id {
             let props = update_by.props.clone();
-            check_outside_recipients(&mut update_by.data, &props, &project_id)?;
+            if let Some(setter) = outside_recipients_setter(&update_by.data, &props, &project_id)? {
+                update_by
+                    .server_set_columns
+                    .insert("outsideRecipientsSetByUserId".to_string(), setter);
+            }
         }
         if is_reschedule {
             let next_send_at = report_schedule::update_write(
@@ -549,7 +559,7 @@ impl ModelHooks for CloudCostReportHooks {
             )
             .next_send_at;
             if let Some(next_send_at) = next_send_at {
-                update_by.data.insert(
+                update_by.server_set_columns.insert(
                     "nextSendAt".to_string(),
                     report_schedule::date_value(next_send_at),
                 );

@@ -2166,7 +2166,12 @@ async fn backup_setting_singleton_validation_secrets_and_schedule_recompute() ->
                 "frequency": "daily",
                 "timeOfDay": "03:30",
                 "retentionInDays": 45,
-                "secrets": "{\"accessKey\":\"shh\"}"
+                "config": {
+                    "bucket": "oneuptime-backups-test",
+                    "region": "us-east-1",
+                    "accessKeyId": "AKIAIOSFODNN7EXAMPLE"
+                },
+                "secrets": "{\"secretAccessKey\":\"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\"}"
             })),
             &admin,
             vec![],

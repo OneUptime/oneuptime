@@ -2184,6 +2184,12 @@ async fn audit_batch3_custom_role_sync_backup_api_key_cloud_and_wave4_guards() -
                 "dayOfWeek": 2.0,
                 "retentionInDays": 14,
                 "isEnabled": true,
+                "config": {
+                    "bucket": "oneuptime-audit-backups",
+                    "region": "us-east-1",
+                    "accessKeyId": "AKIAIOSFODNN7EXAMPLE"
+                },
+                "secrets": { "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
             })),
             &root,
             vec![],

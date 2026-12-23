@@ -643,6 +643,14 @@ impl CoreDomainState {
             Arc<dyn ControllerProber>,
             Arc<dyn CloudConnectionClient>,
         ) = if let Some(pool) = store.pg_pool() {
+            let mut live_cloud = LiveCloudConnectionClient::new(pool.clone())
+                .with_encryption_secrets(
+                    config.encryption_secret.clone(),
+                    config.previous_encryption_secret.clone(),
+                );
+            if let Some(clouds_ref) = clouds.clone() {
+                live_cloud = live_cloud.with_clouds(clouds_ref);
+            }
             (
                 Arc::new(
                     LiveControllerProber::new(pool.clone()).with_encryption_secrets(
@@ -650,12 +658,7 @@ impl CoreDomainState {
                         config.previous_encryption_secret.clone(),
                     ),
                 ),
-                Arc::new(
-                    LiveCloudConnectionClient::new(pool.clone()).with_encryption_secrets(
-                        config.encryption_secret.clone(),
-                        config.previous_encryption_secret.clone(),
-                    ),
-                ),
+                Arc::new(live_cloud),
             )
         } else {
             (not_served.clone(), not_served.clone())

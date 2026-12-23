@@ -343,7 +343,7 @@ impl ModelHooks for MonitorProbeHooks {
         }
 
         if update_by.data.get("isEnabled") == Some(&Value::Bool(true)) {
-            update_by.data.insert(
+            update_by.server_set_columns.insert(
                 "nextPingAt".to_string(),
                 Value::String(Utc::now().to_rfc3339()),
             );

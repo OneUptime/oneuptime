@@ -6,6 +6,7 @@ pub struct LiveCloudConnectionClient {
     pub(super) pool: PgPool,
     pub(super) http: Result<reqwest::Client, String>,
     pub(super) probe_override_url: Option<String>,
+    pub(super) clouds: Option<Clouds>,
     pub(super) encryption_secret: Option<String>,
     pub(super) previous_encryption_secret: Option<String>,
     pub(super) schema_ready: OnceCell<()>,
@@ -18,10 +19,20 @@ impl LiveCloudConnectionClient {
             pool,
             http: build_http_client(),
             probe_override_url: None,
+            clouds: None,
             encryption_secret: None,
             previous_encryption_secret: None,
             schema_ready: OnceCell::new(),
         }
+    }
+
+    /// Attaches the shared [`Clouds`] handle so AWS role tests use the server's AWS credential
+    /// chain (`CLOUD_CONNECT_AWS_*`, `AWS_SESSION_TOKEN`, IRSA, Pod Identity, ECS, IMDS) and
+    /// share the `#10405` ExternalId verdict cache with cloud reads (`#10424`).
+    #[must_use]
+    pub fn with_clouds(mut self, clouds: Clouds) -> Self {
+        self.clouds = Some(clouds);
+        self
     }
 
     /// Overrides the provider HTTP base endpoint URL (used in automated tests with a local server).
@@ -358,240 +369,112 @@ pub fn validate_cloud_test_settings(
     }
 }
 
+fn resolve_test_clouds(
+    clouds: Option<&Clouds>,
+    probe_override_url: Option<&str>,
+) -> Result<Clouds, String> {
+    if let Some(base) = clouds {
+        return Ok(match probe_override_url {
+            Some(url) => base.with_aws_sts_override(url),
+            None => base.clone(),
+        });
+    }
+    let env = Arc::new(EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new()));
+    if let Some(url) = probe_override_url {
+        let has_env_creds = (env
+            .get_non_empty("CLOUD_CONNECT_AWS_ACCESS_KEY_ID")
+            .is_some()
+            && env
+                .get_non_empty("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY")
+                .is_some())
+            || (env.get_non_empty("AWS_ACCESS_KEY_ID").is_some()
+                && env.get_non_empty("AWS_SECRET_ACCESS_KEY").is_some());
+        let identity = if has_env_creds {
+            AwsIdentity::Server(env, Arc::new(AwsStsClient::default()))
+        } else {
+            AwsIdentity::Fixed(AwsKeys {
+                access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+                secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+                session_token: None,
+            })
+        };
+        return Clouds::local_sts_override(url, identity);
+    }
+    Clouds::new(env)
+}
+
 pub(super) async fn test_aws_connection(
-    http: &reqwest::Client,
+    clouds: Option<&Clouds>,
     cfg: &Map<String, Value>,
     sec: &Map<String, Value>,
     project_id: Option<&str>,
+    saved_connection_id: Option<Uuid>,
     probe_override_url: Option<&str>,
     started: Instant,
 ) -> Value {
-    let role_arn = str_field(cfg, "roleArn");
-    let access_key_cfg = str_field(cfg, "accessKeyId");
-    let access_key = if !access_key_cfg.is_empty() {
-        access_key_cfg
-    } else {
-        str_field(sec, "accessKeyId")
-    };
-    let secret_key = str_field(sec, "secretAccessKey");
-
-    let (region, default_sts_url) = aws_sts_region_and_url(if role_arn.is_empty() {
-        None
-    } else {
-        Some(role_arn)
-    });
-    let sts_url = probe_override_url.unwrap_or(default_sts_url);
-
-    let (eff_ak, eff_sk, eff_token) = if !role_arn.is_empty() {
-        let env = EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new());
-        let server_ak = env
-            .get_non_empty("CLOUD_CONNECT_AWS_ACCESS_KEY_ID")
-            .or_else(|| env.get_non_empty("AWS_ACCESS_KEY_ID"));
-        let server_sk = env
-            .get_non_empty("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY")
-            .or_else(|| env.get_non_empty("AWS_SECRET_ACCESS_KEY"));
-
-        let (ak, sk) = match (server_ak, server_sk) {
-            (Some(a), Some(s)) => (a, s),
-            _ if probe_override_url.is_some() => (
-                "AKIAIOSFODNN7EXAMPLE".to_string(),
-                "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
-            ),
-            _ => {
-                return cloud_fail(
-                    "aws",
-                    "settings",
-                    "This OneUptime server does not have AWS IAM role assumption credentials configured (CLOUD_CONNECT_AWS_ACCESS_KEY_ID / CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY). Use AWS access keys or configure server AWS credentials.",
-                    elapsed_ms(started),
-                );
-            }
-        };
-
-        let external_id = project_id
-            .map(derive_aws_external_id)
-            .unwrap_or_else(|| "oneuptime-external-id".to_string());
-
-        let assume_body = format!(
-            "Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName=OneUptimeConnectionTest&ExternalId={}",
-            percent_encoding::utf8_percent_encode(role_arn, percent_encoding::NON_ALPHANUMERIC),
-            percent_encoding::utf8_percent_encode(&external_id, percent_encoding::NON_ALPHANUMERIC),
-        );
-        let headers = match sign_aws_sigv4(
-            "POST",
-            sts_url,
-            region,
-            "sts",
-            &ak,
-            &sk,
-            None,
-            assume_body.as_bytes(),
-            Utc::now(),
-        ) {
-            Ok(h) => h,
-            Err(e) => {
-                return cloud_fail(
-                    "aws",
-                    "settings",
-                    format!("Could not sign AWS AssumeRole request: {e}"),
-                    elapsed_ms(started),
-                );
-            }
-        };
-        let resp = match http
-            .post(sts_url)
-            .headers(headers)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(assume_body)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                let msg = scrub_secrets(&e.to_string(), &[&sk]);
-                return cloud_fail(
-                    "aws",
-                    "unavailable",
-                    format!("Could not reach AWS STS: {msg}"),
-                    elapsed_ms(started),
-                );
-            }
-        };
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let err_code = extract_xml_tag(&body_text, "Code").unwrap_or_default();
-            let err_msg = extract_xml_tag(&body_text, "Message")
-                .unwrap_or_else(|| format!("AWS STS returned HTTP {}.", status.as_u16()));
-            let kind = match err_code.as_str() {
-                "InvalidClientTokenId" | "SignatureDoesNotMatch" | "ExpiredToken" => {
-                    "authentication"
-                }
-                "AccessDenied" => "permission",
-                "Throttling" | "ThrottlingException" => "rate-limited",
-                _ if status.as_u16() == 401 || status.as_u16() == 403 => "permission",
-                _ => "unavailable",
-            };
-            return cloud_fail(
-                "aws",
-                kind,
-                scrub_secrets(&err_msg, &[&sk]),
-                elapsed_ms(started),
-            );
-        }
-
-        // If AssumeRole returned temporary credentials, verify GetCallerIdentity with them;
-        // if an ARN/Account was already returned directly, accept it.
-        if let (Some(tmp_ak), Some(tmp_sk)) = (
-            extract_xml_tag(&body_text, "AccessKeyId"),
-            extract_xml_tag(&body_text, "SecretAccessKey"),
-        ) {
-            let tmp_tok = extract_xml_tag(&body_text, "SessionToken");
-            (tmp_ak, tmp_sk, tmp_tok)
-        } else {
-            let account = extract_xml_tag(&body_text, "Account")
-                .or_else(|| role_arn.split(':').nth(4).map(str::to_string))
-                .unwrap_or_default();
-            let accounts = if account.is_empty() {
-                Vec::new()
-            } else {
-                vec![account.clone()]
-            };
-            return json!({
-                "provider": "aws",
-                "status": "pass",
-                "message": format!("Assumed AWS IAM role for account {}.", if account.is_empty() { "AWS" } else { &account }),
-                "accounts": accounts,
-                "resourceCount": 0,
-                "resourceTypes": [],
-                "regions": [],
-                "isSample": true,
-                "durationMs": elapsed_ms(started),
-            });
-        }
-    } else {
-        (access_key.to_string(), secret_key.to_string(), None)
-    };
-
-    let caller_body = "Action=GetCallerIdentity&Version=2011-06-15";
-    let headers = match sign_aws_sigv4(
-        "POST",
-        sts_url,
-        region,
-        "sts",
-        &eff_ak,
-        &eff_sk,
-        eff_token.as_deref(),
-        caller_body.as_bytes(),
-        Utc::now(),
-    ) {
-        Ok(h) => h,
-        Err(e) => {
-            return cloud_fail(
-                "aws",
-                "settings",
-                format!("Could not sign AWS STS request: {e}"),
-                elapsed_ms(started),
-            );
-        }
-    };
-
-    let resp = match http
-        .post(sts_url)
-        .headers(headers)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(caller_body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            let msg = scrub_secrets(&e.to_string(), &[&eff_sk]);
+    let eff_clouds = match resolve_test_clouds(clouds, probe_override_url) {
+        Ok(c) => c,
+        Err(err) => {
             return cloud_fail(
                 "aws",
                 "unavailable",
-                format!("Could not reach AWS STS: {msg}"),
+                format!("Could not initialize AWS cloud client: {err}"),
                 elapsed_ms(started),
             );
         }
     };
 
-    let status = resp.status();
-    let body_text = resp.text().await.unwrap_or_default();
-    let duration_ms = elapsed_ms(started);
-    if !status.is_success() {
-        let err_code = extract_xml_tag(&body_text, "Code").unwrap_or_default();
-        let err_msg = extract_xml_tag(&body_text, "Message")
-            .unwrap_or_else(|| format!("AWS STS rejected credentials (HTTP {}).", status.as_u16()));
-        let kind = match err_code.as_str() {
-            "InvalidClientTokenId" | "SignatureDoesNotMatch" | "ExpiredToken" | "AuthFailure" => {
-                "authentication"
-            }
-            "AccessDenied" => "permission",
-            "Throttling" | "ThrottlingException" => "rate-limited",
-            _ if status.as_u16() == 401 => "authentication",
-            _ if status.as_u16() == 403 => "authentication",
-            _ => "unavailable",
-        };
-        return cloud_fail(
-            "aws",
-            kind,
-            scrub_secrets(&err_msg, &[&eff_sk]),
-            duration_ms,
-        );
+    let mut effective_cfg = cfg.clone();
+    let role_arn = str_field(cfg, "roleArn");
+    if role_arn.is_empty() && str_field(cfg, "authMethod").is_empty() {
+        effective_cfg.insert("authMethod".to_string(), json!("aws-access-key"));
     }
 
-    let account = extract_xml_tag(&body_text, "Account");
-    let arn = extract_xml_tag(&body_text, "Arn");
-    let accounts: Vec<String> = account.iter().cloned().collect();
+    let settings = SavingsConnectionSettings {
+        project_id: project_id
+            .and_then(|s| Uuid::parse_str(s.trim()).ok())
+            .unwrap_or_else(Uuid::nil),
+        connection_id: saved_connection_id.unwrap_or_else(Uuid::nil),
+        provider: "aws".to_string(),
+        config: effective_cfg,
+        secrets: sec.clone(),
+    };
+    let region = savings_aws::sts_region(&settings);
+    let options = AssumeRoleOptions {
+        no_cache: true,
+        keeps_verdict: saved_connection_id.is_some(),
+    };
+
+    let call = match savings_aws::sign_in_with_options(&eff_clouds, &settings, region, "", options)
+        .await
+    {
+        Ok(call) => call,
+        Err(err) => {
+            return cloud_fail("aws", err.kind.as_str(), err.message, elapsed_ms(started));
+        }
+    };
+
+    let identity = match savings_aws::caller_identity(&eff_clouds, call.keys(), region).await {
+        Ok(identity) => identity,
+        Err(err) => {
+            return cloud_fail("aws", err.kind.as_str(), err.message, elapsed_ms(started));
+        }
+    };
+
+    let duration_ms = elapsed_ms(started);
+    let accounts = vec![identity.account.clone()];
     let regions_cfg = parse_csv_set(str_field(cfg, "regions"));
     let regions: Vec<Value> = regions_cfg
         .iter()
         .map(|r| json!({ "region": r, "count": 0 }))
         .collect();
-    let message = match (&account, &arn) {
-        (Some(acct), Some(a)) => format!("Signed in to AWS account {acct} ({a})."),
-        (Some(acct), None) => format!("Signed in to AWS account {acct}."),
-        _ => "Signed in to AWS successfully.".to_string(),
+    let message = if identity.arn.is_empty() {
+        format!("Signed in to AWS account {}.", identity.account)
+    } else {
+        format!(
+            "Signed in to AWS account {} ({}).",
+            identity.account, identity.arn
+        )
     };
 
     json!({
@@ -1115,7 +998,7 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
         let incoming_config = parse_optional_object(payload.get("config"));
         let incoming_secrets = parse_optional_object(payload.get("secrets"));
 
-        let (raw_provider, merged_config, merged_secrets) =
+        let (saved_connection_id, raw_provider, merged_config, merged_secrets) =
             if let Some(cid_raw) = payload.get("connectionId").and_then(Value::as_str) {
                 let cid = Uuid::parse_str(cid_raw.trim())
                     .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?;
@@ -1136,14 +1019,14 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
                     merge_settings_map(&stored_cfg, &incoming_config)
                 };
                 let sec = merge_secrets_map(&stored_secrets, &incoming_secrets);
-                (prov, cfg, sec)
+                (Some(cid), prov, cfg, sec)
             } else {
                 let prov = payload
                     .get("provider")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                (prov, incoming_config, incoming_secrets)
+                (None, prov, incoming_config, incoming_secrets)
             };
 
         let Some(provider) = normalize_cloud_provider(&raw_provider) else {
@@ -1176,10 +1059,11 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
         let result = match provider {
             "aws" => {
                 test_aws_connection(
-                    http,
+                    self.clouds.as_ref(),
                     &merged_config,
                     &merged_secrets,
                     project_id_str,
+                    saved_connection_id,
                     self.probe_override_url.as_deref(),
                     started,
                 )
@@ -1646,7 +1530,7 @@ mod coverage_push_tests {
             .timeout(std::time::Duration::from_secs(2))
             .build()?;
 
-        // AWS AssumeRole: 401/403/429/500/unreachable + direct Account XML without temp creds + GetCallerIdentity failures & pass shapes
+        // AWS AssumeRole (#10405 probe + real AssumeRole) + GetCallerIdentity failures & pass shapes
         let role_cfg = Map::from_iter([
             (
                 "roleArn".to_string(),
@@ -1655,34 +1539,44 @@ mod coverage_push_tests {
             ("regions".to_string(), json!("us-east-1, us-west-2")),
         ]);
         let empty_sec = Map::new();
+        // Confused-deputy role accepts random-ExternalId probe -> refused with failureKind "settings".
+        mock.push(
+            StatusCode::OK,
+            "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>sec1</SecretAccessKey><SessionToken>tok1</SessionToken></Credentials></AssumeRoleResult></AssumeRoleResponse>",
+        );
+        let confused = test_aws_connection(
+            None,
+            &role_cfg,
+            &empty_sec,
+            None,
+            None,
+            Some(&base),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(confused["status"], "fail");
+        assert_eq!(confused["failureKind"], "settings");
+
+        // Probe error classifications: server creds refused (401 -> unavailable), throttling (429), 500
         for (status, body, expected_kind) in [
             (
                 StatusCode::UNAUTHORIZED,
                 "<Error><Code>InvalidClientTokenId</Code><Message>bad</Message></Error>",
-                "authentication",
-            ),
-            (
-                StatusCode::FORBIDDEN,
-                "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>",
-                "permission",
+                "unavailable",
             ),
             (
                 StatusCode::TOO_MANY_REQUESTS,
                 "<Error><Code>Throttling</Code><Message>slow</Message></Error>",
                 "rate-limited",
             ),
-            (
-                StatusCode::FORBIDDEN,
-                "<Error><Code>Other</Code></Error>",
-                "permission",
-            ),
             (StatusCode::INTERNAL_SERVER_ERROR, "", "unavailable"),
         ] {
             mock.push(status, body);
             let r = test_aws_connection(
-                &http,
+                None,
                 &role_cfg,
                 &empty_sec,
+                None,
                 None,
                 Some(&base),
                 Instant::now(),
@@ -1690,33 +1584,39 @@ mod coverage_push_tests {
             .await;
             assert_eq!(r["failureKind"], expected_kind);
         }
-        // Unreachable STS
-        let dead = test_aws_connection(
-            &http,
+        // Probe passes with AccessDenied, then real AssumeRole fails with AccessDenied -> "permission"
+        mock.push(
+            StatusCode::FORBIDDEN,
+            "<Error><Code>AccessDenied</Code><Message>wrong external id</Message></Error>",
+        );
+        mock.push(
+            StatusCode::FORBIDDEN,
+            "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>",
+        );
+        let perm = test_aws_connection(
+            None,
             &role_cfg,
             &empty_sec,
+            None,
+            None,
+            Some(&base),
+            Instant::now(),
+        )
+        .await;
+        assert_eq!(perm["failureKind"], "permission");
+        // Unreachable STS
+        let dead = test_aws_connection(
+            None,
+            &role_cfg,
+            &empty_sec,
+            None,
             None,
             Some("http://127.0.0.1:1"),
             Instant::now(),
         )
         .await;
         assert_eq!(dead["failureKind"], "unavailable");
-        // AssumeRole returning Account directly (no temp creds)
-        mock.push(
-            StatusCode::OK,
-            "<AssumeRoleResponse><Account>123456789012</Account></AssumeRoleResponse>",
-        );
-        let direct = test_aws_connection(
-            &http,
-            &role_cfg,
-            &empty_sec,
-            None,
-            Some(&base),
-            Instant::now(),
-        )
-        .await;
-        assert_eq!(direct["status"], "pass");
-        // GetCallerIdentity with access keys: errors + account-only + bare 200
+        // GetCallerIdentity with access keys: errors + account-only + missing account
         let ak_sec = Map::from_iter([
             ("accessKeyId".to_string(), json!("AKIA123")),
             ("secretAccessKey".to_string(), json!("secret123")),
@@ -1733,14 +1633,15 @@ mod coverage_push_tests {
                 "rate-limited",
             ),
             (StatusCode::UNAUTHORIZED, "", "authentication"),
-            (StatusCode::FORBIDDEN, "", "authentication"),
+            (StatusCode::FORBIDDEN, "", "permission"),
             (StatusCode::INTERNAL_SERVER_ERROR, "", "unavailable"),
         ] {
             mock.push(status, body);
             let r = test_aws_connection(
-                &http,
+                None,
                 &Map::new(),
                 &ak_sec,
+                None,
                 None,
                 Some(&base),
                 Instant::now(),
@@ -1749,9 +1650,10 @@ mod coverage_push_tests {
             assert_eq!(r["failureKind"], expected_kind);
         }
         let dead_caller = test_aws_connection(
-            &http,
+            None,
             &Map::new(),
             &ak_sec,
+            None,
             None,
             Some("http://127.0.0.1:1"),
             Instant::now(),
@@ -1764,9 +1666,10 @@ mod coverage_push_tests {
         );
         assert_eq!(
             test_aws_connection(
-                &http,
+                None,
                 &Map::new(),
                 &ak_sec,
+                None,
                 None,
                 Some(&base),
                 Instant::now()
@@ -1777,15 +1680,16 @@ mod coverage_push_tests {
         mock.push(StatusCode::OK, "<GetCallerIdentityResponse/>");
         assert_eq!(
             test_aws_connection(
-                &http,
+                None,
                 &Map::new(),
                 &ak_sec,
+                None,
                 None,
                 Some(&base),
                 Instant::now()
             )
-            .await["status"],
-            "pass"
+            .await["failureKind"],
+            "settings"
         );
 
         // Azure: token errors (400/429/500/empty/unreachable), subs errors (401/403/429/500), disabled/empty subs warn, 0 resources warn, usgov
@@ -1946,9 +1850,10 @@ mod coverage_push_tests {
             ("secretAccessKey".into(), json!("secret-dead")),
         ]);
         let dead_aws = test_aws_connection(
-            &http,
+            None,
             &aws_key_cfg,
             &aws_key_sec,
+            None,
             None,
             Some("http://127.0.0.1:1"),
             Instant::now(),
@@ -1956,8 +1861,10 @@ mod coverage_push_tests {
         .await;
         assert_eq!(dead_aws["status"], "fail");
 
-        // AWS IAM role without server creds (and no probe override) -> settings failure (lines 401-406)
-        if std::env::var("CLOUD_CONNECT_AWS_ACCESS_KEY_ID").is_err() {
+        // AWS IAM role without server creds (and no probe override) -> settings failure
+        if std::env::var("CLOUD_CONNECT_AWS_ACCESS_KEY_ID").is_err()
+            && std::env::var("AWS_ACCESS_KEY_ID").is_err()
+        {
             let role_cfg = Map::from_iter([
                 ("authMethod".into(), json!("aws-iam-role")),
                 (
@@ -1965,9 +1872,16 @@ mod coverage_push_tests {
                     json!("arn:aws:iam::111122223333:role/ReadOnly"),
                 ),
             ]);
-            let no_creds =
-                test_aws_connection(&http, &role_cfg, &Map::new(), None, None, Instant::now())
-                    .await;
+            let no_creds = test_aws_connection(
+                None,
+                &role_cfg,
+                &Map::new(),
+                None,
+                None,
+                None,
+                Instant::now(),
+            )
+            .await;
             assert_eq!(no_creds["failureKind"], "settings");
         }
 

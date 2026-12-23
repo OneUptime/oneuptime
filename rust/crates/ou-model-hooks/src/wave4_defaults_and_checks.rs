@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 mod calendar_feed;
 mod custom_field_mapping;
+mod custom_field_value_validator;
 mod incoming_request_secret;
 mod inventory_item;
 mod measurements;
@@ -40,7 +41,8 @@ use calendar_feed::ScheduledMaintenanceCalendarFeedHooks;
 pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
 use custom_field_mapping::{
     backfill_mapped_custom_field_values, validate_custom_field_mapping_on_create,
-    validate_custom_field_mapping_on_update,
+    validate_custom_field_mapping_on_update, CustomFieldMappingTargetHooks,
+    MonitorCustomFieldPropagationHooks, MAPPING_TARGETS,
 };
 use incoming_request_secret::IncomingRequestSecretHooks;
 pub use incoming_request_secret::{
@@ -158,6 +160,9 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "AlertCustomField",
     "MonitorCustomField",
     "ScheduledMaintenanceCustomField",
+    "Alert",
+    "Incident",
+    "ScheduledMaintenance",
     "StatusPageCustomField",
     "SecurityCaseCustomField",
     "InventoryItemCustomField",
@@ -253,6 +258,21 @@ pub fn register_wave4_hooks(
     }
 
     registry.register_additional("Monitor", Arc::new(MonitorStepLimitHooks))?;
+    registry.register_additional(
+        "Monitor",
+        Arc::new(MonitorCustomFieldPropagationHooks {
+            postgres: deps.postgres.clone(),
+        }),
+    )?;
+    for &target in MAPPING_TARGETS {
+        registry.register_additional(
+            target.target_table,
+            Arc::new(CustomFieldMappingTargetHooks {
+                target,
+                postgres: deps.postgres.clone(),
+            }),
+        )?;
+    }
     registry.register_additional(
         "MonitorTest",
         Arc::new(MonitorTestLimitHooks {

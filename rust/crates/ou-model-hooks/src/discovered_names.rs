@@ -30,8 +30,15 @@ use ou_db_pg::{
     relation_id, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
     OnCreate, PgHookRegistry, PgRow, TakenBy, UpdateBy,
 };
+use rand::Rng;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+
+/// Palette OneUptime picks default `Service.serviceColor` from (`Utils/DistinctColor.ts`).
+pub const SERVICE_DISTINCT_COLORS: &[&str] = &[
+    "#6366f1", "#d97706", "#0d9488", "#ec4899", "#65a30d", "#0284c7", "#ef4444", "#a855f7",
+    "#16a34a", "#d946ef",
+];
 
 /// Said after a refusal whose clash is with a resource no list shows (`ARCHIVED_RESOURCE_HINT`).
 pub const ARCHIVED_RESOURCE_HINT: &str = "It is archived: unarchive it instead of adding it again.";
@@ -666,7 +673,265 @@ pub fn register_discovered_name_hooks(
             }),
         )?;
     }
+    registry.register_additional("Service", Arc::new(ServiceHooks))?;
     Ok(())
+}
+
+/// Checks whether `telemetry_service_name` is already held by another `Service` row in
+/// `project_id` — either via `telemetryServiceName` directly or as a legacy row whose
+/// `telemetryServiceName` is `NULL` and whose `name` matches (`ServiceService.assertTelemetryServiceNameAvailable`).
+async fn assert_telemetry_service_name_available(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    telemetry_service_name: &str,
+    exclude_id: Option<&str>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let direct_match = find_holder(
+        ctx,
+        project_id,
+        "telemetryServiceName",
+        telemetry_service_name,
+        exclude_id,
+    )
+    .await?;
+
+    let clash = if let Some(holder) = direct_match {
+        Some(holder)
+    } else {
+        let mut legacy_query = Map::from_iter([
+            ("projectId".to_string(), Value::from(project_id)),
+            (
+                "telemetryServiceName".to_string(),
+                json!({ "_type": "IsNull" }),
+            ),
+            ("name".to_string(), same_text(telemetry_service_name)),
+        ]);
+        if let Some(id) = exclude_id {
+            legacy_query.insert(
+                "_id".to_string(),
+                json!({ "_type": "NotEqual", "value": id }),
+            );
+        }
+        let sort = Map::from_iter([("isArchived".to_string(), json!("ASC"))]);
+        ctx.service
+            .find_by(
+                ctx.table,
+                legacy_query,
+                Some(&holder_select()),
+                Some(&sort),
+                0,
+                1,
+                &InteractionProps::root_no_hooks(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next()
+    };
+
+    let Some(holder) = clash else {
+        return Ok(());
+    };
+
+    let archived = is_archived(&holder);
+    let message = with_archived_hint(
+        format!("A service with the service name \"{telemetry_service_name}\" already exists."),
+        archived,
+    );
+    Err(DbError::ValueTaken {
+        message,
+        key_columns: vec!["projectId".to_string(), "telemetryServiceName".to_string()],
+        constraint: None,
+        field: Some("telemetryServiceName".to_string()),
+        taken_by: Some(Box::new(taken_by(ctx, &holder, props).await)),
+    })
+}
+
+fn pick_random_distinct_color() -> &'static str {
+    let idx = rand::thread_rng().gen_range(0..SERVICE_DISTINCT_COLORS.len());
+    SERVICE_DISTINCT_COLORS[idx]
+}
+
+/// `Service`-specific hooks matching Node's `ServiceService` (`#11677`):
+/// - Blank `name` falls back to `telemetryServiceName` on non-root create.
+/// - Defaults `serviceColor` from [`SERVICE_DISTINCT_COLORS`] when omitted.
+/// - Enforces `telemetryServiceName` uniqueness on non-root create & update (including legacy rows
+///   whose `telemetryServiceName` is `NULL`).
+/// - Preserves legacy `name` into `telemetryServiceName` when renaming a single legacy service
+///   without explicitly setting a new `telemetryServiceName`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ServiceHooks;
+
+#[async_trait]
+impl ModelHooks for ServiceHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.is_root {
+            if let Some(Value::String(raw_tel)) = create_by.data.get("telemetryServiceName") {
+                let trimmed = js::trim(raw_tel).to_string();
+                if trimmed.is_empty() {
+                    create_by.data.remove("telemetryServiceName");
+                } else {
+                    create_by
+                        .data
+                        .insert("telemetryServiceName".to_string(), Value::String(trimmed));
+                }
+            }
+            if let Some(Value::String(raw_name)) = create_by.data.get("name") {
+                let trimmed = js::trim(raw_name).to_string();
+                create_by
+                    .data
+                    .insert("name".to_string(), Value::String(trimmed));
+            }
+            let name_blank = read_text(create_by.data.get("name")).is_empty();
+            let tel_name = read_text(create_by.data.get("telemetryServiceName")).to_string();
+            if name_blank && !tel_name.is_empty() {
+                create_by
+                    .data
+                    .insert("name".to_string(), Value::String(tel_name));
+            }
+        }
+
+        let missing_color = match create_by.data.get("serviceColor") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => js::trim(s).is_empty(),
+            _ => false,
+        };
+        if missing_color {
+            create_by.data.insert(
+                "serviceColor".to_string(),
+                Value::String(pick_random_distinct_color().to_string()),
+            );
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_create_unique_check(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        if create_by.props.is_root {
+            return Ok(());
+        }
+        let tel_name = read_text(create_by.data.get("telemetryServiceName")).to_string();
+        if tel_name.is_empty() {
+            return Ok(());
+        }
+        let project_id = Some(id_of(&create_by.data, "projectId"))
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                create_by
+                    .props
+                    .tenant_id
+                    .clone()
+                    .filter(|id| !id.is_empty())
+            });
+        let Some(project_id) = project_id else {
+            return Ok(());
+        };
+        assert_telemetry_service_name_available(ctx, &project_id, &tel_name, None, &create_by.props)
+            .await
+    }
+
+    async fn on_before_update_unique_check(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.props.is_root {
+            return Ok(());
+        }
+        let has_tel_write = update_by.data.contains_key("telemetryServiceName");
+        if let Some(Value::String(raw)) = update_by.data.get("telemetryServiceName") {
+            let trimmed = js::trim(raw).to_string();
+            if trimmed.is_empty() {
+                update_by
+                    .data
+                    .insert("telemetryServiceName".to_string(), Value::Null);
+            } else {
+                update_by
+                    .data
+                    .insert("telemetryServiceName".to_string(), Value::String(trimmed));
+            }
+        }
+        let new_name = update_by
+            .data
+            .get("name")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        if new_name.is_none() && !has_tel_write {
+            return Ok(());
+        }
+
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("projectId".to_string(), Value::Bool(true)),
+            ("name".to_string(), Value::Bool(true)),
+            ("telemetryServiceName".to_string(), Value::Bool(true)),
+        ]);
+        let targets = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+
+        // Rename safety (#11677): preserve original name into telemetryServiceName for legacy
+        // services whose telemetryServiceName is unset.
+        if let Some(ref next_name) = new_name {
+            if !js::trim(next_name).is_empty() && targets.len() == 1 {
+                let target = &targets[0];
+                let existing_name = read_text(target.get("name")).to_string();
+                let existing_tel = read_text(target.get("telemetryServiceName"));
+                let written_tel = read_text(update_by.data.get("telemetryServiceName"));
+                if !existing_name.is_empty()
+                    && existing_tel.is_empty()
+                    && written_tel.is_empty()
+                    && !is_same_text(Some(&Value::String(existing_name.clone())), next_name)
+                {
+                    update_by.data.insert(
+                        "telemetryServiceName".to_string(),
+                        Value::String(existing_name),
+                    );
+                }
+            }
+        }
+
+        let effective_tel = read_text(update_by.data.get("telemetryServiceName")).to_string();
+        if !effective_tel.is_empty() {
+            let changing = targets
+                .iter()
+                .filter(|row| !is_same_text(row.get("telemetryServiceName"), &effective_tel))
+                .count();
+            if changing > 0 {
+                if targets.len() > 1 {
+                    return Err(DbError::BadData(
+                        "Each service needs a service name of its own.".to_string(),
+                    ));
+                }
+                if let Some(target) = targets.first() {
+                    let project_id = id_of(target, "projectId");
+                    let target_id = id_of(target, "_id");
+                    if !project_id.is_empty() && !target_id.is_empty() {
+                        assert_telemetry_service_name_available(
+                            ctx,
+                            &project_id,
+                            &effective_tel,
+                            Some(&target_id),
+                            &update_by.props,
+                        )
+                        .await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The hooks of one table: how it is named on create, and its matched column on update.

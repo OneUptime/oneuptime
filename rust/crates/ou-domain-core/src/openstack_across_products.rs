@@ -566,45 +566,17 @@ fn to_linked_host(host: &HostRow, is_hypervisor: bool) -> LinkedHost {
     }
 }
 
-/// `OpenStackAcrossProducts.getReachOfHypervisor`: what a hypervisor's failure reaches beyond the
-/// cloud (its own Host, guest Hosts, Kubernetes nodes & clusters, and Services running on them).
-pub async fn get_reach_of_hypervisor(
+async fn read_reach(
     pool: &PgPool,
     project_id: Uuid,
     cloud_id: Uuid,
-    hypervisor_name: &str,
-    region_name: Option<&str>,
+    instances: Vec<LinkedInstance>,
+    hypervisor_host: Option<HostRow>,
+    instance_count: Option<usize>,
     now: DateTime<Utc>,
 ) -> Result<ReachAcrossProducts, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "externalId", "name" FROM "OpenStackResource"
-           WHERE "projectId" = $1 AND "openStackCloudId" = $2
-             AND "kind" = 'Instance' AND "deletedAt" IS NULL
-             AND "hypervisorName" = $3 AND "regionName" IS NOT DISTINCT FROM $4
-           ORDER BY "name", "externalId"
-           LIMIT $5"#,
-    )
-    .bind(project_id)
-    .bind(cloud_id)
-    .bind(hypervisor_name)
-    .bind(region_name.filter(|r| !r.is_empty()))
-    .bind(INSTANCES_PER_REACH)
-    .fetch_all(pool)
-    .await?;
-
-    let mut instances = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: String = row.try_get("externalId")?;
-        let name: Option<String> = row.try_get("name")?;
-        instances.push(LinkedInstance {
-            id,
-            name: name.filter(|n| !n.is_empty()),
-        });
-    }
-    let instance_count = instances.len();
     let instance_ids: Vec<String> = instances.iter().map(|i| i.id.clone()).collect();
 
-    let hypervisor_host = get_host_of_machine(pool, project_id, hypervisor_name, cloud_id).await?;
     let guest_hosts = read_hosts_of_instances(pool, project_id, cloud_id, &instance_ids).await?;
     let raw_nodes = read_kubernetes_nodes_of_instances(pool, project_id, &instance_ids).await?;
     let in_another_cloud =
@@ -683,13 +655,13 @@ pub async fn get_reach_of_hypervisor(
     });
 
     Ok(ReachAcrossProducts {
-        instance_count: Some(instance_count),
-        instances: Some(
+        instance_count,
+        instances: instance_count.map(|_| {
             instances
                 .into_iter()
                 .take(OPENSTACK_REACH_LIST_LIMIT)
-                .collect(),
-        ),
+                .collect()
+        }),
         host_count: hosts.len(),
         hosts: hosts.into_iter().take(OPENSTACK_REACH_LIST_LIMIT).collect(),
         kubernetes_node_count: linked_nodes.len(),
@@ -704,6 +676,79 @@ pub async fn get_reach_of_hypervisor(
             .take(OPENSTACK_REACH_LIST_LIMIT)
             .collect(),
     })
+}
+
+/// `OpenStackAcrossProducts.getReachOfHypervisor`: what a hypervisor's failure reaches beyond the
+/// cloud (its own Host, guest Hosts, Kubernetes nodes & clusters, and Services running on them).
+pub async fn get_reach_of_hypervisor(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    hypervisor_name: &str,
+    region_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<ReachAcrossProducts, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "externalId", "name" FROM "OpenStackResource"
+           WHERE "projectId" = $1 AND "openStackCloudId" = $2
+             AND "kind" = 'Instance' AND "deletedAt" IS NULL
+             AND "hypervisorName" = $3 AND "regionName" IS NOT DISTINCT FROM $4
+           ORDER BY "name", "externalId"
+           LIMIT $5"#,
+    )
+    .bind(project_id)
+    .bind(cloud_id)
+    .bind(hypervisor_name)
+    .bind(region_name.filter(|r| !r.is_empty()))
+    .bind(INSTANCES_PER_REACH)
+    .fetch_all(pool)
+    .await?;
+
+    let mut instances = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.try_get("externalId")?;
+        let name: Option<String> = row.try_get("name")?;
+        instances.push(LinkedInstance {
+            id,
+            name: name.filter(|n| !n.is_empty()),
+        });
+    }
+    let instance_count = instances.len();
+    let hypervisor_host = get_host_of_machine(pool, project_id, hypervisor_name, cloud_id).await?;
+    read_reach(
+        pool,
+        project_id,
+        cloud_id,
+        instances,
+        hypervisor_host,
+        Some(instance_count),
+        now,
+    )
+    .await
+}
+
+/// `OpenStackAcrossProducts.getReachOfInstance`: what one instance reaches beyond the cloud
+/// (its guest Host, Kubernetes node & cluster, and Services running on either).
+pub async fn get_reach_of_instance(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    instance_id: &str,
+    now: DateTime<Utc>,
+) -> Result<ReachAcrossProducts, sqlx::Error> {
+    read_reach(
+        pool,
+        project_id,
+        cloud_id,
+        vec![LinkedInstance {
+            id: instance_id.to_lowercase(),
+            name: None,
+        }],
+        None,
+        None,
+        now,
+    )
+    .await
 }
 
 /// `OpenStackAcrossProducts.getReachOfPart`: reach beyond the cloud for a hypervisor or the

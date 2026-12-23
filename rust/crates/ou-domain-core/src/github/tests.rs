@@ -1,6 +1,6 @@
 use super::oauth_state::*;
 use super::*;
-use crate::state::{GitHubAppConfig, GitHubClient};
+use crate::state::GitHubAppConfig;
 use crate::DomainError;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -72,8 +72,8 @@ fn gitlab_and_forgejo_webhook_signatures_fail_closed() {
 mod live_client_tests {
     use super::*;
     use crate::state::{
-        CoreDomainConfig, CoreDomainState, CoreStore, InMemoryCoreStore, ProjectRecord,
-        SettingsStore,
+        CoreDomainConfig, CoreDomainState, CoreStore, GitHubClient, GitHubInstallationRepository,
+        InMemoryCoreStore, ProjectRecord, SettingsStore,
     };
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
     use aws_lc_rs::hmac;
@@ -628,6 +628,37 @@ mod live_client_tests {
             auth,
             Arc::clone(&store) as Arc<dyn CoreStore>,
         );
+        #[derive(Debug)]
+        struct WebhookTestGitHubClient(std::sync::Mutex<Vec<GitHubInstallationRepository>>);
+        #[async_trait::async_trait]
+        impl GitHubClient for WebhookTestGitHubClient {
+            async fn list_installation_choices(&self, _: &str) -> Result<Vec<Value>, DomainError> {
+                Ok(Vec::new())
+            }
+            async fn verify_user_controls_installation(
+                &self,
+                _: &str,
+                _: &str,
+            ) -> Result<bool, DomainError> {
+                Ok(true)
+            }
+            async fn list_installation_repositories(
+                &self,
+                _: &str,
+            ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
+                Ok(self.0.lock().map(|g| g.clone()).unwrap_or_default())
+            }
+        }
+        let gh_mock = Arc::new(WebhookTestGitHubClient(std::sync::Mutex::new(vec![
+            GitHubInstallationRepository {
+                organization_name: "acme".to_string(),
+                repository_name: "api".to_string(),
+                full_name: "acme/api".to_string(),
+                default_branch: "trunk".to_string(),
+                html_url: "https://github.com/acme/api".to_string(),
+            },
+        ])));
+        state.github_client = Arc::clone(&gh_mock) as Arc<dyn GitHubClient>;
         state.cache = Some(Arc::new(ou_cache::LocalCacheBackend::new(64)));
 
         let sign = |body: &[u8]| -> Result<String, Box<dyn std::error::Error>> {
@@ -709,6 +740,15 @@ mod live_client_tests {
         let _ = handle_github_webhook(&state, &h_rel, rel_body).await?;
 
         // installation_repositories added & removed
+        if let Ok(mut repos) = gh_mock.0.lock() {
+            repos.push(GitHubInstallationRepository {
+                organization_name: "acme".to_string(),
+                repository_name: "web".to_string(),
+                full_name: "acme/web".to_string(),
+                default_branch: "develop".to_string(),
+                html_url: "https://github.com/acme/web".to_string(),
+            });
+        }
         let ir_body = Bytes::from(
             json!({
                 "action": "added",

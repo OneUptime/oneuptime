@@ -1,0 +1,420 @@
+//! Validates custom field values written onto a record against the project's
+//! `*CustomField` definitions (`Common/Types/CustomField/CustomFieldValueValidator.ts`).
+
+use super::custom_field_mapping::{
+    canonicalize_value, is_custom_field_value_empty, parse_dropdown_option_values,
+    read_file_id_from_entry, CUSTOM_FIELD_MAX_FILES,
+};
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+const MAX_QUOTED_VALUE_LENGTH: usize = 80;
+const MAX_LISTED_OPTIONS: usize = 10;
+
+/// Minimal project custom-field definition needed for value validation.
+#[derive(Debug, Clone)]
+pub(super) struct CustomFieldDefinition {
+    pub(super) name: String,
+    pub(super) custom_field_type: Option<String>,
+    pub(super) dropdown_options: Option<String>,
+}
+
+/// One validation error for a single custom field key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CustomFieldValueValidationError {
+    pub(super) field_name: String,
+    pub(super) message: String,
+}
+
+fn quote_value(value: &Value) -> String {
+    let mut text = match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    if text.chars().count() > MAX_QUOTED_VALUE_LENGTH {
+        let prefix: String = text.chars().take(MAX_QUOTED_VALUE_LENGTH).collect();
+        text = format!("{prefix}...");
+    }
+    format!("\"{text}\"")
+}
+
+fn quote_str(text: &str) -> String {
+    if text.chars().count() > MAX_QUOTED_VALUE_LENGTH {
+        let prefix: String = text.chars().take(MAX_QUOTED_VALUE_LENGTH).collect();
+        format!("\"{prefix}...\"")
+    } else {
+        format!("\"{text}\"")
+    }
+}
+
+fn list_options(options: &[String]) -> String {
+    let listed = options
+        .iter()
+        .take(MAX_LISTED_OPTIONS)
+        .map(|opt| quote_str(opt))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if options.len() > MAX_LISTED_OPTIONS {
+        format!("{listed} and {} more", options.len() - MAX_LISTED_OPTIONS)
+    } else {
+        listed
+    }
+}
+
+fn is_scalar(value: &Value) -> bool {
+    match value {
+        Value::String(_) | Value::Bool(_) => true,
+        Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+        _ => false,
+    }
+}
+
+fn scalar_to_string(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => "null".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn is_number_value(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            trimmed.parse::<f64>().is_ok_and(f64::is_finite)
+        }
+        _ => false,
+    }
+}
+
+fn is_boolean_value(value: &Value) -> bool {
+    matches!(value, Value::Bool(_))
+        || matches!(value, Value::String(s) if s == "true" || s == "false")
+}
+
+fn is_date_value(value: &Value) -> bool {
+    let Some(raw) = value.as_str() else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if DateTime::parse_from_rfc3339(trimmed).is_ok()
+        || DateTime::parse_from_rfc2822(trimmed).is_ok()
+        || NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
+        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S").is_ok()
+        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
+        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S").is_ok()
+        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M").is_ok()
+        || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M").is_ok()
+    {
+        return true;
+    }
+    false
+}
+
+fn validate_dropdown(definition: &CustomFieldDefinition, value: &Value) -> Option<String> {
+    let name = &definition.name;
+    if !is_scalar(value) {
+        return Some(format!(
+            "{} holds one of its options, but was sent {}.",
+            quote_str(name),
+            quote_value(value)
+        ));
+    }
+    let options = parse_dropdown_option_values(definition.dropdown_options.as_deref());
+    let as_str = scalar_to_string(value);
+    if options.is_empty() || options.contains(&as_str) {
+        return None;
+    }
+    Some(format!(
+        "{} is not one of the options for {}. Choose one of: {}.",
+        quote_value(value),
+        quote_str(name),
+        list_options(&options)
+    ))
+}
+
+fn validate_multi_select(
+    definition: &CustomFieldDefinition,
+    value: &Value,
+    stored_value: Option<&Value>,
+) -> Option<String> {
+    let name = &definition.name;
+    let entries: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+    if entries.iter().any(|entry| !is_scalar(entry)) {
+        return Some(format!(
+            "{} holds a list of its options, but was sent {}.",
+            quote_str(name),
+            quote_value(value)
+        ));
+    }
+    let options = parse_dropdown_option_values(definition.dropdown_options.as_deref());
+    if options.is_empty() {
+        return None;
+    }
+    let already_held: HashSet<String> = match stored_value {
+        None | Some(Value::Null) => HashSet::new(),
+        Some(Value::Array(items)) => items.iter().map(scalar_to_string).collect(),
+        Some(other) => HashSet::from([scalar_to_string(other)]),
+    };
+    let not_options: Vec<String> = entries
+        .iter()
+        .map(|entry| scalar_to_string(entry))
+        .filter(|entry| !already_held.contains(entry) && !options.contains(entry))
+        .collect();
+    if not_options.is_empty() {
+        return None;
+    }
+    let verb = if not_options.len() == 1 {
+        "is not one of"
+    } else {
+        "are not among"
+    };
+    Some(format!(
+        "{} {verb} the options for {}. Choose from: {}.",
+        list_options(&not_options),
+        quote_str(name),
+        list_options(&options)
+    ))
+}
+
+struct FileReferences {
+    is_list: bool,
+    file_ids: Vec<String>,
+    unreadable_count: usize,
+    duplicate_count: usize,
+}
+
+fn read_file_references(value: &Value) -> FileReferences {
+    let (is_list, items): (bool, Vec<&Value>) = match value {
+        Value::Array(arr) => (true, arr.iter().collect()),
+        other => (false, vec![other]),
+    };
+    let mut seen = HashSet::new();
+    let mut file_ids = Vec::new();
+    let mut unreadable_count = 0usize;
+    let mut duplicate_count = 0usize;
+    for item in items {
+        if let Some(id) = read_file_id_from_entry(item) {
+            if seen.insert(id.clone()) {
+                file_ids.push(id);
+            } else {
+                duplicate_count += 1;
+            }
+        } else {
+            unreadable_count += 1;
+        }
+    }
+    FileReferences {
+        is_list,
+        file_ids,
+        unreadable_count,
+        duplicate_count,
+    }
+}
+
+fn validate_file(definition: &CustomFieldDefinition, value: &Value) -> Option<String> {
+    let name = &definition.name;
+    let refs = read_file_references(value);
+    if refs.is_list {
+        return Some(format!(
+            "{} holds one file, not a list: send the file's id, or {{ \"fileId\": \"<id>\" }}.",
+            quote_str(name)
+        ));
+    }
+    if refs.file_ids.len() != 1 {
+        return Some(format!(
+            "{} holds a file, but was sent {}. Send the file's id, or {{ \"fileId\": \"<id>\" }}.",
+            quote_str(name),
+            quote_value(value)
+        ));
+    }
+    None
+}
+
+fn validate_multiple_files(definition: &CustomFieldDefinition, value: &Value) -> Option<String> {
+    let name = &definition.name;
+    let refs = read_file_references(value);
+    if refs.unreadable_count > 0 {
+        return Some(format!(
+            "{} holds a list of files, but was sent {}. Send a list of file ids, or of {{ \"fileId\": \"<id>\" }}.",
+            quote_str(name),
+            quote_value(value)
+        ));
+    }
+    if refs.duplicate_count > 0 {
+        return Some(format!(
+            "{} lists the same file more than once.",
+            quote_str(name)
+        ));
+    }
+    if refs.file_ids.len() > CUSTOM_FIELD_MAX_FILES {
+        return Some(format!(
+            "{} holds at most {CUSTOM_FIELD_MAX_FILES} files, but was sent {}.",
+            quote_str(name),
+            refs.file_ids.len()
+        ));
+    }
+    None
+}
+
+fn validate_one_value(
+    definition: &CustomFieldDefinition,
+    value: &Value,
+    stored_value: Option<&Value>,
+) -> Option<String> {
+    let name = &definition.name;
+    match definition.custom_field_type.as_deref() {
+        Some("Text" | "LongText" | "Markdown") => (!is_scalar(value)).then(|| {
+            format!(
+                "{} holds text, but was sent {}.",
+                quote_str(name),
+                quote_value(value)
+            )
+        }),
+        Some("Number") => (!is_number_value(value)).then(|| {
+            format!(
+                "{} holds a number, but was sent {}.",
+                quote_str(name),
+                quote_value(value)
+            )
+        }),
+        Some("Boolean") => (!is_boolean_value(value)).then(|| {
+            format!(
+                "{} holds true or false, but was sent {}.",
+                quote_str(name),
+                quote_value(value)
+            )
+        }),
+        Some("Date") => (!is_date_value(value)).then(|| {
+            format!(
+                "{} holds a date, but was sent {}.",
+                quote_str(name),
+                quote_value(value)
+            )
+        }),
+        Some("DateTime") => (!is_date_value(value)).then(|| {
+            format!(
+                "{} holds a date and time, but was sent {}.",
+                quote_str(name),
+                quote_value(value)
+            )
+        }),
+        Some("Dropdown") => validate_dropdown(definition, value),
+        Some("MultiSelectDropdown") => validate_multi_select(definition, value, stored_value),
+        Some("File") => validate_file(definition, value),
+        Some("MultipleFiles") => validate_multiple_files(definition, value),
+        _ => None,
+    }
+}
+
+/// Validates every changed custom field value in `custom_fields` against `definitions`.
+pub(super) fn validate_custom_field_values(
+    definitions: &[CustomFieldDefinition],
+    custom_fields: &Value,
+    stored_custom_fields: Option<&Value>,
+) -> Vec<CustomFieldValueValidationError> {
+    let Some(bag) = custom_fields.as_object() else {
+        return Vec::new();
+    };
+    let stored = stored_custom_fields.and_then(Value::as_object);
+    let defs_by_name: HashMap<&str, &CustomFieldDefinition> =
+        definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+
+    let mut errors = Vec::new();
+    for (field_name, value) in bag {
+        let Some(definition) = defs_by_name.get(field_name.as_str()) else {
+            continue;
+        };
+        if is_custom_field_value_empty(value) {
+            continue;
+        }
+        let stored_val = stored.and_then(|m| m.get(field_name));
+        if let Some(prev) = stored_val {
+            if canonicalize_value(value) == canonicalize_value(prev) {
+                continue;
+            }
+        }
+        if let Some(message) = validate_one_value(definition, value, stored_val) {
+            errors.push(CustomFieldValueValidationError {
+                field_name: field_name.clone(),
+                message,
+            });
+        }
+    }
+    errors
+}
+
+/// Formats custom field validation errors into a single API error sentence.
+pub(super) fn format_custom_field_value_validation_errors(
+    errors: &[CustomFieldValueValidationError],
+) -> String {
+    errors
+        .iter()
+        .map(|e| e.message.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn def(name: &str, ty: &str, opts: Option<&str>) -> CustomFieldDefinition {
+        CustomFieldDefinition {
+            name: name.to_string(),
+            custom_field_type: Some(ty.to_string()),
+            dropdown_options: opts.map(ToString::to_string),
+        }
+    }
+
+    #[test]
+    fn validates_types_and_skips_unchanged_or_already_held_options() {
+        let defs = vec![
+            def("Count", "Number", None),
+            def("Env", "Dropdown", Some("prod\nstaging")),
+            def("Tags", "MultiSelectDropdown", Some("alpha\nbeta")),
+            def("Flag", "Boolean", None),
+            def("When", "Date", None),
+        ];
+
+        // Bad number and bad dropdown rejected on create.
+        let errs = validate_custom_field_values(
+            &defs,
+            &json!({ "Count": "banana", "Env": "dev", "Flag": "maybe", "When": "not-a-date" }),
+            None,
+        );
+        assert_eq!(errs.len(), 4);
+
+        // Unchanged bad value passes on update!
+        let stored = json!({ "Count": "banana", "Tags": ["removed-opt", "alpha"] });
+        let errs2 = validate_custom_field_values(
+            &defs,
+            &json!({ "Count": "banana", "Tags": ["removed-opt", "beta"], "Flag": "true", "When": "2026-01-05" }),
+            Some(&stored),
+        );
+        assert!(errs2.is_empty(), "{errs2:?}");
+
+        // Adding a brand new unknown option to MultiSelectDropdown is rejected.
+        let errs3 = validate_custom_field_values(
+            &defs,
+            &json!({ "Tags": ["removed-opt", "unknown"] }),
+            Some(&stored),
+        );
+        assert_eq!(errs3.len(), 1);
+        assert!(errs3[0].message.contains("\"unknown\""));
+    }
+}
