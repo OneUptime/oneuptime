@@ -697,7 +697,9 @@ async fn pg_validate_license_key(
         legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
         now,
     });
-    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, cleaned_instance_id, now);
+    // Online tokens are never bound to a single installation (`LicenseSigner.signOnlineToken`);
+    // binding them would let any online key holder mint unlimited offline air-gap tokens.
+    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, None, now);
     Ok((
         StatusCode::OK,
         Json(build_validate_response_payload(
@@ -828,7 +830,9 @@ async fn pg_report_license_user_count(
         .list_instances(rec.id)
         .await
         .map_err(pg_error_response)?;
-    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, cleaned_instance_id, now);
+    // Online tokens are never bound to a single installation (`LicenseSigner.signOnlineToken`);
+    // binding them would let any online key holder mint unlimited offline air-gap tokens.
+    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, None, now);
     Ok((
         StatusCode::OK,
         Json(build_report_response_payload(

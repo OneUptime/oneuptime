@@ -26,7 +26,8 @@ use ou_ee::license::{
     build_pg_license_client_router, build_pg_license_server_router, compute_ed25519_jwk_thumbprint,
     format_seat_limit_reached_message, format_u64_commas, issue_license_token, license_may_replace,
     parse_ed25519_signing_key_pem, run_report_user_count, to_app_license_snapshot,
-    LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus,
+    verify_license_token, LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter,
+    LicenseSnapshot, LicenseStatus,
     LicenseSyncUpdate, LicenseTokenClaims, LicenseTokenSource, LicenseVerification,
     PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore, TrustedLicenseKeyRing,
     UpsertLicenseInstance, ACTIVITY_OFFLINE_TOKEN_ISSUED, LICENSE_TOKEN_AUDIENCE,
@@ -2938,6 +2939,118 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
         assert!(
             !src.contains(".build()\n        .unwrap_or_default()"),
             "{label} must not fall back to unguarded Client::default()"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t5_01_online_tokens_omit_instance_id_and_cannot_activate_offline() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, _kid, ring) = make_keypair_and_ring()?;
+    let kp = Arc::new(kp);
+    let now = Utc::now();
+    let _lic_id = insert_license(
+        &pool,
+        "online-only-key",
+        "OnlineCo",
+        now + ChronoDuration::days(30),
+        Some(50),
+    )
+    .await?;
+
+    let store = Arc::new(PgLicenseStore::new(pool.clone()));
+    let provider = Arc::new(LicenseProvider::new(store.clone(), ring.clone()));
+    let limiter = Arc::new(LicenseServerRateLimiter::new(
+        Arc::new(LocalCacheBackend::new(128)),
+        60,
+    ));
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+
+    let server_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: store.clone(),
+            provider: provider.clone(),
+            signing_key: Some(kp.clone()),
+            rate_limiter: limiter.clone(),
+        }),
+        ids.auth(),
+    );
+    let client_app = build_pg_license_client_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: false,
+            store: store.clone(),
+            provider: provider.clone(),
+            signing_key: None,
+            rate_limiter: limiter,
+        }),
+        ids.auth(),
+    );
+
+    let local_instance_id = store.ensure_instance_id().await?.to_string();
+
+    // 1. /validate with caller-supplied instanceId returns an unbound online token.
+    let (st, val_body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/validate",
+        &[],
+        Some(json!({
+            "licenseKey": "online-only-key",
+            "instanceId": local_instance_id,
+            "host": "airgap.example.com",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let val_token = val_body["token"].as_str().ok_or("missing validate token")?;
+    let (_, val_claims) = verify_license_token(val_token, &ring, Some(&local_instance_id))?;
+    assert!(
+        val_claims.instance_id.is_none(),
+        "online /validate token must omit instanceId"
+    );
+
+    // 2. /report-user-count with caller-supplied instanceId also returns an unbound online token.
+    let (st, rep_body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license/report-user-count",
+        &[],
+        Some(json!({
+            "licenseKey": "online-only-key",
+            "instanceId": local_instance_id,
+            "userCount": 3,
+            "host": "airgap.example.com",
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let rep_token = rep_body["token"].as_str().ok_or("missing report token")?;
+    let (_, rep_claims) = verify_license_token(rep_token, &ring, Some(&local_instance_id))?;
+    assert!(
+        rep_claims.instance_id.is_none(),
+        "online /report-user-count token must omit instanceId"
+    );
+
+    // 3. Attempting to activate either online token offline is refused by activate_offline_license_token.
+    for tok in [val_token, rep_token] {
+        let (st, err_body) = send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseToken": tok })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let msg = err_body["error"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("not bound to a OneUptime instance"),
+            "unexpected offline refusal: {msg}"
         );
     }
     Ok(())
