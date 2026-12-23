@@ -1117,3 +1117,73 @@ fn the_failure_emails_say_what_node_said() {
     });
     assert!(kept.remediation.contains("keeps each entry for 30 days"));
 }
+
+#[tokio::test]
+async fn a4_t5_10_per_export_ssrf_private_network_policy() -> TestResult {
+    // 1. Env/billing derivation matches DataSourceEgressGuard (`should_block_private_addresses`).
+    let self_hosted_default =
+        PgGovernanceStore::audit_export_ssrf_policy_from_env(&EnvSource::new(), false);
+    assert!(
+        self_hosted_default.allow_private_networks,
+        "self-hosted default must allow private-network SIEM/MinIO/Syslog audit exports"
+    );
+    let self_hosted_blocked = PgGovernanceStore::audit_export_ssrf_policy_from_env(
+        &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true")]),
+        false,
+    );
+    assert!(!self_hosted_blocked.allow_private_networks);
+    let cloud_even_if_false = PgGovernanceStore::audit_export_ssrf_policy_from_env(
+        &EnvSource::from_pairs([("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "false")]),
+        true,
+    );
+    assert!(
+        !cloud_even_if_false.allow_private_networks,
+        "Cloud mode must always block private networks on project exports"
+    );
+
+    // 2. Per-export derivation: instance exports allow private networks even when project policy blocks them,
+    //    while loopback and metadata remain forbidden for everyone.
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let store = PgGovernanceStore::new(pool, ch, None);
+    store.set_webhook_ssrf_policy(cloud_even_if_false);
+
+    let project_policy = store.audit_export_ssrf_policy(false);
+    assert!(!project_policy.allow_private_networks);
+    assert!(project_policy
+        .validate_hostname("siem.internal.cluster.local")
+        .is_err());
+
+    let instance_policy = store.audit_export_ssrf_policy(true);
+    assert!(instance_policy.allow_private_networks);
+    assert!(
+        instance_policy
+            .validate_hostname("siem.internal.cluster.local")
+            .is_ok(),
+        "instance audit export must allow private cluster-internal hostnames"
+    );
+    assert!(
+        instance_policy.validate_hostname("localhost").is_err(),
+        "instance audit export must still block loopback"
+    );
+    assert!(
+        instance_policy
+            .validate_url_and_ips(
+                "http://169.254.169.254/latest/meta-data/",
+                &["169.254.169.254".parse()?],
+            )
+            .is_err(),
+        "instance audit export must still block cloud metadata IP"
+    );
+    assert!(
+        instance_policy
+            .validate_url_and_ips("http://10.20.30.40/audit", &["10.20.30.40".parse()?])
+            .is_ok(),
+        "instance audit export must allow RFC 1918 private IP"
+    );
+    Ok(())
+}

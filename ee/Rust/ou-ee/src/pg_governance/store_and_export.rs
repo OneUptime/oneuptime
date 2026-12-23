@@ -518,6 +518,35 @@ impl PgGovernanceStore {
         *self.ssrf_policy.write() = policy;
     }
 
+    /// Builds the base [`SsrfPolicy`] for project-scoped audit log exports from process
+    /// environment and billing mode (`AuditLogExportSettings.getEgressOptions` /
+    /// `DataSourceEgressGuard`).
+    pub fn audit_export_ssrf_policy_from_env(
+        env: &EnvSource,
+        is_billing_enabled: bool,
+    ) -> SsrfPolicy {
+        let mut warnings = Vec::new();
+        let block_private =
+            ou_config::should_block_private_addresses(env, is_billing_enabled, &mut warnings);
+        SsrfPolicy {
+            allow_private_networks: !block_private,
+            ..SsrfPolicy::default()
+        }
+    }
+
+    /// Returns the effective [`SsrfPolicy`] for an audit log export:
+    /// - Instance exports (`is_instance_export == true`) are set up by master admins and may
+    ///   reach private network addresses (RFC 1918 / cluster-internal SIEM/MinIO/Syslog) while
+    ///   still blocking loopback, link-local, and metadata addresses.
+    /// - Project exports inherit the store's configured SSRF policy.
+    pub fn audit_export_ssrf_policy(&self, is_instance_export: bool) -> SsrfPolicy {
+        let mut policy = self.ssrf_policy.read().clone();
+        if is_instance_export {
+            policy.allow_private_networks = true;
+        }
+        policy
+    }
+
     /// Attaches an optional [`BillingMailer`] for Enterprise backup failure notifications.
     pub fn set_mailer(&self, mailer: Option<Arc<dyn BillingMailer>>) {
         *self.mailer.write() = mailer;
@@ -991,7 +1020,7 @@ impl PgGovernanceStore {
         let (_, max_entries, max_bytes, is_stream) =
             audit_export_destination(&item.destination_type);
         let starts_at = item.starts_at.unwrap_or(item.created_at);
-        let ssrf_policy = self.ssrf_policy.read().clone();
+        let ssrf_policy = self.audit_export_ssrf_policy(item.project_id.is_none());
         let version = u8::try_from(item.schema_version.clamp(1, 3)).unwrap_or(1);
 
         while result.batches < AUDIT_LOG_EXPORT_MAX_BATCHES_PER_RUN as u64

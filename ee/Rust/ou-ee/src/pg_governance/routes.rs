@@ -489,7 +489,9 @@ async fn run_audit_export_test_request(
 
     let now = Utc::now();
     let test_record = build_test_export_record(scope_project_id, schema_version, now);
-    let ssrf_policy = state.store.ssrf_policy.read().clone();
+    let ssrf_policy = state
+        .store
+        .audit_export_ssrf_policy(scope_project_id.is_none());
     match deliver_audit_export_batch(
         &dest_type,
         &config,
