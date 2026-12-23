@@ -4760,6 +4760,7 @@ dependencies = [
  "ou-config",
  "ou-wire",
  "parking_lot",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

@@ -7,11 +7,13 @@
 //!   with the requests telemetry arrives by ([`ingest_metrics`])
 //! - A log level raised for a while from the Admin Dashboard ([`log_level`])
 //! - What the process does when its own code panics ([`faults`])
+//! - How many files and connections it may have open at once ([`open_files`])
 
 pub mod app_metrics;
 pub mod faults;
 pub mod ingest_metrics;
 pub mod log_level;
+pub mod open_files;
 pub mod own_telemetry;
 pub mod requests;
 
@@ -894,6 +896,7 @@ pub fn init_tracing_with_collector(
     };
     if tee.try_init().is_ok() {
         log_level::install_log_level_switch(switch);
+        open_files::warn_if_few();
     }
 }
 
