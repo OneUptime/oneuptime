@@ -379,8 +379,10 @@ impl PgPlatformStore {
                 } else {
                     let most: Option<Uuid> = sqlx::query_scalar(
                         r#"SELECT "_id" FROM "AlertSeverity"
-                           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                           ORDER BY "order" ASC, "_id" ASC LIMIT 1"#,
+                           WHERE "projectId" = $1
+                             AND "deletedAt" IS NULL
+                             AND COALESCE("isArchived", FALSE) = FALSE
+                           ORDER BY "order" ASC NULLS LAST, "_id" ASC LIMIT 1"#,
                     )
                     .bind(project_uuid)
                     .fetch_optional(self.pool())
@@ -388,8 +390,10 @@ impl PgPlatformStore {
                     .map_err(failed)?;
                     let least: Option<Uuid> = sqlx::query_scalar(
                         r#"SELECT "_id" FROM "AlertSeverity"
-                           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                           ORDER BY "order" DESC, "_id" DESC LIMIT 1"#,
+                           WHERE "projectId" = $1
+                             AND "deletedAt" IS NULL
+                             AND COALESCE("isArchived", FALSE) = FALSE
+                           ORDER BY "order" DESC NULLS LAST, "_id" DESC LIMIT 1"#,
                     )
                     .bind(project_uuid)
                     .fetch_optional(self.pool())
@@ -451,8 +455,10 @@ impl PgPlatformStore {
             let alert_severity_id: Option<Uuid> = match rule.alert_severity.trim() {
                 "MostSevere" => sqlx::query_scalar(
                     r#"SELECT "_id" FROM "AlertSeverity"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                       ORDER BY "order" ASC, "_id" ASC LIMIT 1"#,
+                       WHERE "projectId" = $1
+                         AND "deletedAt" IS NULL
+                         AND COALESCE("isArchived", FALSE) = FALSE
+                       ORDER BY "order" ASC NULLS LAST, "_id" ASC LIMIT 1"#,
                 )
                 .bind(project_id)
                 .fetch_optional(&mut *tx)
@@ -460,8 +466,10 @@ impl PgPlatformStore {
                 .map_err(failed)?,
                 "LeastSevere" => sqlx::query_scalar(
                     r#"SELECT "_id" FROM "AlertSeverity"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                       ORDER BY "order" DESC, "_id" DESC LIMIT 1"#,
+                       WHERE "projectId" = $1
+                         AND "deletedAt" IS NULL
+                         AND COALESCE("isArchived", FALSE) = FALSE
+                       ORDER BY "order" DESC NULLS LAST, "_id" DESC LIMIT 1"#,
                 )
                 .bind(project_id)
                 .fetch_optional(&mut *tx)
@@ -471,7 +479,10 @@ impl PgPlatformStore {
                     if let Some(sev_uuid) = id_of(other) {
                         sqlx::query_scalar(
                             r#"SELECT "_id" FROM "AlertSeverity"
-                               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                               WHERE "_id" = $1
+                                 AND "projectId" = $2
+                                 AND "deletedAt" IS NULL
+                                 AND COALESCE("isArchived", FALSE) = FALSE"#,
                         )
                         .bind(sev_uuid)
                         .bind(project_id)

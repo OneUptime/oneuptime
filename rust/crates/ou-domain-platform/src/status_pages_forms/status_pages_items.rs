@@ -360,6 +360,7 @@ pub(super) fn build_master_page_payload(
     page: &StatusPageMasterPageRecord,
     allow_customizations: bool,
     include_image_files: bool,
+    status_page_branding_active: bool,
 ) -> Value {
     let public_title = page
         .page_title
@@ -408,9 +409,11 @@ pub(super) fn build_master_page_payload(
         "copyrightText".to_string(),
         opt_str_value(&page.copyright_text),
     );
+    // A4-T3-08 (`StatusPageAPI.ts:9801-9803`, `StatusPagePoweredBy.ts:21-33`):
+    // enforce the Enterprise `status-page-branding` feature gate on read.
     sp.insert(
         "hidePoweredByOneUptimeBranding".to_string(),
-        Value::Bool(page.hide_powered_by_oneuptime_branding),
+        Value::Bool(page.hide_powered_by_oneuptime_branding && status_page_branding_active),
     );
     sp.insert(
         "enableEmailSubscribers".to_string(),
@@ -610,7 +613,12 @@ pub(super) async fn status_page_master_page(
         return Err(PlatformError::BadData(STATUS_PAGE_NOT_FOUND.to_string()));
     }
     let is_open_to_everyone = is_status_page_open_to_everyone(&page);
-    let payload = build_master_page_payload(&page, allow_customizations, include_image_files);
+    let payload = build_master_page_payload(
+        &page,
+        allow_customizations,
+        include_image_files,
+        state.is_status_page_branding_active(),
+    );
     Ok(status_page_content::status_page_json(
         &method,
         &headers,

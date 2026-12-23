@@ -546,6 +546,7 @@ fn build_alt_config_from_maps(
         use_tls,
         call_id: None,
         actions: None,
+        dtmf_gather: None,
         sip_override,
         timeout_ms,
         custom_ca_pem,
@@ -564,7 +565,16 @@ pub fn alt_provider_status_callback_url(
     is_call: bool,
 ) -> Option<String> {
     let base = public_base_url.trim_end_matches('/');
+    if base.is_empty() {
+        return None;
+    }
     let path = match (kind, is_call) {
+        (TelephonyProviderKind::Gateway, false) => {
+            format!("/notification/call-and-sms-gateway/status-callback/sms/{log_id}/{token}")
+        }
+        (TelephonyProviderKind::Gateway, true) => {
+            format!("/notification/call-and-sms-gateway/status-callback/call/{log_id}/{token}")
+        }
         (TelephonyProviderKind::Telnyx, false) => {
             format!("/notification/sms/telnyx-status-callback/{log_id}/{token}")
         }

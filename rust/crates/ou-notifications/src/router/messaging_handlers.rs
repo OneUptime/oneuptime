@@ -2,17 +2,20 @@
 
 use super::sms_call_handlers::{keep_message_log, message_log_of, route_delivery, MessageLog};
 use super::*;
+use crate::email_log::clip_text;
 use crate::messaging_push::{
-    is_valid_telegram_secret_token, send_signed_webhook, verify_whatsapp_signature,
-    whatsapp_unknown_id_http_status, TelegramClient, TelegramMessage, WhatsAppDeliveryStatus,
-    WhatsAppSending,
+    is_valid_telegram_secret_token, send_signed_webhook_checked, verify_whatsapp_signature,
+    whatsapp_unknown_id_http_status, CertificateRefusal, TelegramClient, TelegramMessage,
+    WebhookCertificateCheck, WhatsAppDeliveryStatus, WhatsAppSending,
 };
 use crate::project_messaging::PaidMessagingChannel;
+use crate::router::stores::NewWebhookLog;
 use crate::rules::js_number;
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::slack::{build_slack_blocks, SlackBlockInput};
 use crate::teams::TeamsCardButton;
 use crate::telegram_updates::{handle_telegram_update, TelegramUpdateContext};
+use crate::webhook_address::{mask_webhook_address, mask_webhook_address_in};
 use crate::whatsapp_store::{
     build_whatsapp_status_message, WhatsAppSentRecord, WhatsAppStatusTransition,
 };
@@ -701,8 +704,25 @@ pub(super) async fn handle_whatsapp_send(
     }
     // Past the block, the Notification service's `WhatsAppService` sends it through Meta.
     delivery.set_provider(DeliveryProvider::MetaWhatsApp);
-    let logged_text =
+    let is_sensitive = body
+        .get("isSensitive")
+        .or_else(|| body.get("is_sensitive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let template_text_raw =
         body_wire_str(&body, &["templateText", "template_text", "body"]).unwrap_or_default();
+    let logged_text = if is_sensitive {
+        "This message is sensitive and is not logged.".to_owned()
+    } else if !template_text_raw.is_empty() {
+        template_text_raw.clone()
+    } else {
+        body_wire_str(
+            &body,
+            &["templateKey", "templateName", "template_name", "templateId"],
+        )
+        .map(|k| format!("Template: {k}"))
+        .unwrap_or_default()
+    };
     let not_sent = |why: &str| message_log_of(&body, &to, &logged_text, "Error", why.to_owned());
     let Some(client) = &state.whatsapp_client else {
         delivery.end_as_sent(false);
@@ -794,6 +814,13 @@ pub(super) async fn handle_whatsapp_send(
         body_wire_str(&body, &["projectId", "project_id"]).and_then(|s| Uuid::try_parse(&s).ok());
     let whats_app_log_id = body_wire_str(&body, &["whatsAppLogId", "whats_app_log_id"])
         .and_then(|s| Uuid::try_parse(&s).ok());
+    let opt_uuid =
+        |keys: &[&str]| body_wire_str(&body, keys).and_then(|s| Uuid::try_parse(&s).ok());
+    let timeline_id_str = body_wire_str(
+        &body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    );
+    let effective_cost_cents = if should_charge { cost_cents } else { 0 };
 
     let on_its_way = state.whatsapp_sends.start().await;
     let sent = client
@@ -809,6 +836,7 @@ pub(super) async fn handle_whatsapp_send(
         )
         .await;
     if let Ok(id) = &sent {
+        let status_msg = format!("WhatsApp message sent successfully. Message ID: {id}");
         let record = WhatsAppSentRecord {
             message_id: id,
             status: WhatsAppDeliveryStatus::Sent,
@@ -816,7 +844,41 @@ pub(super) async fn handle_whatsapp_send(
             project_id,
             to_number: Some(to.as_str()),
             from_number: Some(phone_number_id.as_str()),
-            message_text: Some(template_text.as_str()),
+            message_text: Some(logged_text.as_str()),
+            cost_in_usd_cents: effective_cost_cents,
+            status_message: Some(status_msg.as_str()),
+            user_on_call_log_timeline_id: timeline_id_str
+                .as_deref()
+                .and_then(|s| Uuid::try_parse(s).ok()),
+            incident_id: opt_uuid(&["incidentId", "incident_id"]),
+            alert_id: opt_uuid(&["alertId", "alert_id"]),
+            monitor_id: opt_uuid(&["monitorId", "monitor_id"]),
+            scheduled_maintenance_id: opt_uuid(&[
+                "scheduledMaintenanceId",
+                "scheduled_maintenance_id",
+            ]),
+            status_page_id: opt_uuid(&["statusPageId", "status_page_id"]),
+            status_page_announcement_id: opt_uuid(&[
+                "statusPageAnnouncementId",
+                "status_page_announcement_id",
+            ]),
+            user_id: opt_uuid(&["userId", "user_id"]),
+            team_id: opt_uuid(&["teamId", "team_id"]),
+            on_call_duty_policy_id: opt_uuid(&[
+                "onCallDutyPolicyId",
+                "onCallPolicyId",
+                "on_call_duty_policy_id",
+            ]),
+            on_call_duty_policy_escalation_rule_id: opt_uuid(&[
+                "onCallDutyPolicyEscalationRuleId",
+                "onCallPolicyEscalationRuleId",
+                "on_call_duty_policy_escalation_rule_id",
+            ]),
+            on_call_duty_policy_schedule_id: opt_uuid(&[
+                "onCallDutyPolicyScheduleId",
+                "onCallScheduleId",
+                "on_call_duty_policy_schedule_id",
+            ]),
         };
         if let Err(error) = state.whatsapp_statuses.record_sent(&record).await {
             tracing::error!(message_id = %id, %error, "Failed to persist sent WhatsApp status");
@@ -824,16 +886,28 @@ pub(super) async fn handle_whatsapp_send(
     }
     state.whatsapp_sends.finish(on_its_way).await;
     match sent {
-        Ok(_id) => {
+        Ok(id) => {
             delivery.end_as_sent(true);
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id_str.as_deref()) {
+                let status_msg = format!("WhatsApp message sent successfully. Message ID: {id}");
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, true, &status_msg)
+                    .await;
+            }
             // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
             send_checks::charge_for_project(&state, &body, cost_cents, should_charge).await;
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
-            let mut log = message_log_of(&body, &to, &template_text, "Error", e.to_string());
+            let err_msg = e.to_string();
+            let mut log = message_log_of(&body, &to, &logged_text, "Error", err_msg.clone());
             log.from = Some(phone_number_id.clone());
             keep_message_log(&state, MessageLog::WhatsApp, &log).await;
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id_str.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
+            }
             delivery.set_failure_reason(crate::messaging_push::whatsapp_failure_reason(&e));
             delivery.end_as_sent(false);
             provider_failure(&headers, &e)
@@ -1009,6 +1083,14 @@ pub(super) async fn handle_whatsapp_webhook_event(
         .into_response()
 }
 
+#[derive(Deserialize, Default)]
+struct WebhookCertificatesRequest {
+    #[serde(default, alias = "allowSelfSignedCertificates")]
+    allow_self_signed_certificates: bool,
+    #[serde(default, alias = "caCertificate")]
+    ca_certificate: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct OutgoingWebhookRequest {
     url: String,
@@ -1016,6 +1098,8 @@ struct OutgoingWebhookRequest {
     #[serde(default, alias = "eventType")]
     event_type: Option<String>,
     payload: Value,
+    #[serde(default)]
+    certificates: Option<WebhookCertificatesRequest>,
 }
 
 impl std::fmt::Debug for OutgoingWebhookRequest {
@@ -1025,7 +1109,169 @@ impl std::fmt::Debug for OutgoingWebhookRequest {
             .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
             .field("event_type", &self.event_type)
             .field("payload", &self.payload)
+            .field("has_certificates", &self.certificates.as_ref().is_some())
             .finish()
+    }
+}
+
+const MAX_WEBHOOK_LOGGED_BODY_LENGTH: usize = 2_000;
+
+fn parse_webhook_certificate_check(
+    certs: Option<&WebhookCertificatesRequest>,
+) -> Result<WebhookCertificateCheck, String> {
+    let Some(certs) = certs else {
+        return Ok(WebhookCertificateCheck::AsEveryRequest);
+    };
+    if certs.allow_self_signed_certificates {
+        return Ok(WebhookCertificateCheck::Skipped);
+    }
+    let Some(ca_pem) = certs
+        .ca_certificate
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(WebhookCertificateCheck::AsEveryRequest);
+    };
+    let parsed = reqwest::Certificate::from_pem_bundle(ca_pem.as_bytes()).map_err(|_| {
+        "The CA certificate is not a valid PEM certificate. Paste one or more PEM certificates starting with -----BEGIN CERTIFICATE-----.".to_owned()
+    })?;
+    if parsed.is_empty() {
+        return Err(
+            "The CA certificate does not contain any PEM certificates. Paste one or more PEM certificates starting with -----BEGIN CERTIFICATE-----.".to_owned(),
+        );
+    }
+    Ok(WebhookCertificateCheck::ByCaCertificate(ca_pem.to_owned()))
+}
+
+fn webhook_certificate_refusal_message(refusal: &CertificateRefusal, host: &str) -> String {
+    match refusal {
+        CertificateRefusal::Untrusted => format!(
+            "Could not verify the TLS certificate presented by {host} (untrusted or self-signed). Add its CA certificate or enable allowSelfSignedCertificates."
+        ),
+        CertificateRefusal::Expired => {
+            format!("The TLS certificate presented by {host} has expired (CERT_HAS_EXPIRED).")
+        }
+        CertificateRefusal::NotYetValid => format!(
+            "The TLS certificate presented by {host} is not valid yet (CERT_NOT_YET_VALID)."
+        ),
+        CertificateRefusal::ForAnotherHost => format!(
+            "The TLS certificate presented by {host} is not valid for this hostname (ERR_TLS_CERT_ALTNAME_INVALID)."
+        ),
+        CertificateRefusal::NotVerified(code) => {
+            format!("Could not verify the TLS certificate presented by {host} ({code}).")
+        }
+    }
+}
+
+struct WebhookLogOutcome {
+    status: &'static str,
+    status_message: String,
+    response_status_code: Option<i32>,
+    response_body: Option<String>,
+    attempts: Option<i32>,
+}
+
+fn build_webhook_log(
+    body: &Value,
+    raw_url: &str,
+    payload: &Value,
+    outcome: WebhookLogOutcome,
+) -> NewWebhookLog {
+    let request_body = Some(clip_text(
+        &payload.to_string(),
+        MAX_WEBHOOK_LOGGED_BODY_LENGTH,
+    ));
+    let clipped_response = outcome
+        .response_body
+        .map(|r| clip_text(&r, MAX_WEBHOOK_LOGGED_BODY_LENGTH));
+    let masked_msg = clip_text(
+        &mask_webhook_address_in(&outcome.status_message, raw_url),
+        500,
+    );
+    NewWebhookLog {
+        project_id: body_wire_str(body, &["projectId", "project_id"]),
+        webhook_url: mask_webhook_address(raw_url),
+        request_body,
+        response_status_code: outcome.response_status_code,
+        response_body: clipped_response,
+        status_message: Some(masked_msg),
+        status: outcome.status.to_owned(),
+        attempts: outcome.attempts,
+        incident_id: body_wire_str(body, &["incidentId", "incident_id"]),
+        alert_id: body_wire_str(body, &["alertId", "alert_id"]),
+        monitor_id: body_wire_str(body, &["monitorId", "monitor_id"]),
+        scheduled_maintenance_id: body_wire_str(
+            body,
+            &["scheduledMaintenanceId", "scheduled_maintenance_id"],
+        ),
+        status_page_id: body_wire_str(body, &["statusPageId", "status_page_id"]),
+        status_page_announcement_id: body_wire_str(
+            body,
+            &["statusPageAnnouncementId", "status_page_announcement_id"],
+        ),
+        user_id: body_wire_str(body, &["userId", "user_id"]),
+        team_id: body_wire_str(body, &["teamId", "team_id"]),
+        on_call_duty_policy_id: body_wire_str(
+            body,
+            &[
+                "onCallPolicyId",
+                "onCallDutyPolicyId",
+                "on_call_duty_policy_id",
+            ],
+        ),
+        on_call_duty_policy_escalation_rule_id: body_wire_str(
+            body,
+            &[
+                "onCallPolicyEscalationRuleId",
+                "onCallDutyPolicyEscalationRuleId",
+                "on_call_duty_policy_escalation_rule_id",
+            ],
+        ),
+        on_call_duty_policy_schedule_id: body_wire_str(
+            body,
+            &[
+                "onCallScheduleId",
+                "onCallDutyPolicyScheduleId",
+                "on_call_duty_policy_schedule_id",
+            ],
+        ),
+    }
+}
+
+async fn record_webhook_outcome(
+    state: &NotificationRouterState,
+    body: &Value,
+    log: &NewWebhookLog,
+) {
+    let Some(store) = &state.data_store else {
+        return;
+    };
+    if log.project_id.is_some() {
+        if let Err(err) = store.create_webhook_log(log).await {
+            tracing::warn!(error = %err, "Failed to persist WebhookLog row");
+        }
+    }
+    if let Some(tid) = body_wire_str(
+        body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    ) {
+        let is_sent = log.status == "Success";
+        let msg = log.status_message.as_deref().unwrap_or(if is_sent {
+            "Webhook delivered successfully."
+        } else {
+            "Webhook delivery failed."
+        });
+        if let Err(err) = store
+            .record_on_call_timeline_send_result(&tid, is_sent, msg)
+            .await
+        {
+            tracing::warn!(
+                error = %err,
+                timeline_id = %tid,
+                "Failed recording webhook send result on UserOnCallLogTimeline"
+            );
+        }
     }
 }
 
@@ -1097,14 +1343,47 @@ pub(super) async fn handle_outgoing_webhook_send(
     {
         return answer;
     }
+    let cert_check = match parse_webhook_certificate_check(req.certificates.as_ref()) {
+        Ok(check) => check,
+        Err(msg) => {
+            delivery.end_as_sent(false);
+            let log = build_webhook_log(
+                &body,
+                &req.url,
+                &req.payload,
+                WebhookLogOutcome {
+                    status: "Error",
+                    status_message: msg.clone(),
+                    response_status_code: None,
+                    response_body: None,
+                    attempts: None,
+                },
+            );
+            record_webhook_outcome(&state, &body, &log).await;
+            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
+        }
+    };
     let ips = match resolve_webhook_target_ips(&req.url).await {
         Ok(ips) => ips,
         Err(msg) => {
             delivery.end_as_sent(false);
+            let log = build_webhook_log(
+                &body,
+                &req.url,
+                &req.payload,
+                WebhookLogOutcome {
+                    status: "Error",
+                    status_message: msg.clone(),
+                    response_status_code: None,
+                    response_body: None,
+                    attempts: None,
+                },
+            );
+            record_webhook_outcome(&state, &body, &log).await;
             return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
         }
     };
-    match send_signed_webhook(
+    match send_signed_webhook_checked(
         &state.webhook_ssrf_policy,
         &req.url,
         ips,
@@ -1112,16 +1391,88 @@ pub(super) async fn handle_outgoing_webhook_send(
         req.event_type.as_deref(),
         &req.payload,
         state.webhook_retry_delays,
+        &cert_check,
     )
     .await
     {
-        Ok(answer) => {
+        Ok(checked) => {
+            let answer = checked.delivery;
             delivery.end_as_sent(answer.delivered);
+            let host = reqwest::Url::parse(req.url.trim())
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            let (status_str, status_msg) = if answer.delivered {
+                let code = answer.status_code.unwrap_or(200);
+                (
+                    "Success",
+                    format!("Webhook delivered successfully (HTTP {code})."),
+                )
+            } else if let Some(ref cert_refusal) = checked.certificate_refusal {
+                (
+                    "Error",
+                    webhook_certificate_refusal_message(cert_refusal, &host),
+                )
+            } else if let Some(code) = answer.status_code {
+                if answer.attempts > 1 {
+                    (
+                        "Error",
+                        format!(
+                            "Webhook endpoint returned status {code} after {} attempts.",
+                            answer.attempts
+                        ),
+                    )
+                } else {
+                    ("Error", format!("Webhook endpoint returned status {code}."))
+                }
+            } else {
+                (
+                    "Error",
+                    answer
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Webhook delivery failed.".to_owned()),
+                )
+            };
+            let log = build_webhook_log(
+                &body,
+                &req.url,
+                &req.payload,
+                WebhookLogOutcome {
+                    status: status_str,
+                    status_message: status_msg.clone(),
+                    response_status_code: answer.status_code.map(i32::from),
+                    response_body: answer.response_body.clone(),
+                    attempts: i32::try_from(answer.attempts).ok(),
+                },
+            );
+            record_webhook_outcome(&state, &body, &log).await;
+            if checked.certificate_refusal.is_some() {
+                return answers::exception_answer(
+                    ExceptionCode::BadDataException,
+                    &status_msg,
+                    &request_id,
+                );
+            }
             (StatusCode::OK, Json(answer)).into_response()
         }
         Err(e) => {
             delivery.end_as_sent(false);
-            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
+            let msg = e.to_string();
+            let log = build_webhook_log(
+                &body,
+                &req.url,
+                &req.payload,
+                WebhookLogOutcome {
+                    status: "Error",
+                    status_message: msg.clone(),
+                    response_status_code: None,
+                    response_body: None,
+                    attempts: None,
+                },
+            );
+            record_webhook_outcome(&state, &body, &log).await;
+            answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id)
         }
     }
 }
@@ -1442,9 +1793,58 @@ mod debug_redaction_tests {
             secret: Some("whsec_super_secret_signing_key".into()),
             event_type: Some("incident.created".into()),
             payload: json!({"id": 1}),
+            certificates: None,
         };
         let printed = format!("{req:?}");
         assert!(printed.contains("[REDACTED]"));
         assert!(!printed.contains("whsec_super_secret_signing_key"));
+    }
+
+    #[test]
+    fn a4_t3_13_webhook_certificates_and_log_masking() {
+        assert_eq!(
+            parse_webhook_certificate_check(None),
+            Ok(WebhookCertificateCheck::AsEveryRequest)
+        );
+        assert_eq!(
+            parse_webhook_certificate_check(Some(&WebhookCertificatesRequest {
+                allow_self_signed_certificates: true,
+                ca_certificate: None,
+            })),
+            Ok(WebhookCertificateCheck::Skipped)
+        );
+        assert!(
+            parse_webhook_certificate_check(Some(&WebhookCertificatesRequest {
+                allow_self_signed_certificates: false,
+                ca_certificate: Some("not-a-valid-pem".into()),
+            }))
+            .is_err(),
+            "invalid CA PEM must be rejected before sending"
+        );
+        let log = build_webhook_log(
+            &json!({
+                "projectId": Uuid::new_v4().to_string(),
+                "incidentId": Uuid::new_v4().to_string(),
+                "onCallPolicyId": Uuid::new_v4().to_string(),
+            }),
+            "https://hooks.slack.com/services/T0/B0/SECRET_TOKEN",
+            &json!({"event": "test"}),
+            WebhookLogOutcome {
+                status: "Error",
+                status_message:
+                    "Failed reaching https://hooks.slack.com/services/T0/B0/SECRET_TOKEN".into(),
+                response_status_code: Some(500),
+                response_body: Some("err".into()),
+                attempts: Some(3),
+            },
+        );
+        assert!(!log.webhook_url.contains("SECRET_TOKEN"));
+        assert!(!log
+            .status_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("SECRET_TOKEN"));
+        assert!(log.incident_id.is_some());
+        assert!(log.on_call_duty_policy_id.is_some());
     }
 }

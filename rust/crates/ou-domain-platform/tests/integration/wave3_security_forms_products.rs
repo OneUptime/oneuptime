@@ -600,21 +600,53 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
     .execute(&pool)
     .await?;
 
+    let created_state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (
+               "_id", "version", "projectId", "name", "slug", "color", "order",
+               "isCreatedState", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Created', $3, '#f59e0b', 1, true, NOW(), NOW())"#,
+    )
+    .bind(created_state_id)
+    .bind(project_id)
+    .bind(format!("created-{}", created_state_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" (
+               "_id", "version", "projectId", "name", "slug", "color", "order",
+               "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Sev1', $3, '#ef4444', 1, NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .bind(format!("sev1-{}", severity_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let open_fields = json!([
+        { "id": "title", "source": "TargetField", "label": "Title", "type": "ShortText", "targetField": "title", "isRequired": true },
+        { "id": "email", "source": "Submitter", "label": "Email", "type": "Email", "submitterField": "Email", "isRequired": true }
+    ]);
     sqlx::query(
         r#"INSERT INTO "Form" (
              "_id", "version", "projectId", "name", "shareKey", "isEnabled",
              "requireSignIn", "requireSsoForLogin", "enableFollowUps",
              "allowSignedInVisitorsToSeeAllRequests", "targetType",
+             "fields", "targetSettings",
              "createdAt", "updatedAt"
            ) VALUES
-           ($1, 1, $2, 'Open Intake', $3, true, false, false, true, false, 'Incident', NOW(), NOW()),
-           ($4, 1, $2, 'Gated Intake', $5, true, true, false, true, false, 'Incident', NOW(), NOW())"#,
+           ($1, 1, $2, 'Open Intake', $3, true, false, false, true, false, 'Incident', $6, $7, NOW(), NOW()),
+           ($4, 1, $2, 'Gated Intake', $5, true, true, false, true, false, 'Incident', NULL, NULL, NOW(), NOW())"#,
     )
     .bind(open_form_id)
     .bind(project_id)
     .bind(Uuid::parse_str(&open_share_key)?)
     .bind(gated_form_id)
     .bind(Uuid::parse_str(&gated_share_key)?)
+    .bind(&open_fields)
+    .bind(json!({ "incidentSeverityId": severity_id.to_string() }))
     .execute(&pool)
     .await?;
 
@@ -852,7 +884,7 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         Method::POST,
         &format!("/api/form/public/{open_share_key}/submit"),
         &base_hdrs,
-        &json!({ "submitterEmail": "alice@acme.test", "answers": { "title": "Issue A" } }),
+        &json!({ "data": { "answers": { "title": "Issue A", "email": "alice@acme.test" } } }),
     )
     .await?;
     assert_eq!(sub_a.status, StatusCode::OK);
@@ -866,7 +898,7 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         Method::POST,
         &format!("/api/form/public/{open_share_key}/submit"),
         &base_hdrs,
-        &json!({ "submitterEmail": "bob@acme.test", "answers": { "title": "Issue B" } }),
+        &json!({ "data": { "answers": { "title": "Issue B", "email": "bob@acme.test" } } }),
     )
     .await?;
     assert_eq!(sub_b.status, StatusCode::OK);
@@ -876,10 +908,16 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         .to_string();
 
     // Stranger with guessed 64-hex token is refused (404).
-    let sub_a_id = sub_a.json()?["submissionId"]
-        .as_str()
-        .ok_or("sub_a id")?
-        .to_string();
+    let sub_a_id: String = sqlx::query_scalar(
+        r#"SELECT "_id"::text
+           FROM "FormSubmission"
+           WHERE "formId" = $1 AND "submitterEmail" = 'alice@acme.test'
+           ORDER BY "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(open_form_id)
+    .fetch_one(&pool)
+    .await?;
     let follower_a_id = cred_a
         .rsplit_once('-')
         .map(|(prefix, _)| prefix)

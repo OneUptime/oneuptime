@@ -219,62 +219,65 @@ pub(super) async fn handle_sms_status_callback_per_log(
         };
         // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its
         // log into it, on the account its callback's address names (`recordDelivery`).
+        let config = crate::delivery_reports::provider_config_of_query(uri.query());
         if moved {
             crate::delivery_reports::count_sms_report(
                 log.status.as_deref(),
                 next_status,
                 crate::delivery_reports::ReportedMessage {
                     provider: DeliveryProvider::Twilio,
-                    config: crate::delivery_reports::provider_config_of_query(uri.query()),
+                    config,
                     is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
                     project_id: log.project_id.as_deref(),
                     written_at: log.created_at,
                 },
                 crate::delivery_reports::twilio_reason(error_code),
             );
-        }
-        if let (Some(tid), Some((tl_status, tl_default))) = (
-            log.user_on_call_log_timeline_id.as_deref(),
-            alt_callbacks::timeline_outcome_for_sms_status(next_status),
-        ) {
-            let msg = error_message
-                .filter(|s| !s.is_empty())
-                .unwrap_or(tl_default);
-            if let Err(err) = store
-                .record_on_call_timeline_provider_report(tid, tl_status, msg)
-                .await
-            {
-                tracing::warn!(
-                    error = %err,
-                    timeline_id = tid,
-                    status = tl_status,
-                    "Failed recording Twilio SMS provider report on on-call timeline"
-                );
+            if let (Some(tid), Some((tl_status, tl_default))) = (
+                log.user_on_call_log_timeline_id.as_deref(),
+                alt_callbacks::timeline_outcome_for_sms_status(next_status),
+            ) {
+                let msg = error_message
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(tl_default);
+                if let Err(err) = store
+                    .record_on_call_timeline_provider_report(tid, tl_status, msg)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        timeline_id = tid,
+                        status = tl_status,
+                        "Failed recording Twilio SMS provider report on on-call timeline"
+                    );
+                }
             }
-        }
-        if next_status == "Delivered" {
-            if let Err(err) = store
-                .record_server_sending_health(&ServerSendingOutcome::success(
-                    ServerSendingChannel::Sms,
-                ))
-                .await
-            {
-                tracing::warn!(error = %err, "Failed recording SMS server sending health success");
-            }
-        } else if matches!(next_status, "Failed" | "Undelivered") {
-            let msg = error_message
-                .filter(|s| !s.is_empty())
-                .unwrap_or("SMS delivery failed");
-            if let Err(err) = store
-                .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                    ServerSendingChannel::Sms,
-                    "",
-                    msg,
-                    error_code.map(str::to_owned),
-                ))
-                .await
-            {
-                tracing::warn!(error = %err, "Failed recording SMS server sending health failure");
+            if config == DeliveryConfig::Server {
+                if next_status == "Delivered" {
+                    if let Err(err) = store
+                        .record_server_sending_health(&ServerSendingOutcome::success(
+                            ServerSendingChannel::Sms,
+                        ))
+                        .await
+                    {
+                        tracing::warn!(error = %err, "Failed recording SMS server sending health success");
+                    }
+                } else if matches!(next_status, "Failed" | "Undelivered") {
+                    let msg = error_message
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("SMS delivery failed");
+                    if let Err(err) = store
+                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                            ServerSendingChannel::Sms,
+                            "",
+                            msg,
+                            error_code.map(str::to_owned),
+                        ))
+                        .await
+                    {
+                        tracing::warn!(error = %err, "Failed recording SMS server sending health failure");
+                    }
+                }
             }
         }
     }
@@ -356,58 +359,71 @@ pub(super) async fn handle_call_status_callback_per_log(
         crate::delivery_reports::count_twilio_call_report("Voicemail", message, lasted);
     }
     if alt_callbacks::is_call_status_before_outcome(log.status.as_deref()) {
-        if let Err(err) = store
-            .update_call_log_status(&log.id, next_status, None, error_code)
+        let moved = match store
+            .move_call_log_status(
+                &log.id,
+                log.status.as_deref(),
+                next_status,
+                None,
+                error_code,
+            )
             .await
         {
-            tracing::warn!(
-                error = %err,
-                call_log_id = %log.id,
-                next_status,
-                "Failed to update CallLog status from Twilio callback"
-            );
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to update call log status",
-            );
-        }
-        crate::delivery_reports::count_twilio_call_report(next_status, message, lasted);
-        if let (Some(tid), Some((tl_status, tl_default))) = (
-            log.user_on_call_log_timeline_id.as_deref(),
-            alt_callbacks::timeline_outcome_for_call_status(next_status),
-        ) {
-            if let Err(err) = store
-                .record_on_call_timeline_provider_report(tid, tl_status, tl_default)
-                .await
-            {
+            Ok(moved) => moved,
+            Err(err) => {
                 tracing::warn!(
                     error = %err,
-                    timeline_id = tid,
-                    status = tl_status,
-                    "Failed recording Twilio call provider report on on-call timeline"
+                    call_log_id = %log.id,
+                    next_status,
+                    "Failed to update CallLog status from Twilio callback"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to update call log status",
                 );
             }
-        }
-        if next_status == "Success" {
-            if let Err(err) = store
-                .record_server_sending_health(&ServerSendingOutcome::success(
-                    ServerSendingChannel::Call,
-                ))
-                .await
-            {
-                tracing::warn!(error = %err, "Failed recording call server sending health success");
+        };
+        if moved {
+            crate::delivery_reports::count_twilio_call_report(next_status, message, lasted);
+            if let (Some(tid), Some((tl_status, tl_default))) = (
+                log.user_on_call_log_timeline_id.as_deref(),
+                alt_callbacks::timeline_outcome_for_call_status(next_status),
+            ) {
+                if let Err(err) = store
+                    .record_on_call_timeline_provider_report(tid, tl_status, tl_default)
+                    .await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        timeline_id = tid,
+                        status = tl_status,
+                        "Failed recording Twilio call provider report on on-call timeline"
+                    );
+                }
             }
-        } else if next_status == "Error" {
-            if let Err(err) = store
-                .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                    ServerSendingChannel::Call,
-                    "",
-                    "Call failed",
-                    error_code.map(str::to_owned),
-                ))
-                .await
-            {
-                tracing::warn!(error = %err, "Failed recording call server sending health failure");
+            if message.config == DeliveryConfig::Server {
+                if next_status == "Success" {
+                    if let Err(err) = store
+                        .record_server_sending_health(&ServerSendingOutcome::success(
+                            ServerSendingChannel::Call,
+                        ))
+                        .await
+                    {
+                        tracing::warn!(error = %err, "Failed recording call server sending health success");
+                    }
+                } else if next_status == "Error" {
+                    if let Err(err) = store
+                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                            ServerSendingChannel::Call,
+                            "",
+                            "Call failed",
+                            error_code.map(str::to_owned),
+                        ))
+                        .await
+                    {
+                        tracing::warn!(error = %err, "Failed recording call server sending health failure");
+                    }
+                }
             }
         }
     }
@@ -857,49 +873,49 @@ pub(super) async fn handle_gateway_status_callback_per_log(
                         },
                         None,
                     );
-                }
-                if let (Some(tid), Some((tl_status, _))) = (
-                    log.user_on_call_log_timeline_id.as_deref(),
-                    alt_callbacks::timeline_outcome_for_sms_status(next_status),
-                ) {
-                    if let Err(err) = store
-                        .record_on_call_timeline_provider_report(tid, tl_status, msg)
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            timeline_id = tid,
-                            status = tl_status,
-                            "Failed recording gateway SMS report on on-call timeline"
-                        );
+                    if let (Some(tid), Some((tl_status, _))) = (
+                        log.user_on_call_log_timeline_id.as_deref(),
+                        alt_callbacks::timeline_outcome_for_sms_status(next_status),
+                    ) {
+                        if let Err(err) = store
+                            .record_on_call_timeline_provider_report(tid, tl_status, msg)
+                            .await
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                timeline_id = tid,
+                                status = tl_status,
+                                "Failed recording gateway SMS report on on-call timeline"
+                            );
+                        }
                     }
-                }
-                if next_status == "Delivered" {
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::success(
-                            ServerSendingChannel::Sms,
-                        ))
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            "Failed recording gateway SMS server sending health success"
-                        );
-                    }
-                } else if matches!(next_status, "Failed" | "Undelivered") {
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                            ServerSendingChannel::Sms,
-                            "",
-                            msg,
-                            error_code.map(str::to_owned),
-                        ))
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            "Failed recording gateway SMS server sending health failure"
-                        );
+                    if next_status == "Delivered" {
+                        if let Err(err) = store
+                            .record_server_sending_health(&ServerSendingOutcome::success(
+                                ServerSendingChannel::Sms,
+                            ))
+                            .await
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                "Failed recording gateway SMS server sending health success"
+                            );
+                        }
+                    } else if matches!(next_status, "Failed" | "Undelivered") {
+                        if let Err(err) = store
+                            .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                                ServerSendingChannel::Sms,
+                                "",
+                                msg,
+                                error_code.map(str::to_owned),
+                            ))
+                            .await
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                "Failed recording gateway SMS server sending health failure"
+                            );
+                        }
                     }
                 }
             }
@@ -926,74 +942,85 @@ pub(super) async fn handle_gateway_status_callback_per_log(
         if alt_callbacks::is_call_status_before_outcome(log.status.as_deref()) {
             let default_msg = format!("Gateway reported call status: {next_status}.");
             let msg = status_message.unwrap_or(&default_msg);
-            if let Err(err) = store
-                .update_call_log_status(&log.id, next_status, Some(msg), error_code)
+            let moved = match store
+                .move_call_log_status(
+                    &log.id,
+                    log.status.as_deref(),
+                    next_status,
+                    Some(msg),
+                    error_code,
+                )
                 .await
             {
-                tracing::warn!(
-                    error = %err,
-                    call_log_id = %log.id,
+                Ok(moved) => moved,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        call_log_id = %log.id,
+                        next_status,
+                        "Failed to update CallLog status from gateway delivery callback"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "failed to update call log status",
+                    );
+                }
+            };
+            if moved {
+                // How the call ended on the server's own gateway (`recordCallEnd`).
+                crate::delivery_reports::count_call_report(
                     next_status,
-                    "Failed to update CallLog status from gateway delivery callback"
+                    crate::delivery_reports::ReportedMessage {
+                        provider: DeliveryProvider::SmsAndCallGateway,
+                        config: DeliveryConfig::Server,
+                        is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
+                        project_id: log.project_id.as_deref(),
+                        written_at: log.created_at,
+                    },
                 );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "failed to update call log status",
-                );
-            }
-            // How the call ended on the server's own gateway (`recordCallEnd`).
-            crate::delivery_reports::count_call_report(
-                next_status,
-                crate::delivery_reports::ReportedMessage {
-                    provider: DeliveryProvider::SmsAndCallGateway,
-                    config: DeliveryConfig::Server,
-                    is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
-                    project_id: log.project_id.as_deref(),
-                    written_at: log.created_at,
-                },
-            );
-            if let (Some(tid), Some((tl_status, _))) = (
-                log.user_on_call_log_timeline_id.as_deref(),
-                alt_callbacks::timeline_outcome_for_call_status(next_status),
-            ) {
-                if let Err(err) = store
-                    .record_on_call_timeline_provider_report(tid, tl_status, msg)
-                    .await
-                {
-                    tracing::warn!(
-                        error = %err,
-                        timeline_id = tid,
-                        status = tl_status,
-                        "Failed recording gateway call report on on-call timeline"
-                    );
+                if let (Some(tid), Some((tl_status, _))) = (
+                    log.user_on_call_log_timeline_id.as_deref(),
+                    alt_callbacks::timeline_outcome_for_call_status(next_status),
+                ) {
+                    if let Err(err) = store
+                        .record_on_call_timeline_provider_report(tid, tl_status, msg)
+                        .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            timeline_id = tid,
+                            status = tl_status,
+                            "Failed recording gateway call report on on-call timeline"
+                        );
+                    }
                 }
-            }
-            if next_status == "Success" {
-                if let Err(err) = store
-                    .record_server_sending_health(&ServerSendingOutcome::success(
-                        ServerSendingChannel::Call,
-                    ))
-                    .await
-                {
-                    tracing::warn!(
-                        error = %err,
-                        "Failed recording gateway call server sending health success"
-                    );
-                }
-            } else if next_status == "Error" {
-                if let Err(err) = store
-                    .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                        ServerSendingChannel::Call,
-                        "",
-                        msg,
-                        error_code.map(str::to_owned),
-                    ))
-                    .await
-                {
-                    tracing::warn!(
-                        error = %err,
-                        "Failed recording gateway call server sending health failure"
-                    );
+                if next_status == "Success" {
+                    if let Err(err) = store
+                        .record_server_sending_health(&ServerSendingOutcome::success(
+                            ServerSendingChannel::Call,
+                        ))
+                        .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed recording gateway call server sending health success"
+                        );
+                    }
+                } else if next_status == "Error" {
+                    if let Err(err) = store
+                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                            ServerSendingChannel::Call,
+                            "",
+                            msg,
+                            error_code.map(str::to_owned),
+                        ))
+                        .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed recording gateway call server sending health failure"
+                        );
+                    }
                 }
             }
         }

@@ -13,11 +13,9 @@
 //! the mail server's reply code or the HTTP status its API answered, and not sent for
 //! a blocked project; on the project's own mail server when the caller handed one.
 //!
-//! What Node also does and this does not yet: count the outcome per server and
-//! project (`ServerSendingOutcomes`, `ProjectSendingOutcomes`), carry a status page's
-//! logo inside the email (`statusPageLogoReader`, `getCarriedProductLogo`), and sign
-//! in to Amazon SES with an IAM role. Each is a store or service of its own still to
-//! port.
+//! Operator-uploaded product branding and status-page logos are carried inline as CID
+//! attachments (`EmailCarriedLogos` + `EmailSize::attach_within_limit`), and Amazon SES
+//! project IAM roles are assumed with same-account refusal and `#10405` ExternalId checks.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -32,15 +30,19 @@ use ou_delivery_ledger::{
     reason, DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider,
 };
 use ou_markdown::{
-    EmailInlineImage, EmailInlineImages, EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
+    parse_inline_image_data_uri, to_carried_logo, CarriedLogo, EmailCarriedLogos, EmailInlineImage,
+    EmailInlineImages, EmailPlainText, EmailSize, InlineImageMimeType, MAX_CARRIED_LOGOS_PER_EMAIL,
+    MAX_CARRIED_LOGO_BYTES, MAX_EMAIL_BYTES,
 };
 use ou_wire::ExceptionCode;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::sync::Semaphore;
+use url::Url;
+use uuid::Uuid;
 
-use crate::aws_sts::AwsStsClient;
+use crate::aws_sts::{AmazonSesRoleAssumeInput, AwsStsClient, AMAZON_SES_ROLE_NO_SERVER_IDENTITY};
 use crate::blocked_projects::{refusal, BlockedProjectCache};
 use crate::credentials_checks::{CredentialsCheckOutcome, SERVER_CREDENTIALS_CHECK_TIMEOUT};
 use crate::email::{
@@ -73,7 +75,6 @@ use crate::email_templates::{
     record_link, render_email, EmailBranding, EmailEnvelope, EmailRenderError, EmailRenderSettings,
 };
 use crate::handlebars::is_js_space;
-use crate::router::user_routes::aws_ses_external_id_for_project;
 use crate::smtp_egress::{allowed_addresses, EgressPolicy, HostResolver, SMTP_SERVER_LABEL};
 
 /// Maximum concurrent SMTP connections per mail server configuration (matches Node's
@@ -155,9 +156,8 @@ pub const AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE: &str =
     "Amazon SES needs a Role ARN and a Region to sign in with an IAM role.";
 
 /// What an Amazon SES config that signs in with a project's IAM role is refused with when the
-/// server has no AWS credentials of its own to assume the role with.
-pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str =
-    "Amazon SES cannot sign in with an IAM role on this server yet. Sign in with an access key instead.";
+/// server has no AWS credentials of its own to assume the role with (`AMAZON_SES_ROLE_SIGN_IN_WORDS.noServerIdentity`).
+pub const AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE: &str = AMAZON_SES_ROLE_NO_SERVER_IDENTITY;
 
 /// An email to send: Node's `EmailMessage` (`Common/Types/Email/EmailMessage.ts`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -265,6 +265,16 @@ pub trait MailTransports: Send + Sync + fmt::Debug {
         timeout: Option<Duration>,
     ) -> Result<Box<dyn MailTransport>, EmailSendError>;
 
+    /// Like [`Self::transport`], but checks any project IAM role trust policy afresh
+    /// (bypassing cached sessions and verdicts, used by `POST /smtp-config/test`).
+    async fn transport_checking_afresh(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        self.transport(server, timeout).await
+    }
+
     /// The server's own SendGrid (`SendGridMailProvider` with its `SendGridConfig`).
     fn server_sendgrid(&self, config: &SendGridConfig) -> Box<dyn MailTransport>;
 }
@@ -303,6 +313,8 @@ impl ProviderMailTransports {
     /// The mail services at their own addresses: OAuth tokens cached in `cache`, and a
     /// project's SMTP server reached only as `egress` allows.
     pub fn new(cache: Arc<dyn CacheBackend>, egress: EgressPolicy) -> Self {
+        let mut aws_sts = AwsStsClient::default();
+        aws_sts.set_role_check_cache(Arc::clone(&cache));
         Self {
             api: HttpMailApi::default(),
             oauth: SmtpOAuthService::new(cache),
@@ -314,7 +326,7 @@ impl ProviderMailTransports {
             resend_origin: RESEND_ORIGIN.to_string(),
             mailgun_origin: None,
             amazon_ses_origin: None,
-            aws_sts: AwsStsClient::default(),
+            aws_sts,
             smtp_pools: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -463,11 +475,12 @@ impl ProviderMailTransports {
 
     /// The Amazon SES transport for `server` (`AmazonSesMailProvider.send`'s sign-in):
     /// supports static access keys, the server's own IAM role (`AMAZON_SES_SERVER_IAM_ROLE`),
-    /// and cross-account project IAM role assumption via AWS STS `AssumeRole` (`#14452` F3).
+    /// and cross-account project IAM role assumption via AWS STS `AssumeRole` (`#14452` F3, `#10405`).
     async fn amazon_ses(
         &self,
         server: &EmailServer,
         timeout: Option<Duration>,
+        checks_afresh: bool,
     ) -> Result<AmazonSesTransport, EmailSendError> {
         let trimmed = |value: &Option<String>| {
             value
@@ -509,22 +522,23 @@ impl ProviderMailTransports {
         let role_arn = trimmed(&server.aws_role_arn);
         if !role_arn.is_empty() {
             let role_project_id = trimmed(&server.aws_role_project_id);
-            let complete = server.id.is_some() && !role_project_id.is_empty() && !region.is_empty();
+            let config_id = server.id.as_deref().map(str::trim).unwrap_or_default();
+            let complete =
+                !config_id.is_empty() && !role_project_id.is_empty() && !region.is_empty();
             if !complete {
                 return refused(AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE);
             }
-            let external_id = aws_ses_external_id_for_project(&role_project_id);
             let creds = self
                 .aws_sts
-                .assume_role(&role_arn, Some(&external_id), &region)
+                .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
+                    project_id: &role_project_id,
+                    config_id,
+                    role_arn: &role_arn,
+                    region: &region,
+                    checks_afresh,
+                })
                 .await
-                .map_err(|err| {
-                    if err.starts_with(crate::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE) {
-                        EmailSendError::BadData(AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE.to_string())
-                    } else {
-                        EmailSendError::BadData(err)
-                    }
-                })?;
+                .map_err(|err| EmailSendError::BadData(err.message))?;
             return Ok(AmazonSesTransport {
                 region,
                 access_key_id: creds.access_key_id,
@@ -543,14 +557,12 @@ impl ProviderMailTransports {
             api: self.api_for(timeout),
         })
     }
-}
 
-#[async_trait]
-impl MailTransports for ProviderMailTransports {
-    async fn transport(
+    async fn transport_with_mode(
         &self,
         server: &EmailServer,
         timeout: Option<Duration>,
+        checks_afresh: bool,
     ) -> Result<Box<dyn MailTransport>, EmailSendError> {
         let key = server.api_key.clone().unwrap_or_default();
         let api = self.api_for(timeout);
@@ -575,7 +587,9 @@ impl MailTransports for ProviderMailTransports {
                     api,
                 })
             }
-            MailTransportType::AmazonSes => Box::new(self.amazon_ses(server, timeout).await?),
+            MailTransportType::AmazonSes => {
+                Box::new(self.amazon_ses(server, timeout, checks_afresh).await?)
+            }
             MailTransportType::Mailgun => {
                 let region = server.mailgun_region.unwrap_or_default();
                 Box::new(MailgunTransport {
@@ -613,6 +627,25 @@ impl MailTransports for ProviderMailTransports {
                 })
             }
         })
+    }
+}
+
+#[async_trait]
+impl MailTransports for ProviderMailTransports {
+    async fn transport(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        self.transport_with_mode(server, timeout, false).await
+    }
+
+    async fn transport_checking_afresh(
+        &self,
+        server: &EmailServer,
+        timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        self.transport_with_mode(server, timeout, true).await
     }
 
     fn server_sendgrid(&self, config: &SendGridConfig) -> Box<dyn MailTransport> {
@@ -831,7 +864,10 @@ impl MailService {
             timeout: Some(SERVER_CREDENTIALS_CHECK_TIMEOUT),
             ..EmailSendOptions::default()
         };
-        match self.sender(read, email_server_type(read), &options).await {
+        match self
+            .sender(read, email_server_type(read), &options, false)
+            .await
+        {
             Ok(sender) => sender.transport.check_credentials().await,
             Err(EmailSendError::BadData(words)) => Some(CredentialsCheckOutcome::unchecked(words)),
             Err(err) => {
@@ -851,6 +887,25 @@ impl MailService {
         email: &OutgoingEmail,
         options: &EmailSendOptions,
     ) -> Result<(), EmailSendError> {
+        self.send_with_mode(email, options, false).await
+    }
+
+    /// Like [`Self::send`], but probes any project Amazon SES IAM role afresh (used by
+    /// `POST /smtp-config/test` so a newly fixed or broken trust policy takes effect immediately).
+    pub async fn send_checking_role_afresh(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        self.send_with_mode(email, options, true).await
+    }
+
+    async fn send_with_mode(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        checks_afresh: bool,
+    ) -> Result<(), EmailSendError> {
         if let Some(reason) = refusal(
             &self.blocked_projects,
             self.store.as_ref(),
@@ -867,7 +922,7 @@ impl MailService {
             );
             return Err(EmailSendError::ProjectBlocked(reason));
         }
-        self.deliver(email, options).await
+        self.deliver_with_mode(email, options, checks_afresh).await
     }
 
     /// Sends `email` as the Mail API's `MailService.send` sends it, and keeps what Node
@@ -877,6 +932,15 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
+        self.deliver_with_mode(email, options, false).await
+    }
+
+    async fn deliver_with_mode(
+        &self,
+        email: &OutgoingEmail,
+        options: &EmailSendOptions,
+        checks_afresh: bool,
     ) -> Result<(), EmailSendError> {
         // How it went, for OneUptime Health > Delivery (`measureDispatch`): a mail server
         // the caller handed over is a project's own.
@@ -888,7 +952,9 @@ impl MailService {
             } else {
                 DeliveryConfig::Server
             });
-        let delivered = self.deliver_measured(email, options, &mut dispatch).await;
+        let delivered = self
+            .deliver_measured(email, options, checks_afresh, &mut dispatch)
+            .await;
         if let Err(error) = &delivered {
             dispatch.set_failure_reason(email_failure_reason(error));
         }
@@ -901,6 +967,7 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+        checks_afresh: bool,
         dispatch: &mut DeliveryDispatch,
     ) -> Result<(), EmailSendError> {
         if !is_valid_email_address(&email.to_email) {
@@ -930,6 +997,7 @@ impl MailService {
             .attempt(
                 email,
                 options,
+                checks_afresh,
                 &mut email_log,
                 &mut server_log_subject,
                 dispatch,
@@ -1062,6 +1130,7 @@ impl MailService {
         &self,
         email: &OutgoingEmail,
         options: &EmailSendOptions,
+        checks_afresh: bool,
         email_log: &mut Option<EmailLogRow>,
         server_log_subject: &mut String,
         dispatch: &mut DeliveryDispatch,
@@ -1074,14 +1143,16 @@ impl MailService {
         let read = ServerEmailSettingsRead::new(&self.environment, saved);
         let server_type = email_server_type(&read);
         let render_settings = self.effective_render_settings().await;
-        let prepared = self.prepare(&email.envelope, &render_settings)?;
+        let prepared = self.prepare(&email.envelope, &render_settings).await?;
         server_log_subject.clone_from(&prepared.subject);
         // The server's SendGrid is its provider before its settings are read, as Node's
         // `setProvider` made it: one left blank fails there.
         if options.email_server.is_none() && server_type == Some(EmailServerType::Sendgrid) {
             dispatch.set_provider(DeliveryProvider::SendGrid);
         }
-        let sender = self.sender(&read, server_type, options).await?;
+        let sender = self
+            .sender(&read, server_type, options, checks_afresh)
+            .await?;
         dispatch.set_provider(sender.provider);
         if let Some(row) = email_log.as_mut() {
             row.from_email = Some(sender.from_email.clone());
@@ -1130,15 +1201,18 @@ impl MailService {
         Ok(())
     }
 
-    /// The email rendered with OneUptime's logo, its images attached within
-    /// `MAX_EMAIL_BYTES` and its cut text's note linking to its record.
-    fn prepare(
+    /// The email rendered with OneUptime's logo, carried product/status-page logos
+    /// embedded inline (`EmailCarriedLogos`), its images attached within `MAX_EMAIL_BYTES`,
+    /// and its cut text's note linking to its record (`MailService.ts:2240-2265`).
+    async fn prepare(
         &self,
         envelope: &EmailEnvelope,
         render_settings: &EmailRenderSettings,
     ) -> Result<Prepared, EmailSendError> {
         let rendered = render_email(envelope, render_settings, true)?;
-        let attached = EmailSize::attach_within_limit(&rendered.body, MAX_EMAIL_BYTES, &[]);
+        let (carried_html, carried_logos) = self.carry_logos(&rendered.body, render_settings).await;
+        let attached =
+            EmailSize::attach_within_limit(&carried_html, MAX_EMAIL_BYTES, &carried_logos);
         let html = if attached.was_fitted {
             tracing::warn!(
                 "An email was more than {MAX_EMAIL_BYTES} bytes with its images ({} characters of HTML), and was cut to fit.",
@@ -1158,6 +1232,85 @@ impl MailService {
         })
     }
 
+    /// Resolves operator-uploaded product branding and status-page logos referenced in
+    /// `html` into inline CID [`CarriedLogo`]s (`MailService.readCarriedLogo`, `A4-T3-11`).
+    async fn carry_logos(
+        &self,
+        html: &str,
+        render_settings: &EmailRenderSettings,
+    ) -> (String, Vec<CarriedLogo>) {
+        // 1. Collect unique candidate web `<img src>` URLs via `EmailCarriedLogos` (up to 50).
+        let mut web_addresses: Vec<String> = Vec::new();
+        let _ = EmailCarriedLogos::carry(html, |address| {
+            web_addresses.push(address.to_owned());
+            None
+        });
+
+        let expected_origin = origin_of_url(&self.admin_dashboard_url);
+        let brand_logo_url = render_settings
+            .branding
+            .as_ref()
+            .and_then(|b| b.email_logo_url.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut resolved: HashMap<String, CarriedLogo> = HashMap::new();
+        for address in &web_addresses {
+            if resolved.len() >= MAX_CARRIED_LOGOS_PER_EMAIL {
+                break;
+            }
+            if let Some(logo) = self
+                .read_carried_logo(address, expected_origin.as_deref(), brand_logo_url)
+                .await
+            {
+                resolved.insert(address.clone(), logo);
+            }
+        }
+
+        let carried = EmailCarriedLogos::carry(html, |address| resolved.get(address).cloned());
+        let mut logos = carried.logos;
+
+        // 2. If `brandLogoUrl` is already an inline `data:` URI (e.g. `GlobalConfig.brandingLogo`),
+        //    include it in `carried_logos` so `EmailSize::attach_within_limit` attaches it first
+        //    and never evicts it under the 3 MiB budget.
+        if let Some(inline_brand_logo) = brand_logo_url.and_then(inline_brand_carried_logo) {
+            if carried.html.contains(&inline_brand_logo.data_uri)
+                && !logos
+                    .iter()
+                    .any(|kept| kept.data_uri == inline_brand_logo.data_uri)
+            {
+                logos.push(inline_brand_logo);
+            }
+        }
+
+        (carried.html, logos)
+    }
+
+    async fn read_carried_logo(
+        &self,
+        address: &str,
+        expected_origin: Option<&str>,
+        brand_logo_url: Option<&str>,
+    ) -> Option<CarriedLogo> {
+        if let Some(expected_brand_url) = brand_logo_url {
+            if address == expected_brand_url {
+                if let Ok(Some(bytes)) = self.store.product_logo_bytes().await {
+                    if let Some(carried) = to_carried_logo(&bytes, "logo") {
+                        return Some(carried);
+                    }
+                }
+            }
+        }
+
+        if let Some(status_page_id) = status_page_id_from_logo_address(address, expected_origin) {
+            if let Ok(Some(bytes)) = self.store.status_page_logo_bytes(&status_page_id).await {
+                return to_carried_logo(&bytes, "status-page-logo");
+            }
+        }
+
+        None
+    }
+
     /// The mail server the email goes out with: the project's, else the server's own
     /// settings, refused in Node's words when they cannot send it.
     async fn sender(
@@ -1165,6 +1318,7 @@ impl MailService {
         read: &ServerEmailSettingsRead,
         server_type: Option<EmailServerType>,
         options: &EmailSendOptions,
+        checks_afresh: bool,
     ) -> Result<Sender, EmailSendError> {
         let not_set_up = || EmailSendError::BadData(SERVER_EMAIL_NOT_SET_UP_MESSAGE.to_string());
         let admin = self.admin_dashboard_url.as_str();
@@ -1206,7 +1360,13 @@ impl MailService {
             }
         };
         Ok(Sender {
-            transport: self.transports.transport(&server, options.timeout).await?,
+            transport: if checks_afresh {
+                self.transports
+                    .transport_checking_afresh(&server, options.timeout)
+                    .await?
+            } else {
+                self.transports.transport(&server, options.timeout).await?
+            },
             provider: server.transport_type.delivery_provider(),
             from_email: server.from_email,
             from_name: server.from_name,
@@ -1315,6 +1475,69 @@ impl MailService {
                 .ok();
         }
     }
+}
+
+/// Extracts normalized `scheme://host[:port]` origin from a configured server URL.
+fn origin_of_url(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let mut origin = format!("{}://{host}", parsed.scheme());
+    if let Some(port) = parsed.port() {
+        origin.push(':');
+        origin.push_str(&port.to_string());
+    }
+    Some(origin)
+}
+
+/// Parses an inline `data:` product branding logo into a protected [`CarriedLogo`].
+fn inline_brand_carried_logo(raw: &str) -> Option<CarriedLogo> {
+    let parsed = parse_inline_image_data_uri(raw)?;
+    if !matches!(
+        parsed.mime_type,
+        InlineImageMimeType::Png | InlineImageMimeType::Jpeg | InlineImageMimeType::Gif
+    ) || parsed.byte_length > MAX_CARRIED_LOGO_BYTES
+    {
+        return None;
+    }
+    Some(CarriedLogo {
+        data_uri: parsed.data_uri,
+        file_name: format!("logo.{}", parsed.file_extension),
+    })
+}
+
+/// Extracts a status page UUID from a server-origin status-page logo address
+/// (`StatusPageEmailLogo.readLogoAddress`: `/status-page-api/logo/<uuid>` or
+/// `/api/status-page/logo/<uuid>`, no query, fragment, or userinfo).
+fn status_page_id_from_logo_address(
+    address: &str,
+    expected_origin: Option<&str>,
+) -> Option<String> {
+    let parsed = Url::parse(address.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    if let Some(expected) = expected_origin {
+        let actual = origin_of_url(address)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+    }
+    let path = parsed.path();
+    let id_raw = path
+        .strip_prefix("/status-page-api/logo/")
+        .or_else(|| path.strip_prefix("/api/status-page/logo/"))?;
+    if id_raw.contains('/') {
+        return None;
+    }
+    Uuid::parse_str(id_raw).ok().map(|u| u.to_string())
 }
 
 /// Why an email failed, as OneUptime Health > Delivery counts it
@@ -1656,6 +1879,111 @@ mod email_service_unit_tests {
             .project_smtp_config_server("missing")
             .await?
             .is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a4_t3_11_prepare_embeds_carried_product_and_status_page_logos_as_cid_attachments(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Minimal valid 1x1 PNG (67 bytes).
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xE2, 0x21, 0xBC, 0x33, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        #[derive(Debug)]
+        struct LogoStore {
+            page_id: String,
+        }
+
+        #[async_trait]
+        impl crate::notification_records::NotificationRecords for LogoStore {
+            async fn is_project_blocked(&self, _: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+            async fn record_send_result(&self, _: &str, _: bool, _: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+        }
+
+        #[async_trait]
+        impl EmailStore for LogoStore {
+            async fn saved_server_email_settings(
+                &self,
+            ) -> Result<Option<ServerEmailSettings>, DbError> {
+                Ok(None)
+            }
+            async fn create_email_log(&self, _: &EmailLogRow) -> Result<(), DbError> {
+                Ok(())
+            }
+            async fn create_server_email_log(&self, _: ou_db_pg::PgRow) -> Result<(), DbError> {
+                Ok(())
+            }
+            async fn status_page_logo_bytes(
+                &self,
+                status_page_id: &str,
+            ) -> Result<Option<Vec<u8>>, DbError> {
+                Ok((status_page_id == self.page_id).then(|| PNG_1X1.to_vec()))
+            }
+            async fn product_logo_bytes(&self) -> Result<Option<Vec<u8>>, DbError> {
+                Ok(Some(PNG_1X1.to_vec()))
+            }
+        }
+
+        let page_id = Uuid::new_v4().to_string();
+        let brand_url = "https://status.example.test/api/product-branding/logo".to_owned();
+        let sp_url = format!("https://status.example.test/status-page-api/logo/{page_id}");
+        let evil_url = format!("https://evil.example.test/status-page-api/logo/{page_id}");
+
+        let render_settings = EmailRenderSettings {
+            branding: Some(EmailBranding {
+                product_name: Some("Acme Status".to_owned()),
+                website_url: Some("https://acme.test".to_owned()),
+                email_logo_url: Some(brand_url.clone()),
+            }),
+            ..EmailRenderSettings::default()
+        };
+        let svc = MailService::new(
+            Arc::new(LogoStore {
+                page_id: page_id.clone(),
+            }),
+            Arc::new(CheckingTransports { fail_send: false }),
+            ServerEmailEnvironmentReading::default(),
+            render_settings.clone(),
+            "https://status.example.test/admin".to_owned(),
+        );
+
+        let envelope = EmailEnvelope {
+            subject: "Logo test".to_owned(),
+            body: Some(format!(
+                r#"<html><body><img src="{brand_url}" /><img src="{sp_url}" /><img src="{evil_url}" /></body></html>"#
+            )),
+            ..EmailEnvelope::default()
+        };
+        let prepared = svc.prepare(&envelope, &render_settings).await?;
+
+        // Product & status-page logos on our origin must be rewritten to `cid:...` attachments;
+        // the foreign-origin URL must NOT be carried.
+        assert!(
+            !prepared.html.contains(&brand_url),
+            "product logo URL should be replaced by cid"
+        );
+        assert!(
+            !prepared.html.contains(&sp_url),
+            "status page logo URL should be replaced by cid"
+        );
+        assert!(
+            prepared.html.contains(&evil_url),
+            "cross-origin URL must never be carried as a status-page logo"
+        );
+        assert!(
+            !prepared.inline_images.is_empty(),
+            "expected carried logo CID inline attachment"
+        );
+        assert!(prepared.html.contains("cid:"));
         Ok(())
     }
 }

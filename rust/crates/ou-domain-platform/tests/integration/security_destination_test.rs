@@ -463,3 +463,57 @@ async fn settings_never_saved_are_tested_as_a_save_would_check_them_and_a_refusa
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t5_05_target_override_drops_stored_secrets_on_destination_and_connection_tests(
+) -> TestResult {
+    let siem = FakeSiem::answering(200, json!({ "text": "Success", "code": 0 }));
+    let Some(server) = Server::new(&siem).await? else {
+        return Ok(());
+    };
+    let user_str = Uuid::new_v4().to_string();
+    let project_str = server.project.to_string();
+    let admin = member_headers(&user_str, &project_str, "SecurityAdmin");
+    let dest_id = server
+        .destination(
+            "splunk",
+            json!({ "hecUrl": "https://splunk.corp.example:8088", "index": "sec_prod" }),
+            json!({ "hecToken": "super-secret-splunk-token" }),
+        )
+        .await?;
+
+    // 1. Changing ONLY a non-target config field (`index`) preserves stored secret and succeeds.
+    let same_target = server
+        .test_as(
+            &admin,
+            &json!({
+                "destinationId": dest_id,
+                "config": { "hecUrl": "https://splunk.corp.example:8088/", "index": "sec_stage" },
+                "secrets": {}
+            }),
+        )
+        .await?;
+    assert_eq!(same_target.status, StatusCode::OK);
+    assert_eq!(siem.asked().len(), 1);
+    assert_eq!(siem.asked()[0].1, "Splunk super-secret-splunk-token");
+
+    // 2. Overriding `hecUrl` to an attacker host WITHOUT providing fresh secrets MUST drop the
+    //    stored write-only secret, refuse with 400 BadData, and send ZERO outbound requests!
+    let redirected = server
+        .test_as(
+            &admin,
+            &json!({
+                "destinationId": dest_id,
+                "config": { "hecUrl": "https://attacker.evil.example:8088", "index": "sec_prod" },
+                "secrets": {}
+            }),
+        )
+        .await?;
+    assert_eq!(redirected.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        siem.asked().len(),
+        1,
+        "stored secret must never be sent to an overridden endpoint"
+    );
+    Ok(())
+}

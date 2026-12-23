@@ -268,7 +268,7 @@ async fn a_test_of_a_connection_is_kept_only_when_it_was_tested_as_it_is() -> Te
     assert_eq!(server.connection(connection).await?, before);
     assert!(server.events().await?.is_empty());
 
-    // Over it, the edit form's values: tested with the stored token, and not kept.
+    // Over it, non-target edits reuse the stored token and are not kept.
     let sent = |api: &Arc<FakeApi>| {
         api.requests()
             .last()
@@ -282,15 +282,45 @@ async fn a_test_of_a_connection_is_kept_only_when_it_was_tested_as_it_is() -> Te
             })
             .unwrap_or_default()
     };
-    let edited = json!({
+    let edited_same_target = json!({
+        "connectionId": connection,
+        "alertingOnly": false,
+        "secrets": { "apiToken": "" }
+    });
+    assert_eq!(
+        admin.post("test", &edited_same_target).await?.status,
+        StatusCode::OK
+    );
+    let (url, authorization) = sent(&api);
+    assert!(url.starts_with("https://acme.okta.com/"), "{url}");
+    assert_eq!(authorization, format!("SSWS {OKTA_TOKEN}"));
+
+    // Overriding the target host (`orgUrl`) MUST drop stored secrets (A4-T5-05) so the stored
+    // token is never sent to an attacker-chosen host; re-entering a token tests the new host.
+    let before_override = api.requests().len();
+    let edited_host_without_secret = json!({
         "connectionId": connection,
         "config": { "orgUrl": "https://new.okta.com" },
         "secrets": { "apiToken": "" }
     });
-    assert_eq!(admin.post("test", &edited).await?.status, StatusCode::OK);
+    assert_eq!(
+        admin.refusal("test", &edited_host_without_secret).await?,
+        bad_data("API token is required for Okta System Log.")
+    );
+    assert_eq!(api.requests().len(), before_override);
+
+    let edited_host_with_secret = json!({
+        "connectionId": connection,
+        "config": { "orgUrl": "https://new.okta.com" },
+        "secrets": { "apiToken": "new-okta-token" }
+    });
+    assert_eq!(
+        admin.post("test", &edited_host_with_secret).await?.status,
+        StatusCode::OK
+    );
     let (url, authorization) = sent(&api);
     assert!(url.starts_with("https://new.okta.com/"), "{url}");
-    assert_eq!(authorization, format!("SSWS {OKTA_TOKEN}"));
+    assert_eq!(authorization, "SSWS new-okta-token");
     // The stored token typed again is not said to be the stored one.
     let guessed = json!({ "connectionId": connection, "secrets": { "apiToken": OKTA_TOKEN } });
     assert_eq!(admin.post("test", &guessed).await?.status, StatusCode::OK);

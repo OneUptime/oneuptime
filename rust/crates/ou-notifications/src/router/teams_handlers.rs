@@ -31,6 +31,10 @@ use crate::operator_slack::{
 use crate::playbook_approval::{
     approve_some_card, is_approval_action, teams_ticked_fields, PressedIn,
 };
+use crate::public_note_approval::{
+    build_teams_reject_public_note_card, is_public_note_approval_action,
+    PUBLIC_NOTE_REJECT_REASON_FIELD,
+};
 use crate::remediation_approval::{
     build_remediation_approval_card, is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
 };
@@ -237,6 +241,30 @@ async fn answer_teams_press(
         .or_else(|| press.get("value"))
         .and_then(Value::as_str)
         .unwrap_or("");
+    if is_public_note_approval_action(action_id) {
+        let reason = press
+            .get(PUBLIC_NOTE_REJECT_REASON_FIELD)
+            .and_then(Value::as_str);
+        return match press_public_note_approval(
+            state,
+            pool,
+            service,
+            PublicNoteApprovalPress {
+                workspace,
+                chat_user_id: teams_user_id,
+                action_id,
+                signed_value: action_val,
+                reject_reason: reason,
+            },
+        )
+        .await
+        {
+            PublicNoteApprovalPressed::Answer(answer) => teams_text_card(&answer),
+            PublicNoteApprovalPressed::OpenRejectForm { signed_value, .. } => {
+                build_teams_reject_public_note_card(&signed_value)
+            }
+        };
+    }
     if is_remediation_action(action_id) {
         let pressed = press_remediation_approval(
             state,

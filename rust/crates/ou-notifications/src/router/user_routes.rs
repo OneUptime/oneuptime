@@ -19,7 +19,7 @@ use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
 use super::answers;
@@ -29,7 +29,7 @@ use super::auth::{
     TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
 use super::NotificationRouterState;
-use crate::aws_sts::AwsStsClient;
+use crate::aws_sts::{normalize_trusted_principal_arn, AwsStsClient};
 use crate::email::{send_even_without_images, EmailMessage};
 use crate::email_address::new_email;
 use crate::email_service::{EmailSendOptions, OutgoingEmail};
@@ -147,6 +147,8 @@ pub(super) fn validate_phone_e164(raw: &str) -> Result<String, &'static str> {
 // SMTP Config Routes (`GET /smtp-config/aws-role-setup`, `POST /smtp-config/test`)
 // ============================================================================
 
+static SERVER_ROLE_SETUP_STS: LazyLock<AwsStsClient> = LazyLock::new(AwsStsClient::default);
+
 /// `GET /smtp-config/aws-role-setup`: returns Amazon SES IAM role setup info for the
 /// caller's authenticated project (`SMTPConfig.ts`).
 pub(crate) async fn handle_smtp_config_aws_role_setup(
@@ -175,17 +177,11 @@ pub(crate) async fn handle_smtp_config_aws_role_setup(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .map(normalize_trusted_principal_arn);
     if resolved_arn.is_none() {
-        let region = std::env::var("AWS_REGION")
-            .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
-            .unwrap_or_else(|_| "us-east-1".to_owned());
-        if let Ok(arn) = AwsStsClient::default()
-            .get_caller_identity_arn(&region)
-            .await
-        {
-            resolved_arn = Some(arn);
-        }
+        resolved_arn = SERVER_ROLE_SETUP_STS
+            .get_server_trusted_principal_arn()
+            .await;
     }
     let body = match resolved_arn.as_deref() {
         Some(arn) => json!({
@@ -322,7 +318,10 @@ pub(crate) async fn handle_smtp_config_test(
             ..EmailSendOptions::default()
         };
 
-        return match mail_service.send(&outgoing, &options).await {
+        return match mail_service
+            .send_checking_role_afresh(&outgoing, &options)
+            .await
+        {
             Ok(()) => (StatusCode::OK, Json(json!({}))).into_response(),
             Err(err) => {
                 tracing::warn!("SMTP config test failed for config {config_id}: {err}");

@@ -5,12 +5,18 @@
 //! and `FormFollowUpRecordAPI`.
 
 mod embedded_and_maintenance;
+mod follow_up_records;
 mod form_submit_and_follow_up;
 mod staff_follow_up;
 mod status_pages;
 mod status_pages_items;
 
 pub use embedded_and_maintenance::*;
+use follow_up_records::*;
+pub use follow_up_records::{
+    notify_form_followers_of_state_change, FormFollowUpStateChangeInput,
+    FORM_FOLLOW_UP_RECORD_GONE_MESSAGE,
+};
 use form_submit_and_follow_up::*;
 use staff_follow_up::*;
 pub use status_pages::*;

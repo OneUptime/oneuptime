@@ -193,34 +193,40 @@ async fn apply_sms_callback_update(
             },
             None,
         );
-    }
-    if let (Some(tid), Some((tl_status, tl_default_msg))) = (
-        log.user_on_call_log_timeline_id.as_deref(),
-        timeline_outcome_for_sms_status(next_status),
-    ) {
-        let msg = status_message
-            .filter(|s| !s.is_empty())
-            .unwrap_or(tl_default_msg);
-        let _ = store
-            .record_on_call_timeline_provider_report(tid, tl_status, msg)
-            .await;
-    }
-    if next_status == "Delivered" {
-        let _ = store
-            .record_server_sending_health(&ServerSendingOutcome::success(ServerSendingChannel::Sms))
-            .await;
-    } else if matches!(next_status, "Failed" | "Undelivered") {
-        let msg = status_message
-            .filter(|s| !s.is_empty())
-            .unwrap_or("SMS delivery failed");
-        let _ = store
-            .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                ServerSendingChannel::Sms,
-                "",
-                msg,
-                error_code.map(str::to_owned),
-            ))
-            .await;
+        if let (Some(tid), Some((tl_status, tl_default_msg))) = (
+            log.user_on_call_log_timeline_id.as_deref(),
+            timeline_outcome_for_sms_status(next_status),
+        ) {
+            let msg = status_message
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tl_default_msg);
+            let _ = store
+                .record_on_call_timeline_provider_report(tid, tl_status, msg)
+                .await;
+        }
+        // Only the server's own sending account updates server sending health, and only once
+        // for the callback that won the atomic transition (`ServerDeliveryReports.ts:41-42`).
+        if config == DeliveryConfig::Server {
+            if next_status == "Delivered" {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::success(
+                        ServerSendingChannel::Sms,
+                    ))
+                    .await;
+            } else if matches!(next_status, "Failed" | "Undelivered") {
+                let msg = status_message
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("SMS delivery failed");
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                        ServerSendingChannel::Sms,
+                        "",
+                        msg,
+                        error_code.map(str::to_owned),
+                    ))
+                    .await;
+            }
+        }
     }
 }
 
@@ -315,7 +321,22 @@ async fn apply_call_callback_update(
     if !is_call_status_before_outcome(log.status.as_deref()) {
         return;
     }
-    // How the call ended, for OneUptime Health > Delivery: once, by the callback that wrote it
+    // Atomic CAS on CallLog.status so concurrent or duplicate provider callbacks count the
+    // outcome and update server sending health at most once (`A4-T3-12`).
+    let moved = store
+        .move_call_log_status(
+            &log.id,
+            log.status.as_deref(),
+            next_status,
+            status_message,
+            error_code,
+        )
+        .await
+        .unwrap_or(false);
+    if !moved {
+        return;
+    }
+    // How the call ended, for OneUptime Health > Delivery: once, by the callback that moved it
     // (`recordCallEnd`).
     crate::delivery_reports::count_call_report(
         next_status,
@@ -327,9 +348,6 @@ async fn apply_call_callback_update(
             written_at: log.created_at,
         },
     );
-    let _ = store
-        .update_call_log_status(&log.id, next_status, status_message, error_code)
-        .await;
     if let (Some(tid), Some((tl_status, tl_default_msg))) = (
         log.user_on_call_log_timeline_id.as_deref(),
         timeline_outcome_for_call_status(next_status),
@@ -341,24 +359,27 @@ async fn apply_call_callback_update(
             .record_on_call_timeline_provider_report(tid, tl_status, msg)
             .await;
     }
-    if next_status == "Success" {
-        let _ = store
-            .record_server_sending_health(&ServerSendingOutcome::success(
-                ServerSendingChannel::Call,
-            ))
-            .await;
-    } else if next_status == "Error" {
-        let msg = status_message
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Call failed");
-        let _ = store
-            .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                ServerSendingChannel::Call,
-                "",
-                msg,
-                error_code.map(str::to_owned),
-            ))
-            .await;
+    // Only the server's own sending account updates server sending health (`ServerDeliveryReports.ts`).
+    if config == DeliveryConfig::Server {
+        if next_status == "Success" {
+            let _ = store
+                .record_server_sending_health(&ServerSendingOutcome::success(
+                    ServerSendingChannel::Call,
+                ))
+                .await;
+        } else if next_status == "Error" {
+            let msg = status_message
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Call failed");
+            let _ = store
+                .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                    ServerSendingChannel::Call,
+                    "",
+                    msg,
+                    error_code.map(str::to_owned),
+                ))
+                .await;
+        }
     }
 }
 
@@ -960,9 +981,21 @@ pub async fn handle_plivo_answer_webhook(
 
     let xml = match store.find_call_log_call_data(&log.id).await {
         Ok(Some(call_data)) => {
-            if let Some(msg) = extract_spoken_message(&call_data) {
-                let voice = call_data.get("voice").and_then(Value::as_str);
-                let lang = call_data.get("language").and_then(Value::as_str);
+            let voice = call_data.get("voice").and_then(Value::as_str);
+            let lang = call_data.get("language").and_then(Value::as_str);
+            let steps: Vec<crate::voice_sms::TwimlStep> = call_data
+                .get("steps")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let fallback_msg = extract_spoken_message(&call_data);
+            if !steps.is_empty() {
+                crate::voice_sms::build_plivo_voice_xml_with_steps(
+                    &steps,
+                    fallback_msg.as_deref(),
+                    voice,
+                    lang,
+                )
+            } else if let Some(msg) = fallback_msg {
                 build_plivo_voice_xml(&msg, voice, lang)
             } else {
                 FALLBACK_PLIVO_XML.to_owned()
@@ -1321,8 +1354,10 @@ pub async fn handle_sinch_voice_callback(
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     }
 
-    // ACE / ICE: return SVAML instruction speaking the alert message and hanging up.
+    // ACE / ICE: return SVAML `runMenu` DTMF instruction when the call carries a Gather step,
+    // otherwise speak the alert message and hang up (`A4-T3-16`).
     let mut spoken = "OneUptime alert notification.".to_owned();
+    let mut dtmf_svaml: Option<Value> = None;
     if let Some(store) = &state.data_store {
         if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
             if !may_report_on(&signed_by, log.project_id.as_deref()) {
@@ -1332,8 +1367,37 @@ pub async fn handle_sinch_voice_callback(
                 if let Some(msg) = extract_spoken_message(&call_data) {
                     spoken = msg;
                 }
+                let lang = call_data.get("language").and_then(Value::as_str);
+                if let Some(steps) = call_data.get("steps").and_then(|v| {
+                    serde_json::from_value::<Vec<crate::voice_sms::TwimlStep>>(v.clone()).ok()
+                }) {
+                    if let Some(gather) = steps.iter().find_map(|s| match s {
+                        crate::voice_sms::TwimlStep::Gather {
+                            action_url,
+                            num_digits,
+                            timeout_seconds,
+                            intro_message,
+                            no_input_message,
+                        } if *num_digits > 0 => Some(crate::voice_sms::AlternativeCallGather {
+                            num_digits: *num_digits,
+                            timeout_seconds: *timeout_seconds,
+                            action_url: (!action_url.trim().is_empty()).then(|| action_url.clone()),
+                            intro_message: (!intro_message.trim().is_empty())
+                                .then(|| intro_message.clone()),
+                            no_input_message: no_input_message.clone(),
+                        }),
+                        _ => None,
+                    }) {
+                        dtmf_svaml = Some(crate::voice_sms::build_sinch_ace_dtmf_svaml(
+                            &spoken, lang, &gather,
+                        ));
+                    }
+                }
             }
         }
+    }
+    if let Some(svaml) = dtmf_svaml {
+        return (StatusCode::OK, Json(svaml)).into_response();
     }
     (
         StatusCode::OK,
@@ -1509,4 +1573,327 @@ fn extract_spoken_message(call_data: &Value) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[cfg(test)]
+mod a4_t3_12_tests {
+    use super::*;
+    use crate::router::stores::{
+        AttachPolicyPhoneNumber, CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog,
+        NotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord, PreviewIncidentRecord,
+        PreviewStatusPagesResult, ProjectCallSmsConfigRecord, SmsLogCallbackRecord,
+        UserContactRecord, UserPushDeviceRecord,
+    };
+    use async_trait::async_trait;
+    use ou_db_pg::DbError;
+    use parking_lot::Mutex;
+    use uuid::Uuid;
+
+    #[derive(Debug)]
+    struct CallbackTestStore {
+        sms_status: Mutex<Option<String>>,
+        call_status: Mutex<Option<String>>,
+        server_health_calls: Mutex<Vec<ServerSendingOutcome>>,
+        timeline_reports: Mutex<Vec<(String, String)>>,
+    }
+
+    impl CallbackTestStore {
+        fn new(sms: &str, call: &str) -> Self {
+            Self {
+                sms_status: Mutex::new(Some(sms.to_owned())),
+                call_status: Mutex::new(Some(call.to_owned())),
+                server_health_calls: Mutex::new(Vec::new()),
+                timeline_reports: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl NotificationDataStore for CallbackTestStore {
+        async fn find_call_sms_config(
+            &self,
+            _: &str,
+        ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
+            Ok(Uuid::new_v4().to_string())
+        }
+        async fn find_sms_log_for_callback(
+            &self,
+            _: &str,
+        ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+            Ok(None)
+        }
+        async fn update_sms_log_status(
+            &self,
+            _: &str,
+            status: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<(), DbError> {
+            *self.sms_status.lock() = Some(status.to_owned());
+            Ok(())
+        }
+        async fn move_sms_log_status(
+            &self,
+            _: &str,
+            from: Option<&str>,
+            status: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<bool, DbError> {
+            let mut guard = self.sms_status.lock();
+            if guard.as_deref() == from {
+                *guard = Some(status.to_owned());
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        async fn create_call_log(&self, _: &NewCallLog) -> Result<String, DbError> {
+            Ok(Uuid::new_v4().to_string())
+        }
+        async fn find_call_log_for_callback(
+            &self,
+            _: &str,
+        ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+            Ok(None)
+        }
+        async fn update_call_log_status(
+            &self,
+            _: &str,
+            status: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<(), DbError> {
+            *self.call_status.lock() = Some(status.to_owned());
+            Ok(())
+        }
+        async fn move_call_log_status(
+            &self,
+            _: &str,
+            from: Option<&str>,
+            status: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<bool, DbError> {
+            let mut guard = self.call_status.lock();
+            if guard.as_deref() == from {
+                *guard = Some(status.to_owned());
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+        async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
+            Ok(Uuid::new_v4().to_string())
+        }
+        async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
+            Ok(None)
+        }
+        async fn list_user_push_devices(
+            &self,
+            _: &str,
+        ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn find_incoming_call_policy(
+            &self,
+            _: &str,
+        ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
+            Ok(None)
+        }
+        async fn is_phone_number_attached(&self, _: &str) -> Result<bool, DbError> {
+            Ok(false)
+        }
+        async fn attach_policy_phone_number(
+            &self,
+            _: &AttachPolicyPhoneNumber<'_>,
+        ) -> Result<String, DbError> {
+            Ok(Uuid::new_v4().to_string())
+        }
+        async fn list_policy_phone_numbers(
+            &self,
+            _: &str,
+        ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
+            Ok(Vec::new())
+        }
+        async fn delete_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn clear_legacy_policy_phone_number(&self, _: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+        async fn list_preview_status_pages(
+            &self,
+            _: &str,
+            _: &[String],
+            _: &[String],
+            _: &str,
+            _: &ou_db_pg::InteractionProps,
+        ) -> Result<PreviewStatusPagesResult, DbError> {
+            Ok(PreviewStatusPagesResult::default())
+        }
+        async fn find_preview_incident(
+            &self,
+            _: &str,
+            _: &str,
+            _: &ou_db_pg::InteractionProps,
+        ) -> Result<Option<PreviewIncidentRecord>, DbError> {
+            Ok(None)
+        }
+        async fn record_on_call_timeline_provider_report(
+            &self,
+            timeline_id: &str,
+            status: &str,
+            _: &str,
+        ) -> Result<bool, DbError> {
+            self.timeline_reports
+                .lock()
+                .push((timeline_id.to_owned(), status.to_owned()));
+            Ok(true)
+        }
+        async fn record_server_sending_health(
+            &self,
+            outcome: &ServerSendingOutcome,
+        ) -> Result<(), DbError> {
+            self.server_health_calls.lock().push(outcome.clone());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a4_t3_12_sms_and_call_callbacks_scope_server_health_and_dedupe_atomically() {
+        // 1. Project-configured SMS callback must NOT record server sending health.
+        let project_store = CallbackTestStore::new("Sent", "Calling");
+        let sms_log = SmsLogCallbackRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Some(Uuid::new_v4().to_string()),
+            status: Some("Sent".to_owned()),
+            status_callback_token: Some("tok".to_owned()),
+            user_on_call_log_timeline_id: Some(Uuid::new_v4().to_string()),
+            created_at: Some(Utc::now()),
+        };
+        apply_sms_callback_update(
+            &project_store,
+            &sms_log,
+            "Failed",
+            Some("carrier rejected"),
+            Some("30034"),
+            DeliveryConfig::Project,
+            DeliveryProvider::Plivo,
+        )
+        .await;
+        assert_eq!(project_store.sms_status.lock().as_deref(), Some("Failed"));
+        assert!(
+            project_store.server_health_calls.lock().is_empty(),
+            "project SMS callback must never write server sending health"
+        );
+        assert_eq!(project_store.timeline_reports.lock().len(), 1);
+
+        // 2. Server-configured SMS callback records server health ONCE; duplicate CAS fails.
+        let server_store = CallbackTestStore::new("Sent", "Calling");
+        apply_sms_callback_update(
+            &server_store,
+            &sms_log,
+            "Delivered",
+            None,
+            None,
+            DeliveryConfig::Server,
+            DeliveryProvider::Plivo,
+        )
+        .await;
+        // Duplicate delivery with stale snapshot `sms_log.status = Some("Sent")` must be a no-op!
+        apply_sms_callback_update(
+            &server_store,
+            &sms_log,
+            "Delivered",
+            None,
+            None,
+            DeliveryConfig::Server,
+            DeliveryProvider::Plivo,
+        )
+        .await;
+        assert_eq!(server_store.server_health_calls.lock().len(), 1);
+
+        // 3. Project call callback must NOT record server sending health.
+        let call_log = CallLogCallbackRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Some(Uuid::new_v4().to_string()),
+            status: Some("Calling".to_owned()),
+            status_callback_token: Some("tok".to_owned()),
+            user_on_call_log_timeline_id: Some(Uuid::new_v4().to_string()),
+            created_at: Some(Utc::now()),
+        };
+        apply_call_callback_update(
+            &project_store,
+            &call_log,
+            "Error",
+            Some("no answer"),
+            Some("480"),
+            DeliveryConfig::Project,
+            DeliveryProvider::Telnyx,
+        )
+        .await;
+        assert_eq!(project_store.call_status.lock().as_deref(), Some("Error"));
+        assert!(
+            project_store.server_health_calls.lock().is_empty(),
+            "project call callback must never write server sending health"
+        );
+
+        // 4. Server call callback transitions atomically and only records health & timeline ONCE.
+        let server_call_store = CallbackTestStore::new("Sent", "Calling");
+        apply_call_callback_update(
+            &server_call_store,
+            &call_log,
+            "Success",
+            None,
+            None,
+            DeliveryConfig::Server,
+            DeliveryProvider::Telnyx,
+        )
+        .await;
+        // Concurrent duplicate callback reading the same pre-outcome snapshot must NOT double-count.
+        apply_call_callback_update(
+            &server_call_store,
+            &call_log,
+            "Success",
+            None,
+            None,
+            DeliveryConfig::Server,
+            DeliveryProvider::Telnyx,
+        )
+        .await;
+        assert_eq!(server_call_store.server_health_calls.lock().len(), 1);
+        assert_eq!(server_call_store.timeline_reports.lock().len(), 0);
+
+        // 5. Server failed call callback records both server health & timeline report ONCE.
+        let server_call_err_store = CallbackTestStore::new("Sent", "Calling");
+        apply_call_callback_update(
+            &server_call_err_store,
+            &call_log,
+            "Error",
+            Some("network error"),
+            Some("503"),
+            DeliveryConfig::Server,
+            DeliveryProvider::Telnyx,
+        )
+        .await;
+        apply_call_callback_update(
+            &server_call_err_store,
+            &call_log,
+            "Error",
+            Some("network error"),
+            Some("503"),
+            DeliveryConfig::Server,
+            DeliveryProvider::Telnyx,
+        )
+        .await;
+        assert_eq!(server_call_err_store.server_health_calls.lock().len(), 1);
+        assert_eq!(server_call_err_store.timeline_reports.lock().len(), 1);
+    }
 }

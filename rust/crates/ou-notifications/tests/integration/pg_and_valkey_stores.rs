@@ -11,8 +11,9 @@ use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::ValkeyCacheBackend;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
-use ou_http_kit::sign_oneuptime_webhook;
+use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{WhatsAppClient, WhatsAppDeliveryStatus};
 use ou_notifications::router::{
     notification_router, AuthResolverSessions, NotificationRouterState, RequestSession,
@@ -97,6 +98,7 @@ async fn pg_whatsapp_status_store_tracks_monotonic_transitions_and_queued_sends(
             to_number: Some("+15550001111"),
             from_number: Some("+15550009999"),
             message_text: Some("Alert"),
+            ..WhatsAppSentRecord::minimal("wamid.pg.1", WhatsAppDeliveryStatus::Sent)
         })
         .await?;
     assert!(!store.has_send_on_its_way().await?);
@@ -491,6 +493,288 @@ async fn shared_valkey_rate_limit_store_coordinates_slack_replay_guard_across_re
         "Valkey cross-replica replay must return empty 200 OK, got: {:?}",
         reply_b.body
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t3_13_and_14_webhook_and_whatsapp_send_logs_certificates_redaction_cost_and_timeline(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let policy_id = Uuid::new_v4();
+    let exec_log_id = Uuid::new_v4();
+    let user_on_call_log_id = Uuid::new_v4();
+    let timeline_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               _id, name, slug, "isFeatureFlagMonitorGroupsEnabled", "isBlocked",
+               "smsOrCallCurrentBalanceInUSDCents", "enableSmsNotifications",
+               "enableCallNotifications", "enableWhatsAppNotifications", version
+           ) VALUES ($1, 'A4 Webhook/WA', $2, FALSE, FALSE, 5000, TRUE, TRUE, TRUE, 1)"#,
+    )
+    .bind(project_id)
+    .bind(format!("a4-wh-wa-{project_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, email, name, slug, version) VALUES ($1, $2, 'Alice', $3, 1)"#,
+    )
+    .bind(user_id)
+    .bind(format!("alice-{user_id}@example.test"))
+    .bind(format!("alice-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" (_id, "projectId", name, slug, version)
+           VALUES ($1, $2, 'Primary', $3, 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(format!("primary-{policy_id}"))
+    .execute(&pool)
+    .await?;
+    let exec_tl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+               _id, "projectId", "onCallDutyPolicyId", status, "statusMessage",
+               "userNotificationEventType", version
+           ) VALUES ($1, $2, $3, 'Executing', 'running', 'IncidentCreated', 1)"#,
+    )
+    .bind(exec_log_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" (
+               _id, "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
+               status, "statusMessage", "userNotificationEventType", version
+           ) VALUES ($1, $2, $3, $4, 'Executing', 'running', 'IncidentCreated', 1)"#,
+    )
+    .bind(exec_tl_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLog" (
+               _id, "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
+               "onCallDutyPolicyExecutionLogTimelineId",
+               "userId", status, "statusMessage", "userNotificationEventType", version
+           ) VALUES ($1, $2, $3, $4, $5, $6, 'Executing', 'running', 'IncidentCreated', 1)"#,
+    )
+    .bind(user_on_call_log_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .bind(exec_tl_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLogTimeline" (
+               _id, "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
+               "onCallDutyPolicyExecutionLogTimelineId",
+               "userNotificationLogId", "userId", status, "statusMessage",
+               "userNotificationEventType", "isAcknowledged", version
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'Sending', 'dispatching', 'IncidentCreated', FALSE, 1)"#,
+    )
+    .bind(timeline_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .bind(exec_log_id)
+    .bind(exec_tl_id)
+    .bind(user_on_call_log_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let inc_state_id = Uuid::new_v4();
+    let inc_sev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" (_id, "projectId", name, slug, color, "order", "isCreatedState", version)
+           VALUES ($1, $2, 'Investigating', $3, '#f59e0b', 1, TRUE, 1)"#,
+    )
+    .bind(inc_state_id)
+    .bind(project_id)
+    .bind(format!("inv-{inc_state_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" (_id, "projectId", name, slug, color, "order", version)
+           VALUES ($1, $2, 'Sev1', $3, '#ef4444', 1, 1)"#,
+    )
+    .bind(inc_sev_id)
+    .bind(project_id)
+    .bind(format!("sev-{inc_sev_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" (
+               _id, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", version
+           ) VALUES ($1, $2, 'API Down', $3, $4, $5, 1)"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .bind(format!("inc-{}", incident_id.simple()))
+    .bind(inc_state_id)
+    .bind(inc_sev_id)
+    .execute(&pool)
+    .await?;
+
+    let fake =
+        FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.a4t314"}]}"#).await?;
+    let fake_addr = fake.base_url.clone();
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let ssrf = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+
+    let state = NotificationRouterState {
+        webhook_ssrf_policy: ssrf,
+        webhook_retry_delays: [std::time::Duration::from_millis(1); 2],
+        whatsapp_client: Some(Arc::new(WhatsAppClient::new(fake_addr.clone()))),
+        whatsapp_access_token: Some("wa-tok".to_owned()),
+        whatsapp_phone_number_id: Some("100200300".to_owned()),
+        whatsapp_statuses: Arc::new(ou_notifications::PgWhatsAppStatusStore::new(pool.clone())),
+        project_sends: Some(Arc::new(
+            ou_notifications::project_messaging::ProjectSendChecks::new(
+                pool.clone(),
+                Arc::new(ou_notifications::email_store::PgEmailStore::new(
+                    Arc::clone(&service),
+                )),
+                true,
+                ou_notifications::project_messaging::MessagingCostConfig {
+                    whatsapp_default_cents: 12,
+                    ..Default::default()
+                },
+            ),
+        )),
+        ..NotificationRouterState::default()
+    }
+    .with_pg_stores(pool.clone(), service, None);
+    let app = keyed_router(Arc::new(state));
+
+    // 1. A4-T3-13: invalid CA PEM is rejected AND writes masked WebhookLog!
+    let bad_cert_resp = post_json(
+        &app,
+        "/webhook/send",
+        &json!({
+            "url": format!("{fake_addr}/hooks/secret-token-123"),
+            "eventType": "incident.created",
+            "payload": { "hello": "world" },
+            "projectId": project_id,
+            "incidentId": incident_id,
+            "certificates": { "caCertificate": "not-a-pem" }
+        }),
+    )
+    .await?;
+    assert_eq!(bad_cert_resp.status, StatusCode::BAD_REQUEST);
+
+    // 2. A4-T3-13: valid webhook send writes masked WebhookLog + updates UserOnCallLogTimeline!
+    let ok_resp = post_json(
+        &app,
+        "/webhook/send",
+        &json!({
+            "url": format!("{fake_addr}/hooks/secret-token-123"),
+            "eventType": "incident.created",
+            "payload": { "incident": "API Down" },
+            "projectId": project_id,
+            "incidentId": incident_id,
+            "onCallPolicyId": policy_id,
+            "userOnCallLogTimelineId": timeline_id,
+            "certificates": { "allowSelfSignedCertificates": true }
+        }),
+    )
+    .await?;
+    assert_eq!(ok_resp.status, StatusCode::OK);
+
+    let wh_rows: Vec<(String, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "webhookUrl", status, "incidentId", "onCallDutyPolicyId"
+           FROM "WebhookLog"
+           WHERE "projectId" = $1
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(wh_rows.len(), 2);
+    assert!(!wh_rows[0].0.contains("secret-token-123"));
+    assert_eq!(wh_rows[0].1, "Error");
+    assert!(!wh_rows[1].0.contains("secret-token-123"));
+    assert_eq!(wh_rows[1].1, "Success");
+    assert_eq!(wh_rows[1].2, Some(incident_id));
+    assert_eq!(wh_rows[1].3, Some(policy_id));
+
+    let tl_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLogTimeline" WHERE _id = $1"#)
+            .bind(timeline_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(tl_status, "Sent");
+
+    // 3. A4-T3-14: WhatsApp send with isSensitive=true redacts messageText, persists actual cost,
+    //    and records correlation IDs on WhatsAppLog!
+    let wa_resp = post_json(
+        &app,
+        "/whatsapp/send",
+        &json!({
+            "to": "+15551234567",
+            "templateName": "oneuptime_otp",
+            "templateText": "Your secret OTP code is 998877",
+            "isSensitive": true,
+            "projectId": project_id,
+            "incidentId": incident_id,
+            "userId": user_id,
+            "onCallPolicyId": policy_id,
+            "userOnCallLogTimelineId": timeline_id
+        }),
+    )
+    .await?;
+    assert_eq!(wa_resp.status, StatusCode::OK);
+
+    type WhatsAppLogCheckRow = (
+        Option<String>,
+        i32,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+    );
+    let (msg_text, cost_cents, wa_inc, wa_user, wa_pol, wa_tl): WhatsAppLogCheckRow =
+        sqlx::query_as(
+            r#"SELECT "messageText", "whatsAppCostInUSDCents", "incidentId", "userId",
+                  "onCallDutyPolicyId", "userOnCallLogTimelineId"
+           FROM "WhatsAppLog"
+           WHERE "projectId" = $1
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        msg_text.as_deref(),
+        Some("This message is sensitive and is not logged.")
+    );
+    assert_eq!(
+        cost_cents, 12,
+        "expected billed WhatsApp cost 12 cents, got {cost_cents}"
+    );
+    assert_eq!(wa_inc, Some(incident_id));
+    assert_eq!(wa_user, Some(user_id));
+    assert_eq!(wa_pol, Some(policy_id));
+    assert_eq!(wa_tl, Some(timeline_id));
 
     Ok(())
 }

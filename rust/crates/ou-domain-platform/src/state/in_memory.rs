@@ -335,5 +335,7 @@ pub(super) fn in_memory_follow_up_detail(
         record: rec.clone(),
         followers,
         created_at,
+        title: None,
+        status_page_id: None,
     }
 }

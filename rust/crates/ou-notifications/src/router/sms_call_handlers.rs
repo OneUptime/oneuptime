@@ -3,13 +3,16 @@
 use super::*;
 use crate::project_messaging::{PaidMessagingChannel, SendHeld};
 use crate::voice_sms::{
-    build_twiml_for_call, AlternativeProviderConfig, TelephonyProviderKind, TwilioClient, TwimlStep,
+    build_call_and_sms_gateway_payload, build_twiml_for_call, AlternativeProviderConfig,
+    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, ProviderDispatchResult,
+    TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use chrono::Utc;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
@@ -208,6 +211,14 @@ async fn sms_held(
         if let Err(error) = store.create_sms_log(&log).await {
             tracing::error!("Could not log an SMS its project held back ({reason}): {error}");
         }
+        if let Some(tid) = body_wire_str(
+            body,
+            &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+        ) {
+            let _ = store
+                .record_on_call_timeline_send_result(&tid, false, reason)
+                .await;
+        }
     }
     // Only a real yes: an SMS not sent then answers with an error (`failIfNotSent`).
     let fail_words = (body.get("failIfNotSent").and_then(Value::as_bool) == Some(true))
@@ -230,15 +241,30 @@ async fn dispatch_alternative_sms(
     state: &NotificationRouterState,
     input: SmsSendInput<'_>,
     mut alt: AlternativeProviderConfig,
+    on_project_account: bool,
 ) -> Response {
-    // A config the body names, or the project's own: the project's account, never paid
-    // from its balance.
-    let mut delivery = route_delivery(DeliveryChannel::Sms, input.body, DeliveryConfig::Project)
-        .via(alt.kind.delivery_provider());
+    let mut delivery = route_delivery(
+        DeliveryChannel::Sms,
+        input.body,
+        account_of(on_project_account),
+    )
+    .via(alt.kind.delivery_provider());
     let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
     let from_number = (!alt.from.is_empty()).then(|| alt.from.clone());
-    if let Some(held) =
-        send_checks::held_for_project(state, input.body, PaidMessagingChannel::Sms, 0, false).await
+    let should_charge = send_checks::is_billed(state, on_project_account);
+    let cost_cents = if should_charge {
+        send_checks::costs(state).sms_cost_cents(input.to, input.message)
+    } else {
+        0
+    };
+    if let Some(held) = send_checks::held_for_project(
+        state,
+        input.body,
+        PaidMessagingChannel::Sms,
+        cost_cents,
+        should_charge,
+    )
+    .await
     {
         return sms_held(
             state,
@@ -254,6 +280,10 @@ async fn dispatch_alternative_sms(
         .await;
     }
     let mut created_log_id: Option<String> = None;
+    let timeline_id = body_wire_str(
+        input.body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    );
     if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
         let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let log = sms_log_of(
@@ -268,7 +298,6 @@ async fn dispatch_alternative_sms(
         );
         if let Ok(log_id) = store.create_sms_log(&log).await {
             if alt.status_callback_url.is_none() {
-                // It reports how the message ended on the project's account.
                 alt.status_callback_url = input.explicit_callback.clone().or_else(|| {
                     alt_callbacks::alt_provider_status_callback_url(
                         &state.twilio_public_base_url,
@@ -277,8 +306,13 @@ async fn dispatch_alternative_sms(
                         &cb_token,
                         false,
                     )
-                    .map(|url| crate::delivery_reports::with_provider_config(&url, true))
+                    .map(|url| {
+                        crate::delivery_reports::with_provider_config(&url, on_project_account)
+                    })
                 });
+            }
+            if alt.kind == TelephonyProviderKind::Gateway {
+                alt.call_id = Some(log_id.clone());
             }
             created_log_id = Some(log_id);
         }
@@ -286,14 +320,63 @@ async fn dispatch_alternative_sms(
         alt.status_callback_url = input.explicit_callback;
     }
 
-    // A config the body names, or the project's own: the project's account.
-    match state
-        .alternative_dispatcher
-        .dispatch_on(&alt, input.to, input.message, false, true)
-        .await
-    {
+    let dispatch_res = if !on_project_account && alt.kind == TelephonyProviderKind::Gateway {
+        let gw_client = state
+            .gateway_client
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| CallAndSmsGatewayClient::new(&alt.base_url, &alt.api_key));
+        let payload_id = created_log_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let is_sensitive = input
+            .body
+            .get("isSensitive")
+            .or_else(|| input.body.get("is_sensitive"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+            event: CallAndSmsGatewayEvent::Sms,
+            id: payload_id.clone(),
+            sent_at: Utc::now(),
+            to: Some(input.to.to_owned()),
+            message: input.message.to_owned(),
+            is_sensitive,
+            project: None,
+            actions: None,
+            in_language: None,
+            status_callback_url: alt.status_callback_url.clone(),
+        });
+        let outcome = gw_client.send(CallAndSmsGatewayEvent::Sms, &payload).await;
+        if outcome.delivered {
+            Ok(ProviderDispatchResult {
+                provider: TelephonyProviderKind::Gateway,
+                external_id: Some(payload_id),
+                status_code: outcome.status_code.unwrap_or(200),
+            })
+        } else if let Some(status_code) = outcome.status_code {
+            Err(TelephonyError::Provider {
+                provider: "Gateway".to_owned(),
+                status_code,
+                message: outcome.message,
+            })
+        } else {
+            Err(TelephonyError::Transport(outcome.message))
+        }
+    } else {
+        state
+            .alternative_dispatcher
+            .dispatch_on(&alt, input.to, input.message, false, on_project_account)
+            .await
+    };
+
+    match dispatch_res {
         Ok(res) => {
             delivery.end_as_sent(true);
+            let sent_msg = match res.external_id.as_deref() {
+                Some(ext) if !ext.is_empty() => format!("SMS sent successfully. Message ID: {ext}"),
+                _ => "SMS sent successfully.".to_owned(),
+            };
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 if let Some(ext_id) = res.external_id.as_deref() {
                     if let Err(err) = store.set_sms_log_provider_message_id(log_id, ext_id).await {
@@ -305,8 +388,10 @@ async fn dispatch_alternative_sms(
                         );
                     }
                 }
+                // Atomic CAS while status is still Sending so a fast delivery callback is never
+                // overwritten (`SmsService.ts:1032-1080`, `A4-T3-15`).
                 if let Err(err) = store
-                    .update_sms_log_status(log_id, "Sent", None, None)
+                    .move_sms_log_status(log_id, Some("Sending"), "Sent", Some(&sent_msg), None)
                     .await
                 {
                     tracing::warn!(
@@ -315,16 +400,32 @@ async fn dispatch_alternative_sms(
                         "Failed to update alternative provider SmsLog status to Sent"
                     );
                 }
+                if should_charge && cost_cents > 0 {
+                    if let Err(err) = store.set_sms_log_cost(log_id, cost_cents).await {
+                        tracing::warn!(
+                            error = %err,
+                            sms_log_id = log_id,
+                            cost_cents,
+                            "Failed to persist alternative provider SmsLog cost"
+                        );
+                    }
+                }
             }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, true, &sent_msg)
+                    .await;
+            }
+            send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
             delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
             delivery.end_as_sent(false);
+            let err_msg = e.to_string();
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
-                let err_msg = e.to_string();
                 if let Err(err) = store
-                    .update_sms_log_status(log_id, "Error", Some(&err_msg), None)
+                    .move_sms_log_status(log_id, Some("Sending"), "Error", Some(&err_msg), None)
                     .await
                 {
                     tracing::warn!(
@@ -333,6 +434,11 @@ async fn dispatch_alternative_sms(
                         "Failed to record alternative provider SmsLog Error status"
                     );
                 }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
             }
             provider_failure(input.headers, &e)
         }
@@ -439,12 +545,21 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
         }
     }
 
+    let timeline_id = body_wire_str(
+        input.body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    );
     match twilio
         .send_sms(input.to, input.message, effective_callback_url.as_deref())
         .await
     {
         Ok(sid) => {
             delivery.end_as_sent(true);
+            let sent_msg = if !sid.trim().is_empty() {
+                format!("SMS sent successfully. Message SID: {sid}")
+            } else {
+                "SMS sent successfully.".to_owned()
+            };
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 if !sid.trim().is_empty() {
                     if let Err(err) = store.set_sms_log_provider_message_id(log_id, &sid).await {
@@ -456,8 +571,9 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
                         );
                     }
                 }
+                // Atomic CAS while status is still Sending (`SmsService.ts:1032-1080`, `A4-T3-15`).
                 if let Err(err) = store
-                    .update_sms_log_status(log_id, "Sent", None, None)
+                    .move_sms_log_status(log_id, Some("Sending"), "Sent", None, None)
                     .await
                 {
                     tracing::warn!(
@@ -477,6 +593,11 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
                     }
                 }
             }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, true, &sent_msg)
+                    .await;
+            }
             // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
             send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
             (StatusCode::OK, Json(json!({}))).into_response()
@@ -484,10 +605,10 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
         Err(e) => {
             delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
             delivery.end_as_sent(false);
+            let err_msg = e.to_string();
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
-                let err_msg = e.to_string();
                 if let Err(err) = store
-                    .update_sms_log_status(log_id, "Error", Some(&err_msg), None)
+                    .move_sms_log_status(log_id, Some("Sending"), "Error", Some(&err_msg), None)
                     .await
                 {
                     tracing::warn!(
@@ -496,6 +617,11 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
                         "Failed to record Twilio SmsLog Error status"
                     );
                 }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
             }
             provider_failure(input.headers, &e)
         }
@@ -565,9 +691,10 @@ pub(super) async fn handle_sms_send(
     };
 
     // Check for an alternative (non-Twilio) telephony provider via `customProviderConfig`
-    // or a project `ProjectCallSMSConfig` row (`#14109`).
-    let mut alt_cfg: Option<AlternativeProviderConfig> =
-        alt_callbacks::parse_custom_provider_config(&body, false);
+    // or a project `ProjectCallSMSConfig` row (`#14109`), else fall back to server-level
+    // alternative provider / Call & SMS Gateway (`SmsService.ts:411-445`, `A4-T3-15`).
+    let mut alt_cfg: Option<(AlternativeProviderConfig, bool)> =
+        alt_callbacks::parse_custom_provider_config(&body, false).map(|cfg| (cfg, true));
     if alt_cfg.is_none() {
         if let (Some(store), Some(cfg_id)) = (
             &state.data_store,
@@ -577,7 +704,29 @@ pub(super) async fn handle_sms_send(
             ),
         ) {
             if let Ok(Some(row)) = store.find_call_sms_config(&cfg_id).await {
-                alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, false);
+                alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, false)
+                    .map(|cfg| (cfg, true));
+            }
+        }
+    }
+    let has_project_twilio =
+        twilio_from_custom_config(&body, state.twilio_api_base_url_override.clone()).is_some();
+    if alt_cfg.is_none() && !has_project_twilio {
+        if let Some(store) = &state.data_store {
+            if let Ok(server_cfg) = store.load_server_telephony_config().await {
+                if let Some(server_alt) = server_cfg.sms_alt_provider {
+                    alt_cfg = Some((server_alt, false));
+                } else if let Some(server_gw) = server_cfg.gateway {
+                    alt_cfg = Some((
+                        AlternativeProviderConfig {
+                            kind: TelephonyProviderKind::Gateway,
+                            base_url: server_gw.url,
+                            api_key: server_gw.secret,
+                            ..AlternativeProviderConfig::default()
+                        },
+                        false,
+                    ));
+                }
             }
         }
     }
@@ -593,8 +742,8 @@ pub(super) async fn handle_sms_send(
         project_id: project_id.as_deref(),
     };
 
-    if let Some(alt) = alt_cfg {
-        dispatch_alternative_sms(&state, input, alt).await
+    if let Some((alt, on_project_account)) = alt_cfg {
+        dispatch_alternative_sms(&state, input, alt, on_project_account).await
     } else {
         dispatch_twilio_sms(&state, input).await
     }
@@ -776,8 +925,19 @@ async fn call_held(
         if let Err(error) = store.create_call_log(&log).await {
             tracing::error!("Could not log a call its project held back ({reason}): {error}");
         }
+        if let Some(tid) = body_wire_str(
+            body,
+            &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+        ) {
+            let _ = store
+                .record_on_call_timeline_send_result(&tid, false, reason)
+                .await;
+        }
     }
-    send_checks::held_answer(held, None, delivery, request_id)
+    // Honor `failIfNotSent` matching `CallService.ts:455-470` (`A4-T3-15`).
+    let fail_words = (body.get("failIfNotSent").and_then(Value::as_bool) == Some(true))
+        .then_some(PaidMessagingChannel::Call.not_sent_words());
+    send_checks::held_answer(held, fail_words, delivery, request_id)
 }
 
 /// `POST /call/make-call` (`Notification/API/Call.ts`): accepts Node's camelCase
@@ -807,6 +967,7 @@ async fn dispatch_alternative_call(
     state: &NotificationRouterState,
     input: &CallMakeInput<'_>,
     mut alt: AlternativeProviderConfig,
+    on_project_account: bool,
 ) -> Response {
     let spoken_text: String = input
         .steps
@@ -828,10 +989,31 @@ async fn dispatch_alternative_call(
     if alt.locale.is_none() {
         alt.locale = Some(input.language.to_owned());
     }
-    // A config the body names, or the project's own: the project's account, never paid
-    // from its balance.
-    let mut delivery = route_delivery(DeliveryChannel::Call, input.body, DeliveryConfig::Project)
-        .via(alt.kind.delivery_provider());
+    // Populate structured DTMF gather from call steps for all alternative voice providers (`A4-T3-16`).
+    if alt.dtmf_gather.is_none() {
+        alt.dtmf_gather = input.steps.iter().find_map(|step| match step {
+            TwimlStep::Gather {
+                action_url,
+                num_digits,
+                timeout_seconds,
+                intro_message,
+                no_input_message,
+            } if *num_digits > 0 => Some(crate::voice_sms::AlternativeCallGather {
+                num_digits: *num_digits,
+                timeout_seconds: *timeout_seconds,
+                action_url: (!action_url.trim().is_empty()).then(|| action_url.clone()),
+                intro_message: (!intro_message.trim().is_empty()).then(|| intro_message.clone()),
+                no_input_message: no_input_message.clone(),
+            }),
+            _ => None,
+        });
+    }
+    let mut delivery = route_delivery(
+        DeliveryChannel::Call,
+        input.body,
+        account_of(on_project_account),
+    )
+    .via(alt.kind.delivery_provider());
     let provider_type = alt_callbacks::provider_kind_db_name(alt.kind);
     let from_number = (!alt.from.is_empty()).then(|| alt.from.clone());
     let call_data = if input.is_sensitive {
@@ -844,8 +1026,20 @@ async fn dispatch_alternative_call(
             "language": input.language,
         })
     };
-    if let Some(held) =
-        send_checks::held_for_project(state, input.body, PaidMessagingChannel::Call, 0, false).await
+    let should_charge = send_checks::is_billed(state, on_project_account);
+    let cost_cents = if should_charge {
+        send_checks::costs(state).call_cost_cents(input.to)
+    } else {
+        0
+    };
+    if let Some(held) = send_checks::held_for_project(
+        state,
+        input.body,
+        PaidMessagingChannel::Call,
+        cost_cents,
+        should_charge,
+    )
+    .await
     {
         return call_held(
             state,
@@ -862,6 +1056,10 @@ async fn dispatch_alternative_call(
     }
 
     let mut created_log_id: Option<String> = None;
+    let timeline_id = body_wire_str(
+        input.body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    );
     if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
         let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let log = call_log_of(
@@ -876,7 +1074,6 @@ async fn dispatch_alternative_call(
         );
         if let Ok(log_id) = store.create_call_log(&log).await {
             if alt.status_callback_url.is_none() {
-                // It reports how the call ended on the project's account.
                 alt.status_callback_url = input.explicit_callback.clone().or_else(|| {
                     alt_callbacks::alt_provider_status_callback_url(
                         &state.twilio_public_base_url,
@@ -885,7 +1082,9 @@ async fn dispatch_alternative_call(
                         &cb_token,
                         true,
                     )
-                    .map(|url| crate::delivery_reports::with_provider_config(&url, true))
+                    .map(|url| {
+                        crate::delivery_reports::with_provider_config(&url, on_project_account)
+                    })
                 });
             }
             if alt.kind == TelephonyProviderKind::Plivo && alt.answer_url.is_none() {
@@ -894,7 +1093,13 @@ async fn dispatch_alternative_call(
                     state.twilio_public_base_url.trim_end_matches('/')
                 ));
             }
-            if alt.kind == TelephonyProviderKind::SipVoiceGateway {
+            if matches!(
+                alt.kind,
+                TelephonyProviderKind::SipVoiceGateway
+                    | TelephonyProviderKind::Gateway
+                    | TelephonyProviderKind::Sinch
+                    | TelephonyProviderKind::AzureAcs
+            ) {
                 alt.call_id = Some(log_id.clone());
             }
             created_log_id = Some(log_id);
@@ -903,13 +1108,57 @@ async fn dispatch_alternative_call(
         alt.status_callback_url = input.explicit_callback.clone();
     }
 
-    match state
-        .alternative_dispatcher
-        .dispatch(&alt, input.to, &spoken_text, true)
-        .await
-    {
+    let dispatch_res = if !on_project_account && alt.kind == TelephonyProviderKind::Gateway {
+        let gw_client = state
+            .gateway_client
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| CallAndSmsGatewayClient::new(&alt.base_url, &alt.api_key));
+        let payload_id = created_log_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
+            event: CallAndSmsGatewayEvent::Call,
+            id: payload_id.clone(),
+            sent_at: Utc::now(),
+            to: Some(input.to.to_owned()),
+            message: spoken_text.clone(),
+            is_sensitive: input.is_sensitive,
+            project: None,
+            actions: None,
+            in_language: None,
+            status_callback_url: alt.status_callback_url.clone(),
+        });
+        let outcome = gw_client.send(CallAndSmsGatewayEvent::Call, &payload).await;
+        if outcome.delivered {
+            Ok(ProviderDispatchResult {
+                provider: TelephonyProviderKind::Gateway,
+                external_id: Some(payload_id),
+                status_code: outcome.status_code.unwrap_or(200),
+            })
+        } else if let Some(status_code) = outcome.status_code {
+            Err(TelephonyError::Provider {
+                provider: "Gateway".to_owned(),
+                status_code,
+                message: outcome.message,
+            })
+        } else {
+            Err(TelephonyError::Transport(outcome.message))
+        }
+    } else {
+        state
+            .alternative_dispatcher
+            .dispatch_on(&alt, input.to, &spoken_text, true, on_project_account)
+            .await
+    };
+
+    match dispatch_res {
         Ok(res) => {
             delivery.end_as_sent(true);
+            let sent_msg = match res.external_id.as_deref() {
+                Some(ext) if !ext.is_empty() => format!("Call placed successfully. Call ID: {ext}"),
+                _ => "Call placed successfully.".to_owned(),
+            };
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 if let Some(ext_id) = res.external_id.as_deref() {
                     if let Err(err) = store.set_call_log_provider_call_id(log_id, ext_id).await {
@@ -927,7 +1176,7 @@ async fn dispatch_alternative_call(
                     "Success"
                 };
                 if let Err(err) = store
-                    .update_call_log_status(log_id, next_status, None, None)
+                    .move_call_log_status(log_id, Some("Calling"), next_status, None, None)
                     .await
                 {
                     tracing::warn!(
@@ -937,16 +1186,32 @@ async fn dispatch_alternative_call(
                         "Failed to update alternative provider CallLog status"
                     );
                 }
+                if should_charge && cost_cents > 0 {
+                    if let Err(err) = store.set_call_log_cost(log_id, cost_cents).await {
+                        tracing::warn!(
+                            error = %err,
+                            call_log_id = log_id,
+                            cost_cents,
+                            "Failed to persist alternative provider CallLog cost"
+                        );
+                    }
+                }
             }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, true, &sent_msg)
+                    .await;
+            }
+            send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
             delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
             delivery.end_as_sent(false);
+            let err_msg = e.to_string();
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
-                let err_msg = e.to_string();
                 if let Err(err) = store
-                    .update_call_log_status(log_id, "Error", Some(&err_msg), None)
+                    .move_call_log_status(log_id, Some("Calling"), "Error", Some(&err_msg), None)
                     .await
                 {
                     tracing::warn!(
@@ -955,6 +1220,11 @@ async fn dispatch_alternative_call(
                         "Failed to record alternative provider CallLog Error status"
                     );
                 }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
             }
             provider_failure(input.headers, &e)
         }
@@ -1112,6 +1382,10 @@ async fn dispatch_twilio_call(
         }
     }
 
+    let timeline_id = body_wire_str(
+        input.body,
+        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+    );
     match twilio
         .make_call(
             input.to,
@@ -1125,6 +1399,11 @@ async fn dispatch_twilio_call(
     {
         Ok(sid) => {
             delivery.end_as_sent(true);
+            let sent_msg = if !sid.trim().is_empty() {
+                format!("Call placed successfully. Call SID: {sid}")
+            } else {
+                "Call placed successfully.".to_owned()
+            };
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 if !sid.trim().is_empty() {
                     if let Err(err) = store.set_call_log_provider_call_id(log_id, &sid).await {
@@ -1142,7 +1421,7 @@ async fn dispatch_twilio_call(
                     "Success"
                 };
                 if let Err(err) = store
-                    .update_call_log_status(log_id, next_status, None, None)
+                    .move_call_log_status(log_id, Some("Calling"), next_status, None, None)
                     .await
                 {
                     tracing::warn!(
@@ -1163,6 +1442,11 @@ async fn dispatch_twilio_call(
                     }
                 }
             }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, true, &sent_msg)
+                    .await;
+            }
             // Paid in one statement, from whatever the balance is now (`payForSentMessage`).
             send_checks::charge_for_project(state, input.body, cost_cents, should_charge).await;
             (StatusCode::OK, Json(json!({}))).into_response()
@@ -1170,10 +1454,10 @@ async fn dispatch_twilio_call(
         Err(e) => {
             delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
             delivery.end_as_sent(false);
+            let err_msg = e.to_string();
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
-                let err_msg = e.to_string();
                 if let Err(err) = store
-                    .update_call_log_status(log_id, "Error", Some(&err_msg), None)
+                    .move_call_log_status(log_id, Some("Calling"), "Error", Some(&err_msg), None)
                     .await
                 {
                     tracing::warn!(
@@ -1182,6 +1466,11 @@ async fn dispatch_twilio_call(
                         "Failed to record Twilio CallLog Error status"
                     );
                 }
+            }
+            if let (Some(store), Some(tid)) = (&state.data_store, timeline_id.as_deref()) {
+                let _ = store
+                    .record_on_call_timeline_send_result(tid, false, &err_msg)
+                    .await;
             }
             provider_failure(input.headers, &e)
         }
@@ -1262,9 +1551,10 @@ pub(super) async fn handle_call_make(
         .unwrap_or(false);
 
     // Check for an alternative (non-Twilio) voice provider via `customProviderConfig`
-    // or a project `ProjectCallSMSConfig` row (`#14109`).
-    let mut alt_cfg: Option<AlternativeProviderConfig> =
-        alt_callbacks::parse_custom_provider_config(&body, true);
+    // or a project `ProjectCallSMSConfig` row (`#14109`), else fall back to server-level
+    // alternative provider / Call & SMS Gateway (`CallService.ts:650-670`, `A4-T3-15`).
+    let mut alt_cfg: Option<(AlternativeProviderConfig, bool)> =
+        alt_callbacks::parse_custom_provider_config(&body, true).map(|cfg| (cfg, true));
     if alt_cfg.is_none() {
         if let (Some(store), Some(cfg_id)) = (
             &state.data_store,
@@ -1274,7 +1564,29 @@ pub(super) async fn handle_call_make(
             ),
         ) {
             if let Ok(Some(row)) = store.find_call_sms_config(&cfg_id).await {
-                alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, true);
+                alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, true)
+                    .map(|cfg| (cfg, true));
+            }
+        }
+    }
+    let has_project_twilio =
+        twilio_from_custom_config(&body, state.twilio_api_base_url_override.clone()).is_some();
+    if alt_cfg.is_none() && !has_project_twilio {
+        if let Some(store) = &state.data_store {
+            if let Ok(server_cfg) = store.load_server_telephony_config().await {
+                if let Some(server_alt) = server_cfg.call_alt_provider {
+                    alt_cfg = Some((server_alt, false));
+                } else if let Some(server_gw) = server_cfg.gateway {
+                    alt_cfg = Some((
+                        AlternativeProviderConfig {
+                            kind: TelephonyProviderKind::Gateway,
+                            base_url: server_gw.url,
+                            api_key: server_gw.secret,
+                            ..AlternativeProviderConfig::default()
+                        },
+                        false,
+                    ));
+                }
             }
         }
     }
@@ -1293,8 +1605,8 @@ pub(super) async fn handle_call_make(
         is_sensitive,
     };
 
-    if let Some(alt) = alt_cfg {
-        dispatch_alternative_call(&state, &input, alt).await
+    if let Some((alt, on_project_account)) = alt_cfg {
+        dispatch_alternative_call(&state, &input, alt, on_project_account).await
     } else {
         dispatch_twilio_call(&state, &input).await
     }

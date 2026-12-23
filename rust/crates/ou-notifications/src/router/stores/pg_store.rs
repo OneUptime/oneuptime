@@ -11,7 +11,9 @@ use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
+use crate::notification_records::{
+    record_provider_report, record_send_result_via_service, PROVIDER_REPORT_MOVES_ON_FROM,
+};
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -555,6 +557,99 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    async fn move_call_log_status(
+        &self,
+        call_log_id: &str,
+        from: Option<&str>,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let uuid = parse_uuid(call_log_id)?;
+        let moved = sqlx::query(
+            r#"
+            UPDATE "CallLog"
+            SET "status" = $2,
+                "statusMessage" = COALESCE($3, "statusMessage"),
+                "errorCode" = COALESCE($4, "errorCode"),
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+              AND "status" IS NOT DISTINCT FROM $5
+            "#,
+        )
+        .bind(uuid)
+        .bind(status)
+        .bind(status_message)
+        .bind(error_code)
+        .bind(from)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(moved.rows_affected() == 1)
+    }
+
+    async fn create_webhook_log(&self, record: &NewWebhookLog) -> Result<String, DbError> {
+        let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
+            return Ok(Uuid::new_v4().to_string());
+        };
+        let id = Uuid::new_v4();
+        let now: DateTime<Utc> = Utc::now();
+        let webhook_url = clip_text(&record.webhook_url, 500);
+        let status_message = record.status_message.as_deref().map(|s| clip_text(s, 500));
+        sqlx::query(
+            r#"
+            INSERT INTO "WebhookLog" (
+                "_id", "projectId", "webhookUrl", "requestBody",
+                "responseStatusCode", "responseBody", "statusMessage",
+                "status", "attempts",
+                "incidentId", "userId", "alertId", "monitorId",
+                "scheduledMaintenanceId", "statusPageId", "statusPageAnnouncementId",
+                "teamId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
+                "onCallDutyPolicyScheduleId",
+                "createdAt", "updatedAt", "version"
+            ) VALUES (
+                $1, $2, $3, $4,
+                $5, $6, $7,
+                $8, $9,
+                $10, $11, $12, $13,
+                $14, $15, $16,
+                $17, $18, $19,
+                $20,
+                $21, $21, 1
+            )
+            "#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(webhook_url)
+        .bind(record.request_body.as_deref())
+        .bind(record.response_status_code)
+        .bind(record.response_body.as_deref())
+        .bind(status_message.as_deref())
+        .bind(&record.status)
+        .bind(record.attempts)
+        .bind(parse_opt_uuid(record.incident_id.as_ref()))
+        .bind(parse_opt_uuid(record.user_id.as_ref()))
+        .bind(parse_opt_uuid(record.alert_id.as_ref()))
+        .bind(parse_opt_uuid(record.monitor_id.as_ref()))
+        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
+        .bind(parse_opt_uuid(record.team_id.as_ref()))
+        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_escalation_rule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_schedule_id.as_ref(),
+        ))
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(id.to_string())
     }
 
     async fn create_workspace_log(&self, record: &NewWorkspaceLog) -> Result<String, DbError> {
@@ -1447,6 +1542,18 @@ impl NotificationDataStore for PgNotificationDataStore {
             &PROVIDER_REPORT_MOVES_ON_FROM,
         )
         .await
+    }
+
+    async fn record_on_call_timeline_send_result(
+        &self,
+        timeline_id: &str,
+        is_sent: bool,
+        status_message: &str,
+    ) -> Result<bool, DbError> {
+        let Ok(uuid) = parse_uuid(timeline_id) else {
+            return Ok(false);
+        };
+        record_send_result_via_service(&self.service, uuid, is_sent, status_message).await
     }
 
     async fn is_on_call_timeline_acknowledged(&self, timeline_id: &str) -> Result<bool, DbError> {

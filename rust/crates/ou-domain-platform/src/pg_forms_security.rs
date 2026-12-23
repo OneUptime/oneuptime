@@ -159,8 +159,8 @@ impl PgPlatformStore {
         }
 
         let msg_rows = sqlx::query(
-            r#"SELECT "_id", "author", "createdByUserId", "authorName", "authorEmail",
-                      "message", "files", "createdAt"
+            r#"SELECT "_id", "author", "createdByUserId", "formSubmissionFollowerId",
+                      "authorName", "authorEmail", "message", "files", "createdAt"
                FROM "FormSubmissionMessage"
                WHERE "formSubmissionId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC, "_id" ASC"#,
@@ -175,6 +175,8 @@ impl PgPlatformStore {
             let mid = id_text(mrow, "_id").map_err(failed)?;
             let author: String = mrow.try_get("author").map_err(failed)?;
             let staff_user_id: Option<Uuid> = mrow.try_get("createdByUserId").map_err(failed)?;
+            let follower_id: Option<Uuid> =
+                mrow.try_get("formSubmissionFollowerId").map_err(failed)?;
             let author_name: Option<String> = mrow.try_get("authorName").map_err(failed)?;
             let author_email: Option<String> = mrow.try_get("authorEmail").map_err(failed)?;
             let message: Option<String> = mrow.try_get("message").map_err(failed)?;
@@ -190,6 +192,12 @@ impl PgPlatformStore {
                     .map(|u| Value::String(u.to_string()))
                     .unwrap_or(Value::Null),
             );
+            if let Some(fid) = follower_id {
+                obj.insert(
+                    "formSubmissionFollowerId".to_string(),
+                    Value::String(fid.to_string()),
+                );
+            }
             if let Some(name) = author_name {
                 obj.insert("authorName".to_string(), Value::String(name));
             }
@@ -499,6 +507,10 @@ impl PgPlatformStore {
                 .or_else(|| reply.get("createdByUserId"))
                 .and_then(Value::as_str)
                 .and_then(id_of);
+            let raw_follower_id = reply
+                .get("formSubmissionFollowerId")
+                .and_then(Value::as_str)
+                .and_then(id_of);
             let author_str = reply
                 .get("author")
                 .and_then(Value::as_str)
@@ -519,7 +531,10 @@ impl PgPlatformStore {
                 .get("authorEmail")
                 .and_then(Value::as_str)
                 .map(|s| truncate_chars(s, 100));
-            let message = reply.get("message").and_then(Value::as_str);
+            let message = reply
+                .get("message")
+                .or_else(|| reply.get("text"))
+                .and_then(Value::as_str);
             let files = reply.get("files").filter(|v| !v.is_null());
             let created_at = reply
                 .get("createdAt")
@@ -531,14 +546,18 @@ impl PgPlatformStore {
             sqlx::query(
                 r#"INSERT INTO "FormSubmissionMessage" (
                        "_id", "projectId", "formId", "formSubmissionId",
-                       "author", "createdByUserId", "authorName", "authorEmail",
-                       "message", "files",
+                       "author", "createdByUserId", "formSubmissionFollowerId",
+                       "authorName", "authorEmail", "message", "files",
                        "version", "createdByActorType", "createdAt", "updatedAt"
                    )
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12, now())
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $13, now())
                    ON CONFLICT ("_id") DO UPDATE SET
                        "author" = EXCLUDED."author",
                        "createdByUserId" = EXCLUDED."createdByUserId",
+                       "formSubmissionFollowerId" = COALESCE(
+                           EXCLUDED."formSubmissionFollowerId",
+                           "FormSubmissionMessage"."formSubmissionFollowerId"
+                       ),
                        "authorName" = EXCLUDED."authorName",
                        "authorEmail" = EXCLUDED."authorEmail",
                        "message" = EXCLUDED."message",
@@ -553,6 +572,7 @@ impl PgPlatformStore {
             .bind(submission_id)
             .bind(truncate_chars(author_str, 100))
             .bind(raw_staff_id)
+            .bind(raw_follower_id)
             .bind(author_name)
             .bind(author_email)
             .bind(message)
@@ -644,8 +664,8 @@ impl PgPlatformStore {
         }
 
         let msg_rows = sqlx::query(
-            r#"SELECT "_id", "author", "createdByUserId", "authorName", "authorEmail",
-                      "message", "files", "createdAt"
+            r#"SELECT "_id", "author", "createdByUserId", "formSubmissionFollowerId",
+                      "authorName", "authorEmail", "message", "files", "createdAt"
                FROM "FormSubmissionMessage"
                WHERE "formSubmissionId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC, "_id" ASC"#,
@@ -660,6 +680,8 @@ impl PgPlatformStore {
             let mid = id_text(mrow, "_id").map_err(failed)?;
             let author: String = mrow.try_get("author").map_err(failed)?;
             let staff_user_id: Option<Uuid> = mrow.try_get("createdByUserId").map_err(failed)?;
+            let follower_id: Option<Uuid> =
+                mrow.try_get("formSubmissionFollowerId").map_err(failed)?;
             let author_name: Option<String> = mrow.try_get("authorName").map_err(failed)?;
             let author_email: Option<String> = mrow.try_get("authorEmail").map_err(failed)?;
             let message: Option<String> = mrow.try_get("message").map_err(failed)?;
@@ -675,6 +697,12 @@ impl PgPlatformStore {
                     .map(|u| Value::String(u.to_string()))
                     .unwrap_or(Value::Null),
             );
+            if let Some(fid) = follower_id {
+                obj.insert(
+                    "formSubmissionFollowerId".to_string(),
+                    Value::String(fid.to_string()),
+                );
+            }
             if let Some(name) = author_name {
                 obj.insert("authorName".to_string(), Value::String(name));
             }
@@ -713,11 +741,25 @@ impl PgPlatformStore {
             stopped_emails,
         };
 
+        let title = row
+            .try_get::<Option<String>, _>("title")
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let status_page_id = row
+            .try_get::<Option<Uuid>, _>("statusPageId")
+            .ok()
+            .flatten()
+            .map(|u| u.to_string());
+
         Ok(FormFollowUpDetail {
             submission_id: submission_id.to_string(),
             record,
             followers: follower_records,
             created_at,
+            title,
+            status_page_id,
         })
     }
 
@@ -755,6 +797,7 @@ impl PgPlatformStore {
         };
         let row = sqlx::query(
             r#"SELECT "_id", "projectId", "formId", "submitterEmail", "answers",
+                      "title", "statusPageId",
                       "targetType", "incidentId", "scheduledMaintenanceId", "alertId", "createdAt"
                FROM "FormSubmission"
                WHERE "deletedAt" IS NULL
@@ -828,6 +871,7 @@ impl PgPlatformStore {
         };
         let rows = sqlx::query(
             r#"SELECT "_id", "projectId", "formId", "submitterEmail", "answers",
+                      "title", "statusPageId",
                       "targetType", "incidentId", "scheduledMaintenanceId", "alertId", "createdAt"
                FROM "FormSubmission"
                WHERE "deletedAt" IS NULL AND "formId" = $1

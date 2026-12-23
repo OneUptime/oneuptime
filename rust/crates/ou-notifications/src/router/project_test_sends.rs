@@ -443,6 +443,19 @@ impl TestSend<'_> {
             )
             .map(|url| with_provider_config(&url, true))
         });
+        if self.calls && provider == TelephonyProviderKind::Plivo && config.answer_url.is_none() {
+            let public_base = self
+                .state
+                .twilio_public_base_url
+                .trim()
+                .trim_end_matches('/');
+            if !public_base.is_empty() {
+                config.answer_url = Some(format!(
+                    "{public_base}/notification/call/plivo-answer/{}/{}",
+                    log.id, log.callback_token
+                ));
+            }
+        }
         config.call_id = self.calls.then(|| log.id.clone());
         let text = if self.calls { TEST_CALL } else { TEST_SMS };
         let dispatch = self.dispatch(provider.delivery_provider());

@@ -690,31 +690,7 @@ pub fn build_public_form(
         Value::Bool(is_captcha_required),
     );
 
-    if let Some(logo) = format_branding_image(
-        form.branding_logo.as_ref(),
-        FORM_LOGO_IMAGE_TYPES,
-        FORM_LOGO_MAX_BYTES,
-    ) {
-        public_obj.insert("logo".to_string(), logo);
-        if let Some(alt) = form
-            .logo_alt_text
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            public_obj.insert(
-                "logoAltText".to_string(),
-                Value::String(alt.chars().take(100).collect()),
-            );
-        }
-    }
-    if let Some(favicon) = format_branding_image(
-        form.branding_favicon.as_ref(),
-        FORM_FAVICON_IMAGE_TYPES,
-        FORM_FAVICON_MAX_BYTES,
-    ) {
-        public_obj.insert("favicon".to_string(), favicon);
-    }
+    insert_form_branding(&mut public_obj, form);
     if !public_templates.is_empty() {
         public_obj.insert(
             "templates".to_string(),
@@ -738,6 +714,36 @@ pub fn build_public_form(
         bindings,
         stored_templates,
         public_templates,
+    }
+}
+
+/// Writes `logo`, `logoAltText`, and `favicon` branding fields onto `obj`
+/// matching Node's `FormService.getFollowUpBranding` and `FormPublic`.
+pub(crate) fn insert_form_branding(obj: &mut Map<String, Value>, form: &FormRecord) {
+    if let Some(logo) = format_branding_image(
+        form.branding_logo.as_ref(),
+        FORM_LOGO_IMAGE_TYPES,
+        FORM_LOGO_MAX_BYTES,
+    ) {
+        obj.insert("logo".to_string(), logo);
+        if let Some(alt) = form
+            .logo_alt_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert(
+                "logoAltText".to_string(),
+                Value::String(alt.chars().take(100).collect()),
+            );
+        }
+    }
+    if let Some(favicon) = format_branding_image(
+        form.branding_favicon.as_ref(),
+        FORM_FAVICON_IMAGE_TYPES,
+        FORM_FAVICON_MAX_BYTES,
+    ) {
+        obj.insert("favicon".to_string(), favicon);
     }
 }
 

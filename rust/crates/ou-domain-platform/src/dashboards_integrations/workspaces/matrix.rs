@@ -127,13 +127,167 @@ pub(super) fn verify_matrix_hs_token(
         ));
     };
     if !constant_time_eq_bytes(provided.as_bytes(), expected.as_bytes()) {
+        // A4-T3-18 (`MatrixActions.ts:199-206`, Matrix Appservice spec): wrong `hs_token`
+        // returns `401 Unauthorized` with `M_UNKNOWN_TOKEN`, not `403 M_FORBIDDEN`.
         return Err((
-            StatusCode::FORBIDDEN,
-            "M_FORBIDDEN",
+            StatusCode::UNAUTHORIZED,
+            "M_UNKNOWN_TOKEN",
             "Invalid Appservice hs_token.",
         ));
     }
     Ok(())
+}
+
+const MATRIX_MAX_URL_LENGTH: usize = 2_048;
+const MATRIX_MAX_ACCESS_TOKEN_LENGTH: usize = 2_048;
+const MATRIX_MAX_APPSERVICE_TOKEN_LENGTH: usize = 512;
+
+fn has_whitespace_or_control_char(value: &str) -> bool {
+    value.bytes().any(|b| b <= 32 || b == 127)
+}
+
+fn has_url_scheme(value: &str) -> bool {
+    let Some(idx) = value.find("://") else {
+        return false;
+    };
+    let scheme = &value[..idx];
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+pub(super) fn normalize_matrix_homeserver_url(raw: Option<&Value>) -> Result<String, &'static str> {
+    let text = raw
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Please enter the address of your Matrix homeserver, for example https://matrix.internal.gov.")?;
+    if text.len() > MATRIX_MAX_URL_LENGTH {
+        return Err("The Matrix homeserver address is too long.");
+    }
+    let with_scheme = if has_url_scheme(text) {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    };
+    let parsed = reqwest::Url::parse(&with_scheme).map_err(|_| {
+        "The Matrix homeserver address is not a valid web address. Please enter it as https://matrix.internal.gov."
+    })?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err("The Matrix homeserver address must start with https:// or http://.");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "Please enter the Matrix homeserver address without a username or password in it.",
+        );
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(
+            "Please enter only the base URL of your Matrix homeserver, without query parameters or fragments.",
+        );
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(
+            "The Matrix homeserver address is not a valid web address. Please enter it as https://matrix.internal.gov.",
+        );
+    };
+    let port_suffix = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let clean_path = parsed.path().trim_end_matches('/');
+    Ok(format!(
+        "{}://{host}{port_suffix}{clean_path}",
+        parsed.scheme()
+    ))
+}
+
+pub(super) fn normalize_matrix_web_client_url(
+    raw: Option<&Value>,
+) -> Result<Option<String>, &'static str> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(text) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if text.len() > MATRIX_MAX_URL_LENGTH {
+        return Err("The Matrix web client address is too long.");
+    }
+    let with_scheme = if has_url_scheme(text) {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    };
+    let parsed = reqwest::Url::parse(&with_scheme).map_err(|_| {
+        "The Matrix web client address is not a valid web address. Please enter it as https://element.internal.gov."
+    })?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err("The Matrix web client address must start with https:// or http://.");
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(
+            "Please enter only the base URL of your Matrix web client, without credentials, query parameters, or fragments.",
+        );
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("The Matrix web client address is not a valid web address.");
+    };
+    let port_suffix = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let clean_path = parsed.path().trim_end_matches('/');
+    Ok(Some(format!(
+        "{}://{host}{port_suffix}{clean_path}",
+        parsed.scheme()
+    )))
+}
+
+pub(super) fn normalize_matrix_access_token(raw: Option<&Value>) -> Result<String, &'static str> {
+    let token = raw
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Please enter the access token of the Matrix bot account.")?;
+    if token.len() > MATRIX_MAX_ACCESS_TOKEN_LENGTH || has_whitespace_or_control_char(token) {
+        return Err(
+            "The Matrix bot access token is not valid. Check that it contains no spaces or line breaks.",
+        );
+    }
+    Ok(token.to_owned())
+}
+
+pub(super) fn normalize_matrix_appservice_hs_token(
+    raw: Option<&Value>,
+) -> Result<Option<String>, &'static str> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(token) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if token.len() > MATRIX_MAX_APPSERVICE_TOKEN_LENGTH || has_whitespace_or_control_char(token) {
+        return Err(
+            "The Matrix Appservice HS token is not valid. Check that it contains no spaces or line breaks.",
+        );
+    }
+    Ok(Some(token.to_owned()))
+}
+
+pub(super) fn normalize_matrix_default_room_visibility(raw: Option<&Value>) -> &'static str {
+    if raw.and_then(Value::as_str) == Some("public") {
+        "public"
+    } else {
+        "private"
+    }
 }
 
 fn matrix_error_response(status: StatusCode, errcode: &str, error: &str) -> Response {
@@ -590,33 +744,37 @@ pub(in super::super) async fn matrix_connect(
         Err(resp) => return resp,
     };
     let payload = parse_json_body(&body);
-    let Some(homeserver_url) = payload
-        .get("homeserverUrl")
-        .or_else(|| payload.get("serverUrl"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "homeserverUrl is required.");
+    let homeserver_url = match normalize_matrix_homeserver_url(
+        payload
+            .get("homeserverUrl")
+            .or_else(|| payload.get("serverUrl")),
+    ) {
+        Ok(url) => url,
+        Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
     };
-    let Some(access_token) = payload
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "accessToken is required.");
+    let access_token = match normalize_matrix_access_token(payload.get("accessToken")) {
+        Ok(tok) => tok,
+        Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
     };
+    let appservice_hs_token =
+        match normalize_matrix_appservice_hs_token(payload.get("appserviceHsToken")) {
+            Ok(tok) => tok,
+            Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+        };
+    let default_room_visibility =
+        normalize_matrix_default_room_visibility(payload.get("defaultRoomVisibility"));
+    let web_client_url = match normalize_matrix_web_client_url(payload.get("webClientUrl")) {
+        Ok(url) => url,
+        Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+    };
+
     let policy = webhook_ssrf_policy_from_process_env();
-    let whoami_url = format!(
-        "{}/_matrix/client/v3/account/whoami",
-        homeserver_url.trim_end_matches('/')
-    );
+    let whoami_url = format!("{homeserver_url}/_matrix/client/v3/account/whoami");
     let bot_user_id = match pinned_json_call(
         &policy,
         Method::GET,
         &whoami_url,
-        Some(access_token),
+        Some(&access_token),
         None,
         None,
     )
@@ -635,38 +793,111 @@ pub(in super::super) async fn matrix_connect(
         }
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err),
     };
-    let mut conn_obj = json!({
-        "homeserverUrl": homeserver_url,
-        "accessToken": access_token,
-        "botUserId": bot_user_id,
-    });
-    let appservice_hs_token = payload
-        .get("appserviceHsToken")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let appservice_configured = appservice_hs_token.is_some();
-    if let Some(hs_token) = appservice_hs_token {
-        if let Some(map) = conn_obj.as_object_mut() {
-            map.insert(
-                "appserviceHsToken".to_string(),
-                Value::String(hs_token.to_string()),
-            );
+    let mut bot_display_name = String::new();
+    if !bot_user_id.is_empty() {
+        let profile_url = format!(
+            "{homeserver_url}/_matrix/client/v3/profile/{}/displayname",
+            encode_path_segment(&bot_user_id)
+        );
+        if let Ok((st, val)) = pinned_json_call(
+            &policy,
+            Method::GET,
+            &profile_url,
+            Some(&access_token),
+            None,
+            None,
+        )
+        .await
+        {
+            if st.is_success() {
+                bot_display_name = val
+                    .get("displayname")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_owned();
+            }
         }
     }
-    let conn_json = conn_obj.to_string();
+
+    // A4-T3-18 (`MatrixAPI.ts:144-210`): persist all normalized fields in encrypted `authToken`
+    // and non-secret metadata in `miscData`, preserving any existing `workspaceProjectId` on reconnect.
+    let mut conn_map = serde_json::Map::new();
+    conn_map.insert(
+        "homeserverUrl".to_string(),
+        Value::String(homeserver_url.clone()),
+    );
+    conn_map.insert(
+        "accessToken".to_string(),
+        Value::String(access_token.clone()),
+    );
+    conn_map.insert("botUserId".to_string(), Value::String(bot_user_id.clone()));
+    conn_map.insert(
+        "defaultRoomVisibility".to_string(),
+        Value::String(default_room_visibility.to_string()),
+    );
+    if let Some(ref hs_token) = appservice_hs_token {
+        conn_map.insert(
+            "appserviceHsToken".to_string(),
+            Value::String(hs_token.clone()),
+        );
+    }
+    if let Some(ref wc_url) = web_client_url {
+        conn_map.insert("webClientUrl".to_string(), Value::String(wc_url.clone()));
+    }
+    let appservice_configured = appservice_hs_token.is_some();
+    let conn_json = Value::Object(conn_map).to_string();
     let encrypted = encrypt_secret(&conn_json, &state.config.encryption_secret);
-    let misc = json!({
-        "homeserverUrl": homeserver_url,
-        "botUserId": bot_user_id,
-        "appserviceConfigured": appservice_configured,
-    });
+
+    let mut misc_map = serde_json::Map::new();
+    misc_map.insert(
+        "homeserverUrl".to_string(),
+        Value::String(homeserver_url.clone()),
+    );
+    misc_map.insert("botUserId".to_string(), Value::String(bot_user_id.clone()));
+    if !bot_display_name.is_empty() {
+        misc_map.insert(
+            "botDisplayName".to_string(),
+            Value::String(bot_display_name.clone()),
+        );
+    }
+    misc_map.insert(
+        "defaultRoomVisibility".to_string(),
+        Value::String(default_room_visibility.to_string()),
+    );
+    if let Some(ref wc_url) = web_client_url {
+        misc_map.insert("webClientUrl".to_string(), Value::String(wc_url.clone()));
+    }
+    misc_map.insert(
+        "appserviceConfigured".to_string(),
+        Value::Bool(appservice_configured),
+    );
+    let misc = Value::Object(misc_map);
+
     if let Some(pool) = state.store.pg_pool() {
+        let existing_workspace_project_id: Option<String> = sqlx::query_scalar(
+            r#"SELECT "workspaceProjectId"
+               FROM "WorkspaceProjectAuthToken"
+               WHERE "projectId" = $1
+                 AND "workspaceType" = 'Matrix'
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .filter(|s: &String| !s.trim().is_empty());
+        let workspace_project_id =
+            existing_workspace_project_id.unwrap_or_else(|| homeserver_url.clone());
+
         if let Err(err) = upsert_workspace_project_token(
             pool,
             project_id,
             "Matrix",
-            homeserver_url,
+            &workspace_project_id,
             &encrypted,
             &misc,
         )
@@ -679,6 +910,9 @@ pub(in super::super) async fn matrix_connect(
         "connected": true,
         "homeserverUrl": homeserver_url,
         "botUserId": bot_user_id,
+        "botDisplayName": bot_display_name,
+        "defaultRoomVisibility": default_room_visibility,
+        "webClientUrl": web_client_url.unwrap_or_default(),
         "appserviceConfigured": appservice_configured,
     }))
     .into_response()

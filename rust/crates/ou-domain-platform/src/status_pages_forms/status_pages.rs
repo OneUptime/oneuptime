@@ -342,14 +342,6 @@ pub(super) fn status_page_public_title(page: &StatusPageRecord) -> &str {
         })
 }
 
-pub(super) fn status_page_public_description(page: &StatusPageRecord) -> &str {
-    page.page_description
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(page.description.as_str())
-}
-
 pub(crate) fn is_status_page_record_open_to_everyone(page: &StatusPageRecord) -> bool {
     !page.is_archived
         && !page.is_project_blocked
@@ -365,14 +357,17 @@ pub(super) async fn status_page_seo(
     Path(id_or_domain): Path<String>,
 ) -> Result<Response, PlatformError> {
     let page = resolve_status_page(&state, &id_or_domain).await?;
+    // A4-T3-07 (`SearchEngineIndexing.ts:34-35`, `StatusPageAPI.ts:9575-9586`):
+    // emit `enableSearchEngineIndexing` and only public `pageDescription` (never fall back to
+    // internal team `description`).
     let payload = json!({
         "_id": page.id,
         "id": page.id,
         "title": status_page_public_title(&page),
-        "description": status_page_public_description(&page),
+        "description": page.page_description,
         "defaultLanguage": page.default_language,
         "isPublic": page.is_public,
-        "isSearchEngineIndexingEnabled": page.is_search_engine_indexing_enabled,
+        "enableSearchEngineIndexing": page.is_search_engine_indexing_enabled,
         "theme": page.theme.as_deref().unwrap_or("Light"),
         "visualTheme": page.visual_theme.as_deref().unwrap_or("Modern"),
     });

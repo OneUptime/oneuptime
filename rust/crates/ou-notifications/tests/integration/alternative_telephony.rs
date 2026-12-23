@@ -9,8 +9,10 @@ use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::{
-    verify_sip_voice_gateway_signature, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    TelephonyError, TelephonyProviderKind,
+    build_azure_acs_recognize_payload, build_plivo_voice_xml_with_steps,
+    build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather, verify_sip_voice_gateway_signature,
+    AlternativeCallGather, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
+    TelephonyError, TelephonyProviderKind, TwimlStep,
 };
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -964,5 +966,160 @@ async fn default_dispatcher_blocks_ssrf_telephony_base_urls() -> TestResult {
         0,
         "local fake telephony server must receive zero hits when SSRF-blocked"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a4_t3_16_all_six_alternative_voice_providers_emit_dtmf_gather_payloads() -> TestResult {
+    let gather = AlternativeCallGather {
+        num_digits: 1,
+        timeout_seconds: 10,
+        action_url: Some("https://app.example.test/api/on-call/keypad/tl-1".to_owned()),
+        intro_message: Some("Press 1 to acknowledge.".to_owned()),
+        no_input_message: Some("No input received. Goodbye.".to_owned()),
+    };
+
+    // 1. Plivo <GetInput> XML
+    let plivo_steps = vec![
+        TwimlStep::Say {
+            message: "High priority incident.".to_owned(),
+        },
+        TwimlStep::Gather {
+            action_url: "https://app.example.test/api/on-call/keypad/tl-1".to_owned(),
+            num_digits: 1,
+            timeout_seconds: 10,
+            intro_message: "Press 1 to acknowledge.".to_owned(),
+            no_input_message: Some("No input received. Goodbye.".to_owned()),
+        },
+    ];
+    let plivo_xml =
+        build_plivo_voice_xml_with_steps(&plivo_steps, None, Some("WOMAN"), Some("en-US"));
+    assert!(plivo_xml.contains("<GetInput inputType=\"dtmf\""));
+    assert!(plivo_xml.contains("numDigits=\"1\""));
+    assert!(plivo_xml.contains("executionTimeout=\"10\""));
+    assert!(plivo_xml.contains("action=\"https://app.example.test/api/on-call/keypad/tl-1\""));
+    assert!(plivo_xml.contains("Press 1 to acknowledge."));
+    assert!(plivo_xml.contains("No input received. Goodbye."));
+
+    // 2. Telnyx <Gather> TeXML
+    let telnyx_xml = build_telnyx_texml_with_gather(
+        "High priority incident.",
+        Some("Polly.Joanna"),
+        Some("en-US"),
+        Some(&gather),
+    );
+    assert!(telnyx_xml.contains("<Gather input=\"dtmf\""));
+    assert!(telnyx_xml.contains("numDigits=\"1\""));
+    assert!(telnyx_xml.contains("timeout=\"10\""));
+    assert!(telnyx_xml.contains("finishOnKey=\"\""));
+    assert!(telnyx_xml.contains("action=\"https://app.example.test/api/on-call/keypad/tl-1\""));
+
+    // 3. Azure ACS :recognize DTMF payload
+    let acs_rec = build_azure_acs_recognize_payload(
+        "+15551234567",
+        "High priority incident. Press 1 to acknowledge.",
+        "en-US-JennyNeural",
+        &gather,
+    );
+    assert_eq!(acs_rec["recognizeInputType"], "dtmf");
+    assert_eq!(
+        acs_rec["recognizeOptions"]["dtmfOptions"]["maxTonesToCollect"],
+        1
+    );
+    assert_eq!(
+        acs_rec["recognizeOptions"]["dtmfOptions"]["interToneTimeoutInSeconds"],
+        10
+    );
+
+    // 4. Sinch ACE SVAML runMenu DTMF payload
+    let sinch_svaml = build_sinch_ace_dtmf_svaml("High priority incident.", Some("en-US"), &gather);
+    assert_eq!(sinch_svaml["action"]["name"], "runMenu");
+    assert_eq!(sinch_svaml["action"]["menus"][0]["maxDigits"], 1);
+    assert_eq!(sinch_svaml["action"]["menus"][0]["timeoutMills"], 10_000);
+
+    // 5 & 6. Live dispatcher wire tests for Telnyx, Vonage, Sinch, Azure ACS, SIP Voice Gateway
+    let answer_json = json!({
+        "call_control_id": "c1",
+        "uuid": "u1",
+        "callId": "s1",
+        "callConnectionId": "a1"
+    });
+    let server = FakeServer::start(vec![Answer::json(200, &answer_json)]).await?;
+    let dispatcher = loopback_dispatcher();
+
+    // Telnyx call carries <Gather>
+    let mut telnyx_cfg = config(TelephonyProviderKind::Telnyx, &server.base);
+    telnyx_cfg.region_or_plan = Some("texml-app-1".to_owned());
+    telnyx_cfg.dtmf_gather = Some(gather.clone());
+    dispatcher
+        .dispatch(&telnyx_cfg, "+15551234567", "Alert", true)
+        .await?;
+    let reqs = server.requests();
+    let captured = reqs.last().ok_or("telnyx capture")?;
+    let body: Value = serde_json::from_slice(&captured.body)?;
+    assert!(body["Texml"]
+        .as_str()
+        .unwrap_or("")
+        .contains("<Gather input=\"dtmf\""));
+
+    // Vonage call carries NCCO `input` action
+    let mut vonage_cfg = config(TelephonyProviderKind::Vonage, &server.base);
+    vonage_cfg.api_secret = Some(test_rsa_private_key_pem()?);
+    vonage_cfg.dtmf_gather = Some(gather.clone());
+    dispatcher
+        .dispatch(&vonage_cfg, "+15551234567", "Alert", true)
+        .await?;
+    let reqs = server.requests();
+    let captured = reqs.last().ok_or("vonage capture")?;
+    let body: Value = serde_json::from_slice(&captured.body)?;
+    let ncco = body["ncco"].as_array().ok_or("ncco array")?;
+    assert!(ncco
+        .iter()
+        .any(|a| a["action"] == "input" && a["dtmf"]["maxDigits"] == 1));
+
+    // Sinch call switches to `customCallout` with `runMenu`
+    let mut sinch_cfg = config(TelephonyProviderKind::Sinch, &server.base);
+    sinch_cfg.api_secret = Some(STANDARD.encode(b"sinch-secret-bytes"));
+    sinch_cfg.dtmf_gather = Some(gather.clone());
+    dispatcher
+        .dispatch(&sinch_cfg, "+15551234567", "Alert", true)
+        .await?;
+    let reqs = server.requests();
+    let captured = reqs.last().ok_or("sinch capture")?;
+    let body: Value = serde_json::from_slice(&captured.body)?;
+    assert_eq!(body["method"], "customCallout");
+    assert!(body["customCallout"]["ace"]
+        .as_str()
+        .unwrap_or("")
+        .contains("runMenu"));
+
+    // Azure ACS call includes `operationContext` with dtmf gather
+    let mut acs_cfg = config(TelephonyProviderKind::AzureAcs, &server.base);
+    acs_cfg.api_key = STANDARD.encode(b"azure-acs-access-key-bytes");
+    acs_cfg.status_callback_url = Some("https://app.example.test/cb".to_owned());
+    acs_cfg.dtmf_gather = Some(gather.clone());
+    dispatcher
+        .dispatch(&acs_cfg, "+15551234567", "Alert", true)
+        .await?;
+    let reqs = server.requests();
+    let captured = reqs.last().ok_or("acs capture")?;
+    let body: Value = serde_json::from_slice(&captured.body)?;
+    assert!(body["operationContext"]
+        .as_str()
+        .unwrap_or("")
+        .contains("\"numDigits\":1"));
+
+    // SIP Voice Gateway call includes structured `dtmf` field
+    let mut sip_cfg = config(TelephonyProviderKind::SipVoiceGateway, &server.base);
+    sip_cfg.dtmf_gather = Some(gather);
+    dispatcher
+        .dispatch(&sip_cfg, "+15551234567", "Alert", true)
+        .await?;
+    let reqs = server.requests();
+    let captured = reqs.last().ok_or("sip capture")?;
+    let body: Value = serde_json::from_slice(&captured.body)?;
+    assert_eq!(body["dtmf"]["numDigits"], 1);
+    assert_eq!(body["dtmf"]["timeoutSeconds"], 10);
+
     Ok(())
 }

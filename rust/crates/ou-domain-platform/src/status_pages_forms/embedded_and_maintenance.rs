@@ -986,13 +986,36 @@ pub(super) fn build_public_form_url(config: &PlatformConfig, form: &FormRecord) 
 }
 
 /// Builds the public follow-up URL emailed to a follower (`FormFollowUp.getLinkWithContext`).
+///
+/// When `status_page_context` is `Some((status_page_base_url, uses_individual_sign_in))`, builds
+/// `{statusPageUrl}/requests?formId={form.id}&{request|followUp}=...` so visitors coming from a
+/// status page return directly to that status page's Requests tab.
+const URI_COMPONENT_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 pub(super) fn build_form_follow_up_url(
     config: &PlatformConfig,
     form: &FormRecord,
     submission_id: &str,
     follower_id: &str,
     access_token: &str,
+    status_page_context: Option<(&str, bool)>,
 ) -> String {
+    if let Some((sp_base, uses_individual_sign_in)) = status_page_context {
+        let base = format!("{}/requests", sp_base.trim_end_matches('/'));
+        let form_param = percent_encoding::utf8_percent_encode(&form.id, URI_COMPONENT_ENCODE_SET);
+        if uses_individual_sign_in {
+            let sub_param =
+                percent_encoding::utf8_percent_encode(submission_id, URI_COMPONENT_ENCODE_SET);
+            return format!("{base}?formId={form_param}&request={sub_param}");
+        }
+        let cred = format_follow_up_credential(follower_id, access_token);
+        let cred_param = percent_encoding::utf8_percent_encode(&cred, URI_COMPONENT_ENCODE_SET);
+        return format!("{base}?formId={form_param}&followUp={cred_param}");
+    }
     let base = build_public_form_url(config, form);
     let sep = if base.contains('?') { '&' } else { '?' };
     if form.require_sign_in {
@@ -1174,13 +1197,33 @@ mod tests {
             ..PlatformConfig::default()
         };
         assert!(
-            build_form_follow_up_url(&cfg, &form, "sub-1", "fol-1", "tok-1")
+            build_form_follow_up_url(&cfg, &form, "sub-1", "fol-1", "tok-1", None)
                 .contains("?request=sub-1")
         );
         assert!(
-            build_form_follow_up_url(&cfg, &public_form, "sub-1", "fol-1", "tok-1")
+            build_form_follow_up_url(&cfg, &public_form, "sub-1", "fol-1", "tok-1", None)
                 .contains("?followUp=")
         );
+        let sp_anon = build_form_follow_up_url(
+            &cfg,
+            &public_form,
+            "sub-1",
+            "fol-1",
+            "tok-1",
+            Some(("https://status.acme.test", false)),
+        );
+        assert!(sp_anon.starts_with("https://status.acme.test/requests?formId="));
+        assert!(sp_anon.contains("&followUp="));
+        let sp_signin = build_form_follow_up_url(
+            &cfg,
+            &form,
+            "sub-1",
+            "fol-1",
+            "",
+            Some(("https://status.acme.test/", true)),
+        );
+        assert!(sp_signin.starts_with("https://status.acme.test/requests?formId="));
+        assert!(sp_signin.contains("&request=sub-1"));
         let mut custom = public_form;
         custom.custom_domain = Some("forms.example.test".to_string());
         assert_eq!(

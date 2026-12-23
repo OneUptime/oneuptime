@@ -1721,3 +1721,258 @@ async fn subscriber_routes_enforce_webhook_field_choice_flags_page_gates_and_cha
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a4_t3_09_10_20_project_sms_flag_ssl_domain_subscription_rules_and_manage_subscription_parity(
+) -> TestResult {
+    // 1. A4-T3-09: Project.enableSmsNotifications = false blocks public SMS signup with visitor-safe refusal.
+    let (state, store) = common::platform_parts();
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    let recorder = Arc::new(RecordingSubscriberNotifier::default());
+    let state = Arc::new(state.with_subscriber_notifier(recorder.clone()));
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "SMS & Manage Status".to_string(),
+        is_public: true,
+        ..StatusPageRecord::default()
+    });
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "SMS & Manage Status".to_string(),
+        enable_sms_subscribers: true,
+        enable_project_sms_notifications: false,
+        ..StatusPageSubscriberPolicy::default()
+    });
+    let app = common::router(Arc::clone(&state));
+    let sms_refused = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({ "data": { "subscriberPhone": "+15551234567" } }),
+    )
+    .await?;
+    assert_eq!(sms_refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        sms_refused.json()?["message"],
+        json!("SMS subscribers not enabled for this status page.")
+    );
+
+    // 2. A4-T3-20: manage-subscription validation, unsubscribed lookup, oldest-first, single-contact cap = 1.
+    store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        page_title: "SMS & Manage Status".to_string(),
+        enable_email_subscribers: true,
+        enable_sms_subscribers: true,
+        enable_project_sms_notifications: true,
+        enable_slack_subscribers: true,
+        enable_microsoft_teams_subscribers: true,
+        enable_webhook_subscribers: true,
+        ..StatusPageSubscriberPolicy::default()
+    });
+
+    // Zero identifiers -> exact Node message
+    let r_empty = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/status-page/manage-subscription/{page_id}"),
+        &[],
+        &json!({ "data": {} }),
+    )
+    .await?;
+    assert_eq!(r_empty.status, StatusCode::BAD_REQUEST);
+    assert!(r_empty.json()?["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("is required to manage your subscription."));
+
+    // Multiple identifiers -> refused
+    let r_multi = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/status-page/manage-subscription/{page_id}"),
+        &[],
+        &json!({
+            "data": {
+                "subscriberEmail": "a@example.com",
+                "subscriberPhone": "+15551234567"
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(r_multi.status, StatusCode::BAD_REQUEST);
+    assert!(r_multi.json()?["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Please provide only one"));
+
+    // Non-string identifier -> refused
+    let r_non_str = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/status-page/manage-subscription/{page_id}"),
+        &[],
+        &json!({ "data": { "subscriberEmail": 12345 } }),
+    )
+    .await?;
+    assert_eq!(r_non_str.status, StatusCode::BAD_REQUEST);
+    assert!(r_non_str.json()?["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("must be text."));
+
+    // Seed TWO email subscribers for the same email: older is UNSUBSCRIBED, newer is active.
+    // manage-subscription MUST include unsubscribed rows, order oldest-first, and cap email to 1!
+    let older_id = Uuid::new_v4().to_string();
+    let newer_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let mut newer_sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: newer_id.clone(),
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        subscriber_email: Some("repeat@example.com".to_string()),
+        unsubscribe_token: "b".repeat(64),
+        is_confirmed: true,
+        is_unsubscribed: false,
+        subscribed_resource_ids: Vec::new(),
+    });
+    newer_sub.created_at = Some(now);
+    store.upsert_subscriber_full(newer_sub).await?;
+
+    let mut older_sub = StatusPageSubscriberFull::from_record(StatusPageSubscriberRecord {
+        id: older_id.clone(),
+        status_page_id: page_id.clone(),
+        project_id: project_id.clone(),
+        subscriber_email: Some("repeat@example.com".to_string()),
+        unsubscribe_token: "a".repeat(64),
+        is_confirmed: true,
+        is_unsubscribed: true,
+        subscribed_resource_ids: Vec::new(),
+    });
+    older_sub.created_at = Some(now - Duration::hours(2));
+    store.upsert_subscriber_full(older_sub).await?;
+
+    let r_manage = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/status-page/manage-subscription/{page_id}"),
+        &[],
+        &json!({ "data": { "subscriberEmail": "repeat@example.com" } }),
+    )
+    .await?;
+    assert_eq!(r_manage.status, StatusCode::OK);
+    let sent = recorder.messages();
+    assert_eq!(sent.len(), 1, "single-contact email lookup must cap at 1");
+    assert_eq!(
+        sent[0].subscriber_id, older_id,
+        "manage-subscription must return oldest-first and include unsubscribed rows"
+    );
+
+    // 3. A4-T3-09 & A4-T3-10 live PG policy assertions:
+    //    - Project.enableSmsNotifications read from PG
+    //    - Custom domain requires isSslProvisioned OR isCustomCertificate
+    //    - past_due is active, canceled/metered unpaid is inactive
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pg_cfg = PlatformConfig::default();
+    let pg_store = PgPlatformStore::new(pool.clone(), &pg_cfg);
+    let pg_proj = Uuid::new_v4();
+    let pg_page = Uuid::new_v4();
+    let pg_dom_unprovisioned = Uuid::new_v4();
+    let pg_dom_custom_cert = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               "_id", "name", "slug", "enableSmsNotifications",
+               "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, 'A4 Sub Policy', $2, FALSE, 'past_due', 'active', NOW(), NOW(), 1)"#,
+    )
+    .bind(pg_proj)
+    .bind(format!("a4sub-{}", pg_proj.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (
+               "_id", "projectId", "name", "slug", "enableSmsSubscribers",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'A4 Sub Page', $3, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(pg_page)
+    .bind(pg_proj)
+    .bind(format!("sp-a4sub-{}", pg_page.simple()))
+    .execute(&pool)
+    .await?;
+    let base_dom_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Domain" (
+               "_id", "projectId", "domain", "slug", "domainVerificationText", "isVerified",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, 'example.test', $3, 'oneuptime-verification-a4', TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(base_dom_id)
+    .bind(pg_proj)
+    .bind(format!("dom-{}", base_dom_id.simple()))
+    .execute(&pool)
+    .await?;
+    // Older domain: CNAME verified, NO SSL provisioned and NO custom cert -> MUST be skipped!
+    sqlx::query(
+        r#"INSERT INTO "StatusPageDomain" (
+               "_id", "projectId", "statusPageId", "domainId", "subdomain", "fullDomain",
+               "cnameVerificationToken", "isCnameVerified", "isSslProvisioned", "isCustomCertificate",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, $3, $4, 'no-ssl', 'no-ssl.example.test', 'tok1', TRUE, FALSE, FALSE, NOW() - INTERVAL '2 hours', NOW(), 1)"#,
+    )
+    .bind(pg_dom_unprovisioned)
+    .bind(pg_proj)
+    .bind(pg_page)
+    .bind(base_dom_id)
+    .execute(&pool)
+    .await?;
+    // Newer domain: CNAME verified + custom cert -> MUST be selected!
+    sqlx::query(
+        r#"INSERT INTO "StatusPageDomain" (
+               "_id", "projectId", "statusPageId", "domainId", "subdomain", "fullDomain",
+               "cnameVerificationToken", "isCnameVerified", "isSslProvisioned", "isCustomCertificate",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2, $3, $4, 'cert', 'cert.example.test', 'tok2', TRUE, FALSE, TRUE, NOW() - INTERVAL '1 hour', NOW(), 1)"#,
+    )
+    .bind(pg_dom_custom_cert)
+    .bind(pg_proj)
+    .bind(pg_page)
+    .bind(base_dom_id)
+    .execute(&pool)
+    .await?;
+
+    let policy = pg_store
+        .get_status_page_subscriber_policy(&pg_page.to_string())
+        .await?
+        .ok_or("expected PG subscriber policy")?;
+    assert!(!policy.enable_project_sms_notifications);
+    assert_eq!(policy.status_page_url, "https://cert.example.test");
+    assert!(
+        !policy.is_subscription_unpaid,
+        "past_due + active metered must be treated as active (not unpaid)"
+    );
+
+    // Metered subscription canceled -> MUST be treated as unpaid!
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderMeteredSubscriptionStatus" = 'canceled' WHERE "_id" = $1"#,
+    )
+    .bind(pg_proj)
+    .execute(&pool)
+    .await?;
+    let policy_unpaid = pg_store
+        .get_status_page_subscriber_policy(&pg_page.to_string())
+        .await?
+        .ok_or("expected PG subscriber policy")?;
+    assert!(
+        policy_unpaid.is_subscription_unpaid,
+        "canceled metered subscription must mark project subscription unpaid"
+    );
+
+    Ok(())
+}

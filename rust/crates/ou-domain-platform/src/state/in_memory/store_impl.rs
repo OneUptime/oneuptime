@@ -398,7 +398,11 @@ impl PlatformStore for InMemoryPlatformStore {
             status_page_url: page
                 .domains
                 .iter()
-                .find(|d| d.is_cname_verified && !d.full_domain.trim().is_empty())
+                .find(|d| {
+                    d.is_cname_verified
+                        && (d.is_ssl_provisioned || d.is_custom_certificate)
+                        && !d.full_domain.trim().is_empty()
+                })
                 .map(|d| format!("https://{}", d.full_domain.trim()))
                 .unwrap_or_default(),
             is_archived: page.is_archived,

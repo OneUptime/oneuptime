@@ -25,6 +25,7 @@ use ou_base_api::{AuthResolver, SubscriptionPlan};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
 use ou_db_ch::ClickHouseConfig;
+use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::server_products::{
     off_product_of_record_table, parse_server_products_starting_value, product_off_message,
     server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
@@ -653,6 +654,10 @@ pub struct PlatformDomainState {
     /// the Data Observability actions that change what is watched. Nothing
     /// where no server composed it.
     pub trial_gate: Arc<dyn TrialFeatureGate>,
+    /// Enterprise Edition feature entitlement gate (`EnterpriseEdition.isFeatureActive`,
+    /// `A4-T3-08`): defaults to [`CommunityEditionFeatures`] (all Enterprise features off)
+    /// until wired by `ou-app` with [`Self::with_enterprise_features`].
+    pub enterprise_features: Arc<dyn EnterpriseFeatures>,
     /// The server's Microsoft Teams app, which the project and its people
     /// connect with (`MICROSOFT_TEAMS_APP_*`): none set up where no server
     /// composed it.
@@ -782,6 +787,7 @@ impl PlatformDomainState {
             workspace_user_groups: None,
             workspace_bot_posts: None,
             trial_gate: Arc::new(NothingHeldBack),
+            enterprise_features: Arc::new(CommunityEditionFeatures),
             teams_connect: crate::teams_connect::TeamsConnectApp::default(),
             slack_connect: crate::slack_connect::SlackConnectApp::default(),
             watched_table_billing: Default::default(),
@@ -1118,6 +1124,19 @@ impl PlatformDomainState {
     }
 
     /// Attaches Code's task runner & repository access for Fix with AI.
+    pub fn with_enterprise_features(mut self, features: Arc<dyn EnterpriseFeatures>) -> Self {
+        self.enterprise_features = features;
+        self
+    }
+
+    /// Whether `StatusPage.hidePoweredByOneUptimeBranding` may take effect on read
+    /// (`StatusPagePoweredBy.ts:21-33`, `A4-T3-08`): active only while the Enterprise
+    /// feature `"status-page-branding"` is active (Enterprise license / trial / grace,
+    /// or OneUptime Cloud via `LicensedFeatures`).
+    pub fn is_status_page_branding_active(&self) -> bool {
+        self.enterprise_features
+            .is_feature_active("status-page-branding")
+    }
     pub fn with_code_tasks(mut self, code_tasks: Arc<ou_ai::code_task::CodeTaskApiState>) -> Self {
         self.code_tasks = Some(code_tasks);
         self

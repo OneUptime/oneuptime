@@ -418,6 +418,7 @@ async fn measure_monitor_uptime_sli(
     target_is_valid: bool,
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
+    budget_total_seconds_override: Option<f64>,
     guard: &SloGuard<'_>,
     summary: &mut SloEvaluationSummary,
 ) -> Result<Option<MeasuredSli>, String> {
@@ -484,10 +485,14 @@ async fn measure_monitor_uptime_sli(
             .await?;
         return Ok(None);
     }
+    // A4-T3-19 (`EvaluateSlos.ts:703-706,806-813,1332-1350`): for Calendar Month monitor
+    // uptime SLOs, the error budget denominator is the full calendar month in seconds
+    // (`total_seconds_in_full_period`), NOT only the elapsed seconds so far.
+    let budget_denominator_seconds = budget_total_seconds_override.unwrap_or(res.total_seconds);
     let budget = compute_error_budget(
         Some(res.bad_seconds),
         Some(res.sli_percentage),
-        res.total_seconds,
+        budget_denominator_seconds,
         slo.target_percentage,
     )
     .map_err(|e| e.to_string())?;
@@ -1050,9 +1055,13 @@ pub async fn evaluate_single_slo(
     let target_is_valid = slo.target_percentage > 0.0 && slo.target_percentage < 100.0;
 
     // 1. Compute compliance window honoring Calendar Month + timezone vs Rolling days
-    let (window_start, window_end) = match slo.window_type {
+    let (window_start, window_end, budget_total_seconds_override) = match slo.window_type {
         SloWindowType::CalendarMonth => match calendar_month_window(slo.timezone.as_deref(), now) {
-            Ok(cw) => (cw.start_date, cw.end_date.min(now)),
+            Ok(cw) => (
+                cw.start_date,
+                cw.end_date.min(now),
+                Some(cw.total_seconds_in_full_period),
+            ),
             Err(err) => {
                 tracing::warn!(slo_id = %slo_id, error = %err, "Invalid calendar timezone");
                 summary.misconfigured += 1;
@@ -1065,7 +1074,10 @@ pub async fn evaluate_single_slo(
                 return Ok(summary);
             }
         },
-        SloWindowType::Rolling => rolling_compliance_window(slo.window_days, now),
+        SloWindowType::Rolling => {
+            let (s, e) = rolling_compliance_window(slo.window_days, now);
+            (s, e, None)
+        }
     };
 
     // 2. Measure SLI over the compliance window, or stop at a guard that says why not.
@@ -1086,6 +1098,7 @@ pub async fn evaluate_single_slo(
             target_is_valid,
             window_start,
             window_end,
+            budget_total_seconds_override,
             &guard,
             &mut summary,
         )

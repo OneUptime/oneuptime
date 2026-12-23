@@ -26,6 +26,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::model_hooks::register_model_hooks;
+use ou_notifications::router::user_routes::aws_ses_external_id_for_project;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -69,24 +70,34 @@ async fn amazon_ses_sts_assume_role_and_caller_identity_send_with_session_token(
     let sts_bodies_ref = Arc::clone(&seen_sts_bodies);
     let ses_headers_ref = Arc::clone(&seen_ses_headers);
 
+    let expected_ext = aws_ses_external_id_for_project("proj-abc");
+    let expected_ext_ref = expected_ext.clone();
     let app = Router::new()
         .route(
             "/",
             post(move |body: Bytes| {
                 let bodies = Arc::clone(&sts_bodies_ref);
+                let expected_ext = expected_ext_ref.clone();
                 async move {
                     let text = String::from_utf8_lossy(&body).to_string();
                     bodies.lock().push(text.clone());
                     if text.contains("Action=GetCallerIdentity") {
                         return (
                             StatusCode::OK,
-                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::111122223333:role/oneuptime-server</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
+                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:iam::111122223333:role/oneuptime-server</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
                         );
                     }
-                    (
-                        StatusCode::OK,
-                        "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIATEMPKEY123</AccessKeyId><SecretAccessKey>temp-secret-key</SecretAccessKey><SessionToken>temp-session-token-xyz</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>",
-                    )
+                    if text.contains(&format!("ExternalId={expected_ext}")) {
+                        (
+                            StatusCode::OK,
+                            "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIATEMPKEY123</AccessKeyId><SecretAccessKey>temp-secret-key</SecretAccessKey><SessionToken>temp-session-token-xyz</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>",
+                        )
+                    } else {
+                        (
+                            StatusCode::FORBIDDEN,
+                            "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized</Message></Error></ErrorResponse>",
+                        )
+                    }
                 }
             }),
         )

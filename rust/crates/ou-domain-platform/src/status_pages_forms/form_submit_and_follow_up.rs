@@ -3,9 +3,9 @@ use crate::pg_forms_security::canonical_follow_up_type;
 use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
     build_public_form, create_form_target_and_submission_with_service,
-    get_form_questions_for_template, pg_create_target_internal_note, pg_delete_stored_files,
-    pg_load_form_build_inputs, pg_store_one_submission_file, read_form_fields,
-    resolve_hidden_template_answers, sort_form_answers, validate_form_submission,
+    get_form_questions_for_template, insert_form_branding, pg_create_target_internal_note,
+    pg_delete_stored_files, pg_load_form_build_inputs, pg_store_one_submission_file,
+    read_form_fields, resolve_hidden_template_answers, sort_form_answers, validate_form_submission,
     CreatedFormSubmission, FormTargetSubmissionInput, FormTargetType, SortedFormAnswers,
     TargetInternalNoteInput, FORM_SUBMISSION_BODY_MESSAGE,
 };
@@ -199,6 +199,7 @@ async fn emit_structured_form_submission_effects(
 struct StructuredFormFollowUpInput<'a> {
     settings: FormSecuritySettings,
     verified_email: Option<&'a str>,
+    status_page_id: Option<&'a str>,
     created: &'a CreatedFormSubmission,
     sorted: &'a SortedFormAnswers,
     answers: Map<String, Value>,
@@ -212,6 +213,7 @@ async fn create_structured_form_follow_up(
     let StructuredFormFollowUpInput {
         settings,
         verified_email,
+        status_page_id,
         created,
         sorted,
         answers,
@@ -286,27 +288,23 @@ async fn create_structured_form_follow_up(
     }
 
     // Email the submitter their follow-up link (`FormFollowUpStarted.hbs`).
-    let request_title = match created.reference.as_deref() {
-        Some(r) if !r.is_empty() && !created.title.is_empty() => {
-            format!("{r}: {}", created.title)
-        }
-        Some(r) if !r.is_empty() => r.to_string(),
-        _ => created.title.clone(),
-    };
-    let request_url = build_form_follow_up_url(
-        &state.config,
+    let request_title = format_title_with_reference(&created.title, created.reference.as_deref());
+    let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
+        state,
         form,
         &created.submission_id,
         &follower_id.to_string(),
         &access_token,
-    );
+        status_page_id,
+    )
+    .await;
     let mut vars = Map::new();
-    vars.insert("formName".to_string(), json!(form.title));
+    vars.insert("formName".to_string(), json!(form.title.trim()));
     vars.insert("requestTitle".to_string(), json!(request_title));
     vars.insert("requestUrl".to_string(), json!(request_url));
     vars.insert(
         "isSignInRequired".to_string(),
-        json!(if form.require_sign_in { "true" } else { "" }),
+        json!(if is_sign_in_required { "true" } else { "" }),
     );
     send_form_follow_up_email(
         state,
@@ -466,6 +464,7 @@ async fn submit_structured_form(
         StructuredFormFollowUpInput {
             settings,
             verified_email,
+            status_page_id,
             created: &created,
             sorted: &sorted,
             answers,
@@ -821,42 +820,197 @@ pub(super) async fn find_follow_up_reader(
     })
 }
 
-pub(super) fn build_public_follow_up_view(
+/// Builds Node's `PublicFormRequest` wire response (`FormFollowUp.buildRequest`).
+pub(super) async fn build_public_follow_up_view(
+    state: &PlatformDomainState,
     form: &FormRecord,
     reader: &VerifiedFollowUpReader,
 ) -> Value {
-    let people: Vec<Value> = reader
+    let reader_id = reader
+        .follower
+        .as_ref()
+        .map(|f| f.id.as_str())
+        .unwrap_or("");
+    let reader_email_lower = reader
+        .follower
+        .as_ref()
+        .map(|f| f.email.as_str())
+        .or(reader.signed_in_as.as_deref())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let to_person = |person: &FormFollowerRecord| -> Value {
+        let mut obj = Map::new();
+        obj.insert("id".to_string(), Value::String(person.id.clone()));
+        if let Some(name) = person
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            obj.insert("name".to_string(), Value::String(name.to_string()));
+        }
+        obj.insert("email".to_string(), Value::String(person.email.clone()));
+        obj.insert("isSubmitter".to_string(), Value::Bool(person.is_submitter));
+        obj.insert(
+            "isYou".to_string(),
+            Value::Bool(!reader_id.is_empty() && person.id.eq_ignore_ascii_case(reader_id)),
+        );
+        Value::Object(obj)
+    };
+
+    let people: Vec<Value> = reader.detail.followers.iter().map(to_person).collect();
+    let you = match &reader.follower {
+        Some(f) => to_person(f),
+        None => json!({
+            "id": "",
+            "email": reader.signed_in_as.as_deref().unwrap_or(""),
+            "isSubmitter": false,
+            "isYou": true,
+        }),
+    };
+
+    let facts = read_record_facts(
+        state.store.pg_pool(),
+        &reader.detail.record.record_type,
+        &reader.detail.record.record_id,
+    )
+    .await;
+    let state_changes: Vec<Value> = read_record_state_changes(
+        state.store.pg_pool(),
+        &reader.detail.record.record_type,
+        &reader.detail.record.record_id,
+    )
+    .await
+    .iter()
+    .map(PublicFormRequestStateChange::to_json)
+    .collect();
+
+    let messages: Vec<Value> = reader
         .detail
-        .followers
+        .record
+        .replies
         .iter()
-        .map(|person| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("id".to_string(), Value::String(person.id.clone()));
-            if let Some(name) = &person.name {
-                obj.insert("name".to_string(), Value::String(name.clone()));
-            }
-            obj.insert("email".to_string(), Value::String(person.email.clone()));
-            obj.insert("isSubmitter".to_string(), Value::Bool(person.is_submitter));
-            obj.insert(
-                "addedAt".to_string(),
-                Value::String(person.created_at.to_rfc3339()),
-            );
-            Value::Object(obj)
+        .map(|reply| {
+            let author = if reply.get("author").and_then(Value::as_str) == Some("Team") {
+                "Team"
+            } else {
+                "Requester"
+            };
+            let msg_follower_id = reply
+                .get("formSubmissionFollowerId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let msg_author_email = reply
+                .get("authorEmail")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let is_you = if author == "Team" {
+                false
+            } else if let (false, Some(fid)) = (reader_id.is_empty(), msg_follower_id) {
+                fid.eq_ignore_ascii_case(reader_id)
+            } else if !reader_email_lower.is_empty() {
+                msg_author_email.is_some_and(|e| e.eq_ignore_ascii_case(&reader_email_lower))
+            } else {
+                false
+            };
+            let text = reply
+                .get("text")
+                .or_else(|| reply.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let files: Vec<Value> = reply
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|f| {
+                            let name = f
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?;
+                            let size = f.get("size").and_then(Value::as_u64).unwrap_or(0);
+                            Some(json!({ "name": name, "size": size }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "id": reply.get("id").and_then(Value::as_str).unwrap_or(""),
+                "createdAt": reply.get("createdAt").and_then(Value::as_str).unwrap_or(""),
+                "author": author,
+                "authorName": reply.get("authorName").and_then(Value::as_str).unwrap_or("").trim(),
+                "isYou": is_you,
+                "text": text,
+                "files": files,
+            })
         })
         .collect();
-    json!({
-        "submissionId": reader.detail.submission_id,
-        "recordId": reader.detail.record.record_id,
-        "recordType": reader.detail.record.record_type,
-        "formId": form.id,
-        "formName": form.title,
-        "submittedAt": reader.detail.created_at.to_rfc3339(),
-        "answers": reader.detail.record.answers,
-        "isFollowing": reader.is_following,
-        "people": people,
-        "messages": reader.detail.record.replies,
-        "maxPeople": FORM_FOLLOW_UP_MAX_PEOPLE,
-    })
+
+    let answers = format_follow_up_answers(&reader.detail.record.answers);
+    let title = get_request_title(
+        form,
+        reader.detail.title.as_deref(),
+        &reader.detail.record.answers,
+    );
+    let state_json = facts
+        .as_ref()
+        .and_then(|f| f.state.as_ref())
+        .map(PublicFormRequestState::to_json)
+        .unwrap_or(Value::Null);
+
+    let mut obj = Map::new();
+    obj.insert(
+        "submissionId".to_string(),
+        Value::String(reader.detail.submission_id.clone()),
+    );
+    obj.insert(
+        "formName".to_string(),
+        Value::String(form.title.trim().to_string()),
+    );
+    insert_form_branding(&mut obj, form);
+    obj.insert("title".to_string(), Value::String(title));
+    if let Some(reference) = facts
+        .as_ref()
+        .and_then(|f| f.reference.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert(
+            "reference".to_string(),
+            Value::String(reference.to_string()),
+        );
+    }
+    obj.insert(
+        "submittedAt".to_string(),
+        Value::String(reader.detail.created_at.to_rfc3339()),
+    );
+    obj.insert("state".to_string(), state_json);
+    obj.insert("answers".to_string(), Value::Array(answers));
+    obj.insert("messages".to_string(), Value::Array(messages));
+    obj.insert("stateChanges".to_string(), Value::Array(state_changes));
+    obj.insert("people".to_string(), Value::Array(people));
+    obj.insert("you".to_string(), you);
+    obj.insert("isFollowing".to_string(), Value::Bool(reader.is_following));
+    obj.insert(
+        "canAddPeople".to_string(),
+        Value::Bool(reader.detail.followers.len() < FORM_FOLLOW_UP_MAX_PEOPLE),
+    );
+    if let Some(signed_in_as) = reader
+        .signed_in_as
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert(
+            "signedInAs".to_string(),
+            Value::String(signed_in_as.to_string()),
+        );
+    }
+    Value::Object(obj)
 }
 
 pub(super) async fn handle_public_follow_up_get(
@@ -867,7 +1021,9 @@ pub(super) async fn handle_public_follow_up_get(
     page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
     let reader = find_follow_up_reader(state, form, headers, payload, page).await?;
-    Ok(Json(build_public_follow_up_view(form, &reader)))
+    Ok(Json(
+        build_public_follow_up_view(state, form, &reader).await,
+    ))
 }
 
 const FORM_FOLLOW_UP_MAX_REPLY_FILES: usize = 5;
@@ -1012,6 +1168,27 @@ pub(super) async fn handle_public_follow_up_reply(
         )));
     }
 
+    // Verify target record still exists before consuming hourly allowance or storing files
+    // (`FormFollowUp.reply`: a deleted target cannot take new messages).
+    if let Some(pool) = state.store.pg_pool() {
+        if read_record_facts(
+            Some(pool),
+            &reader.detail.record.record_type,
+            &reader.detail.record.record_id,
+        )
+        .await
+        .is_none()
+        {
+            return Err(PlatformError::BadData(
+                FORM_FOLLOW_UP_RECORD_GONE_MESSAGE.to_string(),
+            ));
+        }
+    }
+
+    // Count visitor replies against the form's shared hourly submission ceiling
+    // (`FormRateLimit.reserveFormSubmission`).
+    reserve_per_form_hourly_submission(state, form).await?;
+
     // Store uploaded reply files into `"File"` on PostgreSQL (or keep metadata in memory).
     let mut stored_files: Vec<Value> = Vec::new();
     let mut stored_file_ids: Vec<Uuid> = Vec::new();
@@ -1112,15 +1289,26 @@ pub(super) async fn handle_public_follow_up_reply(
         .clone()
         .unwrap_or_else(|| author_email.clone());
 
-    reader.detail.record.replies.push(json!({
-        "id": Uuid::new_v4().to_string(),
-        "author": "Requester",
-        "authorName": author_name,
-        "authorEmail": author_email,
-        "message": raw_message,
-        "files": stored_files,
-        "createdAt": state.config.now().to_rfc3339(),
-    }));
+    let sanitized_message = if raw_message.is_empty() {
+        String::new()
+    } else {
+        ou_markdown::FeedMarkdown::written_outside(raw_message).to_string()
+    };
+    let mut reply_obj = Map::new();
+    reply_obj.insert("id".to_string(), json!(Uuid::new_v4().to_string()));
+    reply_obj.insert("author".to_string(), json!("Requester"));
+    reply_obj.insert("authorName".to_string(), json!(author_name));
+    reply_obj.insert("authorEmail".to_string(), json!(author_email));
+    if let Some(ref follower) = reader.follower {
+        reply_obj.insert("formSubmissionFollowerId".to_string(), json!(follower.id));
+    }
+    reply_obj.insert("message".to_string(), json!(sanitized_message));
+    reply_obj.insert("files".to_string(), json!(stored_files));
+    reply_obj.insert(
+        "createdAt".to_string(),
+        json!(state.config.now().to_rfc3339()),
+    );
+    reader.detail.record.replies.push(Value::Object(reply_obj));
     if let Err(err) = state
         .store
         .upsert_follow_up(reader.detail.record.clone())
@@ -1175,36 +1363,47 @@ pub(super) async fn handle_public_follow_up_reply(
     }
 
     // Email every other follower on the submission (`FormFollowUpMessage.hbs`).
-    let request_title = if form.title.trim().is_empty() {
-        "Form submission".to_string()
+    let request_title = get_request_title(
+        form,
+        reader.detail.title.as_deref(),
+        &reader.detail.record.answers,
+    );
+    let message_html = if sanitized_message.is_empty() {
+        String::new()
     } else {
-        form.title.clone()
+        ou_markdown::render_email_markdown(&sanitized_message)
     };
     let joined_file_names = file_names.join(", ");
+    let author_follower_id = reader.follower.as_ref().map(|f| f.id.as_str());
     for person in &reader.detail.followers {
-        if person.email.eq_ignore_ascii_case(&author_email) {
+        if author_follower_id.is_some_and(|fid| person.id.eq_ignore_ascii_case(fid))
+            || person.email.eq_ignore_ascii_case(&author_email)
+        {
             continue;
         }
-        let Some(ref tok) = person.access_token else {
-            continue;
-        };
-        let request_url = build_form_follow_up_url(
-            &state.config,
+        let tok = person.access_token.as_deref().unwrap_or("");
+        let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
+            state,
             form,
             &reader.detail.submission_id,
             &person.id,
             tok,
-        );
+            reader.detail.status_page_id.as_deref(),
+        )
+        .await;
+        if tok.is_empty() && !is_sign_in_required {
+            continue;
+        }
         let mut vars = Map::new();
-        vars.insert("formName".to_string(), json!(form.title));
+        vars.insert("formName".to_string(), json!(form.title.trim()));
         vars.insert("requestTitle".to_string(), json!(request_title));
         vars.insert("authorName".to_string(), json!(author_name));
-        vars.insert("message".to_string(), json!(escape_xml(raw_message)));
+        vars.insert("message".to_string(), json!(message_html));
         vars.insert("fileNames".to_string(), json!(joined_file_names));
         vars.insert("requestUrl".to_string(), json!(request_url));
         vars.insert(
             "isSignInRequired".to_string(),
-            json!(if form.require_sign_in { "true" } else { "" }),
+            json!(if is_sign_in_required { "true" } else { "" }),
         );
         send_form_follow_up_email(
             state,
@@ -1217,7 +1416,9 @@ pub(super) async fn handle_public_follow_up_reply(
         .await;
     }
 
-    Ok(Json(build_public_follow_up_view(form, &reader)))
+    Ok(Json(
+        build_public_follow_up_view(state, form, &reader).await,
+    ))
 }
 
 pub(super) fn platform_error_from_message_limit(error: MessageLimitError) -> PlatformError {
@@ -1284,6 +1485,7 @@ pub(super) async fn handle_public_follow_up_add_person(
                 "At most {FORM_FOLLOW_UP_MAX_PEOPLE} people can follow one request."
             )));
         }
+        reserve_per_form_hourly_submission(state, form).await?;
         let name = payload
             .get("name")
             .and_then(Value::as_str)
@@ -1327,27 +1529,34 @@ pub(super) async fn handle_public_follow_up_add_person(
         .or_else(|| reader.follower.as_ref().map(|f| f.email.clone()))
         .or_else(|| reader.signed_in_as.clone())
         .unwrap_or_else(|| "Someone on the request".to_string());
-    let request_url = build_form_follow_up_url(
-        &state.config,
+    let request_title = get_request_title(
+        form,
+        reader.detail.title.as_deref(),
+        &reader.detail.record.answers,
+    );
+    let (request_url, is_sign_in_required) = resolve_form_follow_up_link(
+        state,
         form,
         &reader.detail.submission_id,
         &follower_id,
         &access_token,
-    );
+        reader.detail.status_page_id.as_deref(),
+    )
+    .await;
     let mut vars = Map::new();
-    vars.insert("formName".to_string(), json!(form.title));
-    vars.insert("requestTitle".to_string(), json!(form.title));
+    vars.insert("formName".to_string(), json!(form.title.trim()));
+    vars.insert("requestTitle".to_string(), json!(request_title));
     vars.insert("addedBy".to_string(), json!(added_by));
     vars.insert("requestUrl".to_string(), json!(request_url));
     vars.insert(
         "isSignInRequired".to_string(),
-        json!(if form.require_sign_in { "true" } else { "" }),
+        json!(if is_sign_in_required { "true" } else { "" }),
     );
     send_form_follow_up_email(
         state,
         &form.project_id,
         &email,
-        format!("You were added to a request: {}", form.title),
+        format!("You were added to a request: {request_title}"),
         "FormFollowUpPersonAdded.hbs",
         vars,
     )
@@ -1361,7 +1570,9 @@ pub(super) async fn handle_public_follow_up_add_person(
         access_token: Some(access_token),
         created_at: state.config.now(),
     });
-    Ok(Json(build_public_follow_up_view(form, &reader)))
+    Ok(Json(
+        build_public_follow_up_view(state, form, &reader).await,
+    ))
 }
 
 pub(super) async fn handle_public_follow_up_stop(
@@ -1409,10 +1620,19 @@ pub(super) async fn handle_public_follow_up_mine(
         .into_iter()
         .map(|(_, request)| Value::Object(request))
         .collect();
-    Ok(Json(json!({
-        "signedInAs": session.email,
-        "requests": requests,
-    })))
+    let mut response = Map::new();
+    response.insert(
+        "formName".to_string(),
+        Value::String(form.title.trim().to_string()),
+    );
+    insert_form_branding(&mut response, form);
+    response.insert("signedInAs".to_string(), Value::String(session.email));
+    response.insert(
+        "showsAllRequests".to_string(),
+        Value::Bool(settings.allow_signed_in_visitors_to_see_all_requests),
+    );
+    response.insert("requests".to_string(), Value::Array(requests));
+    Ok(Json(Value::Object(response)))
 }
 
 /// The requests sent through `form` that the visitor signed in with `email` may read
@@ -1440,17 +1660,45 @@ pub(super) async fn requests_of_visitor(
             .and_then(|r| r.get("createdAt").and_then(Value::as_str))
             .map(ToString::to_string)
             .unwrap_or_else(|| detail.created_at.to_rfc3339());
-        let request = Map::from_iter([
-            ("submissionId".to_string(), json!(detail.submission_id)),
-            ("recordId".to_string(), json!(detail.record.record_id)),
-            ("recordType".to_string(), json!(detail.record.record_type)),
-            (
-                "submittedAt".to_string(),
-                json!(detail.created_at.to_rfc3339()),
-            ),
-            ("lastActivityAt".to_string(), json!(last_activity)),
-            ("isFollowing".to_string(), json!(is_following)),
-        ]);
+        let facts = read_record_facts(
+            state.store.pg_pool(),
+            &detail.record.record_type,
+            &detail.record.record_id,
+        )
+        .await;
+        let title = get_request_title(form, detail.title.as_deref(), &detail.record.answers);
+        let state_json = facts
+            .as_ref()
+            .and_then(|f| f.state.as_ref())
+            .map(PublicFormRequestState::to_json)
+            .unwrap_or(Value::Null);
+        let mut request = Map::new();
+        request.insert(
+            "submissionId".to_string(),
+            Value::String(detail.submission_id),
+        );
+        request.insert("title".to_string(), Value::String(title));
+        if let Some(reference) = facts
+            .as_ref()
+            .and_then(|f| f.reference.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            request.insert(
+                "reference".to_string(),
+                Value::String(reference.to_string()),
+            );
+        }
+        request.insert(
+            "submittedAt".to_string(),
+            Value::String(detail.created_at.to_rfc3339()),
+        );
+        request.insert(
+            "lastActivityAt".to_string(),
+            Value::String(last_activity.clone()),
+        );
+        request.insert("state".to_string(), state_json);
+        request.insert("isFollowing".to_string(), Value::Bool(is_following));
         items.push((last_activity, request));
     }
     Ok(items)
@@ -2800,6 +3048,511 @@ mod tests {
         let rem_view: Value =
             serde_json::from_slice(&rem_resp.into_body().collect().await?.to_bytes())?;
         assert_eq!(rem_view["people"].as_array().map(Vec::len), Some(1));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a4_t3_01_02_public_follow_up_wire_contracts_state_changes_deep_links_and_guards(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let form_id = Uuid::new_v4();
+        let sp_id = Uuid::new_v4();
+        let state_open_id = Uuid::new_v4();
+        let state_resolved_id = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, 'A4 Forms Proj', $2, NOW(), NOW(), 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("a4-forms-{pid}"))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" (
+                   "_id", "projectId", "name", "slug", "color", "order",
+                   "isCreatedState", "isResolvedState", "createdAt", "updatedAt", "version"
+               ) VALUES
+                   ($1, $3, 'Investigating', $4, '#f59e0b', 1, TRUE, FALSE, NOW(), NOW(), 1),
+                   ($2, $3, 'Resolved', $5, '#10b981', 2, FALSE, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(state_open_id)
+        .bind(state_resolved_id)
+        .bind(pid)
+        .bind(format!("inv-{state_open_id}"))
+        .bind(format!("res-{state_resolved_id}"))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" (
+                   "_id", "projectId", "name", "slug", "color", "order",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Sev1', $3, '#ef4444', 1, NOW(), NOW(), 1)"#,
+        )
+        .bind(sev_id)
+        .bind(pid)
+        .bind(format!("sev-{sev_id}"))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" (
+                   "_id", "projectId", "name", "slug", "isPublicStatusPage",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, 'Acme Status', $3, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(sp_id)
+        .bind(pid)
+        .bind(format!("sp-{sp_id}"))
+        .execute(&pool)
+        .await?;
+
+        let logo_file_id = Uuid::new_v4();
+        let fav_file_id = Uuid::new_v4();
+        let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1];
+        for (fid, name) in [(logo_file_id, "logo.png"), (fav_file_id, "fav.png")] {
+            sqlx::query(
+                r#"INSERT INTO "File" (
+                       "_id", "projectId", "name", "slug", "fileType", "file",
+                       "isPublic", "createdAt", "updatedAt", "version"
+                   ) VALUES ($1, $2, $3, $4, 'image/png', $5, TRUE, NOW(), NOW(), 1)"#,
+            )
+            .bind(fid)
+            .bind(pid)
+            .bind(name)
+            .bind(format!("{name}-{fid}"))
+            .bind(&png_bytes)
+            .execute(&pool)
+            .await?;
+        }
+
+        let field_title_id = Uuid::new_v4().to_string();
+        let field_email_id = Uuid::new_v4().to_string();
+        let fields_json = json!([
+            {
+                "id": field_title_id,
+                "source": "TargetField",
+                "label": "Issue Summary",
+                "type": "ShortText",
+                "isRequired": true,
+                "targetField": "title"
+            },
+            {
+                "id": field_email_id,
+                "source": "Submitter",
+                "label": "Your Email",
+                "type": "Email",
+                "isRequired": true,
+                "submitterField": "Email"
+            }
+        ]);
+
+        sqlx::query(
+            r#"INSERT INTO "Form" (
+                   "_id", "projectId", "name", "shareKey", "fields", "targetSettings",
+                   "targetType", "isEnabled", "requireSignIn", "enableFollowUps",
+                   "allowSignedInVisitorsToSeeAllRequests",
+                   "logoFileId", "logoAltText", "faviconFileId",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, 'Support Portal', $3, $4, $5,
+                   'Incident', TRUE, TRUE, TRUE, TRUE,
+                   $6, 'Acme Logo', $7,
+                   NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(form_id)
+        .bind(pid)
+        .bind(Uuid::new_v4())
+        .bind(&fields_json)
+        .bind(json!({ "incidentSeverityId": sev_id.to_string() }))
+        .bind(logo_file_id)
+        .bind(fav_file_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(r#"INSERT INTO "StatusPageForm" ("statusPageId", "formId") VALUES ($1, $2)"#)
+            .bind(sp_id)
+            .bind(form_id)
+            .execute(&pool)
+            .await?;
+
+        #[derive(Debug)]
+        struct CapturingMailTransport(Arc<Mutex<Vec<(String, String, String)>>>);
+        #[async_trait]
+        impl MailTransport for CapturingMailTransport {
+            fn provider_name(&self) -> &'static str {
+                "CapturingMock"
+            }
+            async fn send_mail(
+                &self,
+                message: &EmailMessage,
+            ) -> Result<Option<String>, EmailError> {
+                self.0.lock().push((
+                    message.to.clone(),
+                    message.subject.clone(),
+                    message.html.clone(),
+                ));
+                Ok(Some("cap-1".into()))
+            }
+        }
+        #[derive(Debug)]
+        struct CapturingMailTransports(Arc<Mutex<Vec<(String, String, String)>>>);
+        #[async_trait]
+        impl MailTransports for CapturingMailTransports {
+            async fn transport(
+                &self,
+                _server: &EmailServer,
+                _timeout: Option<Duration>,
+            ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+                Ok(Box::new(CapturingMailTransport(Arc::clone(&self.0))))
+            }
+            fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+                Box::new(CapturingMailTransport(Arc::clone(&self.0)))
+            }
+        }
+
+        let captured_mail: Arc<Mutex<Vec<(String, String, String)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let mail_service = Arc::new(MailService::new(
+            Arc::new(MockEmailStore),
+            Arc::new(CapturingMailTransports(Arc::clone(&captured_mail))),
+            ServerEmailEnvironmentReading::default(),
+            EmailRenderSettings::default(),
+            "https://admin.acme.test".into(),
+        ));
+
+        let cfg = PlatformConfig {
+            http_protocol: "https".into(),
+            host: "app.acme.test".into(),
+            is_billing_enabled: false,
+            ..PlatformConfig::default()
+        };
+        let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &cfg));
+        let base_state = PlatformDomainState::in_memory();
+        let mut state_val = PlatformDomainState::with_components(
+            cfg,
+            pg_store,
+            base_state.data_source_executor.clone(),
+            base_state.oauth_provider.clone(),
+            base_state.health_probe.clone(),
+        );
+        state_val.mail_service = Some(mail_service);
+        state_val.form_rate_limit = FormRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::new()),
+            FormRateLimitConfig {
+                submit_per_form_limit: 3,
+                ..FormRateLimitConfig::default()
+            },
+        );
+        let state = Arc::new(state_val);
+
+        let form = state
+            .store
+            .get_form(&form_id.to_string())
+            .await?
+            .ok_or("form not found")?;
+        let settings = state.store.get_form_security_settings(&form.id).await?;
+        let headers = anonymous_request_headers(Arc::clone(&state)).await?;
+
+        // Submit through the status page so statusPageId is recorded & deep link is emailed!
+        let page_alice = FormPage::StatusPage {
+            id: &sp_id.to_string(),
+            reader: Some("alice@acme.test"),
+        };
+        let Json(sub_resp) = submit_form_core(
+            &state,
+            &form,
+            &headers,
+            &json!({
+                "data": {
+                    "answers": {
+                        field_title_id: "Checkout broken",
+                        field_email_id: "alice@acme.test"
+                    }
+                }
+            }),
+            page_alice,
+        )
+        .await?;
+        let sub_id = sub_resp["followUp"]["submissionId"]
+            .as_str()
+            .ok_or("missing submissionId")?
+            .to_string();
+        let inc_id: Uuid =
+            sqlx::query_scalar(r#"SELECT "incidentId" FROM "FormSubmission" WHERE "_id" = $1"#)
+                .bind(Uuid::parse_str(&sub_id)?)
+                .fetch_one(&pool)
+                .await?;
+
+        // Verify initial FormFollowUpStarted email links to `{statusPageUrl}/requests?formId=...&request=...`.
+        let unescape_html = |html: &str| html.replace("&#x3D;", "=").replace("&amp;", "&");
+        {
+            let mails = captured_mail.lock();
+            assert_eq!(mails.len(), 1);
+            let body = unescape_html(&mails[0].2);
+            assert!(
+                body.contains(&format!("/status-page/{sp_id}/requests?formId={form_id}")),
+                "expected status page requests deep link in email: {body}"
+            );
+            assert!(body.contains(&format!("request={sub_id}")));
+        }
+
+        // Clear Alice's accessToken to prove A4-T3-02(d): require_sign_in followers without
+        // accessToken are NEVER skipped!
+        sqlx::query(
+            r#"UPDATE "FormSubmissionFollower" SET "accessToken" = NULL WHERE "formSubmissionId" = $1"#,
+        )
+        .bind(Uuid::parse_str(&sub_id)?)
+        .execute(&pool)
+        .await?;
+
+        // submit_form_core already inserted the initial creation IncidentStateTimeline row;
+        // add one subsequent transition to Resolved so stateChanges returns exactly [Resolved]!
+        let t_resolved = state.config.now() + chrono::Duration::minutes(2);
+        sqlx::query(
+            r#"INSERT INTO "IncidentStateTimeline" (
+                   "_id", "projectId", "incidentId", "incidentStateId", "startsAt",
+                   "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, $4, $5, $5, $5, 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(inc_id)
+        .bind(state_resolved_id)
+        .bind(t_resolved)
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"UPDATE "Incident" SET "currentIncidentStateId" = $1 WHERE "_id" = $2"#)
+            .bind(state_resolved_id)
+            .bind(inc_id)
+            .execute(&pool)
+            .await?;
+
+        // A4-T3-02(a)+(b)+(d): notify_form_followers_of_state_change sends FormFollowUpStateChanged.hbs
+        // with status-page deep link even though Alice's accessToken is NULL!
+        let emailed = notify_form_followers_of_state_change(
+            &state,
+            FormFollowUpStateChangeInput {
+                project_id: pid.to_string(),
+                record_type: "Incident".into(),
+                record_id: inc_id.to_string(),
+                state_id: state_resolved_id.to_string(),
+            },
+        )
+        .await?;
+        assert_eq!(emailed, 1);
+        {
+            let mails = captured_mail.lock();
+            let last = mails.last().ok_or("state change email")?;
+            let body = unescape_html(&last.2);
+            assert_eq!(last.0, "alice@acme.test");
+            assert!(last.1.contains("Resolved"));
+            assert!(body.contains("Resolved"));
+            assert!(body.contains(&format!("/status-page/{sp_id}/requests?formId={form_id}")));
+        }
+
+        // Bob replies with Markdown (consumes slot 2 of 3) -> emails Alice (even with NULL token!)
+        // with rendered HTML (`<strong>urgent</strong>`) instead of escaped raw text.
+        let page_bob = FormPage::StatusPage {
+            id: &sp_id.to_string(),
+            reader: Some("bob@acme.test"),
+        };
+        let Json(replied) = handle_public_follow_up_reply(
+            &state,
+            &form,
+            &HeaderMap::new(),
+            &json!({
+                "access": { "submissionId": sub_id },
+                "answers": { "message": "Please check **urgent** fix" }
+            }),
+            page_bob,
+        )
+        .await?;
+        {
+            let mails = captured_mail.lock();
+            let last = mails.last().ok_or("reply email")?;
+            assert_eq!(last.0, "alice@acme.test");
+            assert!(
+                last.2.contains("<strong>urgent</strong>"),
+                "expected Markdown rendered to HTML: {}",
+                last.2
+            );
+        }
+
+        // Verify A4-T3-01 complete PublicFormRequest wire schema!
+        assert_eq!(replied["submissionId"], json!(sub_id));
+        assert_eq!(replied["formName"], json!("Support Portal"));
+        assert_eq!(replied["title"], json!("Checkout broken"));
+        assert_eq!(replied["logo"]["type"], json!("image/png"));
+        assert!(replied["logo"]["data"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()));
+        assert_eq!(replied["logoAltText"], json!("Acme Logo"));
+        assert_eq!(replied["favicon"]["type"], json!("image/png"));
+        assert!(replied["favicon"]["data"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()));
+        assert!(replied["reference"].as_str().is_some_and(|r| !r.is_empty()));
+        assert_eq!(replied["state"]["name"], json!("Resolved"));
+        assert_eq!(replied["state"]["list"], json!("IncidentState"));
+        assert_eq!(replied["state"]["color"], json!("#10b981"));
+        assert_eq!(replied["state"]["isClosed"], json!(true));
+        assert_eq!(replied["canAddPeople"], json!(true));
+        assert_eq!(replied["signedInAs"], json!("bob@acme.test"));
+        assert_eq!(replied["you"]["email"], json!("bob@acme.test"));
+        assert_eq!(replied["you"]["isYou"], json!(true));
+        // Answers are Array<{ label, value }>
+        let answers_arr = replied["answers"].as_array().ok_or("answers array")?;
+        assert!(answers_arr
+            .iter()
+            .any(|a| a["label"] == "Issue Summary" && a["value"] == "Checkout broken"));
+        // Messages use `"text"` (NOT `"message"`) and `isYou`
+        let msgs = replied["messages"].as_array().ok_or("messages array")?;
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["text"], json!("Please check **urgent** fix"));
+        assert!(msgs[0].get("message").is_none());
+        assert_eq!(msgs[0]["isYou"], json!(true));
+        // State changes exclude creation state and include Resolved move
+        let changes = replied["stateChanges"].as_array().ok_or("stateChanges")?;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["name"], json!("Resolved"));
+        assert_eq!(changes[0]["list"], json!("IncidentState"));
+        // People carry isYou
+        let people = replied["people"].as_array().ok_or("people")?;
+        assert_eq!(people.len(), 2);
+        assert!(people
+            .iter()
+            .any(|p| p["email"] == "bob@acme.test" && p["isYou"] == json!(true)));
+        assert!(people
+            .iter()
+            .any(|p| p["email"] == "alice@acme.test" && p["isYou"] == json!(false)));
+
+        // Verify A4-T3-01 complete PublicFormMyRequests wire schema via both
+        // requests_of_visitor and handle_public_follow_up_mine!
+        let mine_items = requests_of_visitor(&state, &form, settings, "alice@acme.test").await?;
+        assert_eq!(mine_items.len(), 1);
+        let item = &mine_items[0].1;
+        assert_eq!(item["submissionId"], json!(sub_id));
+        assert_eq!(item["title"], json!("Checkout broken"));
+        assert_eq!(item["state"]["name"], json!("Resolved"));
+        assert!(item["reference"].as_str().is_some());
+        assert_eq!(item["isFollowing"], json!(true));
+
+        let alice_user_id = Uuid::new_v4();
+        let alice_session_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "FormPrivateUser" ("_id", "projectId", "formId", "email", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'alice@acme.test', NOW(), NOW(), 1)"#,
+        )
+        .bind(alice_user_id)
+        .bind(pid)
+        .bind(form_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "FormPrivateUserSession" (
+                   "_id", "projectId", "formId", "formPrivateUserId",
+                   "refreshToken", "refreshTokenExpiresAt", "isRevoked",
+                   "additionalInfo", "createdAt", "updatedAt", "version"
+               ) VALUES (
+                   $1, $2, $3, $4, $5, NOW() + INTERVAL '1 hour', FALSE,
+                   '{}'::jsonb, NOW(), NOW(), 1
+               )"#,
+        )
+        .bind(alice_session_id)
+        .bind(pid)
+        .bind(form_id)
+        .bind(alice_user_id)
+        .bind(format!("rt-{}", alice_session_id.simple()))
+        .execute(&pool)
+        .await?;
+        let alice_jwt = ou_crypto::sign_hs256_jwt(
+            &json!({
+                "purpose": FORM_PRIVATE_USER_SESSION_PURPOSE,
+                "formId": form_id.to_string(),
+                "userId": alice_user_id.to_string(),
+                "sessionId": alice_session_id.to_string(),
+                "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp()
+            }),
+            &state.config.token_signing_key,
+        )
+        .map_err(|e| format!("jwt sign: {e}"))?;
+        let mut alice_headers = HeaderMap::new();
+        alice_headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str(&format!(
+                "{}={alice_jwt}",
+                form_private_user_cookie_name(&form.id)
+            ))?,
+        );
+        let Json(mine_resp) = handle_public_follow_up_mine(&state, &form, &alice_headers).await?;
+        assert_eq!(mine_resp["formName"], json!("Support Portal"));
+        assert_eq!(mine_resp["showsAllRequests"], json!(true));
+        assert_eq!(mine_resp["signedInAs"], json!("alice@acme.test"));
+        assert_eq!(mine_resp["logo"]["type"], json!("image/png"));
+        assert!(mine_resp["logo"]["data"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()));
+        assert_eq!(mine_resp["logoAltText"], json!("Acme Logo"));
+        assert_eq!(mine_resp["favicon"]["type"], json!("image/png"));
+        assert!(mine_resp["favicon"]["data"]
+            .as_str()
+            .is_some_and(|d| !d.is_empty()));
+        let mine_arr = mine_resp["requests"].as_array().ok_or("mine requests")?;
+        assert_eq!(mine_arr.len(), 1);
+        assert_eq!(mine_arr[0]["title"], json!("Checkout broken"));
+        assert_eq!(mine_arr[0]["state"]["name"], json!("Resolved"));
+
+        // Add person consumes slot 3 of 3; 4th action hits per-form hourly rate limit (429)!
+        let _ = handle_public_follow_up_add_person(
+            &state,
+            &form,
+            &headers,
+            &json!({ "access": { "submissionId": sub_id }, "email": "carol@acme.test" }),
+            page_alice,
+        )
+        .await?;
+        let limited = handle_public_follow_up_add_person(
+            &state,
+            &form,
+            &headers,
+            &json!({ "access": { "submissionId": sub_id }, "email": "dave@acme.test" }),
+            page_alice,
+        )
+        .await;
+        assert!(
+            matches!(limited, Err(PlatformError::TooManyRequests { .. })),
+            "4th action must hit per-form hourly submission ceiling: {limited:?}"
+        );
+
+        // Soft-delete target incident -> reply returns FORM_FOLLOW_UP_RECORD_GONE_MESSAGE!
+        sqlx::query(r#"UPDATE "Incident" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(inc_id)
+            .execute(&pool)
+            .await?;
+        let gone = handle_public_follow_up_reply(
+            &state,
+            &form,
+            &HeaderMap::new(),
+            &json!({
+                "access": { "submissionId": sub_id },
+                "answers": { "message": "After delete" }
+            }),
+            page_alice,
+        )
+        .await;
+        assert!(
+            matches!(gone, Err(PlatformError::BadData(ref msg)) if msg == FORM_FOLLOW_UP_RECORD_GONE_MESSAGE),
+            "deleted target must return FORM_FOLLOW_UP_RECORD_GONE_MESSAGE: {gone:?}"
+        );
 
         Ok(())
     }
