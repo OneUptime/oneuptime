@@ -13,8 +13,31 @@ use ou_db_pg::{
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Maps an `AiResourceType` (or `ResourceKind`) wire name to its PostgreSQL table for viewer RBAC.
+pub(crate) fn ai_resource_type_table(resource_type: &str) -> Option<&'static str> {
+    if let Some(kind) = ou_resource_policy::AiResourceType::parse(resource_type) {
+        return Some(match kind {
+            ou_resource_policy::AiResourceType::DockerHost => "DockerHost",
+            ou_resource_policy::AiResourceType::PodmanHost => "PodmanHost",
+            ou_resource_policy::AiResourceType::DockerSwarmCluster => "DockerSwarmCluster",
+            ou_resource_policy::AiResourceType::ProxmoxCluster => "ProxmoxCluster",
+            ou_resource_policy::AiResourceType::VMwareVCenter => "VMwareVCenter",
+            ou_resource_policy::AiResourceType::CephCluster => "CephCluster",
+            ou_resource_policy::AiResourceType::DatabaseServer => "DatabaseServer",
+            ou_resource_policy::AiResourceType::Host => "Host",
+            ou_resource_policy::AiResourceType::AwsAccount
+            | ou_resource_policy::AiResourceType::AzureSubscription
+            | ou_resource_policy::AiResourceType::GoogleCloudProject => "CloudAccount",
+            ou_resource_policy::AiResourceType::OpenStackCloud => "OpenStackCloud",
+            ou_resource_policy::AiResourceType::XcpNgPool => "XcpNgPool",
+        });
+    }
+    crate::resource_telemetry::find_resource_kind(resource_type).map(|k| k.table)
+}
 
 /// Active investigation dedupe/reuse window matching Node's `RECENT_INVESTIGATION_REUSE_WINDOW_MINUTES`.
 const RECENT_INVESTIGATION_REUSE_WINDOW_MINUTES: i64 = 30;
@@ -232,8 +255,79 @@ impl PgClickHouseToolExecutor {
         .await
         .map_err(|e| format!("list_command_targets runners failed: {e}"))?;
 
+        let allowed_clusters: Option<HashSet<Uuid>> =
+            if let Some((service, props)) = &self.viewer_resource_access {
+                let ids: Vec<Uuid> = k8s_rows
+                    .iter()
+                    .filter_map(|r| r.try_get::<Uuid, _>("clusterId").ok())
+                    .collect();
+                Some(
+                    self.viewer_filter_readable_ids(service, props, "KubernetesCluster", &ids)
+                        .await?,
+                )
+            } else {
+                None
+            };
+
+        let allowed_resources: Option<HashSet<(String, Uuid)>> =
+            if let Some((service, props)) = &self.viewer_resource_access {
+                let mut by_table: HashMap<&'static str, Vec<(String, Uuid)>> = HashMap::new();
+                for r in &res_rows {
+                    let Some(rt) = r
+                        .try_get::<Option<String>, _>("resourceType")
+                        .ok()
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    let Ok(rid) = r.try_get::<Uuid, _>("resourceId") else {
+                        continue;
+                    };
+                    if let Some(table) = ai_resource_type_table(&rt) {
+                        by_table.entry(table).or_default().push((rt, rid));
+                    }
+                }
+                let mut kept = HashSet::new();
+                for (table, items) in by_table {
+                    let ids: Vec<Uuid> = items.iter().map(|(_, id)| *id).collect();
+                    let readable = self
+                        .viewer_filter_readable_ids(service, props, table, &ids)
+                        .await?;
+                    for (rt, rid) in items {
+                        if readable.contains(&rid) {
+                            kept.insert((rt, rid));
+                        }
+                    }
+                }
+                Some(kept)
+            } else {
+                None
+            };
+
+        let allowed_runners: Option<HashSet<Uuid>> =
+            if let Some((service, props)) = &self.viewer_resource_access {
+                let ids: Vec<Uuid> = runners
+                    .iter()
+                    .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
+                    .collect();
+                Some(
+                    self.viewer_filter_readable_ids(service, props, "Runner", &ids)
+                        .await?,
+                )
+            } else {
+                None
+            };
+
         let k8s: Vec<Value> = k8s_rows
             .iter()
+            .filter(|r| {
+                let Ok(cid) = r.try_get::<Uuid, _>("clusterId") else {
+                    return false;
+                };
+                allowed_clusters
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&cid))
+            })
             .map(|r| {
                 json!({
                     "kind": "Kubectl",
@@ -246,6 +340,18 @@ impl PgClickHouseToolExecutor {
             .collect();
         let infra: Vec<Value> = res_rows
             .iter()
+            .filter(|r| {
+                let Some(rt) = r.try_get::<Option<String>, _>("resourceType").ok().flatten()
+                else {
+                    return false;
+                };
+                let Ok(rid) = r.try_get::<Uuid, _>("resourceId") else {
+                    return false;
+                };
+                allowed_resources
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&(rt, rid)))
+            })
             .map(|r| {
                 json!({
                     "kind": "ResourceCommand",
@@ -258,6 +364,14 @@ impl PgClickHouseToolExecutor {
             .collect();
         let runner_list: Vec<Value> = runners
             .iter()
+            .filter(|r| {
+                let Ok(rid) = r.try_get::<Uuid, _>("_id") else {
+                    return false;
+                };
+                allowed_runners
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&rid))
+            })
             .map(|r| {
                 json!({
                     "kind": "Bash",
@@ -288,6 +402,16 @@ impl PgClickHouseToolExecutor {
         let Some(command) = arg_str(args, "command") else {
             return Err("command is required.".to_string());
         };
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let readable = self
+                .viewer_filter_readable_ids(service, props, "KubernetesCluster", &[cluster_id])
+                .await?;
+            if !readable.contains(&cluster_id) {
+                return Err(
+                    "Kubernetes cluster not found or you do not have access to it.".to_string(),
+                );
+            }
+        }
         let enqueued = enqueue_kubectl_job(
             &self.pool,
             EnqueueKubectlJobRequest {
@@ -317,6 +441,20 @@ impl PgClickHouseToolExecutor {
             return Err("command is required.".to_string());
         };
         let resource_type = arg_str(args, "resourceType").unwrap_or("").to_string();
+        if let Some((service, props)) = &self.viewer_resource_access {
+            let table = ai_resource_type_table(&resource_type).ok_or_else(|| {
+                "Infrastructure resource not found or you do not have access to it.".to_string()
+            })?;
+            let readable = self
+                .viewer_filter_readable_ids(service, props, table, &[resource_id])
+                .await?;
+            if !readable.contains(&resource_id) {
+                return Err(
+                    "Infrastructure resource not found or you do not have access to it."
+                        .to_string(),
+                );
+            }
+        }
         // A cloud account's reads run here, on the server, through its read-only connection.
         if let Some(cloud) =
             ou_resource_policy::AiResourceType::parse(&resource_type).filter(|kind| kind.is_cloud())
@@ -1405,6 +1543,7 @@ impl PgClickHouseToolExecutor {
             // An MCP client's agent draws no card: what a card offers is said in words.
             is_outside_chat: true,
             run_feed: self.run_feed.clone(),
+            code_tasks: self.code_tasks.clone(),
         })
     }
 

@@ -114,6 +114,7 @@ async fn publish_and_add_monitors_to_status_page_cover_prepare_check_and_execute
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
 
     // PublishStatusPage refusals: short name, no monitors found

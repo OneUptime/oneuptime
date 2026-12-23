@@ -89,20 +89,36 @@ pub(crate) fn turn_deps(
     llm: Arc<dyn ProjectLlm>,
     (reader, project_id): (&InteractionProps, Uuid),
 ) -> TurnDeps {
+    turn_deps_for_run(state, store, llm, (reader, project_id), None)
+}
+
+/// Same as [`turn_deps`], binding an active `AIRun` ID to the viewer-scoped read-only command
+/// tools (`run_kubectl`, `run_infrastructure_command`).
+pub(crate) fn turn_deps_for_run(
+    state: &AiState,
+    store: AskAiStore,
+    llm: Arc<dyn ProjectLlm>,
+    (reader, project_id): (&InteractionProps, Uuid),
+    ai_run_id: Option<Uuid>,
+) -> TurnDeps {
     let tools: Arc<dyn crate::agentic::ObservabilityToolExecutor> =
         if state.observability_executor.is_live_toolbox() {
             if let (Some(pool), Some(service)) = (
                 state.pipeline_store.pg_pool(),
                 state.pipeline_store.pg_service(),
             ) {
-                Arc::new(crate::evidence_for_viewer::ViewerScopedToolExecutor::new(
-                    pool.clone(),
-                    service,
-                    state.clickhouse_client.clone(),
-                    state.telemetry_read_scopes().cloned(),
-                    reader.clone(),
-                    project_id,
-                ))
+                Arc::new(
+                    crate::evidence_for_viewer::ViewerScopedToolExecutor::new(
+                        pool.clone(),
+                        service,
+                        state.clickhouse_client.clone(),
+                        state.telemetry_read_scopes().cloned(),
+                        reader.clone(),
+                        project_id,
+                    )
+                    .with_ai_run_id(ai_run_id)
+                    .with_code_commits(state.code_commits.clone()),
+                )
             } else {
                 crate::telemetry_read_scope::reads_company_ai_chats(reader, project_id)
                     .then(|| state.observability_executor.for_company_ai_chat_readers())
@@ -1009,6 +1025,7 @@ async fn setup_action_run(
         // Run for an MCP client: there is no chat to answer in.
         is_outside_chat: true,
         run_feed: deps.run_feed,
+        code_tasks: deps.code_tasks,
     };
     // Arguments that are not given are none; ones that are not an object are refused.
     let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));

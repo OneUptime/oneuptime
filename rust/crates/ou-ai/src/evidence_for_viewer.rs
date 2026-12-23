@@ -274,7 +274,7 @@ static HOLDINGS: &[Holding] = &[
     ),
     telemetry(
         &["query_rum_web_vitals"],
-        &[Reads::Table("RumApplication")],
+        &[Reads::Table("RumApplication"), Reads::Table("MetricItemV3")],
         &["MetricItemV3"],
     ),
     rows_of(
@@ -299,15 +299,15 @@ static HOLDINGS: &[Holding] = &[
         ],
         &["MetricItemV3"],
     ),
-    telemetry(
+    rows_of(
         &["query_network_transceivers"],
         &[Reads::Table("NetworkDevice")],
-        &["MetricItemV3"],
+        &[],
     ),
     rows_of(
         &["query_cloud_resource"],
         &[Reads::Table("CloudResource")],
-        &[Records::List("rows", "CloudResource")],
+        &[],
     ),
     rows_of(
         &["query_cloud_accounts"],
@@ -326,8 +326,11 @@ static HOLDINGS: &[Holding] = &[
     ),
     rows_of(
         &["get_on_call_status"],
-        &[Reads::Table("OnCallDutyPolicySchedule")],
-        &[Records::List("rows", "OnCallDutyPolicySchedule")],
+        &[Reads::AnyTable(&[
+            "OnCallDutyPolicySchedule",
+            "OnCallDutyPolicy",
+        ])],
+        &[],
     ),
     rows_of(
         &["query_on_call_pages"],
@@ -516,7 +519,7 @@ static HOLDINGS: &[Holding] = &[
     },
     telemetry(
         &["get_change_details"],
-        &[Reads::Table("Monitor")],
+        &[Reads::Table("Monitor"), Reads::Table("ChangeEventV1")],
         &["ChangeEventV1"],
     ),
     rows_of(
@@ -547,6 +550,12 @@ fn holding(tool: &str) -> Option<&'static Holding> {
     HOLDINGS
         .iter()
         .find(|holding| holding.tools.contains(&tool))
+}
+
+/// The ClickHouse telemetry tables `tool_name` queries, if any (checked by
+/// `ask_ai::tools::reads_all_of_tool` before bypassing viewer scoping, #16578).
+pub(crate) fn telemetry_tables_of_tool(tool_name: &str) -> &'static [&'static str] {
+    holding(tool_name).map_or(&[], |holding| holding.telemetry)
 }
 
 /// Whether `held` grants one of `permissions` (or `wildcard`), and blocks none of them, even on
@@ -636,8 +645,10 @@ pub(crate) struct ViewerScopedToolExecutor {
     service: Arc<PgService>,
     clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     telemetry_read_scopes: Option<Arc<dyn TelemetryReadScopes>>,
+    code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
     viewer: InteractionProps,
     project_id: Uuid,
+    ai_run_id: Option<Uuid>,
 }
 
 impl std::fmt::Debug for ViewerScopedToolExecutor {
@@ -645,6 +656,8 @@ impl std::fmt::Debug for ViewerScopedToolExecutor {
         f.debug_struct("ViewerScopedToolExecutor")
             .field("project_id", &self.project_id)
             .field("user_id", &self.viewer.user_id)
+            .field("ai_run_id", &self.ai_run_id)
+            .field("has_code_commits", &self.code_commits.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -665,10 +678,35 @@ impl ViewerScopedToolExecutor {
             service,
             clickhouse,
             telemetry_read_scopes,
+            code_commits: None,
             viewer,
             project_id,
+            ai_run_id: None,
         }
     }
+
+    /// Associates the active `AIRun` ID with read-only command tool calls (`run_kubectl`,
+    /// `run_infrastructure_command`).
+    pub(crate) fn with_ai_run_id(mut self, ai_run_id: Option<Uuid>) -> Self {
+        self.ai_run_id = ai_run_id;
+        self
+    }
+
+    /// Attaches a commit-history reader for `get_change_details` (`#16581`).
+    pub(crate) fn with_code_commits(
+        mut self,
+        code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    ) -> Self {
+        self.code_commits = code_commits;
+        self
+    }
+}
+
+fn is_read_only_command_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "list_command_targets" | "run_kubectl" | "run_infrastructure_command"
+    )
 }
 
 #[async_trait]
@@ -679,16 +717,45 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolExecutionOutcome, String> {
+        if is_read_only_command_tool(tool_name) {
+            let mut executor = PgClickHouseToolExecutor::new(
+                self.pool.clone(),
+                self.clickhouse.clone(),
+                ToolCallerContext {
+                    project_id: self.project_id,
+                    user_id: self
+                        .viewer
+                        .user_id
+                        .as_deref()
+                        .and_then(|id| Uuid::parse_str(id).ok()),
+                    ai_run_id: self.ai_run_id,
+                    allow_mutations: false,
+                    shared_report_of: None,
+                },
+            );
+            if !sees_everything(&self.viewer) {
+                let mut scoped_viewer = self.viewer.clone();
+                scoped_viewer.tenant_id = Some(self.project_id.to_string());
+                executor =
+                    executor.with_viewer_resource_access(Arc::clone(&self.service), scoped_viewer);
+            }
+            return executor
+                .execute_observability_tool(&self.project_id.to_string(), tool_name, arguments)
+                .await;
+        }
         let Some(holding) = holding(tool_name)
             .or_else(|| (tool_name == "get_ai_investigation").then_some(&AI_INVESTIGATION_HOLDING))
         else {
             return Err(format!("Unknown AI read tool '{tool_name}'."));
         };
         execute_held_for_viewer(
-            &self.pool,
-            &self.service,
-            self.clickhouse.clone(),
-            self.telemetry_read_scopes.as_deref(),
+            ViewerRuntime {
+                pool: &self.pool,
+                service: &self.service,
+                clickhouse: self.clickhouse.clone(),
+                scopes_reader: self.telemetry_read_scopes.as_deref(),
+                code_commits: self.code_commits.clone(),
+            },
             &self.viewer,
             self.project_id,
             holding,
@@ -697,6 +764,15 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
         )
         .await
     }
+}
+
+/// Shared datastores and optional readers used to run a read-only tool on behalf of a viewer.
+struct ViewerRuntime<'a> {
+    pool: &'a PgPool,
+    service: &'a Arc<PgService>,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    scopes_reader: Option<&'a dyn TelemetryReadScopes>,
+    code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
 }
 
 /// What the tool `tool_name` answers `args` with in `project`, held to what `viewer` may read;
@@ -714,10 +790,13 @@ pub(crate) async fn run_for_viewer(
         return Err("This evidence can't be re-run.".to_string());
     };
     execute_held_for_viewer(
-        pool,
-        service,
-        state.clickhouse_client.clone(),
-        state.telemetry_read_scopes().map(Arc::as_ref),
+        ViewerRuntime {
+            pool,
+            service,
+            clickhouse: state.clickhouse_client.clone(),
+            scopes_reader: state.telemetry_read_scopes().map(Arc::as_ref),
+            code_commits: state.code_commits.clone(),
+        },
         viewer,
         project,
         holding,
@@ -727,12 +806,8 @@ pub(crate) async fn run_for_viewer(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn execute_held_for_viewer(
-    pool: &PgPool,
-    service: &Arc<PgService>,
-    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
-    scopes_reader: Option<&dyn TelemetryReadScopes>,
+    rt: ViewerRuntime<'_>,
     viewer: &InteractionProps,
     project: Uuid,
     holding: &Holding,
@@ -746,7 +821,9 @@ async fn execute_held_for_viewer(
             return Err(format!("Permission denied for tool: {tool_name}"));
         }
     }
-    if let Some(read) = read_incidents_for_viewer(service, viewer, project, tool_name, args).await {
+    if let Some(read) =
+        read_incidents_for_viewer(rt.service, viewer, project, tool_name, args).await
+    {
         return read;
     }
     if let Some(read) = read_code_for_viewer(viewer, project, tool_name, args).await {
@@ -754,8 +831,8 @@ async fn execute_held_for_viewer(
     }
 
     let mut executor = PgClickHouseToolExecutor::new(
-        pool.clone(),
-        clickhouse,
+        rt.pool.clone(),
+        rt.clickhouse,
         ToolCallerContext {
             project_id: project,
             user_id: None,
@@ -764,16 +841,19 @@ async fn execute_held_for_viewer(
             shared_report_of: None,
         },
     );
+    if let Some(commits) = rt.code_commits {
+        executor = executor.with_code_commits(commits);
+    }
     if !sees_everything(viewer) {
         let mut scoped_viewer = viewer.clone();
         scoped_viewer.tenant_id = Some(project.to_string());
-        executor = executor.with_viewer_resource_access(Arc::clone(service), scoped_viewer);
+        executor = executor.with_viewer_resource_access(Arc::clone(rt.service), scoped_viewer);
     }
     let needs_telemetry_scopes = !holding.telemetry.is_empty()
         && !(tool_name == "lookup_context"
             && args.get("type").and_then(Value::as_str) != Some("attributeKeys"));
     if needs_telemetry_scopes && !sees_everything(viewer) {
-        let mut scopes = telemetry_scopes(scopes_reader, viewer, holding.telemetry).await?;
+        let mut scopes = telemetry_scopes(rt.scopes_reader, viewer, holding.telemetry).await?;
         // Feature flag impact optionally enriches cohorts with RUM sessions when the viewer may
         // read `RumSessionV1` too (fail-closed: absent means RUM is left out, matching Node's
         // `QueryFeatureFlagImpactTool`).
@@ -781,7 +861,7 @@ async fn execute_held_for_viewer(
             let held =
                 RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
             if Reads::Table("RumSessionV1").admits(&held, args) {
-                if let Some(reader) = scopes_reader {
+                if let Some(reader) = rt.scopes_reader {
                     if let Ok(rum_scope) = reader.read_scope(viewer, "RumSessionV1").await {
                         scopes.insert("RumSessionV1".to_string(), rum_scope);
                     }
@@ -802,7 +882,7 @@ async fn execute_held_for_viewer(
     if !outcome.success || holding.records.is_empty() {
         return Ok(outcome);
     }
-    hold_records(service, viewer, holding.records, args, outcome).await
+    hold_records(rt.service, viewer, holding.records, args, outcome).await
 }
 
 /// Connected code reads (`find_code_for_exception`, `search_code`, `read_code_file`), read as

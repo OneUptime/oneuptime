@@ -104,6 +104,7 @@ async fn operational_actions_always_ask_rules_prepare_check_and_execute_error_pa
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
 
     // AlwaysAskRule::Never, Always, ChangeDataSecurityIssue, JudgeDataSecurityFinding

@@ -40,7 +40,6 @@ struct EnqueueFixRunRequest<'a> {
     props: &'a InteractionProps,
     root_props: &'a InteractionProps,
     issue_id: Uuid,
-    issue_title: &'a str,
     resolved_repo_id: Uuid,
     spec: FixTaskSpec,
 }
@@ -266,7 +265,6 @@ impl PgClickHouseToolExecutor {
                 props: &props,
                 root_props: &root_props,
                 issue_id,
-                issue_title: &issue_title,
                 resolved_repo_id,
                 spec,
             })
@@ -310,7 +308,6 @@ impl PgClickHouseToolExecutor {
             props,
             root_props,
             issue_id,
-            issue_title,
             resolved_repo_id,
             spec,
         } = req;
@@ -319,110 +316,67 @@ impl PgClickHouseToolExecutor {
             task_context,
             request_message,
         } = spec;
-        if let Some(code_tasks) = &self.code_tasks {
-            if let Some(blocker) = code_tasks
-                .gate_blocker(props, self.caller.project_id, Some(resolved_repo_id), true)
+        let Some(code_tasks) = &self.code_tasks else {
+            return Err(
+                "Data Security AI code fixes are not configured on this server.".to_string(),
+            );
+        };
+        if let Some(blocker) = code_tasks
+            .gate_blocker(props, self.caller.project_id, Some(resolved_repo_id), true)
+            .await
+        {
+            return Err(blocker.message);
+        }
+        let (id, _) = match task_type {
+            CodeFixTaskType::FixSensitiveDataInTelemetry => code_tasks
+                .enqueue_telemetry_leak_fix(
+                    props,
+                    self.caller.project_id,
+                    resolved_repo_id,
+                    task_context,
+                )
+                .await
+                .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?,
+            CodeFixTaskType::FixInfrastructureCode => code_tasks
+                .enqueue_infrastructure_fix(
+                    props,
+                    self.caller.project_id,
+                    resolved_repo_id,
+                    task_context,
+                    None,
+                )
+                .await
+                .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?,
+            _ => code_tasks
+                .start_data_security_issue_fix(
+                    props,
+                    self.caller.project_id,
+                    resolved_repo_id,
+                    issue_id,
+                    &request_message,
+                )
+                .await
+                .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?,
+        };
+        if task_type != CodeFixTaskType::CodeRequest {
+            let mut run_patch = Map::new();
+            run_patch.insert(
+                "triggeredByDataSecurityIssueId".to_string(),
+                Value::String(issue_id.to_string()),
+            );
+            if let Err(error) = service
+                .update_one_by_id(pg_table("AIRun")?, id, run_patch, None, root_props)
                 .await
             {
-                return Err(blocker.message);
-            }
-            let (id, _) = match task_type {
-                CodeFixTaskType::FixSensitiveDataInTelemetry => code_tasks
-                    .enqueue_telemetry_leak_fix(
-                        props,
-                        self.caller.project_id,
-                        resolved_repo_id,
-                        task_context,
-                    )
-                    .await
-                    .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?,
-                CodeFixTaskType::FixInfrastructureCode => code_tasks
-                    .enqueue_infrastructure_fix(
-                        props,
-                        self.caller.project_id,
-                        resolved_repo_id,
-                        task_context,
-                        None,
-                    )
-                    .await
-                    .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?,
-                _ => code_tasks
-                    .start_data_security_issue_fix(
-                        props,
-                        self.caller.project_id,
-                        resolved_repo_id,
-                        issue_id,
-                        &request_message,
-                    )
-                    .await
-                    .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?,
-            };
-            if task_type != CodeFixTaskType::CodeRequest {
-                let mut run_patch = Map::new();
-                run_patch.insert(
-                    "triggeredByDataSecurityIssueId".to_string(),
-                    Value::String(issue_id.to_string()),
+                tracing::warn!(
+                    %id,
+                    %issue_id,
+                    %error,
+                    "fix_data_security_issue_with_ai: could not stamp triggeredByDataSecurityIssueId"
                 );
-                if let Err(error) = service
-                    .update_one_by_id(pg_table("AIRun")?, id, run_patch, None, root_props)
-                    .await
-                {
-                    tracing::warn!(
-                        %id,
-                        %issue_id,
-                        %error,
-                        "fix_data_security_issue_with_ai: could not stamp triggeredByDataSecurityIssueId"
-                    );
-                }
             }
-            return Ok(id);
         }
-
-        if !crate::code_fix::subject_run::is_ai_enabled(&self.pool, self.caller.project_id)
-            .await
-            .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?
-        {
-            return Err(
-                "OneUptime AI is disabled for this project; enable AI before starting a Code Fix."
-                    .to_string(),
-            );
-        }
-
-        let mut run_data = Map::new();
-        run_data.insert(
-            "projectId".to_string(),
-            Value::String(self.caller.project_id.to_string()),
-        );
-        run_data.insert("runType".to_string(), Value::String("CodeFix".to_string()));
-        run_data.insert("status".to_string(), Value::String("Queued".to_string()));
-        run_data.insert("attemptCount".to_string(), json!(0));
-        run_data.insert("handedBackCount".to_string(), json!(0));
-        run_data.insert(
-            "codeFixTaskType".to_string(),
-            Value::String(task_type.as_str().to_string()),
-        );
-        run_data.insert("taskContext".to_string(), Value::Object(task_context));
-        run_data.insert(
-            "codeRepositoryId".to_string(),
-            Value::String(resolved_repo_id.to_string()),
-        );
-        run_data.insert(
-            "triggeredByDataSecurityIssueId".to_string(),
-            Value::String(issue_id.to_string()),
-        );
-        run_data.insert(
-            "title".to_string(),
-            Value::String(format!("Fix Data Security issue: {issue_title}")),
-        );
-        if let Some(uid) = props.user_id.as_deref() {
-            run_data.insert("userId".to_string(), Value::String(uid.to_string()));
-        }
-        let created = service
-            .create(pg_table("AIRun")?, run_data, root_props, Vec::new())
-            .await
-            .map_err(|e| format_db_error("fix_data_security_issue_with_ai", e))?;
-        row_uuid(&created.record, "_id")
-            .ok_or_else(|| "fix_data_security_issue_with_ai did not return a run ID.".to_string())
+        Ok(id)
     }
 }
 

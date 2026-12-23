@@ -15,18 +15,20 @@
 //!
 //! Every turn is told, from current data, what the record is, what its investigation found,
 //! and the notes of the AI rules that investigate it ([`thread_context`]). A question runs in
-//! the mode its asker chose, Auto-run by default, so the setup actions Ask AI makes are offered
-//! here too, each waiting on its card for a responder's approval. Node also gave the turn
-//! read-only commands on the linked clusters and resources and tools that act on the record
-//! itself (acknowledge, resolve, notes, paging); neither is here yet, and the model is told so.
+//! the mode its asker chose, Auto-run by default, so operational actions (acknowledge, resolve,
+//! notes, paging, runbooks, investigations) and setup actions are offered under the responder's
+//! permissions and mode, alongside viewer-authorized read-only cluster and infrastructure
+//! command tools (`list_command_targets`, `run_kubectl`, `run_infrastructure_command`) when
+//! connected AI agents are accessible to the asking responder.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
-use chrono::{DateTime, Utc};
-use ou_db_pg::{DbError, PlanType};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::{DbError, InteractionProps, PgService, PlanType};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -36,7 +38,7 @@ use crate::ask_ai::actions::{decisions_of, pending_action_ids, ActionDecision, P
 use crate::ask_ai::history::without_citation_markers;
 use crate::ask_ai::page_context::{utf16_prefix, PageContext, RequestedPageContext};
 use crate::ask_ai::prompt::{requested_reader_language, requested_timezone};
-use crate::ask_ai::routes::{cancel_active_run, turn_deps, NEEDS_AI_SERVICE};
+use crate::ask_ai::routes::{cancel_active_run, turn_deps_for_run, NEEDS_AI_SERVICE};
 use crate::ask_ai::store::AskAiStore;
 use crate::ask_ai::tools::offered_tool_names;
 use crate::ask_ai::turn::{resume_turn, run_turn, SharedThread, TurnDeps, TurnRequest};
@@ -51,6 +53,7 @@ use crate::pipelines::AiState;
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::store::provider_for_chat;
+use crate::toolbox::ai_resource_type_table;
 use crate::AiError;
 
 /// The mode a question runs in when its asker chose none (`DEFAULT_THREAD_PERMISSION_MODE`):
@@ -73,7 +76,7 @@ async fn thread_request(
     state: &AiState,
     headers: &HeaderMap,
     body: &Map<String, Value>,
-) -> Result<(Viewer, SubjectKind, Uuid, PgPool), CardError> {
+) -> Result<(Viewer, SubjectKind, Uuid, PgPool, Arc<PgService>), CardError> {
     refuse_while_product_off(state, body, true).await?;
     let viewer = viewer(state, headers, body, TenantCheck::ScopedMember).await?;
     if viewer.props.is_read_only_credential {
@@ -84,7 +87,7 @@ async fn thread_request(
     let (kind, subject_id) = subject_of_body(body)?;
     let (pool, service) = database(state)?;
     assert_subject_readable(&service, kind, subject_id, &viewer).await?;
-    Ok((viewer, kind, subject_id, pool))
+    Ok((viewer, kind, subject_id, pool, service))
 }
 
 /// Refused, up front, when OneUptime AI cannot answer (`assertAiAvailable`): the plan, an
@@ -136,7 +139,7 @@ pub async fn investigation_conversation_send_message(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, CardError> {
-    let (viewer, kind, subject_id, pool) = thread_request(&state, &headers, &body).await?;
+    let (viewer, kind, subject_id, pool, service) = thread_request(&state, &headers, &body).await?;
     let content = body
         .get("content")
         .and_then(Value::as_str)
@@ -216,7 +219,13 @@ pub async fn investigation_conversation_send_message(
         .await?;
     store.touch_conversation(conversation.id).await?;
 
-    let deps = turn_deps(&state, store, llm, (&viewer.props, viewer.tenant));
+    let deps = turn_deps_for_run(
+        &state,
+        store,
+        llm,
+        (&viewer.props, viewer.tenant),
+        Some(ai_run_id),
+    );
     let permission_mode = match body.get("permissionMode").and_then(Value::as_str) {
         Some(mode @ ("AskForApproval" | "AutoRun" | "ReadOnly")) => {
             PermissionMode::parse(Some(mode))
@@ -239,7 +248,9 @@ pub async fn investigation_conversation_send_message(
         permission_mode,
         props: viewer.props.clone(),
     };
-    tokio::spawn(answer_in_thread(deps, turn, pool, kind, subject_id, None));
+    tokio::spawn(answer_in_thread(
+        deps, turn, pool, service, kind, subject_id, None,
+    ));
 
     Ok(Json(json!({
         "conversationId": conversation.id.to_string(),
@@ -256,7 +267,8 @@ pub async fn investigation_conversation_cancel_run(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, CardError> {
-    let (viewer, kind, subject_id, pool) = thread_request(&state, &headers, &body).await?;
+    let (viewer, kind, subject_id, pool, _service) =
+        thread_request(&state, &headers, &body).await?;
     let store = AskAiStore::new(pool);
     let thread = store
         .find_thread(viewer.tenant, kind.thread_subject(subject_id))
@@ -282,7 +294,7 @@ pub async fn investigation_conversation_respond_to_approval(
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, CardError> {
-    let (viewer, kind, subject_id, pool) = thread_request(&state, &headers, &body).await?;
+    let (viewer, kind, subject_id, pool, service) = thread_request(&state, &headers, &body).await?;
     let message_id = body
         .get("assistantMessageId")
         .and_then(Value::as_str)
@@ -322,7 +334,13 @@ pub async fn investigation_conversation_respond_to_approval(
     let llm = state
         .project_llm_service()
         .ok_or_else(|| DbError::ServiceUnavailable(NEEDS_AI_SERVICE.to_string()))?;
-    let deps = turn_deps(&state, store, llm, (&viewer.props, viewer.tenant));
+    let deps = turn_deps_for_run(
+        &state,
+        store,
+        llm,
+        (&viewer.props, viewer.tenant),
+        Some(ai_run_id),
+    );
     let turn = TurnRequest {
         project_id: viewer.tenant,
         user_id: viewer.user_id,
@@ -344,6 +362,7 @@ pub async fn investigation_conversation_respond_to_approval(
         deps,
         turn,
         pool,
+        service,
         kind,
         subject_id,
         Some(decisions),
@@ -354,6 +373,161 @@ pub async fn investigation_conversation_respond_to_approval(
     })))
 }
 
+/// Connected read-only cluster/infrastructure command targets the asking viewer may reach
+/// (`ChatInfrastructureAccess` / `InvestigationThread.buildTurnContext`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ThreadCommandAccess {
+    has_cluster_access: bool,
+    has_infrastructure_access: bool,
+    some_out_of_view: bool,
+}
+
+const INFRASTRUCTURE_OUT_OF_VIEW_SECTION: &str = "# Infrastructure out of view\nSome of the infrastructure linked to this conversation is left out of it because the person asking may not view it in OneUptime, so you cannot run commands on it for them. If they ask about it, tell them so, and that someone who may view it can ask instead.";
+
+async fn filter_viewer_readable_ids(
+    service: &PgService,
+    props: &InteractionProps,
+    project_id: Uuid,
+    table_name: &str,
+    ids: &[Uuid],
+) -> HashSet<Uuid> {
+    if ids.is_empty() {
+        return HashSet::new();
+    }
+    if props.is_root || props.is_master_admin {
+        return ids.iter().copied().collect();
+    }
+    let Some(table) = ou_db_pg::find_table(table_name) else {
+        return HashSet::new();
+    };
+    let mut scoped = props.clone();
+    scoped.tenant_id = Some(project_id.to_string());
+    let mut query = Map::new();
+    query.insert("projectId".to_string(), json!(project_id.to_string()));
+    query.insert(
+        "_id".to_string(),
+        json!({
+            "_type": "Includes",
+            "value": ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        }),
+    );
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    match service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            u32::try_from(ids.len()).unwrap_or(u32::MAX).max(1),
+            &scoped,
+            false,
+        )
+        .await
+    {
+        Ok(found) => found
+            .rows
+            .iter()
+            .filter_map(|row| {
+                row.get("_id")
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("value").and_then(Value::as_str))
+                    })
+                    .and_then(|s| Uuid::parse_str(s).ok())
+            })
+            .collect(),
+        Err(_) => HashSet::new(),
+    }
+}
+
+async fn resolve_thread_command_access(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    viewer_props: &InteractionProps,
+) -> ThreadCommandAccess {
+    let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
+    let cluster_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT c."_id"
+             FROM "KubernetesAiAgent" a
+             INNER JOIN "KubernetesCluster" c
+               ON c."_id" = a."kubernetesClusterId" AND c."deletedAt" IS NULL
+            WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
+              AND a."connectionStatus" = 'connected'
+              AND (a."lastAliveAt" IS NULL OR a."lastAliveAt" >= $2)"#,
+    )
+    .bind(project_id)
+    .bind(alive_cutoff)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let resource_rows: Vec<(Option<String>, Uuid)> = sqlx::query_as(
+        r#"SELECT "resourceType", "resourceId"
+             FROM "ResourceAiAgent"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL
+              AND "connectionStatus" = 'connected'
+              AND ("lastAliveAt" IS NULL OR "lastAliveAt" >= $2)"#,
+    )
+    .bind(project_id)
+    .bind(alive_cutoff)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    let readable_clusters = filter_viewer_readable_ids(
+        service,
+        viewer_props,
+        project_id,
+        "KubernetesCluster",
+        &cluster_ids,
+    )
+    .await;
+
+    let mut by_table: HashMap<&'static str, Vec<Uuid>> = HashMap::new();
+    let mut total_resources = 0usize;
+    for (rt, rid) in &resource_rows {
+        total_resources += 1;
+        if let Some(table) = rt.as_deref().and_then(ai_resource_type_table) {
+            by_table.entry(table).or_default().push(*rid);
+        }
+    }
+    let mut readable_resources_count = 0usize;
+    for (table, ids) in by_table {
+        readable_resources_count +=
+            filter_viewer_readable_ids(service, viewer_props, project_id, table, &ids)
+                .await
+                .len();
+    }
+
+    let some_out_of_view =
+        readable_clusters.len() < cluster_ids.len() || readable_resources_count < total_resources;
+    ThreadCommandAccess {
+        has_cluster_access: !readable_clusters.is_empty(),
+        has_infrastructure_access: readable_resources_count > 0,
+        some_out_of_view,
+    }
+}
+
+fn attach_command_tools(offered: &mut Vec<String>, access: ThreadCommandAccess) {
+    let mut push_unique = |name: &str| {
+        if !offered.iter().any(|existing| existing == name) {
+            offered.push(name.to_string());
+        }
+    };
+    if access.has_cluster_access || access.has_infrastructure_access {
+        push_unique("list_command_targets");
+    }
+    if access.has_cluster_access {
+        push_unique("run_kubectl");
+    }
+    if access.has_infrastructure_access {
+        push_unique("run_infrastructure_command");
+    }
+}
+
 /// Runs a turn of the thread with what it is about, read now, so a responder who asks after
 /// the report landed gets an AI that knows it; with `decisions`, resumes the turn that paused
 /// for them.
@@ -361,11 +535,16 @@ async fn answer_in_thread(
     deps: TurnDeps,
     mut turn: TurnRequest,
     pool: PgPool,
+    service: Arc<PgService>,
     kind: SubjectKind,
     subject_id: Uuid,
     decisions: Option<Vec<ActionDecision>>,
 ) {
-    match thread_context(&pool, turn.project_id, kind, subject_id).await {
+    let command_access =
+        resolve_thread_command_access(&pool, &service, turn.project_id, &turn.props).await;
+    attach_command_tools(&mut turn.offered_tools, command_access);
+
+    match thread_context(&pool, turn.project_id, kind, subject_id, command_access).await {
         Ok((shared_thread, page_context)) => {
             turn.shared_thread = Some(shared_thread);
             turn.page_context = RequestedPageContext::Set(page_context);
@@ -388,6 +567,7 @@ async fn thread_context(
     project_id: Uuid,
     kind: SubjectKind,
     subject_id: Uuid,
+    command_access: ThreadCommandAccess,
 ) -> Result<(SharedThread, PageContext), CardError> {
     let record = RecordDetails::load(pool, project_id, kind, subject_id).await?;
     let latest = match LatestInvestigation::load(pool, project_id, kind, subject_id).await {
@@ -401,12 +581,20 @@ async fn thread_context(
         SubjectKind::Incident => RuleEntity::Incident,
         SubjectKind::Alert => RuleEntity::Alert,
     };
-    let instructions = [
-        thread_instructions(&record, kind),
+    let mut sections = vec![
+        thread_instructions(
+            &record,
+            kind,
+            command_access.has_cluster_access,
+            command_access.has_infrastructure_access,
+        ),
         record.summary.clone(),
         investigation_section(&latest, kind.name()),
-    ]
-    .join("\n\n");
+    ];
+    if command_access.some_out_of_view {
+        sections.push(INFRASTRUCTURE_OUT_OF_VIEW_SECTION.to_string());
+    }
+    let instructions = sections.join("\n\n");
     Ok((
         SharedThread {
             instructions: Some(instructions),
@@ -681,26 +869,50 @@ fn investigation_section(latest: &LatestInvestigation, noun: &str) -> String {
     )
 }
 
-/// The thread's standing instructions (`buildThreadInstructions`), less the commands and the
-/// actions this server's threads do not have - which they say instead.
-fn thread_instructions(record: &RecordDetails, kind: SubjectKind) -> String {
+/// The thread's standing instructions (`InvestigationThread.buildThreadInstructions`).
+fn thread_instructions(
+    record: &RecordDetails,
+    kind: SubjectKind,
+    has_cluster_access: bool,
+    has_infrastructure_access: bool,
+) -> String {
     let noun = kind.name();
-    format!(
-        "# This conversation
-You are OneUptime AI, working alongside the responders on {label} \"{title}\", inside its AI investigation box. This is a SHARED thread: every responder who can see this {noun} reads it and can ask you questions. Each question starts with \"[Name asks]\" — answer that person, and use what others asked earlier in the thread.
+    let mut lines = vec![
+        "# This conversation".to_string(),
+        format!(
+            "You are OneUptime AI, working alongside the responders on {label} \"{title}\", inside its AI investigation box. This is a SHARED thread: every responder who can see this {noun} reads it and can ask you questions or ask you to do things. Each question starts with \"[Name asks]\" — answer that person, and use what others asked earlier in the thread.",
+            label = record.label,
+            title = record.title,
+        ),
+        String::new(),
+        "How to work:".to_string(),
+        "- Lead with the answer, then the evidence. Be conversational and concise: short paragraphs and bullets, no report headings unless someone asks for a report.".to_string(),
+        "- Ground every factual claim in data you fetched in THIS conversation and cite it [C#]. Things change during an incident — when a question is about current state, query it fresh instead of repeating older findings.".to_string(),
+        "- Investigate as deeply as the question needs — run as many queries and commands as it takes — then answer.".to_string(),
+        "- A long tool output is cut short, and says so: narrow the query to see the rest. Never say something was not in an output you did not see whole.".to_string(),
+        "- When someone asks you to DO something (acknowledge or resolve, post a status update or internal note, change severity, page on-call, run a runbook, start a new investigation, …), use the matching tool, then say exactly what you did. Only act on what a responder clearly asked for; if the request is ambiguous, ask one short clarifying question instead of guessing.".to_string(),
+        "- If you could not do something (no permission, the action was denied, a cluster is unreachable), say so plainly and say what would unblock it.".to_string(),
+    ];
 
-How to work:
-- Lead with the answer, then the evidence. Be conversational and concise: short paragraphs and bullets, no report headings unless someone asks for a report.
-- Ground every factual claim in data you fetched in THIS conversation and cite it [C#]. Things change during an incident — when a question is about current state, query it fresh instead of repeating older findings.
-- Investigate as deeply as the question needs — run as many queries as it takes — then answer.
-- A long tool output is cut short, and says so: narrow the query to see the rest. Never say something was not in an output you did not see whole.
-- When someone asks you to set something up that a tool offered here makes, use that tool: its card asks for a responder's approval before anything is made, so propose it rather than asking in words, then say exactly what was done. Only act on what a responder clearly asked for; if the request is ambiguous, ask one short clarifying question instead of guessing.
-- When someone asks you to DO something no tool offered here does (acknowledge or resolve, post a status update or internal note, change severity, page on-call, run a runbook, start a new investigation, …), say that OneUptime AI cannot do it on this server yet, and where in OneUptime they can do it themselves. Never claim to have done it.
-- If you could not do something (no permission, the action was denied), say so plainly and say what would unblock it.
-- You cannot open a terminal on the clusters or hosts here. When the answer or the fix needs a command, give the exact command and what it will show or change, for a responder to run — never claim you ran it.",
-        label = record.label,
-        title = record.title,
-    )
+    if has_cluster_access {
+        lines.push(
+            "- You can open a read-only terminal on the linked Kubernetes cluster(s) with run_kubectl (list targets with list_command_targets): get/describe/logs/events/top/rollout status. Use it the way an on-call engineer would — e.g. `kubectl top pods -A --sort-by=memory`, `kubectl describe node <name>`, `kubectl get events -n <ns> --sort-by=.lastTimestamp`.".to_string(),
+        );
+    }
+
+    if has_infrastructure_access {
+        lines.push(
+            "- You can run read-only commands on the linked infrastructure resources with run_infrastructure_command (list targets with list_command_targets).".to_string(),
+        );
+    }
+
+    if has_cluster_access || has_infrastructure_access {
+        lines.push(
+            "- Commands here are read-only. When the fix is a change on the infrastructure (restart, scale, roll back, …), give the exact command and what it will change, and tell the responders it can be applied from the cluster's AI remediation (or by them) — never claim you changed infrastructure.".to_string(),
+        );
+    }
+
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -803,5 +1015,42 @@ mod tests {
         let long = "é".repeat(MAX_THREAD_REPORT_CHARS + 5);
         assert!(section(Some("Completed"), Some(&long), None)
             .contains("… [the rest of the report is on the incident timeline]"));
+    }
+
+    #[test]
+    fn thread_instructions_align_with_offered_actions_and_command_tools() {
+        let record = RecordDetails::describe(
+            SubjectKind::Incident,
+            Uuid::from_u128(9),
+            &RecordRow {
+                title: Some("API latency spike".to_string()),
+                number: Some(9),
+                ..RecordRow::default()
+            },
+        );
+        let no_cmd = thread_instructions(&record, SubjectKind::Incident, false, false);
+        assert!(no_cmd.contains("use the matching tool"));
+        assert!(!no_cmd.contains("OneUptime AI cannot do it on this server yet"));
+        assert!(!no_cmd.contains("You cannot open a terminal"));
+        assert!(!no_cmd.contains("run_kubectl"));
+        assert!(!no_cmd.contains("run_infrastructure_command"));
+
+        let with_both = thread_instructions(&record, SubjectKind::Incident, true, true);
+        assert!(with_both.contains("run_kubectl"));
+        assert!(with_both.contains("run_infrastructure_command"));
+        assert!(with_both.contains("Commands here are read-only"));
+
+        let mut tools = vec!["query_monitors".to_string()];
+        attach_command_tools(
+            &mut tools,
+            ThreadCommandAccess {
+                has_cluster_access: true,
+                has_infrastructure_access: false,
+                some_out_of_view: false,
+            },
+        );
+        assert!(tools.contains(&"list_command_targets".to_string()));
+        assert!(tools.contains(&"run_kubectl".to_string()));
+        assert!(!tools.contains(&"run_infrastructure_command".to_string()));
     }
 }

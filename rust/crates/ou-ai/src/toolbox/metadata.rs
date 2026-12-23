@@ -99,7 +99,7 @@ fn observability_and_ops_read_tools() -> Vec<AiToolMetadata> {
             "networkDeviceId": {"type": "string"},
             "interfaceName": {"type": "string"},
             "problemsOnly": {"type": "boolean"}
-        }), &[]),
+        }), &["networkDeviceId"]),
         read_tool("query_cloud_resource", "Inspect cloud provider metadata, tags, status, and relationships for one CloudResource.", json!({
             "cloudResourceId": {"type": "string"}
         }), &["cloudResourceId"]),
@@ -254,9 +254,11 @@ fn security_data_and_telemetry_read_tools() -> Vec<AiToolMetadata> {
             "depth": {"type": "integer"}
         }), &["table"]),
         read_tool("top_exceptions", "List top recurring telemetry exceptions ordered by occurrence count.", json!({
+            "serviceId": {"type": "string"},
             "lastSeenWithinHours": {"type": "number"},
             "includeResolved": {"type": "boolean"},
-            "limit": {"type": "integer"}
+            "limit": {"type": "integer"},
+            "skip": {"type": "integer"}
         }), &[]),
         read_tool("search_logs", "Search raw structured OpenTelemetry logs in ClickHouse by severity, body substring, traceId, serviceId, and time window.", json!({
             "startTime": {"type": "string"},

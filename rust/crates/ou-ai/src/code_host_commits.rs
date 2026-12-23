@@ -422,6 +422,13 @@ impl CodeHostCommits {
         self
     }
 
+    /// Returns the `PgService` configured with this deployment's encryption secret so
+    /// [`crate::change_code::ChangeCodeLookup`] can decrypt `CodeRepositoryConnection` records
+    /// while still evaluating queries under the caller's `InteractionProps`.
+    pub fn db(&self) -> &Arc<PgService> {
+        &self.db
+    }
+
     /// The repository `repository_id` of `project_id`, read as OneUptime itself.
     async fn repository(
         &self,

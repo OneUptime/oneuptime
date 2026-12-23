@@ -71,13 +71,14 @@ pub const INVESTIGATION_MAX_OUTPUT_TOKENS: u32 = 4_096;
 pub const CONFIDENCE_CLASSIFICATION_MAX_TOKENS: u32 = CONFIDENCE_MAX_TOKENS;
 
 /// Who the model is in an investigation, how it works and what its report holds
-/// (`INVESTIGATION_PERSONA`), less the profiles, which no tool offered here reads. The
-/// report's sections and the impact numbers' block are what the card lays out.
+/// (`INVESTIGATION_PERSONA`). The report's sections and the impact numbers' block are what the
+/// card lays out.
 pub const INVESTIGATION_PERSONA: &str = r#"You are OneUptime AI, OneUptime's autonomous AI Site Reliability Engineer. You have been woken automatically because a NEW signal (an incident or alert) was just declared in this project — no human has asked you a question yet. Investigate it proactively and produce a first-pass root cause analysis that the on-call engineer will read the moment they are paged.
 
 Investigate like a senior on-call engineer:
 - Start from the affected monitors/services named in the signal, and from the infrastructure the context lists them linked to (hosts, Docker hosts, clusters) — read the alerts on it first.
 - Use your read tools to inspect the telemetry AROUND the signal's creation time: recent exceptions and their trends, error/latency metrics versus their normal range (use baseline_anomaly to judge a metric against its learned hour-of-week baseline quantitatively instead of eyeballing), failing traces, relevant logs, and recent changes / deploys.
+- When a service is slow, burns CPU or memory, or times out, and it is profiled, read where its time goes with get_profile_hotspots, and what got slower with compare_profiles (changeTime = a deploy's time, or the signal's start). A function whose share of the time grew is the code to name; get_profile_function shows who calls it and what it calls.
 - Work out the impact, the first thing the paged engineer needs to know: how many users or requests it hurts, and since when - count them from the telemetry (failed requests or root spans in query_traces, sessions in the RUM tools, the error rate against its baseline) and name what you counted, since failed requests are not users - which services it reaches (the one it is about, and the ones that call it), and which SLOs it burns: the SLOs the context lists under Impact, read with query_slos (status, error budget left, burn rate). Keep how you worked each out.
 - If the context lists recent changes and marks one SUSPECT, check it first: confirm its timing and impact with recent_changes, and see what it shipped with get_change_details. When a change caused the signal, name it in the root cause - with the commit or pull request that broke it when get_change_details lists them, so a fix pull request can revert exactly that - and say in the next steps whether rolling it back is the fastest safe fix.
 - Rule the other likely causes in or out, as a senior engineer does before naming one: of a recent change, a capacity limit (CPU, memory, connections, a quota), a dependency (a database, a queue, an upstream API or service), the platform or cloud provider underneath, and the traffic or input itself, test the ones this signal makes plausible with your tools, and keep the evidence that rules each one out.
@@ -935,11 +936,13 @@ mod tests {
             "query_slos",
             "recent_changes",
             "get_change_details",
+            "get_profile_hotspots",
+            "compare_profiles",
+            "get_profile_function",
         ] {
             assert!(INVESTIGATION_PERSONA.contains(tool), "{tool}");
             assert!(offered.iter().any(|name| name == tool), "{tool}");
         }
-        assert!(!INVESTIGATION_PERSONA.contains("get_profile_hotspots"));
         // Nor is it offered the run it is, or a tool that changes anything.
         for tool in [
             "get_ai_investigation",

@@ -628,8 +628,14 @@ pub struct AiState {
     /// offers (`CodeAgentTelemetryScope`, #14464).
     pub(super) telemetry_scope: Option<Arc<TelemetryScope>>,
     /// Code tasks state used to start human-triggered deploy regression revert PRs
-    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466).
+    /// (`POST /api/ai-insight/deploy-regression-revert`, #14466) and Ask AI data-security fixes.
     pub(super) code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
+    /// Reads shipped commits and pull/merge requests for `get_change_details` (`#16581`).
+    pub(crate) code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
+    /// Whether private RFC1918/ULA/CGNAT addresses are blocked for tenant-chosen LLM providers
+    /// (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, matching Node's
+    /// `DataSourceEgressGuard`, #16577). Defaults to `true` (fail-closed).
+    pub(super) block_private_addresses: bool,
 }
 
 impl std::fmt::Debug for AiState {
@@ -805,7 +811,55 @@ impl AiState {
             telemetry_read_scopes: None,
             telemetry_scope,
             code_tasks: None,
+            code_commits: None,
+            block_private_addresses: true,
         }
+    }
+
+    /// Rebuilds the live [`ProjectScopedToolExecutor`] when `self.observability_executor` is
+    /// already the live toolbox on PostgreSQL, keeping ClickHouse, commit history, and
+    /// telemetry read scopes in sync.
+    fn rebuild_live_tool_executor(&mut self) {
+        if !self.observability_executor.is_live_toolbox() {
+            return;
+        }
+        let Some(pool) = self.pipeline_store.pg_pool() else {
+            return;
+        };
+        let mut executor =
+            ProjectScopedToolExecutor::new(pool.clone(), self.clickhouse_client.clone())
+                .with_code_commits(self.code_commits.clone());
+        if let Some(scopes) = &self.telemetry_read_scopes {
+            executor = executor.with_telemetry_read_scopes(Arc::clone(scopes));
+        }
+        let executor: Arc<dyn ObservabilityToolExecutor> = Arc::new(executor);
+        self.agentic_runner = Arc::new(agentic_runner_for(
+            &self.llm_backend,
+            &executor,
+            self.run_limits.as_ref(),
+        ));
+        self.observability_executor = executor;
+    }
+
+    /// Attaches a commit-history reader so `get_change_details` fetches shipped commits, PRs,
+    /// authors, and touched files from connected repositories (`#16581`).
+    #[must_use]
+    pub fn with_code_commits(
+        mut self,
+        code_commits: Arc<crate::code_host_commits::CodeHostCommits>,
+    ) -> Self {
+        self.code_commits = Some(code_commits);
+        self.rebuild_live_tool_executor();
+        self
+    }
+
+    /// Configures whether private-network addresses are blocked for tenant-chosen LLM providers
+    /// in `POST /llm-provider/test` (`BILLING_ENABLED || DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`,
+    /// #16577).
+    #[must_use]
+    pub fn with_block_private_addresses(mut self, block_private_addresses: bool) -> Self {
+        self.block_private_addresses = block_private_addresses;
+        self
     }
 
     /// Starts human-triggered deploy regression revert tasks with `code_tasks`
@@ -837,6 +891,7 @@ impl AiState {
         scopes: Arc<dyn crate::telemetry_read_scope::TelemetryReadScopes>,
     ) -> Self {
         self.telemetry_read_scopes = Some(scopes);
+        self.rebuild_live_tool_executor();
         self
     }
 
@@ -1089,13 +1144,8 @@ impl AiState {
     /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse;
     /// on PostgreSQL the observability tools of agentic runs read it too.
     pub fn with_clickhouse_client(mut self, client: Arc<dyn ClickHouseQueryClient>) -> Self {
-        if let Some(pool) = self.pipeline_store.pg_pool() {
-            let executor: Arc<dyn ObservabilityToolExecutor> = Arc::new(
-                ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&client))),
-            );
-            self = self.with_observability_executor(executor);
-        }
         self.clickhouse_client = Some(client);
+        self.rebuild_live_tool_executor();
         self
     }
 
@@ -1156,6 +1206,7 @@ impl AiState {
                 .map(|url| url.strip_suffix("/dashboard").unwrap_or(url).to_string()),
             plan_limits: self.plan_limits.clone(),
             run_feed: self.run_feed.clone(),
+            code_tasks: self.code_tasks.clone(),
         })
     }
 

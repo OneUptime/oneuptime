@@ -179,6 +179,7 @@ async fn setup_action_gates_check_before_approval_and_execute_branches() -> Test
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
 
     let fake_ok = FakeAction { mode: "ok" };

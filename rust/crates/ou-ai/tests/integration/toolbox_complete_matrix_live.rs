@@ -445,12 +445,12 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
     .bind(project_id)
     .execute(&pool)
     .await?;
-    sqlx::query(
+    let cloud_resource_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "CloudResource" (version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "cloudProvider", "cloudRegion")
-           VALUES (1, $1, 'prod-rds', 'prod-rds', 'arn:aws:rds:us-east-1:123:db:prod', 'RdsInstance', 'aws', 'us-east-1')"#,
+           VALUES (1, $1, 'prod-rds', 'prod-rds', 'arn:aws:rds:us-east-1:123:db:prod', 'RdsInstance', 'aws', 'us-east-1') RETURNING "_id""#,
     )
     .bind(project_id)
-    .execute(&pool)
+    .fetch_one(&pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicy" (version, "projectId", name, slug)
@@ -627,7 +627,10 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ),
         ("query_rum_applications", json!({})),
         ("query_cloud_accounts", json!({})),
-        ("query_cloud_resource", json!({})),
+        (
+            "query_cloud_resource",
+            json!({ "cloudResourceId": cloud_resource_id.to_string() }),
+        ),
         ("query_scheduled_maintenance", json!({})),
         ("query_on_call_policies", json!({})),
         ("get_on_call_status", json!({})),
@@ -1116,7 +1119,6 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         ("get_trace", json!({ "traceId": "abc" })),
         ("query_rum_web_vitals", json!({})),
         ("query_containers", json!({})),
-        ("query_network_transceivers", json!({})),
         (
             "query_feature_flag_impact",
             json!({ "flagKey": "checkout" }),
@@ -1807,10 +1809,6 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         ),
         ("query_rum_web_vitals", json!({ "timeRangeMinutes": 60 })),
         ("query_containers", json!({ "timeRangeMinutes": 60 })),
-        (
-            "query_network_transceivers",
-            json!({ "timeRangeMinutes": 60 }),
-        ),
         ("query_feature_flag_impact", json!({ "flagKey": "new-ui" })),
         ("get_profile_hotspots", json!({ "timeRangeMinutes": 60 })),
         ("compare_profiles", json!({ "windowMinutes": 30 })),

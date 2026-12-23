@@ -111,7 +111,9 @@ pub(super) fn build_ai_core(context: &Context<'_>) -> AiCore {
         .with_notifier(Arc::clone(&notifier))
         .with_operator_slack_webhook(operator_slack_webhook)
         .with_atomic_cache(context.datastores.atomic_cache());
-    let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
+    let block_private = code_hosts_block_private_addresses(context.env, &mut Vec::new());
+    let llm: Arc<dyn ou_ai::LlmCompletionBackend> =
+        Arc::new(ou_ai::LLMClient::new().with_block_private_addresses(block_private));
     let ai_service = Arc::new(
         ou_ai::AiService::new(
             store.clone(),
@@ -374,6 +376,7 @@ fn build_ai_pipeline_state(
     // Every model call of the pipelines through the project's AI service (#14462, #14466).
     .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
+    .with_block_private_addresses(block_private)
     // Testing a provider the project added is held back from a trial without a card.
     .with_trial_gate(context.database.trial_gate())
     // A coding agent is told what OneUptime remembers of the repository it works in, from the
@@ -466,9 +469,21 @@ fn build_ai_pipeline_state(
     }
     // Code fixes' pull requests are opened, and AI reviews posted, as the OneUptime GitHub
     // App; with none configured, both are refused, saying so.
-    if let Some(github_app) = github_app(context.env) {
-        state_builder = state_builder.with_github_app(Arc::new(github_app));
+    let gh_app = github_app(context.env).map(Arc::new);
+    if let Some(app) = &gh_app {
+        state_builder = state_builder.with_github_app(Arc::clone(app));
     }
+    // `get_change_details` reads shipped commits and PRs from connected repositories through
+    // the GitHub App or code host connections, matching MCP (#16581).
+    let mut code_commits = CodeHostCommits::new(context.database.service()).with_code_hosts(
+        CodeHosts::guarded(context.database.service(), inputs.block_private),
+    );
+    if let Some(app) = &gh_app {
+        code_commits = code_commits.with_github_app(Arc::clone(app));
+    }
+    let code_commits = Arc::new(code_commits);
+    ou_ai::change_code::install_code_host_commits(Arc::clone(&code_commits));
+    state_builder = state_builder.with_code_commits(code_commits);
     // The pull request a task asked from a step of an AI fix opens is linked on the fix's
     // incident's or alert's feed and channels, in the name the installation goes by.
     let product_name: Option<Arc<dyn ou_ai::code_webhooks::ProductNameSource>> =

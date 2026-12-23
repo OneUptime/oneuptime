@@ -254,6 +254,7 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
         public_origin: Some("https://dash.example.com".to_string()),
         plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
 
     // 1. answer() with StopReason::Length + SharedThread -> Answered with TRUNCATED_ANSWER_NOTE!

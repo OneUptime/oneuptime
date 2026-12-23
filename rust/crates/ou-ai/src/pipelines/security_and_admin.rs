@@ -46,15 +46,17 @@ pub(super) async fn llm_provider_test(
         )
         .await?;
     }
-    // The address is checked before anything is sent (as since #14325): a project's provider
-    // may not reach a private, loopback or metadata address, and the model client checks it
-    // again on the pinned connection.
+    // The address is checked before anything is sent (as since #14325): matching Node's
+    // DataSourceEgressGuard, self-hosted installs allow RFC1918 private networks for project
+    // LLM providers while SaaS / DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true restricts private
+    // networks to global providers; loopback and metadata addresses are always refused (#16577).
     let config = provider_test_config(&provider)?;
     let endpoint = LLMClient::resolve_endpoint_url(&config)?;
+    let allow_private = config.is_global_provider || !state.block_private_addresses;
     if let Err(refusal) = validate_ssrf_url(
         state.dns_lookup.as_ref(),
         &endpoint,
-        config.is_global_provider,
+        allow_private,
         "LLM provider URL",
     )
     .await

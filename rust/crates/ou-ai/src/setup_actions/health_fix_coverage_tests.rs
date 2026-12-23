@@ -152,6 +152,7 @@ async fn apply_setup_health_fix_covers_turn_on_channel_and_create_on_call_rules_
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
         run_feed: OnCallRunFeedRelay::default(),
+        code_tasks: None,
     };
     let action = ApplySetupHealthFix;
 

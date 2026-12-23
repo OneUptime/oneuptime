@@ -169,7 +169,7 @@ pub const ASK_AI_TOOLS: [AskAiTool; 48] = [
     pg("search_alerts", &["Alert"]),
     pg("query_monitors", &["Monitor"]),
     pg("query_rum_applications", &["RumApplication"]),
-    ch("query_rum_web_vitals", &["RumApplication"]),
+    ch("query_rum_web_vitals", &["RumApplication", "MetricItemV3"]),
     pg_gated(
         "query_telemetry_resources",
         &RESOURCE_TABLES,
@@ -185,7 +185,7 @@ pub const ASK_AI_TOOLS: [AskAiTool; 48] = [
         &["DockerHost", "PodmanHost", "MetricItemV3"],
         AskAiGate::Containers,
     ),
-    ch("query_network_transceivers", &["NetworkDevice"]),
+    pg("query_network_transceivers", &["NetworkDevice"]),
     pg("query_cloud_resource", &["CloudResource"]),
     pg("query_cloud_accounts", &["CloudAccount"]),
     pg("query_scheduled_maintenance", &["ScheduledMaintenance"]),
@@ -258,8 +258,8 @@ pub const ASK_AI_MORE_TOOLS: [AskAiTool; 16] = [
     ch("get_profile_hotspots", &["ProfileItemV3"]),
     ch("compare_profiles", &["ProfileItemV3"]),
     ch("get_profile_function", &["ProfileItemV3"]),
-    pg("recent_changes", &["Monitor"]),
-    ch("get_change_details", &["Monitor"]),
+    pg("recent_changes", &["Monitor", "ChangeEventV1"]),
+    ch("get_change_details", &["Monitor", "ChangeEventV1"]),
     ch("query_feature_flag_impact", &["SpanItemV3"]),
     pg("list_code_repositories", &["CodeRepository"]),
     pg_gated(
@@ -339,6 +339,7 @@ pub(crate) fn reads_all_of_tool(props: &InteractionProps, tool_name: &str) -> bo
     }
     tool.tables
         .iter()
+        .chain(crate::evidence_for_viewer::telemetry_tables_of_tool(tool_name).iter())
         .all(|table| reads_whole_table(&held, table))
 }
 

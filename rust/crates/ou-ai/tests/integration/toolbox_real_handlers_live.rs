@@ -8,9 +8,13 @@
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::docs_tool_reads::{
     DocsPage, DocsSearchHit, DocsSection, DocsToolReader, DOCS_UNAVAILABLE_MESSAGE,
 };
+use ou_ai::store::pg::PgAiStore;
 use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     BranchCommitResult, ClickHouseQueryClient, CodeWriteBackend, CommitToBranchRequest,
@@ -18,7 +22,9 @@ use ou_ai::toolbox::{
     HttpClickHouseQueryClient, OpenPullRequestRequest, OpenedPullRequestResult,
     PgClickHouseToolExecutor, ToolCallerContext, TOOL_CREATES_NOT_WIRED_MESSAGE,
 };
+use ou_ai::usage::AiUsage;
 use ou_ai::ObservabilityToolExecutor;
+use ou_base_api::InMemoryAuthResolver;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -1336,6 +1342,60 @@ async fn live_pg_all_14_newly_wired_write_tools_enforce_rbac_and_persist_real_ef
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
+    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let usage = AiUsage::new(
+        ai_store.clone(),
+        ai_store.clone(),
+        ai_store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(
+        ai_store.clone(),
+        RechargeGuard::without_valkey(),
+        false,
+        None,
+    );
+    let code_tasks = Arc::new(CodeTaskApiState::new(
+        Arc::new(InMemoryAuthResolver::new("jwt-real-handlers")),
+        Arc::clone(&service),
+        pool.clone(),
+        ai_store.clone(),
+        ai_store,
+        usage,
+        billing,
+    ));
+    let llm_id = Uuid::new_v4();
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isDefault")
+           VALUES ($1, 1, $2, 'OpenAI', $3, 'OpenAI', 'gpt-4o', TRUE)"#,
+    )
+    .bind(llm_id)
+    .bind(project_id)
+    .bind(format!("llm-{}", llm_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
+               "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive")
+           VALUES ($1, 1, $2, 'Runner', $3, 'test-key', FALSE, TRUE, TRUE, TRUE, NOW())"#,
+    )
+    .bind(runner_id)
+    .bind(project_id)
+    .bind(format!("runner-{}", runner_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "gitHubAppInstallationId" = 'inst-1' WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = 'inst-1' WHERE "projectId" = $1 AND "repositoryHostedAt" = 'GitHub'"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     let exec =
         PgClickHouseToolExecutor::new(pool.clone(), None, caller(project_id, Some(user_id), true))
             .with_record_writer(
@@ -1343,7 +1403,8 @@ async fn live_pg_all_14_newly_wired_write_tools_enforce_rbac_and_persist_real_ef
                 props_with_perms(project_id, user_id, &["ProjectOwner"]),
             )
             .with_code_writer(Arc::new(MockCodeWriter))
-            .with_data_store_responder(Arc::new(MockDataStoreResponder));
+            .with_data_store_responder(Arc::new(MockDataStoreResponder))
+            .with_code_tasks(code_tasks);
 
     // 1 & 2. add_incident_affected_resources + add_alert_affected_resources (blocks cross-tenant host!)
     let inc_link = exec

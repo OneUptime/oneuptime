@@ -28,17 +28,17 @@ pub(super) fn is_rbac_refusal(err: &DbError) -> bool {
     )
 }
 
-fn pg_select_cols(cols: &[&str]) -> Map<String, Value> {
+pub(super) fn pg_select_cols(cols: &[&str]) -> Map<String, Value> {
     cols.iter()
         .map(|col| ((*col).to_string(), Value::Bool(true)))
         .collect()
 }
 
-fn pg_sort(col: &str, dir: &str) -> Map<String, Value> {
+pub(super) fn pg_sort(col: &str, dir: &str) -> Map<String, Value> {
     Map::from_iter([(col.to_string(), json!(dir))])
 }
 
-fn pg_plain<'a>(row: &'a PgRow, key: &str) -> Option<&'a Value> {
+pub(super) fn pg_plain<'a>(row: &'a PgRow, key: &str) -> Option<&'a Value> {
     let val = row.get(key)?;
     match val.as_object() {
         Some(obj) if obj.contains_key("_type") => obj.get("value"),
@@ -60,7 +60,7 @@ pub(super) fn pg_uuid(row: &PgRow, key: &str) -> Option<Uuid> {
     pg_str(row, key).and_then(|s| Uuid::parse_str(s.trim()).ok())
 }
 
-fn pg_bool(row: &PgRow, key: &str) -> Option<bool> {
+pub(super) fn pg_bool(row: &PgRow, key: &str) -> Option<bool> {
     match pg_plain(row, key)? {
         Value::Bool(b) => Some(*b),
         Value::String(s) if s.eq_ignore_ascii_case("true") => Some(true),
@@ -69,7 +69,7 @@ fn pg_bool(row: &PgRow, key: &str) -> Option<bool> {
     }
 }
 
-fn pg_f64(row: &PgRow, key: &str) -> Option<f64> {
+pub(super) fn pg_f64(row: &PgRow, key: &str) -> Option<f64> {
     match pg_plain(row, key)? {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse::<f64>().ok(),
@@ -77,7 +77,7 @@ fn pg_f64(row: &PgRow, key: &str) -> Option<f64> {
     }
 }
 
-fn pg_i64(row: &PgRow, key: &str) -> Option<i64> {
+pub(super) fn pg_i64(row: &PgRow, key: &str) -> Option<i64> {
     match pg_plain(row, key)? {
         Value::Number(n) => n.as_i64(),
         Value::String(s) => s.trim().parse::<i64>().ok(),
@@ -85,7 +85,7 @@ fn pg_i64(row: &PgRow, key: &str) -> Option<i64> {
     }
 }
 
-fn pg_timestamp(row: &PgRow, key: &str) -> Option<String> {
+pub(super) fn pg_timestamp(row: &PgRow, key: &str) -> Option<String> {
     let raw = pg_str(row, key)?;
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw.trim()) {
         return Some(dt.with_timezone(&Utc).to_rfc3339());
@@ -752,260 +752,6 @@ impl PgClickHouseToolExecutor {
         Ok(json_outcome(json!({ "monitors": items, "count": n }), n))
     }
 
-    pub(super) async fn viewer_query_slos(
-        &self,
-        service: &PgService,
-        props: &InteractionProps,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = u32::try_from(arg_limit(args, 25, 100)).unwrap_or(25);
-        let mut query = Map::new();
-        query.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        let select = pg_select_cols(&[
-            "_id",
-            "name",
-            "description",
-            "targetPercentage",
-            "sloStatus",
-            "currentSliPercentage",
-            "errorBudgetRemainingPercentage",
-            "currentBurnRate",
-        ]);
-        let sort = pg_sort("createdAt", "DESC");
-        let found = service
-            .find_by(
-                pg_table("ServiceLevelObjective")?,
-                query,
-                Some(&select),
-                Some(&sort),
-                0,
-                limit,
-                props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error("query_slos", e))?;
-
-        let items: Vec<Value> = found
-            .rows
-            .iter()
-            .map(|r| {
-                let status = pg_str(r, "sloStatus");
-                json!({
-                    "id": pg_str(r, "_id").unwrap_or_default(),
-                    "name": pg_str(r, "name"),
-                    "description": pg_str(r, "description"),
-                    "status": status,
-                    "sloStatus": status,
-                    "targetPercentage": pg_f64(r, "targetPercentage"),
-                    "currentSliPercentage": pg_f64(r, "currentSliPercentage"),
-                    "errorBudgetRemainingPercentage": pg_f64(r, "errorBudgetRemainingPercentage"),
-                    "currentBurnRate": pg_f64(r, "currentBurnRate"),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "slos": items, "count": n }), n))
-    }
-
-    pub(super) async fn viewer_top_exceptions(
-        &self,
-        service: &PgService,
-        props: &InteractionProps,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = u32::try_from(arg_limit(args, 20, 100)).unwrap_or(20);
-        let include_resolved = args
-            .get("includeResolved")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mut query = Map::new();
-        query.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        if !include_resolved {
-            query.insert(
-                "isResolved".to_string(),
-                json!({ "_type": "EqualToOrNull", "value": false }),
-            );
-        }
-        let select = pg_select_cols(&[
-            "_id",
-            "exceptionType",
-            "message",
-            "occuranceCount",
-            "firstSeenAt",
-            "lastSeenAt",
-            "isResolved",
-        ]);
-        let sort = Map::from_iter([
-            ("occuranceCount".to_string(), json!("DESC")),
-            ("lastSeenAt".to_string(), json!("DESC")),
-        ]);
-        let found = service
-            .find_by(
-                pg_table("TelemetryException")?,
-                query,
-                Some(&select),
-                Some(&sort),
-                0,
-                limit,
-                props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error("top_exceptions", e))?;
-
-        let items: Vec<Value> = found
-            .rows
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": pg_str(r, "_id").unwrap_or_default(),
-                    "exceptionType": pg_str(r, "exceptionType"),
-                    "message": pg_str(r, "message"),
-                    "occurrenceCount": pg_i64(r, "occuranceCount"),
-                    "isResolved": pg_bool(r, "isResolved"),
-                    "lastSeenAt": pg_timestamp(r, "lastSeenAt"),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "exceptions": items, "count": n }), n))
-    }
-
-    pub(super) async fn viewer_query_telemetry_resources(
-        &self,
-        service: &PgService,
-        props: &InteractionProps,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = u32::try_from(arg_limit(args, 25, 100)).unwrap_or(25);
-        let resource_type = arg_str(args, "resourceType").unwrap_or("");
-        let tables: &[(&str, &str)] = &[
-            ("Host", "Host"),
-            ("KubernetesCluster", "KubernetesCluster"),
-            ("DockerHost", "DockerHost"),
-            ("PodmanHost", "PodmanHost"),
-            ("DockerSwarmCluster", "DockerSwarmCluster"),
-            ("ProxmoxCluster", "ProxmoxCluster"),
-            ("VMwareVCenter", "VMwareVCenter"),
-            ("CephCluster", "CephCluster"),
-            ("OpenStackCloud", "OpenStackCloud"),
-            ("XcpNgPool", "XcpNgPool"),
-            ("DatabaseServer", "DatabaseServer"),
-            ("CloudResource", "CloudResource"),
-            ("NetworkDevice", "NetworkDevice"),
-            ("StorageArray", "StorageArray"),
-            ("ServerlessFunction", "ServerlessFunction"),
-            ("IoTFleet", "IoTFleet"),
-        ];
-        let select = pg_select_cols(&["_id", "name"]);
-        let sort = pg_sort("createdAt", "DESC");
-        let mut results = Vec::new();
-        for &(kind, table_name) in tables {
-            if !resource_type.is_empty() && !kind.eq_ignore_ascii_case(resource_type) {
-                continue;
-            }
-            let table = ou_db_pg::find_table(table_name)
-                .ok_or_else(|| format!("Unknown PostgreSQL table '{table_name}'."))?;
-            let mut query = Map::new();
-            query.insert(
-                "projectId".to_string(),
-                json!(self.caller.project_id.to_string()),
-            );
-            match service
-                .find_by(
-                    table,
-                    query,
-                    Some(&select),
-                    Some(&sort),
-                    0,
-                    limit,
-                    props,
-                    false,
-                )
-                .await
-            {
-                Ok(found) => {
-                    for r in &found.rows {
-                        results.push(json!({
-                            "resourceType": kind,
-                            "id": pg_str(r, "_id").unwrap_or_default(),
-                            "name": pg_str(r, "name"),
-                        }));
-                    }
-                }
-                Err(err) if is_rbac_refusal(&err) && resource_type.is_empty() => continue,
-                Err(err) => return Err(format_db_error(table_name, err)),
-            }
-        }
-        let n = results.len();
-        Ok(json_outcome(json!({ "resources": results, "count": n }), n))
-    }
-
-    pub(super) async fn viewer_query_ai_insights(
-        &self,
-        service: &PgService,
-        props: &InteractionProps,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = u32::try_from(arg_limit(args, 20, 100)).unwrap_or(20);
-        let mut query = Map::new();
-        query.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        let select = pg_select_cols(&[
-            "_id",
-            "title",
-            "insightType",
-            "status",
-            "severity",
-            "triageSummaryMarkdown",
-            "detailMarkdown",
-            "createdAt",
-        ]);
-        let sort = pg_sort("createdAt", "DESC");
-        let found = service
-            .find_by(
-                pg_table("AIInsight")?,
-                query,
-                Some(&select),
-                Some(&sort),
-                0,
-                limit,
-                props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error("query_ai_insights", e))?;
-        let items: Vec<Value> = found
-            .rows
-            .iter()
-            .map(|r| {
-                let triage_summary = pg_str(r, "triageSummaryMarkdown");
-                json!({
-                    "id": pg_str(r, "_id").unwrap_or_default(),
-                    "title": pg_str(r, "title"),
-                    "insightType": pg_str(r, "insightType"),
-                    "status": pg_str(r, "status"),
-                    "severity": pg_str(r, "severity"),
-                    "summary": triage_summary,
-                    "triageSummaryMarkdown": triage_summary,
-                    "detailMarkdown": pg_str(r, "detailMarkdown"),
-                    "createdAt": pg_timestamp(r, "createdAt"),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "insights": items, "count": n }), n))
-    }
-
     pub(super) async fn viewer_get_ai_investigation(
         &self,
         service: &PgService,
@@ -1194,58 +940,6 @@ impl PgClickHouseToolExecutor {
             }),
             1,
         ))
-    }
-
-    pub(super) async fn viewer_simple_table_query(
-        &self,
-        service: &PgService,
-        props: &InteractionProps,
-        table_name: &str,
-        columns: &[&str],
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let limit = u32::try_from(arg_limit(args, 25, 100)).unwrap_or(25);
-        let table = ou_db_pg::find_table(table_name)
-            .ok_or_else(|| format!("Unknown PostgreSQL table '{table_name}'."))?;
-        let mut query = Map::new();
-        query.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        let select = pg_select_cols(columns);
-        let sort = pg_sort("createdAt", "DESC");
-        let found = service
-            .find_by(
-                table,
-                query,
-                Some(&select),
-                Some(&sort),
-                0,
-                limit,
-                props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error(table_name, e))?;
-
-        let items: Vec<Value> = found
-            .rows
-            .iter()
-            .map(|r| {
-                let mut obj = Map::new();
-                for &c in columns {
-                    let val = pg_str(r, c);
-                    let key = if c == "_id" { "id" } else { c };
-                    obj.insert(
-                        key.to_string(),
-                        val.map(Value::String).unwrap_or(Value::Null),
-                    );
-                }
-                Value::Object(obj)
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "rows": items, "count": n }), n))
     }
 
     pub(super) async fn viewer_query_probes(

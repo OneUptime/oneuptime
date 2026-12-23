@@ -5,6 +5,8 @@
 
 mod action_tools;
 mod backends;
+mod ch_changes;
+mod ch_metrics_and_telemetry;
 mod clickhouse_analytics;
 mod clickhouse_tools;
 mod data_obs_and_rules;
@@ -12,10 +14,14 @@ mod data_security_ai_fix;
 mod data_security_writes;
 mod executor;
 mod metadata;
+mod pg_ops_reads;
+mod pg_security_and_data_reads;
 mod pg_tools;
 mod pg_viewer_reads;
 mod rollback_and_code_writes;
+mod transceivers;
 
+pub(crate) use action_tools::ai_resource_type_table;
 pub use backends::*;
 pub use data_security_writes::{
     install_data_store_response_backend, installed_data_store_response_backend,
