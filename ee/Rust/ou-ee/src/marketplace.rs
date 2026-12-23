@@ -12,6 +12,8 @@ use aws_lc_rs::{digest, hmac};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
+use ou_auth::crypto_tokens::BuiltCookie;
+use ou_auth::HttpProtocol;
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,25 +43,24 @@ pub const SELF_HOSTED_USAGE_LOCK_KEY: &str = "EnterpriseMarketplace:enterprise-m
 /// Valkey lock TTL (`10` minutes).
 pub const SELF_HOSTED_USAGE_LOCK_TTL: Duration = Duration::from_secs(600);
 
-/// HttpOnly cookie carrying the buyer marketplace claim token (never placed in URL!).
-/// Scoped to `/api/marketplace` so `/identity/*` cookie cleanup never wipes it (`MarketplaceClaimToken.ts`).
+/// The cookie the buyer's browser carries the claim token of their purchase in
+/// (`MarketplaceClaimToken.CLAIM_COOKIE_NAME`). Whoever holds the token can attach the purchase
+/// to a project of theirs, so it is never put in a URL and no script can read it.
 pub const MARKETPLACE_CLAIM_COOKIE: &str = "oneuptime-marketplace-purchase";
 
-/// Non-HttpOnly marker cookie scoped to `/dashboard` so the dashboard brings a buyer back to
-/// `/accounts/marketplace` after signing in (`MARKETPLACE_PURCHASE_PENDING_COOKIE_NAME`).
+/// Where the claim token is sent: to the marketplace API, the only one that reads it. Signing
+/// in takes away every cookie it is sent, and so leaves this one.
+const MARKETPLACE_CLAIM_COOKIE_PATH: &str = "/api/marketplace";
+
+/// The cookie the Dashboard looks for after a sign-in, to bring a buyer whose purchase still
+/// waits back to `/accounts/marketplace` (`MARKETPLACE_PURCHASE_PENDING_COOKIE_NAME`).
 pub const MARKETPLACE_PURCHASE_PENDING_COOKIE: &str = "oneuptime-marketplace-purchase-pending";
 
-/// Path scope for [`MARKETPLACE_CLAIM_COOKIE`].
-pub const MARKETPLACE_CLAIM_COOKIE_PATH: &str = "/api/marketplace";
-
-/// Path scope for [`MARKETPLACE_PURCHASE_PENDING_COOKIE`].
-pub const MARKETPLACE_PENDING_COOKIE_PATH: &str = "/dashboard";
+/// Where that marker is sent, and which pages can read it: the Dashboard's.
+const MARKETPLACE_PURCHASE_PENDING_COOKIE_PATH: &str = "/dashboard";
 
 /// How long a buyer's claim on a purchase answers (`MARKETPLACE_PURCHASE_TTL_IN_HOURS`).
 pub const MARKETPLACE_PURCHASE_TTL_HOURS: i64 = 24;
-
-/// Max-Age in seconds for the claim and pending-dashboard cookies (24 hours = 86,400s).
-pub const MARKETPLACE_CLAIM_COOKIE_MAX_AGE_SECONDS: i64 = MARKETPLACE_PURCHASE_TTL_HOURS * 60 * 60;
 
 /// The header the EventBridge API destination sends the AWS events secret in
 /// (`AWS_EVENTS_SECRET_HEADER`; the operator configures it by this name).
@@ -815,61 +816,40 @@ pub(crate) fn refused_arrival(title: &str, message: &str) -> Response {
         .into_response()
 }
 
-/// Whether the buyer reached OneUptime over HTTPS: either `X-Forwarded-Proto` reports
-/// `https` or the installation's `public_origin` (`HTTP_PROTOCOL`) uses `https://`.
-pub(crate) fn request_is_https(headers: &HeaderMap, public_origin: &str) -> bool {
-    if headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .is_some_and(|first| first.trim().eq_ignore_ascii_case("https"))
-    {
-        return true;
-    }
-    public_origin
-        .trim()
-        .to_ascii_lowercase()
-        .starts_with("https://")
+/// The `Set-Cookie` headers of a waiting purchase: the claim token's, then the marker's.
+type PurchaseCookies = AppendHeaders<[(header::HeaderName, String); 2]>;
+
+fn set_cookies(cookies: [BuiltCookie; 2]) -> PurchaseCookies {
+    AppendHeaders(cookies.map(|cookie| (header::SET_COOKIE, cookie.to_header_value())))
 }
 
-/// Formats both marketplace arrival/clearing `Set-Cookie` header values:
-/// 1. The HttpOnly claim token cookie scoped to `/api/marketplace`.
-/// 2. The client-readable pending-purchase marker cookie scoped to `/dashboard`.
-pub(crate) fn format_marketplace_cookie_pair(
-    claim_value: &str,
-    pending_value: &str,
-    max_age_seconds: i64,
-    secure: bool,
-) -> [String; 2] {
-    let secure_attr = if secure { "; Secure" } else { "" };
-    [
-        format!(
-            "{MARKETPLACE_CLAIM_COOKIE}={claim_value}; Path={MARKETPLACE_CLAIM_COOKIE_PATH}; Max-Age={max_age_seconds}; HttpOnly; SameSite=Lax{secure_attr}"
-        ),
-        format!(
-            "{MARKETPLACE_PURCHASE_PENDING_COOKIE}={pending_value}; Path={MARKETPLACE_PENDING_COOKIE_PATH}; Max-Age={max_age_seconds}; SameSite=Lax{secure_attr}"
-        ),
-    ]
+/// Has the buyer's browser keep the claim token, and the marker the Dashboard looks for, for as
+/// long as the claim answers (`MarketplaceClaimToken.setCookies`). Both are `Secure` whenever
+/// the browser is on HTTPS, which `protocol` says.
+pub(crate) fn purchase_cookies(token: &str, protocol: HttpProtocol) -> PurchaseCookies {
+    let max_age = MARKETPLACE_PURCHASE_TTL_HOURS * 60 * 60;
+    set_cookies([
+        BuiltCookie::new(MARKETPLACE_CLAIM_COOKIE, token, protocol)
+            .path(MARKETPLACE_CLAIM_COOKIE_PATH)
+            .max_age(max_age)
+            .http_only(true),
+        BuiltCookie::new(MARKETPLACE_PURCHASE_PENDING_COOKIE, "1", protocol)
+            .path(MARKETPLACE_PURCHASE_PENDING_COOKIE_PATH)
+            .max_age(max_age),
+    ])
 }
 
-/// Sends the buyer's browser on to `location`, setting both the `/api/marketplace` claim
-/// cookie and the `/dashboard` pending-purchase marker cookie (`MarketplaceClaimToken.setCookies`).
-pub(crate) fn redirect_with_claim_cookie(claim_id: &str, location: &str, secure: bool) -> Response {
-    let [claim_cookie, pending_cookie] = format_marketplace_cookie_pair(
-        claim_id,
-        "1",
-        MARKETPLACE_CLAIM_COOKIE_MAX_AGE_SECONDS,
-        secure,
-    );
-    (
-        StatusCode::SEE_OTHER,
-        AppendHeaders([
-            (header::SET_COOKIE, claim_cookie),
-            (header::SET_COOKIE, pending_cookie),
-            (header::LOCATION, location.to_string()),
-        ]),
-    )
-        .into_response()
+/// Takes both cookies away again, on the paths they were set on
+/// (`MarketplaceClaimToken.clearCookies`).
+pub(crate) fn removed_purchase_cookies(protocol: HttpProtocol) -> PurchaseCookies {
+    let removal = |name, path| BuiltCookie::removal(name, path, protocol, false);
+    set_cookies([
+        removal(MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_CLAIM_COOKIE_PATH),
+        removal(
+            MARKETPLACE_PURCHASE_PENDING_COOKIE,
+            MARKETPLACE_PURCHASE_PENDING_COOKIE_PATH,
+        ),
+    ])
 }
 
 /// The marketplace's token from what the buyer's browser posted: the HTML form AWS and
