@@ -33,16 +33,20 @@ use axum::response::Response;
 use ou_frontend_host::ingress::{is_primary_host, EdgeRateLimiter};
 use ou_frontend_host::public_pages::read_frontend_tailwind_classes;
 use ou_frontend_host::spa::{
-    is_frontend_static_file_path, should_skip_dashboard_fallback_route, tailwind_stylesheet_href,
-    DefaultProductBrandingProvider, FrontendDomainResolver, ProductBrandingProvider, SpaHostConfig,
-    SpaHostState,
+    apply_product_branding_to_manifest, is_frontend_static_file_path,
+    should_skip_dashboard_fallback_route, tailwind_stylesheet_href, DefaultProductBrandingProvider,
+    FrontendDomainResolver, ProductBranding, ProductBrandingProvider, SpaHostConfig, SpaHostState,
+    DEFAULT_PRODUCT_NAME,
 };
 use ou_security::{ClientIpResolver, OnCallCalendarFeedRateLimit};
 use sqlx::PgPool;
 
 use self::admin::AdminPageAccess;
 use self::env::FrontendEnvironment;
-use self::page::{Page, PageVariant, Slot, FORM_DOMAIN_PAGE_FILE};
+use self::page::{
+    write_escaped, Page, PageVariant, Slot, DEFAULT_PRODUCT_DESCRIPTION,
+    FORM_DOMAIN_FAVICON_PAGE_FILE, FORM_DOMAIN_PAGE_FILE,
+};
 use ou_frontend_host::spa::FRONTEND_ENVIRONMENT_CACHE_CONTROL;
 
 /// Where a rendered page has Node's environment script written into it.
@@ -137,6 +141,10 @@ struct Site {
     public: PathBuf,
     /// Its pages, by variant.
     pages: HashMap<PageVariant, Page>,
+    /// Branded (renamed, default favicons) pages by variant (`*.branded.html`).
+    branded_pages: HashMap<PageVariant, Page>,
+    /// Branded (custom favicon) pages by variant (`*.favicon.html`).
+    favicon_pages: HashMap<PageVariant, Page>,
     /// StatusPage pages rendered with Tailwind's browser runtime (`*.tailwind.html`).
     tailwind_pages: HashMap<PageVariant, Page>,
     /// Whether this frontend's `public/dist` contains a compiled Tailwind stylesheet.
@@ -145,6 +153,8 @@ struct Site {
     tailwind_classes: Option<HashSet<String>>,
     /// The Accounts frontend's page for a form on its own domain.
     form_page: Option<Page>,
+    /// The Accounts frontend's form-domain page rendered with a custom favicon slot.
+    form_favicon_page: Option<Page>,
 }
 
 impl Site {
@@ -155,6 +165,18 @@ impl Site {
             .iter()
             .filter_map(|&variant| {
                 Page::read(&views.join(variant.file())).map(|page| (variant, page))
+            })
+            .collect();
+        let branded_pages = PageVariant::ALL
+            .iter()
+            .filter_map(|&variant| {
+                Page::read(&views.join(variant.branded_file())).map(|page| (variant, page))
+            })
+            .collect();
+        let favicon_pages = PageVariant::ALL
+            .iter()
+            .filter_map(|&variant| {
+                Page::read(&views.join(variant.favicon_file())).map(|page| (variant, page))
             })
             .collect();
         let (tailwind_pages, has_tailwind_stylesheet, tailwind_classes) =
@@ -180,14 +202,21 @@ impl Site {
             Frontend::Accounts => Page::read(&views.join(FORM_DOMAIN_PAGE_FILE)),
             _ => None,
         };
+        let form_favicon_page = match frontend {
+            Frontend::Accounts => Page::read(&views.join(FORM_DOMAIN_FAVICON_PAGE_FILE)),
+            _ => None,
+        };
         Self {
             frontend,
             public,
             pages,
+            branded_pages,
+            favicon_pages,
             tailwind_pages,
             has_tailwind_stylesheet,
             tailwind_classes,
             form_page,
+            form_favicon_page,
         }
     }
 
@@ -197,6 +226,48 @@ impl Site {
         wanted
             .fallbacks()
             .find_map(|variant| self.pages.get(&variant))
+    }
+
+    /// The page to send for live `branding`: prefers the custom-favicon variant when a custom
+    /// favicon is configured, then the renamed variant when renamed, falling back to `self.page`.
+    fn page_for_branding(
+        &self,
+        wanted: PageVariant,
+        branding: Option<&ProductBranding>,
+    ) -> Option<&Page> {
+        let has_favicon = branding
+            .and_then(|b| b.favicon_url.as_deref())
+            .is_some_and(|u| !u.trim().is_empty());
+        if has_favicon {
+            if let Some(page) = wanted
+                .fallbacks()
+                .find_map(|variant| self.favicon_pages.get(&variant))
+            {
+                return Some(page);
+            }
+        }
+        if branding.is_some_and(ProductBranding::is_renamed) {
+            if let Some(page) = wanted
+                .fallbacks()
+                .find_map(|variant| self.branded_pages.get(&variant))
+            {
+                return Some(page);
+            }
+        }
+        self.page(wanted)
+    }
+
+    /// The form-domain page for live `branding`.
+    fn form_page_for_branding(&self, branding: Option<&ProductBranding>) -> Option<&Page> {
+        let has_favicon = branding
+            .and_then(|b| b.favicon_url.as_deref())
+            .is_some_and(|u| !u.trim().is_empty());
+        if has_favicon {
+            if let Some(page) = self.form_favicon_page.as_ref() {
+                return Some(page);
+            }
+        }
+        self.form_page.as_ref()
     }
 
     /// The Tailwind-runtime page to send for a status page whose custom code
@@ -399,6 +470,14 @@ impl FrontendHost {
         }
         let host = request.get(HOST).and_then(|value| value.to_str().ok());
         let primary = is_primary_host(host, &self.settings.host);
+        if primary
+            && (path == "/dashboard/manifest.json"
+                || (!self.settings.billing_enabled && path == "/manifest.json"))
+        {
+            if let Some(response) = self.branded_manifest_response(method).await {
+                return Some(response);
+            }
+        }
         for site in self.every_site() {
             let prefix = site.frontend.route_prefix();
             let Some(rest) = path.strip_prefix(prefix) else {
@@ -479,6 +558,53 @@ impl FrontendHost {
         response
     }
 
+    /// Branded Dashboard web app manifest (`registerBrandedDashboardManifest` in Node):
+    /// returns `Some(response)` with `Cache-Control: no-cache` when active Enterprise
+    /// `ProductBranding` customizes the manifest, or `None` to fall through to static `files::serve`.
+    async fn branded_manifest_response(&self, method: &Method) -> Option<Response> {
+        let branding = self.feeds.branding.current_branding().await?;
+        if !branding.is_customized() {
+            return None;
+        }
+        let manifest_path = self.dashboard_public.join("manifest.json");
+        let raw = match tokio::fs::read_to_string(&manifest_path).await {
+            Ok(raw) => raw,
+            Err(error) => {
+                tracing::error!(
+                    path = %manifest_path.display(),
+                    %error,
+                    "Failed to read Dashboard manifest.json for product branding"
+                );
+                return None;
+            }
+        };
+        let manifest: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                tracing::error!(
+                    path = %manifest_path.display(),
+                    %error,
+                    "Failed to parse Dashboard manifest.json for product branding"
+                );
+                return None;
+            }
+        };
+        let branded = apply_product_branding_to_manifest(&manifest, Some(&branding))?;
+        let body = branded.to_string();
+        let mut response = Response::new(if method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from(body)
+        });
+        let headers = response.headers_mut();
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/manifest+json; charset=utf-8"),
+        );
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        Some(response)
+    }
+
     /// A frontend's page (Node's `renderFrontendIndexPage`).
     async fn page(&self, site: &Site, uri: &Uri, request: &HeaderMap) -> Option<Response> {
         match site.frontend {
@@ -496,10 +622,17 @@ impl FrontendHost {
             Frontend::PublicDashboard => return self.public_dashboard(site, uri, request).await,
             _ => {}
         }
-        let page = site.page(PageVariant::new(self.settings.tag_manager, false, false))?;
+        let branding = self.feeds.branding.current_branding().await;
+        let variant = PageVariant::new(self.settings.tag_manager, false, false);
+        let page = site.page_for_branding(variant, branding.as_ref())?;
         Some(
-            self.render_with_env(site.frontend.carries_help_and_support(), page, |_, _| {})
-                .await,
+            self.render_with_env_and_branding(
+                site.frontend.carries_help_and_support(),
+                page,
+                branding.as_ref(),
+                |_, _| {},
+            )
+            .await,
         )
     }
 
@@ -507,21 +640,42 @@ impl FrontendHost {
     /// each of its other slots (Node's `res.render`): HTML, sent under
     /// env.js's cache policy where it carries the environment.
     async fn render(&self, page: &Page, write: impl FnMut(Slot, &mut String)) -> Response {
-        self.render_with_env(false, page, write).await
+        self.render_with_env_and_branding(false, page, None, write)
+            .await
     }
 
-    async fn render_with_env(
+    async fn render_with_env_and_branding(
         &self,
         include_help_and_support: bool,
         page: &Page,
+        branding: Option<&ProductBranding>,
         mut write: impl FnMut(Slot, &mut String),
     ) -> Response {
         let environment = self
             .environment
             .inline_script_for(include_help_and_support)
             .await;
+        let product_name = branding
+            .map(ProductBranding::effective_product_name)
+            .unwrap_or(DEFAULT_PRODUCT_NAME);
+        let product_description = if branding.is_some_and(ProductBranding::is_renamed) {
+            product_name
+        } else {
+            DEFAULT_PRODUCT_DESCRIPTION
+        };
+        let favicon_url = branding
+            .and_then(|b| b.favicon_url.as_deref())
+            .map(str::trim)
+            .filter(|u| !u.is_empty());
         let html = page.render(|slot, html| match slot {
             Slot::Environment => html.push_str(&environment),
+            Slot::ProductName => write_escaped(html, product_name),
+            Slot::ProductDescription => write_escaped(html, product_description),
+            Slot::ProductFaviconUrl => {
+                if let Some(url) = favicon_url {
+                    write_escaped(html, url);
+                }
+            }
             slot => write(slot, html),
         });
         let mut response = Response::new(Body::from(html));
@@ -582,4 +736,290 @@ fn register_first_account(uri: &Uri) -> Response {
     let location = HeaderValue::from_str(&location).ok();
     headers.extend(location.map(|location| (LOCATION, location)));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use http_body_util::BodyExt as _;
+    use ou_auth::crypto_tokens::TokenSigningKey;
+    use ou_auth::store::InMemoryIdentityStore;
+    use ou_config::EnvSource;
+    use ou_frontend_host::spa::{CustomDomainKind, InMemoryFrontendResolver};
+    use sqlx::postgres::PgPoolOptions;
+    use std::fs;
+    use uuid::Uuid;
+
+    #[derive(Debug)]
+    struct StaticBranding(Option<ProductBranding>);
+
+    #[async_trait]
+    impl ProductBrandingProvider for StaticBranding {
+        async fn current_branding(&self) -> Option<ProductBranding> {
+            self.0.clone()
+        }
+    }
+
+    async fn read_body(response: Response) -> Result<String, Box<dyn std::error::Error>> {
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok(String::from_utf8(bytes.to_vec())?)
+    }
+
+    fn write_fixture_tree(app_root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let fs_root = app_root.join("FeatureSet");
+        // Dashboard
+        let dash_views = fs_root.join("Dashboard").join("views");
+        let dash_public = fs_root.join("Dashboard").join("public");
+        fs::create_dir_all(&dash_views)?;
+        fs::create_dir_all(&dash_public)?;
+        fs::write(
+            dash_views.join("index.html"),
+            "<html><head><title>OneUptime Dashboard</title><link rel=\"icon\" href=\"/dashboard/assets/img/favicons/favicon.ico\"></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            dash_views.join("index.branded.html"),
+            "<html><head><title>__OU_PRODUCT_NAME__ Dashboard</title><meta name=\"description\" content=\"__OU_PRODUCT_DESCRIPTION__\"></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            dash_views.join("index.favicon.html"),
+            "<html><head><title>__OU_PRODUCT_NAME__ Dashboard</title><meta name=\"description\" content=\"__OU_PRODUCT_DESCRIPTION__\"><link rel=\"icon\" href=\"__OU_PRODUCT_FAVICON_URL__\"></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            dash_public.join("manifest.json"),
+            r#"{"name":"OneUptime","short_name":"OneUptime","icons":[{"src":"/dashboard/assets/img/favicons/android-chrome-192x192.png","sizes":"192x192","type":"image/png"}]}"#,
+        )?;
+
+        // Accounts (with form-domain pages)
+        let accounts_views = fs_root.join("Accounts").join("views");
+        fs::create_dir_all(&accounts_views)?;
+        fs::write(
+            accounts_views.join("index.html"),
+            "<html><head><title>OneUptime Accounts</title></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            accounts_views.join("index.branded.html"),
+            "<html><head><title>__OU_PRODUCT_NAME__ Accounts</title></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            accounts_views.join("index.favicon.html"),
+            "<html><head><title>__OU_PRODUCT_NAME__ Accounts</title><link rel=\"icon\" href=\"__OU_PRODUCT_FAVICON_URL__\"></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            accounts_views.join("index.form.html"),
+            "<html><head><title>__OU_FORM_DOMAIN_PAGE_TITLE__</title><link rel=\"icon\" href=\"/default.ico\"></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            accounts_views.join("index.form.favicon.html"),
+            "<html><head><title>__OU_FORM_DOMAIN_PAGE_TITLE__</title><link rel=\"icon\" href=\"__OU_PRODUCT_FAVICON_URL__\"></head><body>__OU_ENV__</body></html>",
+        )?;
+
+        // AdminDashboard
+        let admin_views = fs_root.join("AdminDashboard").join("views");
+        fs::create_dir_all(&admin_views)?;
+        fs::write(
+            admin_views.join("index.html"),
+            "<html><head><title>OneUptime Admin</title></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            admin_views.join("index.branded.html"),
+            "<html><head><title>__OU_PRODUCT_NAME__ Admin</title></head><body>__OU_ENV__</body></html>",
+        )?;
+        fs::write(
+            admin_views.join("index.favicon.html"),
+            "<html><head><title>__OU_PRODUCT_NAME__ Admin</title><link rel=\"icon\" href=\"__OU_PRODUCT_FAVICON_URL__\"></head><body>__OU_ENV__</body></html>",
+        )?;
+        Ok(())
+    }
+
+    fn build_host(
+        app_root: &Path,
+        billing_enabled: bool,
+        branding: Option<ProductBranding>,
+    ) -> Result<FrontendHost, Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("HOST", "status.example.com"),
+            ("HTTP_PROTOCOL", "https"),
+            (
+                "BILLING_ENABLED",
+                if billing_enabled { "true" } else { "false" },
+            ),
+        ]);
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/unused")?;
+        let mut resolver = InMemoryFrontendResolver::default();
+        resolver.custom_domains.insert(
+            "forms.custom.test".to_string(),
+            CustomDomainKind::FormDomain,
+        );
+        resolver.form_names.insert(
+            "forms.custom.test".to_string(),
+            "Security Intake".to_string(),
+        );
+        let host = FrontendHost::new(
+            FrontendSettings {
+                app_root: app_root.to_path_buf(),
+                host: "status.example.com".to_string(),
+                billing_enabled,
+                tag_manager: false,
+            },
+            FrontendEnvironment::new(&env, &["HOST".to_string()], pool.clone()),
+            FirstAccount::new(pool, billing_enabled),
+            AdminPageAccess::new(
+                Arc::new(InMemoryIdentityStore::new()),
+                TokenSigningKey::from_encryption_secret(Some("test-signing-key")),
+            ),
+            PublicPages {
+                resolver: Arc::new(resolver),
+                client_ip: ClientIpResolver::from_env(&env),
+            },
+        )
+        .with_branding(Arc::new(StaticBranding(branding)));
+        Ok(host)
+    }
+
+    /// `A4-T1-08`: Enterprise `ProductBranding` applies to `/manifest.json` (when `!billing_enabled`),
+    /// `/dashboard/manifest.json`, and initial SPA HTML shells (Dashboard, Accounts, AdminDashboard,
+    /// and form-domain pages), with `Cache-Control: no-cache` on branded manifests and HTML escaping.
+    #[tokio::test]
+    async fn product_branding_applies_to_manifests_and_initial_spa_html_shells(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("ou-a4-branding-{}", Uuid::new_v4()));
+        write_fixture_tree(&dir)?;
+
+        let primary_headers = || {
+            let mut h = HeaderMap::new();
+            h.insert("host", HeaderValue::from_static("status.example.com"));
+            h
+        };
+
+        let custom_branding = ProductBranding {
+            product_name: Some("Acme <Ops> & Co".to_string()),
+            favicon_url: Some("https://cdn.acme.test/icon.png?v=1&a=2".to_string()),
+            ..ProductBranding::default()
+        };
+
+        // 1. Self-hosted (!billing_enabled): BOTH /manifest.json and /dashboard/manifest.json are branded.
+        let host = build_host(&dir, false, Some(custom_branding.clone()))?;
+        for path in ["/manifest.json", "/dashboard/manifest.json"] {
+            let uri: Uri = path.parse()?;
+            let resp = host
+                .answer(&Method::GET, &uri, &primary_headers(), None)
+                .await
+                .ok_or_else(|| format!("expected response for {path}"))?;
+            assert_eq!(resp.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                resp.headers()
+                    .get(CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache"),
+                "{path} must set Cache-Control: no-cache when branded"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/manifest+json; charset=utf-8"),
+                "{path}"
+            );
+            let json: serde_json::Value = serde_json::from_str(&read_body(resp).await?)?;
+            assert_eq!(json["name"], serde_json::json!("Acme <Ops> & Co"), "{path}");
+            assert_eq!(
+                json["short_name"],
+                serde_json::json!("Acme <Ops> & Co"),
+                "{path}"
+            );
+            assert_eq!(
+                json["icons"][0]["src"],
+                serde_json::json!("https://cdn.acme.test/icon.png?v=1&a=2"),
+                "{path}"
+            );
+        }
+
+        // 2. Cloud (billing_enabled): /dashboard/manifest.json is branded, /manifest.json is NOT intercepted.
+        let cloud_host = build_host(&dir, true, Some(custom_branding.clone()))?;
+        let dash_uri: Uri = "/dashboard/manifest.json".parse()?;
+        let dash_resp = cloud_host
+            .answer(&Method::GET, &dash_uri, &primary_headers(), None)
+            .await
+            .ok_or("expected /dashboard/manifest.json")?;
+        let dash_json: serde_json::Value = serde_json::from_str(&read_body(dash_resp).await?)?;
+        assert_eq!(dash_json["name"], serde_json::json!("Acme <Ops> & Co"));
+
+        let root_uri: Uri = "/manifest.json".parse()?;
+        let root_resp = cloud_host
+            .answer(&Method::GET, &root_uri, &primary_headers(), None)
+            .await;
+        if let Some(resp) = root_resp {
+            let body = read_body(resp).await?;
+            assert!(
+                !body.contains("Acme <Ops> & Co"),
+                "/manifest.json must not be branded when billing_enabled=true"
+            );
+        }
+
+        // 3. Initial SPA HTML shells substitute ProductName, ProductDescription, and ProductFaviconUrl
+        //    with HTML escaping and select the favicon variant when favicon_url is set.
+        for (path, expected_title_suffix) in [
+            ("/dashboard/", "Dashboard"),
+            ("/accounts/register", "Accounts"),
+            ("/admin/", "Admin"),
+        ] {
+            let uri: Uri = path.parse()?;
+            let resp = host
+                .answer(&Method::GET, &uri, &primary_headers(), None)
+                .await
+                .ok_or_else(|| format!("expected SPA HTML for {path}"))?;
+            assert_eq!(resp.status(), StatusCode::OK, "{path}");
+            let html = read_body(resp).await?;
+            assert!(
+                html.contains(&format!(
+                    "<title>Acme &lt;Ops&gt; &amp; Co {expected_title_suffix}</title>"
+                )),
+                "{path}: {html}"
+            );
+            assert!(
+                html.contains("href=\"https://cdn.acme.test/icon.png?v=1&amp;a=2\""),
+                "{path}: {html}"
+            );
+        }
+
+        // 4. Renamed without custom favicon selects `.branded.html` (no custom favicon link).
+        let name_only = ProductBranding {
+            product_name: Some("Nimbus".to_string()),
+            ..ProductBranding::default()
+        };
+        let name_host = build_host(&dir, false, Some(name_only))?;
+        let resp = name_host
+            .answer(
+                &Method::GET,
+                &"/dashboard/".parse()?,
+                &primary_headers(),
+                None,
+            )
+            .await
+            .ok_or("expected /dashboard/")?;
+        let html = read_body(resp).await?;
+        assert!(html.contains("<title>Nimbus Dashboard</title>"), "{html}");
+        assert!(html.contains("content=\"Nimbus\""), "{html}");
+        assert!(!html.contains("__OU_PRODUCT_"), "{html}");
+
+        // 5. Form custom domain uses `index.form.favicon.html` when custom favicon is active.
+        let mut form_headers = HeaderMap::new();
+        form_headers.insert("host", HeaderValue::from_static("forms.custom.test"));
+        let form_resp = host
+            .answer(&Method::GET, &"/".parse()?, &form_headers, None)
+            .await
+            .ok_or("expected form domain page")?;
+        let form_html = read_body(form_resp).await?;
+        assert!(form_html.contains("Security Intake"), "{form_html}");
+        assert!(
+            form_html.contains("href=\"https://cdn.acme.test/icon.png?v=1&amp;a=2\""),
+            "{form_html}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
