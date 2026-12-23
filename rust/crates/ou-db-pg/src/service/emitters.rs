@@ -224,6 +224,18 @@ pub trait AuditEmitter: Send + Sync {
     async fn record_update(&self, update: AuditUpdate) {
         self.emit_audit(update.event).await;
     }
+
+    /// Records a Delete and what the record held (Node's `AuditLogService.recordDelete`), which
+    /// nothing can read any more: its entry is named by `before`, tells each value it held, and is
+    /// filed under the record it belonged to. `before` is the whole row as it was read before the
+    /// `DELETE`, in the shape of [`AuditUpdate::before`]: every column, and every relation as the
+    /// records it named. A relation nobody may read is left out. Told once the `DELETE` has run.
+    /// Never fails: an entry that cannot be written is logged. An emitter that keeps no columns
+    /// records the event alone.
+    async fn record_delete(&self, event: AuditEvent, before: Map<String, Value>) {
+        let _ = before;
+        self.emit_audit(event).await;
+    }
 }
 
 /// An Update a write round the database's hooks made, as [`AuditEmitter::record_update`] records
