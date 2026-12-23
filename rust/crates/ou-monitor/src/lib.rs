@@ -8,6 +8,8 @@
 //! - [`claimed_monitor`]: a claimed monitor as its probe gets it
 //!   (`ClaimedMonitor`), with [`retry_hints`] (`MonitorStepRetryHints`).
 //! - [`schedule`]: when a monitor is next due (`monitoringInterval`).
+//! - [`criteria_filter_values`]: the values of a monitor's criteria, read as OneUptime writes
+//!   them (`CriteriaFilterValues`).
 //! - [`ingest_jobs`]: the monitor reports ou-ingest queues, taken off the
 //!   queue and applied (`ProcessProbeIngest`), with [`url_in_text`]
 //!   (`MonitorUrlInText`).
@@ -24,10 +26,12 @@
 pub use ou_monitor_text::{json, record_text};
 
 pub mod active_hours;
+mod anomaly;
 pub mod check_secret_values;
 pub mod claimed_monitor;
 pub mod criteria;
 pub mod criteria_bands;
+pub mod criteria_filter_values;
 pub use criteria::types as criteria_types;
 pub mod edge;
 pub mod evaluation_summary;
@@ -50,12 +54,14 @@ pub mod lock_renewal;
 pub mod maintenance_suppression;
 pub mod metric_eval;
 pub mod metric_formula;
+pub mod metric_zero_fill;
 pub mod monitor_keys;
 pub mod monitor_log;
 pub mod monitor_metrics;
 pub mod network_device_hydration;
 pub mod network_device_stale;
 pub mod network_device_walk;
+mod platform_metric_units;
 pub mod probe_agreement;
 pub mod probe_behind;
 pub mod probe_extras;
@@ -71,6 +77,7 @@ pub mod records;
 pub mod retry_hints;
 pub mod schedule;
 pub mod server_process_watch;
+mod silent_series;
 pub mod snmp_rates;
 pub mod snmp_tables;
 pub mod snmp_transceivers;

@@ -58,18 +58,18 @@ fn uuid(value: &Value) -> Result<Uuid, Box<dyn Error>> {
 
 /// Node's fixture: the monitor and its steps, the ids its criteria name,
 /// and what Node wrote in each scenario.
-struct Node {
+pub(super) struct Node {
     fixture: Value,
 }
 
 impl Node {
-    fn load() -> Result<Self, Box<dyn Error>> {
+    pub(super) fn load() -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             fixture: serde_json::from_str(NODE_RECORDS)?,
         })
     }
 
-    fn id(&self, name: &str) -> Result<Uuid, Box<dyn Error>> {
+    pub(super) fn id(&self, name: &str) -> Result<Uuid, Box<dyn Error>> {
         uuid(&self.fixture["ids"][name])
     }
 
@@ -96,7 +96,7 @@ impl Node {
             .ok_or("Node's scenarios")?)
     }
 
-    fn scenario(&self, name: &str) -> Result<&Value, Box<dyn Error>> {
+    pub(super) fn scenario(&self, name: &str) -> Result<&Value, Box<dyn Error>> {
         Ok(self
             .scenarios()?
             .iter()
@@ -130,7 +130,11 @@ impl Node {
 
     /// The monitor's steps, with `criteria` its only step's criteria and
     /// `default` its default status.
-    fn steps_with(&self, criteria: &[&Map<String, Value>], default: Option<Value>) -> Value {
+    pub(super) fn steps_with(
+        &self,
+        criteria: &[&Map<String, Value>],
+        default: Option<Value>,
+    ) -> Value {
         let mut steps = self.steps().clone();
         steps["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]["value"]
             ["monitorCriteriaInstanceArray"] = criteria
@@ -152,7 +156,7 @@ impl Node {
 /// The rows every scenario has: the two projects, the monitor's statuses,
 /// the probe, the incident and alert states, the severities, an on-call
 /// policy in each project and a label.
-async fn seed_project(pool: &PgPool, node: &Node, scenario: &Value) -> TestResult {
+pub(super) async fn seed_project(pool: &PgPool, node: &Node, scenario: &Value) -> TestResult {
     let project = node.project_id()?;
     let elsewhere = Uuid::parse_str(ELSEWHERE)?;
     for (id, name) in [(project, "Shop"), (elsewhere, "Elsewhere")] {
@@ -276,7 +280,7 @@ async fn seed_status(
 
 /// A Website monitor of the project with `steps`, at `status`, checked by
 /// the fixture's probe.
-async fn seed_monitor(
+pub(super) async fn seed_monitor(
     pool: &PgPool,
     node: &Node,
     id: Uuid,
@@ -377,9 +381,9 @@ async fn seed_open_records(pool: &PgPool, node: &Node, scenario: &Value) -> Test
 
 /// A create a hook was handed: what it creates, and what came beside it.
 #[derive(Debug, Clone)]
-struct Handed {
+pub(super) struct Handed {
     table: &'static str,
-    data: Map<String, Value>,
+    pub(super) data: Map<String, Value>,
     misc: Map<String, Value>,
 }
 
@@ -394,14 +398,14 @@ enum Timelines {
 
 /// What Node's services do on these creates that the tests need.
 #[derive(Debug)]
-struct StandIns {
+pub(super) struct StandIns {
     pool: PgPool,
     handed: Mutex<Vec<Handed>>,
     timelines: Mutex<Timelines>,
 }
 
 impl StandIns {
-    fn new(pool: &PgPool) -> Arc<Self> {
+    pub(super) fn new(pool: &PgPool) -> Arc<Self> {
         Arc::new(Self {
             pool: pool.clone(),
             handed: Mutex::new(Vec::new()),
@@ -409,7 +413,7 @@ impl StandIns {
         })
     }
 
-    fn handed(&self, table: &str) -> Vec<Handed> {
+    pub(super) fn handed(&self, table: &str) -> Vec<Handed> {
         self.handed
             .lock()
             .iter()
@@ -524,7 +528,7 @@ impl ModelHooks for StandIns {
 
 /// The monitor's records on `pool`, written through a PgService running
 /// `stand_ins` for Node's hooks.
-fn records_on(
+pub(super) fn records_on(
     pool: &PgPool,
     stand_ins: &Arc<StandIns>,
     env: &EnvSource,
@@ -713,6 +717,7 @@ fn a_series_resolves_only_when_its_check_says_so_as_node_resolves_it() -> TestRe
         created_criteria_id: Some(offline),
         created_template_id: Some(node.id("t1")?.to_string()),
         series_fingerprint: Some("abc".to_string()),
+        rolled_up_fingerprints: Vec::new(),
     };
     for kind in [RecordKind::Incident, RecordKind::Alert] {
         assert!(should_close(
@@ -941,14 +946,14 @@ fn check_of(
 
 /// A monitor's status, as the status store keeps it.
 #[derive(Debug, Default)]
-struct Statuses {
+pub(super) struct Statuses {
     current: Mutex<Option<String>>,
     last: Mutex<Option<String>>,
     changes: Mutex<Vec<StatusChange>>,
 }
 
 impl Statuses {
-    fn at(status: Uuid) -> Arc<Self> {
+    pub(super) fn at(status: Uuid) -> Arc<Self> {
         let statuses = Arc::new(Self::default());
         statuses.set(status, status);
         statuses
@@ -960,7 +965,7 @@ impl Statuses {
         *self.last.lock() = Some(last.to_string());
     }
 
-    fn changes(&self) -> Vec<StatusChange> {
+    pub(super) fn changes(&self) -> Vec<StatusChange> {
         self.changes.lock().clone()
     }
 }
@@ -983,7 +988,7 @@ impl MonitorStatusWriter for Statuses {
     }
 }
 
-fn now() -> Result<DateTime<Utc>, Box<dyn Error>> {
+pub(super) fn now() -> Result<DateTime<Utc>, Box<dyn Error>> {
     Ok(Utc
         .with_ymd_and_hms(2026, 12, 13, 14, 0, 0)
         .single()
@@ -2546,6 +2551,7 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
             .map(ToOwned::to_owned),
         created_template_id: None,
         series_fingerprint: Some("fleet-host-01".to_owned()),
+        rolled_up_fingerprints: Vec::new(),
     };
     assert!(!records.would_open_for_criteria(
         RecordKind::Alert,

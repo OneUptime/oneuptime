@@ -1,4 +1,93 @@
+use super::series_pass::About;
+use super::series_rollup::SeriesRollup;
 use super::*;
+
+/// The words of a record a monitor opens.
+pub(super) struct RecordWords {
+    pub(super) title: String,
+    pub(super) description: String,
+    /// None when the template has none.
+    pub(super) notes: Option<String>,
+    pub(super) root_cause: String,
+}
+
+/// What a template can place in a record: the check, and the series the record is about.
+fn placeable(opening: &Opening<'_>, series: Option<&SeriesToOpen<'_>>) -> Json {
+    let mut map = storage_map(opening.monitor, opening.check);
+    let monitor_type = &opening.monitor.monitor_type;
+    if let Some(labels) = series.and_then(|series| series.labels) {
+        inject_series_labels_into_storage_map(&mut map, monitor_type, labels);
+    }
+    if let Some(context) = series.and_then(|series| series.context) {
+        inject_flat_map_into_storage_map(&mut map, context);
+    }
+    map
+}
+
+/// `template` rendered for what the record is `about`. `None` when its title would be blank,
+/// which is logged: no record opens without a title.
+pub(super) fn words_of_record(
+    kind: RecordKind,
+    opening: &Opening<'_>,
+    template: &Map<String, Value>,
+    about: &About<'_>,
+) -> Option<RecordWords> {
+    let text = |key: &str| {
+        template
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let markdown = |key: &str, map: &Json| render_markdown(Some(text(key)), map).text;
+    let map = match about {
+        About::One(series) => placeable(opening, Some(series)),
+        // The record of many series reads as one of the whole monitor.
+        About::Rest(_) => placeable(opening, None),
+    };
+    let title_map = title_storage_map(&opening.monitor.monitor_type, &map);
+    let title = render_title(text("title"), &title_map).text;
+    if js_trim(&title).is_empty() {
+        let (monitor_id, noun) = (opening.monitor_id, kind.noun());
+        let criteria_name = opening.criteria_name();
+        tracing::error!(
+            "{monitor_id} - Cannot create {noun}: rendered {noun} title is blank for criteria \"{criteria_name}\". Skipping {noun} creation."
+        );
+        return None;
+    }
+    let description = markdown("description", &map);
+    let has_notes = !text("remediationNotes").is_empty();
+    let notes = has_notes.then(|| markdown("remediationNotes", &map));
+    let rest = match about {
+        About::One(series) => {
+            let root_cause = Some(series.root_cause).filter(|cause| !cause.is_empty());
+            return Some(RecordWords {
+                title,
+                description,
+                notes,
+                root_cause: root_cause.unwrap_or(opening.root_cause).to_string(),
+            });
+        }
+        About::Rest(rest) => rest,
+    };
+
+    let rollup = SeriesRollup { kind, series: rest };
+    // What a template says of one series only is said of the first of them.
+    let of_the_first = placeable(opening, rest.first());
+    let criteria_name = opening.criteria.get("name").and_then(Value::as_str);
+    let names = [criteria_name, opening.monitor.name.as_deref()];
+    Some(RecordWords {
+        title: rollup.title(text("title"), &title, names),
+        description: rollup.description(text("description"), &description, || {
+            markdown("description", &of_the_first)
+        }),
+        notes: notes.map(|notes| {
+            rollup.notes(text("remediationNotes"), &notes, || {
+                markdown("remediationNotes", &of_the_first)
+            })
+        }),
+        root_cause: rollup.root_cause(opening.root_cause),
+    })
+}
 
 pub(super) fn upsert_json_object_entry(entries: &mut Vec<(String, Json)>, key: String, val: Json) {
     if let Some(existing) = entries.iter_mut().find(|(ek, _)| *ek == key) {
@@ -39,7 +128,7 @@ pub(super) fn upsert_nested_json_path(
 /// along `.` segments (so `{{resource.host.name}}`, `{{resource.k8s.pod.name}}`,
 /// and `{{diskPath}}` all resolve cleanly), along with `seriesLabels`,
 /// `seriesResourceSummary`, `seriesResourceSuffix`, and `seriesResourceBlock`.
-pub(crate) fn inject_series_labels_into_storage_map(
+pub(super) fn inject_series_labels_into_storage_map(
     map: &mut Json,
     monitor_type: &str,
     labels: &Map<String, Value>,

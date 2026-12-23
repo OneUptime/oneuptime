@@ -1,26 +1,29 @@
-//! History-based criteria evaluation: ClickHouse monitor series reader,
-//! `MonitorStepSeries`, `WindowCoverage`, `EvaluateOverTime`,
-//! `CriteriaFilterMatchHistory`, `CriteriaInEffect`, and `CriteriaRecovery`.
+//! What a monitor's earlier checks say: the series they were kept in, the windows of them a
+//! criteria filter is judged over, and the criteria that are in effect.
 //!
-//! Matches Node's:
-//! - `Types/Monitor/MonitorStepSeries.ts`
-//! - `Types/Monitor/MonitorMetricType.ts`
-//! - `Types/Monitor/CriteriaFilterMatchHistory.ts`
-//! - `Server/Utils/Monitor/Criteria/WindowCoverage.ts`
-//! - `Server/Utils/Monitor/Criteria/EvaluateOverTime.ts`
-//! - `Server/Utils/Monitor/Criteria/CriteriaFilterMatchHistory.ts`
-//! - `Server/Utils/Monitor/CriteriaInEffect.ts`
-//! - `Server/Utils/Monitor/CriteriaRecovery.ts`
+//! - [`checks`]: the checks of a series, counted against a condition, and the one before.
+//! - [`window_options`]: what a filter asks of its window.
+//! - [`over_time`]: the values of a window: an average, every one of them, any of them.
+//! - [`counted_checks`]: how many checks of a window matched.
+//! - [`previous_check`]: a check beside the one before it.
+//! - [`match_history`]: windows of a filter that has no series, but keeps whether it matched.
+//!
+//! Matches Node's `Types/Monitor/MonitorStepSeries.ts`, `Types/Monitor/MonitorMetricType.ts`,
+//! `Server/Utils/Monitor/CriteriaInEffect.ts`, `Server/Utils/Monitor/CriteriaRecovery.ts` and
+//! the window readers in `Server/Utils/Monitor/Criteria`.
 
-use crate::criteria::{check_on, convert_to_number, filter_type, js_number, stored_id};
-use crate::criteria_types::extra_check_on;
+use crate::anomaly::hour_baseline::{BaselineWindow, JudgedHour};
+use crate::anomaly::metric_history::{HistoryQuery, KeptBaselines, MetricHistory};
+use crate::criteria::{check_on, js_number, stored_id};
+use crate::criteria_types::{extra_check_on, percentile_of};
 use crate::evaluation_summary::MonitorEvaluationCriteriaResult;
-use crate::infra_scoping::{ch_quote, ch_ts, MAX_MONITOR_WINDOW_MINUTES};
+use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
+use crate::infra_scoping::{ch_quote, ch_ts};
 use crate::json::truthy;
 use crate::monitor_metrics::{
     names as metric_names, serialize_metric_points_ndjson, MonitorMetricPoint,
 };
-use crate::schedule::next_execution;
+use crate::records::{read_project_states, RecordKind, RecordsError};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -28,9 +31,30 @@ use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
+
+mod checks;
+mod counted_checks;
+mod match_history;
+mod over_time;
+mod previous_check;
+mod window_options;
+
+pub use crate::anomaly::hour_baseline::HourBaseline;
+pub use checks::{CheckComparison, CheckCondition, CheckQuery, CheckSummary, PreviousCheck};
+pub(crate) use checks::{CheckJudgement, CheckMatch, JudgedCheck};
+pub(crate) use counted_checks::judge_counted_checks;
+pub(crate) use match_history::judge_match_history;
+pub(crate) use over_time::{judge_window, OverTimeOutcome};
+pub(crate) use previous_check::PreviousCheckComparison;
+pub(crate) use window_options::{
+    describe_minutes, is_judged_check_by_check, without_window, FilterWindow, NoDataPolicy,
+    OverTimeType,
+};
 
 /// ClickHouse table storing monitor series and match history rows.
 pub const MONITOR_METRIC_TABLE: &str = "MetricItemV3";
@@ -42,13 +66,17 @@ pub const CRITERIA_FILTER_KEY_ATTRIBUTE: &str = "criteriaFilterKey";
 pub const MONITOR_STEP_ID_ATTRIBUTE: &str = "monitorStepId";
 /// Attribute key storing the probe id (`PROBE_ID_ATTRIBUTE`).
 pub const PROBE_ID_ATTRIBUTE: &str = "probeId";
-/// Gap factor matching Node's `GAP_IN_CHECKS_FACTOR` (2.5x expected interval).
-pub const GAP_IN_CHECKS_FACTOR: f64 = 2.5;
-/// Default percentile matching Node's `DEFAULT_EVALUATE_OVER_TIME_PERCENTILE`.
-pub const DEFAULT_PERCENTILE: f64 = 95.0;
+/// Attribute key storing the canonical DNS answer string alongside its fingerprint.
+pub const DNS_ANSWER_TEXT_ATTRIBUTE: &str = "dnsAnswer";
+/// Attribute key naming the disk a check of its usage is of.
+pub(crate) const DISK_PATH_ATTRIBUTE: &str = "diskPath";
+/// Attribute key naming the interface a check of its traffic is of.
+const INTERFACE_NAME_ATTRIBUTE: &str = "interfaceName";
+/// The share an interface carries is measured once a minute at most.
+const INTERFACE_DATA_POINT_SECS: i64 = 60;
 /// Default match-history retention in days.
 const MATCH_HISTORY_RETENTION_DAYS: i64 = 30;
-/// Maximum raw window rows read when ordered series samples are needed.
+/// The most checks read one by one: the newest of them when there are more.
 const MAX_WINDOW_ROWS: usize = 50_000;
 
 /// Step series scope matching Node's `MonitorStepSeriesScope` (#10906).
@@ -94,6 +122,14 @@ pub fn metric_name_for_filter(filter: &Map<String, Value>) -> Option<String> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+    }
+    if co == extra_check_on::DNS_RECORD_VALUE {
+        let is_prev_check = filter
+            .get("evaluateOverTimeOptions")
+            .and_then(|o| o.get("evaluateOverTimeType"))
+            .and_then(Value::as_str)
+            .is_some_and(|t| t == "Previous Check");
+        return is_prev_check.then(|| metric_names::DNS_ANSWER_FINGERPRINT.to_string());
     }
     let mapped = match co {
         check_on::RESPONSE_TIME
@@ -180,7 +216,7 @@ pub fn has_match_history(monitor_type: &str, check_on_str: &str) -> bool {
                 | check_on::JAVASCRIPT_EXPRESSION
         ),
         "Ping" | "IP" | "Port" => check_on_str == check_on::IS_REQUEST_TIMEOUT,
-        _ => check_on_str == check_on::JAVASCRIPT_EXPRESSION,
+        _ => false,
     }
 }
 
@@ -201,16 +237,30 @@ pub struct WindowAggregate {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub percentile_value: Option<f64>,
-    pub min_time: Option<DateTime<Utc>>,
-    pub max_time: Option<DateTime<Utc>>,
+}
+
+/// The interfaces of a network device whose history is asked for, and the hour they are judged in.
+#[derive(Debug, Clone, Copy)]
+pub struct InterfaceHistoryQuery<'a> {
+    pub project_id: Uuid,
+    pub monitor_id: Uuid,
+    pub step_scope: &'a MonitorStepSeriesScope,
+    /// By the names the walk gave them: "" is one it gave none.
+    pub interfaces: &'a BTreeSet<&'a str>,
+    /// When they were measured. The same hour of the week is read of the weeks before.
+    pub measured_at: DateTime<Utc>,
+    /// How many days back it reads.
+    pub window_days: u32,
+    /// How many samples it takes to say what is normal.
+    pub min_samples: f64,
 }
 
 /// Pluggable reader/writer for monitor metric series and filter match history
 /// (ClickHouse `MetricItemV3` in production; in-memory mocks in unit tests).
 #[async_trait]
 pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
-    /// Reads pushdown window aggregates (`count`, `avg`, `sum`, `min`, `max`, `quantile`,
-    /// `min(time)`, `max(time)`) for `(project_id, monitor_id, metric_name)` in `[start, end]`.
+    /// Reads pushdown window aggregates (`count`, `avg`, `sum`, `min`, `max`, and the
+    /// `percentile` asked for) for `(project_id, monitor_id, metric_name)` in `[start, end]`.
     #[allow(clippy::too_many_arguments)]
     async fn read_window_aggregate(
         &self,
@@ -224,8 +274,8 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
         extra_attributes: &[(String, String)],
     ) -> Result<WindowAggregate, String>;
 
-    /// Reads ordered time-stamped samples in `[start, end]` for `All Values`, `Any Value`,
-    /// `Count`, `Percentage`, `Status Changes`, `Previous Check`, and `WindowCoverage`.
+    /// Reads the time-stamped samples in `[start, end]`, oldest first: the newest of them when
+    /// there are too many to read.
     #[allow(clippy::too_many_arguments)]
     async fn read_window_samples(
         &self,
@@ -237,6 +287,53 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
         step_scope: Option<&MonitorStepSeriesScope>,
         extra_attributes: &[(String, String)],
     ) -> Result<Vec<SeriesSample>, String>;
+
+    /// The checks `query` asks for, one by one.
+    async fn read_checks(&self, query: &CheckQuery<'_>) -> Result<Vec<SeriesSample>, String> {
+        self.read_window_samples(
+            query.project_id,
+            query.monitor_id,
+            query.metric_name,
+            query.from,
+            query.to,
+            query.step_scope,
+            query.attributes,
+        )
+        .await
+    }
+
+    /// What the checks `query` asks for say of `condition`.
+    async fn summarize_checks(
+        &self,
+        query: &CheckQuery<'_>,
+        condition: &CheckCondition,
+    ) -> Result<CheckSummary, String> {
+        let checks = self.read_checks(query).await?;
+        Ok(CheckSummary::of_checks(
+            checks
+                .iter()
+                .map(|check| (check.time, condition.is_met(check.value))),
+        ))
+    }
+
+    /// The newest check `query` asks for that was made before its end.
+    async fn read_previous_check(
+        &self,
+        query: &CheckQuery<'_>,
+    ) -> Result<Option<PreviousCheck>, String> {
+        let checks = self.read_checks(query).await?;
+        Ok(PreviousCheck::newest_before(checks, query.to))
+    }
+
+    /// What share of its speed each interface normally carries in the hour it is judged in, by
+    /// its name. One that is missing has no history to compare with.
+    async fn read_interface_baselines(
+        &self,
+        query: &InterfaceHistoryQuery<'_>,
+    ) -> Result<BTreeMap<String, HourBaseline>, String> {
+        let _ = query;
+        Ok(BTreeMap::new())
+    }
 
     /// Writes match-history rows (`oneuptime.monitor.criteria.filter.matched`) to storage.
     async fn record_match_history(
@@ -259,6 +356,7 @@ pub trait MonitorSeriesReader: Send + Sync + fmt::Debug {
 #[derive(Clone)]
 pub struct ClickHouseMonitorSeriesReader {
     client: ClickHouseClient,
+    kept_baselines: Arc<KeptBaselines>,
 }
 
 impl fmt::Debug for ClickHouseMonitorSeriesReader {
@@ -271,7 +369,10 @@ impl fmt::Debug for ClickHouseMonitorSeriesReader {
 impl ClickHouseMonitorSeriesReader {
     /// Creates a ClickHouse-backed monitor series reader targeting `client`.
     pub fn new(client: ClickHouseClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            kept_baselines: Arc::default(),
+        }
     }
 }
 
@@ -288,27 +389,29 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
         percentile: Option<f64>,
         extra_attributes: &[(String, String)],
     ) -> Result<WindowAggregate, String> {
-        let where_clause = build_series_where(
-            project_id,
-            monitor_id,
-            metric_name,
-            window_start,
-            window_end,
-            step_scope,
-            extra_attributes,
+        let where_clause = series_where(
+            &CheckQuery {
+                project_id,
+                monitor_id,
+                metric_name,
+                from: window_start,
+                to: window_end,
+                step_scope,
+                attributes: extra_attributes,
+            },
+            "<=",
         );
-        let q = percentile
-            .map(|p| (p / 100.0).clamp(0.001, 0.999))
-            .unwrap_or(0.95);
+        let percentile_sql = percentile.map_or_else(
+            || "NULL".to_string(),
+            |percentile| format!("quantileExactInclusive({:?})(value)", percentile / 100.0),
+        );
         let sql = format!(
             "SELECT count() AS cnt, \
                     avg(value) AS avgVal, \
                     sum(value) AS sumVal, \
                     min(value) AS minVal, \
                     max(value) AS maxVal, \
-                    quantile({q:.4})(value) AS pctVal, \
-                    toUnixTimestamp64Milli(min(time)) AS minMs, \
-                    toUnixTimestamp64Milli(max(time)) AS maxMs \
+                    {percentile_sql} AS pctVal \
              FROM {MONITOR_METRIC_TABLE} \
              WHERE {where_clause}"
         );
@@ -331,8 +434,6 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             min: json_f64(row.get("minVal")),
             max: json_f64(row.get("maxVal")),
             percentile_value: json_f64(row.get("pctVal")),
-            min_time: json_i64(row.get("minMs")).and_then(DateTime::from_timestamp_millis),
-            max_time: json_i64(row.get("maxMs")).and_then(DateTime::from_timestamp_millis),
         })
     }
 
@@ -346,14 +447,17 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
         step_scope: Option<&MonitorStepSeriesScope>,
         extra_attributes: &[(String, String)],
     ) -> Result<Vec<SeriesSample>, String> {
-        let where_clause = build_series_where(
-            project_id,
-            monitor_id,
-            metric_name,
-            window_start,
-            window_end,
-            step_scope,
-            extra_attributes,
+        let where_clause = series_where(
+            &CheckQuery {
+                project_id,
+                monitor_id,
+                metric_name,
+                from: window_start,
+                to: window_end,
+                step_scope,
+                attributes: extra_attributes,
+            },
+            "<=",
         );
         let sql = format!(
             "SELECT toUnixTimestamp64Milli(time) AS tsMs, \
@@ -361,7 +465,7 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
                     attributes['{PROBE_ID_ATTRIBUTE}'] AS probeId \
              FROM {MONITOR_METRIC_TABLE} \
              WHERE {where_clause} \
-             ORDER BY time ASC \
+             ORDER BY time DESC \
              LIMIT {MAX_WINDOW_ROWS}"
         );
         let rows = self
@@ -390,7 +494,137 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
                 probe_id,
             });
         }
+        samples.reverse();
         Ok(samples)
+    }
+
+    async fn summarize_checks(
+        &self,
+        query: &CheckQuery<'_>,
+        condition: &CheckCondition,
+    ) -> Result<CheckSummary, String> {
+        let where_clause = series_where(query, "<=");
+        let is_met = condition.sql();
+        let sql = format!(
+            "SELECT count() AS checkCount, \
+                    countIf({is_met}) AS matchCount, \
+                    toUnixTimestamp64Milli(min(time)) AS firstMs, \
+                    toUnixTimestamp64Milli(max(time)) AS lastMs, \
+                    arraySort(groupArray((toUnixTimestamp64Nano(time), toUInt8({is_met})))) AS checks, \
+                    arrayMap(check -> check.2, checks) AS states, \
+                    arraySum(arrayMap((a, b) -> a != b, arrayPopBack(states), arrayPopFront(states))) \
+                        AS changeCount, \
+                    if(checkCount = 0, 0, states[-1]) AS lastState, \
+                    if(checkCount < 2, 0, \
+                       arrayMax(arrayDifference(arrayMap(check -> intDiv(check.1, 1000000), checks)))) \
+                        AS widestGapMs \
+             FROM {MONITOR_METRIC_TABLE} \
+             WHERE {where_clause}"
+        );
+        // The checks themselves stay in the database.
+        let sql = format!(
+            "SELECT checkCount, matchCount, changeCount, firstMs, lastMs, lastState, widestGapMs \
+             FROM ({sql})"
+        );
+        let rows = self
+            .client
+            .query_json_rows::<Value>(&sql)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(row) = rows.first() else {
+            return Ok(CheckSummary::default());
+        };
+        let count = |name: &str| json_u64(row.get(name)).unwrap_or_default();
+        let time = |name: &str| json_i64(row.get(name)).and_then(DateTime::from_timestamp_millis);
+        if count("checkCount") == 0 {
+            return Ok(CheckSummary::default());
+        }
+        Ok(CheckSummary {
+            check_count: count("checkCount"),
+            match_count: count("matchCount"),
+            change_count: count("changeCount"),
+            first_at: time("firstMs"),
+            last_at: time("lastMs"),
+            last_matched: count("lastState") == 1,
+            widest_gap_ms: json_i64(row.get("widestGapMs")).unwrap_or_default(),
+        })
+    }
+
+    async fn read_previous_check(
+        &self,
+        query: &CheckQuery<'_>,
+    ) -> Result<Option<PreviousCheck>, String> {
+        let where_clause = series_where(query, "<");
+        let sql = format!(
+            "SELECT count() AS checkCount, \
+                    argMax(assumeNotNull(value), time) AS previousValue, \
+                    argMax(attributes['{DNS_ANSWER_TEXT_ATTRIBUTE}'], time) AS previousText, \
+                    toUnixTimestamp64Milli(max(time)) AS previousMs \
+             FROM {MONITOR_METRIC_TABLE} \
+             WHERE {where_clause}"
+        );
+        let rows = self
+            .client
+            .query_json_rows::<Value>(&sql)
+            .await
+            .map_err(|e| e.to_string())?;
+        let row = rows
+            .first()
+            .filter(|row| json_u64(row.get("checkCount")).is_some_and(|count| count > 0));
+        Ok(row.and_then(|row| {
+            Some(PreviousCheck {
+                at: DateTime::from_timestamp_millis(json_i64(row.get("previousMs"))?)?,
+                value: json_f64(row.get("previousValue"))?,
+                text: row
+                    .get("previousText")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(ToString::to_string),
+            })
+        }))
+    }
+
+    /// Each interface by its own rows on the step that measured it
+    /// (`SnmpMonitorCriteria.getUtilizationBaselineQuery`).
+    async fn read_interface_baselines(
+        &self,
+        query: &InterfaceHistoryQuery<'_>,
+    ) -> Result<BTreeMap<String, HourBaseline>, String> {
+        let entity_clauses = [of_monitor(query.monitor_id)];
+        let scope_clauses = [of_steps(query.step_scope)];
+        let series_label = [INTERFACE_NAME_ATTRIBUTE.to_string()];
+        let history = HistoryQuery {
+            project_id: query.project_id,
+            metric_name: metric_names::SNMP_INTERFACE_UTILIZATION,
+            entity_clauses: &entity_clauses,
+            scope_clauses: &scope_clauses,
+            aggregation: Some("Max"),
+            group_by: &series_label,
+            labels: &series_label,
+            data_point_secs: INTERFACE_DATA_POINT_SECS,
+            series: query.interfaces.len(),
+            // The rows of all interfaces together are this step's own on a monitor with one step.
+            reads_only_own_rows: !query.step_scope.reads_rows_without_step,
+            window: Duration::ZERO,
+        };
+        let window = BaselineWindow {
+            days: query.window_days,
+            min_samples: query.min_samples,
+        };
+        let reader = MetricHistory {
+            clickhouse: &self.client,
+            kept: &self.kept_baselines,
+        };
+        let baselines = reader
+            .read(&history, JudgedHour::of(query.measured_at), window)
+            .await
+            .map_err(|error| error.to_string())?;
+        let named = query.interfaces.iter().filter_map(|name| {
+            let labels = Map::from_iter([(INTERFACE_NAME_ATTRIBUTE.to_string(), json!(name))]);
+            let normal = baselines.of_series(&compute_series_fingerprint(&labels))?;
+            Some(((*name).to_string(), normal))
+        });
+        Ok(named.collect())
     }
 
     async fn record_match_history(
@@ -474,783 +708,32 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
     }
 }
 
-fn build_series_where(
-    project_id: Uuid,
-    monitor_id: Uuid,
-    metric_name: &str,
-    window_start: DateTime<Utc>,
-    window_end: DateTime<Utc>,
-    step_scope: Option<&MonitorStepSeriesScope>,
-    extra_attributes: &[(String, String)],
-) -> String {
+/// The rows a monitor's checks wrote.
+fn of_monitor(monitor_id: Uuid) -> String {
+    format!("primaryEntityId = {}", ch_quote(&monitor_id.to_string()))
+}
+
+/// The rows the checks of a step wrote.
+fn of_steps(scope: &MonitorStepSeriesScope) -> String {
+    let steps: Vec<String> = scope.step_values().into_iter().map(ch_quote).collect();
+    format!("monitorStepId IN ({})", steps.join(", "))
+}
+
+/// The rows of the checks `query` asks for, up to its end as `end` compares with it.
+fn series_where(query: &CheckQuery<'_>, end: &str) -> String {
     let mut clauses = vec![
-        format!("projectId = {}", ch_quote(&project_id.to_string())),
-        format!("primaryEntityId = {}", ch_quote(&monitor_id.to_string())),
-        format!("name = {}", ch_quote(metric_name)),
-        format!("time >= {}", ch_ts(window_start)),
-        format!("time <= {}", ch_ts(window_end)),
+        format!("projectId = {}", ch_quote(&query.project_id.to_string())),
+        of_monitor(query.monitor_id),
+        format!("name = {}", ch_quote(query.metric_name)),
+        format!("time >= {}", ch_ts(query.from)),
+        format!("time {end} {}", ch_ts(query.to)),
         "value IS NOT NULL".to_string(),
     ];
-    if let Some(scope) = step_scope {
-        let vals: Vec<String> = scope.step_values().into_iter().map(ch_quote).collect();
-        clauses.push(format!("monitorStepId IN ({})", vals.join(", ")));
-    }
-    for (k, v) in extra_attributes {
+    clauses.extend(query.step_scope.map(of_steps));
+    for (k, v) in query.attributes {
         clauses.push(format!("attributes[{}] = {}", ch_quote(k), ch_quote(v)));
     }
     clauses.join(" AND ")
-}
-
-/// Computes the expected sampling interval in milliseconds from a monitor's
-/// `monitoringInterval` cron, falling back to median sample gap or 60 seconds.
-pub fn expected_interval_ms(
-    monitoring_interval: Option<&str>,
-    now: DateTime<Utc>,
-    sample_times_ms: &[i64],
-) -> i64 {
-    if let Some(cron) = monitoring_interval.filter(|s| !s.trim().is_empty()) {
-        if let Some(first) = next_execution(cron, now) {
-            if let Some(second) = next_execution(cron, first) {
-                let diff = (second - first).num_milliseconds();
-                if diff > 0 {
-                    return diff;
-                }
-            }
-        }
-    }
-    if sample_times_ms.len() >= 2 {
-        let mut gaps: Vec<i64> = sample_times_ms
-            .windows(2)
-            .map(|w| w[1] - w[0])
-            .filter(|&g| g > 0)
-            .collect();
-        if !gaps.is_empty() {
-            gaps.sort_unstable();
-            return gaps[(gaps.len() - 1) / 2];
-        }
-    }
-    60_000
-}
-
-/// Outcome of checking whether a window's samples cover `[window_start, window_end]`
-/// (`WindowCoverage`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowCoverageCheck {
-    pub is_covered: bool,
-    pub reason: Option<String>,
-}
-
-/// Checks whether sorted sample timestamps cover `[window_start_ms, window_end_ms]`
-/// with allowed gap `GAP_IN_CHECKS_FACTOR * interval_ms` (`WindowCoverage.check`).
-pub fn check_window_coverage(
-    window_start_ms: i64,
-    window_end_ms: i64,
-    sorted_times_ms: &[i64],
-    interval_ms: i64,
-) -> WindowCoverageCheck {
-    if sorted_times_ms.is_empty() {
-        return WindowCoverageCheck {
-            is_covered: false,
-            reason: Some("No checks recorded in the evaluation window.".to_string()),
-        };
-    }
-    let allowed_gap_ms = ((interval_ms.max(1000) as f64) * GAP_IN_CHECKS_FACTOR).round() as i64;
-    let first = sorted_times_ms[0];
-    let last = sorted_times_ms[sorted_times_ms.len() - 1];
-
-    if window_end_ms - last > allowed_gap_ms {
-        return WindowCoverageCheck {
-            is_covered: false,
-            reason: Some("The newest check in the window is stale.".to_string()),
-        };
-    }
-    if first - window_start_ms > allowed_gap_ms {
-        return WindowCoverageCheck {
-            is_covered: false,
-            reason: Some("The evaluation window is still filling up.".to_string()),
-        };
-    }
-    for pair in sorted_times_ms.windows(2) {
-        if pair[1] - pair[0] > allowed_gap_ms {
-            return WindowCoverageCheck {
-                is_covered: false,
-                reason: Some("There is a gap in checks within the evaluation window.".to_string()),
-            };
-        }
-    }
-    WindowCoverageCheck {
-        is_covered: true,
-        reason: None,
-    }
-}
-
-/// Distinguishes whether an over-time evaluation judged actual series samples (`Data`),
-/// hit an empty/uncovered window (`NoData`), or encountered a backend query failure (`Error`)
-/// so callers like Server `Is Online` can exempt themselves from `NoDataPolicy::Ignore`
-/// without confusing ClickHouse errors for healthy no-data windows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OverTimeOutcome {
-    /// Window had sufficient data and produced this match result (`Some(finding)` or `None`).
-    Data(Option<String>),
-    /// Window had no data (or insufficient coverage/samples); payload is the `NoDataPolicy` result.
-    NoData(Option<String>),
-    /// Reading historical series from the backing store (e.g. ClickHouse) failed.
-    Error(String),
-}
-
-impl OverTimeOutcome {
-    /// Collapses the outcome into the finding string (`Some` if met, `None` if not met or errored).
-    pub fn into_option(self) -> Option<String> {
-        match self {
-            Self::Data(v) | Self::NoData(v) => v,
-            Self::Error(_) => None,
-        }
-    }
-}
-
-/// Evaluates an `evaluateOverTime` criteria filter against ClickHouse monitor series
-/// (`EvaluateOverTime.ts`), handling `Average`, `Sum`, `Maximum Value`, `Minimum Value`,
-/// `Percentile`, `All Values`, `Any Value`, `Count`, `Percentage`, `Status Changes`,
-/// `Previous Check`, and `NoDataPolicy` (`Ignore`, `Trigger`, `Treat As Zero`).
-#[allow(clippy::too_many_arguments)]
-pub async fn evaluate_over_time_filter(
-    reader: &dyn MonitorSeriesReader,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    filter: &Map<String, Value>,
-    monitoring_interval: Option<&str>,
-    step_scope: Option<&MonitorStepSeriesScope>,
-    now: DateTime<Utc>,
-) -> Option<String> {
-    evaluate_over_time_filter_detailed(
-        reader,
-        project_id,
-        monitor_id,
-        filter,
-        monitoring_interval,
-        step_scope,
-        &[],
-        now,
-    )
-    .await
-    .into_option()
-}
-
-/// Evaluates an `evaluateOverTime` criteria filter with optional `extra_attributes`
-/// (such as `("diskPath", "/mnt/data")`) and reports whether actual data was read.
-#[allow(clippy::too_many_arguments)]
-pub async fn evaluate_over_time_filter_detailed(
-    reader: &dyn MonitorSeriesReader,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    filter: &Map<String, Value>,
-    monitoring_interval: Option<&str>,
-    step_scope: Option<&MonitorStepSeriesScope>,
-    extra_attributes: &[(String, String)],
-    now: DateTime<Utc>,
-) -> OverTimeOutcome {
-    let Some(check_on_str) = filter.get("checkOn").and_then(Value::as_str) else {
-        return OverTimeOutcome::NoData(None);
-    };
-    let filter_type_str = filter
-        .get("filterType")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let Some(opts) = filter
-        .get("evaluateOverTimeOptions")
-        .and_then(Value::as_object)
-    else {
-        return OverTimeOutcome::NoData(None);
-    };
-    let window_minutes = convert_to_number(opts.get("timeValueInMinutes"))
-        .map(|n| (n.round() as i64).min(MAX_MONITOR_WINDOW_MINUTES))
-        .unwrap_or(0);
-    if window_minutes <= 0 {
-        return OverTimeOutcome::NoData(None);
-    }
-
-    let Some(metric_name) = metric_name_for_filter(filter) else {
-        return OverTimeOutcome::NoData(None);
-    };
-    let is_bool = is_boolean_series(check_on_str);
-    let raw_type = opts
-        .get("evaluateOverTimeType")
-        .and_then(Value::as_str)
-        .unwrap_or("All Values");
-    let effective_type = if is_bool
-        && matches!(
-            raw_type,
-            "Average" | "Sum" | "Maximum Value" | "Minimum Value" | "Percentile"
-        ) {
-        "All Values"
-    } else {
-        raw_type
-    };
-    let no_data_policy = opts
-        .get("onNoDataPolicy")
-        .and_then(Value::as_str)
-        .unwrap_or("Ignore");
-
-    let window_start = now - ChronoDuration::minutes(window_minutes);
-    let threshold = convert_to_number(filter.get("value"));
-    // For Expires In Hours over the SSL days series, convert stored days to hours.
-    let scale = if check_on_str == check_on::EXPIRES_IN_HOURS {
-        24.0
-    } else {
-        1.0
-    };
-
-    match effective_type {
-        "Average" | "Sum" | "Maximum Value" | "Minimum Value" | "Percentile" => {
-            let pct = (effective_type == "Percentile").then(|| {
-                convert_to_number(opts.get("percentile"))
-                    .filter(|p| *p > 0.0 && *p < 100.0)
-                    .unwrap_or(DEFAULT_PERCENTILE)
-            });
-            let agg = match reader
-                .read_window_aggregate(
-                    project_id,
-                    monitor_id,
-                    &metric_name,
-                    window_start,
-                    now,
-                    step_scope,
-                    pct,
-                    extra_attributes,
-                )
-                .await
-            {
-                Ok(a) => a,
-                Err(err) => {
-                    tracing::warn!(
-                        project_id = %project_id,
-                        monitor_id = %monitor_id,
-                        metric_name = %metric_name,
-                        evaluate_over_time_type = %effective_type,
-                        error = %err,
-                        "evaluate_over_time aggregate ClickHouse query failed"
-                    );
-                    return OverTimeOutcome::Error(err);
-                }
-            };
-            if agg.sample_count == 0 {
-                return OverTimeOutcome::NoData(apply_no_data_policy(
-                    no_data_policy,
-                    check_on_str,
-                    filter_type_str,
-                    threshold,
-                    is_bool,
-                    window_minutes,
-                    "No samples in window.",
-                ));
-            }
-            let raw_val = match effective_type {
-                "Average" => agg.avg,
-                "Sum" => agg.sum,
-                "Maximum Value" => agg.max,
-                "Minimum Value" => agg.min,
-                "Percentile" => agg.percentile_value,
-                _ => agg.avg,
-            }
-            .map(|v| v * scale);
-            OverTimeOutcome::Data(compare_over_time_scalar(
-                check_on_str,
-                raw_val,
-                threshold,
-                filter_type_str,
-                effective_type,
-                window_minutes,
-            ))
-        }
-        "All Values" | "Any Value" => {
-            let samples = match reader
-                .read_window_samples(
-                    project_id,
-                    monitor_id,
-                    &metric_name,
-                    window_start,
-                    now,
-                    step_scope,
-                    extra_attributes,
-                )
-                .await
-            {
-                Ok(s) => s,
-                Err(err) => {
-                    tracing::warn!(
-                        project_id = %project_id,
-                        monitor_id = %monitor_id,
-                        metric_name = %metric_name,
-                        evaluate_over_time_type = %effective_type,
-                        error = %err,
-                        "evaluate_over_time sample ClickHouse query failed"
-                    );
-                    return OverTimeOutcome::Error(err);
-                }
-            };
-            if samples.is_empty() {
-                return OverTimeOutcome::NoData(apply_no_data_policy(
-                    no_data_policy,
-                    check_on_str,
-                    filter_type_str,
-                    threshold,
-                    is_bool,
-                    window_minutes,
-                    "No samples in window.",
-                ));
-            }
-            if effective_type == "All Values" {
-                let times: Vec<i64> = samples.iter().map(|s| s.time.timestamp_millis()).collect();
-                let iv = expected_interval_ms(monitoring_interval, now, &times);
-                let coverage = check_window_coverage(
-                    window_start.timestamp_millis(),
-                    now.timestamp_millis(),
-                    &times,
-                    iv,
-                );
-                if !coverage.is_covered {
-                    return OverTimeOutcome::NoData(apply_no_data_policy(
-                        no_data_policy,
-                        check_on_str,
-                        filter_type_str,
-                        threshold,
-                        is_bool,
-                        window_minutes,
-                        coverage
-                            .reason
-                            .as_deref()
-                            .unwrap_or("Insufficient coverage."),
-                    ));
-                }
-                let all_match = samples.iter().all(|s| {
-                    sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold)
-                });
-                OverTimeOutcome::Data(all_match.then(|| {
-                    format!(
-                        "All {check_on_str} checks ({} checks) met the condition over the last {window_minutes} minutes.",
-                        samples.len()
-                    )
-                }))
-            } else {
-                let any_match = samples.iter().any(|s| {
-                    sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold)
-                });
-                OverTimeOutcome::Data(any_match.then(|| {
-                    format!(
-                        "At least one {check_on_str} check met the condition over the last {window_minutes} minutes."
-                    )
-                }))
-            }
-        }
-        "Count" | "Percentage" | "Status Changes" => {
-            evaluate_over_time_counted(
-                reader,
-                project_id,
-                monitor_id,
-                &metric_name,
-                window_start,
-                now,
-                step_scope,
-                extra_attributes,
-                opts,
-                effective_type,
-                check_on_str,
-                filter_type_str,
-                threshold,
-                is_bool,
-                scale,
-                no_data_policy,
-                window_minutes,
-            )
-            .await
-        }
-        "Previous Check" => {
-            evaluate_over_time_previous_check(
-                reader,
-                project_id,
-                monitor_id,
-                &metric_name,
-                window_start,
-                now,
-                step_scope,
-                extra_attributes,
-                opts,
-                check_on_str,
-                filter_type_str,
-                threshold,
-                is_bool,
-                scale,
-                no_data_policy,
-                window_minutes,
-            )
-            .await
-        }
-        _ => OverTimeOutcome::NoData(None),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn evaluate_over_time_counted(
-    reader: &dyn MonitorSeriesReader,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    metric_name: &str,
-    window_start: DateTime<Utc>,
-    now: DateTime<Utc>,
-    step_scope: Option<&MonitorStepSeriesScope>,
-    extra_attributes: &[(String, String)],
-    opts: &Map<String, Value>,
-    effective_type: &str,
-    check_on_str: &str,
-    filter_type_str: &str,
-    threshold: Option<f64>,
-    is_bool: bool,
-    scale: f64,
-    no_data_policy: &str,
-    window_minutes: i64,
-) -> OverTimeOutcome {
-    let samples = match reader
-        .read_window_samples(
-            project_id,
-            monitor_id,
-            metric_name,
-            window_start,
-            now,
-            step_scope,
-            extra_attributes,
-        )
-        .await
-    {
-        Ok(s) => s,
-        Err(err) => {
-            tracing::warn!(
-                project_id = %project_id,
-                monitor_id = %monitor_id,
-                metric_name = %metric_name,
-                evaluate_over_time_type = %effective_type,
-                error = %err,
-                "evaluate_over_time counted ClickHouse query failed"
-            );
-            return OverTimeOutcome::Error(err);
-        }
-    };
-    if samples.is_empty() {
-        return OverTimeOutcome::NoData(apply_no_data_policy(
-            no_data_policy,
-            check_on_str,
-            filter_type_str,
-            threshold,
-            is_bool,
-            window_minutes,
-            "No samples in window.",
-        ));
-    }
-    let count_ft = opts
-        .get("countFilterType")
-        .and_then(Value::as_str)
-        .unwrap_or(filter_type::GREATER_THAN);
-    let count_threshold = convert_to_number(opts.get("countValue")).unwrap_or(0.0);
-
-    let measured: f64 = match effective_type {
-        "Count" => samples
-            .iter()
-            .filter(|s| {
-                sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold)
-            })
-            .count() as f64,
-        "Percentage" => {
-            let matching = samples
-                .iter()
-                .filter(|s| {
-                    sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold)
-                })
-                .count() as f64;
-            (matching / samples.len() as f64) * 100.0
-        }
-        _ => {
-            let mut transitions = 0u64;
-            let mut prev: Option<bool> = None;
-            for s in &samples {
-                let cur =
-                    sample_matches_condition(s.value * scale, is_bool, filter_type_str, threshold);
-                if let Some(p) = prev {
-                    if p != cur {
-                        transitions += 1;
-                    }
-                }
-                prev = Some(cur);
-            }
-            transitions as f64
-        }
-    };
-
-    OverTimeOutcome::Data(compare_numeric_op(measured, count_threshold, count_ft).then(|| {
-        format!(
-            "{effective_type} of {check_on_str} over the last {window_minutes} minutes was {} (threshold: {}).",
-            format_value(measured),
-            format_value(count_threshold)
-        )
-    }))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn evaluate_over_time_previous_check(
-    reader: &dyn MonitorSeriesReader,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    metric_name: &str,
-    window_start: DateTime<Utc>,
-    now: DateTime<Utc>,
-    step_scope: Option<&MonitorStepSeriesScope>,
-    extra_attributes: &[(String, String)],
-    opts: &Map<String, Value>,
-    check_on_str: &str,
-    filter_type_str: &str,
-    threshold: Option<f64>,
-    is_bool: bool,
-    scale: f64,
-    no_data_policy: &str,
-    window_minutes: i64,
-) -> OverTimeOutcome {
-    let samples = match reader
-        .read_window_samples(
-            project_id,
-            monitor_id,
-            metric_name,
-            window_start,
-            now,
-            step_scope,
-            extra_attributes,
-        )
-        .await
-    {
-        Ok(s) => s,
-        Err(err) => {
-            tracing::warn!(
-                project_id = %project_id,
-                monitor_id = %monitor_id,
-                metric_name = %metric_name,
-                evaluate_over_time_type = "Previous Check",
-                error = %err,
-                "evaluate_over_time previous-check ClickHouse query failed"
-            );
-            return OverTimeOutcome::Error(err);
-        }
-    };
-    let has_node_change = opts.contains_key("changeType") || opts.contains_key("changeValue");
-    let is_percentage = if has_node_change {
-        opts.get("changeType")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.eq_ignore_ascii_case("Percentage"))
-    } else {
-        opts.get("compareAsPercent") == Some(&Value::Bool(true))
-    };
-    let change_value = if has_node_change {
-        convert_to_number(opts.get("changeValue"))
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(0.0)
-    } else {
-        threshold.unwrap_or(0.0).abs()
-    };
-
-    let (prev, curr) = if samples.len() >= 2 {
-        (
-            samples[samples.len() - 2].value * scale,
-            samples[samples.len() - 1].value * scale,
-        )
-    } else if samples.len() == 1 && no_data_policy == "Treat As Zero" {
-        (0.0, samples[0].value * scale)
-    } else {
-        return OverTimeOutcome::NoData(apply_no_data_policy(
-            no_data_policy,
-            check_on_str,
-            filter_type_str,
-            threshold,
-            is_bool,
-            window_minutes,
-            "Fewer than two checks in window.",
-        ));
-    };
-
-    if is_bool {
-        let cur_m = sample_matches_condition(curr, true, filter_type_str, None);
-        let prev_m = sample_matches_condition(prev, true, filter_type_str, None);
-        return OverTimeOutcome::Data((cur_m && !prev_m).then(|| {
-            format!("{check_on_str} changed to {filter_type_str} compared to the previous check.")
-        }));
-    }
-
-    if !has_node_change && threshold.is_some() {
-        let delta = curr - prev;
-        let cmp_val = if is_percentage && prev != 0.0 {
-            (delta / prev.abs()) * 100.0
-        } else {
-            delta
-        };
-        let Some(th) = threshold else {
-            return OverTimeOutcome::Data(None);
-        };
-        return OverTimeOutcome::Data(compare_numeric_op(cmp_val, th, filter_type_str).then(
-            || {
-                format!(
-                    "{check_on_str} changed by {} compared to the previous check (threshold: {}).",
-                    format_value(cmp_val),
-                    format_value(th)
-                )
-            },
-        ));
-    }
-
-    let matched = match filter_type_str {
-        filter_type::EQUAL_TO => (curr - prev).abs() < 1e-9,
-        filter_type::NOT_EQUAL_TO => (curr - prev).abs() >= 1e-9,
-        filter_type::GREATER_THAN
-        | filter_type::GREATER_THAN_OR_EQUAL_TO
-        | filter_type::LESS_THAN
-        | filter_type::LESS_THAN_OR_EQUAL_TO => {
-            let amount = if is_percentage {
-                prev.abs() * change_value / 100.0
-            } else {
-                change_value
-            };
-            let is_above = matches!(
-                filter_type_str,
-                filter_type::GREATER_THAN | filter_type::GREATER_THAN_OR_EQUAL_TO
-            );
-            let eff_threshold = ((if is_above {
-                prev + amount
-            } else {
-                prev - amount
-            }) * 1e10)
-                .round()
-                / 1e10;
-            let eff_ft = if is_percentage && change_value > 0.0 && prev == 0.0 {
-                match filter_type_str {
-                    filter_type::GREATER_THAN_OR_EQUAL_TO => filter_type::GREATER_THAN,
-                    filter_type::LESS_THAN_OR_EQUAL_TO => filter_type::LESS_THAN,
-                    other => other,
-                }
-            } else {
-                filter_type_str
-            };
-            compare_numeric_op(curr, eff_threshold, eff_ft)
-        }
-        _ => false,
-    };
-    OverTimeOutcome::Data(matched.then(|| {
-        let unit = if is_percentage { "%" } else { "" };
-        format!(
-            "{check_on_str} is {} vs previous check {} ({filter_type_str} by {}{unit}).",
-            format_value(curr),
-            format_value(prev),
-            format_value(change_value)
-        )
-    }))
-}
-
-fn apply_no_data_policy(
-    policy: &str,
-    check_on_str: &str,
-    filter_type_str: &str,
-    threshold: Option<f64>,
-    is_bool: bool,
-    window_minutes: i64,
-    reason: &str,
-) -> Option<String> {
-    match policy {
-        "Trigger" => Some(
-            format!("{check_on_str} has no data over the last {window_minutes} minutes. {reason}")
-                .trim()
-                .to_string(),
-        ),
-        "Treat As Zero" => {
-            if is_bool {
-                (filter_type_str == filter_type::FALSE).then(|| {
-                    format!("{check_on_str} is false (treated as zero/false due to no data).")
-                })
-            } else {
-                let th = threshold?;
-                compare_numeric_op(0.0, th, filter_type_str).then(|| {
-                    format!(
-                        "{check_on_str} was 0 (treated as zero due to no data), meeting the {} threshold.",
-                        format_value(th)
-                    )
-                })
-            }
-        }
-        _ => None,
-    }
-}
-
-fn sample_matches_condition(
-    value: f64,
-    is_bool: bool,
-    filter_type_str: &str,
-    threshold: Option<f64>,
-) -> bool {
-    if is_bool {
-        let b = value != 0.0;
-        return match filter_type_str {
-            filter_type::TRUE => b,
-            filter_type::FALSE => !b,
-            _ => false,
-        };
-    }
-    let Some(th) = threshold else {
-        return false;
-    };
-    compare_numeric_op(value, th, filter_type_str)
-}
-
-fn compare_numeric_op(value: f64, threshold: f64, ft: &str) -> bool {
-    if !value.is_finite() || !threshold.is_finite() {
-        return false;
-    }
-    match ft {
-        filter_type::GREATER_THAN => value > threshold,
-        filter_type::GREATER_THAN_OR_EQUAL_TO => value >= threshold,
-        filter_type::LESS_THAN => value < threshold,
-        filter_type::LESS_THAN_OR_EQUAL_TO => value <= threshold,
-        filter_type::EQUAL_TO => (value - threshold).abs() < f64::EPSILON,
-        filter_type::NOT_EQUAL_TO => (value - threshold).abs() >= f64::EPSILON,
-        _ => false,
-    }
-}
-
-fn compare_over_time_scalar(
-    check_on_str: &str,
-    value: Option<f64>,
-    threshold: Option<f64>,
-    ft: &str,
-    agg_type: &str,
-    window_minutes: i64,
-) -> Option<String> {
-    let val = value.filter(|v| v.is_finite())?;
-    let th = threshold.filter(|t| t.is_finite())?;
-    let phrase = match ft {
-        filter_type::GREATER_THAN if val > th => "above the",
-        filter_type::GREATER_THAN_OR_EQUAL_TO if val >= th => "at or above the",
-        filter_type::LESS_THAN if val < th => "below the",
-        filter_type::LESS_THAN_OR_EQUAL_TO if val <= th => "at or below the",
-        filter_type::EQUAL_TO if (val - th).abs() < f64::EPSILON => "equal to the",
-        filter_type::NOT_EQUAL_TO if (val - th).abs() >= f64::EPSILON => "different from the",
-        _ => return None,
-    };
-    Some(format!(
-        "{agg_type} of {check_on_str} over the last {window_minutes} minutes was {}, {phrase} {} threshold.",
-        format_value(val),
-        format_value(th)
-    ))
-}
-
-fn format_value(value: f64) -> String {
-    if value.fract() == 0.0 {
-        return js_number(value);
-    }
-    format!("{value:.2}")
-        .parse::<f64>()
-        .map(js_number)
-        .unwrap_or_default()
 }
 
 // ============================================================================
@@ -1303,7 +786,7 @@ fn normalize_for_key(value: &Value) -> Option<Value> {
         }
         Value::String(s) => (!s.is_empty()).then(|| Value::String(s.clone())),
         Value::Bool(b) => Some(Value::String(b.to_string())),
-        Value::Number(n) => Some(Value::String(n.to_string())),
+        Value::Number(n) => Some(Value::String(n.as_f64().map(js_number).unwrap_or_default())),
     }
 }
 
@@ -1333,140 +816,6 @@ fn canonical_json(value: &Value) -> String {
     }
 }
 
-/// Evaluates a match-history filter (`All Values` / `Any Value` over N minutes)
-/// using this check's instantaneous `current_matched` plus prior rows read from
-/// `MonitorSeriesReader` (`CriteriaFilterMatchHistory.judgeWindow`).
-#[allow(clippy::too_many_arguments)]
-pub async fn judge_match_history_window(
-    reader: &dyn MonitorSeriesReader,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    probe_id: Option<Uuid>,
-    filter_key: &str,
-    filter: &Map<String, Value>,
-    current_matched: bool,
-    monitoring_interval: Option<&str>,
-    now: DateTime<Utc>,
-) -> Option<String> {
-    let check_on_str = filter
-        .get("checkOn")
-        .and_then(Value::as_str)
-        .unwrap_or("Filter");
-    let opts = filter.get("evaluateOverTimeOptions")?.as_object()?;
-    let window_minutes = convert_to_number(opts.get("timeValueInMinutes"))
-        .map(|n| (n.round() as i64).min(MAX_MONITOR_WINDOW_MINUTES))
-        .unwrap_or(0);
-    if window_minutes <= 0 {
-        return current_matched.then(|| {
-            format!("{check_on_str} matched on this check, and has no window to look back over.")
-        });
-    }
-    let window_name = if window_minutes == 1 {
-        "minute".to_string()
-    } else {
-        format!("{window_minutes} minutes")
-    };
-    let is_any_value = opts
-        .get("evaluateOverTimeType")
-        .and_then(Value::as_str)
-        .is_some_and(|t| t == "Any Value");
-
-    // Fast short-circuit matching Node (`judgeWindow`):
-    // Any Value + current matched -> immediate match, zero ClickHouse read!
-    if is_any_value && current_matched {
-        return Some(format!(
-            "{check_on_str} matched on this check (Any Value over the last {window_name})."
-        ));
-    }
-    // All Values + current NOT matched -> immediate non-match, zero ClickHouse read!
-    if !is_any_value && !current_matched {
-        return None;
-    }
-
-    let window_ms = window_minutes * 60_000;
-    let interval_ms = expected_interval_ms(monitoring_interval, now, &[]);
-    let look_back_ms = ((interval_ms as f64) * GAP_IN_CHECKS_FACTOR * 2.0).round() as i64;
-    let read_from =
-        DateTime::from_timestamp_millis(now.timestamp_millis() - window_ms - look_back_ms)
-            .unwrap_or(now - ChronoDuration::minutes(window_minutes * 2));
-
-    let extra = vec![(
-        CRITERIA_FILTER_KEY_ATTRIBUTE.to_string(),
-        filter_key.to_string(),
-    )];
-    let history = match reader
-        .read_window_samples(
-            project_id,
-            monitor_id,
-            CRITERIA_FILTER_MATCH_METRIC_NAME,
-            read_from,
-            now,
-            None,
-            &extra,
-        )
-        .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::warn!(
-                project_id = %project_id,
-                monitor_id = %monitor_id,
-                filter_key = %filter_key,
-                error = %err,
-                "match history ClickHouse query failed"
-            );
-            return None;
-        }
-    };
-
-    // Scope to the reporting probe when probe_id is given.
-    let probe_str = probe_id.map(|p| p.to_string());
-    let mut checks: Vec<(i64, bool)> = history
-        .into_iter()
-        .filter(|s| match (&probe_str, &s.probe_id) {
-            (Some(want), Some(have)) => want.eq_ignore_ascii_case(have),
-            (Some(_), None) => false,
-            (None, _) => true,
-        })
-        .map(|s| (s.time.timestamp_millis(), s.value >= 0.5))
-        .collect();
-    checks.push((now.timestamp_millis(), current_matched));
-    checks.sort_by_key(|&(ts, _)| ts);
-
-    let window_start_ms = now.timestamp_millis() - window_ms;
-    if is_any_value {
-        let matched_in_window = checks.iter().any(|&(ts, m)| ts >= window_start_ms && m);
-        return matched_in_window
-            .then(|| format!("{check_on_str} matched within the last {window_name} (Any Value)."));
-    }
-
-    // All Values: walk backwards from newest check while matched and without gaps > 2.5 * interval.
-    let allowed_gap_ms = ((interval_ms as f64) * GAP_IN_CHECKS_FACTOR).round() as i64;
-    let mut run_start = now.timestamp_millis();
-    let mut run_count = 0usize;
-    let mut prev_ts = now.timestamp_millis();
-    for &(ts, matched) in checks.iter().rev() {
-        if prev_ts - ts > allowed_gap_ms {
-            break;
-        }
-        if !matched {
-            break;
-        }
-        run_start = ts;
-        run_count += 1;
-        prev_ts = ts;
-    }
-
-    // A single check never lasts a window; matching run must reach back to window start (within allowed gap).
-    if run_count >= 2 && run_start <= window_start_ms + allowed_gap_ms {
-        Some(format!(
-            "{check_on_str} matched on all {run_count} checks over the last {window_name}."
-        ))
-    } else {
-        None
-    }
-}
-
 // ============================================================================
 // CriteriaInEffect & CriteriaRecovery
 // ============================================================================
@@ -1478,162 +827,154 @@ pub const CRITERIA_HELD_MESSAGE: &str =
 pub const CRITERIA_RECOVERED_MESSAGE: &str =
     "Its filters no longer match, and its recovery condition is met, so it no longer acts.";
 
-/// Tracks which criteria are currently in effect for a monitor (`CriteriaInEffect.ts`):
-/// - For a criteria that opens incidents or alerts: whether an unresolved incident or
-///   alert with `createdCriteriaId == criteria.id` is currently open.
-/// - For a status-only criteria: whether `monitor.currentMonitorStatusId == criteria.monitorStatusId`.
+/// The series a record for the whole monitor is kept under in [`CriteriaInEffect`]: none.
+const WHOLE_MONITOR: &str = "";
+
+/// Which criteria are already in effect for a monitor, and for which of its series
+/// (`CriteriaInEffect.ts`):
+/// - A criteria that opens incidents or alerts is in effect for a series while one it opened for
+///   that series is still open, and for the whole monitor while one without a series is.
+/// - A criteria that only sets the monitor's status is while the monitor has that status: a
+///   status is the only trace such a criteria leaves.
 #[derive(Debug, Clone, Default)]
 pub struct CriteriaInEffect {
     current_status_id: Option<String>,
-    open_criteria_ids: HashSet<String>,
-    open_series_criteria: HashSet<(String, String)>,
+    /// The series each criteria has a record open for.
+    open_series: HashMap<String, HashSet<String>>,
 }
 
 impl CriteriaInEffect {
-    /// Creates an in-memory `CriteriaInEffect` state (used in unit tests or preloaded paths).
+    /// A monitor whose criteria have a record open for the whole of it.
     pub fn from_open(
         current_status_id: Option<String>,
         open_criteria_ids: impl IntoIterator<Item = String>,
     ) -> Self {
-        Self {
-            current_status_id,
-            open_criteria_ids: open_criteria_ids.into_iter().collect(),
-            open_series_criteria: HashSet::new(),
-        }
+        Self::from_open_with_series(current_status_id, open_criteria_ids, [])
     }
 
-    /// Creates an in-memory `CriteriaInEffect` state including per-series open pairs.
+    /// A monitor whose criteria have a record open for the whole of it, or for one of its series:
+    /// pairs of a criteria's id and the series' fingerprint.
     pub fn from_open_with_series(
         current_status_id: Option<String>,
         open_criteria_ids: impl IntoIterator<Item = String>,
         open_series_criteria: impl IntoIterator<Item = (String, String)>,
     ) -> Self {
-        Self {
+        let mut in_effect = Self {
             current_status_id,
-            open_criteria_ids: open_criteria_ids.into_iter().collect(),
-            open_series_criteria: open_series_criteria.into_iter().collect(),
+            open_series: HashMap::new(),
+        };
+        for criteria_id in open_criteria_ids {
+            in_effect.add(criteria_id, WHOLE_MONITOR.to_string());
         }
+        for (criteria_id, fingerprint) in open_series_criteria {
+            in_effect.add(criteria_id, fingerprint);
+        }
+        in_effect
     }
 
-    /// Loads open incidents & alerts for `monitor_id` from PostgreSQL (`CriteriaInEffect.forMonitor`).
+    fn add(&mut self, criteria_id: String, fingerprint: String) {
+        self.open_series
+            .entry(criteria_id)
+            .or_default()
+            .insert(fingerprint);
+    }
+
+    /// Loads the monitor's open incidents and alerts (`CriteriaInEffect.forMonitor`). Open: in a
+    /// state the project does not take as resolved, as the records are resolved by
+    /// ([`ProjectStates`]) - a state after the resolved one is resolved without its flag.
     pub async fn load_for_monitor(
         pool: &PgPool,
         project_id: Uuid,
         monitor_id: Uuid,
         current_status_id: Option<String>,
-    ) -> Result<Self, sqlx::Error> {
-        let mut open_ids: HashSet<String> = HashSet::new();
-        let mut open_series: HashSet<(String, String)> = HashSet::new();
-
-        // Unresolved alerts created by a criteria on this monitor.
-        let alert_rows = sqlx::query(
-            r#"SELECT a."createdCriteriaId", a."seriesFingerprint"
-               FROM "Alert" a
-               LEFT JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-               WHERE a."projectId" = $1
-                 AND a."monitorId" = $2
-                 AND a."deletedAt" IS NULL
-                 AND a."createdCriteriaId" IS NOT NULL
-                 AND COALESCE(s."isResolvedState", false) = false"#,
-        )
-        .bind(project_id)
-        .bind(monitor_id)
-        .fetch_all(pool)
-        .await?;
-        for row in alert_rows {
-            if let Some(cid) = row.try_get::<Option<String>, _>("createdCriteriaId")? {
-                if !cid.is_empty() {
-                    if let Some(fp) = row
-                        .try_get::<Option<String>, _>("seriesFingerprint")?
-                        .filter(|s| !s.is_empty())
-                    {
-                        open_series.insert((cid.clone(), fp));
-                    }
-                    open_ids.insert(cid);
+    ) -> Result<Self, RecordsError> {
+        let mut in_effect = Self::from_open(current_status_id, []);
+        for kind in [RecordKind::Alert, RecordKind::Incident] {
+            let states = read_project_states(pool, kind, project_id).await?;
+            let unresolved: Vec<Uuid> = states
+                .unresolved
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect();
+            let of_monitor = match kind {
+                RecordKind::Alert => r#"r."monitorId" = $1"#,
+                RecordKind::Incident => {
+                    r#"EXISTS (SELECT 1 FROM "IncidentMonitor" m WHERE m."incidentId" = r."_id" AND m."monitorId" = $1)"#
                 }
+            };
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"SELECT r."createdCriteriaId", r."seriesFingerprint", r."rolledUpSeriesFingerprints"
+                   FROM "{table}" r
+                   WHERE r."projectId" = $2 AND {of_monitor} AND r."{state}" = ANY($3)
+                     AND r."deletedAt" IS NULL AND r."createdCriteriaId" IS NOT NULL"#,
+                table = kind.table(),
+                state = kind.current_state_column(),
+            )))
+            .bind(monitor_id)
+            .bind(project_id)
+            .bind(unresolved)
+            .fetch_all(pool)
+            .await?;
+            for row in rows {
+                let criteria_id: String = row.try_get("createdCriteriaId")?;
+                let own: Option<String> = row.try_get("seriesFingerprint")?;
+                // A record that stands for the series an evaluation held back is open for each.
+                let rolled_up: Option<Value> = row.try_get("rolledUpSeriesFingerprints")?;
+                let rolled_up = rolled_up.as_ref().and_then(Value::as_array);
+                let rolled_up = rolled_up.into_iter().flatten().filter_map(Value::as_str);
+                for fingerprint in rolled_up.filter(|fingerprint| !fingerprint.is_empty()) {
+                    in_effect.add(criteria_id.clone(), fingerprint.to_string());
+                }
+                in_effect.add(criteria_id, own.unwrap_or_default());
             }
         }
-
-        // Unresolved incidents created by a criteria referencing this monitor.
-        let incident_rows = sqlx::query(
-            r#"SELECT i."createdCriteriaId", i."seriesFingerprint"
-               FROM "Incident" i
-               INNER JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
-               LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               WHERE i."projectId" = $1
-                 AND im."monitorId" = $2
-                 AND i."deletedAt" IS NULL
-                 AND i."createdCriteriaId" IS NOT NULL
-                 AND COALESCE(s."isResolvedState", false) = false"#,
-        )
-        .bind(project_id)
-        .bind(monitor_id)
-        .fetch_all(pool)
-        .await?;
-        for row in incident_rows {
-            if let Some(cid) = row.try_get::<Option<String>, _>("createdCriteriaId")? {
-                if !cid.is_empty() {
-                    if let Some(fp) = row
-                        .try_get::<Option<String>, _>("seriesFingerprint")?
-                        .filter(|s| !s.is_empty())
-                    {
-                        open_series.insert((cid.clone(), fp));
-                    }
-                    open_ids.insert(cid);
-                }
-            }
-        }
-
-        Ok(Self {
-            current_status_id,
-            open_criteria_ids: open_ids,
-            open_series_criteria: open_series,
-        })
+        Ok(in_effect)
     }
 
-    /// Returns `true` if `criteria` is currently in effect (`CriteriaInEffect.isInEffect`).
+    /// Whether `criteria` is in effect for the whole monitor.
     pub fn is_in_effect(&self, criteria: &Map<String, Value>) -> bool {
-        let Some(cid) = stored_id(criteria.get("id")) else {
-            return false;
-        };
-        let opens_records =
-            truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"));
-        if opens_records {
-            return self.open_criteria_ids.contains(&cid);
-        }
-        if truthy(criteria.get("changeMonitorStatus")) {
-            if let Some(target_status) = stored_id(criteria.get("monitorStatusId")) {
-                return self
-                    .current_status_id
-                    .as_deref()
-                    .is_some_and(|cur| cur.eq_ignore_ascii_case(&target_status));
-            }
-        }
-        false
+        self.is_in_effect_for_series(criteria, None)
     }
 
-    /// Returns `true` if `criteria` is currently in effect for a specific `series_fingerprint`.
+    /// Whether `criteria` is in effect for one series of the monitor, or for the whole of it when
+    /// none is given (`CriteriaInEffect.isInEffect`).
     pub fn is_in_effect_for_series(
         &self,
         criteria: &Map<String, Value>,
         series_fingerprint: Option<&str>,
     ) -> bool {
-        let Some(fp) = series_fingerprint
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != crate::grouping::WHOLE_MONITOR_FINGERPRINT)
-        else {
-            return self.is_in_effect(criteria);
-        };
-        let Some(cid) = stored_id(criteria.get("id")) else {
+        let Some(criteria_id) = stored_id(criteria.get("id")) else {
             return false;
         };
-        let opens_records =
-            truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"));
-        if opens_records {
-            return self.open_series_criteria.contains(&(cid, fp.to_string()));
+        if opens_records(criteria) {
+            let fingerprint = series_fingerprint
+                .filter(|fingerprint| *fingerprint != WHOLE_MONITOR_FINGERPRINT)
+                .unwrap_or(WHOLE_MONITOR);
+            return self
+                .open_series
+                .get(&criteria_id)
+                .is_some_and(|series| series.contains(fingerprint));
         }
-        self.is_in_effect(criteria)
+        if !truthy(criteria.get("changeMonitorStatus")) {
+            return false;
+        }
+        let wanted = stored_id(criteria.get("monitorStatusId"));
+        wanted.is_some_and(|wanted| {
+            let current = self.current_status_id.as_deref();
+            current.is_some_and(|current| current.eq_ignore_ascii_case(&wanted))
+        })
     }
+}
+
+/// Whether a criteria opens incidents or alerts: it is switched on to, and says which
+/// (`MonitorCriteriaInstance.opensRecords`).
+fn opens_records(criteria: &Map<String, Value>) -> bool {
+    let has_any = |key: &str| {
+        let templates = criteria.get(key).and_then(Value::as_array);
+        templates.is_some_and(|templates| !templates.is_empty())
+    };
+    (truthy(criteria.get("createIncidents")) && has_any("incidents"))
+        || (truthy(criteria.get("createAlerts")) && has_any("alerts"))
 }
 
 /// Converts a criteria with `recoveryFilters` into an equivalent criteria object whose
@@ -1730,6 +1071,39 @@ impl InMemoryMonitorSeriesReader {
             .or_default()
             .push((sample, attributes));
     }
+
+    /// The samples `query` asks for with their attributes, oldest first.
+    fn entries(&self, query: &CheckQuery<'_>) -> Vec<InMemorySeriesEntry> {
+        let guard = self.samples.lock();
+        let of_series = guard.get(&(query.monitor_id, query.metric_name.to_string()));
+        let mut found: Vec<InMemorySeriesEntry> = of_series
+            .into_iter()
+            .flatten()
+            .filter(|(sample, attributes)| {
+                let attribute = |name: &str| {
+                    let own = match name {
+                        PROBE_ID_ATTRIBUTE => sample.probe_id.as_deref(),
+                        _ => None,
+                    };
+                    let kept = attributes.get(name).map(String::as_str);
+                    kept.or(own).unwrap_or_default().to_string()
+                };
+                sample.time >= query.from
+                    && sample.time <= query.to
+                    && query.step_scope.is_none_or(|scope| {
+                        let step = attribute(MONITOR_STEP_ID_ATTRIBUTE);
+                        scope.step_values().contains(&step.as_str())
+                    })
+                    && query
+                        .attributes
+                        .iter()
+                        .all(|(name, value)| attribute(name) == *value)
+            })
+            .cloned()
+            .collect();
+        found.sort_by_key(|(sample, _)| sample.time);
+        found
+    }
 }
 
 #[async_trait]
@@ -1759,27 +1133,22 @@ impl MonitorSeriesReader for InMemoryMonitorSeriesReader {
         if samples.is_empty() {
             return Ok(WindowAggregate::default());
         }
-        let mut vals: Vec<f64> = samples.iter().map(|s| s.value).collect();
-        vals.sort_by(|a, b| a.total_cmp(b));
+        let vals: Vec<f64> = samples.iter().map(|s| s.value).collect();
         let sum: f64 = vals.iter().sum();
         let cnt = vals.len() as u64;
-        let pct_p = percentile.unwrap_or(DEFAULT_PERCENTILE).clamp(0.1, 99.9);
-        let pct_idx = ((pct_p / 100.0) * (vals.len().saturating_sub(1) as f64)).round() as usize;
         Ok(WindowAggregate {
             sample_count: cnt,
             avg: Some(sum / cnt as f64),
             sum: Some(sum),
-            min: vals.first().copied(),
-            max: vals.last().copied(),
-            percentile_value: vals.get(pct_idx.min(vals.len() - 1)).copied(),
-            min_time: samples.first().map(|s| s.time),
-            max_time: samples.last().map(|s| s.time),
+            min: vals.iter().copied().reduce(f64::min),
+            max: vals.iter().copied().reduce(f64::max),
+            percentile_value: percentile_of(&vals, percentile),
         })
     }
 
     async fn read_window_samples(
         &self,
-        _project_id: Uuid,
+        project_id: Uuid,
         monitor_id: Uuid,
         metric_name: &str,
         window_start: DateTime<Utc>,
@@ -1787,33 +1156,30 @@ impl MonitorSeriesReader for InMemoryMonitorSeriesReader {
         step_scope: Option<&MonitorStepSeriesScope>,
         extra_attributes: &[(String, String)],
     ) -> Result<Vec<SeriesSample>, String> {
-        let guard = self.samples.lock();
-        let Some(entries) = guard.get(&(monitor_id, metric_name.to_string())) else {
-            return Ok(Vec::new());
+        let query = CheckQuery {
+            project_id,
+            monitor_id,
+            metric_name,
+            from: window_start,
+            to: window_end,
+            step_scope,
+            attributes: extra_attributes,
         };
-        let mut out: Vec<SeriesSample> = entries
-            .iter()
-            .filter(|(sample, attrs)| {
-                if sample.time < window_start || sample.time > window_end {
-                    return false;
-                }
-                if let Some(scope) = step_scope {
-                    let row_step = attrs
-                        .get(MONITOR_STEP_ID_ATTRIBUTE)
-                        .map(String::as_str)
-                        .unwrap_or("");
-                    if !scope.step_values().contains(&row_step) {
-                        return false;
-                    }
-                }
-                extra_attributes
-                    .iter()
-                    .all(|(k, v)| attrs.get(k).map(String::as_str) == Some(v.as_str()))
-            })
-            .map(|(s, _)| s.clone())
-            .collect();
-        out.sort_by_key(|s| s.time);
-        Ok(out)
+        let entries = self.entries(&query);
+        Ok(entries.into_iter().map(|(sample, _)| sample).collect())
+    }
+
+    async fn read_previous_check(
+        &self,
+        query: &CheckQuery<'_>,
+    ) -> Result<Option<PreviousCheck>, String> {
+        let mut entries = self.entries(query);
+        entries.retain(|(sample, _)| sample.time < query.to);
+        Ok(entries.pop().map(|(sample, attributes)| PreviousCheck {
+            at: sample.time,
+            value: sample.value,
+            text: attributes.get(DNS_ANSWER_TEXT_ATTRIBUTE).cloned(),
+        }))
     }
 
     async fn record_match_history(
@@ -1907,409 +1273,82 @@ fn json_f64(v: Option<&Value>) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::criteria::{judge_step_async, AsyncJudgeContext, JudgedMonitor, NotJudged};
-
-    #[tokio::test]
-    async fn evaluates_over_time_average_all_values_and_windowed_expiry() {
-        let reader = InMemoryMonitorSeriesReader::new();
-        let project_id = Uuid::new_v4();
-        let monitor_id = Uuid::new_v4();
-        let now = Utc::now();
-
-        for mins_ago in [4, 3, 2, 1, 0] {
-            let mut attrs = HashMap::new();
-            attrs.insert(MONITOR_STEP_ID_ATTRIBUTE.to_string(), "step-1".to_string());
-            reader.push(
-                monitor_id,
-                "oneuptime.monitor.response.time",
-                SeriesSample {
-                    time: now - ChronoDuration::minutes(mins_ago),
-                    value: 600.0 + (mins_ago as f64) * 10.0,
-                    probe_id: None,
-                },
-                attrs.clone(),
-            );
-            reader.push(
-                monitor_id,
-                "oneuptime.monitor.ssl.certificate.expires.in.days",
-                SeriesSample {
-                    time: now - ChronoDuration::minutes(mins_ago),
-                    value: 5.0,
-                    probe_id: None,
-                },
-                attrs,
-            );
-        }
-
-        let scope = MonitorStepSeriesScope {
-            monitor_step_id: "step-1".to_string(),
-            reads_rows_without_step: true,
-        };
-        let filter_avg = json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": "Greater Than",
-            "value": 500,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 5,
-                "evaluateOverTimeType": "Average"
-            }
-        });
-        let avg_res = evaluate_over_time_filter(
-            &reader,
-            project_id,
-            monitor_id,
-            filter_avg.as_object().unwrap_or(&Map::new()),
-            Some("* * * * *"),
-            Some(&scope),
-            now,
-        )
-        .await;
-        assert!(avg_res.is_some_and(|s| s.contains("Average") && s.contains("620")));
-
-        let filter_all = json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": "Greater Than",
-            "value": 550,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 5,
-                "evaluateOverTimeType": "All Values"
-            }
-        });
-        let all_res = evaluate_over_time_filter(
-            &reader,
-            project_id,
-            monitor_id,
-            filter_all.as_object().unwrap_or(&Map::new()),
-            Some("* * * * *"),
-            Some(&scope),
-            now,
-        )
-        .await;
-        assert!(all_res.is_some_and(|s| s.contains("All Response Time")));
-
-        // Windowed Expires In Days
-        let filter_exp = json!({
-            "checkOn": "Expires In Days",
-            "filterType": "Less Than",
-            "value": 10,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 5,
-                "evaluateOverTimeType": "Minimum Value"
-            }
-        });
-        let exp_res = evaluate_over_time_filter(
-            &reader,
-            project_id,
-            monitor_id,
-            filter_exp.as_object().unwrap_or(&Map::new()),
-            Some("* * * * *"),
-            Some(&scope),
-            now,
-        )
-        .await;
-        assert!(
-            exp_res.is_some_and(|s| s.contains("Minimum Value") && s.contains("Expires In Days"))
-        );
-    }
-
-    #[tokio::test]
-    async fn evaluates_match_history_for_body_filter_over_time() {
-        let reader = InMemoryMonitorSeriesReader::new();
-        let project_id = Uuid::new_v4();
-        let monitor_id = Uuid::new_v4();
-        let probe_id = Uuid::new_v4();
-        let now = Utc::now();
-
-        let filter = json!({
-            "checkOn": "Response Body",
-            "filterType": "Contains",
-            "value": "maintenance",
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 5,
-                "evaluateOverTimeType": "All Values"
-            }
-        });
-        let empty = Map::new();
-        let fobj = filter.as_object().unwrap_or(&empty);
-        let fkey = match_history_filter_key("step-1", fobj);
-        assert_eq!(fkey.len(), 32);
-
-        // Record prior matching checks across the 5-minute window.
-        let checks = vec![
-            (fkey.clone(), true, now - ChronoDuration::minutes(5)),
-            (fkey.clone(), true, now - ChronoDuration::minutes(4)),
-            (fkey.clone(), true, now - ChronoDuration::minutes(3)),
-            (fkey.clone(), true, now - ChronoDuration::minutes(2)),
-            (fkey.clone(), true, now - ChronoDuration::minutes(1)),
-        ];
-        let _ = reader
-            .record_match_history(
-                project_id,
-                monitor_id,
-                Some(probe_id),
-                Some("step-1"),
-                &checks,
-            )
-            .await;
-
-        let met = judge_match_history_window(
-            &reader,
-            project_id,
-            monitor_id,
-            Some(probe_id),
-            &fkey,
-            fobj,
-            true,
-            Some("* * * * *"),
-            now,
-        )
-        .await;
-        assert!(met.is_some_and(|s| s.contains("all 6 checks")));
-
-        // Current check recovered -> immediate None!
-        let recovered = judge_match_history_window(
-            &reader,
-            project_id,
-            monitor_id,
-            Some(probe_id),
-            &fkey,
-            fobj,
-            false,
-            Some("* * * * *"),
-            now,
-        )
-        .await;
-        assert!(recovered.is_none());
-    }
 
     #[test]
-    fn metric_names_numeric_compare_and_rounding_cover_remaining_arms() {
-        for co in [
+    fn every_check_with_a_series_names_it() {
+        for check_on in [
             check_on::PORT_DNS_LOOKUP_TIME,
             check_on::PORT_TCP_CONNECT_TIME,
             extra_check_on::LOAD_AVERAGE_1M,
             extra_check_on::LOAD_AVERAGE_5M,
             extra_check_on::LOAD_AVERAGE_15M,
         ] {
-            let mut m = Map::new();
-            m.insert("checkOn".to_string(), json!(co));
-            assert!(metric_name_for_filter(&m).is_some(), "{co}");
-        }
-        assert!(compare_numeric_op(
-            5.0,
-            5.0,
-            filter_type::LESS_THAN_OR_EQUAL_TO
-        ));
-        assert!(compare_numeric_op(5.0, 5.0, filter_type::EQUAL_TO));
-        assert!(compare_numeric_op(5.0, 6.0, filter_type::NOT_EQUAL_TO));
-        assert!(compare_numeric_op(
-            5.0,
-            5.0,
-            filter_type::GREATER_THAN_OR_EQUAL_TO
-        ));
-        assert!(!compare_numeric_op(5.0, 5.0, "UnknownOp"));
-        assert_eq!(format_value(12.3456), "12.35");
-        assert_eq!(format_value(12.0), "12");
-        assert!(compare_over_time_scalar(
-            "M",
-            Some(5.0),
-            Some(5.0),
-            filter_type::LESS_THAN_OR_EQUAL_TO,
-            "All Values",
-            5
-        )
-        .is_some());
-        assert!(compare_over_time_scalar(
-            "M",
-            Some(5.0),
-            Some(5.0),
-            filter_type::GREATER_THAN_OR_EQUAL_TO,
-            "Any Value",
-            5
-        )
-        .is_some());
-    }
-
-    #[derive(Debug)]
-    struct ErrorSeriesReader {
-        message: String,
-    }
-
-    #[async_trait]
-    impl MonitorSeriesReader for ErrorSeriesReader {
-        async fn read_window_aggregate(
-            &self,
-            _project_id: Uuid,
-            _monitor_id: Uuid,
-            _metric_name: &str,
-            _window_start: DateTime<Utc>,
-            _window_end: DateTime<Utc>,
-            _step_scope: Option<&MonitorStepSeriesScope>,
-            _percentile: Option<f64>,
-            _extra_attributes: &[(String, String)],
-        ) -> Result<WindowAggregate, String> {
-            Err(self.message.clone())
-        }
-
-        async fn read_window_samples(
-            &self,
-            _project_id: Uuid,
-            _monitor_id: Uuid,
-            _metric_name: &str,
-            _window_start: DateTime<Utc>,
-            _window_end: DateTime<Utc>,
-            _step_scope: Option<&MonitorStepSeriesScope>,
-            _extra_attributes: &[(String, String)],
-        ) -> Result<Vec<SeriesSample>, String> {
-            Err(self.message.clone())
-        }
-
-        async fn record_match_history(
-            &self,
-            _project_id: Uuid,
-            _monitor_id: Uuid,
-            _probe_id: Option<Uuid>,
-            _monitor_step_id: Option<&str>,
-            _checks: &[(String, bool, DateTime<Utc>)],
-        ) -> Result<(), String> {
-            Err(self.message.clone())
+            let filter = Map::from_iter([("checkOn".to_string(), json!(check_on))]);
+            assert!(metric_name_for_filter(&filter).is_some(), "{check_on}");
         }
     }
 
+    /// A row written before a monitor's steps were kept apart is of its only step, and one
+    /// written without a probe is of none.
     #[tokio::test]
-    async fn clickhouse_query_errors_surface_as_over_time_error_and_prevent_silent_fallthrough(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let failing = ErrorSeriesReader {
-            message: "clickhouse connection timed out".to_string(),
-        };
-        let healthy_empty = InMemoryMonitorSeriesReader::default();
-        let pid = Uuid::new_v4();
-        let mid = Uuid::new_v4();
+    async fn rows_are_read_by_the_step_the_probe_and_the_disk_they_are_of() -> Result<(), String> {
+        let reader = InMemoryMonitorSeriesReader::new();
+        let monitor_id = Uuid::from_u128(1);
         let now = Utc::now();
-
-        let prev_filter_val = json!({
-            "checkOn": "Response Time (in ms)",
-            "filterType": "Greater Than",
-            "value": 50,
-            "evaluateOverTime": true,
-            "evaluateOverTimeOptions": {
-                "timeValueInMinutes": 10,
-                "evaluateOverTimeType": "Previous Check",
-                "changeType": "Percentage",
-                "changeValue": 25
-            }
-        });
-        let prev_filter = prev_filter_val
-            .as_object()
-            .ok_or("expected JSON object filter")?;
-
-        // Healthy empty window returns NoData(None), while ClickHouse failure surfaces Error(msg).
-        let empty_outcome = evaluate_over_time_filter_detailed(
-            &healthy_empty,
-            pid,
-            mid,
-            prev_filter,
-            None,
-            None,
-            &[],
-            now,
-        )
-        .await;
-        assert_eq!(empty_outcome, OverTimeOutcome::NoData(None));
-
-        let err_outcome = evaluate_over_time_filter_detailed(
-            &failing,
-            pid,
-            mid,
-            prev_filter,
-            None,
-            None,
-            &[],
-            now,
-        )
-        .await;
-        assert_eq!(
-            err_outcome,
-            OverTimeOutcome::Error("clickhouse connection timed out".to_string())
-        );
-
-        // In judge_step_async, a ClickHouse failure on an over-time criteria must surface
-        // Err(NotJudged) rather than silently falling through to a subsequent "Online" criteria.
-        let step = json!({
-            "id": "step-1",
-            "monitorCriteria": {
-                "value": {
-                    "monitorCriteriaInstanceArray": [
-                        {
-                            "value": {
-                                "id": "crit-change-over-time",
-                                "name": "Latency spike vs previous check",
-                                "filterCondition": "All",
-                                "changeMonitorStatus": true,
-                                "monitorStatusId": "00000000-0000-0000-0000-000000000002",
-                                "filters": [prev_filter_val]
-                            }
-                        },
-                        {
-                            "value": {
-                                "id": "crit-online-fallback",
-                                "name": "Online",
-                                "filterCondition": "All",
-                                "changeMonitorStatus": true,
-                                "monitorStatusId": "00000000-0000-0000-0000-000000000001",
-                                "filters": [
-                                    {
-                                        "checkOn": "Is Online",
-                                        "filterType": "True"
-                                    }
-                                ]
-                            }
-                        }
-                    ]
-                }
-            }
-        });
-        let monitor_steps =
-            json!({ "value": { "monitorStepsInstanceArray": [{ "value": step.clone() }] } });
-        let ctx = AsyncJudgeContext {
-            monitor: JudgedMonitor {
-                monitor_type: "API",
-                now,
-            },
-            project_id: pid,
-            monitor_id: mid,
-            probe_id: None,
-            monitoring_interval: Some("* * * * *"),
-            monitor_steps: &monitor_steps,
-            keep_response_content: false,
-            series_reader: Some(&failing),
-            criteria_in_effect: None,
-            receiving_coverage: None,
+        let rows = [
+            (1.0, vec![]),
+            (2.0, vec![(MONITOR_STEP_ID_ATTRIBUTE, "one")]),
+            (3.0, vec![(MONITOR_STEP_ID_ATTRIBUTE, "two")]),
+            (
+                4.0,
+                vec![
+                    (MONITOR_STEP_ID_ATTRIBUTE, "one"),
+                    (PROBE_ID_ATTRIBUTE, "a"),
+                    (DISK_PATH_ATTRIBUTE, "/data"),
+                ],
+            ),
+        ];
+        for (value, attributes) in rows {
+            let sample = SeriesSample {
+                time: now,
+                value,
+                probe_id: None,
+            };
+            let attributes = attributes
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect();
+            reader.push(monitor_id, "series", sample, attributes);
+        }
+        let scope = |reads_rows_without_step| MonitorStepSeriesScope {
+            monitor_step_id: "one".to_string(),
+            reads_rows_without_step,
         };
-        let response = json!({
-            "isOnline": true,
-            "responseTimeInMs": 450.0,
-            "responseCode": 200
-        });
-        let step_obj = step.as_object().ok_or("expected JSON object step")?;
-        let res = judge_step_async(&ctx, step_obj, &response).await;
-        match res {
-            Err(NotJudged(msg)) => {
-                assert!(
-                    msg.contains("clickhouse connection timed out"),
-                    "unexpected NotJudged reason: {msg}"
-                );
-            }
-            Ok(other) => {
-                return Err(format!(
-                    "expected Err(NotJudged) on ClickHouse failure, got Ok({other:?})"
+        for (step_scope, attributes, values) in [
+            (None, vec![], vec![1.0, 2.0, 3.0, 4.0]),
+            (Some(scope(true)), vec![], vec![1.0, 2.0, 4.0]),
+            (Some(scope(false)), vec![], vec![2.0, 4.0]),
+            (None, vec![(PROBE_ID_ATTRIBUTE, "a")], vec![4.0]),
+            (None, vec![(PROBE_ID_ATTRIBUTE, "")], vec![1.0, 2.0, 3.0]),
+            (None, vec![(DISK_PATH_ATTRIBUTE, "/")], vec![]),
+        ] {
+            let attributes: Vec<(String, String)> = attributes
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect();
+            let found = reader
+                .read_window_samples(
+                    Uuid::nil(),
+                    monitor_id,
+                    "series",
+                    now - ChronoDuration::minutes(1),
+                    now,
+                    step_scope.as_ref(),
+                    &attributes,
                 )
-                .into());
-            }
+                .await?;
+            let found: Vec<f64> = found.iter().map(|sample| sample.value).collect();
+            assert_eq!(found, values, "{step_scope:?} {attributes:?}");
         }
         Ok(())
     }

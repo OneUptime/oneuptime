@@ -1,0 +1,1380 @@
+[
+ {
+  "case": "every series of a metric is gone",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "every series of a cluster is gone, and nothing says that it reports",
+  "monitorType": "Kubernetes",
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": false,
+    "message": "Criteria was not met: no series has data in this window, and nothing shows the resource still reports, so a missing series does not count as 0. Silence is not recovery."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "every series of a cluster is gone, and it reports",
+  "monitorType": "Kubernetes",
+  "stillReports": true,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "every series of a cluster is gone, and it does not report",
+  "monitorType": "Kubernetes",
+  "stillReports": false,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": false,
+    "message": "Criteria was not met: no series has data in this window, and nothing shows the resource still reports, so a missing series does not count as 0. Silence is not recovery."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "every series of a host is gone, and it reports",
+  "monitorType": "Host",
+  "stillReports": true,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "every series of a host is gone, and it does not report",
+  "monitorType": "Host",
+  "stillReports": false,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": false,
+    "message": "Criteria was not met: no series has data in this window, and nothing shows the resource still reports, so a missing series does not count as 0. Silence is not recovery."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a criteria that opens an alert has no series to open it for",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default",
+    "opens": "alert"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "green",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "nor one that opens an incident",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default",
+    "opens": "incident"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "green",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a criteria that fires on missing data",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "silent",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 90,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Trigger"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "silent"
+  ],
+  "messages": [
+   {
+    "name": "silent",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a criteria that fires on missing data and opens nothing",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "silent",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 90,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Trigger"
+      }
+     }
+    ],
+    "status": "problem"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "silent"
+  ],
+  "messages": [
+   {
+    "name": "silent",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a criteria that asks for no data",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "silent",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Is Empty",
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "silent"
+  ],
+  "messages": [
+   {
+    "name": "silent",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a criteria that asks for no data on a host that reports",
+  "monitorType": "Host",
+  "stillReports": true,
+  "criteria": [
+   {
+    "name": "silent",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Is Empty",
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "status": "problem"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "silent"
+  ],
+  "messages": [
+   {
+    "name": "silent",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "nothing is not above five",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "busy",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 5,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "busy"
+  ],
+  "messages": [
+   {
+    "name": "busy",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "nothing is below five",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "quiet",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Less Than",
+      "value": 5,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "quiet"
+  ],
+  "status": "quiet",
+  "series": 0,
+  "evaluated": [
+   "quiet"
+  ],
+  "messages": [
+   {
+    "name": "quiet",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, below the 5 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "a criteria that sets no status",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "quiet",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Less Than",
+      "value": 5,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ]
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "quiet",
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "quiet",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "quiet",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, below the 5 threshold. No series has data in this window, so each missing series counts as 0."
+   },
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "all of its filters, of which one ignores missing data",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     },
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Less Than",
+      "value": 5,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "status": "default",
+    "condition": "All"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "green",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "any of its filters, of which one ignores missing data",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Less Than",
+      "value": 5,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     },
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default",
+    "condition": "Any"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "green",
+    "met": true,
+    "message": "The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "any of its filters, met by the one that fires on missing data",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 5,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Trigger"
+      }
+     },
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 7,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default",
+    "condition": "Any"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "green",
+    "met": true,
+    "message": "No data received for health.checks in the evaluation window — triggering per no-data policy. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "two criteria that bring it back",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   },
+   {
+    "name": "greener",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "green",
+   "greener"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "green",
+   "greener"
+  ],
+  "messages": [
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   },
+   {
+    "name": "greener",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "a criteria that is off",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default",
+    "isEnabled": false
+   },
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "red"
+  ],
+  "messages": [
+   {
+    "name": "green",
+    "met": false,
+    "message": "This criterion is disabled, so it was not evaluated."
+   },
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a criteria that sets a problem and counts nothing as 0",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "too few",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Less Than",
+      "value": 1,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "problem"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "too few"
+  ],
+  "status": "too few",
+  "series": 0,
+  "evaluated": [
+   "too few"
+  ],
+  "messages": [
+   {
+    "name": "too few",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, below the 1 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "a criteria with a recovery condition of its own",
+  "monitorType": "Metrics",
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem",
+    "recoveryFilters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ]
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold. No series has data in this window, so each missing series counts as 0."
+   }
+  ],
+  "saysSeriesAreGone": true
+ },
+ {
+  "case": "a monitor that is not grouped",
+  "monitorType": "Metrics",
+  "grouped": false,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": null,
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a cluster that is not grouped",
+  "monitorType": "Kubernetes",
+  "grouped": false,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "met": [
+   "green"
+  ],
+  "status": "green",
+  "series": 0,
+  "evaluated": null,
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": true,
+    "message": "All filters met.\n- The maximum of health.checks was 0, equal to the 0 threshold."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a monitor that is not grouped and fires on missing data",
+  "monitorType": "Metrics",
+  "grouped": false,
+  "criteria": [
+   {
+    "name": "silent",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 90,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Trigger"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   }
+  ],
+  "met": [
+   "silent"
+  ],
+  "status": "silent",
+  "series": 0,
+  "evaluated": null,
+  "messages": [
+   {
+    "name": "silent",
+    "met": true,
+    "message": "All filters met.\n- No data received for health.checks in the evaluation window — triggering per no-data policy."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a value that fires, of no series",
+  "monitorType": "OpenStack",
+  "value": 7,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   },
+   {
+    "name": "green",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   }
+  ],
+  "saysSeriesAreGone": false
+ },
+ {
+  "case": "a value that brings it back, of no series",
+  "monitorType": "OpenStack",
+  "stillReports": true,
+  "value": 0,
+  "criteria": [
+   {
+    "name": "red",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Greater Than",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value"
+      }
+     }
+    ],
+    "opens": "alert",
+    "status": "problem"
+   },
+   {
+    "name": "green",
+    "filters": [
+     {
+      "checkOn": "Metric Value",
+      "filterType": "Equal To",
+      "value": 0,
+      "metricMonitorOptions": {
+       "metricAlias": "a",
+       "metricAggregationType": "Maximum Value",
+       "onNoDataPolicy": "Treat As Zero"
+      }
+     }
+    ],
+    "status": "default"
+   }
+  ],
+  "grouped": true,
+  "met": [],
+  "status": null,
+  "series": 0,
+  "evaluated": [
+   "red",
+   "green"
+  ],
+  "messages": [
+   {
+    "name": "red",
+    "met": false,
+    "message": "One or more filters did not meet the configured conditions."
+   },
+   {
+    "name": "green",
+    "met": false,
+    "message": "Criteria was not met: no single series satisfied it. This monitor raises one alert per series, so a criteria that only holds across different series combined does not fire."
+   }
+  ],
+  "saysSeriesAreGone": false
+ }
+]

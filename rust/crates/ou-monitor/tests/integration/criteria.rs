@@ -5,22 +5,28 @@
 //! filters met (`isMonitorInstanceCriteriaFiltersMet`) and the root cause
 //! (`processMonitorStep` on a step holding that criteria alone).
 
+use crate::coverage_history_infra_formula::TestClickHouse;
 use async_trait::async_trait;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use ou_monitor::criteria::{
     convert_to_number, format_milliseconds, js_number, judge_certificate_filter, judge_criteria,
-    judge_step, judge_step_async, redact_destination, AsyncJudgeContext, JudgedMonitor, NotJudged,
-    REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
+    judge_filter, judge_step, judge_step_async, redact_destination, AsyncJudgeContext,
+    JudgedMonitor, NotJudged, REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
 };
 use ou_monitor::history::{
-    CriteriaInEffect, MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample, WindowAggregate,
+    match_history_filter_key, ClickHouseMonitorSeriesReader, CriteriaInEffect, HourBaseline,
+    InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample,
+    WindowAggregate,
 };
-use ou_monitor::monitor_metrics::MonitorMetricPoint;
+use ou_monitor::monitor_metrics::{
+    extract_monitor_metric_points, names as metric_names, MonitorMetricPoint,
+};
 use ou_monitor::probe_agreement::{
     check_probe_agreement, criteria_hash_of_step, AssignedProbeRow, CompactProbeVerdict,
     InMemoryProbeVerdictStore, ProbeAgreementInput, ProbeVerdictStore,
 };
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::error::Error;
 use uuid::Uuid;
 
@@ -515,8 +521,8 @@ impl MonitorSeriesReader for FailingSeriesReader {
 }
 
 #[tokio::test]
-async fn failing_series_reader_over_time_and_match_history_degrade_safely_without_panicking(
-) -> TestResult {
+async fn a_criteria_whose_window_cannot_be_read_is_not_met_and_said_to_be_undecided() -> TestResult
+{
     let now = node_ran_at()?;
     let reader = FailingSeriesReader;
     let project_id = Uuid::new_v4();
@@ -570,22 +576,16 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
         criteria_in_effect: None,
         receiving_coverage: None,
     };
-    let avg_err = judge_step_async(
-        &ctx,
-        &avg_step,
-        &json!({ "isOnline": true, "responseTimeInMs": 900.0 }),
-    )
-    .await
-    .err()
-    .ok_or("failing ClickHouse aggregate must return Err(NotJudged) instead of falling through")?;
-    assert!(
-        avg_err
-            .to_string()
-            .contains("simulated ClickHouse aggregate timeout"),
-        "unexpected error: {avg_err}"
+    let slow_and_up = json!({ "isOnline": true, "responseTimeInMs": 900.0 });
+    let (avg_verdict, avg_summary) = judge_step_async(&ctx, &avg_step, &slow_and_up).await?;
+    assert!(avg_verdict.first_met.is_none(), "{avg_verdict:?}");
+    assert_eq!(avg_verdict.undecided_criteria_ids, ["c-overtime-avg"]);
+    assert_eq!(
+        avg_summary.criteria_results[0].filters[0].message,
+        "The checks of the last 15 minutes could not be read, so Response Time (in ms) was not judged over them."
     );
 
-    // 2. Change-over-time filter when ClickHouse fails -> returns Err(NotJudged) cleanly.
+    // 2. A filter beside the previous check -> not met, and said to be undecided.
     let mut change_step = default_step("Website")?;
     change_step.insert(
         "monitorCriteria".to_string(),
@@ -600,13 +600,13 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
                         "filterCondition": "All",
                         "filters": [{
                             "checkOn": "Response Time (in ms)",
-                            "filterType": "Increased By Percent",
-                            "value": 50,
+                            "filterType": "Greater Than",
                             "evaluateOverTime": true,
                             "evaluateOverTimeOptions": {
                                 "timeValueInMinutes": 15,
-                                "evaluateOverTimeType": "Average",
-                                "baselinePeriod": "PreviousPeriod"
+                                "evaluateOverTimeType": "Previous Check",
+                                "changeType": "Percentage",
+                                "changeValue": 50
                             }
                         }]
                     }
@@ -614,19 +614,11 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
             }
         }),
     );
-    let change_err = judge_step_async(
-        &ctx,
-        &change_step,
-        &json!({ "isOnline": true, "responseTimeInMs": 1200.0 }),
-    )
-    .await
-    .err()
-    .ok_or("failing ClickHouse change-over-time must return Err(NotJudged)")?;
-    assert!(
-        change_err
-            .to_string()
-            .contains("simulated ClickHouse aggregate timeout"),
-        "unexpected error: {change_err}"
+    let (change_verdict, _) = judge_step_async(&ctx, &change_step, &slow_and_up).await?;
+    assert!(change_verdict.first_met.is_none(), "{change_verdict:?}");
+    assert_eq!(
+        change_verdict.undecided_criteria_ids,
+        ["c-change-over-time"]
     );
 
     // 3. Match-history ("For The Last") filter when both sample read & history write fail.
@@ -656,20 +648,10 @@ async fn failing_series_reader_over_time_and_match_history_degrade_safely_withou
             }
         }),
     );
-    let hist_err = judge_step_async(
-        &ctx,
-        &history_step,
-        &json!({ "isOnline": false, "responseTimeInMs": 0.0 }),
-    )
-    .await
-    .err()
-    .ok_or("failing ClickHouse window samples must return Err(NotJudged)")?;
-    assert!(
-        hist_err
-            .to_string()
-            .contains("simulated ClickHouse samples connection reset"),
-        "unexpected error: {hist_err}"
-    );
+    let down = json!({ "isOnline": false, "responseTimeInMs": 0.0 });
+    let (history_verdict, _) = judge_step_async(&ctx, &history_step, &down).await?;
+    assert!(history_verdict.first_met.is_none(), "{history_verdict:?}");
+    assert_eq!(history_verdict.undecided_criteria_ids, ["c-for-last"]);
 
     assert!(reader.write_monitor_metrics(&[]).await.is_err());
     Ok(())
@@ -902,6 +884,10 @@ struct RecordingSeriesReader {
     samples: Vec<SeriesSample>,
     recorded_extra_attrs: parking_lot::Mutex<RecordedExtraAttrs>,
     match_history_writes: parking_lot::Mutex<usize>,
+    /// What is normal for each interface of a device.
+    interfaces: BTreeMap<String, HourBaseline>,
+    /// How many days back, and how many samples, what is normal for them was asked for with.
+    interface_reads: parking_lot::Mutex<Vec<(u32, f64)>>,
 }
 
 #[async_trait::async_trait]
@@ -933,8 +919,6 @@ impl MonitorSeriesReader for RecordingSeriesReader {
             min,
             max,
             percentile_value: max,
-            min_time: self.samples.first().map(|s| s.time),
-            max_time: self.samples.last().map(|s| s.time),
         })
     }
 
@@ -952,6 +936,18 @@ impl MonitorSeriesReader for RecordingSeriesReader {
             .lock()
             .push((metric_name.to_string(), extra_attributes.to_vec()));
         Ok(self.samples.clone())
+    }
+
+    async fn read_interface_baselines(
+        &self,
+        query: &InterfaceHistoryQuery<'_>,
+    ) -> Result<BTreeMap<String, HourBaseline>, String> {
+        self.interface_reads
+            .lock()
+            .push((query.window_days, query.min_samples));
+        let mut normal = self.interfaces.clone();
+        normal.retain(|name, _| query.interfaces.contains(name.as_str()));
+        Ok(normal)
     }
 
     async fn record_match_history(
@@ -1523,5 +1519,889 @@ async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> Tes
             "Database Is Online must still fire offline when over-time window has no data"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization() -> TestResult {
+    let now = Utc
+        .with_ymd_and_hms(2026, 6, 15, 12, 30, 0)
+        .single()
+        .ok_or("now")?;
+    let project_id = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+    let empty_steps = json!({ "value": { "monitorStepsInstanceArray": [] } });
+
+    // ------------------------------------------------------------------
+    // A5-T7-02: Late-arriving CloudWatch `Metrics` monitor (15m lag),
+    // `cadenceMetricAlias`, and `criteria_in_effect` hold across a gap.
+    // ------------------------------------------------------------------
+    let window_start = now - ChronoDuration::minutes(30);
+    let cw_points: Vec<Value> = (0..=15)
+        .map(|m| {
+            let ts = window_start + ChronoDuration::minutes(m);
+            json!({ "timestamp": ts.to_rfc3339(), "value": 95.0 })
+        })
+        .collect();
+    let cw_response = json!({
+        "metricResult": [{ "alias": "a", "data": cw_points }],
+        "metricViewConfig": {
+            "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }]
+        },
+        "startAndEndDate": {
+            "startValue": window_start.to_rfc3339(),
+            "endValue": now.to_rfc3339()
+        },
+        "dataPointIntervalMs": 60_000
+    });
+    let all_values_filter = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Greater Than",
+        "value": 80,
+        "metricMonitorOptions": {
+            "metricAlias": "a",
+            "metricAggregationType": "All Values"
+        }
+    });
+    let all_values_map = all_values_filter.as_object().ok_or("all values filter")?;
+    // Generic `Metrics` monitor judges freshness by newest data -> CloudWatch alert FIRES!
+    assert!(
+        judge_filter(
+            JudgedMonitor {
+                monitor_type: "Metrics",
+                now
+            },
+            &cw_response,
+            all_values_map
+        )?
+        .is_some(),
+        "late-arriving CloudWatch Metrics monitor must fire All Values"
+    );
+    // Infrastructure `Kubernetes` monitor judges freshness by wall clock -> 15m stale does NOT fire!
+    assert!(
+        judge_filter(
+            JudgedMonitor {
+                monitor_type: "Kubernetes",
+                now
+            },
+            &cw_response,
+            all_values_map
+        )?
+        .is_none(),
+        "15m stale Kubernetes monitor must NOT fire All Values"
+    );
+
+    // `cadenceMetricAlias` prevents a transient single-point series from firing via lone-point rule.
+    let cadence_resp = json!({
+        "metricResult": [
+            { "alias": "a", "data": [{ "timestamp": (window_start + ChronoDuration::minutes(10)).to_rfc3339(), "value": 95.0 }] },
+            { "alias": "b", "data": (0..=30).map(|m| json!({
+                "timestamp": (window_start + ChronoDuration::minutes(m)).to_rfc3339(),
+                "value": 1.0
+            })).collect::<Vec<_>>() }
+        ],
+        "metricViewConfig": {
+            "queryConfigs": [
+                { "metricAliasData": { "metricVariable": "a" } },
+                { "metricAliasData": { "metricVariable": "b" } }
+            ]
+        },
+        "startAndEndDate": {
+            "startValue": window_start.to_rfc3339(),
+            "endValue": now.to_rfc3339()
+        },
+        "dataPointIntervalMs": 60_000
+    });
+    // Without cadenceMetricAlias -> lone point inside window is covered and fires.
+    assert!(judge_filter(
+        JudgedMonitor {
+            monitor_type: "Kubernetes",
+            now
+        },
+        &cadence_resp,
+        all_values_map
+    )?
+    .is_some());
+    // With cadenceMetricAlias: "b" (1-min cadence) -> waits for full window and does NOT fire!
+    let with_cadence_filter = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Greater Than",
+        "value": 80,
+        "metricMonitorOptions": {
+            "metricAlias": "a",
+            "metricAggregationType": "All Values",
+            "cadenceMetricAlias": "b"
+        }
+    });
+    assert!(judge_filter(
+        JudgedMonitor {
+            monitor_type: "Kubernetes",
+            now
+        },
+        &cadence_resp,
+        with_cadence_filter.as_object().ok_or("cadence filter")?
+    )?
+    .is_none());
+
+    // `ctx.criteria_in_effect` holds an already-firing metric criteria across a brief gap!
+    let status_id = Uuid::new_v4();
+    let gap_step = json!({
+        "id": "step-metric-gap",
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-gap",
+                        "name": "High CPU",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": status_id.to_string(),
+                        "filterCondition": "All",
+                        "filters": [all_values_filter]
+                    }
+                }]
+            }
+        }
+    });
+    let gap_step_map = gap_step.as_object().ok_or("gap step")?;
+    // Series has a 4-minute hole -> fails coverage unless already in effect.
+    let hole_points: Vec<Value> = [0, 1, 2, 7, 8, 9, 10]
+        .into_iter()
+        .map(|m| {
+            json!({
+                "timestamp": (now - ChronoDuration::minutes(10 - m)).to_rfc3339(),
+                "value": 95.0
+            })
+        })
+        .collect();
+    let hole_resp = json!({
+        "metricResult": [{ "alias": "a", "data": hole_points.clone() }],
+        "metricViewConfig": { "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }] },
+        "startAndEndDate": {
+            "startValue": (now - ChronoDuration::minutes(10)).to_rfc3339(),
+            "endValue": now.to_rfc3339()
+        },
+        "dataPointIntervalMs": 60_000,
+        "seriesBreakdown": [{
+            "fingerprint": "fp-host-1",
+            "labels": { "host": "web-1" },
+            "aggregatedResults": [{ "alias": "a", "data": hole_points }]
+        }]
+    });
+    let ctx_not_in_effect = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Host",
+            now,
+        },
+        project_id,
+        monitor_id,
+        probe_id: None,
+        monitoring_interval: None,
+        monitor_steps: &empty_steps,
+        keep_response_content: false,
+        series_reader: None,
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let (v_cold, _) = judge_step_async(&ctx_not_in_effect, gap_step_map, &hole_resp).await?;
+    assert!(
+        v_cold.first_met.is_none(),
+        "cold series with 4-min hole must wait for coverage"
+    );
+
+    let cie = CriteriaInEffect::from_open_with_series(
+        Some(status_id.to_string()),
+        ["crit-gap".to_string()],
+        [("crit-gap".to_string(), "fp-host-1".to_string())],
+    );
+    let ctx_in_effect = AsyncJudgeContext {
+        criteria_in_effect: Some(&cie),
+        ..ctx_not_in_effect
+    };
+    let (v_held, _) = judge_step_async(&ctx_in_effect, gap_step_map, &hole_resp).await?;
+    assert_eq!(
+        v_held.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+        Some("crit-gap"),
+        "already-in-effect series must remain firing across a brief metric gap"
+    );
+
+    // ------------------------------------------------------------------
+    // A5-T7-03: anomaly conditions with their options where the Dashboard saves them
+    // (`metricMonitorOptions.anomalyDetection`).
+    // ------------------------------------------------------------------
+    // A queue that swings: 100 at this hour of the week, 80 from it as a rule.
+    let queue_of = |size: f64| {
+        json!({
+            "metricResult": [{
+                "alias": "a",
+                "data": [{ "timestamp": now.to_rfc3339(), "value": size }]
+            }],
+            "metricViewConfig": {
+                "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }]
+            },
+            "metricBaselines": [{
+                "query": 0,
+                "window": { "days": 28, "minSamples": 6.0 },
+                // A Monday, 12:00.
+                "hour": { "day": "2026-06-15", "hourOfWeek": 12 },
+                "normal": {
+                    "sampleCount": 480.0,
+                    "mean": 100.0,
+                    "stddev": 80.0,
+                    "isReliable": true,
+                    "leftFlatHistory": false
+                }
+            }]
+        })
+    };
+    let anomaly_of_queue = |size: f64, options: Value| {
+        let condition = json!({
+            "checkOn": "Metric Value",
+            "filterType": "Anomalously High",
+            "metricMonitorOptions": { "metricAlias": "a", "anomalyDetection": options }
+        });
+        let metrics = JudgedMonitor {
+            monitor_type: "Metrics",
+            now,
+        };
+        let condition = condition.as_object().cloned().unwrap_or_default();
+        judge_filter(metrics, &queue_of(size), &condition)
+    };
+    let of_four_weeks = |more: Value| {
+        let mut options = json!({ "windowDays": 28, "minSamples": 6 });
+        if let (Some(options), Some(more)) = (options.as_object_mut(), more.as_object()) {
+            options.extend(more.clone());
+        }
+        options
+    };
+    let found = anomaly_of_queue(400.0, of_four_weeks(json!({})))?;
+    assert_eq!(
+        found.as_deref(),
+        Some(
+            "Metric value 400 is 3.75σ above the same-hour baseline (mean 100, σ 80, 480 samples \
+             over 28 days, sensitivity Medium)."
+        )
+    );
+    assert_eq!(anomaly_of_queue(300.0, of_four_weeks(json!({})))?, None);
+    // How far from normal is up to the sensitivity.
+    let low = of_four_weeks(json!({ "sensitivity": "Low" }));
+    assert_eq!(anomaly_of_queue(400.0, low)?, None);
+    let high = of_four_weeks(json!({ "sensitivity": "High" }));
+    assert!(anomaly_of_queue(300.0, high)?.is_some());
+    // The method and a threshold of its own are options of counts. A value is judged by its mean.
+    let of_counts = of_four_weeks(json!({ "method": "Median & MAD", "sigmaCount": 1 }));
+    assert_eq!(anomaly_of_queue(300.0, of_counts.clone())?, None);
+    assert_eq!(anomaly_of_queue(400.0, of_counts)?, found);
+    // A condition that asks for another window learns until that one is read.
+    assert_eq!(anomaly_of_queue(1e9, json!({ "windowDays": 14 }))?, None);
+
+    // An interface is judged by its own history: 88 % is normal for an uplink, not for eth1.
+    let usual = |mean: f64, stddev: f64| HourBaseline {
+        sample_count: 240.0,
+        mean,
+        stddev,
+        is_reliable: true,
+        left_flat_history: false,
+    };
+    let history = RecordingSeriesReader {
+        interfaces: BTreeMap::from([
+            ("uplink".to_string(), usual(85.0, 4.0)),
+            ("eth1".to_string(), usual(15.0, 2.0)),
+        ]),
+        ..RecordingSeriesReader::default()
+    };
+    let device_context = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Network Device",
+            now,
+        },
+        series_reader: Some(&history),
+        ..ctx_not_in_effect
+    };
+    let device = |eth1: f64| {
+        json!({
+            "isOnline": true,
+            "snmpResponse": {
+                "isOnline": true,
+                "interfaces": [
+                    { "name": "uplink", "utilizationPercent": 88.0 },
+                    { "name": "eth1", "utilizationPercent": eth1 }
+                ]
+            }
+        })
+    };
+    let device_step = |scope: Value| {
+        let condition = json!({
+            "checkOn": "SNMP Interface Utilization (in %)",
+            "filterType": "Anomalously High",
+            "snmpMonitorOptions": scope,
+            "metricMonitorOptions": {
+                "anomalyDetection": { "windowDays": 28, "minSamples": 6, "method": "Median & MAD" }
+            }
+        });
+        let criteria = json!({
+            "id": "crit-ports",
+            "name": "Busy port",
+            "changeMonitorStatus": true,
+            "monitorStatusId": status_id.to_string(),
+            "filterCondition": "All",
+            "filters": [condition]
+        });
+        let criteria =
+            json!({ "value": { "monitorCriteriaInstanceArray": [{ "value": criteria }] } });
+        json!({ "id": "step-ports", "monitorCriteria": criteria })
+    };
+    // Any interface, each of them on its own, and one of them.
+    for scope in [
+        json!({}),
+        json!({ "interfaceName": "*" }),
+        json!({ "interfaceName": "eth1" }),
+    ] {
+        let step = device_step(scope.clone());
+        let step = step.as_object().ok_or("device step")?;
+        let (busy, _) = judge_step_async(&device_context, step, &device(88.0)).await?;
+        let met = busy.first_met.ok_or(format!("88 % on eth1 with {scope}"))?;
+        assert_eq!(met.criteria_id, "crit-ports");
+        assert!(
+            met.root_cause.contains(
+                "SNMP interface eth1 utilization 88.00% is 36.50σ above its same-hour baseline"
+            ) && !met.root_cause.contains("uplink"),
+            "{scope}: {}",
+            met.root_cause
+        );
+        let (usual, _) = judge_step_async(&device_context, step, &device(16.0)).await?;
+        assert!(usual.first_met.is_none(), "16 % on eth1 with {scope}");
+    }
+    let reads = std::mem::take(&mut *history.interface_reads.lock());
+    assert!(
+        !reads.is_empty() && reads.iter().all(|read| *read == (28, 6.0)),
+        "{reads:?}"
+    );
+
+    // ------------------------------------------------------------------
+    // A5-T7-04: Forecast default horizon 168h, canonical `metricMonitorOptions.forecast.horizonInHours`,
+    // and `Percentile` metric aggregation.
+    // ------------------------------------------------------------------
+    // Ramp +0.5/hour over 10 hours: value at `now` is 5.0; at +24h -> 17.0; at +168h -> 89.0!
+    let ramp_start = now - ChronoDuration::hours(10);
+    let ramp_pts: Vec<Value> = (0..=10)
+        .map(|h| {
+            json!({
+                "timestamp": (ramp_start + ChronoDuration::hours(h)).to_rfc3339(),
+                "value": (h as f64) * 0.5
+            })
+        })
+        .collect();
+    let ramp_resp = json!({
+        "metricResult": [{ "alias": "a", "data": ramp_pts }],
+        "metricViewConfig": { "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }] },
+        "startAndEndDate": {
+            "startValue": ramp_start.to_rfc3339(),
+            "endValue": now.to_rfc3339()
+        },
+        "dataPointIntervalMs": 3_600_000
+    });
+    let default_forecast_filter = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Forecast Above",
+        "value": 50,
+        "metricMonitorOptions": { "metricAlias": "a" }
+    });
+    let default_forecast_hit = judge_filter(
+        JudgedMonitor {
+            monitor_type: "Metrics",
+            now,
+        },
+        &ramp_resp,
+        default_forecast_filter
+            .as_object()
+            .ok_or("default forecast")?,
+    )?;
+    assert!(
+        default_forecast_hit
+            .as_deref()
+            .is_some_and(|m| m.contains("168.00 hour")),
+        "default forecast horizon must be 168h (7 days), got: {default_forecast_hit:?}"
+    );
+    let custom_horizon_filter = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Forecast Above",
+        "value": 50,
+        "metricMonitorOptions": {
+            "metricAlias": "a",
+            "forecast": { "horizonInHours": 24 }
+        }
+    });
+    assert!(
+        judge_filter(
+            JudgedMonitor {
+                monitor_type: "Metrics",
+                now
+            },
+            &ramp_resp,
+            custom_horizon_filter.as_object().ok_or("custom horizon")?
+        )?
+        .is_none(),
+        "metricMonitorOptions.forecast.horizonInHours=24 must project only 17.0 (< 50)"
+    );
+
+    // Percentile aggregation: 19 normal readings of 10.0 + 1 outlier spike of 1000.0.
+    // P50 = 10.0 (must NOT trigger > 500, unlike the old Any Value fallback!); P95 = 59.5.
+    let mut outlier_pts: Vec<Value> = (0..19)
+        .map(|i| {
+            json!({
+                "timestamp": (now - ChronoDuration::minutes(20 - i)).to_rfc3339(),
+                "value": 10.0
+            })
+        })
+        .collect();
+    outlier_pts.push(json!({ "timestamp": now.to_rfc3339(), "value": 1000.0 }));
+    let outlier_resp = json!({
+        "metricResult": [{ "alias": "a", "data": outlier_pts }],
+        "metricViewConfig": { "queryConfigs": [{ "metricAliasData": { "metricVariable": "a" } }] }
+    });
+    let p50_filter = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Greater Than",
+        "value": 500,
+        "metricMonitorOptions": { "metricAlias": "a" },
+        "evaluateOverTimeOptions": {
+            "evaluateOverTimeType": "Percentile",
+            "percentile": 50
+        }
+    });
+    assert!(
+        judge_filter(
+            JudgedMonitor {
+                monitor_type: "Metrics",
+                now
+            },
+            &outlier_resp,
+            p50_filter.as_object().ok_or("p50")?
+        )?
+        .is_none(),
+        "Percentile P50 must NOT fire on a single outlier spike"
+    );
+    // Exact linear interpolation check: P50 of [1, 2, 3, 4] is 2.5.
+    let interp_resp = json!({
+        "metricResult": [{ "alias": "a", "values": [1.0, 2.0, 3.0, 4.0] }]
+    });
+    let p50_gt_24 = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Greater Than",
+        "value": 2.4,
+        "evaluateOverTimeOptions": { "evaluateOverTimeType": "Percentile", "percentile": 50 }
+    });
+    let p50_gt_26 = json!({
+        "checkOn": "Metric Value",
+        "filterType": "Greater Than",
+        "value": 2.6,
+        "evaluateOverTimeOptions": { "evaluateOverTimeType": "Percentile", "percentile": 50 }
+    });
+    assert!(judge_filter(
+        JudgedMonitor {
+            monitor_type: "Metrics",
+            now
+        },
+        &interp_resp,
+        p50_gt_24.as_object().ok_or("p50_gt_24")?
+    )?
+    .is_some());
+    assert!(judge_filter(
+        JudgedMonitor {
+            monitor_type: "Metrics",
+            now
+        },
+        &interp_resp,
+        p50_gt_26.as_object().ok_or("p50_gt_26")?
+    )?
+    .is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn audit5_live_clickhouse_dns_previous_check_snmp_anomaly_and_probe_scoped_windows(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let Some(ch) = TestClickHouse::open().await? else {
+        return Ok(());
+    };
+    let ch_reader = ClickHouseMonitorSeriesReader::new(ch.client.clone());
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let dns_monitor_id = Uuid::new_v4();
+    let snmp_monitor_id = Uuid::new_v4();
+    let web_monitor_id = Uuid::new_v4();
+    let probe_a = Uuid::new_v4();
+    let probe_b = Uuid::new_v4();
+    let step_id = "step-live-a5";
+    let empty_steps = json!({ "value": { "monitorStepsInstanceArray": [] } });
+
+    // ------------------------------------------------------------------
+    // A5-T7-05 (Live ClickHouse): DNS Record Value Previous Check answer change detection
+    // ------------------------------------------------------------------
+    let prev_dns_resp = json!({
+        "isOnline": true,
+        "dnsResponse": {
+            "isOnline": true,
+            "records": [{ "type": "A", "value": "93.184.216.34" }]
+        }
+    });
+    let prev_pts_a = extract_monitor_metric_points(
+        "DNS",
+        project_id,
+        dns_monitor_id,
+        Some("DNS Live"),
+        Some(probe_a),
+        Some("Probe-A"),
+        Some(step_id),
+        &prev_dns_resp,
+        now - ChronoDuration::minutes(2),
+        7,
+    );
+    // Probe B saw a different previous answer — must NOT leak into Probe A's check.
+    let prev_dns_resp_b = json!({
+        "isOnline": true,
+        "dnsResponse": {
+            "isOnline": true,
+            "records": [{ "type": "A", "value": "198.51.100.77" }]
+        }
+    });
+    let prev_pts_b = extract_monitor_metric_points(
+        "DNS",
+        project_id,
+        dns_monitor_id,
+        Some("DNS Live"),
+        Some(probe_b),
+        Some("Probe-B"),
+        Some(step_id),
+        &prev_dns_resp_b,
+        now - ChronoDuration::minutes(1),
+        7,
+    );
+    ch_reader.write_monitor_metrics(&prev_pts_a).await?;
+    ch_reader.write_monitor_metrics(&prev_pts_b).await?;
+
+    let dns_change_step = json!({
+        "id": step_id,
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-dns-changed",
+                        "name": "DNS Answer Changed",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "degraded",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "DNS Record Value",
+                            "filterType": "Not Equal To",
+                            "evaluateOverTime": true,
+                            "evaluateOverTimeOptions": {
+                                "timeValueInMinutes": 10,
+                                "evaluateOverTimeType": "Previous Check"
+                            }
+                        }]
+                    }
+                }]
+            }
+        }
+    });
+    let dns_step_map = dns_change_step.as_object().ok_or("dns step")?;
+    let dns_ctx_a = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "DNS",
+            now,
+        },
+        project_id,
+        monitor_id: dns_monitor_id,
+        probe_id: Some(probe_a),
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &empty_steps,
+        keep_response_content: false,
+        series_reader: Some(&ch_reader),
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+
+    // 1. Same answer on Probe A (even though Probe B saw 198.51.100.77) -> must NOT fire!
+    let (v_same, _) = judge_step_async(&dns_ctx_a, dns_step_map, &prev_dns_resp).await?;
+    assert!(
+        v_same.first_met.is_none(),
+        "unchanged DNS answer on Probe A must not fire (Probe B row must not leak)"
+    );
+
+    // 2. Changed answer on Probe A -> MUST fire naming both old and new answers!
+    let changed_dns_resp = json!({
+        "isOnline": true,
+        "dnsResponse": {
+            "isOnline": true,
+            "records": [{ "type": "A", "value": "203.0.113.42" }]
+        }
+    });
+    let (v_changed, _) = judge_step_async(&dns_ctx_a, dns_step_map, &changed_dns_resp).await?;
+    let met_dns = v_changed
+        .first_met
+        .ok_or("expected DNS Record Value Previous Check to fire on answer change")?;
+    assert_eq!(met_dns.criteria_id, "crit-dns-changed");
+    assert!(
+        met_dns.root_cause.contains("93.184.216.34") && met_dns.root_cause.contains("203.0.113.42"),
+        "root cause should describe old and new DNS answers: {}",
+        met_dns.root_cause
+    );
+
+    // 3. Current DNS check got NO answer (offline / empty records) -> must NOT fire!
+    let empty_dns_resp = json!({
+        "isOnline": false,
+        "dnsResponse": { "isOnline": false, "records": [] }
+    });
+    let (v_no_ans, _) = judge_step_async(&dns_ctx_a, dns_step_map, &empty_dns_resp).await?;
+    assert!(
+        v_no_ans.first_met.is_none(),
+        "DNS check with no answer must skip Previous Check comparison"
+    );
+
+    // ------------------------------------------------------------------
+    // A5-T7-03 (Live ClickHouse): SNMP Interface Utilization Anomaly via ClickHouse history
+    // ------------------------------------------------------------------
+    // This hour a week and two weeks ago, a reading every five minutes. Of eth1 only the last week.
+    let this_hour = now
+        - ChronoDuration::minutes(i64::from(now.minute()))
+        - ChronoDuration::seconds(i64::from(now.second()));
+    let mut snmp_hist_pts = Vec::new();
+    for (interface, weeks_ago) in [("eth0", 1), ("eth0", 2), ("eth1", 1)] {
+        for reading in 0..12 {
+            let hist_t =
+                this_hour - ChronoDuration::weeks(weeks_ago) + ChronoDuration::minutes(5 * reading);
+            snmp_hist_pts.push(MonitorMetricPoint {
+                project_id,
+                primary_entity_id: snmp_monitor_id,
+                primary_entity_type: "Monitor",
+                name: metric_names::SNMP_INTERFACE_UTILIZATION.to_string(),
+                point_type: "Gauge",
+                time: hist_t,
+                value: 15.0 + (reading % 3) as f64,
+                attributes: BTreeMap::from([
+                    ("monitorStepId".to_string(), step_id.to_string()),
+                    ("interfaceName".to_string(), interface.to_string()),
+                ]),
+                monitor_step_id: Some(step_id.to_string()),
+                retention_days: 30,
+            });
+        }
+    }
+    ch_reader.write_monitor_metrics(&snmp_hist_pts).await?;
+
+    let snmp_step = json!({
+        "id": step_id,
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-snmp-anom",
+                        "name": "SNMP Util Anomaly",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "degraded",
+                        "filterCondition": "All",
+                        "filters": [{
+                            "checkOn": "SNMP Interface Utilization (in %)",
+                            "filterType": "Anomalously High",
+                            "snmpMonitorOptions": { "interfaceName": "*" },
+                            "metricMonitorOptions": {
+                                "anomalyDetection": {
+                                    "sensitivity": "Medium",
+                                    "windowDays": 14,
+                                    "minSamples": 5
+                                }
+                            }
+                        }]
+                    }
+                }]
+            }
+        }
+    });
+    let snmp_ctx = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Network Device",
+            now,
+        },
+        project_id,
+        monitor_id: snmp_monitor_id,
+        probe_id: None,
+        monitoring_interval: None,
+        monitor_steps: &empty_steps,
+        keep_response_content: false,
+        series_reader: Some(&ch_reader),
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let snmp_step = snmp_step.as_object().ok_or("snmp step")?;
+    for (interface, used, is_met, case) in [
+        (
+            "eth0",
+            92.0,
+            true,
+            "far from the 16 % of the two weeks before",
+        ),
+        ("eth0", 17.0, false, "as it was in the two weeks before"),
+        ("eth1", 92.0, false, "one week says too little of it"),
+        ("eth9", 92.0, false, "nothing is known of it"),
+    ] {
+        let walk = json!({
+            "isOnline": true,
+            "snmpResponse": {
+                "isOnline": true,
+                "interfaces": [{ "name": interface, "utilizationPercent": used }]
+            }
+        });
+        let (v_snmp, _) = judge_step_async(&snmp_ctx, snmp_step, &walk).await?;
+        assert_eq!(
+            v_snmp.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+            is_met.then_some("crit-snmp-anom"),
+            "{interface} at {used} %: {case}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // A5-T7-06 (Live ClickHouse): Multi-probe probeId scoping + match-history Count/Percentage/Previous Check
+    // ------------------------------------------------------------------
+    let mut rt_pts = Vec::new();
+    for m in 0..5 {
+        let t = now - ChronoDuration::minutes(4 - m);
+        // Probe A: all slow (800ms) -> 5 matches
+        rt_pts.push(MonitorMetricPoint {
+            project_id,
+            primary_entity_id: web_monitor_id,
+            primary_entity_type: "Monitor",
+            name: metric_names::RESPONSE_TIME.to_string(),
+            point_type: "Sum",
+            time: t,
+            value: 800.0,
+            attributes: BTreeMap::from([
+                ("monitorStepId".to_string(), step_id.to_string()),
+                ("probeId".to_string(), probe_a.to_string()),
+            ]),
+            monitor_step_id: Some(step_id.to_string()),
+            retention_days: 7,
+        });
+        // Probe B: all fast (50ms) -> 0 matches
+        rt_pts.push(MonitorMetricPoint {
+            project_id,
+            primary_entity_id: web_monitor_id,
+            primary_entity_type: "Monitor",
+            name: metric_names::RESPONSE_TIME.to_string(),
+            point_type: "Sum",
+            time: t,
+            value: 50.0,
+            attributes: BTreeMap::from([
+                ("monitorStepId".to_string(), step_id.to_string()),
+                ("probeId".to_string(), probe_b.to_string()),
+            ]),
+            monitor_step_id: Some(step_id.to_string()),
+            retention_days: 7,
+        });
+    }
+    ch_reader.write_monitor_metrics(&rt_pts).await?;
+
+    let body_filter = json!({
+        "checkOn": "Response Body",
+        "filterType": "Contains",
+        "value": "OUTAGE",
+        "evaluateOverTime": true,
+        "evaluateOverTimeOptions": {
+            "timeValueInMinutes": 5,
+            "evaluateOverTimeType": "Count",
+            "countFilterType": "Greater Than Or Equal To",
+            "countValue": 3
+        }
+    });
+    let mh_key = match_history_filter_key(step_id, body_filter.as_object().ok_or("body filter")?);
+    ch_reader
+        .record_match_history(
+            project_id,
+            web_monitor_id,
+            Some(probe_a),
+            Some(step_id),
+            &[
+                (mh_key.clone(), true, now - ChronoDuration::minutes(4)),
+                (mh_key.clone(), true, now - ChronoDuration::minutes(2)),
+            ],
+        )
+        .await?;
+    let web_step = json!({
+        "id": step_id,
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "crit-web-count",
+                        "name": "Repeated Outage Body & Latency",
+                        "changeMonitorStatus": true,
+                        "monitorStatusId": "offline",
+                        "filterCondition": "All",
+                        "filters": [
+                            body_filter,
+                            {
+                                "checkOn": "Response Time (in ms)",
+                                "filterType": "Greater Than",
+                                "value": 500,
+                                "evaluateOverTime": true,
+                                "evaluateOverTimeOptions": {
+                                    "timeValueInMinutes": 5,
+                                    "evaluateOverTimeType": "Percentage",
+                                    "countFilterType": "Greater Than Or Equal To",
+                                    "countValue": 80
+                                }
+                            }
+                        ]
+                    }
+                }]
+            }
+        }
+    });
+    let web_step_map = web_step.as_object().ok_or("web step")?;
+    let outage_resp = json!({
+        "isOnline": true,
+        "responseCode": 200,
+        "responseTimeInMs": 800.0,
+        "responseBody": "service OUTAGE"
+    });
+    let web_ctx_a = AsyncJudgeContext {
+        monitor: JudgedMonitor {
+            monitor_type: "Website",
+            now,
+        },
+        project_id,
+        monitor_id: web_monitor_id,
+        probe_id: Some(probe_a),
+        monitoring_interval: Some("* * * * *"),
+        monitor_steps: &empty_steps,
+        keep_response_content: true,
+        series_reader: Some(&ch_reader),
+        criteria_in_effect: None,
+        receiving_coverage: None,
+    };
+    let (v_web_a, _) = judge_step_async(&web_ctx_a, web_step_map, &outage_resp).await?;
+    assert_eq!(
+        v_web_a.first_met.as_ref().map(|m| m.criteria_id.as_str()),
+        Some("crit-web-count"),
+        "Probe A (3/3 body matches + 100% slow over 5m) must fire"
+    );
+
+    let web_ctx_b = AsyncJudgeContext {
+        probe_id: Some(probe_b),
+        ..web_ctx_a
+    };
+    let (v_web_b, _) = judge_step_async(&web_ctx_b, web_step_map, &outage_resp).await?;
+    assert!(
+        v_web_b.first_met.is_none(),
+        "Probe B (1 body match, 0% slow) must NOT fire from Probe A's rows"
+    );
     Ok(())
 }

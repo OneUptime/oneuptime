@@ -1,19 +1,16 @@
 //! Infrastructure & telemetry monitor resource scoping, lookback/bucket resolution,
-//! distribution-aware ClickHouse metric SQL, absence-series injection, anomaly
-//! baseline queries, and security watchlist SQL compilation (`#14431`).
+//! distribution-aware ClickHouse metric SQL, absence-series injection, and security
+//! watchlist SQL compilation (`#14431`).
 
 use crate::criteria::stored_id;
 use crate::criteria_types::monitor_type;
-use crate::grouping::compute_series_fingerprint;
-use crate::metric_eval::{
-    build_baseline_from_samples, convert_metric_unit, iso_hour_of_week, to_stored_hour_of_week,
-    LearnedBaseline,
-};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
-use ou_db_ch::ClickHouseClient;
+use crate::metric_eval::convert_metric_unit;
+use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
+use chrono::{DateTime, Utc};
+use ou_db_ch::{AggregationInterval, ClickHouseClient};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
@@ -27,15 +24,14 @@ pub const DEFAULT_LLM_LOOKBACK_SECONDS: i64 = 900;
 pub const DEFAULT_METRICS_LOOKBACK_SECONDS: i64 = 300;
 pub const MAX_LLM_LOOKBACK_SECONDS: i64 = 7 * 86_400;
 
-/// Maximum rows fetched per aggregated metric query.
+/// Maximum rows fetched per aggregated metric query, the newest ones.
 pub const MAX_METRIC_QUERY_ROWS: usize = 100_000;
+/// Whether a metric row holds a value: a marker that its series went stale holds none.
+pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))";
+/// Until when the rows of a data point are kept.
+const KEPT_UNTIL_SQL: &str = "toUnixTimestamp(max(retentionDate)) AS keptUntil";
 /// Maximum finished pod UIDs excluded for Kubernetes request metrics.
 const MAX_FINISHED_POD_UIDS: usize = 5_000;
-/// Maximum absent hosts / fleet entities / IoT devices injected per check.
-const MAX_ABSENT_SERIES: usize = 500;
-/// Maximum baseline lookback window in days.
-const MAX_ANOMALY_WINDOW_DAYS: i64 = 90;
-
 /// Effective ClickHouse WHERE clauses and metadata resolved for a metric-backed monitor step.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedInfraScope {
@@ -49,14 +45,17 @@ pub struct ResolvedInfraScope {
     pub is_openstack: bool,
     /// Optional Storage Array system type (`pure-flasharray`, `powermax`, etc.).
     pub storage_system: Option<String>,
-    /// Fleet-level group-by key if monitor is unscoped (for absence series injection).
+    /// What the monitor watches all of, when it names no single one.
     pub absence_kind: Option<AbsenceKind>,
 }
 
-/// Which absence series generator applies to this monitor when unscoped or fleet-scoped.
+/// A kind of resource that a monitor can watch all of: one that goes silent among them is told
+/// from what is missing (`crate::silent_series`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbsenceKind {
     Host,
+    /// A database whose collector sends its metrics.
+    Database,
     KubernetesCluster,
     DockerHost,
     PodmanHost,
@@ -67,7 +66,9 @@ pub enum AbsenceKind {
     XcpNgPool,
     CephCluster,
     StorageArray,
-    IoTDevice { fleet_identifier: String },
+    IoTDevice {
+        fleet_identifier: String,
+    },
 }
 
 /// ClickHouse quote helper (`ou_db_ch::quote_clickhouse_string`).
@@ -323,68 +324,101 @@ pub fn default_metric_lookback_seconds(mtype: &str) -> i64 {
     }
 }
 
-/// Computes ClickHouse aggregation bucket width in seconds (`AggregationIntervalUtil`).
+const MINUTE_SECS: i64 = 60;
+const HOUR_SECS: i64 = 60 * MINUTE_SECS;
+const DAY_SECS: i64 = 24 * HOUR_SECS;
+const WEEK_SECS: i64 = 7 * DAY_SECS;
+/// What a month and a year are taken to last where their steps are not looked at one by one.
+const MONTH_SECS: i64 = 30 * DAY_SECS;
+const YEAR_SECS: i64 = 365 * DAY_SECS;
+
+/// The width in seconds of the steps a window of time is read in: as wide as those of its chart
+/// (`AggregationInterval::for_window`). A sum or a count is that of one step, so a threshold
+/// means what it did when it was set only while the steps are those it was read from.
 pub fn aggregation_bucket_seconds(lookback_secs: i64) -> i64 {
-    if lookback_secs <= 3 * 3_600 {
-        60
-    } else if lookback_secs <= 24 * 3_600 {
-        300
-    } else if lookback_secs <= 7 * 86_400 {
-        3_600
-    } else {
-        86_400
+    let end = DateTime::from_timestamp(lookback_secs, 0).unwrap_or(DateTime::<Utc>::MAX_UTC);
+    match AggregationInterval::for_window(DateTime::<Utc>::UNIX_EPOCH, end, None) {
+        AggregationInterval::Minute | AggregationInterval::Total => MINUTE_SECS,
+        AggregationInterval::FiveMinutes => 5 * MINUTE_SECS,
+        AggregationInterval::FifteenMinutes => 15 * MINUTE_SECS,
+        AggregationInterval::ThirtyMinutes => 30 * MINUTE_SECS,
+        AggregationInterval::Hour => HOUR_SECS,
+        AggregationInterval::Day => DAY_SECS,
+        AggregationInterval::Week => WEEK_SECS,
+        AggregationInterval::Month => MONTH_SECS,
+        AggregationInterval::Year => YEAR_SECS,
     }
 }
 
-/// Extracts group-by attribute keys from `metricQueryData`, checking `groupByAttributeKeys`
-/// first (what Dashboard & all built-in templates save), then unioning `groupBy` / `groupByAttribute`.
-pub fn extract_group_by_keys(obj: Option<&Map<String, Value>>) -> Vec<String> {
-    let Some(obj) = obj else {
+/// The longest that a step of this width lasts, in milliseconds: some months have 31 days, and
+/// some years 366.
+pub(crate) fn longest_bucket_ms(bucket_secs: i64) -> i64 {
+    match bucket_secs {
+        MONTH_SECS | YEAR_SECS => (bucket_secs + DAY_SECS) * 1_000,
+        _ => bucket_secs * 1_000,
+    }
+}
+
+/// The time a row is counted at, in milliseconds: the start of its step, or `read_at` for all
+/// rows of a window that is read as one value. A week starts on Monday, a month and a year on
+/// their first day.
+fn bucket_ms_sql(bucket_secs: Option<i64>, read_at: DateTime<Utc>) -> String {
+    let step = match bucket_secs {
+        None => return read_at.timestamp_millis().to_string(),
+        Some(WEEK_SECS) => "1 WEEK".to_string(),
+        Some(MONTH_SECS) => "1 MONTH".to_string(),
+        Some(YEAR_SECS) => "1 YEAR".to_string(),
+        Some(secs) => format!("{secs} SECOND"),
+    };
+    format!(
+        "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {step}, 'UTC'), 3, 'UTC'))"
+    )
+}
+
+/// The attributes a metric query is grouped by, each one once: those of `groupByAttributeKeys`,
+/// as every monitor is saved, and those of the older `groupBy` and `groupByAttribute`.
+///
+/// `groupBy` can also hold `name` and `time`, which are columns there. As an attribute `name` is a
+/// systemd unit, a container or a volume like any other.
+pub fn extract_group_by_keys(query: Option<&Map<String, Value>>) -> Vec<String> {
+    let Some(query) = query else {
         return Vec::new();
     };
-    let mut keys: Vec<String> = Vec::new();
-    let mut push_unique = |raw: &str| {
-        let trimmed = raw.trim();
-        let clean = trimmed.strip_prefix("attributes.").unwrap_or(trimmed);
-        if !clean.is_empty()
-            && clean != "time"
-            && clean != "name"
-            && !keys.iter().any(|k| k == clean)
-        {
-            keys.push(clean.to_string());
-        }
+    let of = |key: &str| query.get(key);
+    let texts = |list: Option<&Value>| -> Vec<String> {
+        let items = list.and_then(Value::as_array).into_iter().flatten();
+        items
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
     };
+    let mut keys = texts(of("groupByAttributeKeys"));
+    let mut of_columns = texts(of("groupBy"));
+    let chosen = of("groupBy")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten();
+    of_columns.extend(
+        chosen
+            .filter(|(_, is_chosen)| **is_chosen == Value::Bool(true))
+            .map(|(column, _)| column.clone()),
+    );
+    of_columns.retain(|key| !matches!(attribute_name(key), "time" | "name"));
+    keys.append(&mut of_columns);
+    keys.extend(non_empty_str(of("groupByAttribute")).map(str::to_string));
 
-    if let Some(Value::Array(arr)) = obj.get("groupByAttributeKeys") {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                push_unique(s);
-            }
-        }
-    }
-    if let Some(gb) = obj.get("groupBy") {
-        match gb {
-            Value::Object(map) => {
-                for (k, v) in map {
-                    if v == &Value::Bool(true) {
-                        push_unique(k);
-                    }
-                }
-            }
-            Value::Array(arr) => {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(attr) = non_empty_str(obj.get("groupByAttribute")) {
-        push_unique(attr);
-    }
-    keys
+    let mut seen = HashSet::new();
+    keys.iter()
+        .map(|key| attribute_name(key))
+        .filter(|key| !key.is_empty() && seen.insert(*key))
+        .map(str::to_string)
+        .collect()
+}
+
+/// An attribute without the prefix that says it is one.
+fn attribute_name(key: &str) -> &str {
+    let key = key.trim();
+    key.strip_prefix("attributes.").unwrap_or(key)
 }
 
 /// Resolves live resource identifier from PG `"resourceId"` when set on a monitor step
@@ -479,9 +513,7 @@ pub async fn resolve_infra_scope(
         monitor_type::METRICS => {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
-                scope
-                    .sql_clauses
-                    .push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                scope.sql_clauses.push(of_services(&service_ids));
             }
         }
         monitor_type::HOST
@@ -996,17 +1028,19 @@ pub async fn fetch_kubernetes_finished_pod_uids(
         .collect()
 }
 
-/// Loads native metric units from PostgreSQL `"MetricType"` for `metric_names`.
-pub async fn load_native_units_for_metrics(
+/// What the project's catalogue (`MetricType`) says of the metrics a step reads: the unit of each
+/// and what its points count. Empty when it cannot be read: values are then compared as they are,
+/// and nothing is taken for 0.
+pub(crate) async fn load_metric_catalog(
     pool: &PgPool,
     project_id: Uuid,
     metric_names: &[String],
-) -> HashMap<String, String> {
+) -> MetricCatalog {
     if metric_names.is_empty() {
-        return HashMap::new();
+        return MetricCatalog::default();
     }
     let rows = sqlx::query(
-        r#"SELECT "name", "unit" FROM "MetricType"
+        r#"SELECT "name", "unit", "isMonotonic", "aggregationTemporality" FROM "MetricType"
            WHERE "projectId" = $1
              AND "name" = ANY($2::text[])
              AND "deletedAt" IS NULL"#,
@@ -1014,21 +1048,23 @@ pub async fn load_native_units_for_metrics(
     .bind(project_id)
     .bind(metric_names)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut out = HashMap::new();
-    for row in rows {
-        let name: Option<String> = row.try_get("name").ok();
-        let unit: Option<String> = row.try_get("unit").ok().flatten();
-        if let (Some(n), Some(u)) = (name, unit) {
-            let trimmed = u.trim();
-            if !trimmed.is_empty() {
-                out.insert(n, trimmed.to_string());
-            }
-        }
-    }
-    out
+    .await;
+    let rows = rows.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "Could not read the units of a monitor's metrics.");
+        Vec::new()
+    });
+    rows.iter()
+        .filter_map(|row| {
+            let unit: Option<String> = row.try_get("unit").ok()?;
+            let unit = unit.map(|unit| unit.trim().to_string());
+            let entry = MetricCatalogEntry {
+                unit: unit.filter(|unit| !unit.is_empty()),
+                is_monotonic: row.try_get("isMonotonic").ok()?,
+                aggregation_temporality: row.try_get("aggregationTemporality").ok()?,
+            };
+            Some((row.try_get("name").ok()?, entry))
+        })
+        .collect()
 }
 
 /// Builds the distribution-aware ClickHouse SQL query for `MetricItemV3` (`#14431` Finding 2),
@@ -1044,6 +1080,22 @@ pub fn build_distribution_metric_sql(
     bucket_secs: Option<i64>,
     now: DateTime<Utc>,
 ) -> String {
+    let data_points =
+        distribution_metric_select(where_clauses, agg_type, group_by, bucket_secs, now, false);
+    format!("{data_points} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}")
+}
+
+/// The data points [`build_distribution_metric_sql`] reads, all of them and in no order: each as
+/// `aggVal` at `bucketMs`, with the attributes it is grouped by as `g_0`, `g_1` and so on. With
+/// `reads_kept_until` each also says until when its rows are kept, as `keptUntil`.
+pub(crate) fn distribution_metric_select(
+    where_clauses: &[String],
+    agg_type: Option<&str>,
+    group_by: &[String],
+    bucket_secs: Option<i64>,
+    now: DateTime<Utc>,
+    reads_kept_until: bool,
+) -> String {
     let agg_norm = agg_type
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "avg".to_string());
@@ -1058,15 +1110,10 @@ pub fn build_distribution_metric_sql(
     };
 
     let mut all_where = where_clauses.to_vec();
-    all_where.push("(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))".to_string());
+    all_where.push(METRIC_ROW_HAS_VALUE_SQL.to_string());
     let where_sql = all_where.join(" AND ");
 
-    let bucket_expr = match bucket_secs {
-        Some(secs) => format!(
-            "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {secs} second), 3, 'UTC'))"
-        ),
-        None => format!("{}", now.timestamp_millis()),
-    };
+    let bucket_expr = bucket_ms_sql(bucket_secs, now);
 
     if let Some(level) = percentile_level {
         let fanout = format!(
@@ -1108,10 +1155,14 @@ pub fn build_distribution_metric_sql(
             outer_select.push(alias.clone());
             group_cols.push(alias);
         }
+        if reads_kept_until {
+            inner_cols.push("retentionDate".to_string());
+            outer_select.push(KEPT_UNTIL_SQL.to_string());
+        }
         return format!(
             "SELECT {} FROM (SELECT {}, arrayJoin({fanout}) AS __pcl_pair FROM MetricItemV3 WHERE {where_sql}) \
              WHERE __pcl_pair.2 > 0 \
-             GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+             GROUP BY {}",
             outer_select.join(", "),
             inner_cols.join(", "),
             group_cols.join(", "),
@@ -1141,8 +1192,11 @@ pub fn build_distribution_metric_sql(
         select_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
         group_cols.push(alias);
     }
+    if reads_kept_until {
+        select_cols.push(KEPT_UNTIL_SQL.to_string());
+    }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {where_sql} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+        "SELECT {} FROM MetricItemV3 WHERE {where_sql} GROUP BY {}",
         select_cols.join(", "),
         group_cols.join(", "),
     )
@@ -1174,12 +1228,7 @@ pub fn build_scalar_metric_sql(
     };
     let mut all_where = where_clauses.to_vec();
     all_where.push("value IS NOT NULL".to_string());
-    let bucket_expr = match bucket_secs {
-        Some(secs) => format!(
-            "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {secs} second), 3, 'UTC'))"
-        ),
-        None => format!("{}", now.timestamp_millis()),
-    };
+    let bucket_expr = bucket_ms_sql(bucket_secs, now);
     let mut select_cols = vec![
         format!("{bucket_expr} AS bucketMs"),
         format!("{agg_expr} AS aggVal"),
@@ -1191,11 +1240,24 @@ pub fn build_scalar_metric_sql(
         group_cols.push(alias);
     }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+        "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}",
         select_cols.join(", "),
         all_where.join(" AND "),
         group_cols.join(", "),
     )
+}
+
+const OF_SERVICES: &str = "primaryEntityId IN (";
+
+/// The clause of a read of the rows of these services.
+pub(crate) fn of_services(service_ids: &[String]) -> String {
+    format!("{OF_SERVICES}{})", ch_in_list(service_ids))
+}
+
+/// Whether a clause is one of [`of_services`]: the hourly and minutely rollups know whose rows
+/// they count, and nothing else of them.
+pub(crate) fn names_services(clause: &str) -> bool {
+    clause.starts_with(OF_SERVICES)
 }
 
 /// Converts a series' values from `native_unit` to `legend_unit` when both are known
@@ -1209,434 +1271,6 @@ pub fn convert_value_for_legend(
         (Some(from), Some(to)) => convert_metric_unit(value, Some(from), Some(to)),
         _ => value,
     }
-}
-
-/// Injects absent series (empty `aggregatedResults`) into `series_breakdown` for
-/// expected resources in PG that emitted no metrics during the window
-/// (`HostAbsenceSeries.ts`, `IoTDeviceAbsenceSeries.ts`, fleet-level absence).
-pub async fn load_absent_series_labels(
-    pool: &PgPool,
-    project_id: Uuid,
-    absence_kind: &AbsenceKind,
-    group_by: &[String],
-    now: DateTime<Utc>,
-) -> Vec<(String, Map<String, Value>)> {
-    if group_by.len() != 1 {
-        return Vec::new();
-    }
-    let key = group_by[0].as_str();
-    let seen_cutoff = now - ChronoDuration::hours(24);
-
-    let (expected_values, target_key): (Vec<String>, &str) = match absence_kind {
-        AbsenceKind::Host
-            if matches!(
-                key,
-                "resource.host.name" | "host.name" | "oneuptime.host.name"
-            ) =>
-        {
-            let vals: Vec<String> = sqlx::query_scalar(
-                r#"SELECT "hostIdentifier" FROM "Host"
-                   WHERE "projectId" = $1
-                     AND "deletedAt" IS NULL
-                     AND COALESCE("isArchived", false) = false
-                     AND "lastSeenAt" >= $2
-                     AND "hostIdentifier" IS NOT NULL
-                   ORDER BY "hostIdentifier" ASC
-                   LIMIT $3"#,
-            )
-            .bind(project_id)
-            .bind(seen_cutoff)
-            .bind(MAX_ABSENT_SERIES as i64)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            (vals, key)
-        }
-        AbsenceKind::IoTDevice { fleet_identifier }
-            if matches!(key, "device.id" | "resource.device.id") =>
-        {
-            // IoTDeviceAbsenceSeries: active non-deleted credentials for the fleet, NO 24h aging!
-            let vals: Vec<String> = sqlx::query_scalar(
-                r#"SELECT c."externalId"
-                   FROM "IoTDeviceCredential" c
-                   INNER JOIN "IoTFleet" f ON f."_id" = c."iotFleetId"
-                   WHERE c."projectId" = $1
-                     AND c."deletedAt" IS NULL
-                     AND COALESCE(c."isEnabled", true) = true
-                     AND f."deletedAt" IS NULL
-                     AND LOWER(f."name") = LOWER($2)
-                     AND c."externalId" IS NOT NULL
-                   ORDER BY c."externalId" ASC
-                   LIMIT $3"#,
-            )
-            .bind(project_id)
-            .bind(fleet_identifier)
-            .bind(MAX_ABSENT_SERIES as i64)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-            (vals, key)
-        }
-        AbsenceKind::KubernetesCluster if key == "resource.k8s.cluster.name" => (
-            query_fleet_ids(pool, project_id, "KubernetesCluster", "clusterIdentifier").await,
-            key,
-        ),
-        AbsenceKind::DockerHost
-            if matches!(
-                key,
-                "oneuptime.docker.host.name"
-                    | "resource.oneuptime.docker.host.name"
-                    | "resource.host.name"
-                    | "host.name"
-            ) =>
-        {
-            (
-                query_fleet_ids(pool, project_id, "DockerHost", "hostIdentifier").await,
-                key,
-            )
-        }
-        AbsenceKind::PodmanHost
-            if matches!(
-                key,
-                "oneuptime.podman.host.name"
-                    | "resource.oneuptime.podman.host.name"
-                    | "resource.host.name"
-                    | "host.name"
-            ) =>
-        {
-            (
-                query_fleet_ids(pool, project_id, "PodmanHost", "hostIdentifier").await,
-                key,
-            )
-        }
-        AbsenceKind::DockerSwarmCluster if key == "resource.docker.swarm.cluster.name" => (
-            query_fleet_ids(pool, project_id, "DockerSwarmCluster", "name").await,
-            key,
-        ),
-        AbsenceKind::ProxmoxCluster if key == "resource.proxmox.cluster.name" => (
-            query_fleet_ids(pool, project_id, "ProxmoxCluster", "name").await,
-            key,
-        ),
-        AbsenceKind::OpenStackCloud if key == "resource.openstack.cloud.name" => (
-            query_fleet_ids(pool, project_id, "OpenStackCloud", "name").await,
-            key,
-        ),
-        AbsenceKind::VmwareVCenter if key == "resource.vmware.vcenter.name" => (
-            query_fleet_ids(pool, project_id, "VMwareVCenter", "name").await,
-            key,
-        ),
-        AbsenceKind::XcpNgPool if key == "resource.xcp_ng.pool.id" => (
-            query_fleet_ids(pool, project_id, "XcpNgPool", "poolIdentifier").await,
-            key,
-        ),
-        AbsenceKind::CephCluster if key == "resource.ceph.cluster.name" => (
-            query_fleet_ids(pool, project_id, "CephCluster", "name").await,
-            key,
-        ),
-        AbsenceKind::StorageArray if key == "resource.storage.array.name" => (
-            query_fleet_ids(pool, project_id, "StorageArray", "name").await,
-            key,
-        ),
-        _ => return Vec::new(),
-    };
-
-    let mut out = Vec::new();
-    for val in expected_values {
-        let trimmed = val.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut labels = Map::new();
-        labels.insert(target_key.to_string(), Value::String(trimmed.to_string()));
-        let fp = compute_series_fingerprint(&labels);
-        out.push((fp, labels));
-    }
-    out
-}
-
-async fn query_fleet_ids(
-    pool: &PgPool,
-    project_id: Uuid,
-    table: &'static str,
-    col: &'static str,
-) -> Vec<String> {
-    let sql = format!(
-        r#"SELECT "{col}" FROM "{table}"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND COALESCE("isArchived", false) = false
-             AND "{col}" IS NOT NULL
-           ORDER BY "{col}" ASC
-           LIMIT $2"#
-    );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(MAX_ABSENT_SERIES as i64)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-}
-
-/// Checks if any enabled criteria on `step` uses an anomaly filter (`Anomalously High`,
-/// `Anomalously Low`, `Anomalous`) and returns the max configured `windowDays` (default 14).
-pub fn step_anomaly_window_days(step: &Map<String, Value>) -> Option<i64> {
-    let instances = step
-        .get("monitorCriteria")
-        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
-        .and_then(Value::as_array)?;
-    let mut max_days: Option<i64> = None;
-    for inst in instances {
-        let Some(c) = inst.get("value").and_then(Value::as_object) else {
-            continue;
-        };
-        if c.get("isEnabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        for key in ["filters", "recoveryFilters"] {
-            if let Some(arr) = c.get(key).and_then(Value::as_array) {
-                for f in arr {
-                    let ft = f.get("filterType").and_then(Value::as_str).unwrap_or("");
-                    if matches!(ft, "Anomalously High" | "Anomalously Low" | "Anomalous") {
-                        let days = f
-                            .pointer("/anomalyOptions/windowDays")
-                            .or_else(|| {
-                                f.pointer("/metricMonitorOptions/anomalyOptions/windowDays")
-                            })
-                            .and_then(Value::as_i64)
-                            .unwrap_or(14)
-                            .clamp(1, MAX_ANOMALY_WINDOW_DAYS);
-                        max_days = Some(max_days.map_or(days, |prev| prev.max(days)));
-                    }
-                }
-            }
-        }
-    }
-    max_days
-}
-
-/// Queries earlier-days baseline samples from ClickHouse `MetricItemV3` (with `MetricBaselineHourly`
-/// MV support using `to_stored_hour_of_week`) for a metric query, computing [`LearnedBaseline`].
-/// Always strictly excludes the judged day (`time < start_of_judged_day`) to prevent self-contamination.
-pub async fn fetch_metric_anomaly_baseline(
-    clickhouse: &ClickHouseClient,
-    project_id: Uuid,
-    metric_name: &str,
-    where_clauses: &[String],
-    window_days: i64,
-    now: DateTime<Utc>,
-) -> Option<LearnedBaseline> {
-    let judged_day_start = now.date_naive().and_hms_opt(0, 0, 0)?.and_utc();
-    let history_start =
-        judged_day_start - ChronoDuration::days(window_days.clamp(1, MAX_ANOMALY_WINDOW_DAYS));
-    let iso_hour = iso_hour_of_week(now);
-    let stored_hour = to_stored_hour_of_week(iso_hour);
-
-    // 1. Try raw earlier-days same-hour-of-week readings matching the exact monitor scope/filters!
-    //    (Using `((toDayOfWeek(time) - 1) * 24 + toHour(time))` matches ISO Monday=1..Sunday=7 -> 0..167,
-    //     or equivalently same `toHour(time)` across earlier days when < 2 weeks of data exist.)
-    let mut clauses = where_clauses.to_vec();
-    clauses.retain(|c| {
-        !c.starts_with("time >=") && !c.starts_with("time <=") && !c.starts_with("time < ")
-    });
-    clauses.push(format!("time >= {}", ch_ts(history_start)));
-    clauses.push(format!("time < {}", ch_ts(judged_day_start)));
-    clauses.push("value IS NOT NULL".to_string());
-
-    let sql = format!(
-        "SELECT toFloat64(value) AS v, \
-                toDate(time) AS d, \
-                toUInt8((toDayOfWeek(time) - 1) * 24 + toHour(time)) AS isoHour \
-         FROM MetricItemV3 \
-         WHERE {} \
-         ORDER BY time ASC LIMIT 50000",
-        clauses.join(" AND ")
-    );
-    if let Ok(rows) = clickhouse.query_json_rows::<Value>(&sql).await {
-        let mut same_hour_vals = Vec::new();
-        let mut same_hour_weeks: HashSet<(i32, u32)> = HashSet::new();
-        let mut all_earlier_vals = Vec::new();
-        let mut all_earlier_weeks: HashSet<(i32, u32)> = HashSet::new();
-
-        for row in rows {
-            let Some(v) = row
-                .get("v")
-                .and_then(|x| x.as_f64().or_else(|| x.as_str()?.parse::<f64>().ok()))
-                .filter(|x| x.is_finite())
-            else {
-                continue;
-            };
-            let day_str = row.get("d").and_then(Value::as_str).unwrap_or("");
-            let wk = chrono::NaiveDate::parse_from_str(day_str, "%Y-%m-%d")
-                .ok()
-                .map(|d| {
-                    let iw = d.iso_week();
-                    (iw.year(), iw.week())
-                });
-            let row_hour = row
-                .get("isoHour")
-                .and_then(|x| x.as_u64().or_else(|| x.as_str()?.parse::<u64>().ok()))
-                .map(|h| h as u8);
-            all_earlier_vals.push(v);
-            if let Some(w) = wk {
-                all_earlier_weeks.insert(w);
-            }
-            if row_hour == Some(iso_hour) {
-                same_hour_vals.push(v);
-                if let Some(w) = wk {
-                    same_hour_weeks.insert(w);
-                }
-            }
-        }
-
-        if same_hour_vals.len() >= 5 {
-            return Some(build_baseline_from_samples(
-                &same_hour_vals,
-                same_hour_weeks.len() as u32,
-                5,
-            ));
-        }
-        if all_earlier_vals.len() >= 5 {
-            return Some(build_baseline_from_samples(
-                &all_earlier_vals,
-                all_earlier_weeks.len() as u32,
-                5,
-            ));
-        }
-    }
-
-    // 2. Fallback to MetricBaselineHourly MV using `to_stored_hour_of_week` (Monday=232..255).
-    let mv_sql = format!(
-        "SELECT countMerge(sampleCountState) AS cnt, \
-                avgMerge(meanState) AS meanVal, \
-                stddevPopMerge(stddevState) AS stdVal, \
-                quantileBFloat16Merge(0.5)(medianState) AS medVal, \
-                minMerge(minObsState) AS minVal, \
-                maxMerge(maxObsState) AS maxVal, \
-                uniqExact(toISOWeek(day)) AS weeks \
-         FROM MetricBaselineHourly \
-         WHERE projectId = {} \
-           AND name = {} \
-           AND hourOfWeek = {stored_hour} \
-           AND day >= toDate({}) \
-           AND day < toDate({})",
-        ch_quote(&project_id.to_string()),
-        ch_quote(metric_name),
-        ch_quote(&history_start.format("%Y-%m-%d").to_string()),
-        ch_quote(&judged_day_start.format("%Y-%m-%d").to_string()),
-    );
-    let rows = clickhouse.query_json_rows::<Value>(&mv_sql).await.ok()?;
-    let row = rows.first()?;
-    let cnt = row
-        .get("cnt")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse::<u64>().ok()))
-        .unwrap_or(0);
-    if cnt == 0 {
-        return None;
-    }
-    let f = |k: &str| {
-        row.get(k)
-            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()))
-            .filter(|x| x.is_finite())
-    };
-    let mean = f("meanVal")?;
-    let stddev = f("stdVal").unwrap_or(0.0).max(0.0);
-    let median = f("medVal").unwrap_or(mean);
-    let weeks = row
-        .get("weeks")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse::<u64>().ok()))
-        .unwrap_or(0) as usize;
-    Some(LearnedBaseline {
-        sample_count: cnt,
-        mean,
-        stddev,
-        median: Some(median),
-        mad: Some(stddev / 1.4826),
-        min: Some(f("minVal").unwrap_or(mean)),
-        max: Some(f("maxVal").unwrap_or(mean)),
-        earlier_weeks: weeks as u32,
-        is_learning: cnt < 5,
-        is_flat_history: stddev < 1e-12,
-        level_variance: stddev * stddev,
-    })
-}
-
-/// Queries earlier-days baseline counts (normalized to per-window rate) for Logs, Traces,
-/// or Exceptions anomaly criteria (`CountAnomaly.ts`).
-pub async fn fetch_count_anomaly_baseline(
-    clickhouse: &ClickHouseClient,
-    table: &str,
-    time_col: &str,
-    where_clauses: &[String],
-    lookback_secs: i64,
-    window_days: i64,
-    now: DateTime<Utc>,
-) -> Option<LearnedBaseline> {
-    let judged_day_start = now.date_naive().and_hms_opt(0, 0, 0)?.and_utc();
-    let history_start =
-        judged_day_start - ChronoDuration::days(window_days.clamp(1, MAX_ANOMALY_WINDOW_DAYS));
-    let bucket_secs = lookback_secs.max(60);
-
-    let mut clauses = where_clauses.to_vec();
-    clauses.retain(|c| {
-        !c.starts_with(&format!("{time_col} >="))
-            && !c.starts_with(&format!("{time_col} <="))
-            && !c.starts_with(&format!("{time_col} < "))
-    });
-    clauses.push(format!("{time_col} >= {}", ch_ts(history_start)));
-    clauses.push(format!("{time_col} < {}", ch_ts(judged_day_start)));
-
-    let sql = format!(
-        "SELECT toStartOfInterval({time_col}, INTERVAL {bucket_secs} second) AS b, \
-                toFloat64(count()) AS cnt \
-         FROM {table} \
-         WHERE {} \
-         GROUP BY b ORDER BY b ASC LIMIT 50000",
-        clauses.join(" AND ")
-    );
-    let rows = clickhouse.query_json_rows::<Value>(&sql).await.ok()?;
-    let mut vals: Vec<f64> = rows
-        .iter()
-        .filter_map(|r| {
-            r.get("cnt")
-                .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()))
-                .filter(|x| x.is_finite())
-        })
-        .collect();
-    if vals.is_empty() {
-        return None;
-    }
-    let n = vals.len() as f64;
-    let mean = vals.iter().sum::<f64>() / n;
-    let variance = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
-    let stddev = variance.sqrt();
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let median = if vals.len() % 2 == 1 {
-        vals[vals.len() / 2]
-    } else {
-        (vals[vals.len() / 2 - 1] + vals[vals.len() / 2]) / 2.0
-    };
-    let mut abs_devs: Vec<f64> = vals.iter().map(|v| (v - median).abs()).collect();
-    abs_devs.sort_by(|a, b| a.total_cmp(b));
-    let mad = if abs_devs.len() % 2 == 1 {
-        abs_devs[abs_devs.len() / 2]
-    } else {
-        (abs_devs[abs_devs.len() / 2 - 1] + abs_devs[abs_devs.len() / 2]) / 2.0
-    };
-    let min = vals.first().copied().unwrap_or(mean);
-    let max = vals.last().copied().unwrap_or(mean);
-    Some(LearnedBaseline {
-        sample_count: vals.len() as u64,
-        mean,
-        stddev,
-        median: Some(median),
-        mad: Some(mad),
-        min: Some(min),
-        max: Some(max),
-        earlier_weeks: 1,
-        is_learning: vals.len() < 5,
-        is_flat_history: stddev < 1e-12,
-        level_variance: variance,
-    })
 }
 
 /// Allowed `SecurityWatchlistField` column names on `SecurityEventItemV1`.
@@ -1832,14 +1466,4 @@ pub fn build_watchlist_match_expr(col: &str, is_array: bool, items: &[String]) -
     } else {
         format!("({inner})")
     }
-}
-
-/// Serializes `LearnedBaseline` into the JSON shape consumed by `judge_metric_filter`.
-pub fn metric_baseline_to_json(stats: &LearnedBaseline) -> Value {
-    serde_json::to_value(stats).unwrap_or(Value::Null)
-}
-
-/// Serializes `LearnedBaseline` into the JSON shape consumed by `judge_log/trace/exception_filter`.
-pub fn count_baseline_to_json(stats: &LearnedBaseline) -> Value {
-    serde_json::to_value(stats).unwrap_or(Value::Null)
 }
