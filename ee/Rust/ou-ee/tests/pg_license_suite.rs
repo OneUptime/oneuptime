@@ -34,6 +34,8 @@ use ou_ee::license::{
     LICENSE_TOKEN_ISSUER, MAX_INSTANCES_PER_LICENSE, MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
 };
 use ou_ee::pg_billing::BillingMailer;
+use ou_ee::pg_license::{ACTIVITY_PAGE_LINK_EMAIL, DELIVERY_SENT};
+use ou_security::CaptchaVerifier;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -484,6 +486,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         provider: client_provider.clone(),
         signing_key: None,
         rate_limiter: limiter.clone(),
+        captcha: CaptchaVerifier::new(false, None),
     });
     assert!(format!("{client_state:?}").contains("PgLicenseApiState"));
     let client_app = build_pg_license_client_router(client_state.clone(), ids.auth());
@@ -911,6 +914,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             provider: client_provider.clone(),
             signing_key: None,
             rate_limiter: limiter.clone(),
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -985,6 +989,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         provider: client_provider.clone(),
         signing_key: Some(kp.clone()),
         rate_limiter: limiter.clone(),
+        captcha: CaptchaVerifier::new(false, None),
     });
     let server_app = build_pg_license_server_router(server_state.clone(), ids.auth());
 
@@ -1272,6 +1277,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             provider: client_provider.clone(),
             signing_key: None,
             rate_limiter: limiter.clone(),
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -1718,6 +1724,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             provider: client_provider.clone(),
             signing_key: None,
             rate_limiter: limiter.clone(),
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -1753,6 +1760,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             provider: client_provider.clone(),
             signing_key: Some(kp.clone()),
             rate_limiter: limiter.clone(),
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -1832,6 +1840,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             provider: client_provider.clone(),
             signing_key: Some(kp),
             rate_limiter: tight_limiter,
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -1957,6 +1966,7 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             provider: client_provider.clone(),
             signing_key: None,
             rate_limiter: link_limiter,
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -2379,6 +2389,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
             provider: provider.clone(),
             signing_key: None,
             rate_limiter: limiter.clone(),
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -2436,6 +2447,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
             provider: closed_prov2,
             signing_key: None,
             rate_limiter: limiter,
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -2629,6 +2641,7 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
         provider: provider.clone(),
         signing_key: Some(kp.clone()),
         rate_limiter: limiter.clone(),
+        captcha: CaptchaVerifier::new(false, None),
     });
     let server_app = build_pg_license_server_router(server_state, ids.auth());
 
@@ -2726,7 +2739,30 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     assert_eq!(st, StatusCode::OK);
     assert_eq!(portal_off["environment"], json!("non-production"));
 
-    // Request-link with mailer OK, mailer FAIL, and no mailer.
+    // Request-link with mailer OK, mailer FAIL, and no mailer (waiting deterministically for each
+    // background email task so coverage sees every delivery branch without racing set_mailer).
+    async fn wait_for_page_link_activities(
+        pool: &PgPool,
+        license_id: Uuid,
+        expected: i64,
+    ) -> TestResult {
+        for _ in 0..100 {
+            let count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "EnterpriseLicenseActivity"
+                   WHERE "enterpriseLicenseId" = $1 AND "activityType" = $2"#,
+            )
+            .bind(license_id)
+            .bind(ACTIVITY_PAGE_LINK_EMAIL)
+            .fetch_one(pool)
+            .await?;
+            if count >= expected {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Err(format!("timed out waiting for {expected} page-link email activities").into())
+    }
+
     let (st, _) = send(
         &server_app,
         "POST",
@@ -2736,6 +2772,7 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    wait_for_page_link_activities(&pool, renew_lic, 1).await?;
 
     store.set_mailer(
         Some(Arc::new(TestLicenseMailer::failing_for("buyer@"))),
@@ -2750,6 +2787,7 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    wait_for_page_link_activities(&pool, renew_lic, 2).await?;
 
     store.set_mailer(None, "");
     let (st, _) = send(
@@ -2761,6 +2799,7 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    wait_for_page_link_activities(&pool, renew_lic, 3).await?;
     // Invalid email silently returns 200 without querying DB (no enumeration).
     let (st, _) = send(
         &server_app,
@@ -2977,6 +3016,7 @@ async fn a4_t5_01_online_tokens_omit_instance_id_and_cannot_activate_offline() -
             provider: provider.clone(),
             signing_key: Some(kp.clone()),
             rate_limiter: limiter.clone(),
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -2987,6 +3027,7 @@ async fn a4_t5_01_online_tokens_omit_instance_id_and_cannot_activate_offline() -
             provider: provider.clone(),
             signing_key: None,
             rate_limiter: limiter,
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -3085,6 +3126,7 @@ async fn a4_t5_08_portal_links_denied_when_all_contacts_removed() -> TestResult 
             provider,
             signing_key: Some(Arc::new(kp)),
             rate_limiter: limiter,
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -3157,6 +3199,7 @@ async fn a4_t5_09_active_instance_ids_return_row_id_and_validate_preserves_legac
             provider,
             signing_key: Some(Arc::new(kp)),
             rate_limiter: limiter,
+            captcha: CaptchaVerifier::new(false, None),
         }),
         ids.auth(),
     );
@@ -3248,5 +3291,193 @@ async fn a4_t5_09_active_instance_ids_return_row_id_and_validate_preserves_legac
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(active["activeInstanceIds"], json!([row_id.to_string()]));
+    Ok(())
+}
+
+#[derive(Debug)]
+struct GatedTestMailer {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    sent: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl BillingMailer for GatedTestMailer {
+    async fn send_template(
+        &self,
+        to_email: &str,
+        _subject: &str,
+        _template_name: &str,
+        _vars: Map<String, Value>,
+        _project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        self.started.notify_one();
+        self.release.notified().await;
+        self.sent.lock().push(to_email.to_string());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a4_t5_13_request_link_enforces_captcha_and_dispatches_async() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, _kid, ring) = make_keypair_and_ring()?;
+    let now = Utc::now();
+    let lic_id = insert_license(
+        &pool,
+        "captcha-async-key",
+        "CaptchaCo",
+        now + ChronoDuration::days(30),
+        Some(50),
+    )
+    .await?;
+
+    // Local mock hCaptcha siteverify endpoint.
+    let mock_captcha = Router::new().route(
+        "/siteverify",
+        post(|body: String| async move {
+            let ok = body.contains("response=valid-captcha-token")
+                && body.contains("secret=hcaptcha-test-secret");
+            (StatusCode::OK, Json(json!({ "success": ok })))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let captcha_addr = listener.local_addr()?;
+    let captcha_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_captcha).await;
+    });
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gated_mailer = Arc::new(GatedTestMailer {
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+        sent: Mutex::new(Vec::new()),
+    });
+
+    let store = Arc::new(PgLicenseStore::new(pool.clone()));
+    store.set_mailer(Some(gated_mailer.clone()), "https://oneuptime.test");
+    let provider = Arc::new(LicenseProvider::new(store.clone(), ring.clone()));
+    let limiter = Arc::new(LicenseServerRateLimiter::new(
+        Arc::new(LocalCacheBackend::new(64)),
+        60,
+    ));
+    let captcha = CaptchaVerifier::new(true, Some("hcaptcha-test-secret".to_string()))
+        .with_verify_url(format!("http://{captcha_addr}/siteverify"));
+    let ids = Identities::new();
+    let server_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: store.clone(),
+            provider: provider.clone(),
+            signing_key: Some(Arc::new(kp)),
+            rate_limiter: limiter.clone(),
+            captcha: captcha.clone(),
+        }),
+        ids.auth(),
+    );
+
+    // 1. Missing captchaToken -> 400 Bad Request, no email dispatched.
+    let (st, err_missing) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(err_missing["error"]
+        .as_str()
+        .is_some_and(|s| s.contains("Captcha token is missing")));
+
+    // 2. Invalid captchaToken -> 400 Bad Request, no email dispatched.
+    let (st, err_bad) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test", "captchaToken": "wrong-token" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(err_bad["error"]
+        .as_str()
+        .is_some_and(|s| s.contains("Captcha verification failed")));
+    assert!(gated_mailer.sent.lock().is_empty());
+
+    // 3. Valid captchaToken -> returns 200 OK IMMEDIATELY while mailer is blocked on `release`.
+    let (st, ok_body) = send(
+        &server_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "buyer@cloud.test", "captchaToken": "valid-captcha-token" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(ok_body["message"].is_string());
+    // Wait until the background task reaches the mailer, confirming it is still in-flight after HTTP 200.
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await?;
+    assert!(
+        gated_mailer.sent.lock().is_empty(),
+        "HTTP response returned before background email finished"
+    );
+
+    // Release the mailer and wait deterministically for the DB activity record.
+    release.notify_one();
+    let mut delivered = false;
+    for _ in 0..100 {
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "EnterpriseLicenseActivity"
+               WHERE "enterpriseLicenseId" = $1
+                 AND "activityType" = $2
+                 AND "deliveryStatus" = $3"#,
+        )
+        .bind(lic_id)
+        .bind(ACTIVITY_PAGE_LINK_EMAIL)
+        .bind(DELIVERY_SENT)
+        .fetch_one(&pool)
+        .await?;
+        if count >= 1 {
+            delivered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        delivered,
+        "background task should have recorded sent activity"
+    );
+    assert_eq!(gated_mailer.sent.lock().as_slice(), ["buyer@cloud.test"]);
+
+    // 4. Exercise background DB-error logging path cleanly via closed pool (100% coverage).
+    let closed_store = Arc::new(PgLicenseStore::new(closed_pool().await));
+    let closed_app = build_pg_license_server_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: true,
+            store: closed_store,
+            provider,
+            signing_key: None,
+            rate_limiter: limiter,
+            captcha,
+        }),
+        ids.auth(),
+    );
+    let (st, _) = send(
+        &closed_app,
+        "POST",
+        "/enterprise-license-page/request-link",
+        &[],
+        Some(json!({ "email": "err@cloud.test", "captchaToken": "valid-captcha-token" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    // Yield briefly so the background task hits the closed pool error branch cleanly.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    captcha_srv.abort();
     Ok(())
 }

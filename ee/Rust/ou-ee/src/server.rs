@@ -46,6 +46,7 @@ use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingH
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_frontend_host::spa::ProductBranding;
 use ou_notifications::slack::SlackClient;
+use ou_security::CaptchaVerifier;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use parking_lot::RwLock;
@@ -717,6 +718,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             provider: Arc::clone(license_provider),
             signing_key: license_signing_key,
             rate_limiter,
+            captcha: CaptchaVerifier::from_env(context.env),
         });
 
         let gov_state = Arc::new(PgGovernanceApiState {

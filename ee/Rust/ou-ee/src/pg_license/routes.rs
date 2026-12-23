@@ -28,6 +28,7 @@ use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use ou_http_kit::trusting_process_roots;
 use ou_runtime::app_metrics::access::{count_license_sync, LicenseSyncOutcome};
+use ou_security::CaptchaVerifier;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -46,6 +47,8 @@ pub struct PgLicenseApiState {
     pub signing_key: Option<Arc<Ed25519KeyPair>>,
     /// Rate limiter for anonymous license-server routes.
     pub rate_limiter: Arc<LicenseServerRateLimiter>,
+    /// CAPTCHA verifier for public portal routes (`CAPTCHA_ENABLED`, `CAPTCHA_SECRET_KEY`).
+    pub captcha: CaptchaVerifier,
 }
 
 impl fmt::Debug for PgLicenseApiState {
@@ -53,6 +56,7 @@ impl fmt::Debug for PgLicenseApiState {
         f.debug_struct("PgLicenseApiState")
             .field("is_billing_enabled", &self.is_billing_enabled)
             .field("has_signing_key", &self.signing_key.is_some())
+            .field("captcha", &self.captcha)
             .finish()
     }
 }
@@ -1289,8 +1293,12 @@ async fn pg_license_page_offline_token(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RequestLinkBody {
+    #[serde(default)]
     email: String,
+    #[serde(default)]
+    captcha_token: Option<String>,
 }
 
 async fn send_request_link_emails(
@@ -1371,6 +1379,17 @@ async fn pg_license_page_request_link(
     {
         return refusal;
     }
+    let client_ip = state.rate_limiter.resolve_client_ip(&headers, peer);
+    if let Err(err) = state
+        .captcha
+        .verify(body.captcha_token.as_deref(), client_ip.as_deref())
+        .await
+    {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "error": err.to_string() }),
+        );
+    }
     let email = body.email.trim().to_ascii_lowercase();
     if is_valid_email(&email) {
         if let Some(refusal) = state
@@ -1380,7 +1399,13 @@ async fn pg_license_page_request_link(
         {
             return refusal;
         }
-        let _ = send_request_link_emails(&state.store, &email, Utc::now()).await;
+        let store = Arc::clone(&state.store);
+        let now = Utc::now();
+        tokio::spawn(async move {
+            if let Err(err) = send_request_link_emails(&store, &email, now).await {
+                tracing::error!(%err, "failed to send requested license page links");
+            }
+        });
     }
     no_store_json(
         StatusCode::OK,
