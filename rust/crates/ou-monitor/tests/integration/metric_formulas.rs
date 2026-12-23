@@ -166,6 +166,79 @@ async fn a_success_rate_alerts_while_every_request_fails() -> TestResult {
     Ok(())
 }
 
+/// Errors by service, divided by requests that say no "by service": the errors of a small service
+/// were divided by the requests of all, so a service that failed most of its requests was fine.
+/// And errors by service and region had no requests at all beside them.
+#[tokio::test]
+async fn the_queries_of_a_formula_are_grouped_by_the_keys_of_all() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let at = project.now - ChronoDuration::minutes(3);
+    let point = |name: &str, of_service: &str, value: f64| {
+        let point = json!({
+            "name": name,
+            "metricPointType": "Sum",
+            "value": value,
+            "attributes": { "peer.service": of_service, "region": "eu" },
+        });
+        project.row(service, "time", at, point)
+    };
+    let rows = [
+        point("requests.all", "search", 990.0),
+        point("requests.all", "checkout", 10.0),
+        point("requests.failed", "search", 1.0),
+        point("requests.failed", "checkout", 8.0),
+    ];
+    project.insert("MetricItemV3", &rows).await?;
+
+    let by_service = json!(["peer.service"]);
+    let by_both = json!(["peer.service", "region"]);
+    for (of_failed, of_all, labels) in [
+        (
+            &by_service,
+            &json!([]),
+            json!({ "peer.service": "checkout" }),
+        ),
+        (
+            &json!([]),
+            &by_service,
+            json!({ "peer.service": "checkout" }),
+        ),
+        (
+            &by_service,
+            &by_both,
+            json!({ "peer.service": "checkout", "region": "eu" }),
+        ),
+    ] {
+        let mut step = sums(
+            service,
+            &["requests.failed", "requests.all"],
+            "$a / $b * 100",
+        );
+        for (place, keys) in [of_failed, of_all].into_iter().enumerate() {
+            let query = &mut step["metricViewConfig"]["queryConfigs"][place];
+            query["metricQueryData"]["groupByAttributeKeys"] = keys.clone();
+        }
+        let monitor = project
+            .monitor(
+                monitor_type::METRICS,
+                ("metricMonitor", step),
+                when("f", "Greater Than", 50.0),
+            )
+            .await?;
+        let judged = project.judge(monitor, project.now).await?;
+        let opened: Vec<Value> =
+            sqlx::query_scalar(r#"SELECT "seriesLabels" FROM "Incident" WHERE "_id" = ANY($1)"#)
+                .bind(&judged.incidents_opened)
+                .fetch_all(&project.pool)
+                .await?;
+        assert_eq!(opened, [labels], "{of_failed} and {of_all}");
+    }
+    Ok(())
+}
+
 /// The requests of a minute and how many of them failed, by how many minutes ago it was.
 type Traffic = fn(i64) -> (i64, i64);
 
