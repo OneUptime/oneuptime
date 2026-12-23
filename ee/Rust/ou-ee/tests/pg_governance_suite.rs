@@ -1720,17 +1720,22 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
             .execute(&pool_for_blocked)
             .await;
     });
-    // Wait briefly until PostgreSQL records the blocked UPDATE in pg_stat_activity.
+    // Wait until PostgreSQL tells of the blocked UPDATE. It tells of its other databases too, where
+    // a query of another test may wait just then.
+    let is_the_update = |row: &&Value| {
+        let query = row["blockedQuery"].as_str();
+        query.is_some_and(|query| query.contains("_test_pg_activity_lock"))
+    };
     let mut observed_activity = json!({});
-    for _ in 0..30 {
+    let mut blocked_update = None;
+    for _ in 0..200 {
         let (act_status, act_body) = send(&ah, "GET", "/postgres-activity", &[admin], None).await?;
         assert_eq!(act_status, StatusCode::OK);
         assert_eq!(act_body["connected"], true);
-        if act_body["blockedSessions"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty())
-        {
-            observed_activity = act_body;
+        let blocked = act_body["blockedSessions"].as_array();
+        blocked_update = blocked.and_then(|rows| rows.iter().find(is_the_update).cloned());
+        observed_activity = act_body;
+        if blocked_update.is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1744,15 +1749,9 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     assert!(observed_activity["activeQueries"]
         .as_array()
         .is_some_and(|rows| !rows.is_empty()));
-    let blocked_rows = observed_activity["blockedSessions"]
-        .as_array()
-        .ok_or("blockedSessions missing")?;
-    assert!(!blocked_rows.is_empty());
-    assert!(blocked_rows[0]["blockedPid"].is_i64());
-    assert!(blocked_rows[0]["blockingPid"].is_i64());
-    assert!(blocked_rows[0]["blockedQuery"]
-        .as_str()
-        .is_some_and(|q| q.contains("_test_pg_activity_lock")));
+    let blocked_update = blocked_update.ok_or("nothing was told of the blocked UPDATE")?;
+    assert!(blocked_update["blockedPid"].is_i64());
+    assert!(blocked_update["blockingPid"].is_i64());
     assert!(observed_activity["statementsAvailable"].is_boolean());
     assert!(observed_activity["topStatements"].is_array());
     assert!(observed_activity["vacuumProgress"].is_array());
