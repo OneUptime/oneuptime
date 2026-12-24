@@ -47,6 +47,7 @@ pub(super) use sqlx::PgPool;
 pub(super) use std::time::Duration;
 pub(super) use uuid::Uuid;
 
+use crate::no_answer::not_reached;
 pub(super) use crate::teams::MicrosoftTeamsCloud;
 
 mod slack_and_summary;
@@ -1167,7 +1168,7 @@ pub async fn request_microsoft_teams_app_token(
         .await;
     let response = match response {
         Ok(response) => response,
-        Err(err) => return could_not_ask(&err.without_url().to_string()),
+        Err(err) => return could_not_ask(&not_reached("Microsoft Entra ID", err)),
     };
     let status = response.status();
     let reason = status.canonical_reason();
