@@ -90,7 +90,9 @@ fn parse_since_ns(raw: Option<&String>) -> Result<Option<i128>, String> {
     let Some(s) = raw.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let ms = parse_duration_ms(s)?;
+    let ms = parse_duration_ms(s).ok_or_else(|| {
+        format!("could not parse 'since' parameter: not a valid duration string: \"{s}\"")
+    })?;
     if ms <= 0 {
         return Err("since duration must be positive".to_string());
     }
@@ -347,10 +349,14 @@ pub(in crate::promql_loki) async fn loki_query_range(
         LogQLAst::Metric(metric_ast) => {
             let start_ms = (start_ns / 1_000_000) as i64;
             let end_ms = (end_ns / 1_000_000) as i64;
-            let step_ms = match params.get("step").map(|s| parse_duration_ms(s)).transpose() {
-                Ok(Some(ms)) if ms > 0 => ms,
-                Ok(None) => default_step_ms(start_ns, end_ns),
-                _ => return loki_text_error(StatusCode::BAD_REQUEST, "invalid step parameter"),
+            let step = params.get("step").map_or("", |step| step.trim());
+            let step_ms = if step.is_empty() {
+                default_step_ms(start_ns, end_ns)
+            } else if let Some(ms) = parse_duration_ms(step) {
+                ms
+            } else {
+                let refusal = format!("cannot parse \"{step}\" to a valid duration");
+                return loki_text_error(StatusCode::BAD_REQUEST, &refusal);
             };
             let timestamps = match build_prom_range_timestamps(start_ms, end_ms, step_ms) {
                 Ok(ts) => ts,
