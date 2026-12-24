@@ -43,6 +43,7 @@ pub(crate) mod card_choices;
 mod cards;
 #[cfg(test)]
 mod channel_message_tests;
+pub mod chats;
 mod client;
 #[cfg(any(test, feature = "testkit"))]
 pub mod signed_bot;
