@@ -120,10 +120,16 @@ impl Api {
     /// with the change once it is done.
     async fn moved_to(&self, template: Uuid, of: Value) -> TestResult<Value> {
         let settings = json!({ "kind": "link", "applyTemplateSettings": true });
-        let body = json!({ "monitorTemplateId": template, "settings": settings });
-        let started = self
-            .post("/monitor-template-change/start", with(body, of))
-            .await?;
+        self.changed(with(
+            json!({ "monitorTemplateId": template, "settings": settings }),
+            of,
+        ))
+        .await
+    }
+
+    /// Starts a change of many monitors, and answers with it once it is done.
+    async fn changed(&self, body: Value) -> TestResult<Value> {
+        let started = self.post("/monitor-template-change/start", body).await?;
         self.network.settled().await?;
         let id = started["change"]["id"].as_str().ok_or("no change")?;
         self.change(id).await
@@ -301,7 +307,8 @@ fn is_down() -> Value {
 /// Issue #17360: a monitor that gets another template, by itself, with others or with the auto
 /// import rule that made it, takes the template's criteria, interval and probe agreement and keeps
 /// what is its own. Its open incident is resolved and says why. The template's labels are copied
-/// when a person asks for them.
+/// when a person asks for them. Issue #17776: the incidents of monitors that are unlinked in the
+/// background are counted and say why they were resolved too.
 #[test]
 fn a_monitor_that_gets_another_template_keeps_what_is_its_own() -> TestResult {
     on_a_stack_of_its_own(|| async {
@@ -319,6 +326,7 @@ fn a_monitor_that_gets_another_template_keeps_what_is_its_own() -> TestResult {
             "name": "Shops", "ipMatchTarget": "10.60.0.0/24", "monitorTemplateId": first,
         });
         let rule = network.create("NetworkDeviceAutoImportRule", rule).await?;
+        network.found(&["10.60.0.4", "10.60.0.5"]).await?;
         let addresses = [
             "10.60.0.1",
             "10.60.0.2",
@@ -399,10 +407,21 @@ fn a_monitor_that_gets_another_template_keeps_what_is_its_own() -> TestResult {
         assert_eq!(api.own(monitors[1]).await?["labels"], own_labels);
         let sync = format!("/monitor-template/{second}/sync-to-linked-monitors");
         api.post(&sync, json!({ "fields": ["labels"] })).await?;
-        for monitor in monitors {
-            let own = api.own(monitor).await?;
+        for monitor in &monitors {
+            let own = api.own(*monitor).await?;
             assert_eq!(own["labels"], of_template);
             assert_eq!(own["customFields"]["Vendor"], "Dell");
+        }
+
+        let settings = json!({ "kind": "unlink", "clearTemplateSettings": true });
+        let change = json!({ "monitorIds": &monitors[1..3], "settings": settings });
+        let change = api.changed(change).await?;
+        assert_eq!(change["progress"]["resolvedIncidents"], 2, "{change}");
+        for (monitor, name) in monitors.iter().zip(addresses).skip(1).take(2) {
+            let why = api.why_resolved(*monitor).await?;
+            let unlinked =
+                format!("The monitor **{name}** was unlinked from the template **Second**");
+            assert!(why.iter().any(|why| why.starts_with(&unlinked)), "{why:?}");
         }
         Ok(())
     })
@@ -494,6 +513,7 @@ fn a_policy_moves_its_monitors_and_leaves_alone_what_a_person_took_over() -> Tes
             network
                 .update("NetworkAlertPolicy", &[policy], switch)
                 .await?;
+            network.settled().await?;
             assert_eq!(api.paused(&monitors).await?, paused);
         }
         for (device, monitor) in devices.iter().zip(&monitors) {
@@ -530,6 +550,7 @@ fn a_move_that_was_cut_short_is_finished_by_the_sweep() -> TestResult {
         let scope = json!({ "siteIds": [site] });
         let policy = json!({ "name": "Shops", "monitorTemplateId": templates[0], "scope": scope });
         let policy = network.create("NetworkAlertPolicy", policy).await?;
+        network.settled().await?;
         let point_at = |template: Uuid| async move {
             let data = json!({ "monitorTemplateId": template });
             network
