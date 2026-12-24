@@ -82,7 +82,7 @@ Noen entiteter betyr mer enn andre: en domenekontroller, en leders konto, en bet
 | Høy | ×1.5 |
 | Ekstrem | ×2 |
 
-En oppføring er en verdi eller et `*`-mønster, uavhengig av store og små bokstaver: `dc-*` navngir hver domenekontroller, og `*@contractors.example` hver innleid konsulent. **Type** begrenser den til brukere, verter, IP-adresser eller datalagre; tom passer på alle. Når flere oppføringer nevner en entitet, teller den mest spesifikke: en utskrevet verdi før et mønster, og et lengre mønster før et kortere. En endring når hver entitets poengsum i løpet av minutter. Datasikkerhet legger selv inn datalagrene den finner sensitive, konfidensielle som Høy og begrensede som Ekstrem; endrer du en slik oppføring, er den din, og Datasikkerhet lar den være.
+En oppføring er en verdi eller et `*`-mønster, uavhengig av store og små bokstaver: `dc-*` navngir hver domenekontroller, og `*@contractors.example` hver innleid konsulent. **Type** begrenser den til brukere, verter, IP-adresser eller datalagre; tom passer på alle. Når flere oppføringer nevner en entitet, teller den mest spesifikke: en utskrevet verdi før et mønster, og et lengre mønster før et kortere. En endring når hver entitets poengsum i løpet av minutter. Datasikkerhet legger selv inn datalagrene den finner sensitive, konfidensielle som Høy og begrensede som Ekstrem; endrer du en slik oppføring, er den din, og Datasikkerhet lar den være. En slettet oppføring kommer tilbake så lenge datalageret er sensitivt; betyr datalageret mindre for deg, setter du heller oppføringen til Lav.
 
 ## En entitets side
 
