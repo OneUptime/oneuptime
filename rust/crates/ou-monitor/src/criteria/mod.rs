@@ -16,6 +16,7 @@
 //!   matched, or the one before.
 //! - `per_series`: judging every disk, port, table row, metric series and log or trace group on
 //!   its own.
+//! - `recovery`: when a monitor that is off its default status comes back to it.
 //!
 //! What synchronous evaluation cannot judge on a single check alone (filters
 //! evaluated over time, counted over checks or compared with the previous check,
@@ -23,8 +24,10 @@
 //! expression filter requiring async sandbox evaluation) answers [`NotJudged`],
 //! so nothing changes on a guess.
 
+pub(crate) mod recovery;
 pub mod types;
 
+pub use self::recovery::SeriesOfCheck;
 use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
@@ -175,6 +178,12 @@ pub struct StepVerdict {
     /// weeks, could not be read: nobody knows whether they are, so what they opened and the
     /// status they set stay as they are.
     pub undecided_criteria_ids: Vec<String>,
+    /// The series that keep the monitor's status while no criteria sets one: they met a criteria
+    /// of a problem, and none that brings the monitor back since (`seriesKeepingStatus`).
+    pub series_keeping_status: Vec<SeriesOfCheck>,
+    /// The series behind the monitor's status once the check is acted on, for the next one to
+    /// wait for; `None` when no list of them is kept (`seriesBehindStatus`).
+    pub series_behind_status: Option<Vec<String>>,
 }
 
 /// The monitor a check is judged for, and when (certificate expiry is
