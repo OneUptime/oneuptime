@@ -221,14 +221,6 @@ impl<'a> ChatReader<'a> {
 }
 
 impl Home<'_> {
-    /// The Home as a chat draws it.
-    pub(crate) fn blocks(&self, style: CommandStyle<'_>, buttons: HomeButtons) -> Vec<PostBlock> {
-        let mut blocks = vec![self.greeting()];
-        blocks.extend(self.project_line());
-        blocks.extend(self.body(style, buttons));
-        blocks
-    }
-
     pub(crate) fn greeting(&self) -> PostBlock {
         greeting(self.first_name.as_deref())
     }
@@ -684,13 +676,12 @@ mod tests {
             who_is_on_call: "who",
             refresh: Some("refresh"),
         };
-        let shown = home(Part::Refused).blocks(CommandStyle::MicrosoftTeams, BUTTONS);
-        assert_eq!(shown[0], PostBlock::Header("👋 Hi Ana".to_owned()));
-        assert_eq!(
-            shown[1],
-            PostBlock::Markdown("Here's what is happening in **Acme Inc.**".to_owned())
-        );
-        let buttons = match &shown[2] {
+        let home = home(Part::Refused);
+        assert_eq!(home.greeting(), PostBlock::Header("👋 Hi Ana".to_owned()));
+        let project = "Here's what is happening in **Acme Inc.**".to_owned();
+        assert_eq!(home.project_line(), Some(PostBlock::Markdown(project)));
+        let shown = home.body(CommandStyle::MicrosoftTeams, BUTTONS);
+        let buttons = match &shown[0] {
             PostBlock::Buttons(buttons) => buttons.as_slice(),
             _ => &[],
         };

@@ -14,15 +14,11 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::chat_ai::{
-    build_slack_history, clean_slack_message_text, format_slack_answer, slack_with_help_pointer,
-    ChatAiAnswerer, ChatAiOutcome, ChatAiRequest, ChatAiSurface, SLACK_AI_FAILED_TEXT,
-    SLACK_AI_PLACEHOLDER_TEXT, SLACK_AI_SLASH_ACK_TEXT,
-};
+use crate::chat_ai::clean_slack_message_text;
 use crate::chat_answers::{pressed_button, ChatAnswer};
 use crate::chat_members::{
     assert_may_create, create_as_member, member_for_record, member_in_workspace, project_of_record,
-    read_as_member, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
+    read_as_member, ChatRecordKind, ChatRefusal, ChatWorkspace,
 };
 use crate::playbook_approval::{
     approve_some_modal, is_approval_action, PressedIn, SUBMIT_APPROVE_SOME,
@@ -36,7 +32,7 @@ use crate::remediation_approval::{
     is_remediation_action, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::{json_error, parse_form_params, NotificationRouterState};
-use crate::slack::{build_slack_blocks, markdown_to_slack_mrkdwn, SlackBlockInput, SlackClient};
+use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::slack_home::SWITCH_PROJECT;
 use crate::workspace_app_outcomes::{self, SlackRequestWorkspace};
 use crate::workspace_user_groups::organization;
@@ -50,11 +46,14 @@ pub(crate) mod form;
 pub(crate) mod form_origin;
 mod home;
 mod page;
+mod questions;
+mod which_project;
 
 use answer::{SlackPlace, SlackSender};
 pub(crate) use commands::handle_slack_command;
 pub(crate) use create::handle_slack_options_load;
 use form::closes;
+use questions::MessageQuestion;
 
 /// `POST /api/slack/events`
 pub(crate) async fn handle_slack_events(
@@ -213,38 +212,22 @@ pub(crate) async fn handle_slack_events(
                     let question = clean_slack_message_text(raw_text);
                     if is_im && home::is_help(&question) {
                         home::send_help(&state, &req_workspace, ch, reply_ts);
-                    } else if let Some(chat_ai) = state.chat_ai.clone() {
+                    } else if state.chat_ai.is_some() {
                         if !question.is_empty() {
-                            let state_cloned = Arc::clone(&state);
-                            let pool_cloned = pool.clone();
-                            let req_workspace_owned = req_workspace.clone();
-                            let ch_owned = ch.to_owned();
-                            let reply_ts_owned = reply_ts.to_owned();
-                            let parent_thread_ts = event
-                                .get("thread_ts")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
-                            let message_ts =
-                                event.get("ts").and_then(Value::as_str).map(str::to_owned);
-                            let slack_cloned = slack.clone();
+                            let text = |name: &str| event.get(name)?.as_str().map(str::to_owned);
+                            let asked = MessageQuestion {
+                                workspace: req_workspace.clone(),
+                                slack_user_id: person,
+                                channel_id: ch.to_owned(),
+                                reply_thread_ts: reply_ts.to_owned(),
+                                parent_thread_ts: text("thread_ts"),
+                                message_ts: text("ts"),
+                                question,
+                                is_im,
+                            };
+                            let state = Arc::clone(&state);
                             ou_runtime::requests::spawn(async move {
-                                answer_slack_event_question(
-                                    state_cloned,
-                                    pool_cloned,
-                                    slack_cloned,
-                                    chat_ai,
-                                    SlackEventQuestion {
-                                        req_workspace: req_workspace_owned,
-                                        slack_user_id: person,
-                                        channel_id: ch_owned,
-                                        reply_thread_ts: reply_ts_owned,
-                                        parent_thread_ts,
-                                        message_ts,
-                                        question,
-                                        is_im,
-                                    },
-                                )
-                                .await;
+                                questions::answer_message(&state, asked, None).await;
                             });
                         }
                     } else {
@@ -737,7 +720,9 @@ pub(crate) async fn handle_slack_actions(
     let pressed = payload.get("actions").and_then(Value::as_array);
     let pressed: Vec<(&str, &str)> = pressed.into_iter().flatten().map(button_of).collect();
     for (action_id, value) in pressed {
-        if commands::home_button(&state, &sender, action_id, value) {
+        if commands::home_button(&state, &sender, action_id, value)
+            || which_project::chosen(&state, &sender, action_id, value)
+        {
             continue;
         }
         if action_id == SWITCH_PROJECT {
@@ -806,273 +791,5 @@ async fn form_submitted(
                 .await
         }
         _ => note_form_submitted(state, pool, service, workspace, slack_user_id, payload).await,
-    }
-}
-
-/// Parameters for answering a Slack `@mention` or DM question asynchronously.
-struct SlackEventQuestion {
-    req_workspace: workspace_app_outcomes::SlackRequestWorkspace,
-    slack_user_id: String,
-    channel_id: String,
-    reply_thread_ts: String,
-    parent_thread_ts: Option<String>,
-    message_ts: Option<String>,
-    question: String,
-    is_im: bool,
-}
-
-/// Reads the Slack bot's own user ID (`miscData->>'botUserId'`) stored on the project's
-/// Slack connection, used to classify prior bot messages as assistant turns.
-async fn slack_bot_user_id_for_project(pool: &PgPool, project_id: Uuid) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>(
-        r#"
-        SELECT "miscData"->>'botUserId'
-        FROM "WorkspaceProjectAuthToken"
-        WHERE "projectId" = $1
-          AND "workspaceType" = 'Slack'
-          AND "deletedAt" IS NULL
-        ORDER BY "createdAt" DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten()
-    .filter(|id| !id.trim().is_empty())
-}
-
-/// Runs `/oneuptime ask <question>` (or free-form `/oneuptime <question>`): acknowledges
-/// immediately and posts to `response_url` when present (exact Node `SlackAPI.answerQuestion`
-/// parity), or runs inline when no `response_url` was provided.
-async fn respond_to_slack_slash_question(
-    state: &Arc<NotificationRouterState>,
-    chat_ai: Arc<dyn ChatAiAnswerer>,
-    member: ChatMember,
-    command: &str,
-    question: String,
-    channel_id: Option<String>,
-    response_url: Option<String>,
-) -> Response {
-    let command_owned = command.to_owned();
-    let help_command = format!("{command} help");
-
-    if let Some(url) = response_url {
-        let slack = slack_client_for_state(state);
-        ou_runtime::requests::spawn(async move {
-            let payload = run_slack_slash_question(
-                chat_ai.as_ref(),
-                member,
-                &command_owned,
-                &help_command,
-                question,
-                channel_id,
-            )
-            .await;
-            if let Err(err) = slack.post_response_url(&url, &payload).await {
-                tracing::warn!(
-                    error = %err,
-                    "Could not post Slack slash-command AI answer to response_url."
-                );
-            }
-        });
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "response_type": "ephemeral",
-                "text": SLACK_AI_SLASH_ACK_TEXT,
-            })),
-        )
-            .into_response();
-    }
-
-    let payload = run_slack_slash_question(
-        chat_ai.as_ref(),
-        member,
-        &command_owned,
-        &help_command,
-        question,
-        channel_id,
-    )
-    .await;
-    (StatusCode::OK, Json(payload)).into_response()
-}
-
-/// Executes pre-checks and the observability assistant for a Slack slash-command question,
-/// returning the Slack JSON response payload (`in_channel` on answer, `ephemeral` on refusal/error).
-async fn run_slack_slash_question(
-    chat_ai: &dyn ChatAiAnswerer,
-    member: ChatMember,
-    command: &str,
-    help_command: &str,
-    question: String,
-    channel_id: Option<String>,
-) -> Value {
-    if let Some(refusal) = chat_ai.check_before_answering(member.project_id).await {
-        return json!({
-            "response_type": "ephemeral",
-            "text": slack_with_help_pointer(&refusal, help_command),
-        });
-    }
-
-    match chat_ai
-        .answer_question(ChatAiRequest {
-            project_id: member.project_id,
-            user_id: member.user_id,
-            props: member.props,
-            question,
-            history: Vec::new(),
-            surface: ChatAiSurface::Slack {
-                command: Some(command.to_owned()),
-            },
-            channel_id,
-        })
-        .await
-    {
-        ChatAiOutcome::Answered(answer) => {
-            let markdown = format_slack_answer(&answer);
-            json!({
-                "response_type": "in_channel",
-                "text": markdown_to_slack_mrkdwn(&markdown),
-            })
-        }
-        ChatAiOutcome::Refused(refusal) => json!({
-            "response_type": "ephemeral",
-            "text": slack_with_help_pointer(&refusal, help_command),
-        }),
-        ChatAiOutcome::Failed => json!({
-            "response_type": "ephemeral",
-            "text": SLACK_AI_FAILED_TEXT,
-        }),
-    }
-}
-
-/// Answers a Slack `app_mention` or DM `message` asynchronously (`SlackAPI.answerMessage`):
-/// checks member link & AI gates before acknowledging, reads prior thread/DM turns, posts
-/// placeholder, delivers sanitized answer with `*Sources*`, and deletes placeholder best-effort.
-async fn answer_slack_event_question(
-    state: Arc<NotificationRouterState>,
-    pool: PgPool,
-    slack: SlackClient,
-    chat_ai: Arc<dyn ChatAiAnswerer>,
-    event: SlackEventQuestion,
-) {
-    let workspace = ChatWorkspace::SlackRequest(&event.req_workspace);
-    let member = match member_in_workspace(
-        &pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        &event.slack_user_id,
-    )
-    .await
-    {
-        Ok(member) => member,
-        Err(refusal) => {
-            if let Some(bot_token) = slack_bot_token_for_workspace(&pool, &state, workspace).await {
-                let _ = slack
-                    .chat_post_thread_text(
-                        &bot_token,
-                        &event.channel_id,
-                        &event.reply_thread_ts,
-                        &refusal.text(workspace),
-                    )
-                    .await;
-            }
-            return;
-        }
-    };
-
-    let Some(bot_token) = bot_token_of(&state, member.project_id, "Slack").await else {
-        return;
-    };
-
-    if let Some(refusal) = chat_ai.check_before_answering(member.project_id).await {
-        let text = markdown_to_slack_mrkdwn(&refusal);
-        let _ = slack
-            .chat_post_thread_text(&bot_token, &event.channel_id, &event.reply_thread_ts, &text)
-            .await;
-        return;
-    }
-
-    // Gather prior conversation history best-effort; failures degrade to stateless.
-    let bot_user_id = slack_bot_user_id_for_project(&pool, member.project_id).await;
-    let history = if event.is_im {
-        match slack
-            .conversations_history_raw(&bot_token, &event.channel_id, 30)
-            .await
-        {
-            Ok(msgs) => {
-                build_slack_history(&msgs, bot_user_id.as_deref(), event.message_ts.as_deref())
-            }
-            Err(err) => {
-                tracing::debug!(error = %err, "Could not read Slack DM history; answering statelessly.");
-                Vec::new()
-            }
-        }
-    } else if let Some(parent_ts) = event.parent_thread_ts.as_deref() {
-        match slack
-            .conversations_replies(&bot_token, &event.channel_id, parent_ts, 30)
-            .await
-        {
-            Ok(msgs) => {
-                build_slack_history(&msgs, bot_user_id.as_deref(), event.message_ts.as_deref())
-            }
-            Err(err) => {
-                tracing::debug!(error = %err, "Could not read Slack thread history; answering statelessly.");
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-
-    let placeholder_ts = slack
-        .chat_post_thread_text(
-            &bot_token,
-            &event.channel_id,
-            &event.reply_thread_ts,
-            SLACK_AI_PLACEHOLDER_TEXT,
-        )
-        .await
-        .ok()
-        .filter(|ts| !ts.is_empty());
-
-    let reply_text = match chat_ai
-        .answer_question(ChatAiRequest {
-            project_id: member.project_id,
-            user_id: member.user_id,
-            props: member.props,
-            question: event.question,
-            history,
-            surface: ChatAiSurface::Slack { command: None },
-            // Direct messages are never an incident's or alert's channel.
-            channel_id: (!event.is_im).then(|| event.channel_id.clone()),
-        })
-        .await
-    {
-        ChatAiOutcome::Answered(answer) => {
-            let markdown = format_slack_answer(&answer);
-            markdown_to_slack_mrkdwn(&markdown)
-        }
-        ChatAiOutcome::Refused(refusal) => markdown_to_slack_mrkdwn(&refusal),
-        ChatAiOutcome::Failed => SLACK_AI_FAILED_TEXT.to_owned(),
-    };
-
-    if let Err(err) = slack
-        .chat_post_thread_text(
-            &bot_token,
-            &event.channel_id,
-            &event.reply_thread_ts,
-            &reply_text,
-        )
-        .await
-    {
-        tracing::warn!(error = %err, "Could not post Slack AI answer to thread.");
-    }
-
-    if let Some(ts) = placeholder_ts {
-        let _ = slack.chat_delete(&bot_token, &event.channel_id, &ts).await;
     }
 }
