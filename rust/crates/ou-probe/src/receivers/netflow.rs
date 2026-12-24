@@ -1,7 +1,12 @@
-//! Passive UDP network flow collector supporting NetFlow v5, NetFlow v9 (with
-//! per-exporter template cache), IPFIX (v10), and sFlow v5 binary decoding,
-//! ephemeral-port-folding `FlowAggregator`, rate limiting, and batched forwarding
-//! to `POST /probe/network-flow`.
+//! The flow collector (`NetFlowReceiver.ts`): takes NetFlow v5 and v9, IPFIX and sFlow v5 on any
+//! of its ports, reads them into flows of one shape, sums those of a conversation that arrive
+//! close together, and sends the sums to `POST /probe/network-flow` in batches.
+
+mod aggregator;
+mod packet_header;
+mod ports;
+mod sflow;
+mod templates;
 
 use crate::client::ProbeApiClient;
 use crate::receivers::flow_address_namer::FlowAddressNamer;
@@ -9,14 +14,17 @@ use crate::receivers::{
     forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, RateLimiter,
 };
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
+use aggregator::FlowAggregator;
+use bytes::Buf;
 use chrono::{DateTime, Utc};
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use templates::TemplateDecoder;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 
@@ -24,900 +32,195 @@ use tokio::sync::Notify;
 pub const FLOW_FLUSH_BATCH_SIZE: usize = 1500;
 /// Maximum buffered aggregated conversations before shedding oldest.
 pub const MAX_BUFFERED_FLOW_RECORDS: usize = 15_000;
-/// Ephemeral client port threshold (RFC 6335: `49152..=65535`).
-pub const EPHEMERAL_PORT_MIN: u16 = 49_152;
-/// Maximum NetFlow v9 / IPFIX templates retained across all exporters per cache.
-const MAX_CACHED_TEMPLATES: usize = 4_096;
-/// Maximum NetFlow v9 / IPFIX templates retained per exporter IP address.
-const MAX_TEMPLATES_PER_EXPORTER: usize = 256;
-/// Maximum fields accepted in a single NetFlow v9 / IPFIX template.
-const MAX_TEMPLATE_FIELDS: usize = 512;
-/// Idle lifetime of a cached NetFlow v9 / IPFIX template before eviction.
-const TEMPLATE_TTL: Duration = Duration::from_secs(3_600);
+/// A rate past this is not one that anybody set (`MAX_SAMPLING_RATE`).
+const MAX_SAMPLING_RATE: u32 = 16_777_216;
 
-// ---------------------------------------------------------------------------
-// NetFlow v9 / IPFIX template cache
-// ---------------------------------------------------------------------------
-
-type TemplateKey = (String, u32, u16);
-
-#[derive(Debug, Clone, Copy)]
-struct TemplateField {
-    field_type: u16,
-    length: u16,
-    is_enterprise: bool,
+/// A flow as a device tells of it (`DecodedFlowRecord`): its counts are of the packets that were
+/// sampled, and its ports are both as they were.
+#[derive(Debug)]
+struct DecodedFlow {
+    source: IpAddr,
+    destination: IpAddr,
+    source_port: u16,
+    destination_port: u16,
+    protocol: u8,
+    octets: u64,
+    packets: u64,
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    /// The number of the interface it came in by, 0 when that is not known.
+    input_interface: u32,
+    output_interface: u32,
+    tcp_flags: u8,
+    tos: u8,
+    /// Of how many packets the device looked at one.
+    sampling_rate: u32,
 }
 
-#[derive(Debug, Clone)]
-struct FlowTemplate {
-    fields: Vec<TemplateField>,
-    record_len: usize,
-    last_seen: Instant,
-}
-
-#[derive(Debug, Default)]
-struct TemplateCache {
-    entries: HashMap<TemplateKey, FlowTemplate>,
-    exporter_counts: HashMap<String, usize>,
-}
-
-impl TemplateCache {
-    fn insert(&mut self, key: TemplateKey, fields: Vec<TemplateField>, record_len: usize) {
-        self.insert_at(key, fields, record_len, Instant::now());
-    }
-
-    fn insert_at(
-        &mut self,
-        key: TemplateKey,
-        fields: Vec<TemplateField>,
-        record_len: usize,
-        now: Instant,
-    ) {
-        if fields.len() > MAX_TEMPLATE_FIELDS || record_len == 0 {
-            return;
-        }
-        if let Some(existing) = self.entries.get_mut(&key) {
-            existing.fields = fields;
-            existing.record_len = record_len;
-            existing.last_seen = now;
-            return;
-        }
-
-        let exporter_count = self.exporter_counts.get(&key.0).copied().unwrap_or(0);
-        if exporter_count >= MAX_TEMPLATES_PER_EXPORTER
-            || self.entries.len() >= MAX_CACHED_TEMPLATES
-        {
-            self.evict_expired(now);
-        }
-
-        if self.exporter_counts.get(&key.0).copied().unwrap_or(0) >= MAX_TEMPLATES_PER_EXPORTER {
-            if let Some(oldest) = self
-                .entries
-                .iter()
-                .filter(|((exp, _, _), _)| exp == &key.0)
-                .min_by_key(|(_, tmpl)| tmpl.last_seen)
-                .map(|(k, _)| k.clone())
-            {
-                self.remove_key(&oldest);
-            }
-        }
-
-        if self.entries.len() >= MAX_CACHED_TEMPLATES {
-            if let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, tmpl)| tmpl.last_seen)
-                .map(|(k, _)| k.clone())
-            {
-                self.remove_key(&oldest);
-            }
-        }
-
-        *self.exporter_counts.entry(key.0.clone()).or_insert(0) += 1;
-        self.entries.insert(
-            key,
-            FlowTemplate {
-                fields,
-                record_len,
-                last_seen: now,
-            },
-        );
-    }
-
-    fn get_mut(&mut self, key: &TemplateKey) -> Option<&FlowTemplate> {
-        self.get_mut_at(key, Instant::now())
-    }
-
-    fn get_mut_at(&mut self, key: &TemplateKey, now: Instant) -> Option<&FlowTemplate> {
-        let expired = self
-            .entries
-            .get(key)
-            .is_some_and(|tmpl| now.saturating_duration_since(tmpl.last_seen) > TEMPLATE_TTL);
-        if expired {
-            self.remove_key(key);
+impl DecodedFlow {
+    /// The flow as the server takes it (`FlowDatagramDecoder.normalize`): counts for the traffic
+    /// there was, by the sampling rate, and no port of a client's. None without any traffic.
+    fn into_record(self, format: NetworkFlowFormat, exporter: &str) -> Option<NetworkFlowRecord> {
+        let is_nobody_s = self.source.is_unspecified() && self.destination.is_unspecified();
+        if is_nobody_s || (self.octets == 0 && self.packets == 0) {
             return None;
         }
-        let tmpl = self.entries.get_mut(key)?;
-        tmpl.last_seen = now;
-        Some(tmpl)
-    }
-
-    fn remove_key(&mut self, key: &TemplateKey) {
-        if self.entries.remove(key).is_some() {
-            if let Some(count) = self.exporter_counts.get_mut(&key.0) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.exporter_counts.remove(&key.0);
-                }
-            }
-        }
-    }
-
-    fn evict_expired(&mut self, now: Instant) {
-        let expired_keys: Vec<TemplateKey> = self
-            .entries
-            .iter()
-            .filter(|(_, tmpl)| now.saturating_duration_since(tmpl.last_seen) > TEMPLATE_TTL)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in expired_keys {
-            self.remove_key(&key);
-        }
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[cfg(test)]
-    fn exporter_len(&self, exporter: &str) -> usize {
-        self.exporter_counts.get(exporter).copied().unwrap_or(0)
-    }
-
-    #[cfg(test)]
-    fn keys(&self) -> impl Iterator<Item = &TemplateKey> {
-        self.entries.keys()
+        let sampling_rate = self.sampling_rate.clamp(1, MAX_SAMPLING_RATE);
+        let (source_port, destination_port) =
+            ports::fold_client_port(self.protocol, self.source_port, self.destination_port);
+        Some(NetworkFlowRecord {
+            exporter_ip_address: exporter.to_string(),
+            source_ip_address: normalize_source_ip(self.source),
+            destination_ip_address: normalize_source_ip(self.destination),
+            source_port,
+            destination_port,
+            protocol_number: self.protocol,
+            octets: self.octets.saturating_mul(sampling_rate.into()),
+            packets: self.packets.saturating_mul(sampling_rate.into()),
+            flow_start_at: self.started_at,
+            flow_end_at: self.ended_at,
+            input_interface_index: Some(self.input_interface),
+            output_interface_index: Some(self.output_interface),
+            tcp_flags: Some(self.tcp_flags),
+            tos: Some(self.tos),
+            flow_format: Some(format),
+            sampling_rate: Some(sampling_rate),
+            flow_count: Some(1),
+        })
     }
 }
 
-/// Stateful binary decoder for NetFlow v5, NetFlow v9, IPFIX, and sFlow v5 datagrams.
+/// What a datagram told, in any of the formats.
 #[derive(Debug, Default)]
-pub struct FlowDatagramDecoder {
-    v9_templates: TemplateCache,
-    ipfix_templates: TemplateCache,
-    /// NetFlow v9 and IPFIX data sets decoded since the last [`Self::take_waiting_for_template`]
-    /// whose template had not arrived yet.
+struct Decoded {
+    flows: Vec<DecodedFlow>,
+    /// The address the device goes by, if it says one.
+    exporter: Option<IpAddr>,
+    /// How many data sets wait for their template.
     waiting_for_template: usize,
+    /// Whether it ended before what it announced.
+    is_cut_short: bool,
+}
+
+/// What the collector takes from a datagram (`FlowDatagramResult`).
+#[derive(Debug)]
+struct ReadDatagram {
+    /// The device it tells of: by the address the device goes by, else by the one it sent from.
+    exporter: String,
+    format: Option<NetworkFlowFormat>,
+    flows: Vec<NetworkFlowRecord>,
+    waiting_for_template: usize,
+    is_readable: bool,
+}
+
+/// Reads the datagrams of every format the collector takes (`FlowDatagramDecoder`), and keeps
+/// what some of them say for those after them.
+#[derive(Debug, Default)]
+struct FlowDatagramDecoder {
+    templates: TemplateDecoder,
 }
 
 impl FlowDatagramDecoder {
-    /// Creates an empty `FlowDatagramDecoder`.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// How many NetFlow v9 and IPFIX data sets could not be read for want of their template
-    /// since this was last asked, which it resets.
-    pub fn take_waiting_for_template(&mut self) -> usize {
-        std::mem::take(&mut self.waiting_for_template)
-    }
-
-    /// Detects the wire format from header bytes and decodes all flow records in `datagram`.
-    pub fn decode(
-        &mut self,
-        datagram: &[u8],
-        exporter_ip: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<NetworkFlowRecord>, String> {
-        if datagram.len() < 4 {
-            return Err("flow datagram shorter than 4 bytes".to_string());
-        }
-        // sFlow v5 begins with u32 version == 5 (`00 00 00 05`), whereas NetFlow v5
-        // has u16 version == 5 (`00 05`) followed by u16 count (`1..=30`).
-        let first_u32 = u32::from_be_bytes([datagram[0], datagram[1], datagram[2], datagram[3]]);
-        if first_u32 == 5 {
-            return decode_sflow_v5(datagram, exporter_ip, now);
-        }
-        let version = u16::from_be_bytes([datagram[0], datagram[1]]);
-        match version {
-            5 => decode_netflow_v5(datagram, exporter_ip),
-            9 => self.decode_netflow_v9(datagram, exporter_ip),
-            10 => self.decode_ipfix(datagram, exporter_ip, now),
-            other => Err(format!("unsupported flow export version {other}")),
-        }
-    }
-
-    fn decode_netflow_v9(
-        &mut self,
-        pkt: &[u8],
-        exporter_ip: &str,
-    ) -> Result<Vec<NetworkFlowRecord>, String> {
-        if pkt.len() < 20 {
-            return Err("NetFlow v9 header shorter than 20 bytes".to_string());
-        }
-        let sys_uptime_ms = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
-        let unix_secs = u32::from_be_bytes([pkt[8], pkt[9], pkt[10], pkt[11]]);
-        let source_id = u32::from_be_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
-        let export_ms = i64::from(unix_secs) * 1000;
-
-        let mut records = Vec::new();
-        let mut offset = 20usize;
-        while offset + 4 <= pkt.len() {
-            let flowset_id = u16::from_be_bytes([pkt[offset], pkt[offset + 1]]);
-            let flowset_len = usize::from(u16::from_be_bytes([pkt[offset + 2], pkt[offset + 3]]));
-            if flowset_len < 4 || offset + flowset_len > pkt.len() {
-                break;
-            }
-            let body = &pkt[offset + 4..offset + flowset_len];
-            offset += flowset_len;
-
-            if flowset_id == 0 {
-                // Template FlowSet
-                let mut pos = 0usize;
-                while pos + 4 <= body.len() {
-                    let tmpl_id = u16::from_be_bytes([body[pos], body[pos + 1]]);
-                    let field_count =
-                        usize::from(u16::from_be_bytes([body[pos + 2], body[pos + 3]]));
-                    pos += 4;
-                    let Some(fields_bytes) = field_count.checked_mul(4) else {
-                        break;
-                    };
-                    if field_count > MAX_TEMPLATE_FIELDS
-                        || fields_bytes > body.len().saturating_sub(pos)
-                    {
-                        break;
-                    }
-                    let mut fields = Vec::with_capacity(field_count);
-                    let mut rec_len = 0usize;
-                    for _ in 0..field_count {
-                        let ftype = u16::from_be_bytes([body[pos], body[pos + 1]]);
-                        let flen = u16::from_be_bytes([body[pos + 2], body[pos + 3]]);
-                        pos += 4;
-                        rec_len = rec_len.saturating_add(usize::from(flen));
-                        fields.push(TemplateField {
-                            field_type: ftype,
-                            length: flen,
-                            is_enterprise: false,
-                        });
-                    }
-                    if rec_len > 0 {
-                        self.v9_templates.insert(
-                            (exporter_ip.to_string(), source_id, tmpl_id),
-                            fields,
-                            rec_len,
-                        );
-                    }
-                }
-            } else if flowset_id >= 256 {
-                let key = (exporter_ip.to_string(), source_id, flowset_id);
-                if let Some(tmpl) = self.v9_templates.get_mut(&key) {
-                    let mut pos = 0usize;
-                    while tmpl.record_len <= body.len().saturating_sub(pos) {
-                        if let Some(rec) = decode_templated_record(
-                            &body[pos..pos + tmpl.record_len],
-                            &tmpl.fields,
-                            exporter_ip,
-                            export_ms,
-                            Some(sys_uptime_ms),
-                            NetworkFlowFormat::NetFlowV9,
-                        ) {
-                            records.push(rec);
-                        }
-                        pos += tmpl.record_len;
-                    }
-                } else {
-                    self.waiting_for_template += 1;
-                }
-            }
-        }
-        Ok(records)
-    }
-
-    fn decode_ipfix(
-        &mut self,
-        pkt: &[u8],
-        exporter_ip: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<NetworkFlowRecord>, String> {
-        if pkt.len() < 16 {
-            return Err("IPFIX header shorter than 16 bytes".to_string());
-        }
-        let msg_len = usize::from(u16::from_be_bytes([pkt[2], pkt[3]])).min(pkt.len());
-        let export_secs = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
-        let obs_domain_id = u32::from_be_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
-        let export_ms = if export_secs > 0 {
-            i64::from(export_secs) * 1000
-        } else {
-            now.timestamp_millis()
+    fn read(&mut self, datagram: &[u8], source: SocketAddr, now: DateTime<Utc>) -> ReadDatagram {
+        let from = (source.ip().to_canonical(), source.port());
+        let format = format_of(datagram);
+        let decoded = match format {
+            Some(NetworkFlowFormat::NetFlowV5) => decode_v5(datagram),
+            Some(NetworkFlowFormat::NetFlowV9) => self.templates.decode_v9(datagram, from, now),
+            Some(NetworkFlowFormat::Ipfix) => self.templates.decode_ipfix(datagram, from, now),
+            Some(NetworkFlowFormat::SFlow) => sflow::decode(datagram, now),
+            None => None,
         };
-
-        let mut records = Vec::new();
-        let mut offset = 16usize;
-        while offset + 4 <= msg_len {
-            let set_id = u16::from_be_bytes([pkt[offset], pkt[offset + 1]]);
-            let set_len = usize::from(u16::from_be_bytes([pkt[offset + 2], pkt[offset + 3]]));
-            if set_len < 4 || offset + set_len > msg_len {
-                break;
-            }
-            let body = &pkt[offset + 4..offset + set_len];
-            offset += set_len;
-
-            if set_id == 2 {
-                // IPFIX Template Set
-                let mut pos = 0usize;
-                while pos + 4 <= body.len() {
-                    let tmpl_id = u16::from_be_bytes([body[pos], body[pos + 1]]);
-                    let field_count =
-                        usize::from(u16::from_be_bytes([body[pos + 2], body[pos + 3]]));
-                    pos += 4;
-                    // Every IPFIX field specifier is at least 4 bytes (8 bytes when enterprise bit is set).
-                    let max_possible_fields = body.len().saturating_sub(pos) / 4;
-                    if field_count > MAX_TEMPLATE_FIELDS || field_count > max_possible_fields {
-                        break;
-                    }
-                    let mut fields = Vec::with_capacity(field_count);
-                    let mut rec_len = 0usize;
-                    let mut ok = true;
-                    for _ in 0..field_count {
-                        if pos + 4 > body.len() {
-                            ok = false;
-                            break;
-                        }
-                        let raw_type = u16::from_be_bytes([body[pos], body[pos + 1]]);
-                        let flen = u16::from_be_bytes([body[pos + 2], body[pos + 3]]);
-                        pos += 4;
-                        let is_ent = (raw_type & 0x8000) != 0;
-                        if is_ent {
-                            if pos + 4 > body.len() {
-                                ok = false;
-                                break;
-                            }
-                            pos += 4; // skip 32-bit Enterprise Number
-                        }
-                        rec_len = rec_len.saturating_add(usize::from(flen));
-                        fields.push(TemplateField {
-                            field_type: raw_type & 0x7fff,
-                            length: flen,
-                            is_enterprise: is_ent,
-                        });
-                    }
-                    if ok && rec_len > 0 {
-                        self.ipfix_templates.insert(
-                            (exporter_ip.to_string(), obs_domain_id, tmpl_id),
-                            fields,
-                            rec_len,
-                        );
-                    }
-                }
-            } else if set_id >= 256 {
-                let key = (exporter_ip.to_string(), obs_domain_id, set_id);
-                if let Some(tmpl) = self.ipfix_templates.get_mut(&key) {
-                    let mut pos = 0usize;
-                    while tmpl.record_len <= body.len().saturating_sub(pos) {
-                        if let Some(rec) = decode_templated_record(
-                            &body[pos..pos + tmpl.record_len],
-                            &tmpl.fields,
-                            exporter_ip,
-                            export_ms,
-                            None,
-                            NetworkFlowFormat::Ipfix,
-                        ) {
-                            records.push(rec);
-                        }
-                        pos += tmpl.record_len;
-                    }
-                } else {
-                    self.waiting_for_template += 1;
-                }
-            }
+        // One that is cut short counts as read when it told of a flow before that.
+        let is_readable = decoded
+            .as_ref()
+            .is_some_and(|decoded| !decoded.is_cut_short || !decoded.flows.is_empty());
+        let decoded = decoded.unwrap_or_default();
+        let exporter = decoded.exporter.filter(|address| !address.is_unspecified());
+        let exporter = normalize_source_ip(exporter.unwrap_or(from.0));
+        let flows = decoded.flows.into_iter();
+        ReadDatagram {
+            flows: flows
+                .filter_map(|flow| flow.into_record(format?, &exporter))
+                .collect(),
+            exporter,
+            format,
+            waiting_for_template: decoded.waiting_for_template,
+            is_readable,
         }
-        Ok(records)
     }
 }
 
-fn decode_netflow_v5(pkt: &[u8], exporter_ip: &str) -> Result<Vec<NetworkFlowRecord>, String> {
-    if pkt.len() < 24 {
-        return Err("NetFlow v5 header shorter than 24 bytes".to_string());
-    }
-    let count = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
-    let sys_uptime_ms = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
-    let unix_secs = u32::from_be_bytes([pkt[8], pkt[9], pkt[10], pkt[11]]);
-    let unix_nsecs = u32::from_be_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
-    let sampling_raw = u16::from_be_bytes([pkt[22], pkt[23]]);
-    let sampling_rate = u32::from(sampling_raw & 0x3fff).max(1);
-    let export_ms = i64::from(unix_secs) * 1000 + i64::from(unix_nsecs / 1_000_000);
+/// Reads NetFlow v5 (`NetFlowV5Parser.ts`): a header of 24 bytes, then records of 48, each a flow
+/// between IPv4 addresses. None when it is too short for the header.
+fn decode_v5(datagram: &[u8]) -> Option<Decoded> {
+    let mut rest = datagram;
+    rest.try_get_u16().ok()?; // the version
+    let count = usize::from(rest.try_get_u16().ok()?);
+    let uptime_ms = rest.try_get_u32().ok()?;
+    let seconds = i64::from(rest.try_get_u32().ok()?);
+    let nanoseconds = i64::from(rest.try_get_u32().ok()?);
+    rest.try_get_u32().ok()?; // how many flows were sent before
+    rest.try_get_u16().ok()?; // the part of the device
 
-    let max_records = (pkt.len() - 24) / 48;
-    let actual_count = count.min(max_records);
-    let mut records = Vec::with_capacity(actual_count);
-    for idx in 0..actual_count {
-        let base = 24 + idx * 48;
-        let r = &pkt[base..base + 48];
-        let src_ip = Ipv4Addr::new(r[0], r[1], r[2], r[3]).to_string();
-        let dst_ip = Ipv4Addr::new(r[4], r[5], r[6], r[7]).to_string();
-        let input_if = u32::from(u16::from_be_bytes([r[12], r[13]]));
-        let output_if = u32::from(u16::from_be_bytes([r[14], r[15]]));
-        let packets = u64::from(u32::from_be_bytes([r[16], r[17], r[18], r[19]]))
-            .saturating_mul(u64::from(sampling_rate));
-        let octets = u64::from(u32::from_be_bytes([r[20], r[21], r[22], r[23]]))
-            .saturating_mul(u64::from(sampling_rate));
-        let first_up = u32::from_be_bytes([r[24], r[25], r[26], r[27]]);
-        let last_up = u32::from_be_bytes([r[28], r[29], r[30], r[31]]);
-        let src_port = u16::from_be_bytes([r[32], r[33]]);
-        let dst_port = u16::from_be_bytes([r[34], r[35]]);
-        let tcp_flags = r[37];
-        let proto = r[38];
-        let tos = r[39];
-
-        let start_ms = export_ms - i64::from(sys_uptime_ms.saturating_sub(first_up));
-        let end_ms = export_ms - i64::from(sys_uptime_ms.saturating_sub(last_up));
-        let flow_start_at =
-            DateTime::<Utc>::from_timestamp_millis(start_ms).unwrap_or_else(Utc::now);
-        let flow_end_at = DateTime::<Utc>::from_timestamp_millis(end_ms).unwrap_or(flow_start_at);
-
-        records.push(NetworkFlowRecord {
-            exporter_ip_address: exporter_ip.to_string(),
-            source_ip_address: src_ip,
-            destination_ip_address: dst_ip,
-            source_port: src_port,
-            destination_port: dst_port,
-            protocol_number: proto,
-            octets,
-            packets,
-            flow_start_at,
-            flow_end_at,
-            input_interface_index: Some(input_if),
-            output_interface_index: Some(output_if),
-            tcp_flags: Some(tcp_flags),
-            tos: Some(tos),
-            flow_format: Some(NetworkFlowFormat::NetFlowV5),
-            sampling_rate: Some(sampling_rate),
-            flow_count: Some(1),
-        });
-    }
-    Ok(records)
-}
-
-fn decode_templated_record(
-    rec: &[u8],
-    fields: &[TemplateField],
-    exporter_ip: &str,
-    export_ms: i64,
-    sys_uptime_ms: Option<u32>,
-    format: NetworkFlowFormat,
-) -> Option<NetworkFlowRecord> {
-    let mut src_ip: Option<String> = None;
-    let mut dst_ip: Option<String> = None;
-    let mut src_port: u16 = 0;
-    let mut dst_port: u16 = 0;
-    let mut proto: u8 = 0;
-    let mut octets: u64 = 0;
-    let mut packets: u64 = 0;
-    let mut in_if: Option<u32> = None;
-    let mut out_if: Option<u32> = None;
-    let mut tcp_flags: Option<u8> = None;
-    let mut tos: Option<u8> = None;
-    let mut start_ms = export_ms;
-    let mut end_ms = export_ms;
-
-    let mut pos = 0usize;
-    for f in fields {
-        let len = usize::from(f.length);
-        let slice = rec.get(pos..pos + len)?;
-        pos += len;
-        if f.is_enterprise {
-            continue;
-        }
-        match f.field_type {
-            1 => octets = read_be_u64(slice),      // IN_BYTES / octetDeltaCount
-            2 => packets = read_be_u64(slice),     // IN_PKTS / packetDeltaCount
-            4 => proto = read_be_u64(slice) as u8, // PROTOCOL
-            5 => tos = Some(read_be_u64(slice) as u8), // SRC_TOS
-            6 => tcp_flags = Some(read_be_u64(slice) as u8),
-            7 => src_port = read_be_u64(slice) as u16, // L4_SRC_PORT
-            8 if len == 4 => {
-                src_ip = Some(Ipv4Addr::new(slice[0], slice[1], slice[2], slice[3]).to_string());
-            }
-            10 => in_if = Some(read_be_u64(slice) as u32),
-            11 => dst_port = read_be_u64(slice) as u16, // L4_DST_PORT
-            12 if len == 4 => {
-                dst_ip = Some(Ipv4Addr::new(slice[0], slice[1], slice[2], slice[3]).to_string());
-            }
-            14 => out_if = Some(read_be_u64(slice) as u32),
-            21 => {
-                // LAST_SWITCHED (ms uptime)
-                if let Some(up) = sys_uptime_ms {
-                    let last = read_be_u64(slice) as u32;
-                    end_ms = export_ms - i64::from(up.saturating_sub(last));
-                }
-            }
-            22 => {
-                // FIRST_SWITCHED (ms uptime)
-                if let Some(up) = sys_uptime_ms {
-                    let first = read_be_u64(slice) as u32;
-                    start_ms = export_ms - i64::from(up.saturating_sub(first));
-                }
-            }
-            27 if len == 16 => {
-                let mut b = [0u8; 16];
-                b.copy_from_slice(slice);
-                src_ip = Some(Ipv6Addr::from(b).to_string());
-            }
-            28 if len == 16 => {
-                let mut b = [0u8; 16];
-                b.copy_from_slice(slice);
-                dst_ip = Some(Ipv6Addr::from(b).to_string());
-            }
-            152 => start_ms = read_be_u64(slice) as i64, // flowStartMilliseconds
-            153 => end_ms = read_be_u64(slice) as i64,   // flowEndMilliseconds
-            _ => {}
-        }
-    }
-
-    let source_ip_address = src_ip?;
-    let destination_ip_address = dst_ip?;
-    let flow_start_at = DateTime::<Utc>::from_timestamp_millis(start_ms).unwrap_or_else(Utc::now);
-    let flow_end_at = DateTime::<Utc>::from_timestamp_millis(end_ms).unwrap_or(flow_start_at);
-
-    Some(NetworkFlowRecord {
-        exporter_ip_address: exporter_ip.to_string(),
-        source_ip_address,
-        destination_ip_address,
-        source_port: src_port,
-        destination_port: dst_port,
-        protocol_number: proto,
-        octets,
-        packets: packets.max(1),
-        flow_start_at,
-        flow_end_at,
-        input_interface_index: in_if,
-        output_interface_index: out_if,
-        tcp_flags,
-        tos,
-        flow_format: Some(format),
-        sampling_rate: Some(1),
-        flow_count: Some(1),
+    // The two highest bits say how it picks the packets.
+    let sampling_rate = u32::from(rest.try_get_u16().ok()? & 0x3fff);
+    let sent_at = DateTime::from_timestamp_millis(seconds * 1000 + nanoseconds / 1_000_000)?;
+    // A record names its fields in the order in which they are taken here.
+    let read = |mut record: &[u8]| {
+        let at = |ms| {
+            wall_clock(
+                Some(uptime_to_wall_clock(ms, uptime_ms, seconds * 1000)),
+                sent_at,
+            )
+        };
+        let source = Ipv4Addr::from(record.try_get_u32().ok()?);
+        let destination = Ipv4Addr::from(record.try_get_u32().ok()?);
+        record.try_get_u32().ok()?; // the next router
+        Some(DecodedFlow {
+            source: source.into(),
+            destination: destination.into(),
+            input_interface: record.try_get_u16().ok()?.into(),
+            output_interface: record.try_get_u16().ok()?.into(),
+            packets: record.try_get_u32().ok()?.into(),
+            octets: record.try_get_u32().ok()?.into(),
+            started_at: at(record.try_get_u32().ok()?),
+            ended_at: at(record.try_get_u32().ok()?),
+            source_port: record.try_get_u16().ok()?,
+            destination_port: record.try_get_u16().ok()?,
+            // Behind a byte of padding.
+            tcp_flags: record.try_get_u16().ok()? as u8,
+            protocol: record.try_get_u8().ok()?,
+            tos: record.try_get_u8().ok()?,
+            sampling_rate,
+        })
+    };
+    Some(Decoded {
+        flows: rest
+            .as_chunks::<48>()
+            .0
+            .iter()
+            .take(count)
+            .filter_map(|record| read(record))
+            .collect(),
+        ..Decoded::default()
     })
 }
 
-fn decode_sflow_v5(
-    pkt: &[u8],
-    exporter_ip: &str,
-    now: DateTime<Utc>,
-) -> Result<Vec<NetworkFlowRecord>, String> {
-    if pkt.len() < 28 {
-        return Err("sFlow v5 datagram too short".to_string());
-    }
-    let addr_type = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
-    let addr_len = match addr_type {
-        1 => 4usize,
-        2 => 16usize,
-        other => return Err(format!("unsupported sFlow agent address type {other}")),
-    };
-    let header_end = 8 + addr_len + 16; // sub_agent(4), seq(4), uptime(4), num_samples(4)
-    if pkt.len() < header_end {
-        return Err("sFlow v5 header truncated".to_string());
-    }
-    let num_samples = u32::from_be_bytes([
-        pkt[header_end - 4],
-        pkt[header_end - 3],
-        pkt[header_end - 2],
-        pkt[header_end - 1],
-    ]);
-
-    let mut records = Vec::new();
-    let mut pos = header_end;
-    for _ in 0..num_samples {
-        if pos + 8 > pkt.len() {
-            break;
-        }
-        let sample_type = u32::from_be_bytes([pkt[pos], pkt[pos + 1], pkt[pos + 2], pkt[pos + 3]]);
-        let Ok(sample_len) = usize::try_from(u32::from_be_bytes([
-            pkt[pos + 4],
-            pkt[pos + 5],
-            pkt[pos + 6],
-            pkt[pos + 7],
-        ])) else {
-            break;
-        };
-        pos += 8;
-        if sample_len > pkt.len().saturating_sub(pos) {
-            break;
-        }
-        let body = &pkt[pos..pos + sample_len];
-        pos += sample_len;
-
-        // Flow sample (format 1) or Expanded Flow Sample (format 3)
-        let is_expanded = sample_type == 3;
-        if sample_type != 1 && !is_expanded {
-            continue;
-        }
-        let min_hdr = if is_expanded { 44 } else { 32 };
-        if body.len() < min_hdr {
-            continue;
-        }
-        let (sampling_rate, in_if, out_if, rec_count, mut rec_pos) = if is_expanded {
-            let rate = u32::from_be_bytes([body[12], body[13], body[14], body[15]]).max(1);
-            let input = u32::from_be_bytes([body[28], body[29], body[30], body[31]]);
-            let output = u32::from_be_bytes([body[36], body[37], body[38], body[39]]);
-            let cnt = u32::from_be_bytes([body[40], body[41], body[42], body[43]]);
-            (rate, input, output, cnt, 44usize)
-        } else {
-            let rate = u32::from_be_bytes([body[8], body[9], body[10], body[11]]).max(1);
-            let input = u32::from_be_bytes([body[20], body[21], body[22], body[23]]) & 0x3fff_ffff;
-            let output = u32::from_be_bytes([body[24], body[25], body[26], body[27]]) & 0x3fff_ffff;
-            let cnt = u32::from_be_bytes([body[28], body[29], body[30], body[31]]);
-            (rate, input, output, cnt, 32usize)
-        };
-
-        for _ in 0..rec_count {
-            if rec_pos + 8 > body.len() {
-                break;
-            }
-            let fmt = u32::from_be_bytes([
-                body[rec_pos],
-                body[rec_pos + 1],
-                body[rec_pos + 2],
-                body[rec_pos + 3],
-            ]);
-            let Ok(rlen) = usize::try_from(u32::from_be_bytes([
-                body[rec_pos + 4],
-                body[rec_pos + 5],
-                body[rec_pos + 6],
-                body[rec_pos + 7],
-            ])) else {
-                break;
-            };
-            rec_pos += 8;
-            if rlen > body.len().saturating_sub(rec_pos) {
-                break;
-            }
-            let rdata = &body[rec_pos..rec_pos + rlen];
-            rec_pos += rlen;
-
-            // Raw packet header (format == 1)
-            if fmt == 1 && rdata.len() >= 16 {
-                let header_proto = u32::from_be_bytes([rdata[0], rdata[1], rdata[2], rdata[3]]);
-                let frame_len = u32::from_be_bytes([rdata[4], rdata[5], rdata[6], rdata[7]]);
-                let Ok(hdr_len) = usize::try_from(u32::from_be_bytes([
-                    rdata[12], rdata[13], rdata[14], rdata[15],
-                ])) else {
-                    continue;
-                };
-                if header_proto == 1 && hdr_len <= rdata.len().saturating_sub(16) {
-                    if let Some(parsed) = parse_ethernet_ip_header(&rdata[16..16 + hdr_len]) {
-                        records.push(NetworkFlowRecord {
-                            exporter_ip_address: exporter_ip.to_string(),
-                            source_ip_address: parsed.src_ip,
-                            destination_ip_address: parsed.dst_ip,
-                            source_port: parsed.src_port,
-                            destination_port: parsed.dst_port,
-                            protocol_number: parsed.protocol,
-                            octets: u64::from(frame_len).saturating_mul(u64::from(sampling_rate)),
-                            packets: u64::from(sampling_rate),
-                            flow_start_at: now,
-                            flow_end_at: now,
-                            input_interface_index: Some(in_if),
-                            output_interface_index: Some(out_if),
-                            tcp_flags: parsed.tcp_flags,
-                            tos: parsed.tos,
-                            flow_format: Some(NetworkFlowFormat::SFlow),
-                            sampling_rate: Some(sampling_rate),
-                            flow_count: Some(1),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    Ok(records)
+/// When a device that was up for `uptime_ms` then said that something was at `at_ms` of its
+/// uptime, in milliseconds since 1970 (`uptimeToWallClock`). Its counter begins again every 49.7
+/// days, and may run a beat ahead of the one it sends by: the two are never further apart than
+/// half of that, before or after.
+fn uptime_to_wall_clock(at_ms: u32, uptime_ms: u32, sent_at_ms: i64) -> i64 {
+    sent_at_ms + i64::from(at_ms.wrapping_sub(uptime_ms) as i32)
 }
 
-struct ParsedL3L4 {
-    src_ip: String,
-    dst_ip: String,
-    src_port: u16,
-    dst_port: u16,
-    protocol: u8,
-    tcp_flags: Option<u8>,
-    tos: Option<u8>,
-}
-
-fn parse_ethernet_ip_header(frame: &[u8]) -> Option<ParsedL3L4> {
-    if frame.len() < 14 {
-        return None;
-    }
-    let mut ethertype = u16::from_be_bytes([frame[12], frame[13]]);
-    let mut offset = 14usize;
-    // Strip 802.1Q / QinQ VLAN tags
-    while (ethertype == 0x8100 || ethertype == 0x88a8) && offset + 4 <= frame.len() {
-        ethertype = u16::from_be_bytes([frame[offset + 2], frame[offset + 3]]);
-        offset += 4;
-    }
-    let l3 = frame.get(offset..)?;
-    if ethertype == 0x0800 && l3.len() >= 20 {
-        let ihl = usize::from(l3[0] & 0x0f) * 4;
-        if ihl < 20 || l3.len() < ihl {
-            return None;
-        }
-        let tos = Some(l3[1]);
-        let protocol = l3[9];
-        let src_ip = Ipv4Addr::new(l3[12], l3[13], l3[14], l3[15]).to_string();
-        let dst_ip = Ipv4Addr::new(l3[16], l3[17], l3[18], l3[19]).to_string();
-        let l4 = &l3[ihl..];
-        let (src_port, dst_port, tcp_flags) = parse_l4_ports(protocol, l4);
-        return Some(ParsedL3L4 {
-            src_ip,
-            dst_ip,
-            src_port,
-            dst_port,
-            protocol,
-            tcp_flags,
-            tos,
-        });
-    }
-    if ethertype == 0x86dd && l3.len() >= 40 {
-        let protocol = l3[6];
-        let mut s = [0u8; 16];
-        s.copy_from_slice(&l3[8..24]);
-        let mut d = [0u8; 16];
-        d.copy_from_slice(&l3[24..40]);
-        let l4 = &l3[40..];
-        let (src_port, dst_port, tcp_flags) = parse_l4_ports(protocol, l4);
-        return Some(ParsedL3L4 {
-            src_ip: Ipv6Addr::from(s).to_string(),
-            dst_ip: Ipv6Addr::from(d).to_string(),
-            src_port,
-            dst_port,
-            protocol,
-            tcp_flags,
-            tos: None,
-        });
-    }
-    None
-}
-
-fn parse_l4_ports(protocol: u8, l4: &[u8]) -> (u16, u16, Option<u8>) {
-    if (protocol == 6 || protocol == 17) && l4.len() >= 4 {
-        let sp = u16::from_be_bytes([l4[0], l4[1]]);
-        let dp = u16::from_be_bytes([l4[2], l4[3]]);
-        let flags = if protocol == 6 && l4.len() >= 14 {
-            Some(l4[13])
-        } else {
-            None
-        };
-        (sp, dp, flags)
-    } else {
-        (0, 0, None)
-    }
-}
-
-fn read_be_u64(slice: &[u8]) -> u64 {
-    let mut acc = 0u64;
-    for &b in slice.iter().take(8) {
-        acc = (acc << 8) | u64::from(b);
-    }
-    acc
-}
-
-// ---------------------------------------------------------------------------
-// FlowAggregator (ephemeral port folding + conversation summation)
-// ---------------------------------------------------------------------------
-
-/// Folds ephemeral client ports (`>= 49152`) to `0` when talking to a service port (`< 49152`).
-pub fn fold_ephemeral_ports(proto: u8, src_port: u16, dst_port: u16) -> (u16, u16) {
-    if proto != 6 && proto != 17 {
-        return (0, 0);
-    }
-    if src_port >= EPHEMERAL_PORT_MIN && dst_port < EPHEMERAL_PORT_MIN {
-        (0, dst_port)
-    } else if dst_port >= EPHEMERAL_PORT_MIN && src_port < EPHEMERAL_PORT_MIN {
-        (src_port, 0)
-    } else {
-        (src_port, dst_port)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct FlowAggKey {
-    exporter: String,
-    src_ip: String,
-    dst_ip: String,
-    src_port: u16,
-    dst_port: u16,
-    proto: u8,
-    format: Option<NetworkFlowFormat>,
-}
-
-/// Bounded in-memory flow conversation aggregator.
-#[derive(Debug)]
-pub struct FlowAggregator {
-    max_records: usize,
-    entries: HashMap<FlowAggKey, NetworkFlowRecord>,
-    /// Conversations evicted to make room since [`Self::take_shed_count`] was last asked.
-    shed: usize,
-}
-
-impl FlowAggregator {
-    /// Creates a new `FlowAggregator` capped at `max_records` distinct conversations.
-    pub fn new(max_records: usize) -> Self {
-        Self {
-            max_records: max_records.max(1),
-            entries: HashMap::new(),
-            shed: 0,
-        }
-    }
-
-    /// Number of currently aggregated conversations.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Returns `true` if no conversations are buffered.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Adds a decoded flow record, folding ephemeral ports and summing matching conversations.
-    pub fn add(&mut self, mut rec: NetworkFlowRecord) {
-        let (sp, dp) =
-            fold_ephemeral_ports(rec.protocol_number, rec.source_port, rec.destination_port);
-        rec.source_port = sp;
-        rec.destination_port = dp;
-
-        let key = FlowAggKey {
-            exporter: rec.exporter_ip_address.clone(),
-            src_ip: rec.source_ip_address.clone(),
-            dst_ip: rec.destination_ip_address.clone(),
-            src_port: sp,
-            dst_port: dp,
-            proto: rec.protocol_number,
-            format: rec.flow_format,
-        };
-
-        if let Some(existing) = self.entries.get_mut(&key) {
-            existing.octets = existing.octets.saturating_add(rec.octets);
-            existing.packets = existing.packets.saturating_add(rec.packets);
-            existing.flow_count = Some(
-                existing
-                    .flow_count
-                    .unwrap_or(1)
-                    .saturating_add(rec.flow_count.unwrap_or(1)),
-            );
-            if rec.flow_start_at < existing.flow_start_at {
-                existing.flow_start_at = rec.flow_start_at;
-            }
-            if rec.flow_end_at > existing.flow_end_at {
-                existing.flow_end_at = rec.flow_end_at;
-            }
-            if let Some(flags) = rec.tcp_flags {
-                existing.tcp_flags = Some(existing.tcp_flags.unwrap_or(0) | flags);
-            }
-            return;
-        }
-
-        let evicted = (self.entries.len() >= self.max_records)
-            .then(|| self.entries.keys().next().cloned())
-            .flatten();
-        if let Some(evicted) = evicted {
-            self.entries.remove(&evicted);
-            self.shed += 1;
-        }
-        self.entries.insert(key, rec);
-    }
-
-    /// How many conversations were evicted to make room since this was last asked, which it
-    /// resets.
-    pub fn take_shed_count(&mut self) -> usize {
-        std::mem::take(&mut self.shed)
-    }
-
-    /// Drains up to `limit` aggregated conversations for batched upload.
-    pub fn drain(&mut self, limit: usize) -> Vec<NetworkFlowRecord> {
-        let keys: Vec<FlowAggKey> = self.entries.keys().take(limit).cloned().collect();
-        keys.iter().filter_map(|k| self.entries.remove(k)).collect()
-    }
+/// A time of a flow, from milliseconds since 1970. When there is none, or it is later than its
+/// datagram, by a clock that runs ahead, the time is the datagram's.
+fn wall_clock(ms: Option<i64>, sent_at: DateTime<Utc>) -> DateTime<Utc> {
+    ms.filter(|ms| (0..=sent_at.timestamp_millis()).contains(ms))
+        .and_then(DateTime::from_timestamp_millis)
+        .unwrap_or(sent_at)
 }
 
 /// How many exporters the collector keeps statistics of: the most recently heard stay
@@ -933,17 +236,25 @@ const PROBLEM_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 const UNSUPPORTED_NETFLOW_VERSIONS: [u16; 4] = [1, 6, 7, 8];
 const UNSUPPORTED_SFLOW_VERSIONS: std::ops::RangeInclusive<u32> = 2..=4;
 
-/// The format a datagram's first bytes say it is, of those the collector reads.
-fn format_of(datagram: &[u8]) -> Option<&'static str> {
-    let first = datagram.get(..4)?;
-    if u32::from_be_bytes([first[0], first[1], first[2], first[3]]) == 5 {
-        return Some("sFlow");
-    }
-    match u16::from_be_bytes([first[0], first[1]]) {
-        5 => Some("NetFlow v5"),
-        9 => Some("NetFlow v9"),
-        10 => Some("IPFIX"),
+/// The format a datagram's first bytes say it is, of those the collector reads. The version of
+/// sFlow takes 4 bytes, so its first two are zero, which no version of NetFlow is.
+fn format_of(datagram: &[u8]) -> Option<NetworkFlowFormat> {
+    match datagram.first_chunk::<4>()? {
+        [0, 0, 0, 5] => Some(NetworkFlowFormat::SFlow),
+        [0, 5, ..] => Some(NetworkFlowFormat::NetFlowV5),
+        [0, 9, ..] => Some(NetworkFlowFormat::NetFlowV9),
+        [0, 10, ..] => Some(NetworkFlowFormat::Ipfix),
         _ => None,
+    }
+}
+
+/// A format's name in the collector's report.
+fn name_of(format: NetworkFlowFormat) -> &'static str {
+    match format {
+        NetworkFlowFormat::NetFlowV5 => "NetFlow v5",
+        NetworkFlowFormat::NetFlowV9 => "NetFlow v9",
+        NetworkFlowFormat::Ipfix => "IPFIX",
+        NetworkFlowFormat::SFlow => "sFlow",
     }
 }
 
@@ -965,7 +276,7 @@ fn unsupported_format(datagram: &[u8]) -> Option<String> {
 /// What the collector has heard from one exporter since its last report (`FlowExporterStatistics`).
 #[derive(Debug, Clone)]
 struct ExporterStatistics {
-    format: Option<&'static str>,
+    format: Option<NetworkFlowFormat>,
     /// Flows taken from it since the probe started: one that sent some was read.
     flows: u64,
     malformed: u64,
@@ -1054,7 +365,7 @@ impl Exporters {
                     tracing::Level::INFO,
                     format!(
                         "Flow collector: {address} sends {} data, but not yet the templates to read it. They arrive with the device's next template refresh; set its template timeout to 60 seconds so that is soon.",
-                        statistics.format.unwrap_or("flow")
+                        statistics.format.map_or("flow", name_of)
                     ),
                 ));
             }
@@ -1104,7 +415,7 @@ impl NetFlowReceiver {
         Self {
             client,
             limiter: Arc::new(RateLimiter::per_minute(rate_limit_per_minute)),
-            decoder: Arc::new(Mutex::new(FlowDatagramDecoder::new())),
+            decoder: Arc::new(Mutex::new(FlowDatagramDecoder::default())),
             aggregator: Arc::new(Mutex::new(FlowAggregator::new(MAX_BUFFERED_FLOW_RECORDS))),
             exporters: Arc::new(Mutex::new(Exporters::default())),
             namer,
@@ -1122,35 +433,24 @@ impl NetFlowReceiver {
     /// spends a slot of the probe's limit a minute only once it is read and holds flows, so a
     /// device's templates are learned past the limit; returns the flows taken.
     pub fn ingest_datagram(&self, datagram: &[u8], peer: SocketAddr) -> usize {
-        let src = normalize_source_ip(peer.ip());
-        let (decoded, waiting_for_template) = {
-            let mut decoder = self.decoder.lock();
-            let decoded = decoder.decode(datagram, &src, Utc::now());
-            (decoded, decoder.take_waiting_for_template())
-        };
-        let format = format_of(datagram);
-        let records = {
+        let read = self.decoder.lock().read(datagram, peer, Utc::now());
+        let exporter = &read.exporter;
+        {
             let mut exporters = self.exporters.lock();
-            let statistics = exporters.of(&src, Instant::now());
-            statistics.waiting_for_template += waiting_for_template as u64;
-            if format.is_some() {
-                statistics.format = format;
+            let statistics = exporters.of(exporter, Instant::now());
+            statistics.waiting_for_template += read.waiting_for_template as u64;
+            statistics.format = read.format.or(statistics.format);
+            if let Some(unsupported) = unsupported_format(datagram) {
+                statistics.unsupported += 1;
+                statistics.unsupported_format = Some(unsupported);
+            } else if read.format.is_some() && !read.is_readable {
+                statistics.malformed += 1;
             }
-            match decoded {
-                Ok(records) => records,
-                Err(reason) => {
-                    if let Some(unsupported) = unsupported_format(datagram) {
-                        statistics.unsupported += 1;
-                        statistics.unsupported_format = Some(unsupported);
-                    } else if format.is_some() {
-                        statistics.malformed += 1;
-                    }
-                    tracing::debug!(exporter = %src, %reason, "could not read a flow datagram");
-                    return 0;
-                }
-            }
-        };
-        if records.is_empty() {
+        }
+        if !read.is_readable {
+            tracing::debug!(exporter, "could not read a flow datagram");
+        }
+        if read.flows.is_empty() {
             return 0;
         }
 
@@ -1166,14 +466,14 @@ impl NetFlowReceiver {
             return 0;
         }
 
-        let count = records.len();
-        if let Some(statistics) = self.exporters.lock().by_address.get_mut(&src) {
+        let count = read.flows.len();
+        if let Some(statistics) = self.exporters.lock().by_address.get_mut(exporter) {
             statistics.flows = statistics.flows.saturating_add(count as u64);
         }
         let (shed, waiting) = {
             let mut aggregator = self.aggregator.lock();
-            for rec in records {
-                aggregator.add(rec);
+            for flow in read.flows {
+                aggregator.add(flow);
             }
             (aggregator.take_shed_count(), aggregator.len())
         };
@@ -1283,6 +583,7 @@ impl NetFlowReceiver {
 
 #[cfg(test)]
 mod tests {
+    use super::packet_header::read_packet_header;
     use super::*;
     use crate::receivers::flow_address_namer::FlowNameSettings;
     use crate::receivers::{bind_udp, ListenAddresses};
@@ -1291,11 +592,31 @@ mod tests {
         serve, spawn_ingest_collector, wait_until, FakeDns,
     };
     use axum::http::StatusCode;
+    use chrono::TimeDelta;
     use ou_runtime::ShutdownController;
+    use serde::Deserialize;
     use serde_json::{json, Value};
     use std::collections::VecDeque;
 
     const FLOW_ROUTE: &str = "/probe-ingest/probe/network-flow";
+
+    impl FlowDatagramDecoder {
+        /// The flows of a datagram that `exporter` sent, or an error when it cannot be read.
+        fn decode(
+            &mut self,
+            datagram: &[u8],
+            exporter: &str,
+            now: DateTime<Utc>,
+        ) -> Result<Vec<NetworkFlowRecord>, String> {
+            let exporter: IpAddr = exporter.parse().map_err(|_| "not an address")?;
+            let read = self.read(datagram, SocketAddr::new(exporter, 2055), now);
+            if read.is_readable {
+                Ok(read.flows)
+            } else {
+                Err("the datagram cannot be read".to_string())
+            }
+        }
+    }
 
     /// A namer that looks nothing up.
     fn nameless() -> Arc<FlowAddressNamer> {
@@ -1305,6 +626,63 @@ mod tests {
             lookups_per_minute: 0,
             servers: Vec::new(),
         })
+    }
+
+    /// What each of these devices sends is read and summed up as by the flow collector of the Node
+    /// 18.8.0 probe, whose own classes computed the file. The captures of real exporters are those
+    /// of its tests.
+    #[test]
+    fn every_export_is_read_as_the_node_probe_read_it() -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            datagrams: Vec<Sent>,
+            conversations: Vec<NetworkFlowRecord>,
+        }
+        #[derive(Deserialize)]
+        struct Sent {
+            after: i64,
+            from: SocketAddr,
+            hex: String,
+            read: Value,
+        }
+        let sorted = |mut flows: Vec<NetworkFlowRecord>| {
+            flows.sort_by_key(|flow| format!("{flow:?}"));
+            flows
+        };
+
+        let cases = include_str!("../../tests/fixtures/flow_exports.json");
+        let cases: Vec<Case> = serde_json::from_str(cases)?;
+        let start = DateTime::parse_from_rfc3339("2026-01-01T00:01:40Z")?.to_utc();
+        let mut differences = Vec::new();
+        for case in cases {
+            let mut decoder = FlowDatagramDecoder::default();
+            let mut aggregator = FlowAggregator::new(MAX_BUFFERED_FLOW_RECORDS);
+            for (number, sent) in case.datagrams.into_iter().enumerate() {
+                let now = start + TimeDelta::seconds(sent.after);
+                let read = decoder.read(&hex::decode(sent.hex)?, sent.from, now);
+                let what = json!({
+                    "exporter": read.exporter,
+                    "isReadable": read.is_readable,
+                    "flows": read.flows.len(),
+                    "waiting": read.waiting_for_template,
+                });
+                if what != sent.read {
+                    let name = &case.name;
+                    differences.push(format!("{name}, {number}: {what}, not {}", sent.read));
+                }
+                read.flows.into_iter().for_each(|flow| aggregator.add(flow));
+            }
+            let (is, should) = (
+                sorted(aggregator.drain(usize::MAX)),
+                sorted(case.conversations),
+            );
+            if is != should {
+                differences.push(format!("{}: {is:#?}, not {should:#?}", case.name));
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+        Ok(())
     }
 
     /// #14538: a batch carries the names known for its addresses, and the others are looked up
@@ -1512,7 +890,7 @@ mod tests {
     #[tokio::test]
     async fn decodes_netflow_v5_v9_ipfix_sflow_aggregates_and_batches(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut dec = FlowDatagramDecoder::new();
+        let mut dec = FlowDatagramDecoder::default();
         let now = Utc::now();
 
         let v5 = dec.decode(&build_netflow_v5_sample(50001, 500), "10.0.0.1", now)?;
@@ -1539,7 +917,7 @@ mod tests {
 
         // Aggregator folds ephemeral client ports and sums matching conversations
         let mut agg = FlowAggregator::new(100);
-        assert!(agg.is_empty());
+        assert_eq!(agg.len(), 0);
         agg.add(v5[0].clone());
         let v5_b = dec.decode(&build_netflow_v5_sample(50002, 700), "10.0.0.1", now)?;
         agg.add(v5_b[0].clone());
@@ -1583,7 +961,7 @@ mod tests {
     #[test]
     fn netflow_ipfix_sflow_ipv6_expanded_errors_and_aggregator_eviction(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut dec = FlowDatagramDecoder::new();
+        let mut dec = FlowDatagramDecoder::default();
         let now = Utc::now();
 
         // Unknown / short datagrams
@@ -1608,7 +986,7 @@ mod tests {
         v9.extend_from_slice(&1u16.to_be_bytes());
         v9.extend_from_slice(&8u16.to_be_bytes());
         v9.extend_from_slice(&[0u8; 4]);
-        // Template FlowSet (id=0): 11 fields
+        // Template FlowSet (id=0): 12 fields
         let fields = [
             (27u16, 16u16), // IPv6 src
             (28, 16),       // IPv6 dst
@@ -1621,6 +999,7 @@ mod tests {
             (152, 8),       // flowStartMs
             (153, 8),       // flowEndMs
             (999, 2),       // unknown ignored
+            (2, 4),         // packets
         ];
         let tmpl_len = (4 + 4 + fields.len() * 4) as u16;
         v9.extend_from_slice(&0u16.to_be_bytes());
@@ -1631,9 +1010,9 @@ mod tests {
             v9.extend_from_slice(&ft.to_be_bytes());
             v9.extend_from_slice(&fl.to_be_bytes());
         }
-        // Data FlowSet (id=260): 4 + 64 = 68 bytes
+        // Data FlowSet (id=260): 4 + 68 = 72 bytes
         v9.extend_from_slice(&260u16.to_be_bytes());
-        v9.extend_from_slice(&68u16.to_be_bytes());
+        v9.extend_from_slice(&72u16.to_be_bytes());
         let mut ip6_a = [0u8; 16];
         ip6_a[15] = 1;
         let mut ip6_b = [0u8; 16];
@@ -1649,6 +1028,7 @@ mod tests {
         v9.extend_from_slice(&1_765_000_000_000u64.to_be_bytes());
         v9.extend_from_slice(&1_765_000_005_000u64.to_be_bytes());
         v9.extend_from_slice(&0u16.to_be_bytes());
+        v9.extend_from_slice(&3u32.to_be_bytes());
         let v9_recs = dec.decode(&v9, "10.0.0.9", now)?;
         assert_eq!(v9_recs.len(), 1);
         assert_eq!(v9_recs[0].source_ip_address, "::1");
@@ -1659,9 +1039,9 @@ mod tests {
         // IPFIX enterprise field (MSB set -> +4 bytes enterprise number)
         let mut ipfix_body = Vec::new();
         ipfix_body.extend_from_slice(&2u16.to_be_bytes()); // Template set
-        ipfix_body.extend_from_slice(&24u16.to_be_bytes()); // 4 + 4 + (4+4+8) = 24
+        ipfix_body.extend_from_slice(&28u16.to_be_bytes()); // 4 + 4 + (4+4+8+4) = 28
         ipfix_body.extend_from_slice(&310u16.to_be_bytes());
-        ipfix_body.extend_from_slice(&3u16.to_be_bytes());
+        ipfix_body.extend_from_slice(&4u16.to_be_bytes());
         ipfix_body.extend_from_slice(&8u16.to_be_bytes());
         ipfix_body.extend_from_slice(&4u16.to_be_bytes());
         ipfix_body.extend_from_slice(&12u16.to_be_bytes());
@@ -1669,9 +1049,11 @@ mod tests {
         ipfix_body.extend_from_slice(&(0x8000u16 | 100u16).to_be_bytes()); // enterprise
         ipfix_body.extend_from_slice(&4u16.to_be_bytes());
         ipfix_body.extend_from_slice(&12345u32.to_be_bytes()); // enterprise ID
+        ipfix_body.extend_from_slice(&2u16.to_be_bytes()); // packets
+        ipfix_body.extend_from_slice(&4u16.to_be_bytes());
         ipfix_body.extend_from_slice(&310u16.to_be_bytes());
-        ipfix_body.extend_from_slice(&16u16.to_be_bytes());
-        ipfix_body.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 1]);
+        ipfix_body.extend_from_slice(&20u16.to_be_bytes());
+        ipfix_body.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 1, 0, 0, 0, 9]);
         let mut ipfix_pkt = Vec::new();
         ipfix_pkt.extend_from_slice(&10u16.to_be_bytes());
         ipfix_pkt.extend_from_slice(&((16 + ipfix_body.len()) as u16).to_be_bytes());
@@ -1679,11 +1061,14 @@ mod tests {
         ipfix_pkt.extend_from_slice(&1u32.to_be_bytes());
         ipfix_pkt.extend_from_slice(&1u32.to_be_bytes());
         ipfix_pkt.extend_from_slice(&ipfix_body);
-        assert_eq!(dec.decode(&ipfix_pkt, "10.0.0.9", now)?.len(), 1);
+        let ipfix_recs = dec.decode(&ipfix_pkt, "10.0.0.9", now)?;
+        assert_eq!(ipfix_recs.len(), 1);
+        assert_eq!(ipfix_recs[0].packets, 9);
 
         // sFlow v5 with IPv6 agent (addr_type=2), Expanded Flow Sample (type=3), and IPv6 UDP Ethernet frame
         let mut eth_v6 = vec![0u8; 14 + 40 + 8];
         eth_v6[12..14].copy_from_slice(&0x86ddu16.to_be_bytes());
+        eth_v6[14] = 0x60; // version 6
         eth_v6[14 + 6] = 17; // UDP
         eth_v6[14 + 23] = 1; // ::1
         eth_v6[14 + 39] = 2; // ::2
@@ -1719,20 +1104,15 @@ mod tests {
         assert_eq!(sf6_recs.len(), 1);
         assert_eq!(sf6_recs[0].destination_port, 53);
 
-        // Bad sFlow agent address type & parse_ethernet_ip_header edge cases
+        // Bad sFlow agent address type, a frame without its addresses, and one of no known kind
         let mut bad_sf = vec![0u8; 32];
         bad_sf[0..4].copy_from_slice(&5u32.to_be_bytes());
         bad_sf[4..8].copy_from_slice(&99u32.to_be_bytes());
         assert!(dec.decode(&bad_sf, "10.0.0.1", now).is_err());
-        assert!(parse_ethernet_ip_header(&[0u8; 4]).is_none());
-        assert!(parse_ethernet_ip_header(&[0u8; 20]).is_none()); // ethertype 0x0000
-        assert_eq!(parse_l4_ports(1, &[0, 0]), (0, 0, None));
+        assert_eq!(read_packet_header(1, &[0u8; 4]), None);
+        assert_eq!(read_packet_header(1, &[0u8; 20]), None); // ethertype 0x0000
 
-        // fold_ephemeral_ports all branches + FlowAggregator capacity eviction
-        assert_eq!(fold_ephemeral_ports(1, 50000, 80), (0, 0));
-        assert_eq!(fold_ephemeral_ports(6, 443, 55000), (443, 0));
-        assert_eq!(fold_ephemeral_ports(6, 80, 443), (80, 443));
-
+        // FlowAggregator capacity eviction
         let mut small_agg = FlowAggregator::new(1);
         small_agg.add(v9_recs[0].clone());
         small_agg.add(sf6_recs[0].clone()); // triggers eviction of oldest
@@ -1797,7 +1177,7 @@ mod tests {
     #[test]
     fn netflow_v9_skips_unusable_templates_and_unknown_flowsets(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut dec = FlowDatagramDecoder::new();
+        let mut dec = FlowDatagramDecoder::default();
         // A template that claims 10 fields but carries one is dropped.
         let mut overclaimed = template(256, &[(8, 4)]);
         overclaimed[2..4].copy_from_slice(&10u16.to_be_bytes());
@@ -1813,20 +1193,21 @@ mod tests {
             flowset(300, &IPV4_PAIR),
         ]
         .concat();
-        let records = dec.decode(&v9_packet(&sets), "10.0.0.1", Utc::now())?;
-        assert!(records.is_empty());
-        let stored: Vec<u16> = dec.v9_templates.keys().map(|k| k.2).collect();
-        assert_eq!(stored, vec![258]);
+        let read = dec.read(&v9_packet(&sets), "10.0.0.1:2055".parse()?, Utc::now());
+        assert!(read.flows.is_empty());
+        // Only the data of 258 found its template.
+        assert_eq!(read.waiting_for_template, 3);
         Ok(())
     }
 
     #[test]
     fn netflow_v9_keeps_records_decoded_before_a_truncated_flowset(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut dec = FlowDatagramDecoder::new();
+        let mut dec = FlowDatagramDecoder::default();
+        let record = [&IPV4_PAIR[..], &[7]].concat(); // of 7 packets
         let valid = [
-            flowset(0, &template(260, &[(8, 4), (12, 4)])),
-            flowset(260, &IPV4_PAIR),
+            flowset(0, &template(260, &[(8, 4), (12, 4), (2, 1)])),
+            flowset(260, &record),
         ]
         .concat();
         // A flowset header claiming fewer than 4 bytes stops decoding...
@@ -1845,7 +1226,7 @@ mod tests {
     #[test]
     fn ipfix_drops_truncated_templates_and_ignores_options_and_unknown_sets(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut dec = FlowDatagramDecoder::new();
+        let mut dec = FlowDatagramDecoder::default();
         // Claims two fields, carries one.
         let mut cut_field_list = template(400, &[(8, 4)]);
         cut_field_list[2..4].copy_from_slice(&2u16.to_be_bytes());
@@ -1861,31 +1242,31 @@ mod tests {
             flowset(500, &IPV4_PAIR),
         ]
         .concat();
-        let records = dec.decode(&ipfix_packet(1_765_000_000, &sets), "10.0.0.1", Utc::now())?;
-        assert!(records.is_empty());
-        let stored: Vec<u16> = dec.ipfix_templates.keys().map(|k| k.2).collect();
-        assert_eq!(stored, vec![402]);
+        let message = ipfix_packet(1_765_000_000, &sets);
+        let read = dec.read(&message, "10.0.0.1:2055".parse()?, Utc::now());
+        assert!(read.flows.is_empty());
+        // Only the data of 402 found its template.
+        assert_eq!(read.waiting_for_template, 2);
         Ok(())
     }
 
     #[test]
     fn ipfix_without_export_time_stamps_flows_at_receipt_and_ignores_uptime_fields(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut dec = FlowDatagramDecoder::new();
+        let mut dec = FlowDatagramDecoder::default();
         let now = Utc::now();
         let mut record = IPV4_PAIR.to_vec();
         record.extend_from_slice(&1_000u32.to_be_bytes()); // LAST_SWITCHED
         record.extend_from_slice(&2_000u32.to_be_bytes()); // FIRST_SWITCHED
-        let mut sets = [
-            flowset(2, &template(410, &[(8, 4), (12, 4), (21, 4), (22, 4)])),
-            flowset(410, &record),
-        ]
-        .concat();
+        record.push(7); // packets
+        let fields = [(8, 4), (12, 4), (21, 4), (22, 4), (2, 1)];
+        let mut sets = [flowset(2, &template(410, &fields)), flowset(410, &record)].concat();
         // A trailing set header claiming fewer than 4 bytes ends the message.
         sets.extend_from_slice(&[0, 2, 0, 2]);
         let records = dec.decode(&ipfix_packet(0, &sets), "10.0.0.1", now)?;
         assert_eq!(records.len(), 1);
-        // IPFIX has no sysUptime, so uptime-relative fields cannot move the times.
+        // IPFIX has no sysUptime, and this exporter never said when it started, so
+        // uptime-relative fields cannot move the times.
         assert_eq!(
             records[0].flow_start_at.timestamp_millis(),
             now.timestamp_millis()
@@ -1902,7 +1283,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut pkt = build_netflow_v5_sample(50001, 500);
         pkt[2..4].copy_from_slice(&3u16.to_be_bytes()); // header claims 3 records
-        let records = FlowDatagramDecoder::new().decode(&pkt, "10.0.0.1", Utc::now())?;
+        let records = FlowDatagramDecoder::default().decode(&pkt, "10.0.0.1", Utc::now())?;
         assert_eq!(records.len(), 1);
         Ok(())
     }
@@ -1974,7 +1355,7 @@ mod tests {
             sflow_sample(1, &[0u8; 16]), // shorter than a flow sample header
         ]
         .concat();
-        let decoded = FlowDatagramDecoder::new().decode(
+        let decoded = FlowDatagramDecoder::default().decode(
             &sflow_datagram(2, &samples),
             "10.0.0.1",
             Utc::now(),
@@ -1988,7 +1369,7 @@ mod tests {
     #[test]
     fn sflow_stops_at_overclaimed_or_overrunning_samples_and_records(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut dec = FlowDatagramDecoder::new();
+        let mut dec = FlowDatagramDecoder::default();
         let now = Utc::now();
         let good = raw_header_record(1, &ipv4_udp_frame());
 
@@ -2037,18 +1418,20 @@ mod tests {
         pkt.extend_from_slice(&5u32.to_be_bytes());
         pkt.extend_from_slice(&2u32.to_be_bytes()); // IPv6 agent: needs 40 header bytes
         pkt.extend_from_slice(&[0u8; 24]);
-        let err = FlowDatagramDecoder::new().decode(&pkt, "10.0.0.1", Utc::now());
-        assert_eq!(err, Err("sFlow v5 header truncated".to_string()));
+        let read = FlowDatagramDecoder::default().decode(&pkt, "10.0.0.1", Utc::now());
+        assert!(read.is_err());
     }
 
     #[test]
-    fn ethernet_parser_rejects_ipv4_headers_with_an_impossible_ihl() {
+    fn an_ipv4_header_longer_than_the_sample_still_says_who_talked_to_whom() {
         let mut frame = ipv4_udp_frame();
         frame[14] = 0x44; // IHL of 16 bytes, below the IPv4 minimum
-        assert!(parse_ethernet_ip_header(&frame).is_none());
-        frame[14] = 0x4f; // IHL of 60 bytes, longer than the packet
+        assert_eq!(read_packet_header(1, &frame), None);
+        frame[14] = 0x4f; // IHL of 60 bytes: options that were not sampled, nor the ports
         frame.truncate(14 + 24);
-        assert!(parse_ethernet_ip_header(&frame).is_none());
+        let read = read_packet_header(1, &frame)
+            .map(|header| (header.source, header.source_port, header.destination_port));
+        assert_eq!(read, Some((Ipv4Addr::new(10, 9, 0, 1).into(), 0, 0)));
     }
 
     fn flow_record(
@@ -2411,136 +1794,10 @@ mod tests {
         Ok(())
     }
 
-    fn build_v9_template_packet(source_id: u32, template_id: u16, field_count: u16) -> Vec<u8> {
-        let mut flowset = Vec::new();
-        flowset.extend_from_slice(&0u16.to_be_bytes()); // flowset_id = 0 (template)
-        let flowset_len = (4usize + 4 + usize::from(field_count) * 4) as u16;
-        flowset.extend_from_slice(&flowset_len.to_be_bytes());
-        flowset.extend_from_slice(&template_id.to_be_bytes());
-        flowset.extend_from_slice(&field_count.to_be_bytes());
-        for _ in 0..field_count {
-            flowset.extend_from_slice(&8u16.to_be_bytes()); // IPV4_SRC_ADDR
-            flowset.extend_from_slice(&4u16.to_be_bytes());
-        }
-
-        let mut pkt = Vec::with_capacity(20 + flowset.len());
-        pkt.extend_from_slice(&9u16.to_be_bytes()); // version 9
-        pkt.extend_from_slice(&1u16.to_be_bytes()); // count
-        pkt.extend_from_slice(&1_000u32.to_be_bytes()); // sys_uptime
-        pkt.extend_from_slice(&1_700_000_000u32.to_be_bytes()); // unix_secs
-        pkt.extend_from_slice(&1u32.to_be_bytes()); // sequence
-        pkt.extend_from_slice(&source_id.to_be_bytes());
-        pkt.extend_from_slice(&flowset);
-        pkt
-    }
-
-    fn build_ipfix_template_packet(
-        obs_domain_id: u32,
-        template_id: u16,
-        field_count: u16,
-    ) -> Vec<u8> {
-        let mut set = Vec::new();
-        set.extend_from_slice(&2u16.to_be_bytes()); // set_id = 2 (template)
-        let set_len = (4usize + 4 + usize::from(field_count) * 4) as u16;
-        set.extend_from_slice(&set_len.to_be_bytes());
-        set.extend_from_slice(&template_id.to_be_bytes());
-        set.extend_from_slice(&field_count.to_be_bytes());
-        for _ in 0..field_count {
-            set.extend_from_slice(&8u16.to_be_bytes());
-            set.extend_from_slice(&4u16.to_be_bytes());
-        }
-
-        let total_len = (16 + set.len()) as u16;
-        let mut pkt = Vec::with_capacity(usize::from(total_len));
-        pkt.extend_from_slice(&10u16.to_be_bytes()); // version 10 (IPFIX)
-        pkt.extend_from_slice(&total_len.to_be_bytes());
-        pkt.extend_from_slice(&1_700_000_000u32.to_be_bytes());
-        pkt.extend_from_slice(&1u32.to_be_bytes());
-        pkt.extend_from_slice(&obs_domain_id.to_be_bytes());
-        pkt.extend_from_slice(&set);
-        pkt
-    }
-
-    #[test]
-    fn template_caches_bound_per_exporter_and_global_flooding_and_expire_by_ttl(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut decoder = FlowDatagramDecoder::new();
-        let now = Utc::now();
-
-        // Single exporter flooding 500 distinct v9 templates is capped at MAX_TEMPLATES_PER_EXPORTER.
-        for i in 0..500u16 {
-            let pkt = build_v9_template_packet(1, 256 + i, 2);
-            let recs = decoder
-                .decode(&pkt, "198.51.100.1", now)
-                .map_err(std::io::Error::other)?;
-            assert!(recs.is_empty());
-        }
-        assert_eq!(
-            decoder.v9_templates.exporter_len("198.51.100.1"),
-            MAX_TEMPLATES_PER_EXPORTER
-        );
-        assert_eq!(decoder.v9_templates.len(), MAX_TEMPLATES_PER_EXPORTER);
-
-        // 100 exporters x 100 templates = 10,000 templates is capped globally at MAX_CACHED_TEMPLATES.
-        for exp in 0..100u32 {
-            let ip = format!("198.51.{}.{}", exp / 256, exp % 256);
-            for tmpl in 0..100u16 {
-                let v9 = build_v9_template_packet(exp, 256 + tmpl, 2);
-                decoder
-                    .decode(&v9, &ip, now)
-                    .map_err(std::io::Error::other)?;
-                let ipfix = build_ipfix_template_packet(exp, 256 + tmpl, 2);
-                decoder
-                    .decode(&ipfix, &ip, now)
-                    .map_err(std::io::Error::other)?;
-            }
-        }
-        assert_eq!(decoder.v9_templates.len(), MAX_CACHED_TEMPLATES);
-        assert_eq!(decoder.ipfix_templates.len(), MAX_CACHED_TEMPLATES);
-
-        // Templates with > MAX_TEMPLATE_FIELDS fields are rejected even when well-formed.
-        let mut big_decoder = FlowDatagramDecoder::new();
-        let too_many_fields = (MAX_TEMPLATE_FIELDS + 1) as u16;
-        let big_v9 = build_v9_template_packet(1, 300, too_many_fields);
-        big_decoder
-            .decode(&big_v9, "198.51.100.9", now)
-            .map_err(std::io::Error::other)?;
-        assert_eq!(big_decoder.v9_templates.len(), 0);
-        let big_ipfix = build_ipfix_template_packet(1, 300, too_many_fields);
-        big_decoder
-            .decode(&big_ipfix, "198.51.100.9", now)
-            .map_err(std::io::Error::other)?;
-        assert_eq!(big_decoder.ipfix_templates.len(), 0);
-
-        // TTL expiration removes stale templates on lookup and eviction.
-        let mut cache = TemplateCache::default();
-        let t0 = Instant::now();
-        let key = ("198.51.100.2".to_string(), 1, 256);
-        let field = vec![TemplateField {
-            field_type: 8,
-            length: 4,
-            is_enterprise: false,
-        }];
-        cache.insert_at(key.clone(), field, 4, t0);
-        // Active lookup at exactly TEMPLATE_TTL succeeds and refreshes last_seen.
-        let t_refresh = t0 + TEMPLATE_TTL;
-        assert!(cache.get_mut_at(&key, t_refresh).is_some());
-        assert!(cache
-            .get_mut_at(&key, t_refresh + Duration::from_secs(1))
-            .is_some());
-        // Idle past TEMPLATE_TTL expires the template and decrements exporter_counts.
-        assert!(cache
-            .get_mut_at(&key, t_refresh + Duration::from_secs(2) + TEMPLATE_TTL)
-            .is_none());
-        assert_eq!(cache.len(), 0);
-        assert_eq!(cache.exporter_len("198.51.100.2"), 0);
-        Ok(())
-    }
-
     #[test]
     fn truncated_v5_and_ipfix_packets_with_u16_max_counts_do_not_overallocate(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut decoder = FlowDatagramDecoder::new();
+        let mut decoder = FlowDatagramDecoder::default();
         let now = Utc::now();
 
         // 24-byte NetFlow v5 header claiming count = 65535 records.
@@ -2563,18 +1820,13 @@ mod tests {
         ipfix.extend_from_slice(&8u16.to_be_bytes()); // set_len = 8 (4-byte set hdr + 4-byte tmpl hdr)
         ipfix.extend_from_slice(&256u16.to_be_bytes()); // template_id
         ipfix.extend_from_slice(&u16::MAX.to_be_bytes()); // field_count = 65535
-        let recs = decoder
-            .decode(&ipfix, "198.51.100.10", now)
-            .map_err(std::io::Error::other)?;
-        assert!(recs.is_empty());
-        assert_eq!(decoder.ipfix_templates.len(), 0);
+        assert!(decoder.decode(&ipfix, "198.51.100.10", now).is_err());
         Ok(())
     }
 
     #[test]
-    fn sflow_v5_lengths_above_u16_max_do_not_truncate_and_misframe(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut decoder = FlowDatagramDecoder::new();
+    fn sflow_v5_lengths_above_u16_max_do_not_truncate_and_misframe() {
+        let mut decoder = FlowDatagramDecoder::default();
         let now = Utc::now();
 
         // Build an sFlow v5 datagram whose first sample declares sample_len = 0x0001_0000 (65536).
@@ -2595,10 +1847,7 @@ mod tests {
         // Trailing bytes that would be mis-parsed if sample_len wrapped to 0
         pkt.extend_from_slice(&[0u8; 64]);
 
-        let recs = decoder
-            .decode(&pkt, "198.51.100.1", now)
-            .map_err(std::io::Error::other)?;
-        assert!(recs.is_empty());
-        Ok(())
+        // Cut short, and no flow in it.
+        assert!(decoder.decode(&pkt, "198.51.100.1", now).is_err());
     }
 }
