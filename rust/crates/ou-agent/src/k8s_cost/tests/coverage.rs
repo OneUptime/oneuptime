@@ -1,13 +1,12 @@
-//! Coverage tests for `k8s_cost/collector.rs` (service discovery, metrics probing,
+//! Coverage tests for `k8s_cost/collector.rs` (metrics probing,
 //! Kubecost window completeness, correction tracker, health assessment, and Prometheus peaks).
 
 use super::super::collector::{
-    assess_cost_health, build_k8s_discovery_client, discover_and_bind_cost_engine,
-    discover_cost_engine_candidates, discover_existing_engine_from_k8s,
-    fetch_prometheus_memory_peaks, is_kubecost_window_complete, probe_engine_metrics_url,
-    reconcile_kubecost_corrections, scrape_target_from_metrics_url, CorrectionTracker,
-    CostHealthInput,
+    assess_cost_health, fetch_prometheus_memory_peaks, is_kubecost_window_complete,
+    probe_engine_metrics_url, reconcile_kubecost_corrections, scrape_target_from_metrics_url,
+    CorrectionTracker, CostHealthInput,
 };
+use super::super::engines::CostEngines;
 use super::super::*;
 use crate::health::HealthState;
 use axum::http::StatusCode;
@@ -23,25 +22,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
 async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() -> TestResult {
-    // 1. discover_cost_engine_candidates edge cases
-    assert!(discover_cost_engine_candidates(&json!({})).is_empty());
-    let svcs = json!({
-        "items": [
-            {"metadata": {}},
-            {"metadata": {"namespace": "default"}},
-            {"metadata": {"namespace": "ou", "name": "opencost", "labels": {"app.kubernetes.io/part-of": "oneuptime"}}, "spec": {"ports": [{"port": 9003}]}},
-            {"metadata": {"namespace": "default", "name": "nginx"}, "spec": {"ports": [{"port": 80}]}},
-            {"metadata": {"namespace": "opencost", "name": "opencost", "labels": {"app": "opencost"}}, "spec": {"ports": []}},
-            {"metadata": {"namespace": "opencost", "name": "opencost", "labels": {"app": "opencost"}}, "spec": {"ports": [{"port": 8080}]}},
-            {"metadata": {"namespace": "kubecost", "name": "kubecost-cost-analyzer"}, "spec": {"ports": [{"port": 9090}, {"port": 9003}]}},
-        ]
-    });
-    let cands = discover_cost_engine_candidates(&svcs);
-    assert_eq!(cands.len(), 2);
-    assert_eq!(cands[0].engine, "Kubecost");
-    assert_eq!(cands[1].engine, "OpenCost");
-    assert!(cands[1].candidate_metrics_urls[0].ends_with(":8080/metrics"));
-
     // 2. is_kubecost_window_complete: max_hold elapsed, cluster_last_collected lag, alloc end lag & complete, empty allocs
     let we = Utc
         .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
@@ -143,14 +123,13 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
     });
     assert!(!ok_stale && stale_r[0].contains("stale"), "{stale_r:?}");
 
-    // 5. scrape_target_from_metrics_url & build_k8s_discovery_client
+    // 5. scrape_target_from_metrics_url
     let grp = scrape_target_from_metrics_url("http://opencost.svc:9003/metrics", "OpenCost")
         .ok_or("scrape target")?;
     assert_eq!(grp.targets, vec!["opencost.svc:9003"]);
     assert!(scrape_target_from_metrics_url("not-a-url", "OpenCost").is_none());
-    let _ = build_k8s_discovery_client("/nonexistent/ca.crt")?;
 
-    // 6. Local mock HTTP server for probe_engine_metrics_url, discover_existing_engine_from_k8s, and fetch_prometheus_memory_peaks
+    // 6. Local mock HTTP server for probe_engine_metrics_url and fetch_prometheus_memory_peaks
     let app = Router::new()
         .route(
             "/metrics-ok",
@@ -160,17 +139,6 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
         .route(
             "/metrics-500",
             get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        )
-        .route(
-            "/api/v1/services",
-            get(|| async {
-                axum::Json(json!({
-                    "items": [{
-                        "metadata": {"namespace": "kc", "name": "kubecost-cost-analyzer"},
-                        "spec": {"ports": [{"port": 9090}]}
-                    }]
-                }))
-            }),
         )
         .route(
             "/prom-fail/api/v1/query",
@@ -221,19 +189,6 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
             .is_err()
     );
 
-    // discover_existing_engine_from_k8s returns None when candidate service DNS isn't reachable
-    let cfg = K8sCostConfig::from_env(&ou_config::EnvSource::from_pairs([
-        ("ONEUPTIME_URL", "http://127.0.0.1:9"),
-        ("ONEUPTIME_INGESTION_KEY", "test-key"),
-        ("CLUSTER_NAME", "prod-cluster"),
-        ("COST_ENGINE_URL", "auto"),
-    ]))?;
-    assert!(
-        discover_existing_engine_from_k8s(&http, &http, &base, Some("tok"), &cfg)
-            .await
-            .is_none()
-    );
-
     // fetch_prometheus_memory_peaks: ok, HTTP 502, status!=success, invalid URL
     let ws = we - chrono::Duration::hours(1);
     let peaks =
@@ -267,14 +222,13 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
 }
 
 #[tokio::test]
-async fn k8s_cost_discover_bind_and_reconcile_kubecost_corrections() -> TestResult {
+async fn k8s_cost_reconciles_kubecost_corrections() -> TestResult {
     let ship_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sf = Arc::clone(&ship_fail);
     let alloc_fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let af = Arc::clone(&alloc_fail);
 
     let app = Router::new()
-        .route("/metrics", get(|| async { "node_cpu_hourly_cost 0.04\n" }))
         .route(
             "/allocation/compute",
             get(move || {
@@ -313,8 +267,7 @@ async fn k8s_cost_discover_bind_and_reconcile_kubecost_corrections() -> TestResu
                     }
                 }
             }),
-        )
-        .route("/api/v1/services", get(|| async { axum::Json(json!({"items": []})) }));
+        );
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -325,38 +278,16 @@ async fn k8s_cost_discover_bind_and_reconcile_kubecost_corrections() -> TestResu
     let http = reqwest::Client::new();
     let health = Arc::new(HealthState::new("k8s-cost"));
 
-    // 1. Explicit engine binding with reachable /metrics + K8s token file read
-    let tmp = tempfile::tempdir()?;
-    let tok = tmp.path().join("token");
-    std::fs::write(&tok, "sa-token\n")?;
-    let mut cfg = K8sCostConfig::from_env(&ou_config::EnvSource::from_pairs([
+    let cfg = K8sCostConfig::from_env(&ou_config::EnvSource::from_pairs([
         ("ONEUPTIME_URL", base.as_str()),
         ("ONEUPTIME_INGESTION_KEY", "k"),
         ("CLUSTER_NAME", "prod"),
         ("COST_ENGINE_URL", base.as_str()),
-        ("PREFER_EXISTING_COST_ENGINE", "true"),
     ]))?;
-    cfg.kubernetes_token_path = tok.display().to_string();
-    let (engine, mut eng_client) =
-        discover_and_bind_cost_engine(&cfg, Some(&base), Some(&http), &http, &health)
-            .await
-            .ok_or("expected discovered engine")?;
-    assert_eq!(engine.base_url, base);
+    let mut engines = CostEngines::new(&cfg, http.clone(), Err("no cluster".to_string()));
+    let engine = engines.engine_to_read().await?;
 
-    // 2. Explicit engine with unreachable metrics sets metrics error cleanly
-    let bad_cfg = K8sCostConfig::from_env(&ou_config::EnvSource::from_pairs([
-        ("ONEUPTIME_URL", base.as_str()),
-        ("ONEUPTIME_INGESTION_KEY", "k"),
-        ("CLUSTER_NAME", "prod"),
-        ("COST_ENGINE_URL", "http://127.0.0.1:1"),
-    ]))?;
-    assert!(
-        discover_and_bind_cost_engine(&bad_cfg, None, None, &http, &health)
-            .await
-            .is_some()
-    );
-
-    // 3. `reconcile_kubecost_corrections`: happy ship, ship HTTP 500 error, and engine fetch error
+    // `reconcile_kubecost_corrections`: happy ship, ship HTTP 500 error, and engine fetch error
     let shipper = CostShipper::new(
         base.clone(),
         "k".to_string(),
@@ -371,10 +302,9 @@ async fn k8s_cost_discover_bind_and_reconcile_kubecost_corrections() -> TestResu
     let we_ms = ws_ms + 3_600_000;
     tracker.record_shipped(ws_ms, we_ms, "old-fp".to_string());
     reconcile_kubecost_corrections(
-        &mut eng_client,
+        engine,
         &shipper,
         &cfg,
-        Some(&engine),
         &mut tracker,
         we_ms + 36 * 3_600_000,
         &health,
@@ -386,10 +316,9 @@ async fn k8s_cost_discover_bind_and_reconcile_kubecost_corrections() -> TestResu
     ship_fail.store(true, std::sync::atomic::Ordering::SeqCst);
     tracker.record_shipped(ws_ms + 7_200_000, we_ms + 7_200_000, "other-fp".to_string());
     reconcile_kubecost_corrections(
-        &mut eng_client,
+        engine,
         &shipper,
         &cfg,
-        Some(&engine),
         &mut tracker,
         we_ms + 7_200_000 + 36 * 3_600_000,
         &health,
@@ -405,10 +334,9 @@ async fn k8s_cost_discover_bind_and_reconcile_kubecost_corrections() -> TestResu
         "third-fp".to_string(),
     );
     reconcile_kubecost_corrections(
-        &mut eng_client,
+        engine,
         &shipper,
         &cfg,
-        Some(&engine),
         &mut tracker,
         we_ms + 14_400_000 + 36 * 3_600_000,
         &health,
