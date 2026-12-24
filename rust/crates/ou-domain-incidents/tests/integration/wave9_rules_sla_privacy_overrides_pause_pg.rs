@@ -396,8 +396,14 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
         .execute(&pool)
         .await?;
 
-    let added_labels =
-        apply_label_rules(&pool, RuleRecordKind::Incident, s.project_id, inc_id).await?;
+    let added_labels = apply_label_rules(
+        &pool,
+        &service,
+        RuleRecordKind::Incident,
+        s.project_id,
+        inc_id,
+    )
+    .await?;
     assert!(added_labels >= 2);
     let priv_res =
         apply_privacy_rules(&pool, RuleRecordKind::Incident, s.project_id, inc_id).await?;
