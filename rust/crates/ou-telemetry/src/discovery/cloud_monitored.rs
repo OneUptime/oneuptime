@@ -103,6 +103,15 @@ pub fn canonical_cloud_resource_type(provider: &str, resource_type: &str) -> Str
     )
 }
 
+/// What a resource of this type is called: the catalog's label, or the type itself, trimmed, when
+/// the catalog does not list it, so nothing is shown blank (`getCloudResourceTypeLabel`).
+pub fn cloud_resource_type_label(provider: &str, resource_type: &str) -> String {
+    catalogued_type(provider, resource_type).map_or_else(
+        || trim_js(resource_type).to_string(),
+        |(_, label)| label.to_string(),
+    )
+}
+
 /// Whether the catalog lists this type of `provider`, whatever case it is spelled in
 /// (`getCloudResourceTypeDescriptor` is not null).
 pub fn is_catalogued_type(provider: &str, resource_type: &str) -> bool {
@@ -1234,6 +1243,11 @@ mod tests {
             "AWS::EC2::Instance"
         );
         assert_eq!(canonical_cloud_resource_type("aws", " Custom "), "Custom");
+        assert_eq!(
+            cloud_resource_type_label("aws", "aws::ecs::service"),
+            "ECS Service"
+        );
+        assert_eq!(cloud_resource_type_label("aws", " Custom "), "Custom");
         assert!(is_catalogued_type("aws", "AWS::EC2::Instance"));
         assert!(!is_catalogued_type("aws", "NotAType"));
 

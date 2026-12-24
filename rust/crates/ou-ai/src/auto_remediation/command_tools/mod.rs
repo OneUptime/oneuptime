@@ -3,19 +3,20 @@
 //!
 //! Offers:
 //! - `list_command_targets`: lists eligible Runners, Kubernetes clusters, and infrastructure
-//!   resources (with live write scopes, modes, allowlists, and linked cloud resources);
+//!   resources (with live write scopes, modes, and allowlists);
 //! - `propose_remediation_commands` (Suggest mode): validates and records a plan of up to 5
 //!   commands for human approval;
 //! - `execute_remediation_command` (FullAuto mode): validates, checks live target readiness,
 //!   GitOps ownership, Cloud IaC tags, OpenStack reach, two-approvals policy, per-cluster /
 //!   per-resource hourly breakers and holds, persists before enqueue, runs via the target agent,
 //!   keeps the run heartbeat alive while waiting, captures `revertWatch` and Cloud undo commands,
-//!   and records approval-only commands when an individual change cannot run unattended. A change
+//!   and leaves a change that cannot run unattended to a person ([`held_changes`]). A change
 //!   whose rollback could not run unattended does not run either ([`rollback_rules`]);
 //! - `roll_back_change` (rounds on clusters, with ClickHouse): builds and proposes or runs a
 //!   deterministic `kubectl rollout undo` from a recorded `ChangeEventV1` row.
 
 mod declared_resources;
+mod held_changes;
 mod openstack_reach;
 mod outcome;
 mod rollback_rules;
@@ -49,7 +50,7 @@ use crate::toolbox::ClickHouseQueryClient;
 
 use super::agent_job::{self, AgentJob};
 use super::command_plan::{
-    CommandPlan, CommandStepType, CommandTier, PlanCommand, PlanExecutionStatus, PolicyVerdict,
+    CommandPlan, CommandStepType, CommandTier, PlanCommand, PlanExecutionStatus,
     MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
 };
 use super::command_policy::is_riskier_change_now;
@@ -58,17 +59,21 @@ use super::mcp_fix_runner::asks_two_people_to_approve;
 use super::resource_type::AiResourceType;
 use super::rollout_undo::rollout_to_undo;
 use super::suggestion::Suggestion;
-use super::target_access::{
-    KubernetesAgentPosture, LinkedCloudResourceInfo, ResourceAiAgentPosture, TargetRemediationMode,
-};
+use super::target_access::{KubernetesAgentPosture, ResourceAiAgentPosture, TargetRemediationMode};
+use held_changes::NeedsAPerson;
 use openstack_reach::READ_THE_REACH_YOURSELF;
 use rollback_rules::{
     has_riskier_rollback, RISKIER_ROLLBACK_NEEDS_TWO_PEOPLE, ROLLBACK_ON_A_RESOURCE,
     ROLLBACK_ON_RUNNERS_AND_CLUSTERS,
 };
 
+pub use held_changes::HeldChange;
 pub(crate) use openstack_reach::is_evacuation;
 pub(super) use rollback_rules::undo_of_cloud_change;
+
+/// What becomes of a fix for a place that a round changes nothing in.
+const LEAVE_IT_TO_A_PERSON: &str =
+    "no change runs or is proposed there in this round; put a fix for it in your recommendations for a human";
 
 /// Heartbeat touch interval while waiting for a command job to finish.
 pub(super) const HEARTBEAT_TOUCH_EVERY: Duration = Duration::from_secs(25);
@@ -124,8 +129,6 @@ pub struct ResourceTarget {
     pub allowlist: Vec<String>,
     /// Agent write scope posture.
     pub posture: Option<ResourceAiAgentPosture>,
-    /// Linked `CloudResource`s belonging to this account (when cloud account).
-    pub linked_cloud_resources: Vec<LinkedCloudResourceInfo>,
 }
 
 /// Configuration for building a [`RemediationCommandToolkit`].
@@ -170,8 +173,11 @@ pub(super) struct ToolkitState {
     /// the plan, whatever `propose_remediation_commands` proposes before or after.
     rollbacks: Vec<PlanCommand>,
     pub(super) proposed_commands: Vec<PlanCommand>,
+    /// Every change that was handed over, or was about to be.
     pub(super) executed_commands: Vec<PlanCommand>,
-    pub(super) commands_needing_approval: Vec<PlanCommand>,
+    /// The places in `executed_commands` of those that certainly did not run.
+    never_ran: HashSet<usize>,
+    pub(super) commands_needing_approval: Vec<HeldChange>,
     pub(super) clusters: HashMap<Uuid, ClusterTarget>,
     pub(super) resources: HashMap<(AiResourceType, Uuid), ResourceTarget>,
     pub(super) revoked_clusters: HashSet<Uuid>,
@@ -193,12 +199,26 @@ impl ToolkitState {
         }
         plan
     }
+
+    /// The changes that ran, or may have: those nobody took are none.
+    fn changes_made(&self) -> Vec<PlanCommand> {
+        let handed_over = self.executed_commands.iter().enumerate();
+        let made = handed_over.filter(|(at, _)| !self.never_ran.contains(at));
+        made.map(|(_, command)| command.clone()).collect()
+    }
+
+    fn has_made_a_change(&self) -> bool {
+        self.executed_commands.len() > self.never_ran.len()
+    }
 }
 
-/// Whether two commands do the same on the same cluster.
+/// Whether two commands do the same in the same place.
 fn is_same_change(one: &PlanCommand, other: &PlanCommand) -> bool {
     one.step_type == other.step_type
+        && one.runner_id == other.runner_id
         && one.kubernetes_cluster_id == other.kubernetes_cluster_id
+        && one.resource_type == other.resource_type
+        && one.resource_id == other.resource_id
         && one.command == other.command
 }
 
@@ -304,13 +324,14 @@ impl RemediationCommandToolkit {
         self.state.lock().await.plan()
     }
 
-    /// Snapshot of commands that reached execution (in `FullAuto` mode).
+    /// The changes that ran, or may have (in `FullAuto` mode). One that its agent did not take, or
+    /// refused, changed nothing and is none of them.
     pub async fn executed_commands(&self) -> Vec<PlanCommand> {
-        self.state.lock().await.executed_commands.clone()
+        self.state.lock().await.changes_made()
     }
 
-    /// Snapshot of commands deferred for human approval during a `FullAuto` round.
-    pub async fn commands_needing_approval(&self) -> Vec<PlanCommand> {
+    /// The changes that a `FullAuto` round left to a person, each with what held it back.
+    pub async fn commands_needing_approval(&self) -> Vec<HeldChange> {
         self.state.lock().await.commands_needing_approval.clone()
     }
 
@@ -400,12 +421,12 @@ impl RemediationCommandToolkit {
             }
             for (name, reason) in &self.config.held_clusters {
                 lines.push(format!(
-                    "- cluster \"{name}\" (unavailable right now: held by {reason})"
+                    "- cluster \"{name}\" (unavailable right now: held by {reason} — {LEAVE_IT_TO_A_PERSON})"
                 ));
             }
             for name in &self.config.breaker_tripped_clusters {
                 lines.push(format!(
-                    "- cluster \"{name}\" (hourly auto-execution breaker tripped — propose or wait)"
+                    "- cluster \"{name}\" (unavailable right now: it had as many unattended AI fixes in the last hour as it may — {LEAVE_IT_TO_A_PERSON})"
                 ));
             }
         }
@@ -435,30 +456,15 @@ impl RemediationCommandToolkit {
                     scope,
                     allowlist
                 ));
-                for cloud_res in &resource.linked_cloud_resources {
-                    let iac = cloud_res
-                        .managed_as_code
-                        .as_deref()
-                        .map(|m| format!(" managedAsCode={m}"))
-                        .unwrap_or_default();
-                    lines.push(format!(
-                        "  * linked cloud resource: name=\"{}\" type={} region={} providerResourceId={}{}",
-                        cloud_res.name,
-                        cloud_res.cloud_resource_type.as_deref().unwrap_or("unknown"),
-                        cloud_res.cloud_region.as_deref().unwrap_or("unknown"),
-                        cloud_res.provider_resource_id.as_deref().unwrap_or("unknown"),
-                        iac
-                    ));
-                }
             }
             for (label, reason) in &self.config.held_resources {
                 lines.push(format!(
-                    "- {label} (unavailable right now: held by {reason})"
+                    "- {label} (unavailable right now: held by {reason} — {LEAVE_IT_TO_A_PERSON})"
                 ));
             }
             for label in &self.config.breaker_tripped_resources {
                 lines.push(format!(
-                    "- {label} (hourly auto-execution breaker tripped — propose or wait)"
+                    "- {label} (unavailable right now: it had as many unattended AI fixes in the last hour as it may — {LEAVE_IT_TO_A_PERSON})"
                 ));
             }
         }
@@ -658,10 +664,11 @@ impl RemediationCommandToolkit {
             ));
         }
 
-        // Refresh live target readiness before executing.
-        if let Err(reason) = self.refresh_target_before_run(&mut cmd).await {
-            return tool_error(reason);
-        }
+        // Where it runs, as it is set up now: whether that lets it run with nobody asked.
+        let needs = match self.refresh_target_before_run(&mut cmd).await {
+            Ok(needs) => needs,
+            Err(reason) => return tool_error(reason),
+        };
 
         // GitOps inspection for kubectl commands.
         let mut gitops_inspection = None;
@@ -672,11 +679,8 @@ impl RemediationCommandToolkit {
                 cmd.git_ops = insp.git_ops.clone();
                 if let Some(git_ops) = &insp.git_ops {
                     if git_ops.reconciles_on_its_own && git_ops.puts_back {
-                        let owner = git_ops.describe();
-                        self.record_needing_approval(cmd).await;
-                        return tool_error(format!(
-                            "Cannot run unattended: this workload is continuously reconciled by {owner}, which will revert live kubectl changes. The command has been recorded for human approval instead."
-                        ));
+                        let needs = NeedsAPerson::put_back(git_ops);
+                        return self.leave_to_a_person(cmd, needs).await;
                     }
                 }
             }
@@ -702,13 +706,9 @@ impl RemediationCommandToolkit {
             return refusal;
         }
 
-        // Policy auto-execution verdict check.
-        if cmd.policy_verdict != PolicyVerdict::AutoApproved {
-            let text = cmd.command.clone();
-            self.record_needing_approval(cmd).await;
-            return tool_error(format!(
-                "Cannot run \"{text}\" unattended under the current mode/allowlist: human approval is required. The command has been recorded for human approval instead."
-            ));
+        // The mode, the command policy or the allowlist asks for a person.
+        if let Some(needs) = needs {
+            return self.leave_to_a_person(cmd, needs).await;
         }
 
         // Its rollback would run with nobody watching. A change held for its rollback alone is not
@@ -727,11 +727,9 @@ impl RemediationCommandToolkit {
             if !is_riskier {
                 return tool_error(RISKIER_ROLLBACK_NEEDS_TWO_PEOPLE.to_string());
             }
-            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
-            self.record_needing_approval(cmd).await;
-            return tool_error(
-                "Cannot run unattended: this project requires two approvals for riskier fixes. The command has been recorded for human approval instead.".to_string(),
-            );
+            return self
+                .leave_to_a_person(cmd, NeedsAPerson::two_people())
+                .await;
         }
 
         // Execute with target slot lock, persist-before-enqueue, heartbeat wait, revertWatch & cloud undo.
@@ -1008,7 +1006,7 @@ impl RunTool for ExecuteRemediationCommandTool {
     fn definition(&self) -> LLMToolDefinition {
         LLMToolDefinition {
             name: "execute_remediation_command".to_string(),
-            description: "Execute one remediation command immediately on an eligible Runner, Kubernetes cluster, or infrastructure resource. Commands that require human approval under policy/GitOps/IaC/two-approvals are recorded for approval instead of running unattended.".to_string(),
+            description: "Execute one remediation command immediately on an eligible Runner, Kubernetes cluster, or infrastructure resource. A change that needs a human (a riskier one, one of what git or infrastructure code declares, one that this project asks two people to approve) does not run: it is refused and recorded, and proposed for one-click approval when this round ends, provided no other change ran.".to_string(),
             input_schema: command_item_schema(self.toolkit.about_rollbacks()),
         }
     }
@@ -1114,7 +1112,7 @@ fn command_item_schema(about_rollbacks: &str) -> Value {
 #[cfg(test)]
 mod change_rollback_tests;
 #[cfg(test)]
-mod test_round;
+pub(super) mod test_round;
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;

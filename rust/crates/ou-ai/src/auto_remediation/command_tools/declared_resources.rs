@@ -9,7 +9,7 @@ use super::super::cloud_targets::{check_change, ChangeCheck, DeclaredBy, NAME_IT
 use super::super::command_plan::PlanCommand;
 use super::super::declared_code_change::lasting_cloud_change;
 use super::super::resource_type::AiResourceType;
-use super::{tool_error, RemediationCommandToolkit};
+use super::{NeedsAPerson, RemediationCommandToolkit};
 use crate::investigation_engine::RunToolOutcome;
 
 impl RemediationCommandToolkit {
@@ -52,7 +52,7 @@ impl RemediationCommandToolkit {
         cmd: &PlanCommand,
         declared_by: DeclaredBy,
     ) -> Option<RunToolOutcome> {
-        let why = match declared_by {
+        let needs = match declared_by {
             DeclaredBy::NoCode => return None,
             DeclaredBy::Code(code) => {
                 // A person asks for that pull request on the fix's card, never the model.
@@ -64,12 +64,19 @@ impl RemediationCommandToolkit {
                 } else {
                     ""
                 };
-                format!("The resource this changes belongs to {code}, and OneUptime AI only proposes changes to resources declared as code: the next apply would put the old value back. It was NOT executed.{in_code}")
+                NeedsAPerson {
+                    why: format!("The resource this changes belongs to {code}, and OneUptime AI only proposes changes to resources declared as code: the next apply would put the old value back. It was NOT executed.{in_code}"),
+                    instead: String::new(),
+                    reason: format!("the resource is declared by {code}, and the next apply would put the old value back"),
+                }
             }
-            DeclaredBy::Unknown => "OneUptime does not know all tags of the resource this changes, so it cannot tell whether code (Terraform, CloudFormation or another tool) declares it, and a person decides about the change. It was NOT executed. Say in your summary that the next apply would put the old value back if code declares it.".to_string(),
+            DeclaredBy::Unknown => NeedsAPerson {
+                why: "OneUptime does not know all tags of the resource this changes, so it cannot tell whether code (Terraform, CloudFormation or another tool) declares it, and a person decides about the change. It was NOT executed. Say in your summary that the next apply would put the old value back if code declares it.".to_string(),
+                instead: String::new(),
+                reason: "OneUptime does not know all tags of the resource, so it cannot tell whether code declares it".to_string(),
+            },
         };
-        let where_it_goes = self.record_needing_approval(cmd.clone()).await;
-        Some(tool_error(format!("{why} {where_it_goes}")))
+        Some(self.leave_to_a_person(cmd.clone(), needs).await)
     }
 }
 

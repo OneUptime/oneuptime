@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{McpPurpose, McpRunToolkit, McpServerAllowance};
-use crate::governance::AI_REMEDIATION_PLANNING_FEATURE;
+use crate::governance::{untrusted_line, AI_REMEDIATION_PLANNING_FEATURE};
 use crate::investigation::{Attempt, ExecutedInvestigationResult, QueuedRunServices};
 use crate::investigation_engine::{RunTool, INVESTIGATION_PERSONA, INVESTIGATION_QUESTION};
 use crate::labelled_answer_lines::{find_labelled_values, id_or_none};
@@ -148,6 +148,12 @@ fn cap_text(text: &str, max_chars: usize) -> String {
         "{}\n... [truncated]",
         crate::ask_ai::page_context::utf16_prefix(text, max_chars)
     )
+}
+
+/// `text` on one line, with its secrets redacted, held to `max_chars`: as a line of an untrusted
+/// frame carries what a person, a monitored system or a cloud wrote.
+pub(super) fn framed_line(text: &str, max_chars: usize) -> String {
+    escape_untrusted_context(&untrusted_line(text, max_chars))
 }
 
 /// Secrets redacted, with embedded data left out around them, then capped (`redactAndCap`):

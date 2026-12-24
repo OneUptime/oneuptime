@@ -3,6 +3,8 @@
 //! that somebody approved leaves that to them. The round after a fix that did not help asks
 //! first, except under Bypass approval.
 
+use std::sync::Arc;
+
 use chrono::{Duration, Utc};
 use ou_ai::auto_remediation::verifier::{verify_remediations, VerificationReport};
 use ou_ai::remediation::MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR;
@@ -14,12 +16,12 @@ use crate::command_rounds::{seed_cluster, seed_docker_host, seed_second_incident
 use crate::plan::{Answer, ScriptedModel};
 use crate::support::{TestResult, World};
 
-const EXECUTE: &str = "execute_remediation_command";
-const PROPOSE: &str = "propose_remediation_commands";
+pub(crate) const EXECUTE: &str = "execute_remediation_command";
+pub(crate) const PROPOSE: &str = "propose_remediation_commands";
 
 /// What a round is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum On {
+pub(crate) enum On {
     Cluster,
     DockerHost,
 }
@@ -35,7 +37,7 @@ impl On {
     }
 
     /// A change that is safe there, and one that is riskier.
-    fn changes(self) -> (&'static str, &'static str) {
+    pub(crate) fn changes(self) -> (&'static str, &'static str) {
         match self {
             Self::Cluster => (
                 "kubectl rollout restart deployment/api -n shop",
@@ -59,13 +61,16 @@ impl On {
 
 /// A service that is down, its incident and its alert, and the cluster or Docker host it runs on,
 /// with an agent that runs what it is handed.
-struct Site {
-    world: World,
+pub(crate) struct Site {
+    pub(crate) world: World,
     on: On,
     id: Uuid,
     monitor: Uuid,
-    agent: FakeAgent,
+    pub(crate) agent: FakeAgent,
 }
+
+/// What a model calls in its round: a tool, with a change and its rollback.
+pub(crate) type Call<'a> = (&'static str, &'a str, Option<&'a str>);
 
 /// A round as it is kept: its fix, its name, its mode and its status.
 type Round = (Uuid, String, String, String);
@@ -73,6 +78,15 @@ type Round = (Uuid, String, String, String);
 impl Site {
     /// The site with its cluster or host set to `mode`, or none where the test has no PostgreSQL.
     async fn new(on: On, mode: &str) -> TestResult<Option<Self>> {
+        Self::where_fails(on, mode, None).await
+    }
+
+    /// The same, where each command that contains `failing` fails.
+    pub(crate) async fn where_fails(
+        on: On,
+        mode: &str,
+        failing: Option<&'static str>,
+    ) -> TestResult<Option<Self>> {
         let Some(world) = World::new().await? else {
             return Ok(None);
         };
@@ -113,7 +127,8 @@ impl Site {
             .execute(&world.pool)
             .await?;
         }
-        let agent = FakeAgent::spawn(world.pool.clone(), world.project_id, agents, agent_id, None);
+        let (pool, project) = (world.pool.clone(), world.project_id);
+        let agent = FakeAgent::spawn(pool, project, agents, agent_id, failing);
         Ok(Some(Self {
             world,
             on,
@@ -136,7 +151,7 @@ impl Site {
     }
 
     /// The round the project's rules start for the incident: its fix.
-    async fn round_for_the_incident(&self) -> TestResult<Uuid> {
+    pub(crate) async fn round_for_the_incident(&self) -> TestResult<Uuid> {
         let world = &self.world;
         let made =
             evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
@@ -158,6 +173,41 @@ impl Site {
 
     /// Works the round `fix`, whose model calls each of `tools` with `command`: the fix after it.
     async fn work(&self, fix: Uuid, tools: &[&'static str], command: &str) -> TestResult<Value> {
+        let calls: Vec<Call<'_>> = tools.iter().map(|&tool| (tool, command, None)).collect();
+        self.work_through(fix, &calls, "The service was restarted.")
+            .await?;
+        self.world.fix(fix).await
+    }
+
+    /// Works the round `fix`, whose model makes each of `calls` and then writes `text`: the
+    /// model, which knows what it was told.
+    pub(crate) async fn work_through(
+        &self,
+        fix: Uuid,
+        calls: &[Call<'_>],
+        text: &str,
+    ) -> TestResult<Arc<ScriptedModel>> {
+        let mut answers: Vec<Answer> = calls
+            .iter()
+            .map(|&(tool, command, rollback)| {
+                let step = self.step(command, rollback);
+                let arguments = if tool == PROPOSE {
+                    json!({ "commands": [step] })
+                } else {
+                    step
+                };
+                Answer::Tool(tool, arguments)
+            })
+            .collect();
+        answers.push(Answer::Text(text.to_string()));
+        let model = ScriptedModel::answering(answers);
+        let run = self.world.run_of(fix).await?;
+        self.world.work(run, &model).await?;
+        Ok(model)
+    }
+
+    /// The change `command` of the site, as a model asks for it.
+    fn step(&self, command: &str, rollback: Option<&str>) -> Value {
         let mut step = json!({
             "command": command,
             "rationale": "The service hangs",
@@ -174,23 +224,10 @@ impl Site {
                 step["resourceId"] = json!(self.id.to_string());
             }
         }
-        let mut answers: Vec<Answer> = tools
-            .iter()
-            .map(|&tool| {
-                let arguments = if tool == PROPOSE {
-                    json!({ "commands": [step] })
-                } else {
-                    step.clone()
-                };
-                Answer::Tool(tool, arguments)
-            })
-            .collect();
-        answers.push(Answer::Text("The service was restarted.".to_string()));
-        let run = self.world.run_of(fix).await?;
-        self.world
-            .work(run, &ScriptedModel::answering(answers))
-            .await?;
-        self.world.fix(fix).await
+        if let Some(rollback) = rollback {
+            step["rollbackCommand"] = json!(rollback);
+        }
+        step
     }
 
     /// Somebody approved the plan of the round `fix`, and it ran.
@@ -236,7 +273,11 @@ impl Site {
         let first = self.round_for_the_incident().await?;
         let fix = self.work(first, &[EXECUTE], self.on.changes().0).await?;
         assert_eq!(fix["status"], json!("AutoExecuted"), "{fix}");
-        // The service is still down when the window ends.
+        self.round_after_the_first_failed().await
+    }
+
+    /// The second round, once the service is still down when the window of the first one ends.
+    pub(crate) async fn round_after_the_first_failed(&self) -> TestResult<Uuid> {
         assert_eq!(self.verify_in(16).await?.failed, 1);
         let rounds = self.rounds().await?;
         let [(_, first_name, ..), (second, second_name, ..)] = &rounds[..] else {
@@ -248,7 +289,7 @@ impl Site {
     }
 
     /// What the incident's feed says last of a round.
-    async fn last_said(&self, about: &str) -> TestResult<String> {
+    pub(crate) async fn last_said(&self, about: &str) -> TestResult<String> {
         let feed = self.world.incident_feed().await?;
         let said = feed
             .into_iter()

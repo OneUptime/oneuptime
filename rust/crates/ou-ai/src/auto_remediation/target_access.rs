@@ -10,7 +10,6 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
-use ou_code_host::declared_code::managed_as_code;
 use ou_model_hooks::resource_ai_access::readiness;
 use ou_resource_policy::cloud_catalog::CloudProvider;
 use serde_json::Value;
@@ -1184,95 +1183,6 @@ pub async fn get_resource_statuses_for_subject(
         }
     }
     Ok(statuses)
-}
-
-/// A `CloudResource` linked to the incident or alert of a round on a cloud account, which the
-/// model is told of.
-#[derive(Debug, Clone)]
-pub struct LinkedCloudResourceInfo {
-    /// CloudResource `_id`.
-    pub id: Uuid,
-    /// Display name.
-    pub name: String,
-    /// Cloud provider (`aws`, `azure`, `gcp`).
-    pub cloud_provider: Option<String>,
-    /// Cloud account identifier string.
-    pub cloud_account_id: Option<String>,
-    /// Cloud region.
-    pub cloud_region: Option<String>,
-    /// Resource type (e.g. `ecs-service`, `asg`).
-    pub cloud_resource_type: Option<String>,
-    /// Provider resource identifier (ARN, Azure resource ID, etc.).
-    pub provider_resource_id: Option<String>,
-    /// Which code declares it, as its tags say, if any does.
-    pub managed_as_code: Option<String>,
-}
-
-/// Loads `CloudResource`s linked to `subject` that belong to the given `CloudAccount` (`cloud_account_row_id`).
-pub async fn load_linked_cloud_resources_for_account(
-    pool: &PgPool,
-    project_id: Uuid,
-    subject: Subject,
-    cloud_account_row_id: Uuid,
-) -> Result<Vec<LinkedCloudResourceInfo>, sqlx::Error> {
-    let acct = sqlx::query(
-        r#"SELECT "provider", "accountId"
-             FROM "CloudAccount"
-            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(cloud_account_row_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(acct) = acct else {
-        return Ok(Vec::new());
-    };
-    let provider: String = acct.try_get("provider")?;
-    let account_id: String = acct.try_get("accountId")?;
-
-    let (join_table, subject_col, subject_id) = match subject {
-        Subject::Incident(id) => ("IncidentCloudResource", "incidentId", id),
-        Subject::Alert(id) => ("AlertCloudResource", "alertId", id),
-    };
-    let rows = sqlx::query(AssertSqlSafe(format!(
-        r#"SELECT cr."_id", cr."name", cr."cloudProvider", cr."cloudAccountId",
-                  cr."cloudRegion", cr."cloudResourceType", cr."providerResourceId",
-                  cr."cloudTags"
-             FROM "{join_table}" j
-             INNER JOIN "CloudResource" cr
-               ON cr."_id" = j."cloudResourceId"
-              AND cr."projectId" = $2
-              AND cr."deletedAt" IS NULL
-            WHERE j."{subject_col}" = $1
-              AND lower(COALESCE(cr."cloudProvider", '')) = lower($3)
-              AND lower(COALESCE(cr."cloudAccountId", '')) = lower($4)
-            LIMIT 25"#
-    )))
-    .bind(subject_id)
-    .bind(project_id)
-    .bind(&provider)
-    .bind(&account_id)
-    .fetch_all(pool)
-    .await?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let tags: Option<Value> = row.try_get("cloudTags")?;
-        out.push(LinkedCloudResourceInfo {
-            id: row.try_get("_id")?,
-            name: row.try_get("name")?,
-            cloud_provider: row.try_get("cloudProvider")?,
-            cloud_account_id: row.try_get("cloudAccountId")?,
-            cloud_region: row.try_get("cloudRegion")?,
-            cloud_resource_type: row.try_get("cloudResourceType")?,
-            provider_resource_id: row.try_get("providerResourceId")?,
-            managed_as_code: tags.as_ref().and_then(Value::as_object).and_then(|tags| {
-                let tags = tags.iter();
-                managed_as_code(tags.map(|(key, tag)| (key, tag.as_str().unwrap_or_default())))
-            }),
-        });
-    }
-    Ok(out)
 }
 
 async fn read_subject_monitor_steps(

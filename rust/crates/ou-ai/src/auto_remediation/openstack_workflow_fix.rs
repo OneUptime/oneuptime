@@ -323,7 +323,6 @@ async fn build_workflow_command_plan(
         mode: status.ai_remediation_mode,
         allowlist: status.ai_command_allowlist.clone(),
         posture: agent.posture.clone(),
-        linked_cloud_resources: Vec::new(),
     };
 
     let toolkit = RemediationCommandToolkit::new(CommandToolkitConfig {

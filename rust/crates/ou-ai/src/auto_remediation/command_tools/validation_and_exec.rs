@@ -1,6 +1,6 @@
 //! Command parsing, target refresh, and execution persistence.
 
-use super::super::agent_job::{self, HandOverError, Ran};
+use super::super::agent_job::{self, place_of, HandOverError, Ran};
 use super::super::breakers::{
     find_round_holding_cluster_conn, find_round_holding_resource_conn,
     get_cluster_breaker_state_conn, get_resource_breaker_state_conn, RoundReference,
@@ -9,7 +9,7 @@ use super::super::breakers::{
 use super::super::command_plan::{
     CommandPlan, CommandRun, CommandRunStatus, CommandStepType, CommandTier, PlanCommand,
     PlanExecutionStatus, PolicyVerdict, DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_LENGTH_CHARS,
-    MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
+    MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MIN_COMMAND_TIMEOUT_MS,
 };
 use super::super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
 use super::super::git_ops_inspector;
@@ -20,12 +20,14 @@ use super::super::suggestion::SuggestionStatus;
 use super::super::target_access::{
     get_status_for_cluster, get_status_for_resource, TargetRemediationMode,
 };
+use super::held_changes::{NotHandedOver, SetUp};
 use super::outcome::Outcome;
 use super::rollback_rules::{
     kubectl_rollback_out_of_scope, refuse_kubectl_rollback, refuse_resource_rollback,
     refuse_shell_rollback, resource_rollback_out_of_scope,
 };
 use super::*;
+use crate::agent_command::Place;
 use crate::investigation_engine::RunToolOutcome;
 use chrono::Utc;
 use ou_kubectl_policy::kubectl_policy::KubectlCommandTier;
@@ -39,8 +41,17 @@ use ou_resource_policy::{
     AutoExecutionVerdict, ResourceCommandTier,
 };
 use serde_json::{Map, Value};
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
+
+/// What a command is judged as, `needs` being why a person decides about it.
+fn verdict_of(needs: Option<&NeedsAPerson>) -> PolicyVerdict {
+    if needs.is_none() {
+        PolicyVerdict::AutoApproved
+    } else {
+        PolicyVerdict::RequiresApproval
+    }
+}
 
 struct CommonCommandFields {
     sequence: i64,
@@ -526,11 +537,12 @@ impl RemediationCommandToolkit {
     }
 
     /// Re-reads the live cluster or resource status before executing a command, revoking the
-    /// target mid-run if remediation was turned off or its agent changed.
+    /// target mid-run if remediation was turned off or its agent changed. As it is set up now,
+    /// the command may run with nobody asked, or why a person decides about it.
     pub(super) async fn refresh_target_before_run(
         &self,
         cmd: &mut PlanCommand,
-    ) -> Result<(), String> {
+    ) -> Result<Option<NeedsAPerson>, String> {
         let project_id = self.config.suggestion.project_id;
         let round = self.config.suggestion.round();
         match cmd.step_type {
@@ -595,11 +607,22 @@ impl RemediationCommandToolkit {
                         bypasses,
                     )
                     .is_none();
-                cmd.policy_verdict = if runs_on_its_own {
-                    PolicyVerdict::AutoApproved
-                } else {
-                    PolicyVerdict::RequiresApproval
-                };
+                let needs = (!runs_on_its_own).then(|| {
+                    let mut began_with = self.config.clusters.iter();
+                    let began_as = began_with.find(|cluster| cluster.cluster_id == cluster_id);
+                    let set_up = SetUp {
+                        mode: live.remediation_mode,
+                        began_as: began_as.map(|cluster| cluster.mode),
+                        round,
+                        allowlist: &live.kubectl_allowlist,
+                    };
+                    let posture = runner.posture.as_ref();
+                    let may_change_nodes =
+                        posture.is_none_or(|posture| posture.allow_node_operations);
+                    let place = place_of(cmd);
+                    NeedsAPerson::for_kubectl(&place, &set_up, &cmd.command, may_change_nodes)
+                });
+                cmd.policy_verdict = verdict_of(needs.as_ref());
                 // Update cached target snapshot.
                 let mut state = self.state.lock().await;
                 if let Some(target) = state.clusters.get_mut(&cluster_id) {
@@ -607,7 +630,7 @@ impl RemediationCommandToolkit {
                     target.allowlist = live.kubectl_allowlist;
                     target.posture = runner.posture.clone();
                 }
-                Ok(())
+                Ok(needs)
             }
 
             CommandStepType::ResourceCommand => {
@@ -681,22 +704,33 @@ impl RemediationCommandToolkit {
                 } else {
                     AutoExecutionVerdict::RequiresApproval
                 };
-                cmd.policy_verdict = match verdict {
-                    AutoExecutionVerdict::AutoApproved => PolicyVerdict::AutoApproved,
-                    AutoExecutionVerdict::RequiresApproval | AutoExecutionVerdict::Denied => {
-                        PolicyVerdict::RequiresApproval
-                    }
-                };
+                let needs = (verdict != AutoExecutionVerdict::AutoApproved).then(|| {
+                    let mut began_with = self.config.resources.iter();
+                    let began_as = began_with.find(|resource| {
+                        resource.resource_type == kind && resource.resource_id == resource_id
+                    });
+                    let set_up = SetUp {
+                        mode: live.ai_remediation_mode,
+                        began_as: began_as.map(|resource| resource.mode),
+                        round,
+                        allowlist: &live.ai_command_allowlist,
+                    };
+                    NeedsAPerson::for_resource(&place_of(cmd), &set_up, kind, &cmd.command)
+                });
+                cmd.policy_verdict = verdict_of(needs.as_ref());
                 let mut state = self.state.lock().await;
                 if let Some(target) = state.resources.get_mut(&(kind, resource_id)) {
                     target.mode = live.ai_remediation_mode;
                     target.allowlist = live.ai_command_allowlist;
                     target.posture = agent.posture.clone();
                 }
-                Ok(())
+                Ok(needs)
             }
 
-            CommandStepType::Bash | CommandStepType::Ssh => Ok(()),
+            // Its rule's allowlist was read when the round began.
+            CommandStepType::Bash | CommandStepType::Ssh => Ok((cmd.policy_verdict
+                != PolicyVerdict::AutoApproved)
+                .then(|| NeedsAPerson::for_shell(&cmd.command, &self.config.bash_allowlist))),
         }
     }
 
@@ -707,7 +741,7 @@ impl RemediationCommandToolkit {
         let id_str = cluster_id.to_string();
         state
             .commands_needing_approval
-            .retain(|c| c.kubernetes_cluster_id.as_deref() != Some(id_str.as_str()));
+            .retain(|held| held.command.kubernetes_cluster_id.as_deref() != Some(id_str.as_str()));
     }
 
     pub(super) async fn revoke_resource(&self, kind: AiResourceType, resource_id: Uuid) {
@@ -715,206 +749,114 @@ impl RemediationCommandToolkit {
         state.resources.remove(&(kind, resource_id));
         state.revoked_resources.insert((kind, resource_id));
         let id_str = resource_id.to_string();
-        state.commands_needing_approval.retain(|c| {
-            !(c.resource_type == Some(kind) && c.resource_id.as_deref() == Some(id_str.as_str()))
-        });
+        state
+            .commands_needing_approval
+            .retain(|HeldChange { command, .. }| {
+                !(command.resource_type == Some(kind)
+                    && command.resource_id.as_deref() == Some(id_str.as_str()))
+            });
     }
 
-    /// Keeps a change that needs a person, up to as many as a plan holds: where it goes from
-    /// here, for the model to be told (`recordNeedingApproval`, `describeWhereRefusedChangesGo`).
-    pub(super) async fn record_needing_approval(&self, mut cmd: PlanCommand) -> &'static str {
-        let mut state = self.state.lock().await;
-        if state.commands_needing_approval.len() >= MAX_PLAN_COMMANDS {
-            return "Include this action in your final recommendations for a human.";
-        }
-        cmd.sequence = i64::try_from(state.commands_needing_approval.len() + 1).unwrap_or(1);
-        cmd.was_auto_executed = false;
-        cmd.policy_verdict = PolicyVerdict::RequiresApproval;
-        state.commands_needing_approval.push(cmd);
-        "It is recorded for a human: if you run no other change in this round, OneUptime AI proposes it for one-click approval when the round ends. Also put it in your final recommendations."
-    }
-
-    /// The slot a cluster's or a resource's unattended fixes are counted in, or why the change
-    /// waits for a person instead.
-    async fn hold_slot(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> Result<TargetSlotLock, (RunToolOutcome, bool)> {
-        let why = match TargetSlotLock::acquire(&self.config.pool, namespace, key).await {
-            Ok(Some(lock)) => return Ok(lock),
-            Ok(None) => "another change to the same target is still being handed over".to_string(),
-            Err(error) => error.to_string(),
-        };
-        Err((
-            tool_error(format!(
-                "Could not check the hourly limit on unattended AI fixes: {why}; recorded for human approval instead."
-            )),
-            true,
-        ))
-    }
-
+    /// The slot in which the unattended fixes of `cmd`'s cluster or resource are counted, held
+    /// until the change is handed over; none for a command on a Runner's host, where none are.
+    /// `Err` says why it is not handed over: the hour's fixes are used up, another round works
+    /// there, or neither can be told.
     async fn acquire_target_slot_and_check_guards(
         &self,
         cmd: &PlanCommand,
-    ) -> Result<Option<TargetSlotLock>, (RunToolOutcome, bool)> {
-        let project_id = self.config.suggestion.project_id;
-        let round_ref = RoundReference {
-            suggestion_id: self.config.suggestion.id,
-            created_at: self.config.created_at,
-        };
-        let subject = self.config.suggestion.subject();
-
-        match cmd.step_type {
+    ) -> Result<Option<TargetSlotLock>, NotHandedOver> {
+        let id_of = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id).ok());
+        let missing = |what: &str| NotHandedOver::Refused(tool_error(format!("Missing {what}.")));
+        let (namespace, key, kind, id) = match cmd.step_type {
+            CommandStepType::Bash | CommandStepType::Ssh => return Ok(None),
             CommandStepType::Kubectl => {
-                let Some(cluster_id) = cmd
-                    .kubernetes_cluster_id
-                    .as_deref()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                else {
-                    return Err((
-                        tool_error("Missing kubernetesClusterId.".to_string()),
-                        false,
-                    ));
-                };
-                let mut lock = self
-                    .hold_slot("AutoRemediationClusterSlot", &cluster_id.to_string())
-                    .await?;
-                match get_cluster_breaker_state_conn(
-                    lock.conn_mut(),
-                    Some(project_id),
-                    cluster_id,
-                    Some(round_ref),
-                )
-                .await
-                {
-                    Ok(breaker) if !breaker.has_headroom => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!(
-                                "Cluster hourly auto-execution breaker tripped ({} in the last hour); recorded for human approval instead.",
-                                breaker.auto_executed_in_window
-                            )),
-                            true,
-                        ));
-                    }
-                    Err(e) => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!("Could not check cluster breaker: {e}")),
-                            false,
-                        ));
-                    }
-                    _ => {}
-                }
-                match find_round_holding_cluster_conn(
-                    lock.conn_mut(),
-                    project_id,
-                    cluster_id,
-                    Some(round_ref),
-                    subject,
-                    false,
-                )
-                .await
-                {
-                    Ok(Some(hold)) => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!(
-                                "Cluster is currently held by {}; recorded for human approval instead.",
-                                hold.describe()
-                            )),
-                            true,
-                        ));
-                    }
-                    Err(e) => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!("Could not check cluster hold: {e}")),
-                            false,
-                        ));
-                    }
-                    _ => {}
-                }
-                Ok(Some(lock))
+                let id = id_of(cmd.kubernetes_cluster_id.as_deref())
+                    .ok_or_else(|| missing("kubernetesClusterId"))?;
+                ("AutoRemediationClusterSlot", id.to_string(), None, id)
             }
             CommandStepType::ResourceCommand => {
-                let (Some(kind), Some(resource_id)) = (
-                    cmd.resource_type,
-                    cmd.resource_id
-                        .as_deref()
-                        .and_then(|s| Uuid::parse_str(s).ok()),
-                ) else {
-                    return Err((
-                        tool_error("Missing resourceType or resourceId.".to_string()),
-                        false,
-                    ));
+                let id = id_of(cmd.resource_id.as_deref());
+                let (Some(kind), Some(id)) = (cmd.resource_type, id) else {
+                    return Err(missing("resourceType or resourceId"));
                 };
-                let key = format!("{}:{resource_id}", kind.as_str());
-                let mut lock = self.hold_slot("AutoRemediationResourceSlot", &key).await?;
-                match get_resource_breaker_state_conn(
-                    lock.conn_mut(),
-                    Some(project_id),
-                    kind,
-                    resource_id,
-                    Some(round_ref),
-                )
-                .await
-                {
-                    Ok(breaker) if !breaker.has_headroom => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!(
-                                "{} hourly auto-execution breaker tripped ({} in the last hour); recorded for human approval instead.",
-                                kind.display_name(),
-                                breaker.auto_executed_in_window
-                            )),
-                            true,
-                        ));
-                    }
-                    Err(e) => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!("Could not check resource breaker: {e}")),
-                            false,
-                        ));
-                    }
-                    _ => {}
-                }
-                match find_round_holding_resource_conn(
-                    lock.conn_mut(),
-                    project_id,
-                    kind,
-                    resource_id,
-                    Some(round_ref),
-                    subject,
-                    false,
-                )
-                .await
-                {
-                    Ok(Some(hold)) => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!(
-                                "{} is currently held by {}; recorded for human approval instead.",
-                                kind.display_name(),
-                                hold.describe()
-                            )),
-                            true,
-                        ));
-                    }
-                    Err(e) => {
-                        lock.release().await;
-                        return Err((
-                            tool_error(format!("Could not check resource hold: {e}")),
-                            false,
-                        ));
-                    }
-                    _ => {}
-                }
-                Ok(Some(lock))
+                let key = format!("{}:{id}", kind.as_str());
+                ("AutoRemediationResourceSlot", key, Some(kind), id)
             }
-            CommandStepType::Bash | CommandStepType::Ssh => Ok(None),
+        };
+        let place = place_of(cmd);
+        let mut lock = match TargetSlotLock::acquire(&self.config.pool, namespace, &key).await {
+            Ok(Some(lock)) => lock,
+            // Another change to the same target is still being handed over.
+            Ok(None) => return Err(NeedsAPerson::limit_unknown(&place).into()),
+            Err(error) => {
+                tracing::error!(suggestion_id = %self.config.suggestion.id, "auto-remediation: could not hold the slot of {key}: {error}");
+                return Err(NeedsAPerson::limit_unknown(&place).into());
+            }
+        };
+        match self
+            .stopped_by_other_fixes(lock.conn_mut(), &place, kind, id)
+            .await
+        {
+            Some(needs) => {
+                lock.release().await;
+                Err(needs.into())
+            }
+            None => Ok(Some(lock)),
+        }
+    }
+
+    /// What other fixes of `place` keep a change there from running on its own now, `place` being
+    /// the cluster `id`, or the resource `id` of `kind`; none when nothing does.
+    async fn stopped_by_other_fixes(
+        &self,
+        connection: &mut PgConnection,
+        place: &Place,
+        kind: Option<AiResourceType>,
+        id: Uuid,
+    ) -> Option<NeedsAPerson> {
+        let fix = &self.config.suggestion;
+        let round = Some(RoundReference {
+            suggestion_id: fix.id,
+            created_at: self.config.created_at,
+        });
+        let project = fix.project_id;
+        let breaker = match kind {
+            None => get_cluster_breaker_state_conn(connection, Some(project), id, round).await,
+            Some(kind) => {
+                get_resource_breaker_state_conn(connection, Some(project), kind, id, round).await
+            }
+        };
+        match breaker {
+            Ok(breaker) if breaker.has_headroom => {}
+            Ok(breaker) => {
+                let made = breaker.auto_executed_in_window;
+                return Some(NeedsAPerson::limit_reached(place, made));
+            }
+            Err(error) => {
+                tracing::error!(suggestion_id = %fix.id, "auto-remediation: could not count the unattended fixes of {}: {error}", place.label());
+                return Some(NeedsAPerson::limit_unknown(place));
+            }
+        }
+        let subject = fix.subject();
+        let hold = match kind {
+            None => {
+                find_round_holding_cluster_conn(connection, project, id, round, subject, false)
+                    .await
+            }
+            Some(kind) => {
+                find_round_holding_resource_conn(
+                    connection, project, kind, id, round, subject, false,
+                )
+                .await
+            }
+        };
+        match hold {
+            Ok(None) => None,
+            Ok(Some(hold)) => Some(NeedsAPerson::held_by(place, &hold.describe())),
+            Err(error) => {
+                tracing::error!(suggestion_id = %fix.id, "auto-remediation: could not tell which round works on {}: {error}", place.label());
+                Some(NeedsAPerson::hold_unknown(place))
+            }
         }
     }
 
@@ -973,11 +915,9 @@ impl RemediationCommandToolkit {
         // Acquire the slot of the cluster or resource target to serialize breaker + hold + enqueue.
         let mut slot_lock = match self.acquire_target_slot_and_check_guards(&cmd).await {
             Ok(lock) => lock,
-            Err((outcome, needs_approval)) => {
-                if needs_approval {
-                    self.record_needing_approval(cmd).await;
-                }
-                return outcome;
+            Err(NotHandedOver::Refused(outcome)) => return outcome,
+            Err(NotHandedOver::NeedsAPerson(needs)) => {
+                return self.leave_to_a_person(cmd, needs).await;
             }
         };
 
@@ -1050,26 +990,16 @@ impl RemediationCommandToolkit {
                 if let Some(lock) = slot_lock.take() {
                     lock.release().await;
                 }
-                // Enqueue refused or failed before reaching any agent — record Failed (never ran).
-                let message = err.to_string();
-                {
-                    let mut state = self.state.lock().await;
-                    if let Some(entry) = state.executed_commands.get_mut(cmd_index) {
-                        if let Some(run) = entry.execution.as_mut() {
-                            run.status = CommandRunStatus::Failed;
-                            run.error_message = Some(message.clone());
-                            run.completed_at = Some(iso_time(Utc::now()));
-                        }
-                    }
-                }
+                // It reached no agent: the fix records what ran.
+                self.state.lock().await.never_ran.insert(cmd_index);
                 self.persist_executed_plan_logged(
                     PlanExecutionStatus::Running,
                     "enqueue_failed",
-                    false,
+                    true,
                 )
                 .await;
                 return tool_error(format!(
-                    "Command could not be handed to its agent (nothing ran): {message}"
+                    "Command could not be handed to its agent (nothing ran): {err}"
                 ));
             }
         };
@@ -1125,8 +1055,9 @@ impl RemediationCommandToolkit {
                     true,
                 )
                 .await;
-                return Outcome::of(&self.run_shared, &cmd)
-                    .unknown("Waiting for its result failed");
+                let outcome =
+                    Outcome::of(&self.run_shared, &cmd).unknown("Waiting for its result failed");
+                return self.beside_held_changes(outcome).await;
             }
         };
 
@@ -1150,17 +1081,23 @@ impl RemediationCommandToolkit {
             None
         };
 
-        // Update persisted PlanCommand outcome.
-        if let Some(entry) = self.state.lock().await.executed_commands.get_mut(cmd_index) {
-            let run = entry
-                .execution
-                .get_or_insert_with(|| CommandRun::new(CommandRunStatus::Running));
-            job.settle(run, false, completed_at);
-            if let Some(watch) = revert_watch {
-                entry.revert_watch = Some(watch);
-            }
-            if let Some(undo_cmd) = cloud_undo {
-                entry.rollback_command = Some(undo_cmd);
+        // Update persisted PlanCommand outcome. One that certainly did not run is no fix: the
+        // round proposes what it left to a person, and nothing is verified for it.
+        {
+            let mut state = self.state.lock().await;
+            if ran == Ran::Never {
+                state.never_ran.insert(cmd_index);
+            } else if let Some(entry) = state.executed_commands.get_mut(cmd_index) {
+                let run = entry
+                    .execution
+                    .get_or_insert_with(|| CommandRun::new(CommandRunStatus::Running));
+                job.settle(run, false, completed_at);
+                if let Some(watch) = revert_watch {
+                    entry.revert_watch = Some(watch);
+                }
+                if let Some(undo_cmd) = cloud_undo {
+                    entry.rollback_command = Some(undo_cmd);
+                }
             }
         }
 
@@ -1171,15 +1108,27 @@ impl RemediationCommandToolkit {
         )
         .await;
 
-        Outcome::of(&self.run_shared, &cmd).ended(&job)
+        let outcome = Outcome::of(&self.run_shared, &cmd).ended(&job);
+        if ran == Ran::Never {
+            return outcome;
+        }
+        self.beside_held_changes(outcome).await
     }
 
     pub(super) async fn persist_executed_plan(
         &self,
         status: PlanExecutionStatus,
     ) -> Result<(), sqlx::Error> {
-        let commands = self.state.lock().await.executed_commands.clone();
+        let (commands, never_ran) = {
+            let state = self.state.lock().await;
+            (state.changes_made(), !state.never_ran.is_empty())
+        };
         if commands.is_empty() {
+            // Nobody took the one it was recorded with.
+            if never_ran {
+                let mut conn = self.config.pool.acquire().await?;
+                stored_plan::clear(&mut conn, self.config.suggestion.id).await?;
+            }
             return Ok(());
         }
         let started_at = commands

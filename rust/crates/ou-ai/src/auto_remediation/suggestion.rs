@@ -11,6 +11,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::breakers::{MAX_CLUSTER_REMEDIATION_ROUNDS, MAX_RESOURCE_REMEDIATION_ROUNDS};
 use super::round_name::parse_round_number;
 
 /// How long a fix's verification waits for the service to recover when the fix does not say
@@ -183,6 +184,19 @@ impl Suggestion {
             return 1;
         }
         parse_round_number(self.rule_name_snapshot.as_deref())
+    }
+
+    /// Whether another round follows when its fix does not help: one on a cluster or a resource,
+    /// until its incident or alert had as many there as it may.
+    pub fn can_be_followed_up(&self) -> bool {
+        let most = if self.kubernetes_cluster_id.is_some() {
+            MAX_CLUSTER_REMEDIATION_ROUNDS
+        } else if self.resource_id.is_some() {
+            MAX_RESOURCE_REMEDIATION_ROUNDS
+        } else {
+            return false;
+        };
+        self.round() < most
     }
 
     /// What its runbook is called.

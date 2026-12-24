@@ -19,6 +19,38 @@ pub(crate) const KUBECTL_SAFE_CHANGES: &str = "rollout restart/undo/pause/resume
 /// (`KUBECTL_ALWAYS_ASKS_SUMMARY`).
 pub(crate) const KUBECTL_ALWAYS_ASKS: &str = "write in a protected namespace (kube-system, kube-public, kube-node-lease), a node drain, a node taint and a patch of a Node always need a human, in every mode — Bypass approval and the allowlist included";
 
+/// Which kubectl changes a human approves unless the cluster's allowlist names them or it bypasses
+/// approvals (`KUBECTL_RISKIER_CHANGES_SUMMARY`).
+const KUBECTL_RISKIER_CHANGES: &str = "patch, set image/env/resources, drain, taint, scale to zero, deleting a workload or a job, create job --from=cronjob/<name>, and any change that touches several objects at once";
+
+/// [`KUBECTL_SAFE_CHANGES`] on a cluster whose agent `may_change_nodes`; one that may not refuses
+/// every change of a node, approved or not, so none is named (`getKubectlSafeChangesSummary`).
+pub(super) fn kubectl_safe_changes(may_change_nodes: bool) -> String {
+    if may_change_nodes {
+        return KUBECTL_SAFE_CHANGES.to_string();
+    }
+    KUBECTL_SAFE_CHANGES.replace("cordon/uncordon of one node, ", "")
+}
+
+/// The riskier ones, as [`kubectl_safe_changes`] says the safe ones
+/// (`getKubectlRiskierChangesSummary`).
+pub(super) fn kubectl_riskier_changes(may_change_nodes: bool) -> String {
+    if may_change_nodes {
+        return KUBECTL_RISKIER_CHANGES.to_string();
+    }
+    KUBECTL_RISKIER_CHANGES.replace("drain, taint, ", "")
+}
+
+/// [`KUBECTL_ALWAYS_ASKS`], as [`kubectl_safe_changes`] says the safe ones
+/// (`getKubectlAlwaysAsksSummary`).
+pub(super) fn kubectl_always_asks(may_change_nodes: bool) -> String {
+    if may_change_nodes {
+        return KUBECTL_ALWAYS_ASKS.to_string();
+    }
+    let nodes = ", a node drain, a node taint and a patch of a Node always need a human";
+    KUBECTL_ALWAYS_ASKS.replace(nodes, " always needs a human")
+}
+
 /// Which changes to a resource are safe (`RESOURCE_SAFE_CHANGES_SUMMARY`).
 pub(crate) const RESOURCE_SAFE_CHANGES: &str = "a reversible change to exactly ONE named object — restart or start one container, a rolling restart of one service, start one VM, restart one unit, cancel one query — never several objects at once";
 

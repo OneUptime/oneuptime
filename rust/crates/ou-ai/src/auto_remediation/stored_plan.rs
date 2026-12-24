@@ -72,6 +72,19 @@ pub(super) async fn write(
     Ok(())
 }
 
+/// Takes the plan off the fix `id`: nothing of it ran.
+pub(super) async fn clear(connection: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion"
+           SET "commandPlan" = NULL, "updatedAt" = now(), "version" = "version" + 1
+           WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// Changes the plan of the fix `id` as it is stored now by `change`: the plan after it, or none
 /// when there is none to change.
 pub(super) async fn change(
