@@ -7,12 +7,13 @@
 
 use crate::client_bodies::SecurityKey;
 use crate::common::{user, App, TestResult, HOST, PROJECT, SECRET, TEAM};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::body::Body;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, totp_otp_url};
-use ou_auth::passkeys::StoredWebAuthnCredential;
+use ou_auth::passkeys::{is_valid_b64url_32, StoredWebAuthnCredential};
 use ou_auth::router::{
     GlobalAuthSettings, IdentityStore, InvitationRecord, TotpAuthenticatorRecord, UserRecord,
 };
@@ -115,7 +116,7 @@ async fn assert_every_enrolment_refused(
 
     for hand_off in [false, true] {
         let mut ask = json!({ "data": credentials(proof, email, link) });
-        ask["data"]["mobileHandOff"] = json!(hand_off);
+        ask["mobileHandOff"] = json!(hand_off);
         let (status, headers, answer) = app.post(KEY_OPTIONS, ask).await?;
         assert!(!is_signed_in(&headers, &answer), "{answer}");
         assert_eq!((status, answer), refused, "{proof:?} {hand_off}");
@@ -171,7 +172,7 @@ async fn an_account_with_a_second_step_takes_no_other_while_signing_in() -> Test
                 credential_id: URL_SAFE_NO_PAD.encode(&email),
                 public_key_cose_b64: "cHVibGljLWtleQ".to_string(),
                 counter: 0,
-                is_passkey: false,
+                is_passkey: Some(false),
                 name: "Desk key".to_string(),
                 transports: Vec::new(),
             })
@@ -282,14 +283,112 @@ async fn a_phones_passkey_needs_https() -> TestResult {
     let link = Uuid::new_v4().to_string();
     seed_account(&app, ADA, true, &link).await?;
     let mut ask = json!({ "data": credentials(Proof::Password, ADA, &link) });
-    ask["data"]["mobileHandOff"] = json!(true);
+    ask["mobileHandOff"] = json!(true);
     let (status, _, answer) = app.post(KEY_OPTIONS, ask.clone()).await?;
     let message = "This server is not reached over HTTPS, so a passkey cannot be set up for it. Set up an authenticator app instead.";
     let refused = json!({ "message": message });
     assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
-    ask["data"]["mobileHandOff"] = json!(false);
+    ask["mobileHandOff"] = json!(false);
     let (status, _, answer) = app.post(KEY_OPTIONS, ask).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// The page in the phone's browser reads the options kept for `hand_off_id`.
+async fn read_by_the_page(
+    app: &App,
+    hand_off_id: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/identity/mobile-passkey-enrolment-options")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, format!("https://{HOST}"))
+        .body(Body::from(json!({ "handOffId": hand_off_id }).to_string()))?;
+    let (status, _, answer) = app.send(request).await?;
+    Ok((status, serde_json::from_slice(&answer)?))
+}
+
+/// What the mobile app sends for a passkey (`requestPasskeyEnrolment`): `mobileHandOff` beside
+/// `data`. It is answered an id alone, which the page in the phone's browser reads the options
+/// with, and the passkey made there signs its person in (#17226).
+async fn the_mobile_app_sets_up_a_passkey_and_is_signed_in() -> TestResult {
+    let app = App::new()?;
+    let link = Uuid::new_v4().to_string();
+    let ada = seed_account(&app, ADA, true, &link).await?;
+    let proof = || credentials(Proof::Password, ADA, &link);
+    let ask = json!({ "mobileHandOff": true, "data": proof() });
+    let (status, headers, answer) = app.post(KEY_OPTIONS, ask).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    let hand_off_id = answer["handOffId"].as_str().ok_or("handOffId")?;
+    assert_eq!(answer, json!({ "handOffId": hand_off_id }));
+    // `HAND_OFF_ID_PATTERN` of the app and of the page: neither goes on with another id.
+    assert!(is_valid_b64url_32(hand_off_id), "{hand_off_id}");
+
+    let gone =
+        "This passkey setup has expired or was already used. Return to the app and start again.";
+    let refused = (StatusCode::BAD_REQUEST, json!({ "message": gone }));
+    assert_eq!(read_by_the_page(&app, &"A".repeat(43)).await?, refused);
+    let (status, read) = read_by_the_page(&app, hand_off_id).await?;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let options = &read["options"];
+    assert_eq!(
+        options["authenticatorSelection"],
+        json!({ "residentKey": "required", "requireResidentKey": true, "userVerification": "required" })
+    );
+    assert_eq!(options["extensions"], json!({ "credProps": true }));
+    assert_eq!(options["user"]["name"], json!(ADA));
+    assert_eq!(read_by_the_page(&app, hand_off_id).await?, refused);
+
+    let challenge = options["challenge"].as_str().ok_or("challenge")?;
+    let mut data = proof();
+    data["credential"] = SecurityKey::new()?.register_passkey(challenge);
+    let (status, headers, answer) = app.post(KEY_ANSWER, json!({ "data": data })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    let keys = app.store.list_webauthn_credentials(&ada.id).await?;
+    let kept: Vec<_> = keys
+        .iter()
+        .map(|key| (key.name.as_str(), key.is_passkey))
+        .collect();
+    assert_eq!(kept, [("Passkey", Some(true))]);
+    Ok(())
+}
+
+/// The web page asks for a security key. Only the app's own `true` asks for the phone's browser.
+async fn without_the_apps_hand_off_a_security_key_is_asked_for() -> TestResult {
+    let app = App::new()?;
+    let link = Uuid::new_v4().to_string();
+    let mut ada = seed_account(&app, ADA, true, &link).await?;
+    ada.name = String::new();
+    app.store.upsert_user(ada).await?;
+    let plain = json!({ "data": credentials(Proof::Password, ADA, &link) });
+    let with = |field: &str, value: Value| {
+        let mut ask = plain.clone();
+        match field {
+            "data" => ask["data"]["mobileHandOff"] = value,
+            _ => ask["mobileHandOff"] = value,
+        }
+        ask
+    };
+    for ask in [
+        plain.clone(),
+        with("top", json!(false)),
+        with("top", json!("true")),
+        with("data", json!(true)),
+    ] {
+        let (status, _, answer) = app.post(KEY_OPTIONS, ask).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer.get("handOffId"), None);
+        let options = &answer["options"];
+        assert_eq!(
+            options["authenticatorSelection"],
+            json!({ "residentKey": "discouraged", "requireResidentKey": false, "userVerification": "preferred" })
+        );
+        // Somebody without a name is shown by their address.
+        assert_eq!(options["user"]["displayName"], json!(ADA));
+    }
     Ok(())
 }
 
@@ -299,4 +398,6 @@ ou_auth::twin_tests!(
     a_master_admin_the_server_requires_it_of_may_set_one_up_once,
     single_sign_on_that_manages_a_sign_in_sets_up_no_second_step,
     a_phones_passkey_needs_https,
+    the_mobile_app_sets_up_a_passkey_and_is_signed_in,
+    without_the_apps_hand_off_a_security_key_is_asked_for,
 );

@@ -80,10 +80,10 @@ pub const MOBILE_SSO_SEALING_KEY_LABEL: &str = "oneuptime-mobile-sso-sealing-key
 
 /// Mobile SSO hand-off expiration message.
 pub const MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE: &str =
-    "This sign-in link has expired or was already used. Return to the app and sign in again.";
+    "This sign-in has expired or was already used. Sign in with single sign-on again in the app.";
 
 /// Mobile SSO hand-off error code when a flow expired or was already consumed.
-pub const MOBILE_SSO_HAND_OFF_EXPIRED_ERROR: &str = "sso_mobile_hand_off_expired";
+pub const MOBILE_SSO_HAND_OFF_EXPIRED_ERROR: &str = "sso_mobile_sign_in_expired";
 
 /// Mobile SSO hand-off error code when a mobile sign-in start or hand-off failed
 /// (`MOBILE_SSO_HAND_OFF_FAILED_ERROR` in `MobileSso.ts`).

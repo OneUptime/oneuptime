@@ -92,9 +92,9 @@ use crate::passkeys::{
     generate_passkey_authentication_options, generate_registration_options,
     generate_security_key_authentication_options, is_valid_b64url_32,
     verify_authentication_assertion, verify_registration_response, AuthenticationAssertionPayload,
-    ChallengeStore, MobilePasskeyExchangeRequest, MobilePasskeyLogin, MobilePasskeyRequest,
-    RegistrationResponsePayload, RelyingPartyConfig, StoredWebAuthnCredential,
-    UserVerificationPolicy,
+    ChallengeStore, MobilePasskeyEnrolment, MobilePasskeyExchangeRequest, MobilePasskeyLogin,
+    MobilePasskeyRequest, RegistrationResponsePayload, RelyingPartyConfig,
+    StoredWebAuthnCredential, UserVerificationPolicy,
 };
 use crate::password_rule::{password_validation_error, supplied_password_error};
 use crate::project_sso_confirmation::{
@@ -116,8 +116,8 @@ use crate::saml::{
     create_saml_request_url, encode_uri_component, filter_project_teams,
     is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
     ProjectSsoGateOutcome, ProjectSsoGateReason, ProjectSsoGateUser, ProjectSsoIdentityBinding,
-    ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlNameId,
-    SamlProviderKind, SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
+    ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlProviderKind,
+    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
     PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
     PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
     PROJECT_SSO_SIGN_IN_REFUSED_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE,

@@ -374,7 +374,7 @@ pub(crate) async fn methods_of(
         .filter(|app| app.is_verified)
         .count();
     let keys = verified_keys(user);
-    let passkey = keys.iter().any(|key| key.is_passkey);
+    let passkey = keys.iter().any(StoredWebAuthnCredential::may_be_passkey);
     let asks_for_a_second_step = password
         && apps + keys.len() > 0
         && two_factor_is_required_of(state, two_factor_account(user)).await?;

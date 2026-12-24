@@ -244,6 +244,9 @@ impl IdentityStore for MinimalTraitStore {
     ) -> Result<(), AuthError> {
         self.0.save_webauthn_credential(cred).await
     }
+    async fn set_webauthn_counter(&self, id: &str, counter: u32) -> Result<bool, AuthError> {
+        self.0.set_webauthn_counter(id, counter).await
+    }
     async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError> {
         self.0.find_invitation(token).await
     }

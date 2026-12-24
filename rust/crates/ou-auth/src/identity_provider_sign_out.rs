@@ -67,6 +67,21 @@ pub fn is_usable_id_token(value: &str) -> bool {
         && parts.iter().all(is_base64url)
 }
 
+/// The longest of an assertion's values a session keeps (`MAX_SAML_SIGN_OUT_VALUE_LENGTH`).
+const MAX_SAML_SIGN_OUT_VALUE_LENGTH: usize = 1024;
+
+/// Whether a sign-out request can carry `value` of an assertion - a Name ID, its format or a
+/// qualifier, a session index - back to the provider: text with no space around it, of a sane
+/// length, in characters XML has (`isUsableSamlSignOutValue`).
+pub(crate) fn is_usable_saml_sign_out_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= MAX_SAML_SIGN_OUT_VALUE_LENGTH
+        && value == value.trim()
+        && !value.chars().any(|c| {
+            matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+        })
+}
+
 /// What a browser's sign-in through a project's or the server's OpenID Connect provider kept
 /// for the sign-out at that provider (`OidcIdentityProviderSignOutRecord`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

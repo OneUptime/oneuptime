@@ -11,12 +11,13 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_auth::router::{IdentityStore, SamlProviderConfig};
 use ou_auth::saml::{
-    cert_pem_to_raw_b64, SamlServiceProvider, SamlSigningKey, SAML2_ASSERTION_NS,
-    SAML_BEARER_METHOD, SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
+    cert_pem_to_raw_b64, GlobalSsoAttachment, SamlServiceProvider, SamlSigningKey,
+    SAML2_ASSERTION_NS, SAML_BEARER_METHOD, SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
 };
 use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::json;
+use std::io::Read as _;
 
 const PROJECT: &str = "5d0f4a6b-7c8e-4f9a-8b1c-2d3e4f5a6b7c";
 const TEAM: &str = "6e1a5b7c-8d9f-4a0b-9c2d-3e4f5a6b7c8d";
@@ -47,6 +48,15 @@ impl Idp {
         sp: &SamlServiceProvider,
         email: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
+        self.response_with(sp, &format!("<saml:NameID>{email}</saml:NameID>"))
+    }
+
+    /// The same, the person named by `name_id`, the whole element.
+    fn response_with(
+        &self,
+        sp: &SamlServiceProvider,
+        name_id: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let now = Utc::now();
         let (nb, noa, at) = (
             (now - Duration::seconds(30)).to_rfc3339(),
@@ -55,7 +65,7 @@ impl Idp {
         );
         let assertion_id = format!("_a_{}", now.timestamp_nanos_opt().unwrap_or_default());
         let assertion = format!(
-            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
+            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:Subject>{name_id}<saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
             sp.reply_url, sp.entity_id
         );
         let signature = build_enveloped_rsa_sha256_signature_xml(
@@ -228,7 +238,6 @@ fn saml_app(is_billing_enabled: bool) -> Result<App, Box<dyn std::error::Error>>
 
 async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     use ou_auth::router::{PrivateResourceConfig, PrivateResourceKind};
-    use ou_auth::saml::GlobalSsoAttachment;
     const GLOBAL: &str = "8a3c7d9e-0f1b-4c2d-9e4f-5a6b7c8d9e01";
     const FULL: &str = "9b4d8e0f-1a2c-4d3e-8f5a-6b7c8d9e0f12";
     const FULL_SSO: &str = "0c5e9f1a-2b3d-4e4f-9a6b-7c8d9e0f1a23";
@@ -435,7 +444,77 @@ async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -
     Ok(())
 }
 
+/// The `<LogoutRequest>` a browser is sent to the provider with when it signs out holding
+/// `cookies`.
+async fn signs_out_with(app: &App, cookies: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let (status, _, answer) = app
+        .post("/api/identity/logout", json!({}), &[("cookie", cookies)])
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let url = answer["identityProviderSignOutUrl"].as_str();
+    let url = url::Url::parse(url.ok_or("no address to sign out at")?)?;
+    let (_, request) = url
+        .query_pairs()
+        .find(|(name, _)| name == "SAMLRequest")
+        .ok_or("no request")?;
+    let request = STANDARD.decode(request.as_bytes())?;
+    let mut xml = String::new();
+    flate2::read::DeflateDecoder::new(request.as_slice()).read_to_string(&mut xml)?;
+    Ok(xml)
+}
+
+/// A provider finds the person by the whole name it gave them: its text, its format and both
+/// qualifiers (#17222). So does one of a project's as one of the server's.
+async fn a_sign_out_names_the_person_as_their_provider_did() -> TestResult {
+    const GLOBAL: &str = "8a3c7d9e-0f1b-4c2d-9e4f-5a6b7c8d9e01";
+    let app = saml_app(false)?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    app.store.seed_saml_provider(SamlProviderConfig {
+        global_attachments: vec![GlobalSsoAttachment {
+            project_id: PROJECT.to_string(),
+            is_enabled: true,
+            valid_team_ids: vec![TEAM.to_string()],
+        }],
+        ..provider(GLOBAL, None, &idp, &[])
+    });
+    let format = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress";
+    let names = [
+        "<saml:NameID>ann@example.com</saml:NameID>".to_string(),
+        format!(r#"<saml:NameID Format="{format}">ann@example.com</saml:NameID>"#),
+        format!(
+            r#"<saml:NameID Format="{format}" NameQualifier="https://idp.example.com/?a=1&amp;b=2" SPNameQualifier="http://oneuptime.test">ann@example.com</saml:NameID>"#
+        ),
+    ];
+    let project =
+        SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let global = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, GLOBAL);
+    for (sp, callback) in [
+        (&project, format!("idp-login/{PROJECT}/{PROVIDER}")),
+        (&global, format!("global-idp-login/{GLOBAL}")),
+    ] {
+        for name in &names {
+            let response = STANDARD.encode(idp.response_with(sp, name)?);
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/identity/{callback}"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form(&[("SAMLResponse", &response)])))?;
+            let (status, headers, _) = app.send(request).await?;
+            assert_eq!(status, StatusCode::FOUND, "{callback}");
+            let sent = signs_out_with(&app, &f5_common::cookies_of(&headers)).await?;
+            assert!(sent.contains(name.as_str()), "{name}\n{sent}");
+            assert!(sent.contains("<samlp:SessionIndex>_si_1</samlp:SessionIndex>"));
+        }
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    a_sign_out_names_the_person_as_their_provider_did,
     a_providers_sign_out_ends_only_the_sessions_it_gave,
     saml_sign_ins_reach_each_outcome,
     a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project,

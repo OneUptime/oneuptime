@@ -281,18 +281,12 @@ pub(super) async fn saml_sign_out_url(
         ),
     };
     let key = state.saml_signing_key().await.ok()??;
-    let name_id = SamlNameId {
-        value: sign_in.name_id,
-        format: None,
-        name_qualifier: None,
-        sp_name_qualifier: None,
-    };
     SamlSingleLogout::build_logout_request_url(
         &sign_out_url,
         &sp.entity_id,
         &sign_in.provider_type,
         &sign_in.provider_id,
-        &name_id,
+        &sign_in.name_id,
         sign_in.session_index.as_deref(),
         &key,
         Utc::now(),
@@ -760,8 +754,11 @@ pub(super) async fn handle_reseller_auth(
 
 pub(super) async fn handle_mobile_sso_exchange(
     State(state): State<Arc<IdentityAppState>>,
-    Json(req): Json<MobileSsoExchangeRequest>,
+    Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    // One that is not whole says no more than one that has expired.
+    let req: MobileSsoExchangeRequest = serde_json::from_value(body)
+        .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))?;
     let sign_in =
         MobileSsoHandOff::exchange_authorization_code(state.challenges.as_ref(), &req).await?;
     Ok((StatusCode::OK, Json(sign_in)).into_response())

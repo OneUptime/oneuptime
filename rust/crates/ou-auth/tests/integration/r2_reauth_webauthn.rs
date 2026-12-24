@@ -63,7 +63,7 @@ impl Key {
     fn credential(
         &self,
         user_id: &str,
-        is_passkey: bool,
+        is_passkey: impl Into<Option<bool>>,
         counter: u32,
     ) -> StoredWebAuthnCredential {
         let point = self.pair.public_key().as_ref();
@@ -77,7 +77,7 @@ impl Key {
             credential_id: self.credential_id.clone(),
             public_key_cose_b64: URL_SAFE_NO_PAD.encode(cose),
             counter,
-            is_passkey,
+            is_passkey: is_passkey.into(),
             name: "Phone".to_string(),
             transports: vec!["internal".to_string()],
         }
@@ -566,6 +566,13 @@ async fn a_key_for_the_second_step_only_does_not_confirm_alone() -> TestResult {
     ))?;
     let confirmed = identity.verify(SecurityKey, &both, &answer).await?;
     assert_eq!(confirmed.credential_id, security_key.credential_id);
+
+    // One of which nobody recorded what it was registered as may be a passkey (#17003).
+    let older = [security_key.credential(PERSON, None, 0)];
+    let challenge = identity.challenge(Passkey, &older).await?;
+    let answer = security_key.answer(&Ceremony::of(&challenge))?;
+    let confirmed = identity.verify(Passkey, &older, &answer).await?;
+    assert_eq!((confirmed.is_passkey, confirmed.counter), (None, 1));
     Ok(())
 }
 

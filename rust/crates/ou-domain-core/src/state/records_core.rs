@@ -532,9 +532,10 @@ pub struct UserWebAuthnCredential {
     pub public_key: String,
     /// The last sign count the key answered with (`counter`).
     pub counter: u32,
-    /// A passkey, which signs in on its own (`isPasskey`), or a key
-    /// registered as a second step only.
-    pub is_passkey: bool,
+    /// What it was registered as (`isPasskey`): a passkey, which signs in on
+    /// its own, or a second step only. `None` for a key from before OneUptime
+    /// recorded it.
+    pub is_passkey: Option<bool>,
     /// The transports the browser named for it (`transports`).
     pub transports: Vec<String>,
     /// Whether its registration was verified (`isVerified`): only a

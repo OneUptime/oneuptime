@@ -43,8 +43,12 @@ pub const WORKSPACE_OAUTH_STATE_PREFIX: &str = "workspace-oauth-state-";
 /// State & cookie lifetime in seconds (15 minutes).
 pub const WORKSPACE_OAUTH_STATE_TTL_SECS: u64 = 15 * 60;
 
-/// Query parameter carrying the choice token on Code Repositories.
-pub const GITHUB_INSTALLATION_CHOICE_QUERY_PARAM: &str = "choice";
+/// The parameter with which the callback sends the browser back to Code Repositories when there
+/// is more than one installation to choose from: the page reads its choice's token there
+/// (`GitHubInstallationChoice.ts`).
+pub const GITHUB_INSTALLATION_CHOICE_QUERY_PARAM: &str = "github_installations";
+/// The parameter with which the page asks `/installation-choices` for that choice.
+const INSTALLATION_CHOICES_TOKEN_PARAM: &str = "choice";
 
 /// Delivery dedupe cache prefix (6 hours, Node's `GitHubWebhookHandler`).
 pub const DELIVERY_DEDUPE_PREFIX: &str = "github-webhook-delivery-";

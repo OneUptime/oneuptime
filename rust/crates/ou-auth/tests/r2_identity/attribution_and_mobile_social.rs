@@ -556,7 +556,7 @@ async fn mobile_social_errors_redirect_to_app_deep_link() -> TestResult {
     let url = parse_deep_link(&headers)?;
     assert_eq!(query_value(url.as_str(), "error")?, "Account blocked.");
 
-    // 5. Reused/expired PKCE flow on callback -> sso_mobile_hand_off_expired deep link
+    // 5. Reused/expired PKCE flow on callback -> sso_mobile_sign_in_expired deep link
     app.store
         .upsert_user(user("ok-mobile@example.com", &password())?)
         .await?;

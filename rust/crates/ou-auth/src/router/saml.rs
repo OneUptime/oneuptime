@@ -437,12 +437,12 @@ pub(super) async fn handle_project_saml_acs(
     )
     .await?;
 
-    let saml_sign_in = SamlSessionSignIn {
-        provider_type: "ProjectSSO".to_string(),
-        provider_id: provider_id.clone(),
-        name_id: verified.name_id.value.clone(),
-        session_index: verified.session_index.clone(),
-    };
+    let saml_sign_in = SamlSessionSignIn::read(
+        "ProjectSSO",
+        &provider_id,
+        verified.name_id.clone(),
+        verified.session_index.clone(),
+    );
     let sign_in_again = verified
         .in_response_to
         .as_deref()
@@ -450,7 +450,9 @@ pub(super) async fn handle_project_saml_acs(
             read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id)
         })
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
-    complete_project_sso_login(
+    let relay_state = fields.get("RelayState").and_then(Value::as_str);
+    let is_mobile = is_mobile_sso_callback(&provider_id, &headers, relay_state, None);
+    let answer = complete_project_sso_login(
         &state,
         ProjectSsoCompletion {
             project_id: &project_id,
@@ -464,13 +466,26 @@ pub(super) async fn handle_project_saml_acs(
             object_id: verified.object_id.as_deref(),
             headers: &headers,
             meta: &meta,
-            relay_state: fields.get("RelayState").and_then(Value::as_str),
+            relay_state,
             oidc_mobile_flow: None,
-            provider_sign_in: Some(ProviderSignIn::Saml(saml_sign_in)),
+            provider_sign_in: saml_sign_in.map(ProviderSignIn::Saml),
             sign_in_again,
         },
     )
-    .await
+    .await;
+    Ok(forgetting_the_app(is_mobile, answer, &provider_id, &meta))
+}
+
+/// `answer`, taking the mobile app's intent away with it when the sign-in was one the app
+/// started, whatever it was answered.
+fn forgetting_the_app(
+    is_mobile: bool,
+    answer: Result<Response, AuthError>,
+    provider_id: &str,
+    meta: &RequestMeta,
+) -> Response {
+    let removal = is_mobile.then(|| mobile_intent_removal(provider_id, meta.cookie_protocol));
+    forgetting(answer, removal.as_slice())
 }
 
 /// The enabled global SAML providers a sign-in page offers
@@ -546,9 +561,33 @@ pub(super) async fn handle_global_saml_acs(
     let cookies = request_cookies(&headers);
     let intent = cookies.get(&MobileSsoHandOff::intent_cookie_name(&provider_id));
     let is_mobile = is_mobile_sso_request(&query, &fields, intent.map(String::as_str));
+    let relay_state = fields.get("RelayState").and_then(Value::as_str);
+    let answer = sign_in_with_global_saml(
+        &state,
+        &provider_id,
+        &headers,
+        &meta,
+        saml_response,
+        relay_state,
+        is_mobile,
+    )
+    .await;
+    Ok(forgetting_the_app(is_mobile, answer, &provider_id, &meta))
+}
+
+/// The rest of a global SAML callback, once who started the sign-in is read.
+async fn sign_in_with_global_saml(
+    state: &IdentityAppState,
+    provider_id: &str,
+    headers: &HeaderMap,
+    meta: &RequestMeta,
+    saml_response: &str,
+    relay_state: Option<&str>,
+    is_mobile: bool,
+) -> Result<Response, AuthError> {
     let provider = state
         .store
-        .find_saml_provider(&provider_id)
+        .find_saml_provider(provider_id)
         .await?
         .filter(|p| p.owner_id.is_none() && p.is_enabled);
     let Some(provider) = provider else {
@@ -563,11 +602,8 @@ pub(super) async fn handle_global_saml_acs(
         let for_the_app = ("provider_misconfigured", NO_CERTIFICATE_FOR_THE_APP);
         return refuse_sign_in(is_mobile, for_the_app, "Public Certificate not found");
     }
-    let sp = SamlServiceProvider::for_global_sso(
-        state.config.protocol,
-        &state.config.host,
-        &provider_id,
-    );
+    let sp =
+        SamlServiceProvider::for_global_sso(state.config.protocol, &state.config.host, provider_id);
     let now = Utc::now();
     let verified = decode_saml_response_b64(saml_response)
         .and_then(|xml| verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now));
@@ -588,7 +624,7 @@ pub(super) async fn handle_global_saml_acs(
     let claimed = SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::GlobalSso,
-        &provider_id,
+        provider_id,
         &verified,
         now,
     )
@@ -598,34 +634,34 @@ pub(super) async fn handle_global_saml_acs(
         return send_back_to_app_or(is_mobile, ("invalid_assertion", &said), refusal);
     }
 
-    let saml_sign_in = SamlSessionSignIn {
-        provider_type: "GlobalSSO".to_string(),
-        provider_id: provider_id.clone(),
-        name_id: verified.name_id.value.clone(),
-        session_index: verified.session_index.clone(),
-    };
+    let saml_sign_in = SamlSessionSignIn::read(
+        "GlobalSSO",
+        provider_id,
+        verified.name_id.clone(),
+        verified.session_index.clone(),
+    );
     let sign_in_again = verified
         .in_response_to
         .as_deref()
         .and_then(|id| {
-            read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id)
+            read_saml_sign_in_again_request_id(&state.config.token_signing_key, provider_id, id)
         })
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_global_sso_login(
-        &state,
+        state,
         GlobalSsoCompletion {
-            provider_id: &provider_id,
+            provider_id,
             provider_name: &provider.name,
             provider_type: "GlobalSSO",
             disable_sign_up_with_sso: provider.disable_sign_up_with_sso,
             attachments: &provider.global_attachments,
             email: &verified.email,
             name: verified.name.as_deref(),
-            headers: &headers,
-            meta: &meta,
-            relay_state: fields.get("RelayState").and_then(Value::as_str),
+            headers,
+            meta,
+            relay_state,
             oidc_mobile_flow: None,
-            provider_sign_in: Some(ProviderSignIn::Saml(saml_sign_in)),
+            provider_sign_in: saml_sign_in.map(ProviderSignIn::Saml),
             sign_in_again,
         },
     )

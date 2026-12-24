@@ -138,7 +138,7 @@ async fn full_ada(app: &App) -> Result<(String, Vec<String>), Box<dyn std::error
             credential_id: "c2VjdXJpdHkta2V5".to_string(),
             public_key_cose_b64: "cHVibGljLWtleQ".to_string(),
             counter: 0,
-            is_passkey: true,
+            is_passkey: Some(true),
             name: "Security key".to_string(),
             transports: Vec::new(),
         })
@@ -318,7 +318,7 @@ async fn a_second_step_is_asked_for_as_node_asks_for_it() -> TestResult {
             credential_id: "bmV3ZXIta2V5".to_string(),
             public_key_cose_b64: "cHVibGljLWtleQ".to_string(),
             counter: 0,
-            is_passkey: false,
+            is_passkey: None,
             name: "Desk key".to_string(),
             transports: Vec::new(),
         })
@@ -338,6 +338,8 @@ async fn a_second_step_is_asked_for_as_node_asks_for_it() -> TestResult {
         [json!(newer_app), json!(AUTHENTICATOR)]
     );
     assert_eq!(ids("webAuthnList"), [json!(newer_key), json!(KEY)]);
+    // What a key was registered as is not known of every one.
+    assert_eq!(misc["webAuthnList"][0]["isPasskey"], Value::Null);
     Ok(())
 }
 

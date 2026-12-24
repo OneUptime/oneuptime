@@ -410,7 +410,8 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
         .get("location")
         .and_then(|v| v.to_str().ok())
         .ok_or("missing multi location")?;
-    let choice_tok = extract_query_param(multi_loc, "choice").ok_or("missing choice token")?;
+    let choice_tok =
+        extract_query_param(multi_loc, "github_installations").ok_or("missing choice token")?;
     valkey_keys_to_clean.push(format!(
         "{WORKSPACE_OAUTH_STATE_PREFIX}{}",
         sha256_hex(&choice_tok)

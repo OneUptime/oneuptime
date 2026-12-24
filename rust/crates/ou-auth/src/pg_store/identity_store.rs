@@ -828,8 +828,17 @@ impl IdentityStore for PgIdentityStore {
         let mut record = json!({
             "providerType": sign_in.provider_type,
             "providerId": sign_in.provider_id,
-            "nameId": ou_crypto::encrypt(&sign_in.name_id, &self.encryption_secret),
+            "nameId": ou_crypto::encrypt(&sign_in.name_id.value, &self.encryption_secret),
         });
+        for (field, value) in [
+            ("nameIdFormat", sign_in.name_id.format),
+            ("nameIdNameQualifier", sign_in.name_id.name_qualifier),
+            ("nameIdSpNameQualifier", sign_in.name_id.sp_name_qualifier),
+        ] {
+            if let Some(value) = value {
+                record[field] = json!(value);
+            }
+        }
         if let Some(index) = sign_in.session_index {
             record["sessionIndex"] = json!(ou_crypto::encrypt(&index, &self.encryption_secret));
         }
@@ -962,6 +971,22 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         Ok(())
+    }
+
+    async fn set_webauthn_counter(&self, id: &str, counter: u32) -> Result<bool, AuthError> {
+        let Some(id) = id_of(id) else {
+            return Ok(false);
+        };
+        let done = sqlx::query(
+            r#"UPDATE "UserWebAuthn" SET "counter" = $2, "version" = "version" + 1,
+               "updatedAt" = now() WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(counter.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
     }
 
     async fn list_totp_authenticators(

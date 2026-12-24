@@ -87,6 +87,17 @@ pub(super) fn login_session_removal(
     BuiltCookie::removal(name, "/", cookie_protocol, false)
 }
 
+/// The cookie that takes away what a sign-in the mobile app started left in the phone's browser:
+/// once it is read, a later sign-in through `provider_id` there is the browser's own, and is not
+/// sent to the app (`clearMobileSsoIntentCookie`).
+pub(super) fn mobile_intent_removal(
+    provider_id: &str,
+    cookie_protocol: HttpProtocol,
+) -> BuiltCookie {
+    let name = MobileSsoHandOff::intent_cookie_name(provider_id);
+    BuiltCookie::removal(name, "/", cookie_protocol, false)
+}
+
 /// Whether an OIDC provider has what an exchange needs: its Discovery URL,
 /// Issuer URL, client ID and client secret.
 pub(super) fn is_oidc_provider_complete(provider: &OidcProviderConfig) -> bool {
@@ -420,14 +431,7 @@ pub(super) async fn handle_global_oidc_callback(
         is_mobile,
     )
     .await;
-    // The intent has been read: a later sign-in through the provider in
-    // this browser on the web is not sent to the app.
-    let intent_removal = BuiltCookie::removal(
-        MobileSsoHandOff::intent_cookie_name(&provider_id),
-        "/",
-        meta.cookie_protocol,
-        false,
-    );
+    let intent_removal = mobile_intent_removal(&provider_id, meta.cookie_protocol);
     let session_removal = login_session_removal(scope, &provider_id, meta.cookie_protocol);
     Ok(forgetting(signed_in, &[session_removal, intent_removal]))
 }

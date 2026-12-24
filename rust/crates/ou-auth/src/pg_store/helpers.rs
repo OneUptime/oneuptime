@@ -191,21 +191,29 @@ impl PgIdentityStore {
 
     /// A session's SAML sign-in, from its `identityProviderSignOut`
     /// (`SamlIdentityProviderSignOutRecord`, its Name ID and session index
-    /// encrypted).
+    /// encrypted, the Name ID's format and qualifiers as they are).
     pub(super) fn saml_sign_in_of(&self, record: &Value) -> Option<SamlSessionSignIn> {
         let provider_type = record.get("providerType")?.as_str()?;
         if provider_type != "ProjectSSO" && provider_type != "GlobalSSO" {
             return None;
         }
-        Some(SamlSessionSignIn {
-            provider_type: provider_type.to_string(),
-            provider_id: record.get("providerId")?.as_str()?.to_string(),
-            name_id: self.decrypt(record.get("nameId")?.as_str()?.to_string()),
-            session_index: record
-                .get("sessionIndex")
+        let text = |field: &str| {
+            record
+                .get(field)
                 .and_then(Value::as_str)
-                .map(|index| self.decrypt(index.to_string())),
-        })
+                .map(ToString::to_string)
+        };
+        SamlSessionSignIn::read(
+            provider_type,
+            &text("providerId")?,
+            SamlNameId {
+                value: self.decrypt(text("nameId")?),
+                format: text("nameIdFormat"),
+                name_qualifier: text("nameIdNameQualifier"),
+                sp_name_qualifier: text("nameIdSpNameQualifier"),
+            },
+            text("sessionIndex").map(|index| self.decrypt(index)),
+        )
     }
 
     pub(super) async fn find_user_where(
@@ -270,7 +278,7 @@ pub(super) fn webauthn_of(row: &PgRow) -> Result<StoredWebAuthnCredential, sqlx:
             .decode(public_key.as_bytes())
             .map_or(public_key, |key| URL_SAFE_NO_PAD.encode(key)),
         counter: text(row, "counter")?.trim().parse().unwrap_or(0),
-        is_passkey: flag(row, "isPasskey")?,
+        is_passkey: row.try_get("isPasskey")?,
         name: row.try_get("name")?,
         transports: serde_json::from_str(&transports).unwrap_or_default(),
     })

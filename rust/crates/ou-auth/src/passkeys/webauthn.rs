@@ -45,12 +45,21 @@ pub struct StoredWebAuthnCredential {
     pub public_key_cose_b64: String,
     /// Last verified signature counter.
     pub counter: u32,
-    /// Whether this credential is a discoverable passkey (`true`) or 2FA security key (`false`).
-    pub is_passkey: bool,
+    /// What it was registered as: a passkey, which signs in on its own (`true`), or a security
+    /// key, a second step only (`false`). `None` for one from before OneUptime recorded it.
+    pub is_passkey: Option<bool>,
     /// Human-readable label.
     pub name: String,
     /// Optional authenticator transports (`usb`, `nfc`, `ble`, `internal`, `hybrid`, etc.).
     pub transports: Vec<String>,
+}
+
+impl StoredWebAuthnCredential {
+    /// Whether it counts as a passkey where one is asked for: also when nobody recorded what it
+    /// was registered as.
+    pub fn may_be_passkey(&self) -> bool {
+        self.is_passkey != Some(false)
+    }
 }
 
 /// Decoded WebAuthn `clientDataJSON`.
@@ -326,7 +335,7 @@ pub async fn generate_registration_options(
         "user": {
             "id": URL_SAFE_NO_PAD.encode(user_id.as_bytes()),
             "name": user_email,
-            "displayName": user_name,
+            "displayName": if user_name.is_empty() { user_email } else { user_name },
         },
         "pubKeyCredParams": [
             { "type": "public-key", "alg": -7 },
@@ -337,9 +346,11 @@ pub async fn generate_registration_options(
         "excludeCredentials": exclude_credentials,
         "authenticatorSelection": {
             "residentKey": if is_passkey { "required" } else { "discouraged" },
+            "requireResidentKey": is_passkey,
             "userVerification": policy.as_str(),
         },
         "attestation": "none",
+        "extensions": { "credProps": true },
     });
 
     Ok((options, challenge))

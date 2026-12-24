@@ -818,6 +818,10 @@ impl IdentityStore for TwinStore {
         self.ready().await?.save_webauthn_credential(cred).await
     }
 
+    async fn set_webauthn_counter(&self, id: &str, counter: u32) -> Result<bool, AuthError> {
+        self.ready().await?.set_webauthn_counter(id, counter).await
+    }
+
     async fn list_totp_authenticators(
         &self,
         user_id: &str,

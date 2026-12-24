@@ -129,7 +129,7 @@ pub async fn handle_installation_choices(
     headers: &HeaderMap,
     qp: HashMap<String, String>,
 ) -> Result<Json<Value>, DomainError> {
-    let choice_token = qp.get(GITHUB_INSTALLATION_CHOICE_QUERY_PARAM).cloned();
+    let choice_token = qp.get(INSTALLATION_CHOICES_TOKEN_PARAM).cloned();
     let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
     let (project_id, user_id) = assert_may_start_github_connect(state, &props)?;
 

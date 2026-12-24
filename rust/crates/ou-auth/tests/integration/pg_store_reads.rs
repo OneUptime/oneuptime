@@ -11,6 +11,7 @@ use ou_auth::router::{
     PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
     SamlProviderConfig, SamlSessionSignIn, UserRecord,
 };
+use ou_auth::saml::SamlNameId;
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
 use serde_json::json;
@@ -288,6 +289,81 @@ async fn a_login_code_node_left_is_no_session_to_renew() -> TestResult {
             .find_live_private_session(kind, &session.refresh_token)
             .await?;
         assert_eq!(found.map(|found| found.id), Some(session.id), "{kind:?}");
+    }
+    Ok(())
+}
+
+/// A Name ID without a format or qualifiers.
+fn named(value: &str) -> SamlNameId {
+    SamlNameId {
+        value: value.to_string(),
+        format: None,
+        name_qualifier: None,
+        sp_name_qualifier: None,
+    }
+}
+
+/// A SAML sign-in's record as Node keeps it (#17222): the Name ID and the session index
+/// encrypted, the name's format and qualifiers as they are. What no sign-out request can carry
+/// back is left out, and without a Name ID there is no record.
+#[tokio::test]
+async fn a_saml_sign_out_record_is_kept_and_read_as_node_does() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ada = store.upsert_user(account()).await?;
+    let session = store.create_session(&ada.id, false, None, None).await?;
+    let provider = Uuid::new_v4().to_string();
+    let name = SamlNameId {
+        format: Some("urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress".to_string()),
+        name_qualifier: Some("https://idp.example.com".to_string()),
+        sp_name_qualifier: Some("http://oneuptime.test".to_string()),
+        ..named("ann@example.com")
+    };
+    let sealed = |value: &str| ou_crypto::encrypt(value, SECRET);
+    let node = json!({
+        "providerType": "ProjectSSO",
+        "providerId": provider,
+        "nameId": sealed("ann@example.com"),
+        "nameIdFormat": name.format,
+        "nameIdNameQualifier": name.name_qualifier,
+        "nameIdSpNameQualifier": name.sp_name_qualifier,
+        "sessionIndex": sealed("_si_1"),
+    });
+    set_sign_out(&pool, &session.id, node.clone()).await?;
+    let read = || async {
+        let session = store.find_session_by_id(&session.id).await?;
+        Ok::<_, AuthError>(session.and_then(|session| session.saml_sign_in))
+    };
+    let kept = read().await?.ok_or("no sign-in")?;
+    assert_eq!(kept.provider_id, provider);
+    assert_eq!(kept.name_id, name);
+    assert_eq!(kept.session_index.as_deref(), Some("_si_1"));
+
+    store
+        .record_session_saml_sign_in(&session.id, kept.clone())
+        .await?;
+    assert_eq!(read().await?, Some(kept.clone()));
+    let mut row: serde_json::Value =
+        sqlx::query_scalar(r#"SELECT "identityProviderSignOut" FROM "UserSession""#)
+            .fetch_one(&pool)
+            .await?;
+    for field in ["nameId", "sessionIndex"] {
+        let kept = row[field].as_str().ok_or("not kept")?;
+        assert!(kept != "ann@example.com" && kept != "_si_1", "{field}");
+        row[field] = node[field].clone();
+    }
+    assert_eq!(row, node);
+
+    let too_long = "f".repeat(1025);
+    for odd in [too_long.as_str(), " spaces ", "", "\u{1}"] {
+        let name_id = |value: &str| SamlNameId {
+            format: Some(odd.to_string()),
+            ..named(value)
+        };
+        let read = |value: &str| SamlSessionSignIn::read("ProjectSSO", "id", name_id(value), None);
+        let kept = read("ann@example.com").ok_or("no sign-in")?;
+        assert_eq!(kept.name_id, named("ann@example.com"));
+        assert_eq!(read(odd), None);
     }
     Ok(())
 }
@@ -751,12 +827,13 @@ async fn rotated_encryption_secret_decrypts_oidc_slo_and_saml_signing_key() -> T
     old_store
         .record_session_saml_sign_in(
             &saml_session.id,
-            SamlSessionSignIn {
-                provider_type: "GlobalSSO".to_string(),
-                provider_id: Uuid::new_v4().to_string(),
-                name_id: "urn:oasis:names:tc:SAML:rotated-nameid".to_string(),
-                session_index: Some("_rotated_session_idx".to_string()),
-            },
+            SamlSessionSignIn::read(
+                "GlobalSSO",
+                &Uuid::new_v4().to_string(),
+                named("urn:oasis:names:tc:SAML:rotated-nameid"),
+                Some("_rotated_session_idx".to_string()),
+            )
+            .ok_or("no name to keep")?,
         )
         .await?;
     let oidc_session = old_store
@@ -808,7 +885,10 @@ async fn rotated_encryption_secret_decrypts_oidc_slo_and_saml_signing_key() -> T
         .find(|s| s.id == saml_session.id)
         .and_then(|s| s.saml_sign_in.as_ref())
         .ok_or("expected SAML SLO payload")?;
-    assert_eq!(read_saml.name_id, "urn:oasis:names:tc:SAML:rotated-nameid");
+    assert_eq!(
+        read_saml.name_id,
+        named("urn:oasis:names:tc:SAML:rotated-nameid")
+    );
     assert_eq!(
         read_saml.session_index.as_deref(),
         Some("_rotated_session_idx")

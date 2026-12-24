@@ -845,7 +845,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
         credential_id: "Y3JlZGVudGlhbC0x".to_string(),
         public_key: String::new(),
         counter: 0,
-        is_passkey: false,
+        is_passkey: Some(false),
         transports: Vec::new(),
         is_verified: true,
     }];
@@ -3645,8 +3645,9 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
 }
 
 /// Connecting an existing installation supports zero (error redirect), one
-/// (immediate connect), and multiple installations (`?choice=` peek via
-/// `/api/github/installation-choices` + callback pick) (#13945).
+/// (immediate connect), and multiple installations (sent back with the
+/// choice's token, a `?choice=` peek via `/api/github/installation-choices`
+/// + callback pick) (#13945).
 #[tokio::test]
 async fn connect_existing_and_installation_choices_follow_browser_bound_flow() -> TestResult {
     let fx = Fixture::new()?;
@@ -3677,7 +3678,15 @@ async fn connect_existing_and_installation_choices_follow_browser_bound_flow() -
         format!("http://localhost/dashboard/{PROJECT}/code?installation_id=10042")
     );
 
-    // Multiple installations -> redirects with ?choice=<token> + Set-Cookie.
+    // Multiple installations -> back to the page, with the choice's token under the name the page
+    // reads (#17029) + Set-Cookie.
+    let page = include_str!(
+        "../../../../../packages/Common/Types/CodeRepository/GitHubInstallationChoice.ts"
+    );
+    let (_, declared) = page
+        .split_once("GITHUB_INSTALLATION_CHOICE_QUERY_PARAM: string =")
+        .ok_or("the page's parameter")?;
+    let read_by_the_page = declared.split('"').nth(1).ok_or("its name")?;
     let (state, cookie) = start_github_connect_existing(&fx).await?;
     let multi_reply = fx
         .get(&format!(
@@ -3689,11 +3698,11 @@ async fn connect_existing_and_installation_choices_follow_browser_bound_flow() -
     let loc = assert_redirect(&multi_reply);
     assert!(
         loc.starts_with(&format!(
-            "http://localhost/dashboard/{PROJECT}/code?choice="
+            "http://localhost/dashboard/{PROJECT}/code?{read_by_the_page}="
         )),
         "unexpected multi-install redirect: {loc}"
     );
-    let choice_token = extract_query_param(loc, "choice").ok_or("missing choice token")?;
+    let choice_token = extract_query_param(loc, read_by_the_page).ok_or("missing choice token")?;
     let choice_cookie =
         extract_cookie_pair(&multi_reply, BROWSER_BINDING_COOKIE_NAME).unwrap_or(cookie);
 
