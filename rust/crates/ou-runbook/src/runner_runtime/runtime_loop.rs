@@ -4,7 +4,7 @@ use super::*;
 use crate::code_agent::{AiAgentCheckIn, CodeFixBackendClient, RUNNER_SANDBOX_HOST_INFO_KEY};
 use crate::governance::{RunbookStepType, RunnerJobOrigin};
 use crate::js_step_sandbox::GLOBAL_RUNNER_SANDBOX_HOST_INFO_KEY;
-use crate::step_dirs::{reclaim_step_dirs, remove_step_dirs};
+use crate::step_dirs::{reclaim_step_dirs, reclaim_workspaces, remove_step_dirs};
 use axum::{routing::get, Router};
 use chrono::Utc;
 use ou_log_redaction::redact_log_string;
@@ -32,6 +32,9 @@ const REGISTERS_AGAIN_MAX_ATTEMPTS: u32 = 5;
 /// The longest a registration waits before it is tried again, whatever the server asks for: the
 /// Runner in its way may sign off sooner (`kubernetesAgentMaxRetryIntervalInSeconds`).
 const MAX_REGISTRATION_WAIT: Duration = Duration::from_secs(60);
+/// How often the Runner looks for the workspaces of code fixes that a killed one left behind
+/// (Node's `WORKSPACE_CLEANUP_INTERVAL_MS`).
+const WORKSPACE_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// How long a Runner that is told to stop waits for the answer to its registration
 /// (`HEARTBEAT_STOP_MAX_WAIT_MS`).
 const REGISTRATION_ANSWER_WAIT: Duration = Duration::from_secs(5);
@@ -46,6 +49,7 @@ pub struct RunnerRuntime {
     ingest_client: Option<RunnerIngestClient>,
     code_fix_client: Option<CodeFixBackendClient>,
     code_fix_poll_interval: Duration,
+    workspace_sweep_interval: Duration,
     executor: Arc<RunnerStepExecutor>,
     metrics: Arc<RunnerMetricsState>,
     otlp_exporter: Option<RunnerOtlpExporter>,
@@ -105,6 +109,7 @@ impl RunnerRuntime {
             ingest_client,
             code_fix_client,
             code_fix_poll_interval: Duration::from_millis(DEFAULT_CODE_FIX_POLL_INTERVAL_MS),
+            workspace_sweep_interval: WORKSPACE_SWEEP_INTERVAL,
             executor,
             metrics,
             otlp_exporter,
@@ -146,6 +151,13 @@ impl RunnerRuntime {
     /// Overrides the `PollCodeFixWork` polling interval (defaults to 60 seconds).
     pub fn with_code_fix_poll_interval(mut self, interval: Duration) -> Self {
         self.code_fix_poll_interval = interval.max(Duration::from_millis(25));
+        self
+    }
+
+    /// Looks for the workspaces a killed Runner left behind this often, rather than every hour
+    /// (for tests).
+    pub fn with_workspace_sweep_interval(mut self, interval: Duration) -> Self {
+        self.workspace_sweep_interval = interval.max(Duration::from_millis(25));
         self
     }
 
@@ -225,6 +237,7 @@ impl RunnerRuntime {
             tokio::time::interval(Duration::from_millis(self.config.heartbeat_interval_ms));
         let mut code_fix_interval = tokio::time::interval(self.code_fix_poll_interval);
         code_fix_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut workspace_sweep = tokio::time::interval(self.workspace_sweep_interval);
 
         let poll_sleep = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(poll_sleep);
@@ -251,6 +264,15 @@ impl RunnerRuntime {
                 biased;
                 _ = wait_for_shutdown(&mut shutdown_rx) => {
                     break;
+                }
+                _ = workspace_sweep.tick() => {
+                    let (temp_dir, turn) = (self.config.temp_dir.clone(), code_fix_sem.clone());
+                    tokio::spawn(async move {
+                        // Between two code fixes: none is cloned while room is made on the disk.
+                        if let Ok(_turn) = turn.acquire_owned().await {
+                            reclaim_workspaces(temp_dir).await;
+                        }
+                    });
                 }
                 _ = hb_interval.tick() => {
                     let sent = self

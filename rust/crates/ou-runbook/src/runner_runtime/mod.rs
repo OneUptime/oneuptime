@@ -298,8 +298,9 @@ pub struct RunnerConfig {
     #[serde(default = "default_shutdown_overall_timeout_ms")]
     pub shutdown_overall_timeout_ms: u64,
     /// The Runner's temporary directory, where each step's secrets are
-    /// written in a private directory of its own (Node's `os.tmpdir()`:
-    /// `TMPDIR`, else `TMP`, else `TEMP`, else /tmp).
+    /// written, and a code fix's repositories cloned, in a private directory
+    /// of its own (Node's `os.tmpdir()`: `TMPDIR`, else `TMP`, else `TEMP`,
+    /// else /tmp).
     #[serde(default = "default_temp_dir")]
     pub temp_dir: PathBuf,
     /// The PEM file of certificates the Runner trusts besides OpenSSL's
