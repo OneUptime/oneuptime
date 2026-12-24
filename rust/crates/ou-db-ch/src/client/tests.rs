@@ -1005,3 +1005,33 @@ async fn wal_flush_covers_empty_segments_dlq_partial_splits_and_transient_rewrit
 
     Ok(())
 }
+
+#[tokio::test]
+async fn an_answer_is_read_up_to_a_size_and_no_further() -> Result<(), Box<dyn std::error::Error>> {
+    let row = format!("{{\"text\":\"{}\"}}\n", "x".repeat(1024 * 1024));
+    let (url, server) = spawn_custom_ch_server(move |_, sql| {
+        let rows = if sql.contains("every") { 128 } else { 3 };
+        ("200 OK", row.repeat(rows).into_bytes())
+    })
+    .await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+    let few: Vec<Value> = client.query_json_rows("SELECT few").await?;
+    assert_eq!(few.len(), 3);
+    let few: Vec<Value> = client.query_readonly_json_rows("SELECT few", 10).await?;
+    assert_eq!(few.len(), 3);
+
+    let refused = [
+        client.query_json_rows::<Value>("SELECT every").await.err(),
+        client
+            .query_readonly_json_rows::<Value>("SELECT every", 10)
+            .await
+            .err(),
+    ];
+    let why = "This query's answer is larger than one query may return. Ask for fewer rows, or try a shorter time range or more specific filters.";
+    for refused in refused {
+        let refused = refused.ok_or("every row was read")?;
+        assert_eq!(refused.to_string(), why);
+    }
+    server.abort();
+    Ok(())
+}
