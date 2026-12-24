@@ -905,11 +905,7 @@ impl<'a> StatementGenerator<'a> {
         })
     }
 
-    /// ` FROM` the rows an aggregate is over, `columns` being what its value reads. Grouped by
-    /// attribute keys, they are read one level down with each key's value beside them
-    /// ([`push_attribute_group_values`]): the map of those values is answered as `attributes`,
-    /// which would otherwise stand for the column everywhere the statement reads it, and
-    /// ClickHouse refuses it as neither grouped nor aggregated.
+    /// ` FROM` the rows an aggregate is over: the table's that pass its filters.
     pub(crate) fn aggregate_source(
         &self,
         req: &AggregateRequest,
@@ -917,40 +913,55 @@ impl<'a> StatementGenerator<'a> {
         where_stmt: &Statement,
         read_filter: &str,
     ) -> Statement {
-        let is_nested = !req.group_by_attribute_keys.is_empty();
+        let mut rows = Statement::new();
+        rows.push_identifier(&self.database);
+        rows.push_sql(".");
+        rows.push_identifier(self.table.table_name);
+        rows.push_sql(" WHERE TRUE");
+        rows.append(where_stmt);
+        rows.push_sql(read_filter);
+        self.source_of_rows(req, columns, &rows)
+    }
+
+    /// ` FROM` `rows`, a table or a read of one with its filters, `columns` being what the
+    /// aggregate's value reads of them. Grouped by attribute keys, they are read one level down
+    /// with each key's value beside them ([`push_attribute_group_values`]): the map of those
+    /// values is answered as `attributes`, which would otherwise stand for the column everywhere
+    /// the statement reads it, and ClickHouse refuses it as neither grouped nor aggregated.
+    pub(crate) fn source_of_rows(
+        &self,
+        req: &AggregateRequest,
+        columns: &[&str],
+        rows: &Statement,
+    ) -> Statement {
         let mut source = Statement::from_sql(" FROM ");
-        if is_nested {
-            let mut read = vec![req.aggregation_timestamp_column_name.as_str()];
-            for column in columns
-                .iter()
-                .copied()
-                .chain(req.group_by.iter().map(String::as_str))
-            {
-                if !read.contains(&column) {
-                    read.push(column);
-                }
-            }
-            source.push_sql("(SELECT ");
-            for (idx, column) in read.iter().enumerate() {
-                if idx > 0 {
-                    source.push_sql(", ");
-                }
-                source.push_identifier(column);
-            }
-            if let Some(map) = self.grouped_map() {
-                push_attribute_group_values(&mut source, req, map);
-            }
-            source.push_sql(" FROM ");
+        if req.group_by_attribute_keys.is_empty() {
+            source.append(rows);
+            return source;
         }
-        source.push_identifier(&self.database);
-        source.push_sql(".");
-        source.push_identifier(self.table.table_name);
-        source.push_sql(" WHERE TRUE");
-        source.append(where_stmt);
-        source.push_sql(read_filter);
-        if is_nested {
-            source.push_sql(")");
+        let mut read = vec![req.aggregation_timestamp_column_name.as_str()];
+        for column in columns
+            .iter()
+            .copied()
+            .chain(req.group_by.iter().map(String::as_str))
+        {
+            if !read.contains(&column) {
+                read.push(column);
+            }
         }
+        source.push_sql("(SELECT ");
+        for (idx, column) in read.iter().enumerate() {
+            if idx > 0 {
+                source.push_sql(", ");
+            }
+            source.push_identifier(column);
+        }
+        if let Some(map) = self.grouped_map() {
+            push_attribute_group_values(&mut source, req, map);
+        }
+        source.push_sql(" FROM ");
+        source.append(rows);
+        source.push_sql(")");
         source
     }
 
