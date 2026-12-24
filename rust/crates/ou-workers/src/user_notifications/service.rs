@@ -15,9 +15,10 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
-use super::methods::NoticeMethods;
+use super::methods::{CustomChannels, NoticeMethods};
 use super::settings_tab::tab_query;
 use super::*;
+use futures::future::join_all;
 use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, record_or_defer_owner_email, EmailRollupDecision,
 };
@@ -368,10 +369,6 @@ impl UserNotificationService {
             return Ok(SendUserNotificationSummary::default());
         };
 
-        let mut summary = SendUserNotificationSummary {
-            setting_found: true,
-            ..SendUserNotificationSummary::default()
-        };
         let mut about = req.about.clone();
         about.project_id = Some(req.project_id);
         about.user_id = Some(req.user_id);
@@ -379,32 +376,49 @@ impl UserNotificationService {
         let active = self.dispatcher.custom_channels_are_active();
         let methods = NoticeMethods::read(pool, req, &setting, active).await?;
 
-        self.deliver_user_email_notifications(
-            req,
-            &methods,
-            &about,
-            attachments,
-            at_once,
-            &mut summary,
-        )
-        .await;
-        self.deliver_user_sms_and_call_notifications(req, &methods, &about, &mut summary)
+        let others = async {
+            let mut summary = SendUserNotificationSummary {
+                setting_found: true,
+                ..SendUserNotificationSummary::default()
+            };
+            self.deliver_user_email_notifications(
+                req,
+                &methods,
+                &about,
+                attachments,
+                at_once,
+                &mut summary,
+            )
             .await;
-        self.deliver_user_push_whatsapp_telegram_notifications(req, &methods, &about, &mut summary)
+            self.deliver_user_sms_and_call_notifications(req, &methods, &about, &mut summary)
+                .await;
+            self.deliver_user_push_whatsapp_telegram_notifications(
+                req,
+                &methods,
+                &about,
+                &mut summary,
+            )
             .await;
-        self.deliver_user_workspace_chat_notifications(
-            req,
-            &methods,
-            &about,
-            options.workspace_dm_blocks.as_ref(),
-            &mut summary,
-        )
-        .await;
-        self.deliver_user_webhook_notifications(req, &methods, &about, &mut summary)
+            self.deliver_user_workspace_chat_notifications(
+                req,
+                &methods,
+                &about,
+                options.workspace_dm_blocks.as_ref(),
+                &mut summary,
+            )
             .await;
-        self.deliver_user_custom_channel_notifications(req, &methods, &about, &mut summary)
-            .await;
-
+            summary
+        };
+        // A service that is away is asked again for up to half a minute. The person's other
+        // notifications go out meanwhile.
+        let (mut summary, by_webhook, by_custom_channel) = tokio::join!(
+            others,
+            self.deliver_user_webhook_notifications(req, &methods, &about),
+            self.deliver_user_custom_channel_notifications(req, &methods, &about),
+        );
+        for out in by_webhook.iter().chain(&by_custom_channel) {
+            Self::record_summary_outcome(&mut summary, out);
+        }
         Ok(summary)
     }
 
@@ -639,11 +653,11 @@ impl UserNotificationService {
         req: &SendUserNotificationRequest,
         methods: &NoticeMethods,
         about: &NotificationAbout,
-        summary: &mut SendUserNotificationSummary,
-    ) {
+    ) -> Vec<ChannelDeliveryOutcome> {
         // 8. User Webhooks (no isVerified column — always eligible)
+        let mut sends = Vec::new();
         if methods.webhooks.is_empty() {
-            return;
+            return Vec::new();
         }
         let payload = webhook_summary(req, about, Utc::now());
         for (stored_url, raw_secret) in &methods.webhooks {
@@ -657,18 +671,20 @@ impl UserNotificationService {
                 continue;
             };
             let secret = self.dispatcher.decrypt_secret(raw_secret.clone());
-            let out = self
-                .dispatcher
-                .send_webhook(
-                    &url,
-                    secret.as_deref(),
-                    Some(&req.event_type),
-                    &payload,
-                    about,
-                )
-                .await;
-            Self::record_summary_outcome(summary, &out);
+            let payload = payload.clone();
+            sends.push(async move {
+                self.dispatcher
+                    .send_webhook(
+                        &url,
+                        secret.as_deref(),
+                        Some(&req.event_type),
+                        &payload,
+                        about,
+                    )
+                    .await
+            });
         }
+        join_all(sends).await
     }
 
     async fn deliver_user_custom_channel_notifications(
@@ -676,73 +692,80 @@ impl UserNotificationService {
         req: &SendUserNotificationRequest,
         methods: &NoticeMethods,
         about: &NotificationAbout,
-        summary: &mut SendUserNotificationSummary,
-    ) {
+    ) -> Vec<ChannelDeliveryOutcome> {
         // 9. Custom Notification Channels (server-scoped, HTTP + MQTT, v1 payload, deliveryHealth;
         //    NEVER writes the channel's private URL into project-visible WebhookLog — #14456 F1/F2)
         let Some(channels) = &methods.custom_channels else {
-            return;
+            return Vec::new();
         };
-        let pool = self.dispatcher.pool();
-        for row in &channels.rows {
-            let Ok(cid) = row.try_get::<Uuid, _>("_id") else {
-                continue;
-            };
-            let cfg = self.dispatcher.custom_channel_config_from_row(cid, row);
-            let identity = CustomChannelIdentity::of(cid.to_string(), Some(cfg.name.as_str()));
-            let about_channel = NotificationAbout {
-                custom_channel: identity.clone(),
-                ..about.clone()
-            };
-            if let Some(refused) = self
-                .dispatcher
-                .refuse_for_blocked_project(DeliveryChannel::CustomChannel, &about_channel)
-                .await
-            {
-                Self::record_summary_outcome(summary, &refused);
-                continue;
-            }
-            let payload =
-                build_custom_channel_notification_payload(&CustomChannelNotificationInput {
-                    sent_at: Utc::now(),
-                    channel: CustomChannelReference {
-                        id: cid.to_string(),
-                        name: cfg.name.clone(),
-                    },
-                    title: req.push_title.clone(),
-                    message: req.push_body.clone(),
-                    project: Some(CustomChannelReference {
-                        id: req.project_id.to_string(),
-                        name: channels.project_name.clone(),
-                    }),
-                    user: channels.person.clone(),
-                    notification_type: req.event_type.clone(),
-                    url: req.push_url.clone(),
-                });
-            // A custom channel is the server's own (`CustomNotificationChannelDeliveryService`).
-            let mut dispatch = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
-                .via(DeliveryProvider::CustomChannel)
-                .to_custom_channel(identity)
-                .for_project(Some(req.project_id));
-            let delivery = send_custom_channel(
-                &self.dispatcher.webhook_ssrf_policy,
-                &cfg,
-                "notification",
-                &payload,
-                None,
-            )
-            .await;
-            dispatch.end_as_sent(delivery.delivered);
-            record_custom_channel_health(
-                pool,
-                cid,
-                cfg.delivery_health.as_ref(),
-                &delivery,
-                Utc::now(),
-            )
-            .await;
-            Self::record_summary_outcome(summary, &delivery.into());
+        let sends = channels.rows.iter().filter_map(|row| {
+            let id = row.try_get::<Uuid, _>("_id").ok()?;
+            let channel = self.dispatcher.custom_channel_config_from_row(id, row);
+            Some(self.send_to_custom_channel(req, about, id, channel, channels))
+        });
+        join_all(sends).await
+    }
+
+    /// Tells the person of `req` through the custom channel `id`, one of `channels`.
+    async fn send_to_custom_channel(
+        &self,
+        req: &SendUserNotificationRequest,
+        about: &NotificationAbout,
+        id: Uuid,
+        channel: CustomChannelConfig,
+        channels: &CustomChannels,
+    ) -> ChannelDeliveryOutcome {
+        let identity = CustomChannelIdentity::of(id.to_string(), Some(channel.name.as_str()));
+        let about_channel = NotificationAbout {
+            custom_channel: identity.clone(),
+            ..about.clone()
+        };
+        if let Some(refused) = self
+            .dispatcher
+            .refuse_for_blocked_project(DeliveryChannel::CustomChannel, &about_channel)
+            .await
+        {
+            return refused;
         }
+        let payload = build_custom_channel_notification_payload(&CustomChannelNotificationInput {
+            sent_at: Utc::now(),
+            channel: CustomChannelReference {
+                id: id.to_string(),
+                name: channel.name.clone(),
+            },
+            title: req.push_title.clone(),
+            message: req.push_body.clone(),
+            project: Some(CustomChannelReference {
+                id: req.project_id.to_string(),
+                name: channels.project_name.clone(),
+            }),
+            user: channels.person.clone(),
+            notification_type: req.event_type.clone(),
+            url: req.push_url.clone(),
+        });
+        // A custom channel is the server's own (`CustomNotificationChannelDeliveryService`).
+        let mut dispatch = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
+            .via(DeliveryProvider::CustomChannel)
+            .to_custom_channel(identity)
+            .for_project(Some(req.project_id));
+        let delivery = send_custom_channel(
+            &self.dispatcher.webhook_ssrf_policy,
+            &channel,
+            "notification",
+            &payload,
+            None,
+        )
+        .await;
+        dispatch.end_as_sent(delivery.delivered);
+        record_custom_channel_health(
+            self.dispatcher.pool(),
+            id,
+            channel.delivery_health.as_ref(),
+            &delivery,
+            Utc::now(),
+        )
+        .await;
+        delivery.into()
     }
 
     /// Ensures `user_id` has a `"UserNotificationSetting"` row for `event_type` with
