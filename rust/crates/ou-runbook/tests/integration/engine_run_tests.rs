@@ -124,7 +124,6 @@ impl Harness {
                 false,
                 &[RunnerJobOrigin::Runbook],
                 &[RunbookStepType::Bash, RunbookStepType::McpProxy],
-                None,
                 self.now,
             )
             .ok_or("no job to claim")?;

@@ -584,7 +584,7 @@ async fn a_clusters_ai_agent_waits_for_its_in_cluster_runner_and_no_other() -> T
 }
 
 /// What it is registered for: `kubectl` on its own cluster, however its chart wrote the
-/// cluster's name, and on no other.
+/// cluster's name. A command for another is failed at once, saying so.
 #[tokio::test]
 async fn a_registered_runner_is_handed_the_commands_of_its_own_cluster() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -619,7 +619,6 @@ async fn a_registered_runner_is_handed_the_commands_of_its_own_cluster() -> Test
         "agentKey": runner["runnerKey"],
         "allowedOrigins": ["AiInvestigation", "AiRemediation"],
         "stepTypes": ["Kubectl"],
-        "clusterIdentifier": "PROD-EU",
     });
     let mut claimed = Vec::new();
     for _ in 0..2 {
@@ -629,7 +628,105 @@ async fn a_registered_runner_is_handed_the_commands_of_its_own_cluster() -> Test
         assert_eq!(status, StatusCode::OK, "{answer}");
         claimed.push(answer["job"]["jobId"].clone());
     }
-    assert_eq!(claimed, [json!(jobs[1]), Value::Null]);
+    assert_eq!(claimed, [Value::Null, json!(jobs[1])]);
+    let refused: (String, Option<String>) =
+        sqlx::query_as(r#"SELECT status, "errorMessage" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(jobs[0])
+            .fetch_one(&pool)
+            .await?;
+    let why = "This kubectl command is for cluster \"prod-us\" but this Runner is the in-cluster Runner of cluster \"PROD-EU\", so it was not run. Install the Kubernetes AI agent on cluster \"prod-us\".";
+    assert_eq!(refused, ("Failed".to_string(), Some(why.to_string())));
+    Ok(())
+}
+
+/// A Runner is the chart's by its name or by what it reports of its pod, never because a cluster
+/// is bound to it. A project's own one goes on with its runbooks' steps and their variables, and
+/// is handed no `kubectl` of the cluster's; the chart's is handed `kubectl` alone, bound or not.
+#[tokio::test]
+async fn a_cluster_bound_to_a_projects_own_runner_takes_no_work_from_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let project = server.project().await?;
+    sqlx::query(
+        r#"INSERT INTO "RunbookVariable" (version, "projectId", name, value)
+           VALUES (1, $1, 'REGION', 'eu')"#,
+    )
+    .bind(project.id)
+    .execute(&pool)
+    .await?;
+    let own = Uuid::new_v4();
+    let build_host = json!({
+        "name": "build-host", "key": "build-hosts-key", "status": "connected",
+        "secondsSilent": 1, "canRunRunbooks": true, "hostInfo": { "hostname": "build-host" },
+    });
+    runner(&pool, &project, own, &build_host).await?;
+    let bound = cluster(&pool, &project, "prod-eu", &Value::Null, Some(own)).await?;
+    let body = json!({ "clusterName": "prod-us" });
+    let (status, _, charts) = server.post(REGISTER, &project, &body).await?;
+    assert_eq!(status, StatusCode::OK, "{charts}");
+    sqlx::query(
+        r#"UPDATE "Runner" SET "canRunRunbooks" = TRUE, "canRunAiCommands" = TRUE
+           WHERE "projectId" = $1"#,
+    )
+    .bind(project.id)
+    .execute(&pool)
+    .await?;
+
+    let script = "deploy {{global.variables.REGION}}";
+    let mut jobs = Vec::new();
+    for (target, origin, step_type, of) in [
+        (json!(own), "Runbook", "Bash", None),
+        (json!(own), "AiInvestigation", "Kubectl", Some(bound)),
+        (charts["runnerId"].clone(), "Runbook", "Bash", None),
+    ] {
+        let job: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "RunnerJob" (version, "projectId", "targetAgentId", origin, "stepId",
+                 "stepType", status, script, payload, "timeoutInMs", "claimDeadlineAt",
+                 "kubernetesClusterId")
+               VALUES (1, $1, $2::uuid, $3, 'step-1', $4, 'Pending', $5, $6, 30000,
+                 now() + interval '5 minutes', $7)
+               RETURNING _id"#,
+        )
+        .bind(project.id)
+        .bind(target.as_str())
+        .bind(origin)
+        .bind(step_type)
+        .bind(script)
+        .bind(json!({ "script": script }))
+        .bind(of)
+        .fetch_one(&pool)
+        .await?;
+        jobs.push(job);
+    }
+    let claims = |id: &Value, key: &Value| json!({ "agentId": id, "agentKey": key });
+    let own_claims = claims(&json!(own), &build_host["key"]);
+    let charts_claims = claims(&charts["runnerId"], &charts["runnerKey"]);
+    let claim = "/runner-ingest/claim-next-job";
+    let (status, _, answer) = server.post(claim, &project, &own_claims).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["job"]["script"], json!("deploy eu"), "{answer}");
+    let (status, _, answer) = server.post(claim, &project, &own_claims).await?;
+    assert_eq!((status, &answer["job"]), (StatusCode::OK, &Value::Null));
+    let why: Option<String> =
+        sqlx::query_scalar(r#"SELECT "errorMessage" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(jobs[1])
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        why.as_deref()
+            .is_some_and(|why| why.contains("this Runner is not one, so it was not run")),
+        "{why:?}"
+    );
+    for is_bound in [true, false] {
+        if !is_bound {
+            sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiAccessRunnerId" = NULL"#)
+                .execute(&pool)
+                .await?;
+        }
+        let (status, _, answer) = server.post(claim, &project, &charts_claims).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["job"], Value::Null, "bound: {is_bound}");
+    }
     Ok(())
 }
 

@@ -245,8 +245,7 @@ impl PgRunbookStore {
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
                    r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
-                   r."connectionStatus", r."lastAlive",
-                   kc."clusterIdentifier" AS "boundClusterIdentifier"
+                   r."connectionStatus", r."lastAlive"
             FROM "Runner" r
             LEFT JOIN "KubernetesCluster" kc
               ON kc."aiAccessRunnerId" = r."_id"
