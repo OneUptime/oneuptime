@@ -9,6 +9,7 @@
 use ou_db_ch::{
     gzip_compress, to_array_text, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
+use ou_telemetry::profile_frames::ProfileFrame;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -44,45 +45,6 @@ pub struct PprofProfile {
     pub duration_nanos: i64,
     /// Samples belonging to this profile.
     pub samples: Vec<PprofSample>,
-}
-
-/// Parsed frame components from `"function@file:line"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedFrame {
-    /// Function symbol name.
-    pub function_name: String,
-    /// Source file path (empty when absent).
-    pub file_name: String,
-    /// 1-based line number (`0` when absent/unparseable).
-    pub line_number: i64,
-}
-
-/// Parses a `"function@file:line"` frame string identically to Node's `PprofEncoder.ts`.
-pub fn parse_frame(frame: &str) -> ParsedFrame {
-    let Some(at_idx) = frame.find('@') else {
-        return ParsedFrame {
-            function_name: frame.to_string(),
-            file_name: String::new(),
-            line_number: 0,
-        };
-    };
-    let function_name = frame[..at_idx].to_string();
-    let rest = &frame[at_idx + 1..];
-    if let Some(colon_idx) = rest.rfind(':') {
-        let file_name = rest[..colon_idx].to_string();
-        let line_number = rest[colon_idx + 1..].trim().parse::<i64>().unwrap_or(0);
-        ParsedFrame {
-            function_name,
-            file_name,
-            line_number,
-        }
-    } else {
-        ParsedFrame {
-            function_name,
-            file_name: rest.to_string(),
-            line_number: 0,
-        }
-    }
 }
 
 struct FunctionEntry {
@@ -129,34 +91,30 @@ pub fn encode_pprof_proto(profile: &PprofProfile) -> Vec<u8> {
     for sample in &profile.samples {
         let mut location_ids = Vec::with_capacity(sample.stacktrace.len());
         for frame in &sample.stacktrace {
-            let parsed = parse_frame(frame);
-            let loc_key = format!(
-                "{}@{}:{}",
-                parsed.function_name, parsed.file_name, parsed.line_number
-            );
+            let frame = ProfileFrame::read(frame);
+            let loc_key = format!("{}:{}", frame.place, frame.line);
             let loc_id = if let Some(&existing) = location_index.get(&loc_key) {
                 existing
             } else {
-                let func_key = format!("{}@{}", parsed.function_name, parsed.file_name);
-                let func_id = if let Some(&existing) = function_index.get(&func_key) {
+                let func_id = if let Some(&existing) = function_index.get(frame.place) {
                     existing
                 } else {
                     let id = (functions.len() as u64) + 1;
-                    let name_idx = intern(&parsed.function_name);
-                    let file_idx = intern(&parsed.file_name);
+                    let name_idx = intern(frame.function);
+                    let file_idx = intern(frame.file);
                     functions.push(FunctionEntry {
                         id,
                         name: name_idx,
                         filename: file_idx,
                     });
-                    function_index.insert(func_key, id);
+                    function_index.insert(frame.place.to_owned(), id);
                     id
                 };
                 let id = (locations.len() as u64) + 1;
                 locations.push(LocationEntry {
                     id,
                     function_id: func_id,
-                    line: parsed.line_number,
+                    line: i64::from(frame.line),
                 });
                 location_index.insert(loc_key, id);
                 id

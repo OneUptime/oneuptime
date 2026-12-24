@@ -76,6 +76,7 @@ mod production_review_poller;
 mod production_review_queue;
 mod production_review_runner;
 mod profile_fix;
+mod profile_tools;
 mod project_llm_routes;
 mod provider_test_exchanges;
 mod record_defaults;

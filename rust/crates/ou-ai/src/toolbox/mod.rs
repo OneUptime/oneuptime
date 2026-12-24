@@ -18,6 +18,7 @@ mod pg_ops_reads;
 mod pg_security_and_data_reads;
 mod pg_tools;
 mod pg_viewer_reads;
+mod profile_tools;
 mod rollback_and_code_writes;
 mod transceivers;
 

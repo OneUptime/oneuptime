@@ -25,6 +25,15 @@ fn file_changes_schema() -> Value {
     })
 }
 
+/// The kind of profile a tool reads (`PROFILE_TYPE_ARGUMENT`): one, for what they measure is in
+/// no common unit.
+fn profile_type_schema() -> Value {
+    json!({
+        "type": "string",
+        "description": "What to measure: cpu (CPU time, the default), wall (wall time, waiting included), memory (memory in use), allocations, locks (time waiting on locks) or goroutines - or one raw profile type such as alloc_objects."
+    })
+}
+
 fn observability_and_ops_read_tools() -> Vec<AiToolMetadata> {
     vec![
         read_tool("lookup_context", "Discover what exists in this project so other tools can be called with exact identifiers: telemetry services (name \u{2192} ID), metric names, and attribute keys for logs/traces/metrics \u{2014} for one metric too, to know what query_metrics can filter or group it by. ALWAYS resolve a service name to its ID here before filtering other tools by service.", json!({
@@ -377,13 +386,13 @@ fn security_data_and_telemetry_read_tools() -> Vec<AiToolMetadata> {
             "startTime": {"type": "string"},
             "endTime": {"type": "string"},
             "serviceId": {"type": "string"},
-            "profileType": {"type": "string"},
+            "profileType": profile_type_schema(),
             "onlyOwnCode": {"type": "boolean"},
             "limit": {"type": "integer"}
         }), &[]),
         read_tool("compare_profiles", "Diff continuous profiling hotspots before vs after a deployment or incident timestamp.", json!({
             "serviceId": {"type": "string"},
-            "profileType": {"type": "string"},
+            "profileType": profile_type_schema(),
             "changeTime": {"type": "string"},
             "windowMinutes": {"type": "integer"},
             "beforeStartTime": {"type": "string"},
@@ -396,9 +405,9 @@ fn security_data_and_telemetry_read_tools() -> Vec<AiToolMetadata> {
             "startTime": {"type": "string"},
             "endTime": {"type": "string"},
             "functionName": {"type": "string"},
-            "fileName": {"type": "string"},
+            "fileName": {"type": "string", "description": "Its file as the profile shows it. Leave it out for the file the function takes the most time in."},
             "serviceId": {"type": "string"},
-            "profileType": {"type": "string"},
+            "profileType": profile_type_schema(),
             "beforeStartTime": {"type": "string"},
             "beforeEndTime": {"type": "string"}
         }), &["functionName"]),

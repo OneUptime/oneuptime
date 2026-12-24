@@ -1,7 +1,55 @@
-//! Whose code a profile's frame is - the application's own, a library's, the language runtime's
-//! or the operating system's - as Node told them apart for the Profiler and its tools
+//! A frame of a profile's stack: the function it names ([`ProfileFrame`]), and whose code that is
+//! ([`frame_origin`]), the application's own, a library's, the language runtime's or the operating
+//! system's, as Node told them apart for the Profiler and its tools
 //! (`Common/Utils/Profiles/ProfileFrames.ts`). A stack's own-code time goes to the own function
 //! nearest its leaf: the one a change can win the time back in.
+
+/// A frame as a stack stores it: `function@file:line`, or the function's name alone when the
+/// profiler knew no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfileFrame<'a> {
+    /// The function's name.
+    pub function: &'a str,
+    /// Its file, "" when it is not known.
+    pub file: &'a str,
+    /// The line it was sampled at, 0 when it is not known.
+    pub line: u32,
+    /// What the function is told by, its name and file: its lines move with every deploy, and one
+    /// profile meets it at many.
+    pub place: &'a str,
+}
+
+impl<'a> ProfileFrame<'a> {
+    /// Reads a stored frame (`parseProfileFrame`): the name ends at the first `@`, and the file
+    /// at the last colon that a line's number follows, since `C:\app\Cart.cs` has a colon too.
+    pub fn read(stored: &'a str) -> Self {
+        let Some((function, location)) = stored.split_once('@') else {
+            return Self {
+                function: stored,
+                file: "",
+                line: 0,
+                place: stored,
+            };
+        };
+        let (file, line) = location
+            .rsplit_once(':')
+            .filter(|(_, line)| {
+                (1..=9).contains(&line.len()) && line.bytes().all(|byte| byte.is_ascii_digit())
+            })
+            .and_then(|(file, line)| Some((file, line.parse().ok()?)))
+            .unwrap_or((location, 0));
+        let place = match file {
+            "" => function,
+            _ => &stored[..function.len() + 1 + file.len()],
+        };
+        Self {
+            function,
+            file,
+            line,
+            place,
+        }
+    }
+}
 
 /// Whose code a frame is (`ProfileFrameOrigin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,6 +178,95 @@ pub fn frame_origin(file_name: &str, function_name: &str, frame_type: &str) -> F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_is_its_name_and_file_whatever_line_it_was_sampled_at() {
+        for (stored, function, file, line, place) in [
+            (
+                "total@src/cart.ts:12",
+                "total",
+                "src/cart.ts",
+                12,
+                "total@src/cart.ts",
+            ),
+            (
+                "total@src/cart.ts:7",
+                "total",
+                "src/cart.ts",
+                7,
+                "total@src/cart.ts",
+            ),
+            (
+                "total@src/cart.ts",
+                "total",
+                "src/cart.ts",
+                0,
+                "total@src/cart.ts",
+            ),
+            (
+                "Total@C:\\app\\Cart.cs",
+                "Total",
+                "C:\\app\\Cart.cs",
+                0,
+                "Total@C:\\app\\Cart.cs",
+            ),
+            (
+                "Total@C:\\app\\Cart.cs:3",
+                "Total",
+                "C:\\app\\Cart.cs",
+                3,
+                "Total@C:\\app\\Cart.cs",
+            ),
+            (
+                "load@https://example.com:8080/a.js:5",
+                "load",
+                "https://example.com:8080/a.js",
+                5,
+                "load@https://example.com:8080/a.js",
+            ),
+            // More digits than a line has, none, and a scope of an address.
+            (
+                "load@a.js:1234567890",
+                "load",
+                "a.js:1234567890",
+                0,
+                "load@a.js:1234567890",
+            ),
+            ("load@a.js:", "load", "a.js:", 0, "load@a.js:"),
+            ("@a.js:5", "", "a.js", 5, "@a.js"),
+            // Without a file: a bare name, whatever colons it has.
+            (
+                "std::vec::push:12",
+                "std::vec::push:12",
+                "",
+                0,
+                "std::vec::push:12",
+            ),
+            ("main@", "main", "", 0, "main"),
+            ("main@:12", "main", "", 12, "main"),
+            (
+                "größe@straße.rs:4",
+                "größe",
+                "straße.rs",
+                4,
+                "größe@straße.rs",
+            ),
+            ("", "", "", 0, ""),
+        ] {
+            let read = ProfileFrame::read(stored);
+            assert_eq!(
+                (read.function, read.file, read.line, read.place),
+                (function, file, line, place),
+                "{stored}"
+            );
+            // What tells a function reads as itself, wherever it has a file.
+            assert_eq!(
+                ProfileFrame::read(read.place).function,
+                function,
+                "{stored}"
+            );
+        }
+    }
 
     #[test]
     fn a_frames_path_then_its_name_then_its_kind_tell_whose_code_it_is() {
