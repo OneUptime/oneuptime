@@ -465,9 +465,6 @@ pub(super) const FORM_FOLLOW_UP_MESSAGE_MAX_LENGTH: usize = 10_000;
 /// `FORM_FOLLOW_UP_EMAIL_MAX_LENGTH`: max characters in a follow-up email address.
 pub(super) const FORM_FOLLOW_UP_EMAIL_MAX_LENGTH: usize = 100;
 
-/// `FORM_CAPTCHA_TOKEN_MAX_LENGTH`.
-pub(super) const FORM_CAPTCHA_TOKEN_MAX_LENGTH: usize = 4096;
-
 /// Cookie name holding a visitor's form private-user access token JWT.
 pub fn form_private_user_cookie_name(form_id: &str) -> String {
     format!("{FORM_PRIVATE_USER_TOKEN_COOKIE_PREFIX}{form_id}")
