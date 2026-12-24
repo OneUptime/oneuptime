@@ -775,9 +775,9 @@ fn read_telemetry_cadence_ms(cron: &str) -> Option<i64> {
     shortest.filter(|&gap| gap > 0)
 }
 
-/// Computes a telemetry monitor's next scheduled run strictly after `after`
-/// (`TelemetryMonitorSchedule.getNextRunAt`).
-pub(super) fn telemetry_next_run_at(
+/// Computes a telemetry monitor's next scheduled run strictly after `after`, at its own moment of
+/// its interval (`TelemetryMonitorSchedule.getNextRunAt`).
+pub fn telemetry_next_run_at(
     monitor_id: &str,
     monitoring_interval: Option<&str>,
     after: DateTime<Utc>,

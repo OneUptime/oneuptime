@@ -8,7 +8,7 @@ use crate::complete_monitoring::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ou_cache::LocalCacheBackend;
-use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_ch::testing::{fresh_clickhouse, fresh_clickhouse_tables};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::InMemoryCoreStore;
@@ -33,17 +33,28 @@ pub(super) struct Project {
     pub(super) pool: PgPool,
     pub(super) clickhouse: ClickHouseClient,
     pub(super) seeded: SeededProject,
-    store: Arc<InMemoryCoreStore>,
-    telemetry: TelemetryMonitorEvaluator,
+    pub(super) store: Arc<InMemoryCoreStore>,
+    pub(super) telemetry: TelemetryMonitorEvaluator,
     pub(super) now: DateTime<Utc>,
 }
 
 impl Project {
     pub(super) async fn open() -> Result<Option<Self>, TestError> {
-        let Some((pg_database, pool)) = fresh_pool().await? else {
+        Self::on(fresh_clickhouse().await?).await
+    }
+
+    /// For a test that reads and writes only `tables` of ClickHouse.
+    pub(super) async fn with_tables(tables: &[&str]) -> Result<Option<Self>, TestError> {
+        Self::on(fresh_clickhouse_tables(tables).await?).await
+    }
+
+    async fn on(
+        clickhouse: Option<(TestClickHouseDatabase, ClickHouseClient)>,
+    ) -> Result<Option<Self>, TestError> {
+        let Some((ch_database, clickhouse)) = clickhouse else {
             return Ok(None);
         };
-        let Some((ch_database, clickhouse)) = fresh_clickhouse().await? else {
+        let Some((pg_database, pool)) = fresh_pool().await? else {
             return Ok(None);
         };
         let seeded = seed_project_fixture(&pool).await?;

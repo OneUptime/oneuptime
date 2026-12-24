@@ -25,6 +25,7 @@ ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor-text.workspace = true
 ou-network-events.workspace = true
 ou-runtime.workspace = true

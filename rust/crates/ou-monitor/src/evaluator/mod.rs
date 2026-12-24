@@ -24,7 +24,8 @@ use crate::criteria_types::{
     waits_for_window,
 };
 use crate::evaluation_summary::{
-    MonitorEvaluationEvent, MonitorEvaluationSummary, SkippedIncomingRequestsNote,
+    MonitorEvaluationEvent, MonitorEvaluationSummary, MonitorEvaluationWindow,
+    SkippedIncomingRequestsNote,
 };
 use crate::evidence_redaction::{
     redact_json, redact_text, redact_url, strip_agent_credentials, to_stored_check,
@@ -317,6 +318,8 @@ struct JudgeCheckRequest<'a> {
     evaluation: Evaluation,
     guard: &'a EvaluationLockGuard,
     skipped: Option<&'a SkippedIncomingRequestsNote>,
+    /// The time whose telemetry `response` was read from, for the log.
+    judged_window: Option<MonitorEvaluationWindow>,
     attach_incoming_summary: bool,
 }
 
@@ -1439,9 +1442,23 @@ impl PgMonitorEvaluator {
         response: &Value,
         now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
+        self.evaluate_telemetry_window(monitor_id, step_id, response, None, now)
+            .await
+    }
+
+    /// Applies what was read of `judged_window` to its monitor at `now`, which is later than the
+    /// window's end when the check runs late: the log says which window it was.
+    pub(crate) async fn evaluate_telemetry_window(
+        &self,
+        monitor_id: Uuid,
+        step_id: Option<&str>,
+        response: &Value,
+        judged_window: Option<MonitorEvaluationWindow>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
         let guard = self.hold_lock(monitor_id).await?;
         let evaluated = self
-            .evaluate_telemetry_held(monitor_id, step_id, response, now, &guard)
+            .evaluate_telemetry_held(monitor_id, step_id, response, judged_window, now, &guard)
             .await;
         guard.release().await;
         evaluated
