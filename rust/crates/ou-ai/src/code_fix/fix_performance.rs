@@ -602,6 +602,13 @@ pub async fn create_from_trace(
         service_name: service.clone(),
     };
     let mut context = task_context(asked.trace_id, service.as_deref(), &findings, locations);
+    // The run is read by those who may read the service (`ou_db_pg::ai_run_privacy`).
+    if let Some(service_id) = trace.dominant_entity_id.filter(|_| service.is_some()) {
+        context.insert(
+            "telemetryServiceId".to_string(),
+            json!(service_id.to_string()),
+        );
+    }
     let code_repository_id = fixes
         .start_gate()
         .decide_repository(

@@ -1,10 +1,11 @@
-//! The hooks of `AIRun` and `AIAgentTaskPullRequest` (Node's `AIRunService` and
-//! `AIAgentTaskPullRequestService`), over the rule `ou_db_pg::ai_run_privacy` holds every read of
-//! OneUptime AI's runs to.
+//! The hooks of `AIRun`, `AIRunEvent` and `AIAgentTaskPullRequest` (Node's `AIRunService`,
+//! `AIRunEventService` and `AIAgentTaskPullRequestService`), over the rule
+//! `ou_db_pg::ai_run_privacy` holds every read of OneUptime AI's runs to.
 //!
 //! - `AIRun`: a read, and a count, is held to the runs the reader may read
 //!   (`applyAIRunPrivacyFilter`): the project's code fixes and their own runs, none about a
-//!   private incident or alert they do not see, nor a Data Security fix task they may not read.
+//!   private incident or alert they do not see, nor a Data Security fix task they may not read,
+//!   nor for an AI insight, an exception or a service they may not read.
 //!   Someone signed in as no person (an API key) reads none: AI runs are personal. A create -
 //!   every run Node created went through its service, whoever asked; here the API's - is refused
 //!   while a product the run works on is switched off on the server (`assertProductsAreOn`),
@@ -12,6 +13,9 @@
 //!   (`carryWhatTheTurnCarries`), and a code fix's first turn takes the project's next task number.
 //!   A fix's run is written only while no other fix of the same problem is on its way
 //!   (`getCreateLimit`, [`crate::code_fix::on_its_way`]).
+//! - `AIRunEvent`: the steps of a run are read by the person who asked for it, where they may
+//!   read the run. Their updates and deletes are no one's but OneUptime's (the table permits
+//!   none).
 //! - `AIAgentTaskPullRequest`: a read, a count, an update and a delete reach only the pull requests
 //!   of runs the reader may read, and carrying no incident or alert they do not see
 //!   (`applyPrivacyFilters`); a person records a pull request only for a run they may read
@@ -45,6 +49,9 @@ const AUTHENTICATION_REQUIRED_MESSAGE: &str =
 
 /// The key a pull request names the run that opened it by (`PULL_REQUEST_AI_RUN_KEY`).
 pub const PULL_REQUEST_AI_RUN_KEY: &str = "aiRunId";
+
+/// The key a step names its run by.
+const EVENT_AI_RUN_KEY: &str = "aiRunId";
 
 /// The products an AI run works on (`getProductsOfAIRun`): what its kind works on, and the
 /// product of each record it names. `is_set` says whether the run names something in a column.
@@ -115,19 +122,44 @@ pub fn ai_run_narrowing(props: &InteractionProps) -> Result<Vec<ScopePredicate>,
 /// read, and carrying no record they do not see.
 pub fn pull_request_narrowing(props: &InteractionProps) -> Vec<ScopePredicate> {
     let reader = AiRunReader::of(props);
-    let mut narrowing = Vec::new();
-    if !reader.reads_every_run {
-        narrowing.push(ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
-            column: PULL_REQUEST_AI_RUN_KEY.to_string(),
-            reader: reader.clone(),
-        }));
-    }
+    let mut narrowing = Vec::from_iter(naming_a_readable_run(PULL_REQUEST_AI_RUN_KEY, &reader));
     if !reader.sees_every_private_record {
         narrowing.push(ScopePredicate::AiRun(AiRunCondition::CarriesSeenRecords(
             reader,
         )));
     }
     narrowing
+}
+
+/// The rows whose `column` names no run, or one `reader` may read: nothing to hold for one who
+/// reads every run.
+fn naming_a_readable_run(column: &str, reader: &AiRunReader) -> Option<ScopePredicate> {
+    (!reader.reads_every_run).then(|| {
+        ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
+            column: column.to_string(),
+            reader: reader.clone(),
+        })
+    })
+}
+
+/// `AIRunEvent`'s.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AiRunEventHooks;
+
+#[async_trait]
+impl ModelHooks for AiRunEventHooks {
+    async fn on_before_find(
+        &self,
+        _ctx: HookContext<'_>,
+        mut find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
+        super::pin_to_requesting_user(&mut find_by.query, &find_by.props, "userId")?;
+        let reader = AiRunReader::of(&find_by.props);
+        find_by
+            .narrowed_by
+            .extend(naming_a_readable_run(EVENT_AI_RUN_KEY, &reader));
+        Ok(OnFind::new(find_by))
+    }
 }
 
 /// The id a row holds in `column`.
