@@ -5,6 +5,7 @@ use super::recommended_policy::{
 };
 use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
+use crate::pg_slo::measure_live_event_release_check;
 use crate::state::{CallerPrincipal, PlatformDomainState, SloBurnRateRuleRecord, SloRecord};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, assert_table_permission,
@@ -18,11 +19,12 @@ use axum::{Json, Router};
 use chrono::{
     DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, Offset, SecondsFormat, Utc,
 };
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, DatabaseRequestType, DbError, PgRow};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -128,36 +130,13 @@ pub(super) async fn release_check_handler(
 
     let now = state.config.now();
     let window_start = now - Duration::minutes(i64::from(options.window_in_minutes));
-    let measurement = if slo.sli_type.is_event_sli() {
-        if let Some(pool) = state.store.pg_pool() {
-            let ch = state.store.clickhouse_client().ok_or_else(|| {
-                PlatformError::ServiceUnavailable {
-                    message: "OneUptime could not reach its analytics database. Please try again in a moment."
-                        .to_string(),
-                    retry_after_secs: None,
-                }
-            })?;
-            crate::pg_slo::measure_live_event_release_check(
-                pool,
-                ch,
-                &slo,
-                window_start,
-                now,
-                options.service_version.as_deref(),
-            )
-            .await?
-        } else {
-            measure_slo_window(
-                &slo,
-                window_start,
-                now,
-                now,
-                options.service_version.as_deref(),
-            )?
-        }
-    } else {
-        measure_slo_window(&slo, window_start, now, now, None)?
-    };
+    let measurement = measure_until_now(
+        (state.store.pg_pool(), state.store.clickhouse_client()),
+        &slo,
+        (window_start, now),
+        options.service_version.as_deref(),
+    )
+    .await?;
 
     let decision = decide_release_check(
         slo.sli_type,
@@ -201,7 +180,30 @@ pub(super) async fn release_check_handler(
     Ok((StatusCode::OK, Json(payload)).into_response())
 }
 
-pub(super) fn measure_slo_window(
+/// What `slo` did in a window that ends now (`SloReleaseCheckMeasurement.measure`): its requests
+/// as they are counted at this moment, those of `service_version` alone when it names one, or the
+/// time its monitors were down.
+pub(crate) async fn measure_until_now(
+    (pool, clickhouse): (Option<&PgPool>, Option<&ClickHouseClient>),
+    slo: &SloRecord,
+    (start, now): (DateTime<Utc>, DateTime<Utc>),
+    service_version: Option<&str>,
+) -> Result<ReleaseCheckMeasurement, PlatformError> {
+    match pool.filter(|_| slo.sli_type.is_event_sli()) {
+        Some(pool) => {
+            let clickhouse = clickhouse.ok_or_else(|| PlatformError::ServiceUnavailable {
+                message: "OneUptime could not reach its analytics database. Please try again in a moment."
+                    .to_string(),
+                retry_after_secs: None,
+            })?;
+            measure_live_event_release_check(pool, clickhouse, slo, start, now, service_version)
+                .await
+        }
+        None => measure_slo_window(slo, start, now, now, service_version),
+    }
+}
+
+fn measure_slo_window(
     slo: &SloRecord,
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
