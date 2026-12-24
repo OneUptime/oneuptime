@@ -6,6 +6,7 @@
 //! here is written as `getFingerprintFromMonitorStep` and `serializeFingerprint` write it.
 
 use crate::js;
+use crate::metric_name::stored_metric_name;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::iter::once_with;
@@ -87,7 +88,7 @@ pub fn step_fingerprint(step: &Value) -> Option<String> {
     serde_json::to_string(&(
         resource,
         kind,
-        sorted(texts_at(queries, "/metricQueryData/filterData/metricName")),
+        sorted(metric_names(queries)),
         sorted(texts_at(formulas, "/metricFormulaData/metricFormula")),
         sorted(texts_at(queries, "/metricAliasData/metricVariable")),
         sorted(queries.iter().map(|q| record(q.pointer(QUERY_ATTRIBUTES)))),
@@ -235,6 +236,12 @@ fn sorted(texts: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut texts: Vec<String> = texts.into_iter().collect();
     texts.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     texts
+}
+
+/// The metrics of the queries. A monitor may name one in the capitals its exporter writes.
+fn metric_names(queries: &[Value]) -> impl Iterator<Item = String> + '_ {
+    texts_at(queries, "/metricQueryData/filterData/metricName")
+        .map(|name| stored_metric_name(&name))
 }
 
 /// The texts found at `pointer` in the `items`.
