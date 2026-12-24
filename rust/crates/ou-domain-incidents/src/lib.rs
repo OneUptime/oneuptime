@@ -2,6 +2,9 @@
 //! and Wave 4 (`#13742` — On-Call Duty Policies, Schedules, DST Rotations, Restrictions,
 //! Skip/Cover Overrides, Escalation Chain Execution, Mobile App On-Call Contract).
 
+// The future of a hook holds everything that follows a new record, deeper than rustc looks unasked.
+#![recursion_limit = "256"]
+
 mod ai_activity;
 pub mod ai_outcomes_data_security;
 pub mod ai_tool_reads;
