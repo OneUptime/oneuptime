@@ -5136,6 +5136,31 @@ async fn an_older_pyroscope_sdks_upload_is_stored_under_its_service_and_time() -
     Ok(())
 }
 
+/// The numbers of a profile that does not say what they are are no CPU time.
+#[tokio::test]
+async fn an_uploaded_profile_that_names_no_type_is_of_an_unknown_one() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-1", "proj-1", "srv-secret"));
+    let mut sample = ProtoWriter::new();
+    sample.write_varint_field(2, 7);
+    let mut profile = ProtoWriter::new();
+    profile.write_bytes_field(2, &sample.into_bytes());
+    profile.write_string_field(6, "");
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/pyroscope/ingest?name=orders&spyName=gospy")
+        .header("authorization", "Bearer srv-secret")
+        .body(Body::from(profile.into_bytes()))?;
+    let answer = send(&secondary::router(state), request).await?;
+    assert_eq!(answer.0, StatusCode::OK);
+    let stored = &buffer.rows_for_table("ProfileItemV3")[0];
+    assert_eq!(
+        [&stored["profileType"], &stored["unit"]],
+        ["unknown", "unknown"]
+    );
+    Ok(())
+}
+
 /// Regression test for #16365 (`R2-T6-04` / GHSA-cp58-wc9q-qv53): enforces BOTH
 /// the 32 MiB per-profile ceiling AND the 64 MiB aggregate per-request decompression
 /// budget on `/pyroscope/ingest` and `/pyroscope/push.v1.PusherService/Push`,

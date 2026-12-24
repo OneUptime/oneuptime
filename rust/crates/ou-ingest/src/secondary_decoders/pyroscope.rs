@@ -648,6 +648,30 @@ fn decode_pyroscope_folded(
     ))
 }
 
+/// The place of the kind that a profile is stored as, of those it measured
+/// (`selectCanonicalSampleTypeIndex`): CPU time, else wall time, else the memory in use, else the
+/// memory allocated, whichever the profile calls its default. Where it has none of them, that
+/// default, else its last: Go writes how often something was waited for before how long.
+fn kept_sample_type<'a>(pprof: &'a ParsedPprof, text_at: impl Fn(i64) -> &'a str) -> usize {
+    let kinds = &pprof.sample_types;
+    let is = |kind: &PprofValueType, name: &str, unit: &str| {
+        text_at(kind.type_idx).eq_ignore_ascii_case(name)
+            && (unit.is_empty() || text_at(kind.unit_idx).eq_ignore_ascii_case(unit))
+    };
+    let first = [
+        ("cpu", "nanoseconds"),
+        ("wall", ""),
+        ("inuse_space", "bytes"),
+        ("alloc_space", "bytes"),
+    ]
+    .into_iter()
+    .find_map(|(name, unit)| kinds.iter().position(|kind| is(kind, name, unit)));
+    let default = Some(pprof.default_sample_type).filter(|default| *default != 0);
+    first
+        .or_else(|| kinds.iter().position(|kind| Some(kind.type_idx) == default))
+        .unwrap_or_else(|| kinds.len().saturating_sub(1))
+}
+
 /// 2. Full pprof protobuf translation
 fn decode_pyroscope_pprof(
     input: &PyroscopeDecodeInput<'_>,
@@ -655,7 +679,6 @@ fn decode_pyroscope_pprof(
     res_attrs: Vec<KeyValue>,
     unpacked: &mut Unpacked,
 ) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
-    let spy_name = input.spy_name;
     let pprof_str = |idx: i64| -> &str {
         usize::try_from(idx)
             .ok()
@@ -727,33 +750,12 @@ fn decode_pyroscope_pprof(
         loc_id_to_idx.insert(loc.id, idx);
     }
 
-    // Choose sample_type column index (default_sample_type if valid, else last sample_type)
-    let value_col =
-        if pprof.sample_types.is_empty() {
-            0usize
-        } else if let Some(pos) = pprof.sample_types.iter().position(|st| {
-            st.type_idx == pprof.default_sample_type && pprof.default_sample_type != 0
-        }) {
-            pos
-        } else {
-            pprof.sample_types.len() - 1
-        };
-
-    let sample_type_vt = pprof
-        .sample_types
-        .get(value_col)
-        .map(|st| ProfileValueType {
-            type_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(st.type_idx)),
-            unit_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(st.unit_idx)),
-        })
-        .unwrap_or_else(|| ProfileValueType {
-            type_strindex: intern_str(
-                &mut dict.string_table,
-                &mut str_map,
-                if spy_name.is_empty() { "cpu" } else { spy_name },
-            ),
-            unit_strindex: intern_str(&mut dict.string_table, &mut str_map, "nanoseconds"),
-        });
+    let value_col = kept_sample_type(pprof, pprof_str);
+    let kept = pprof.sample_types.get(value_col);
+    let sample_type = kept.map(|st| ProfileValueType {
+        type_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(st.type_idx)),
+        unit_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(st.unit_idx)),
+    });
 
     let period_type_vt = pprof.period_type.as_ref().map(|pt| ProfileValueType {
         type_strindex: intern_str(&mut dict.string_table, &mut str_map, pprof_str(pt.type_idx)),
@@ -813,7 +815,7 @@ fn decode_pyroscope_pprof(
 
     let sample_count = samples.len();
     let profile = OtlpProfile {
-        sample_type: Some(sample_type_vt),
+        sample_type,
         samples,
         time_unix_nano: time_ns,
         duration_nano: duration_ns,
@@ -963,6 +965,87 @@ mod tests {
             assert_eq!(
                 window_and_type(format, b"main;handle 4\n\nmain 1.5\n")?,
                 (1_766_500_000, 10, "samples/count".to_string())
+            );
+        }
+        Ok(())
+    }
+
+    /// A profile that measured `kinds` in its one sample, each a type, its unit and its value,
+    /// and calls `default` its default.
+    fn pprof_of(kinds: &[(&str, &str, u64)], default: &str) -> Vec<u8> {
+        let mut texts = vec![""];
+        let mut place = |text| {
+            let known = texts.iter().position(|known| *known == text);
+            known.unwrap_or_else(|| {
+                texts.push(text);
+                texts.len() - 1
+            }) as u64
+        };
+        let mut profile = ProtoWriter::new();
+        let mut sample = ProtoWriter::new();
+        for (kind, unit, value) in kinds {
+            let mut sample_type = ProtoWriter::new();
+            sample_type.write_varint_field(1, place(*kind));
+            sample_type.write_varint_field(2, place(*unit));
+            profile.write_bytes_field(1, &sample_type.into_bytes());
+            sample.write_varint_field(2, *value);
+        }
+        profile.write_varint_field(15, place(default));
+        profile.write_bytes_field(2, &sample.into_bytes());
+        for text in texts {
+            profile.write_string_field(6, text);
+        }
+        profile.into_bytes()
+    }
+
+    #[test]
+    fn a_profile_of_several_kinds_is_stored_as_the_one_the_guide_says() -> Result<(), String> {
+        // What Grafana Alloy reads of a Go program's memory, the .NET profiler with allocations
+        // and locks, Go's `mutex` and `block`, and the heap of Node.js.
+        let allocs = [
+            ("alloc_objects", "count", 900),
+            ("alloc_space", "bytes", 90_000),
+            ("inuse_objects", "count", 3),
+            ("inuse_space", "bytes", 300),
+        ];
+        let dot_net = [
+            ("cpu", "nanoseconds", 20),
+            ("alloc_samples", "count", 0),
+            ("alloc_size", "bytes", 0),
+            ("lock_count", "count", 0),
+            ("lock_time", "nanoseconds", 0),
+        ];
+        let waits = [("contentions", "count", 4), ("delay", "nanoseconds", 8_000)];
+        let heap = [("objects", "count", 4), ("space", "bytes", 512)];
+        let wall = [
+            ("samples", "count", 2),
+            ("wall", "microseconds", 7),
+            heap[1],
+        ];
+        for (kinds, default, kept) in [
+            (&allocs[..], "alloc_space", allocs[3]),
+            (&allocs[..2], "alloc_objects", allocs[1]),
+            (&dot_net, "", dot_net[0]),
+            (&dot_net, "lock_time", dot_net[0]),
+            (&wall, "space", wall[1]),
+            (&waits, "", waits[1]),
+            (&heap, "", heap[1]),
+            (&heap, "objects", heap[0]),
+        ] {
+            let raw = pprof_of(kinds, default);
+            let (request, _) =
+                decode_pyroscope_payload_to_otlp("svc", "gospy", "", &[], &raw, 1024, Utc::now())?;
+            let text = |index: i32| request.dictionary.string_table[index as usize].as_str();
+            let profile = &request.resource_profiles[0].scope_profiles[0].profiles[0];
+            let sample_type = profile.sample_type.clone().unwrap_or_default();
+            assert_eq!(
+                (
+                    text(sample_type.type_strindex),
+                    text(sample_type.unit_strindex),
+                    &profile.samples[0].values[..]
+                ),
+                (kept.0, kept.1, &[kept.2 as i64][..]),
+                "{kinds:?}, {default}"
             );
         }
         Ok(())
