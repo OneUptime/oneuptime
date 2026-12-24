@@ -8,7 +8,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Reads global authentication settings (returns `Err` on simulated/real outage -> fail-closed!).
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError>;
     /// Whether this server's email channel is set up and able to send publicly
-    /// (`ServerSendingStatus.canSendEmailPublicly`, #13938).
+    /// (`ServerSendingStatus.canSendEmailPublicly`, #13938). An error when that cannot be
+    /// read: a sign-up is not taken as proved because nothing could be asked.
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
         Ok(false)
     }
@@ -57,6 +58,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// right taken away, a new password - stays as they left it. Nothing is
     /// written for an account deleted since.
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError>;
+    /// Gives the account `read` its new password, written as [`IdentityStore::update_user`]
+    /// writes it, and ends all its live sessions as a reset password ends them: both, or after
+    /// an error neither. `spends` is the registration token that is spent with it; when that
+    /// is spent already nothing is written, and the answer is `false`.
+    async fn set_password_and_end_sessions(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError>;
     /// Whether anybody has ever signed in to `user_id`'s account, a session that has ended
     /// since included.
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError>;
@@ -217,8 +228,6 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_id: &str,
         except_session_id: &str,
     ) -> Result<usize, AuthError>;
-    /// Ends all live sessions of `user_id`, as a reset password ends them.
-    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError>;
     /// Keeps on session `session_id` the SAML sign-in that gave it.
     async fn record_session_saml_sign_in(
         &self,

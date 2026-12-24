@@ -75,20 +75,31 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
-        match self.read_server_email_config().await {
-            Ok(config) => Ok(eval_can_send_email_publicly(
-                config.as_ref(),
-                &self.environment,
-            )),
-            Err(error) => {
-                tracing::warn!(%error, "Could not read server email sending status.");
-                Ok(false)
-            }
+        let stored = self.read_server_email_row().await?;
+        let can_send = |unreadable: &str| {
+            let config = self.server_email_config_of(stored.as_ref(), unreadable)?;
+            let env = &self.environment;
+            Ok::<_, AuthError>(eval_can_send_email_publicly(config.as_ref(), env))
+        };
+        let answer = can_send("")?;
+        // Email that is set up but for a secret nobody can read is not email that was never
+        // set up.
+        if !answer && can_send("unreadable")? {
+            tracing::error!(
+                "The secret of the server's email settings cannot be decrypted, so nobody can sign \
+                 up. Enter it again in the Admin Dashboard under Settings > Notifications > \
+                 Emails, or set ENCRYPTION_SECRET_PREVIOUS to the ENCRYPTION_SECRET it was saved \
+                 with."
+            );
+            let refusal = IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
         }
+        Ok(answer)
     }
 
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
-        match self.read_server_email_config().await {
+        let read = self.read_server_email_row().await;
+        match read.and_then(|stored| self.server_email_config_of(stored.as_ref(), "")) {
             Ok(config) => Ok(eval_is_email_known_not_set_up(
                 config.as_ref(),
                 &self.environment,
@@ -215,54 +226,29 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
-        let Some(id) = id_of(&read.id) else {
-            return Ok(());
+        write_account(&self.pool, read, changed).await
+    }
+
+    async fn set_password_and_end_sessions(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let Some(user) = id_of(&read.id) else {
+            return Ok(false);
         };
-        let mut update = QueryBuilder::<Postgres>::new(
-            r#"UPDATE "User" SET "version" = "version" + 1, "updatedAt" = now()"#,
-        );
-        macro_rules! write_changed {
-            ($($column:literal: $field:ident $(as $read_as:expr)?),+ $(,)?) => {$(
-                if read.$field != changed.$field {
-                    let value = changed.$field.clone();
-                    $(let value = $read_as(value);)?
-                    update.push(concat!(", \"", $column, "\" = ")).push_bind(value);
-                }
-            )+};
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if let Some(token) = spends {
+            if !delete_email_token(&mut *write, token).await? {
+                return Ok(false);
+            }
         }
-        let nonempty = |text: String| Some(text).filter(|text| !text.is_empty());
-        let file = |id: Option<String>| id.as_deref().and_then(id_of);
-        write_changed!(
-            "email": email,
-            "name": name as nonempty,
-            "timezone": timezone,
-            "clockFormat": clock_format,
-            "language": language,
-            "profilePictureId": profile_pic_id as file,
-            "password": password_hash as nonempty,
-            "passwordSalt": password_salt,
-            "isPasswordGenerated": is_password_generated,
-            "isEmailVerified": is_email_verified,
-            "isBlocked": is_blocked,
-            "isMasterAdmin": is_master_admin,
-            "enableTwoFactorAuth": enable_two_factor_auth,
-            "resetPasswordToken": reset_password_token,
-            "resetPasswordExpires": reset_password_expires_at,
-            "magicLinkToken": magic_link_token,
-            "magicLinkExpires": magic_link_expires_at,
-        );
-        // A change of the address asked for before the new password is confirmed no more.
-        if read.password_hash != changed.password_hash {
-            update.push(
-                r#", "newUnverifiedTemporaryEmail" = NULL, "newUnverifiedTemporaryEmailExpires" = NULL"#,
-            );
-        }
-        update
-            .push(r#" WHERE "_id" = "#)
-            .push_bind(id)
-            .push(r#" AND "deletedAt" IS NULL"#);
-        update.build().execute(&self.pool).await.map_err(failed)?;
-        Ok(())
+        write_account(&mut *write, read, changed).await?;
+        let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
+        write.commit().await.map_err(failed)?;
+        self.end_sessions_everywhere(ended).await;
+        Ok(true)
     }
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -859,15 +845,6 @@ impl IdentityStore for PgIdentityStore {
         };
         let condition = r#""userId" = $1 AND "_id" <> $2"#;
         self.set_revoked(condition, &[user, except], SIGNED_OUT)
-            .await
-    }
-
-    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
-        let Some(user) = id_of(user_id) else {
-            return Ok(0);
-        };
-        // Only a reset password ends them all (`revokeAllSessionsByUserId`).
-        self.set_revoked(r#""userId" = $1"#, &[user], PASSWORD_RESET)
             .await
     }
 
@@ -1473,15 +1450,7 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn delete_email_verification_token(&self, token: &str) -> Result<bool, AuthError> {
-        let Some(token) = id_of(token) else {
-            return Ok(false);
-        };
-        let done = sqlx::query(r#"DELETE FROM "EmailVerificationToken" WHERE "token" = $1"#)
-            .bind(token)
-            .execute(&self.pool)
-            .await
-            .map_err(failed)?;
-        Ok(done.rows_affected() > 0)
+        delete_email_token(&self.pool, token).await
     }
 
     async fn discover_project_providers(
