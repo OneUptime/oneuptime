@@ -32,7 +32,7 @@ use crate::paging_feed::runs::{tell_run, tell_runs_created};
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::pg_err;
 use crate::pg::PgOnCallStore;
-use crate::policy_runs::acknowledgement_clocks::start_clocks_of_record;
+use crate::policy_runs::acknowledgement_clocks::{start_clocks_of_record, stop_clocks_of_record};
 use crate::policy_runs::ai_holds::{
     release_ai_holds_now, AiHeldRecordKind, AI_HOLD_HANDED_OFF, AI_HOLD_HOLDING,
 };
@@ -60,6 +60,7 @@ mod incident_changes;
 mod owner_changes;
 mod quiet_alerts;
 mod rules;
+mod state_taken_back;
 #[cfg(test)]
 mod tests;
 
@@ -72,6 +73,8 @@ use rules::{
     load_enabled_on_call_rules, load_policy_archive_flags, load_record_snapshot,
     rule_matches_record, stamp_on_call_policies_started,
 };
+pub(crate) use state_taken_back::{on_record_state_taken_back, StateTakenBack};
+
 /// Prefix written on a waiting run that reached nobody and is waiting for a schedule's on-call
 /// hours to begin (`ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START`, `#12654`).
 const ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START: &str =
@@ -892,21 +895,7 @@ pub async fn on_record_state_changed(
     if is_resolved {
         // Record resolved: stop any acknowledgement timeout clocks, stop pending/active
         // execution logs, and answer open person pages.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "OnCallDutyPolicyExecutionLog"
-               SET "acknowledgementTimeoutStartedAt" = NULL,
-                   "updatedAt" = NOW()
-               WHERE "projectId" = $1
-                 AND "{col}" = $2
-                 AND "acknowledgementTimeoutStartedAt" IS NOT NULL
-                 AND "deletedAt" IS NULL"#,
-            col = spec.triggered_by_col
-        )))
-        .bind(project_id)
-        .bind(record_id)
-        .execute(pool)
-        .await
-        .map_err(pg_err("record_on_call"))?;
+        stop_clocks_of_record(pool, project_id, spec.pending_kind, record_id).await?;
 
         // A run that waited never paged; one only its answer ends (a page again, an observer's
         // page, a page started by hand) ended because its record is resolved
@@ -1016,21 +1005,7 @@ pub async fn on_record_state_changed(
         .map_err(pg_err("record_on_call"))?;
     } else {
         // Record reopened / moved back before acknowledged: clear any armed ack timeout clock.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "OnCallDutyPolicyExecutionLog"
-               SET "acknowledgementTimeoutStartedAt" = NULL,
-                   "updatedAt" = NOW()
-               WHERE "projectId" = $1
-                 AND "{col}" = $2
-                 AND "acknowledgementTimeoutStartedAt" IS NOT NULL
-                 AND "deletedAt" IS NULL"#,
-            col = spec.triggered_by_col
-        )))
-        .bind(project_id)
-        .bind(record_id)
-        .execute(pool)
-        .await
-        .map_err(pg_err("record_on_call"))?;
+        stop_clocks_of_record(pool, project_id, spec.pending_kind, record_id).await?;
     }
 
     Ok(())

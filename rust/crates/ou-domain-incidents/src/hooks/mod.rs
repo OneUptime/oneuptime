@@ -59,6 +59,7 @@ pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 pub(crate) use lifecycle::TimelineStateLock;
 pub use lifecycle::STATE_CHANGED_BY_EPISODE;
 pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
+pub(crate) use oncall::waiting_message;
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
     LAST_ACTIVE_ON_CALL_POLICY_MESSAGE, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
