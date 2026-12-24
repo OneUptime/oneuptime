@@ -1,19 +1,22 @@
-//! The unique rules the service holds are the models' own, and a name a project requires to be
-//! unique is refused in the words that say which kind and which name (#16936).
+//! The unique rules the service holds are the models' own, a second record of a pair is refused in
+//! the words of its model (#18108), and a name a project requires to be unique is refused in the
+//! words that say which kind and which name (#16936).
 
+use ou_db_pg::testing::{any_record, store_record, TestingError};
 use ou_db_pg::unique_constraints::{
     name_key_sql, UNIQUE_COLUMNS_TOGETHER_SPECS, UNIQUE_COLUMN_BY_SPECS, UNIQUE_WHEN_REQUIRED_SPECS,
 };
 use ou_db_pg::{
-    DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, TakenBy, UpdateBy,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgService, PgServiceConfig, PostgresErrorTranslator, SqlxPgExecutor,
+    TakenBy, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
-use ou_schema_ir::{find_pg_table, SchemaIrDocument, SchemaIrUniqueByEntry};
+use ou_schema_ir::{find_pg_table, pg_tables, SchemaIrDocument, SchemaIrUniqueByEntry};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -73,6 +76,124 @@ fn every_unique_rule_of_the_models_is_held_and_no_other() -> TestResult {
         })
         .collect();
     assert_eq!(held_together, together);
+    Ok(())
+}
+
+/// What stands between the first pair of double quotes of `text`.
+fn quoted(text: &str) -> Option<&str> {
+    text.split('"').nth(1)
+}
+
+/// A table, columns of it that are unique together, and what is said when they are not.
+type UniquePair = (String, Vec<String>, String);
+
+/// Every pair the models say is unique, with the table, the columns and the refusal of its model
+/// file: `@UniqueColumnsTogether(["incidentId", ...], "This alert is ...")`.
+fn pairs_of_the_models() -> Result<BTreeSet<UniquePair>, Box<dyn std::error::Error>> {
+    let common = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/Common");
+    let mut pairs = BTreeSet::new();
+    for entry in std::fs::read_dir(common.join("Models/DatabaseModels"))? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|extension| extension != "ts") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path)?;
+        for declared in source.split("\n@UniqueColumnsTogether(").skip(1) {
+            let named = |what: &str| format!("{}: {what}", path.display());
+            let metadata = source.split("@TableMetadata({").nth(1);
+            let table = metadata.and_then(|metadata| metadata.split("tableName: ").nth(1));
+            let table = table.and_then(quoted).ok_or_else(|| named("no table"))?;
+            let (columns, refusal) = declared
+                .split_once(']')
+                .ok_or_else(|| named("no columns"))?;
+            let columns: Vec<String> = columns
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect();
+            let refusal = refusal.trim_start_matches([',', ' ', '\n']);
+            let refusal = if refusal.starts_with('"') {
+                quoted(refusal).map(str::to_string)
+            } else {
+                // The Dashboard compares this one, so it is a constant of both.
+                let links =
+                    std::fs::read_to_string(common.join("Types/Incident/IncidentAlertLink.ts"))?;
+                let name = "export const INCIDENT_ALERT_ALREADY_LINKED_MESSAGE";
+                assert!(
+                    refusal.starts_with(&name["export const ".len()..]),
+                    "{refusal}"
+                );
+                links
+                    .split_once(name)
+                    .and_then(|(_, value)| quoted(value).map(str::to_string))
+            };
+            let refusal = refusal.ok_or_else(|| named("no refusal"))?;
+            pairs.insert((table.to_string(), columns, refusal));
+        }
+    }
+    Ok(pairs)
+}
+
+#[test]
+fn every_pair_is_refused_in_the_words_of_its_model() -> TestResult {
+    let texts = |columns: &[&str]| columns.iter().map(ToString::to_string).collect();
+    let held: BTreeSet<(String, Vec<String>, String)> = UNIQUE_COLUMNS_TOGETHER_SPECS
+        .iter()
+        .map(|spec| {
+            let (table, refusal) = (spec.table_name.to_string(), spec.refusal.to_string());
+            (table, texts(spec.columns), refusal)
+        })
+        .collect();
+    assert_eq!(held, pairs_of_the_models()?);
+    Ok(())
+}
+
+/// The check before the write says so, and so does the index, for a record that was not there yet
+/// when the check looked.
+#[tokio::test]
+async fn a_second_record_of_a_pair_is_refused_by_the_check_and_by_the_index() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    // One of every kind, so that whatever a pair names is there.
+    let (first, second) = (Uuid::from_u128(1 << 124), Uuid::from_u128(2 << 124));
+    for table in pg_tables() {
+        let kind = table.table_name;
+        if kind != "GlobalConfig" {
+            store_record(&pool, kind, &any_record(table, first, first, |_| true)).await?;
+        }
+    }
+    for spec in UNIQUE_COLUMNS_TOGETHER_SPECS {
+        let kind = spec.table_name;
+        let table = find_pg_table(kind).ok_or("no such table")?;
+        let is_refused = |refused: &DbError| {
+            matches!(refused, DbError::ValueTaken { message, key_columns, field: None, .. }
+                if message == spec.refusal && spec.columns == key_columns.as_slice())
+        };
+        let mut pair = any_record(table, first, first, |_| true);
+        pair.retain(|column, _| spec.columns.contains(&column.as_str()));
+        assert_eq!(pair.len(), spec.columns.len(), "{kind}");
+
+        let root = InteractionProps::root();
+        let created = service.create(table, pair.clone(), &root, vec![]).await;
+        let refused = created
+            .err()
+            .ok_or_else(|| format!("{kind}: a second one"))?;
+        assert!(is_refused(&refused), "{kind}: {refused:?}");
+
+        let mut meanwhile = any_record(table, second, first, |_| true);
+        meanwhile.extend(pair);
+        match store_record(&pool, kind, &meanwhile).await {
+            Err(TestingError::Sqlx(error)) => {
+                let refused = PostgresErrorTranslator::translate_sqlx(&error, Some(kind));
+                assert!(is_refused(&refused), "{kind}: {refused:?}");
+            }
+            other => return Err(format!("{kind}: {other:?}").into()),
+        }
+    }
     Ok(())
 }
 
