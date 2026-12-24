@@ -184,6 +184,7 @@ mod sent_lines;
 mod tests;
 mod twilio_client;
 mod twiml_speech;
+mod voicemail;
 
 pub use alternative_providers::{
     build_azure_acs_recognize_payload, build_plivo_voice_xml, build_plivo_voice_xml_with_steps,
@@ -232,3 +233,4 @@ pub use twiml_speech::{
     CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_SPEECH_NUMBER_WORD, CALL_VOICES,
     ONEUPTIME_SPOKEN_NAME,
 };
+pub use voicemail::VoicemailMessage;
