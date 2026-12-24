@@ -35,8 +35,8 @@ use crate::refused_telemetry::{
     REFUSED_TELEMETRY_RESULT_KEY,
 };
 use crate::security_arrivals::{
-    iso, push_after_arrival_place, push_arrival_order, read_ch_date, read_iso, read_page_end,
-    read_storing, ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
+    iso, may_wait_for_details, push_after_arrival_place, push_arrival_order, read_ch_date,
+    read_iso, read_page_end, read_storing, ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
 };
 use crate::security_case_ingest::{SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT};
 use crate::security_data_arrivals::{Pipeline, LOGS};
@@ -62,7 +62,7 @@ use crate::security_signals::imported_alerts::{
 };
 use crate::security_signals::matched_events::{build_matched_event, MatchedEvents};
 use crate::security_threats_waiting::{ThreatLine, ThreatSource, WAITING_FOR_CASE_KEY};
-use crate::security_trusted_proxies::trusted_proxies_of;
+use crate::security_trusted_proxies::{read_trusted_proxies, PROXIES_NOT_READ};
 use crate::security_vault_lookups;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
@@ -756,55 +756,61 @@ async fn stored_and_new(
     Ok((stored, new))
 }
 
-/// Enriches the security events of a page of the source's logs, puts the threats among them in line
-/// for their cases, queues them for the rules that run in real time, and stores both direct and
-/// shared-product records in ClickHouse. Returns those that are stored.
-async fn enrich_and_store_log_events(
-    found: &mut FoundThreats<'_>,
+/// Enriches parsed security log events, as far as it can: an error says what could not be read.
+async fn enrich_log_events(
+    deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
-    cluster: &str,
-    service: &TelemetryServiceMetadata,
-    mut events: Vec<NormalizedEvent>,
-    now: DateTime<Utc>,
-) -> Result<Vec<NormalizedEvent>, String> {
-    let (deps, source) = (found.deps, found.source);
-    let project_id = source.project_id;
+    project_id: Uuid,
+    events: &mut [NormalizedEvent],
+) -> Result<(), String> {
     // 1. Mark OneUptime's own AWS CloudTrail sessions (#10427).
     let _ = oneuptime_aws_sessions::mark_security_events(
         Some(deps.cache.as_ref()),
         &project_id.to_string(),
-        &mut events,
+        events,
     )
     .await;
 
     // 2. Enrich OpenStack audit events with same-request context, inventory names,
     //    and cached user names (`OpenStackAuditJoin`).
-    openstack_audit_join::enrich_events(&deps.pool, deps.cache.as_ref(), project_id, &mut events)
-        .await;
+    openstack_audit_join::enrich_events(&deps.pool, deps.cache.as_ref(), project_id, events).await;
 
     // 3. Follow lines written inside a traced request into that trace (`SecurityRequestTrace`).
-    security_request_trace::follow_events(deps, clickhouse, project_id, &mut events).await;
+    let followed =
+        security_request_trace::follow_events(deps, clickhouse, project_id, events).await;
 
     // 4. Keep sensitive-file outcomes decided by the site's own page (#10912).
-    keep_sensitive_file_outcomes(&mut events);
+    keep_sensitive_file_outcomes(events);
 
     // 5. Name Hash-rule addresses and users from the vaults (#10395, #10632, #10908),
     //    then name the IP scrub rule behind any address that stays hidden (#10397).
-    let _ =
-        security_vault_lookups::name_hashed_addresses(deps, clickhouse, project_id, &mut events)
-            .await;
-    let _ =
-        security_vault_lookups::name_hashed_users(&deps.pool, clickhouse, project_id, &mut events)
-            .await;
-    security_vault_lookups::name_scrub_rules(&deps.pool, project_id, &mut events).await;
+    let addresses =
+        security_vault_lookups::name_hashed_addresses(deps, clickhouse, project_id, events).await;
+    let users =
+        security_vault_lookups::name_hashed_users(&deps.pool, clickhouse, project_id, events).await;
+    security_vault_lookups::name_scrub_rules(&deps.pool, project_id, events).await;
 
     // 6. Stamp Threat Intel indicator matches before rows are built.
-    crate::threat_intel::enricher::enrich_normalized_events(clickhouse, project_id, &mut events)
-        .await;
+    crate::threat_intel::enricher::enrich_normalized_events(clickhouse, project_id, events).await;
+    followed.and(addresses).and(users).map(|_| ())
+}
 
-    // 7. Store shared-product records once under per-product locks (`SecurityEventStoreOnce`);
-    //    all other log events insert directly, but for those that a scan which failed has stored.
-    //    The cases and the real-time rules hear of them before they are stored.
+/// Puts the threats among security log events in line for their cases, queues the events for the
+/// rules that run in real time, and stores both direct and shared-product records in ClickHouse.
+/// Returns the events that were stored.
+async fn store_log_events(
+    found: &mut FoundThreats<'_>,
+    clickhouse: &ClickHouseClient,
+    cluster: &str,
+    service: &TelemetryServiceMetadata,
+    events: Vec<NormalizedEvent>,
+    now: DateTime<Utc>,
+) -> Result<Vec<NormalizedEvent>, String> {
+    let (deps, source) = (found.deps, found.source);
+    let project_id = source.project_id;
+    // Shared-product records are stored once under per-product locks (`SecurityEventStoreOnce`);
+    // all other log events insert directly, but for those that a scan which failed has stored. The
+    // cases and the real-time rules hear of them before they are stored.
     let SplitEvents { shared, rest } = split(events);
     let mut stored_events: Vec<NormalizedEvent> = Vec::new();
 
@@ -898,11 +904,15 @@ async fn scan_source(
     let mut partial = PartialWindow::default();
     let mut service: Option<TelemetryServiceMetadata> = None;
     let mut last_event_found_at: Option<DateTime<Utc>> = None;
+    let mut unread: Option<String> = None;
     let cluster = deps
         .env
         .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
         .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string());
-    let proxies = trusted_proxies_of(deps, source.project_id).await;
+    let (proxies, are_all_read) = read_trusted_proxies(deps, source.project_id).await;
+    if !are_all_read && may_wait_for_details(cursor, clock) {
+        return Err(PROXIES_NOT_READ.to_string());
+    }
     let mut sites = SensitiveFileSites::for_scan(
         deps.cache.clone(),
         source.project_id,
@@ -946,8 +956,24 @@ async fn scan_source(
                 .iter()
                 .flat_map(|row| parse_security_log_line(&log_line_of(row, now, &proxies)))
                 .collect();
-            let events = sites.judge(parsed).await;
+            let mut events = sites.judge(parsed).await;
             if !events.is_empty() {
+                let enriched =
+                    enrich_log_events(deps, clickhouse, source.project_id, &mut events).await;
+                if let Err(error) = enriched {
+                    if may_wait_for_details(cursor, clock) {
+                        // Nothing of this page is stored: the next scan begins with it.
+                        tracing::warn!(project_id = %source.project_id, %error, "SecurityLogScanner: the next scan reads the last lines again");
+                        unread = Some(error.chars().take(1000).collect());
+                        partial = PartialWindow {
+                            start: Some(cursor),
+                            processed,
+                            after,
+                        };
+                        break 'windows;
+                    }
+                    tracing::warn!(project_id = %source.project_id, %error, "SecurityLogScanner: events are stored without what could not be read about them for an hour");
+                }
                 if service.is_none() {
                     source.note_unfinished(deps).await?;
                     service = Some(
@@ -965,8 +991,7 @@ async fn scan_source(
                     break 'windows;
                 };
                 let stored_events =
-                    enrich_and_store_log_events(found, clickhouse, &cluster, service, events, now)
-                        .await?;
+                    store_log_events(found, clickhouse, &cluster, service, events, now).await?;
                 for event in &stored_events {
                     let format = format_of(event);
                     *by_format.entry(format.clone()).or_insert(0) += 1;
@@ -1035,7 +1060,7 @@ async fn scan_source(
     );
     sqlx::query(
         r#"UPDATE "SecurityLogSource"
-           SET "cursor" = $2, "lastScannedAt" = $3, "lastError" = NULL,
+           SET "cursor" = $2, "lastScannedAt" = $3, "lastError" = $7,
                "lastScanResult" = $4 || jsonb_strip_nulls(jsonb_build_object(
                    $6::text, "lastScanResult"->$6)),
                "lastEventFoundAt" = COALESCE($5, "lastEventFoundAt"), "updatedAt" = $3
@@ -1048,6 +1073,7 @@ async fn scan_source(
     .bind(last_event_found_at)
     // How many threats wait for their cases is written with the cases.
     .bind(WAITING_FOR_CASE_KEY)
+    .bind(&unread)
     .execute(&deps.pool)
     .await
     .map_err(|e| format!("Where the scan got to could not be written: {e}"))?;
