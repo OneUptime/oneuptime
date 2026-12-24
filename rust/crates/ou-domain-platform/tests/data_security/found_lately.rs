@@ -220,3 +220,43 @@ async fn nothing_closes_before_a_big_store_was_read_around_twice_without_it() ->
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_bucket_holds_the_records_of_all_its_files_whatever_a_scan_reads() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let [shop, _] = stores(&h).await?;
+    let service = &h.deps.service;
+    let shown = r#"SELECT "estimatedRecords" AS "records" FROM "DataStore" WHERE "name" = 'shop'"#;
+    let [people, first, second] = ["people.csv", "days/2026-11-01.csv", "days/2026-11-02.csv"];
+
+    // The second scan reads the new file and nothing else: the others have not changed.
+    for (number, files, read, records) in [
+        (0, &[people, first][..], 2, 12),
+        (1, &[people, first, second][..], 1, 18),
+        (2, &[people, first, second][..], 0, 18),
+        (3, &[first, second][..], 0, 12),
+    ] {
+        let files: Vec<(&str, &str)> = files.iter().map(|file| (*file, CUSTOMERS)).collect();
+        let bucket = MockObjReader::with_files(&files);
+        let state = h
+            .read(r#"SELECT "contentScanState" AS "state" FROM "DataStore" WHERE "name" = 'shop'"#)
+            .await?;
+        let state = state[0]["state"].as_object();
+        let secret = service.encryption_secret();
+        let setup = scan_setup(&h.pool, h.project, secret, Utc::now()).await?;
+        let result = sample_object_store(&bucket, &[], state, &setup).await;
+        assert_eq!(result.objects_read, read, "day {number}");
+        let scan = ScanOf {
+            project_id: h.project,
+            data_store_id: shop,
+            started_at: day(number),
+            probe_id: None,
+        };
+        record_content_scan(service, &h.pool, scan, &setup, &result, day(number)).await?;
+        let expected = json!({ "records": records });
+        assert_eq!(h.read(shown).await?, [expected], "day {number}");
+    }
+    Ok(())
+}

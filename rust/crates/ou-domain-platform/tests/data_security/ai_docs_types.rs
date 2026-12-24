@@ -780,6 +780,7 @@ async fn discover_and_decide_data_types_starts_proving_queues_hourly_and_promote
             posture: None,
             unplaced_fields: unplaced,
             shadow_counts,
+            ..ContentScanResult::default()
         }
     };
     let scan_time = Utc::now();

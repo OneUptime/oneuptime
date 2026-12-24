@@ -509,6 +509,9 @@ async fn a_scan_goes_on_with_the_tables_that_the_last_one_left() -> TestResult {
         );
         options.places = ScanPlaces::read(scan.next_state.as_ref());
         assert_eq!(options.places.part, Some(ScanPart { passed: 2, all: 3 }));
+        let counted: Vec<&String> = scan.sensitive_records.keys().collect();
+        assert_eq!(counted.len(), 2);
+        assert!(counted.iter().all(|table| scan.read_log.contains(table)));
         read.push(scan.read_log.join(" "));
     }
     assert_eq!(
@@ -1083,6 +1086,10 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
         .as_ref()
         .is_some_and(|p| p.encryption_in_transit_enforced == Some(Some(false))));
     assert_eq!(os_res.next_state, None);
+    let in_each: Vec<u64> = os_res.sensitive_records.values().copied().collect();
+    assert_eq!(in_each.len(), 3, "the empty one too: {in_each:?}");
+    assert_eq!(os_res.estimated_records, Some(in_each.iter().sum()));
+    assert!(in_each.contains(&0));
 
     // A scan with bytes for one index leaves the other to the next, which goes on there.
     let mut one_index = compiled_options(10, 5, 100, vec!["excluded-*".to_string()], 60);

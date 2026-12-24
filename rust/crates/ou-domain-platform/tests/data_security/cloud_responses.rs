@@ -1290,16 +1290,22 @@ pub struct MockObjReader {
 impl MockObjReader {
     /// A bucket that holds `body` in one file.
     pub fn with_file(key: &str, body: &str) -> Self {
-        let object = ObjectStoreObject {
+        Self::with_files(&[(key, body)])
+    }
+
+    /// A bucket of files, each with its key and what it holds.
+    pub fn with_files(files: &[(&str, &str)]) -> Self {
+        let object = |(key, body): &(&str, &str)| ObjectStoreObject {
             key: key.to_string(),
             size_in_bytes: body.len() as u64,
             last_modified: None,
             etag: Some("1".to_string()),
         };
+        let body = |(key, body): &(&str, &str)| (key.to_string(), Ok(body.as_bytes().to_vec()));
         Self {
             desc: "s3://acme".to_string(),
-            objects: vec![object],
-            bodies: HashMap::from([(key.to_string(), Ok(body.as_bytes().to_vec()))]),
+            objects: files.iter().map(object).collect(),
+            bodies: files.iter().map(body).collect(),
         }
     }
 }

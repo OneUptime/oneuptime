@@ -6,6 +6,7 @@
 //! counts only findings seen lately, and older ones are pruned here. A finding a person confirmed
 //! keeps its High confidence whatever a later scan is sure of.
 
+use super::records::{SensitiveRecords, RECORDS_KEY};
 use super::rounds::{ScanRounds, ROUNDS_KEY};
 use super::sampler::ContentScanResult;
 use super::setup::{CustomDataType, ScanSetup};
@@ -510,15 +511,18 @@ async fn record_scan_with_kind(
         ],
     );
     write_scan(service, row).await;
-    let (fingerprints, scanned_at, rounds) = known_before(pool, scan.data_store_id).await?;
+    let (fingerprints, scanned_at, rounds, records) =
+        known_before(pool, scan.data_store_id).await?;
     let mut rounds = ScanRounds::read(rounds.as_ref(), scanned_at);
+    let mut next = result.next_state.clone().unwrap_or_default();
+    let part = ScanPart::take_from(&mut next);
+    let is_whole = part.is_none() && result.is_complete && !result.has_unread;
     // What this scan read counts as read once what was found in it is saved: the next one starts
     // where this one did.
     let mut state = if missed == 0 {
-        let mut state = result.next_state.clone().unwrap_or_default();
-        rounds.add(ScanPart::take_from(&mut state), now);
-        state.insert(ROUNDS_KEY.to_string(), json!(rounds));
-        state
+        rounds.add(part, now);
+        next.insert(ROUNDS_KEY.to_string(), json!(rounds));
+        next
     } else {
         kept_state(pool, scan.data_store_id).await?
     };
@@ -529,6 +533,23 @@ async fn record_scan_with_kind(
     password_fields.truncate(MAX_PLAINTEXT_PASSWORD_FIELDS);
     state.insert(PASSWORD_FIELDS_KEY.to_string(), json!(password_fields));
     let since = rounds.counted_since(now, Duration::hours(interval_in_hours));
+    let mut records = SensitiveRecords::read(records.as_ref());
+    let estimated_records = match result.estimated_records {
+        // An older probe says how many it came across, and not where.
+        Some(records) if result.sensitive_records.is_empty() => Some(records),
+        _ if records.is_empty() && result.sensitive_records.is_empty() => None,
+        _ => {
+            // A scan that read all of the store says all that it holds.
+            let since = if is_whole { now } else { since };
+            records.add(&result.sensitive_records, now, since);
+            Some(records.total())
+        }
+    };
+    if records.is_empty() {
+        state.remove(RECORDS_KEY);
+    } else {
+        state.insert(RECORDS_KEY.to_string(), json!(records));
+    }
     let is_ai_enabled = if written > 0 || !result.unplaced_fields.is_empty() {
         let enabled: Option<Option<bool>> = sqlx::query_scalar(
             r#"SELECT "enableAi" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -563,7 +584,7 @@ async fn record_scan_with_kind(
         ]
         .map(|(column, value)| (column.to_string(), value)),
     );
-    if let Some(records) = result.estimated_records {
+    if let Some(records) = estimated_records {
         columns.insert("estimatedRecords".to_string(), json!(records));
     }
     if let Some(ref posture) = result.posture {
@@ -629,17 +650,24 @@ async fn kept_state(pool: &PgPool, data_store_id: Uuid) -> Result<Map<String, Va
     })
 }
 
-/// What the scans before this one left of a store: its fingerprints, when the last of them was, and
-/// how they got around it ([`ScanRounds`]).
-type KnownBefore = (Option<Value>, Option<DateTime<Utc>>, Option<Value>);
+/// What the scans before this one left of a store: its fingerprints, when the last of them was, how
+/// they got around it ([`ScanRounds`]), and its [`SensitiveRecords`].
+type KnownBefore = (
+    Option<Value>,
+    Option<DateTime<Utc>>,
+    Option<Value>,
+    Option<Value>,
+);
 
 async fn known_before(pool: &PgPool, data_store_id: Uuid) -> Result<KnownBefore, String> {
     let row: Option<KnownBefore> = sqlx::query_as(
-        r#"SELECT "fingerprints", "contentScannedAt", "contentScanState" -> $2
+        r#"SELECT "fingerprints", "contentScannedAt", "contentScanState" -> $2,
+                  "contentScanState" -> $3
            FROM "DataStore" WHERE "_id" = $1"#,
     )
     .bind(data_store_id)
     .bind(ROUNDS_KEY)
+    .bind(RECORDS_KEY)
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;

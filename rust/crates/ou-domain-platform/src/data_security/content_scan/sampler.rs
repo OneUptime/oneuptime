@@ -184,8 +184,14 @@ pub struct ContentScanResult {
     /// The store's password fields whose values are not password hashes: those this scan found, and
     /// those that earlier ones found in what it did not read.
     pub plaintext_password_fields: Vec<String>,
-    /// Rows with at least one sensitive value, scaled to the store.
+    /// How many rows, documents or records hold sensitive data, scaled from what was read, in each
+    /// table, index or path pattern that was read, and in those whose files have not changed since.
+    pub sensitive_records: BTreeMap<String, i64>,
+    /// How many the store holds, as an older probe says it: scaled from all that was read.
     pub estimated_records: Option<i64>,
+    /// Whether the store holds files that were not read though nothing went wrong: they have not
+    /// changed since an earlier scan read them, or came after the end of a list.
+    pub has_unread: bool,
     /// Whether everything that should have been read was.
     pub is_complete: bool,
     /// Per-store scan state carried into the next scan (for example, `metricRotationCursor`).
@@ -699,7 +705,6 @@ pub(super) async fn sample_tables(
         ScanPlaces::read(previous_state),
     );
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
-    let mut estimated_records = 0.0;
     let mut consecutive_failures = 0;
     let mut is_cut = false;
     while let Some(turn) = turns.next_turn() {
@@ -727,8 +732,11 @@ pub(super) async fn sample_tables(
                 if let Some(sample) = sample {
                     is_cut |= sample.is_cut;
                     let name = store.name_of(table);
-                    estimated_records +=
-                        note_table(name, sample, setup, &mut fingerprints, result).await;
+                    let records =
+                        note_table(name.clone(), sample, setup, &mut fingerprints, result).await;
+                    result
+                        .sensitive_records
+                        .insert(name, records.round() as i64);
                 }
             }
             Err(NotRead::Failed(why)) => {
@@ -778,7 +786,6 @@ pub(super) async fn sample_tables(
     turns.places().write_to(&mut state);
     result.next_state = Some(state);
     result.fingerprints = fingerprints.fingerprints();
-    result.estimated_records = (result.objects_read > 0).then(|| estimated_records.round() as i64);
     Ok(())
 }
 
