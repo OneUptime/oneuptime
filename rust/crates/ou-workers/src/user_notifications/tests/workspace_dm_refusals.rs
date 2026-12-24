@@ -32,26 +32,26 @@ const WORKSPACES: [(&str, &str); 3] = [
 ];
 
 /// The token of the project's bot, which some answers below say back.
-const BOT_TOKEN: &str = "made-up-bot-token";
+pub(super) const BOT_TOKEN: &str = "made-up-bot-token";
 
 /// The account of the person paged.
-const ACCOUNT: &str = "person-1";
+pub(super) const ACCOUNT: &str = "person-1";
 
 /// An address no server answers at.
 const NOBODY: &str = "http://127.0.0.1:1";
 
 /// Somebody on call in a project, and the chat server their pages go to.
-struct OnCall {
+pub(super) struct OnCall {
     pool: PgPool,
-    project: Uuid,
-    person: Uuid,
-    chat: Endpoint,
+    pub(super) project: Uuid,
+    pub(super) person: Uuid,
+    pub(super) chat: Endpoint,
     /// What the chat server answers at a path; at any other, that it took the message.
     refusals: Arc<Mutex<HashMap<&'static str, (u16, Value)>>>,
 }
 
 impl OnCall {
-    async fn new(pool: &PgPool) -> Result<Self, TestError> {
+    pub(super) async fn new(pool: &PgPool) -> Result<Self, TestError> {
         let refusals: Arc<Mutex<HashMap<&'static str, (u16, Value)>>> = Arc::default();
         let said = Arc::clone(&refusals);
         let chat = Endpoint::answering(move |path, _| {
@@ -77,7 +77,12 @@ impl OnCall {
     }
 
     /// Connects the project to `workspace`, in place of its connection before.
-    async fn connects(&self, workspace: &str, token: &str, misc_data: Value) -> TestResult {
+    pub(super) async fn connects(
+        &self,
+        workspace: &str,
+        token: &str,
+        misc_data: Value,
+    ) -> TestResult {
         sqlx::query(r#"DELETE FROM "WorkspaceProjectAuthToken" WHERE "projectId" = $1"#)
             .bind(self.project)
             .execute(&self.pool)
@@ -100,7 +105,7 @@ impl OnCall {
     }
 
     /// Sends as the server does, with Slack and Microsoft's sign-in at `chat`.
-    fn dispatcher(&self, chat: &str) -> ChannelDispatcher {
+    pub(super) fn dispatcher(&self, chat: &str) -> ChannelDispatcher {
         let mut env = EnvSource::new();
         env.set("MICROSOFT_TEAMS_APP_CLIENT_ID", "made-up-app");
         env.set("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "made-up-secret");
