@@ -53,6 +53,8 @@ pub enum Phone {
     /// A second phone of the same number is picked up as well.
     PicksUpTwice,
     Rings,
+    /// It is picked up so long after the gateway took the call back.
+    PicksUpWhenTakenBack(Duration),
     Refuses(u16, &'static str),
     /// The telephone system says nothing at all.
     IsNotThere,
@@ -154,6 +156,10 @@ impl Telephone {
             }
         }
         Ok(false)
+    }
+
+    pub fn has_heard_something(&self) -> bool {
+        !lock(&self.heard).is_empty()
     }
 
     pub fn has_heard(&self, sound: u8) -> bool {
@@ -582,8 +588,18 @@ impl Inner {
                     .get(&id)
                     .filter(|call| !call.ended.contains_key(&number_of(message)))
                     .map(|call| call.invite.clone());
-                if let Some(invite) = invite {
-                    self.end_with(&invite, peer, 487, "Request Terminated", "phone");
+                match (invite, self.phone) {
+                    (Some(invite), Phone::PicksUpWhenTakenBack(after)) => {
+                        let (system, peer) = (Arc::clone(self), peer.clone());
+                        tokio::spawn(async move {
+                            sleep(after).await;
+                            system.end_with(&invite, &peer, 200, "OK", "phone");
+                        });
+                    }
+                    (Some(invite), _) => {
+                        self.end_with(&invite, peer, 487, "Request Terminated", "phone");
+                    }
+                    (None, _) => {}
                 }
             }
             _ => self.answer(message, peer, 200, "OK").await,
@@ -619,7 +635,7 @@ impl Inner {
                 let second = self.answer_to(invite, 200, "OK", "second-phone");
                 self.send(peer, &second).await;
             }
-            Phone::Rings | Phone::IsNotThere => {}
+            Phone::Rings | Phone::PicksUpWhenTakenBack(_) | Phone::IsNotThere => {}
         }
     }
 
