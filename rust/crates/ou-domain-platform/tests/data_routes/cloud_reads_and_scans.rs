@@ -416,6 +416,14 @@ async fn start_mock_full_clouds(
             post(|| async { Json(json!({ "access_token": "az-tok", "expires_in": 3600 })) }),
         )
         .route(
+            "/azure/subscriptions",
+            get(move || async move {
+                Json(json!({ "value": [
+                    { "subscriptionId": sub_id, "displayName": "Production", "state": "Enabled" }
+                ] }))
+            }),
+        )
+        .route(
             "/azure/providers/Microsoft.ResourceGraph/resources",
             post({
                 let sa_arm_id = sa_arm_id.clone();
