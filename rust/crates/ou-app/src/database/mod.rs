@@ -85,6 +85,7 @@ use ou_domain_platform::data_security::linked_fixes::{
     DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_domain_platform::status_page_content::{self, StatusPageGenerations};
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, ScheduleRosterRefresherRelay,
@@ -943,6 +944,28 @@ pub struct AppDatabase {
     pub(super) rehash_on_use: Arc<RehashOnUse>,
     /// When the projects' scrub rules, drop filters, pipelines and prices last changed.
     pub(super) telemetry_config: Arc<TelemetryConfigVersions>,
+    /// What says that something left a project's status pages.
+    pub(super) status_page_generations: Arc<StatusPageGenerations>,
+}
+
+/// Tells every server of what is written here that it may have read before: every write of what
+/// ingest reads of a project, and every one that can take something off a status page.
+fn announce_writes(
+    hooks: &mut PgHookRegistry,
+    datastores: &Datastores,
+) -> Result<(Arc<TelemetryConfigVersions>, Arc<StatusPageGenerations>), HookRegistryError> {
+    let telemetry_config = Arc::new(TelemetryConfigVersions::new(
+        Some(datastores.cache_backend()),
+        Some(datastores.pubsub_backend()),
+        Arc::new(SystemClock) as Arc<dyn CacheClock>,
+    ));
+    telemetry_config::announce_writes(hooks, &telemetry_config)?;
+    let status_page_generations = Arc::new(StatusPageGenerations::new(
+        datastores.cache_backend(),
+        Some(datastores.pubsub_backend()),
+    ));
+    status_page_content::announce_writes(hooks, &status_page_generations)?;
+    Ok((telemetry_config, status_page_generations))
 }
 
 impl AppDatabase {
@@ -1068,13 +1091,7 @@ impl AppDatabase {
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
-        // Every write of what ingest reads of a project is announced to every server's ingest.
-        let telemetry_config = Arc::new(TelemetryConfigVersions::new(
-            Some(datastores.cache_backend()),
-            Some(datastores.pubsub_backend()),
-            Arc::new(SystemClock) as Arc<dyn CacheClock>,
-        ));
-        telemetry_config::announce_writes(&mut hooks, &telemetry_config)?;
+        let (telemetry_config, status_page_generations) = announce_writes(&mut hooks, datastores)?;
         let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
@@ -1269,6 +1286,7 @@ impl AppDatabase {
             workflow_runs: runs,
             rehash_on_use,
             telemetry_config,
+            status_page_generations,
         })
     }
 
@@ -1281,6 +1299,12 @@ impl AppDatabase {
     /// by, and every write of that configuration made here is told to.
     pub fn telemetry_config(&self) -> Arc<TelemetryConfigVersions> {
         Arc::clone(&self.telemetry_config)
+    }
+
+    /// What says that something left a project's status pages: told of every write through
+    /// [`Self::service`], and asked before a page kept from an earlier read is shown.
+    pub fn status_page_generations(&self) -> Arc<StatusPageGenerations> {
+        Arc::clone(&self.status_page_generations)
     }
 
     /// Shared server-side product analytics, outbound marketing event dispatcher, and

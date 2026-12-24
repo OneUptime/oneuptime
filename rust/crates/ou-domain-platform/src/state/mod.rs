@@ -16,6 +16,7 @@ use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExe
 use crate::not_served::NotServed;
 use crate::rule_run::RuleRuns;
 use crate::security_connections::SecurityConnections;
+use crate::status_page_content::{StatusPageGenerations, StatusPageReads};
 use crate::status_page_subscribers::{
     LiveSubscriberNotifier, LiveSubscriberNotifierParts, SubscriberMessageLimits,
 };
@@ -641,6 +642,9 @@ pub struct PlatformDomainState {
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
     /// What a form does by itself once somebody submitted it: its webhook and its workflow.
     pub form_automations: crate::status_pages_forms::FormAutomations,
+    /// What this process keeps for some seconds of the status pages it reads, for all their
+    /// readers; `None` where no server composed it, which reads a page anew for each.
+    pub status_page_reads: Option<StatusPageReads>,
     /// The project's OneUptime AI, for the routes that ask it as the person waits (a check from
     /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
     /// where they refuse as not served.
@@ -791,6 +795,7 @@ impl PlatformDomainState {
             receiving_coverage,
             import_query_converter: None,
             form_automations: Default::default(),
+            status_page_reads: None,
             project_llm: None,
             code_tasks: None,
             workspace_user_groups: None,
@@ -938,6 +943,7 @@ impl PlatformDomainState {
                 "starts_form_workflows",
                 self.form_automations.workflow_runs.is_some(),
             ),
+            ("shares_status_page_reads", self.status_page_reads.is_some()),
             ("has_realtime_emitter", self.realtime_emitter.is_some()),
         ]
     }
@@ -1133,6 +1139,17 @@ impl PlatformDomainState {
     /// Starts the workflow a form names on its On Submit page through `runs`.
     pub fn with_form_workflow_runs(mut self, runs: Arc<ou_workflow::PgRunQueue>) -> Self {
         self.form_automations.workflow_runs = Some(runs);
+        self
+    }
+
+    /// Reads a status page once for all who open it within some seconds, as long as
+    /// `generations` says nothing left it: those the server's database service tells of its
+    /// writes ([`crate::status_page_content::announce_writes`]).
+    pub fn with_shared_status_page_reads(
+        mut self,
+        generations: Arc<StatusPageGenerations>,
+    ) -> Self {
+        self.status_page_reads = Some(StatusPageReads::new(generations));
         self
     }
 
