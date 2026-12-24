@@ -123,6 +123,20 @@ where
     }
 }
 
+/// What a client tells the person who made a create (`FieldsLeftOut.getNote`): what its
+/// `X-OneUptime-Fields-Left-Out` header names, each field once, or `None` when it names none.
+pub fn fields_left_out_note(header_value: &str) -> Option<String> {
+    let names = format_fields_left_out(header_value.split(','))?;
+    Some(match names.rsplit_once(", ") {
+        None => format!(
+            "OneUptime left out {names}: only OneUptime writes it, so the new record has OneUptime's value."
+        ),
+        Some((rest, last)) => format!(
+            "OneUptime left out {rest} and {last}: only OneUptime writes them, so the new record has OneUptime's values."
+        ),
+    })
+}
+
 /// Sanitizes `X-OneUptime-Write-Warning`: replaces non-printable-ASCII bytes with
 /// spaces, collapses whitespace, trims, and truncates to 1,000 bytes.
 pub fn sanitize_write_warning(raw: &str) -> Option<String> {

@@ -9,11 +9,11 @@ use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::api_calls::credential_headers;
 use crate::caller::{
     encode_uri_component, refusal, resolve_caller, status_of, ToolCaller, ToolFamily,
 };
 use crate::catalog::{not_run_message, McpToolFailure, ToolExecutionContext};
-use crate::telemetry_tools::credential_headers;
 use crate::workflow_runs::WorkflowRunAsk;
 
 /// `record_deployment`: records a deployment or change marker (`handleRecordDeployment`).
