@@ -427,9 +427,12 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         Method::POST,
         "/prometheus/api/v1/query_range",
         &hdrs,
-        Some(
-            json!({"query": "up", "start": "2026-05-01T12:00:00Z", "end": "2026-05-01T10:00:00Z"}),
-        ),
+        Some(json!({
+            "query": "up",
+            "start": "2026-05-01T12:00:00Z",
+            "end": "2026-05-01T10:00:00Z",
+            "step": "60s"
+        })),
     )
     .await?;
     assert_eq!(st_bad_range, StatusCode::BAD_REQUEST);
@@ -653,7 +656,6 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         "rate(up)",
         "rate(up[5m], up[5m])",
         "unknown_fn(up)",
-        "\"bare_string\"",
         "vector(up)",
         "clamp_min(up, up)",
     ] {
@@ -686,15 +688,6 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
     )
     .await?;
     assert_eq!(st_bad_match, StatusCode::BAD_REQUEST);
-    let (st_bad_step, _) = send_json(
-        &router,
-        Method::POST,
-        "/prometheus/api/v1/query_range",
-        &hdrs,
-        Some(json!({"query": "up", "step": "0s"})),
-    )
-    .await?;
-    assert_eq!(st_bad_step, StatusCode::BAD_REQUEST);
     let (st_bad_ts, _) = send_json(
         &router,
         Method::POST,
@@ -903,23 +896,48 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
     let pqr_v: Value = serde_json::from_str(&body_pqr_ok)?;
     assert_eq!(pqr_v["data"]["result"].as_array().map(Vec::len), Some(1));
 
-    // query_range missing query, bad syntax, bad start, bad end, bad query semantics
-    for payload in [
-        json!({}),
-        json!({"query": "sum("}),
-        json!({"query": "up", "start": "bad"}),
-        json!({"query": "up", "end": "bad"}),
-        json!({"query": "\"str\""}),
+    // query_range without one of its parameters, with one that is wrong, and with a query that
+    // draws no chart
+    for (parameter, value, refusal) in [
+        ("query", Value::Null, "query parameter is required"),
+        ("start", Value::Null, "The start parameter is required."),
+        ("end", json!(""), "The end parameter is required."),
+        (
+            "step",
+            Value::Null,
+            "The step parameter is required, such as 15s.",
+        ),
+        ("start", json!("bad"), "invalid timestamp \"bad\""),
+        ("end", json!("bad"), "invalid timestamp \"bad\""),
+        ("step", json!("0s"), "invalid step parameter"),
+        (
+            "query",
+            json!("sum("),
+            "unexpected end of PromQL expression",
+        ),
+        (
+            "query",
+            json!("\"str\""),
+            "bare string literal cannot be evaluated as a metric query",
+        ),
     ] {
-        let (st, _) = send_json(
+        let mut asked =
+            json!({"query": "up", "start": "1777629600", "end": "1777629660", "step": "60s"});
+        asked[parameter] = value.clone();
+        let (st, body) = send_json(
             &router,
             Method::POST,
             "/prometheus/api/v1/query_range",
             &hdrs,
-            Some(payload),
+            Some(asked),
         )
         .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{parameter} {value}: {body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"status": "error", "errorType": "bad_data", "error": refusal}),
+            "{parameter} {value}"
+        );
     }
 
     // loki_query & loki_query_range missing query, bad syntax, bad time/end

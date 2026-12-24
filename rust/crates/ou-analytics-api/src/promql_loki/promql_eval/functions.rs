@@ -121,8 +121,18 @@ fn filter_map_values(
     mut series: Vec<EvalSeries>,
     value_of: impl Fn(SamplePoint) -> Option<f64>,
 ) -> EvalValue {
-    for series in &mut series {
-        series.labels.remove(METRIC_NAME_LABEL);
+    drop_names(&mut series);
+    change_values(&mut series, value_of);
+    EvalValue::Vector(series)
+}
+
+/// Gives each sample of `series` the value that `value_of` makes of it. One that it makes nothing
+/// of is left out.
+pub(super) fn change_values(
+    series: &mut Vec<EvalSeries>,
+    value_of: impl Fn(SamplePoint) -> Option<f64>,
+) {
+    for series in series.iter_mut() {
         series.samples.retain_mut(|sample| {
             let value = value_of(*sample);
             sample.value = value.unwrap_or(sample.value);
@@ -130,7 +140,6 @@ fn filter_map_values(
         });
     }
     series.retain(|series| !series.samples.is_empty());
-    EvalValue::Vector(series)
 }
 
 /// 1 at each of `steps` where none of `input` has a sample.
@@ -561,7 +570,7 @@ fn write_label(labels: &mut LabelMap, label: &str, value: String) {
     }
 }
 
-fn drop_names(series: &mut [EvalSeries]) {
+pub(super) fn drop_names(series: &mut [EvalSeries]) {
     for series in series {
         series.labels.remove(METRIC_NAME_LABEL);
     }
