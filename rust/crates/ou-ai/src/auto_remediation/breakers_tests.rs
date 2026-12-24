@@ -1,4 +1,5 @@
 use chrono::{Duration, Utc};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
@@ -89,20 +90,16 @@ fn evaluate_hold_candidate_covers_self_subject_changed_full_auto_and_pending_ver
     assert!(h5.is_some_and(|h| h.reason.contains("waiting for verification")));
 }
 
-#[tokio::test]
-async fn find_round_holding_cluster_resource_and_slot_lock_work_on_pg() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = Uuid::new_v4();
-    let cluster_id = Uuid::new_v4();
-    let resource_id = Uuid::new_v4();
+/// A project, and a Kubernetes cluster of it.
+async fn project_with_cluster(pool: &PgPool) -> Result<(Uuid, Uuid), sqlx::Error> {
+    let (project_id, cluster_id) = (Uuid::new_v4(), Uuid::new_v4());
     let suffix = project_id.simple().to_string();
-
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Brk Proj', $2)"#,
     )
     .bind(project_id)
     .bind(format!("brk-{suffix}"))
-    .execute(&pool)
+    .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
@@ -112,8 +109,131 @@ async fn find_round_holding_cluster_resource_and_slot_lock_work_on_pg() -> TestR
     .bind(project_id)
     .bind(format!("k8s-{suffix}"))
     .bind(format!("cid-{suffix}"))
+    .execute(pool)
+    .await?;
+    Ok((project_id, cluster_id))
+}
+
+/// However many fixes a target had before, it is held by the round that is being planned, or
+/// whose fix is still being verified, and by no other.
+#[tokio::test]
+async fn a_round_at_work_is_found_behind_all_the_fixes_a_target_had_before() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, cluster_id) = project_with_cluster(&pool).await?;
+    let host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion"
+             ("version", "projectId", "kubernetesClusterId", "resourceType", "resourceId",
+              "suggestionType", "status", "executionMode", "verificationStatus", "createdAt")
+           SELECT 1, $1, target."cluster", target."type", target."resource", 'CommandPlan',
+                  CASE WHEN n % 2 = 0 THEN 'AutoExecuted' ELSE 'Approved' END, 'FullAuto',
+                  'Verified', now() - n * interval '1 hour'
+             FROM generate_series(2, 151) AS n,
+                  (VALUES ($2::uuid, NULL::text, NULL::uuid), (NULL, 'Host', $3))
+                    AS target("cluster", "type", "resource")"#,
+    )
+    .bind(project_id)
+    .bind(cluster_id)
+    .bind(host_id)
     .execute(&pool)
     .await?;
+
+    let pending = Some("Pending");
+    // A round's status and its verification's, how many minutes that still has, how many hours
+    // ago the round was made, and whether it holds its target.
+    let rounds = [
+        ("Planning", None, None, 0, true),
+        // Its run was tried again.
+        ("Planning", None, None, 3, true),
+        ("AutoExecuted", pending, Some(15), 0, true),
+        // It was approved two days after it was made.
+        ("Approved", pending, Some(15), 48, true),
+        ("AutoExecuted", pending, Some(-5), 1, true),
+        // The verifier does not run.
+        ("AutoExecuted", pending, Some(-15), 1, false),
+        ("AutoExecuted", pending, None, 23, true),
+        ("AutoExecuted", pending, None, 25, false),
+        ("AutoExecuted", Some("Failed"), Some(15), 1, false),
+    ];
+    for (status, verification, minutes_left, hours_old, holds) in rounds {
+        for (on_host, by_its_commands) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let round_id = Uuid::new_v4();
+            let now = Utc::now();
+            let cluster = (!on_host).then_some(cluster_id);
+            let host = on_host.then_some(host_id);
+            let is_made_for_it = !by_its_commands;
+            sqlx::query(
+                r#"INSERT INTO "AutoRemediationSuggestion"
+                     ("_id", "version", "projectId", "kubernetesClusterId", "resourceType",
+                      "resourceId", "suggestionType", "status", "executionMode",
+                      "verificationStatus", "verificationDeadlineAt", "createdAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, 'CommandPlan', $6, 'FullAuto', $7, $8, $9)"#,
+            )
+            .bind(round_id)
+            .bind(project_id)
+            .bind(cluster.filter(|_| is_made_for_it))
+            .bind(host.filter(|_| is_made_for_it).map(|_| "Host"))
+            .bind(host.filter(|_| is_made_for_it))
+            .bind(status)
+            .bind(verification)
+            .bind(minutes_left.map(|minutes| now + Duration::minutes(minutes)))
+            .bind(now - Duration::hours(hours_old))
+            .execute(&pool)
+            .await?;
+            if by_its_commands {
+                sqlx::query(
+                    r#"INSERT INTO "RunnerJob"
+                         ("version", "projectId", "stepId", "runsOnGlobalRunner", "status",
+                          "stepType", "origin", "script", "timeoutInMs", "claimDeadlineAt",
+                          "autoRemediationSuggestionId", "kubernetesClusterId", "resourceType",
+                          "resourceId", "createdAt")
+                       VALUES (1, $1, 'ai-command-1', FALSE, 'Succeeded', $2, 'AiRemediation',
+                               'restart web', 5000, now(), $3, $4, $5, $6, $7)"#,
+                )
+                .bind(project_id)
+                .bind(if on_host {
+                    "ResourceCommand"
+                } else {
+                    "Kubectl"
+                })
+                .bind(round_id)
+                .bind(cluster)
+                .bind(host.map(|_| "Host"))
+                .bind(host)
+                .bind(now - Duration::hours(5))
+                .execute(&pool)
+                .await?;
+            }
+            let hold = if on_host {
+                let kind = AiResourceType::Host;
+                find_round_holding_resource(&pool, project_id, kind, host_id, None, None, true)
+                    .await?
+            } else {
+                find_round_holding_cluster(&pool, project_id, cluster_id, None, None, true).await?
+            };
+            assert_eq!(
+                hold.map(|hold| hold.suggestion_id),
+                holds.then_some(round_id),
+                "{status} {verification:?}, {minutes_left:?} minutes left, {hours_old} hours old, on a host: {on_host}, by its commands: {by_its_commands}"
+            );
+            sqlx::query(
+                r#"UPDATE "AutoRemediationSuggestion" SET "deletedAt" = now() WHERE "_id" = $1"#,
+            )
+            .bind(round_id)
+            .execute(&pool)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn find_round_holding_cluster_resource_and_slot_lock_work_on_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, cluster_id) = project_with_cluster(&pool).await?;
+    let resource_id = Uuid::new_v4();
 
     // TargetSlotLock acquire + Debug + release
     let lock = TargetSlotLock::acquire(&pool, "remediation", "cluster-1")
