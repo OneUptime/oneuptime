@@ -43,6 +43,7 @@ mod first_states;
 mod next_reports;
 mod postmortems;
 mod report_figures;
+mod rollup_emails;
 mod skip_reasons;
 mod subscribed;
 mod texts;
@@ -716,48 +717,6 @@ fn status_page_subscriber_report_template_renders_full_sections(
     assert!(html.contains("Payments API"));
     assert!(html.contains("Per-resource breakdown"));
     assert!(html.contains("Apr 1, 2026"));
-    Ok(())
-}
-
-#[test]
-fn notification_rollup_template_renders_sections_links_and_escaped_html(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let project_id = Uuid::new_v4();
-    let items = vec![
-        (
-            "Send alert created notification when I am the owner of the alert".to_string(),
-            "High CPU on node-1".to_string(),
-            None,
-        ),
-        (
-            "Send incident created notification when I am the owner of the incident".to_string(),
-            "DB Latency Spike".to_string(),
-            Some("https://oneuptime.test/dashboard/inc/1".to_string()),
-        ),
-    ];
-    let vars = build_email_rollup_template_vars(
-        project_id,
-        "Acme <Prod>",
-        "https://oneuptime.test",
-        5,
-        &items,
-    );
-    let html = render_email_template("NotificationRollup.hbs", &Value::Object(vars))?;
-    assert!(html.contains("5 notifications in Acme &lt;Prod&gt;"));
-    assert!(html.contains("<strong>Acme &lt;Prod&gt;</strong>"));
-    // Node's headings, the counts by heading when they tie, and the
-    // sections in Node's order: incidents before alerts.
-    assert!(html.contains("1 Alerts \u{00b7} 1 Incidents"), "{html}");
-    let incidents = html.find(">Incidents<").ok_or("no Incidents section")?;
-    let alerts = html.find(">Alerts<").ok_or("no Alerts section")?;
-    assert!(incidents < alerts);
-    assert!(html.contains("DB Latency Spike"));
-    assert!(html.contains("https://oneuptime.test/dashboard/inc/1"));
-    assert!(html.contains("High CPU on node-1"));
-    assert!(html.contains("And <strong>3</strong> more notifications"));
-    assert!(html.contains(&format!(
-        "https://oneuptime.test/dashboard/{project_id}/user-settings/notification-settings"
-    )));
     Ok(())
 }
 
@@ -2330,7 +2289,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         .await?;
     }
 
-    let (mail_svc, sent_emails) = capture_mail_service(&pool, false);
+    let (mail_svc, _) = capture_mail_service(&pool, false);
     let mut env = EnvSource::new();
     env.set("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true");
     let mut deps = test_deps(pool.clone()).with_mail_service(Arc::clone(&mail_svc));
@@ -2872,7 +2831,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         assert!(posted.is_err(), "{url}");
     }
 
-    // 8. Email rollups: unverified/non-member Skip + disabled-event Skip + legacy Pending batch flush + passed deadline
+    // 8. Email rollups: unverified/non-member Skip + disabled-event Skip + passed deadline
     let expired_dl = JobDeadline::none();
     expired_dl.end(DeadlineReason::Timeout("expired".to_string()));
     assert_eq!(flush_due_email_rollups(&deps, &expired_dl).await?, 0);
@@ -2924,32 +2883,6 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     )
     .await?;
     assert_eq!(flush_due_email_rollups(&deps, &deadline).await?, 1);
-
-    // Pre-existing legacy Pending batch -> flushed to Sent!
-    let legacy_batch_id = seed_row(
-        &pool,
-        &pid_str,
-        "UserNotificationEmailRollupBatch",
-        json!({
-            "userId": user_id,
-            "toEmail": "rollup-legacy@example.com",
-            "status": "Pending",
-            "itemCount": 3,
-            "claimedAt": now - ChronoDuration::minutes(5),
-            "claimEpochStartsAt": now - ChronoDuration::minutes(15)
-        }),
-    )
-    .await?;
-    let emails_before = sent_emails.lock().await.len();
-    assert_eq!(flush_due_email_rollups(&deps, &deadline).await?, 1);
-    assert_eq!(sent_emails.lock().await.len(), emails_before + 1);
-    let legacy_st: String = sqlx::query_scalar(
-        r#"SELECT "status" FROM "UserNotificationEmailRollupBatch" WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::parse_str(&legacy_batch_id)?)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(legacy_st, "Sent");
 
     // 7. One that answers 200, and one that answers 400
     let loopback_ssrf = ou_http_kit::SsrfPolicy {
