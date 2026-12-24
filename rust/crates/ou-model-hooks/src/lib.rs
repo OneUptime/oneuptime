@@ -305,11 +305,11 @@ fn cloud_account_and_platform_hooks(
         ),
         (
             "LogSavedView",
-            Arc::new(saved_views::SavedViewHooks::of_a_page()),
+            Arc::new(saved_views::SavedViewHooks::of_logs()),
         ),
         (
             "MetricSavedView",
-            Arc::new(saved_views::SavedViewHooks::of_a_project()),
+            Arc::new(saved_views::SavedViewHooks::of_metrics()),
         ),
         (
             "TraceSavedView",
