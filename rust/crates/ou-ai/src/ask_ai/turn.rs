@@ -83,6 +83,7 @@ use super::records_seen::{
     records_seen_in_turn, RecordSeen,
 };
 use super::store::{AskAiStore, FinishedAnswer, ProjectAiSettings, RunCounts, RunEvent};
+use super::tool_choice::{self, QuestionTools};
 use super::tools::citation_label;
 use action_gate::{is_mcp_change, TurnActionGate};
 
@@ -1193,11 +1194,18 @@ async fn initial_messages(
         offered_actions: &offered_actions,
         chat_app: None,
     });
+    let more_tools = tool_choice::instructions(
+        offered_tools
+            .iter()
+            .chain(&offered_actions)
+            .map(String::as_str),
+    );
     let thread_instructions = request
         .shared_thread
         .as_ref()
         .and_then(|thread| thread.instructions.as_deref());
     for instructions in [
+        more_tools.as_deref(),
         thread_instructions,
         page_infra_instructions,
         mcp_instructions,
@@ -1357,6 +1365,7 @@ async fn run_loop(
         turn: Arc::clone(turn),
         mcp: mcp.clone(),
     }));
+    step.tool_chooser = Some(Arc::new(QuestionTools::on_page(turn.page.get().cloned())));
     step.resumed_usage = resumed;
     step.run_end = RunEnd::WithAnswer;
 
