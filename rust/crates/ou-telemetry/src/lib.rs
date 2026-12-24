@@ -68,6 +68,7 @@ pub mod scrub_pattern_of_data_type;
 pub mod scrub_rules;
 pub mod security_event_rows;
 pub mod security_vault;
+pub mod server_cache;
 pub mod service_resolution;
 pub mod source_maps;
 pub mod span_repair;

@@ -9,6 +9,8 @@
 
 mod local_backend;
 mod outage;
+#[cfg(feature = "testing")]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 mod valkey_backend;
@@ -661,4 +663,17 @@ pub trait PubSubBackend: Send + Sync {
         });
         Ok(out)
     }
+}
+
+/// What a server keeps things in for a while, counts and locks with, and tells its other parts
+/// through: the four interfaces in one. It is Valkey where one is set up, and the server's own
+/// process ([`LocalCacheBackend`]) where none is; who uses it need not know which.
+pub trait ServerCache:
+    CacheBackend + AtomicCacheBackend + DistributedLock + PubSubBackend + std::fmt::Debug
+{
+}
+
+impl<T> ServerCache for T where
+    T: CacheBackend + AtomicCacheBackend + DistributedLock + PubSubBackend + std::fmt::Debug
+{
 }

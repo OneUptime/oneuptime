@@ -569,7 +569,6 @@ async fn record_sighting(
         .unwrap_or_default();
     write_sighting(
         &deps.pool,
-        deps.valkey.as_deref(),
         if broker_metrics {
             &BROKER_METRICS_SIGHTING
         } else {

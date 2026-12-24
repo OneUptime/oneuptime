@@ -7,7 +7,7 @@
 //!
 //! KSCrash's report of a crash and MetricKit's reach ingest in different requests, minutes to a
 //! day apart, often to different workers: one install's recent crash reports are kept in the
-//! cache (Valkey), and each new report is compared with them under a short lock on that install
+//! server's cache, and each new report is compared with them under a short lock on that install
 //! ([`pair_or_record`]), so two of its reports read at once by two workers still pair, and each
 //! report pairs once. A report that repeats one is not recorded: nothing pairs with a duplicate.
 //! Kept for twice the match window after the last report. When the cache or the lock cannot be
@@ -21,13 +21,12 @@ use crate::apple_crash_match::{
 use crate::apple_crash_report::{parse_apple_crash_report, AppleCrashReport};
 use crate::exception::OccurrenceFingerprints;
 use crate::mobile_app_telemetry::read_stored_app_install;
+use crate::server_cache::server_cache;
 use crate::stack_trace_parser::{mobile_app_fault_event_name, METRICKIT_CRASH_EVENT_NAME};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
-use parking_lot::RwLock;
+use ou_cache::ServerCache;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// The attribute MetricKit's crash names its signal in (`METRICKIT_SIGNAL_NAME`).
@@ -141,19 +140,6 @@ impl RegisteredAppleCrash {
     }
 }
 
-/// The cache this process's crash register is kept in, when there is one: Valkey, as Node kept
-/// it in its `GlobalCache`. None: nothing pairs, every crash counted on its own as before.
-static VALKEY: RwLock<Option<Arc<ValkeyCacheBackend>>> = RwLock::new(None);
-
-/// Sets the Valkey this process's crash register is kept in (none: nothing pairs).
-pub fn configure(valkey: Option<Arc<ValkeyCacheBackend>>) {
-    *VALKEY.write() = valkey;
-}
-
-fn valkey() -> Option<Arc<ValkeyCacheBackend>> {
-    VALKEY.read().clone()
-}
-
 /// An install's register in the cache, by project, resource and install (Node's `getKey`).
 pub fn register_key(project_id: &str, primary_entity_id: &str, install: &str) -> String {
     format!("{project_id}:{primary_entity_id}:{install}")
@@ -199,9 +185,9 @@ pub async fn pair_or_record(
     if signature.install.is_empty() {
         return None;
     }
-    let valkey = valkey()?;
+    let cache = server_cache();
     let key = register_key(project_id, primary_entity_id, &signature.install);
-    let semaphore = Semaphore::from_backend(Some(valkey.as_ref()));
+    let semaphore = Semaphore::from_backend(cache.as_valkey());
     let mut request = LockRequest::new(APPLE_CRASH_REGISTER_NAMESPACE, key.clone());
     request.lock_timeout = Some(LOCK_TIMEOUT);
     request.acquire_timeout = Some(LOCK_TIMEOUT);
@@ -214,7 +200,7 @@ pub async fn pair_or_record(
             return None;
         }
     };
-    let paired = pair_or_record_locked(valkey.as_ref(), &key, signature, occurrence, now_ms).await;
+    let paired = pair_or_record_locked(cache.as_ref(), &key, signature, occurrence, now_ms).await;
     // The lock runs out on its own.
     let _ = semaphore.release(&lock).await;
     match paired {
@@ -229,14 +215,14 @@ pub async fn pair_or_record(
 }
 
 async fn pair_or_record_locked(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn ServerCache,
     key: &str,
     signature: &AppleCrashSignature,
     occurrence: RegisteredAppleCrash,
     now_ms: i64,
 ) -> Result<Option<RegisteredAppleCrash>, Box<dyn std::error::Error + Send + Sync>> {
     let cache_key = register_cache_key(key);
-    let raw = valkey.get(&cache_key).await?;
+    let raw = cache.get(&cache_key).await?;
     let mut entries = read_entries(raw.as_deref(), now_ms);
     let partner = find_apple_crash_partner(
         signature,
@@ -263,7 +249,7 @@ async fn pair_or_record_locked(
     let kept = entries
         .len()
         .saturating_sub(MAX_REGISTERED_CRASHES_PER_INSTALL);
-    valkey
+    cache
         .set(
             &cache_key,
             serde_json::to_string(&entries[kept..])?,

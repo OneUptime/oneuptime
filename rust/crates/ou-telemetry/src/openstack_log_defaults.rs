@@ -18,9 +18,9 @@
 //! only match shapes that are a secret whatever wrote them.
 
 use crate::inventory::heartbeat;
+use crate::server_cache::server_cache;
 use crate::telemetry_config::{TelemetryConfigKind, TelemetryConfigVersions};
 use crate::ttl_cache::SystemClock;
-use ou_cache::{CacheBackend, PubSubBackend};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -143,7 +143,7 @@ pub async fn ensure_for_project(pool: &PgPool, project_id: &str) {
         }
         Err(error) => {
             // Asked again with the next batch, rather than left without them for ten years.
-            heartbeat::release_claim(&key).await;
+            heartbeat::release_claims(&[&key]).await;
             tracing::warn!(
                 "OpenStack's default log filters could not be added to project {project}: {error}"
             );
@@ -154,10 +154,11 @@ pub async fn ensure_for_project(pool: &PgPool, project_id: &str) {
 /// Where a change of a project's telemetry configuration is said: the cache every server reads,
 /// and the channel that has them read it at once.
 fn config_versions() -> TelemetryConfigVersions {
-    let valkey = heartbeat::valkey();
-    let cache = valkey.clone().map(|valkey| valkey as Arc<dyn CacheBackend>);
-    let pubsub = valkey.map(|valkey| valkey as Arc<dyn PubSubBackend>);
-    TelemetryConfigVersions::new(cache, pubsub, Arc::new(SystemClock))
+    TelemetryConfigVersions::new(
+        Some(server_cache()),
+        Some(server_cache()),
+        Arc::new(SystemClock),
+    )
 }
 
 /// Whether `table` of `project` holds a row named as a default is.

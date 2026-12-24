@@ -3,12 +3,12 @@
 //! the agent's is left out - and the vCenter's or the pool's feed says so, once a day.
 
 use crate::inventory::container_host::{parse_id, InventoryWriteError};
-use crate::inventory::heartbeat;
 use crate::inventory::snapshot::text_label;
 use crate::inventory::xcp_ng;
 use crate::otlp_codec::{KeyValue, ResourceMetrics};
+use crate::server_cache::server_cache;
 use crate::service_resolution::TelemetryServiceResolver;
-use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
+use ou_cache::CacheBackend;
 use ou_markdown::FeedMarkdown;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -114,16 +114,16 @@ impl TelemetryServiceResolver {
     }
 
     /// `ProbeReadAgentDataBatch.flush`: counts what was left out, and says so in the feed
-    /// once a day. Without Valkey to count in, nothing is said.
+    /// once a day.
     pub async fn note_left_out(&self, project_id: &str, left_out: LeftOutData) {
-        let (Some(pool), Some(valkey)) = (self.pg_pool(), heartbeat::valkey()) else {
+        let Some(pool) = self.pg_pool() else {
             return;
         };
         for (probe_read, tally) in left_out.by_resource {
             if tally.datapoints == 0 {
                 continue;
             }
-            if let Err(err) = note(pool, &valkey, project_id, &probe_read, &tally).await {
+            if let Err(err) = note(pool, project_id, &probe_read, &tally).await {
                 tracing::warn!(
                     "Could not count the agent's data left out of {:?} {}: {err}",
                     probe_read.kind,
@@ -176,7 +176,6 @@ async fn find(
 /// `noteLeftOut`.
 async fn note(
     pool: &PgPool,
-    valkey: &ValkeyCacheBackend,
     project_id: &str,
     probe_read: &ProbeRead,
     tally: &LeftOut,
@@ -188,16 +187,17 @@ async fn note(
     let base = format!("probe-read-agent-data:{kind}:{}", probe_read.id);
     let count_key = format!("{base}:left-out");
     let latest = u64::try_from(tally.datapoints)?;
-    let counted = valkey
+    let cache = server_cache();
+    let counted = cache
         .increment_by_with_expiry(&count_key, latest, COUNT_TTL)
         .await?;
-    let is_first_today = valkey
+    let is_first_today = cache
         .set_if_absent(&format!("{base}:noted"), "1".to_string(), NOTICE_EVERY)
         .await?;
     if !is_first_today {
         return Ok(());
     }
-    valkey.delete(&count_key).await?;
+    cache.delete(&count_key).await?;
     let (line, more) = feed_line(probe_read, tally, counted, counted > latest);
     let (table, column, event_column, event) = match probe_read.kind {
         Kind::XcpNgPool => (

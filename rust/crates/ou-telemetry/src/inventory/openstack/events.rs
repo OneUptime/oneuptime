@@ -21,12 +21,11 @@ use super::notifications::{
     PROBE_ACTION_MESSAGE_PREFIX,
 };
 use super::short_host_name;
-use crate::inventory::heartbeat;
 use crate::otlp_codec::TABLE_CHANGE_EVENT_V1;
+use crate::server_cache::server_cache;
 use crate::wal_writer::WalBatchWriter;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use fred::prelude::LuaInterface;
-use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
+use ou_cache::ServerCache;
 use ou_db_ch::change_events::{
     build_change_event_db_row, ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
 };
@@ -606,47 +605,22 @@ fn cache_key(namespace: &str, key: &str) -> String {
     format!("{namespace}-{key}")
 }
 
-/// `GlobalCache.incrementIfBelow`: the count after adding one, or `None` when it has
-/// reached `limit`. Its first increment starts its expiry.
-async fn increment_if_below(
-    valkey: &ValkeyCacheBackend,
-    key: &str,
-    limit: u64,
-    ttl: Duration,
-) -> Result<Option<u64>, String> {
-    const SCRIPT: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') \
-        if current >= tonumber(ARGV[1]) then return -1 end \
-        local count = redis.call('INCR', KEYS[1]) \
-        if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end \
-        return count";
-    let count: i64 = valkey
-        .client()
-        .eval(
-            SCRIPT,
-            vec![key.to_string()],
-            vec![limit.to_string(), ttl.as_secs().to_string()],
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(u64::try_from(count).ok())
-}
-
 /// `OpenStackEventRecorder`: what one batch's events of one cloud become.
 #[derive(Debug, Clone)]
 pub struct EventRecorder<'a> {
     pool: &'a PgPool,
     wal_writer: &'a WalBatchWriter,
-    valkey: Option<Arc<ValkeyCacheBackend>>,
+    cache: Arc<dyn ServerCache>,
 }
 
 impl<'a> EventRecorder<'a> {
     /// A recorder writing to `pool` and, through `wal_writer`, to ClickHouse, with the
-    /// process's Valkey.
+    /// server's cache.
     pub fn new(pool: &'a PgPool, wal_writer: &'a WalBatchWriter) -> Self {
         Self {
             pool,
             wal_writer,
-            valkey: heartbeat::valkey(),
+            cache: server_cache(),
         }
     }
 
@@ -696,13 +670,10 @@ impl<'a> EventRecorder<'a> {
         cloud_id: &str,
         events: Vec<RecordedEvent>,
     ) -> Vec<RecordedEvent> {
-        let Some(valkey) = self.valkey.as_deref() else {
-            return events;
-        };
         let key = cache_key(VERSIONED_NAMESPACE, cloud_id);
         let holds_versioned = events.iter().any(is_versioned_notification);
         if holds_versioned {
-            if let Err(error) = valkey.set(&key, "1".to_string(), NOTIFIED_MEMORY).await {
+            if let Err(error) = self.cache.set(&key, "1".to_string(), NOTIFIED_MEMORY).await {
                 tracing::warn!("Nova's older notifications could not be checked for repeats on cloud {cloud_id}: {error}");
                 return events;
             }
@@ -711,7 +682,7 @@ impl<'a> EventRecorder<'a> {
             return events;
         }
         if !holds_versioned {
-            match valkey.get(&key).await {
+            match self.cache.get(&key).await {
                 Ok(Some(_)) => {}
                 Ok(None) => return events,
                 Err(error) => {
@@ -733,12 +704,10 @@ impl<'a> EventRecorder<'a> {
         cloud_id: &str,
         events: Vec<RecordedEvent>,
     ) -> Vec<RecordedEvent> {
-        let Some(valkey) = self.valkey.as_deref() else {
-            return events;
-        };
         let notified_key = cache_key(NOTIFIED_NAMESPACE, cloud_id);
         if events.iter().any(is_nova_instance_notification) {
-            if let Err(error) = valkey
+            if let Err(error) = self
+                .cache
                 .set(&notified_key, "1".to_string(), NOTIFIED_MEMORY)
                 .await
             {
@@ -749,7 +718,7 @@ impl<'a> EventRecorder<'a> {
         if !events.iter().any(is_probe_action) {
             return events;
         }
-        let is_notified = match valkey.get(&notified_key).await {
+        let is_notified = match self.cache.get(&notified_key).await {
             Ok(value) => value.is_some(),
             Err(error) => {
                 tracing::warn!("OpenStack probe actions could not be checked for repeats on cloud {cloud_id}: {error}");
@@ -772,7 +741,8 @@ impl<'a> EventRecorder<'a> {
                     hash_of(std::slice::from_ref(&recorded.event.message_id))
                 ),
             );
-            match valkey
+            match self
+                .cache
                 .set_if_absent(&key, "1".to_string(), PROBE_ACTION_MEMORY)
                 .await
             {
@@ -831,19 +801,17 @@ impl<'a> EventRecorder<'a> {
         if events.is_empty() {
             return Ok(());
         }
-        let valkey = self.valkey.as_deref();
         // A batch sent again holds the same notifications, and a feed has no token that
         // would drop its second line.
-        if let Some(valkey) = valkey {
-            let keys: Vec<String> = events.iter().map(read_event_key).collect();
-            let key = cache_key(FEED_NAMESPACE, &format!("{cloud_id}:{}", hash_of(&keys)));
-            let is_first_time = valkey
-                .set_if_absent(&key, "1".to_string(), FEED_RETRY_MEMORY)
-                .await
-                .map_err(|error| error.to_string())?;
-            if !is_first_time {
-                return Ok(());
-            }
+        let keys: Vec<String> = events.iter().map(read_event_key).collect();
+        let key = cache_key(FEED_NAMESPACE, &format!("{cloud_id}:{}", hash_of(&keys)));
+        let is_first_time = self
+            .cache
+            .set_if_absent(&key, "1".to_string(), FEED_RETRY_MEMORY)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !is_first_time {
+            return Ok(());
         }
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
@@ -852,12 +820,13 @@ impl<'a> EventRecorder<'a> {
         let (chosen, left_out) = choose_feed_events(events, FEED_LINES_PER_BATCH);
         let hour_key = cache_key(FEED_NAMESPACE, &format!("hour:{cloud_id}"));
         for recorded in chosen {
-            if let Some(valkey) = valkey {
-                let allowed =
-                    increment_if_below(valkey, &hour_key, FEED_LINES_PER_HOUR, FEED_HOUR).await?;
-                if allowed.is_none() {
-                    return Ok(());
-                }
+            let allowed = self
+                .cache
+                .increment_if_below(&hour_key, FEED_LINES_PER_HOUR, FEED_HOUR)
+                .await
+                .map_err(|error| error.to_string())?;
+            if allowed.is_none() {
+                return Ok(());
             }
             create_feed_item(
                 &service,
@@ -909,25 +878,22 @@ impl<'a> EventRecorder<'a> {
         if unmatched.is_empty() {
             return Ok(());
         }
-        let Some(valkey) = self.valkey.as_deref() else {
-            return Ok(());
-        };
         // Parts the scrape has not told the inventory about yet, kept from one writer to the
         // next by last-one-wins: losing one costs a date a scrape's length late.
         let key = cache_key(PENDING_NAMESPACE, cloud_id);
-        let mut known = read_pending(valkey, &key).await?;
+        let mut known = read_pending(self.cache.as_ref(), &key).await?;
         known.extend(unmatched.iter().map(StateChange::to_json));
         let start = known.len().saturating_sub(MAX_PENDING_STATE_CHANGES);
         let kept: Vec<Value> = known.split_off(start);
-        valkey
+        self.cache
             .set(&key, json!({ "changes": kept }).to_string(), PENDING_TTL)
             .await
             .map_err(|error| error.to_string())
     }
 }
 
-async fn read_pending(valkey: &ValkeyCacheBackend, key: &str) -> Result<Vec<Value>, String> {
-    let stored = valkey.get(key).await.map_err(|error| error.to_string())?;
+async fn read_pending(cache: &dyn ServerCache, key: &str) -> Result<Vec<Value>, String> {
+    let stored = cache.get(key).await.map_err(|error| error.to_string())?;
     Ok(stored
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|pending| pending.get("changes").and_then(Value::as_array).cloned())
@@ -943,12 +909,10 @@ pub async fn apply_pending_state_changes(
     cloud_id: &str,
     now: DateTime<Utc>,
 ) {
-    let Some(valkey) = heartbeat::valkey() else {
-        return;
-    };
+    let cache = server_cache();
     let key = cache_key(PENDING_NAMESPACE, cloud_id);
     let applied: Result<(), String> = async {
-        let stored = read_pending(&valkey, &key).await?;
+        let stored = read_pending(cache.as_ref(), &key).await?;
         if stored.is_empty() {
             return Ok(());
         }
@@ -957,7 +921,7 @@ pub async fn apply_pending_state_changes(
             .await
             .map_err(|error| error.to_string())?;
         if unmatched.is_empty() {
-            return valkey.delete(&key).await.map_err(|error| error.to_string());
+            return cache.delete(&key).await.map_err(|error| error.to_string());
         }
         let left: Vec<Value> = unmatched
             .iter()
@@ -966,7 +930,7 @@ pub async fn apply_pending_state_changes(
             })
             .map(StateChange::to_json)
             .collect();
-        valkey
+        cache
             .set(&key, json!({ "changes": left }).to_string(), PENDING_TTL)
             .await
             .map_err(|error| error.to_string())
