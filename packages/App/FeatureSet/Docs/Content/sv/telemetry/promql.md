@@ -145,6 +145,8 @@ Varje fråga är begränsad, så att en instrumentpanel med många paneler inte 
 | Punkter i en serie i en intervallfråga | 11 000 |
 | Sampel som en fråga får läsa och hålla | 5 000 000 |
 | Datapunkter som en selektor får läsa | 1 000 000 |
+| Mätvärden, etiketter eller värden som en lista kan innehålla | 10 000 |
+| Datapunkter som en lista över etiketter eller värden görs av, de nyaste först | 10 000 000 eller 2 GB |
 | Tid som en läsning får ta | 30 sekunder |
 | Tid som utvärderingen får ta | 30 sekunder |
 | Hur långt bakåt en selektor letar efter en series senaste sampel | 5 minuter |

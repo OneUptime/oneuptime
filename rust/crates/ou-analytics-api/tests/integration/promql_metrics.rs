@@ -776,6 +776,9 @@ async fn labels_and_their_values_are_those_of_the_series_asked_about() -> TestRe
     let sent = project.at.timestamp();
     let (before, after) = ((sent - 600).to_string(), (sent + 60).to_string());
     let (before, after) = (before.as_str(), after.as_str());
+    // The names of labels are read of whole hours.
+    let hours_before = (sent - 7200).to_string();
+    let hours_before = hours_before.as_str();
     let names = "label/__name__/values";
     let histogram = "http_server_request_duration_seconds_bucket";
 
@@ -795,7 +798,7 @@ async fn labels_and_their_values_are_those_of_the_series_asked_about() -> TestRe
         // Before any of them was sent: the labels every metric can have.
         (
             "labels",
-            vec![("start", before), ("end", before)],
+            vec![("start", hours_before), ("end", hours_before)],
             json!(["__name__", "instance", "job", "le", "quantile"]),
         ),
         (
@@ -825,7 +828,11 @@ async fn labels_and_their_values_are_those_of_the_series_asked_about() -> TestRe
         ("labels", vec![("match[]", "no_such_metric")], json!([])),
         (
             "labels",
-            vec![("match[]", histogram), ("start", before), ("end", before)],
+            vec![
+                ("match[]", histogram),
+                ("start", hours_before),
+                ("end", hours_before),
+            ],
             json!([]),
         ),
         // A histogram's bounds and a summary's quantiles are values of labels too, though no

@@ -1,17 +1,11 @@
 //! Loki HTTP API v1 Axum handlers (`LokiAPI.ts`, `LokiHttpApi.ts`):
 //! - `/loki/loki/api/v1/query` (instant log queries AND instant metric queries)
 //! - `/loki/loki/api/v1/query_range` (range log queries AND range metric queries)
-//! - `/loki/loki/api/v1/labels` & `/label` (sanitized OTel labels + `since` + `query`)
-//! - `/loki/loki/api/v1/label/{labelName}/values` (sanitized OTel + `DETECTED_LEVEL_SQL`)
-//! - `/loki/loki/api/v1/series` (`MultiParams` repeated `match[]` + sanitized sets)
 //! - `/loki/loki/api/v1/status/buildinfo`
 
 use super::super::*;
 use super::eval::eval_logql_metric;
-use super::labels::{
-    append_logql_matcher_sql, label_name_of_attribute, label_of_key_sql, logql_labels_of,
-    matches_all_labels, row_severity_number, DETECTED_LEVEL_SQL, LOGQL_DETECTED_LEVEL_LABEL,
-};
+use super::labels::{logql_labels_of, matches_all_labels, row_severity_number};
 use super::parser::{parse_logql_ast, LogQLAst, RichLogSelector};
 use super::pipeline::run_rich_pipeline;
 use super::source::{LogRange, LogSource, LOG_COLUMNS};
@@ -31,7 +25,7 @@ pub(in crate::promql_loki) fn loki_text_error(status: StatusCode, msg: &str) -> 
         .into_response()
 }
 
-fn loki_eval_error_response(err: PromEvalError) -> Response {
+pub(super) fn loki_eval_error_response(err: PromEvalError) -> Response {
     match err {
         PromEvalError::BadData(m) | PromEvalError::Execution(m) => {
             loki_text_error(StatusCode::BAD_REQUEST, &m)
@@ -42,7 +36,7 @@ fn loki_eval_error_response(err: PromEvalError) -> Response {
     }
 }
 
-async fn authorize_loki_caller(
+pub(super) async fn authorize_loki_caller(
     state: &AnalyticsApiState,
     headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
@@ -102,7 +96,10 @@ fn parse_since_ns(raw: Option<&String>) -> Result<Option<i128>, String> {
     Ok(Some(i128::from(ms) * 1_000_000))
 }
 
-fn parse_loki_bounds(params: &MultiParams, now_ns: i128) -> Result<(i128, i128), String> {
+pub(super) fn parse_loki_bounds(
+    params: &MultiParams,
+    now_ns: i128,
+) -> Result<(i128, i128), String> {
     let end_ns = parse_loki_time_ns(params.get("end"), now_ns)?;
     let default_start = match parse_since_ns(params.get("since"))? {
         Some(since_ns) => end_ns.saturating_sub(since_ns).max(0),
@@ -395,241 +392,6 @@ pub(in crate::promql_loki) async fn loki_query_range(
             set_cached_answer(&state.cache, &slot, &envelope).await;
             (StatusCode::OK, Json(envelope)).into_response()
         }
-    }
-}
-
-/// The logs a list is made of: those of the selector in `query`, or all without one.
-fn parse_optional_log_selector(raw: Option<&String>) -> Result<RichLogSelector, String> {
-    let Some(text) = raw.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-        return Ok(RichLogSelector::default());
-    };
-    match parse_logql_ast(text)? {
-        LogQLAst::Logs(selector) => Ok(selector),
-        LogQLAst::Metric(_) => Err("selector must be a valid LogQL stream selector".to_string()),
-    }
-}
-
-pub(in crate::promql_loki) async fn loki_labels(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    RawQuery(raw_query): RawQuery,
-    body: Bytes,
-) -> Response {
-    let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &body);
-    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
-    let (start_ns, end_ns) = match parse_loki_bounds(&params, now_ns) {
-        Ok(b) => b,
-        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
-    };
-    let selector = match parse_optional_log_selector(params.get("query")) {
-        Ok(s) => s,
-        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
-    };
-    let source = LogSource {
-        state: &state,
-        project_id: &project_id,
-        service_filter: &filter,
-    };
-
-    let mut stmt = Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM ");
-    source.append_logs(&mut stmt, &selector, LogRange::Lines(start_ns, end_ns));
-    stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
-
-    match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await
-    {
-        Ok(rows) => {
-            let mut names: BTreeSet<String> = BTreeSet::new();
-            names.insert(LOGQL_DETECTED_LEVEL_LABEL.to_string());
-            for r in rows {
-                if let Some(s) = r.get("label").and_then(Value::as_str) {
-                    let sanitized = label_name_of_attribute(s);
-                    if !sanitized.is_empty() {
-                        names.insert(sanitized);
-                    }
-                }
-            }
-            (
-                StatusCode::OK,
-                Json(json!({ "status": "success", "data": names.into_iter().collect::<Vec<_>>() })),
-            )
-                .into_response()
-        }
-        Err(e) => loki_eval_error_response(e.into()),
-    }
-}
-
-pub(in crate::promql_loki) async fn loki_label_values(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    Path(label_name): Path<String>,
-    RawQuery(raw_query): RawQuery,
-) -> Response {
-    let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &Bytes::new());
-    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
-    let (start_ns, end_ns) = match parse_loki_bounds(&params, now_ns) {
-        Ok(b) => b,
-        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
-    };
-    let selector = match parse_optional_log_selector(params.get("query")) {
-        Ok(s) => s,
-        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
-    };
-    let source = LogSource {
-        state: &state,
-        project_id: &project_id,
-        service_filter: &filter,
-    };
-
-    let sanitized_label = label_name_of_attribute(&label_name);
-    let mut stmt = Statement::new();
-    if sanitized_label == LOGQL_DETECTED_LEVEL_LABEL {
-        stmt.push_sql(&format!(
-            "SELECT DISTINCT {DETECTED_LEVEL_SQL} AS val FROM "
-        ));
-    } else {
-        let key_sql = label_of_key_sql("k");
-        stmt.push_sql(&format!(
-            "SELECT DISTINCT arrayJoin(arrayFilter((v, k) -> {key_sql} = "
-        ));
-        stmt.push_text_param(&sanitized_label, ParamOptions::plain());
-        stmt.push_sql(", mapValues(attributes), mapKeys(attributes))) AS val FROM ");
-    }
-    source.append_logs(&mut stmt, &selector, LogRange::Lines(start_ns, end_ns));
-    stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
-
-    match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await
-    {
-        Ok(rows) => {
-            let mut vals: BTreeSet<String> = BTreeSet::new();
-            for r in rows {
-                if let Some(v) = r
-                    .get("val")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    vals.insert(v.to_string());
-                }
-            }
-            (
-                StatusCode::OK,
-                Json(json!({ "status": "success", "data": vals.into_iter().collect::<Vec<_>>() })),
-            )
-                .into_response()
-        }
-        Err(e) => loki_eval_error_response(e.into()),
-    }
-}
-
-pub(in crate::promql_loki) async fn loki_series(
-    State(state): State<Arc<AnalyticsApiState>>,
-    headers: RequestCaller,
-    RawQuery(raw_query): RawQuery,
-    body: Bytes,
-) -> Response {
-    let params = MultiParams::from_raw_query_and_body(raw_query.as_deref(), &body);
-    let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let now_ns = i128::from(Utc::now().timestamp_millis()) * 1_000_000;
-    let (start_ns, end_ns) = match parse_loki_bounds(&params, now_ns) {
-        Ok(b) => b,
-        Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
-    };
-    let source = LogSource {
-        state: &state,
-        project_id: &project_id,
-        service_filter: &filter,
-    };
-
-    // Deduplicate all repeated `match[]` selectors across query string and body.
-    let mut unique_matches: Vec<String> = Vec::new();
-    for raw in params.match_raw() {
-        if !unique_matches.contains(raw) {
-            unique_matches.push(raw.clone());
-        }
-    }
-    let mut selectors: Vec<RichLogSelector> = Vec::with_capacity(unique_matches.len());
-    for raw in &unique_matches {
-        match parse_logql_ast(raw) {
-            Ok(LogQLAst::Logs(sel)) => selectors.push(sel),
-            _ => {
-                return loki_text_error(
-                    StatusCode::BAD_REQUEST,
-                    "match[] must be a valid LogQL stream selector",
-                );
-            }
-        }
-    }
-
-    let mut stmt =
-        Statement::from_sql("SELECT DISTINCT severityText, severityNumber, attributes FROM ");
-    let every_log = RichLogSelector::default();
-    source.append_logs(&mut stmt, &every_log, LogRange::Lines(start_ns, end_ns));
-
-    if !selectors.is_empty() {
-        stmt.push_sql(" AND (");
-        for (idx, sel) in selectors.iter().enumerate() {
-            if idx > 0 {
-                stmt.push_sql(" OR ");
-            }
-            stmt.push_sql("(1 = 1");
-            for m in &sel.matchers {
-                append_logql_matcher_sql(&mut stmt, m);
-            }
-            stmt.push_sql(")");
-        }
-        stmt.push_sql(")");
-    }
-    stmt.push_sql(" LIMIT 1000");
-
-    match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-        .await
-    {
-        Ok(rows) => {
-            let mut seen = BTreeSet::new();
-            let mut sets = Vec::new();
-            for row in rows {
-                let map = logql_labels_of(
-                    row.get("attributes").and_then(Value::as_object),
-                    row_severity_number(&row),
-                    row.get("severityText").and_then(Value::as_str),
-                );
-                if !selectors.is_empty()
-                    && !selectors
-                        .iter()
-                        .any(|sel| matches_all_labels(&map, &sel.matchers))
-                {
-                    continue;
-                }
-                let sig = labels_signature(&map);
-                if seen.insert(sig) {
-                    sets.push(map);
-                }
-            }
-            (
-                StatusCode::OK,
-                Json(json!({ "status": "success", "data": sets })),
-            )
-                .into_response()
-        }
-        Err(e) => loki_eval_error_response(e.into()),
     }
 }
 

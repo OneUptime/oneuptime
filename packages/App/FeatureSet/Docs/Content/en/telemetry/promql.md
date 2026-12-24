@@ -145,6 +145,8 @@ Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
 | Points in one series of a range query | 11,000 |
 | Samples one query may read and hold | 5,000,000 |
 | Metric points one selector may read | 1,000,000 |
+| Metrics, labels or values one list holds | 10,000 |
+| Metric points a list of labels or values is made from, the newest first | 10,000,000, or 2 GB |
 | Time a read may take | 30 seconds |
 | Time evaluating may take | 30 seconds |
 | How far back a selector looks for a series' latest sample | 5 minutes |

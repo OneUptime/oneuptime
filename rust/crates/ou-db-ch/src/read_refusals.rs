@@ -7,6 +7,7 @@
 //! change. ClickHouse's own words, which name its tables and its version, go
 //! to the log.
 
+use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use crate::client::{clickhouse_error_code_and_type, ClickHouseError};
@@ -102,6 +103,22 @@ impl ReadBounds {
             rows: bound("max_rows_to_read"),
             bytes: bound("max_bytes_to_read"),
         }
+    }
+
+    /// Whether a read under these limits stopped at one of them with rows
+    /// left to read (`read_overflow_mode = 'break'`), as the `headers` of its
+    /// answer tell. They do where its rows are sorted or grouped: such an
+    /// answer begins when all has been read.
+    pub(crate) fn stopped(self, headers: &HeaderMap) -> bool {
+        let summary: Option<Value> = headers
+            .get("x-clickhouse-summary")
+            .and_then(|summary| serde_json::from_slice(summary.as_bytes()).ok());
+        let count =
+            |name: &str| -> Option<u64> { summary.as_ref()?.get(name)?.as_str()?.parse().ok() };
+        let read = count("read_rows");
+        let is_over = |limit: Option<u64>, read: Option<u64>| limit.is_some() && read > limit;
+        read < count("total_rows_to_read")
+            && (is_over(self.rows, read) || is_over(self.bytes, count("read_bytes")))
     }
 
     /// `error`, with which a statement under these limits failed, as it is
@@ -259,10 +276,38 @@ fn counted(count: u64, thing: &str) -> String {
 mod tests {
     use super::*;
     use crate::settings::QuerySettings;
+    use reqwest::header::{HeaderName, HeaderValue};
 
     /// What a read of `sql` that ClickHouse answered `body` is told.
     fn told(sql: &str, ceilings: &[(&'static str, u64)], body: &str) -> ClickHouseError {
         ReadBounds::of(sql, ceilings).told(ClickHouseError::Http(body.to_string()))
+    }
+
+    #[test]
+    fn a_read_that_stopped_at_its_budget_is_told_from_one_that_read_all() -> Result<(), String> {
+        let sql = format!("SELECT 1{}", QuerySettings::suggestion().to_sql_clause());
+        let budget = ReadBounds::of(&sql, &[]);
+        for (rows, bytes, of_rows, has_stopped) in [
+            (900_000, 1, 900_000, false),
+            // It took granules a skip index told it to pass over for granules to read.
+            (900_000, 1, 2_000_000, false),
+            (1_003_520, 1, 2_000_000, true),
+            // Its last block took it over the limit.
+            (1_003_520, 1, 1_003_520, false),
+            (500_000, 3_u64 << 30, 2_000_000, true),
+        ] {
+            let summary = format!(
+                r#"{{"read_rows":"{rows}","read_bytes":"{bytes}","total_rows_to_read":"{of_rows}"}}"#
+            );
+            let value = HeaderValue::from_str(&summary).map_err(|error| error.to_string())?;
+            let name = HeaderName::from_static("x-clickhouse-summary");
+            let headers = HeaderMap::from_iter([(name, value)]);
+            assert_eq!(budget.stopped(&headers), has_stopped, "{summary}");
+            // Without a limit there is none to stop at.
+            assert!(!ReadBounds::default().stopped(&headers), "{summary}");
+        }
+        assert!(!budget.stopped(&HeaderMap::new()));
+        Ok(())
     }
 
     #[test]

@@ -319,11 +319,17 @@ impl QuerySettings {
         }
     }
 
-    /// Suggestion lookup preset (`max_execution_time = 10`, `throw`, Suggestion tier).
+    /// Preset of a lookup for a list to choose from (`max_execution_time = 10`, `throw`), which
+    /// the limits of the Suggestion tier are a budget to: ClickHouse stops there and answers what
+    /// it found (`read_overflow_mode = 'break'`). Under `throw` it refuses a read that could
+    /// reach more rows before the first one. How long the list is, its statement says.
     pub fn suggestion() -> Self {
         Self {
             max_execution_time_secs: Some(SUGGESTION_MAX_EXECUTION_TIME_SECS),
             timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+            read_overflow_mode: Some(TimeoutOverflowMode::Break),
+            max_result_rows: Some(0),
+            bound_scan_memory: true,
             tier: Some(QueryGuardrailTier::Suggestion),
             ..Self::default()
         }

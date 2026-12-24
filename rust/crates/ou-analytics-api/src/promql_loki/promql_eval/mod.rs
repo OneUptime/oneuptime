@@ -53,6 +53,16 @@ impl From<ClickHouseError> for PromEvalError {
     }
 }
 
+impl From<AnalyticsApiError> for PromEvalError {
+    fn from(error: AnalyticsApiError) -> Self {
+        match error {
+            AnalyticsApiError::Timeout(message) => Self::Timeout(message),
+            AnalyticsApiError::Internal(detail) => Self::Internal(detail),
+            refusal => Self::Storage(refusal),
+        }
+    }
+}
+
 /// The most samples a query may read or answer.
 pub(in crate::promql_loki) const MAX_SAMPLES: usize = 5_000_000;
 

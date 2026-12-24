@@ -9,7 +9,8 @@ use ou_db_ch::{
     DEFAULT_EXPORT_MAX_BYTES_TO_READ, DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ,
     DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT,
     DEFAULT_MAX_MEMORY_USAGE_BYTES, DEFAULT_SUGGESTION_MAX_BYTES_TO_READ,
-    INTERACTIVE_MAX_EXECUTION_TIME_SECS, SUGGESTION_MAX_EXECUTION_TIME_SECS,
+    DEFAULT_SUGGESTION_MAX_ROWS_TO_READ, INTERACTIVE_MAX_EXECUTION_TIME_SECS,
+    SUGGESTION_MAX_EXECUTION_TIME_SECS,
 };
 use serde_json::json;
 
@@ -71,6 +72,14 @@ fn settings_tiers_presets_and_sql_formatting() {
     assert!(suggestion.contains(&format!(
         "max_bytes_to_read = {DEFAULT_SUGGESTION_MAX_BYTES_TO_READ}"
     )));
+    // It stops there and answers what it found. How much that may be, the statement says.
+    assert!(suggestion.contains(&format!(
+        "max_rows_to_read = {DEFAULT_SUGGESTION_MAX_ROWS_TO_READ}"
+    )));
+    assert!(suggestion.contains("read_overflow_mode = 'break'"));
+    assert!(suggestion.contains("timeout_overflow_mode = 'throw'"));
+    assert!(suggestion.contains("max_threads = 4"));
+    assert!(!suggestion.contains("max_result_rows"));
 
     let export = QuerySettings::export().to_sql_clause();
     assert!(export.contains(&format!(

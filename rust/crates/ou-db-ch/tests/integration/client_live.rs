@@ -355,6 +355,32 @@ async fn a_read_over_a_limit_says_what_to_change() -> TestResult {
     Ok(())
 }
 
+/// A lookup for a list to choose from reads up to its limit and answers what it found, where any
+/// other read is refused before its first row.
+#[tokio::test]
+async fn a_read_within_a_budget_answers_what_it_found_and_whether_that_is_all() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    for (rows, is_complete) in [(900_000, true), (3_000_000, false)] {
+        let statement = Statement::from_sql(format!(
+            "SELECT number % 3 AS n, toUInt32(count()) AS counted FROM numbers({rows}) \
+             GROUP BY n ORDER BY n"
+        ));
+        let found = client
+            .query_statement_within_budget(&statement, &QuerySettings::suggestion())
+            .await?;
+        assert_eq!(found.is_complete, is_complete, "{rows}");
+        let numbers: Vec<_> = found.rows.iter().map(|row| row["n"].clone()).collect();
+        assert_eq!(numbers, [0, 1, 2], "{rows}");
+        let counted: u64 = found
+            .rows
+            .iter()
+            .filter_map(|row| row["counted"].as_u64())
+            .sum();
+        assert_eq!(counted == rows, is_complete, "{counted} of {rows}");
+    }
+    Ok(())
+}
+
 /// A ClickHouse that refuses the connection, and one that hangs up without an answer, is away:
 /// the read may be tried again.
 #[tokio::test]
