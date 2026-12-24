@@ -634,8 +634,13 @@ impl BackupRunner<'_> {
             restore.save_state().await;
         }
         if restore.state.clickhouse_restored {
-            self.reconcile_clickhouse().await?;
-            notes.push("ClickHouse's tables and views are up to date.".to_string());
+            let undone = self.reconcile_clickhouse().await?;
+            notes.push(match undone {
+                None => "ClickHouse's tables and views are up to date.".to_string(),
+                Some(undone) => format!(
+                    "ClickHouse's tables and views are up to date, except for this: {undone}."
+                ),
+            });
         }
         // The backups at the destination, as the restored data should know them.
         if let Err(err) = sync_catalog(self.store.pool(), destination).await {
@@ -659,8 +664,8 @@ impl BackupRunner<'_> {
     }
 
     /// Brings the telemetry database's tables and views up to this release: those a restored
-    /// backup left out, or is too old to have.
-    async fn reconcile_clickhouse(&self) -> Result<(), String> {
+    /// backup left out, or is too old to have. Answers what ClickHouse refused of it.
+    async fn reconcile_clickhouse(&self) -> Result<Option<String>, String> {
         let clickhouse = DatastoreConfig::from_env(self.env).clickhouse;
         let target =
             ClusterTarget::new(&clickhouse.database, &clickhouse.cluster, None).map_err(said)?;
@@ -670,7 +675,7 @@ impl BackupRunner<'_> {
             &target,
         )
         .await
-        .map(|_| ())
+        .map(|report| report.undone())
         .map_err(said)
     }
 

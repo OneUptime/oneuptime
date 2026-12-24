@@ -97,7 +97,13 @@ pub async fn with_baseline(
         Some(db) => {
             let client = client_for(&db)?;
             let target = ClusterTarget::new(db.database(), TEST_CLUSTER, None)?;
-            apply_clickhouse_baseline(&client, ClickHouseBaseline::embedded()?, &target).await?;
+            let report =
+                apply_clickhouse_baseline(&client, ClickHouseBaseline::embedded()?, &target)
+                    .await?;
+            // A test that finds a view missing later would not say why.
+            if let Some(undone) = report.undone() {
+                return Err(ClickHouseError::Schema(undone).into());
+            }
             Ok(Some((db, client)))
         }
         None => Ok(None),

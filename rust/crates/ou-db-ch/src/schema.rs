@@ -14,9 +14,16 @@
 //! creates everything `ON CLUSTER`, as this does; a ClickHouse without the
 //! cluster is refused, as the Node release refuses it.
 //!
-//! A table that exists is left as it is, and then has to have every column
-//! the baseline gives it: one that lacks some was last migrated by an older
-//! release, which the Node release's migrate job brings up to date.
+//! A table that exists gets what it lacks of the baseline, but no column of
+//! it changes its type, and a view that differs is made anew.
+
+mod apply;
+mod compare;
+mod issues;
+
+pub use apply::apply_clickhouse_baseline;
+pub use compare::normalize_type;
+pub use issues::{SchemaIssue, SchemaIssueKind};
 
 use crate::client::{ClickHouseClient, ClickHouseError};
 use serde::{Deserialize, Serialize};
@@ -114,15 +121,14 @@ impl BaselineObject {
         self.statement.contains(DISTRIBUTED_ENGINE)
     }
 
+    /// Whether this is a materialized view.
+    fn is_view(&self) -> bool {
+        self.kind == ObjectKind::MaterializedView
+    }
+
     /// Whether this object is a local storage table (`Table` and not `Distributed`).
     pub fn is_storage_table(&self) -> bool {
         self.kind == ObjectKind::Table && !self.is_distributed()
-    }
-
-    /// Whether this materialized view writes into an explicit target table (`TO <db>.<table>`)
-    /// rather than owning an implicit `.inner` storage table.
-    pub fn uses_explicit_to_table(&self) -> bool {
-        self.kind == ObjectKind::MaterializedView && self.statement.contains(" TO __OU_DATABASE__.")
     }
 
     /// Its statement as the baseline holds it, placeholders and all.
@@ -179,24 +185,26 @@ impl BaselineColumnDef {
 
     /// Extracts the inner codec specification from `CODEC(...)`, if present.
     pub fn codec(&self) -> Option<&str> {
-        let pos = self.definition.find("CODEC(")?;
-        let after = &self.definition[pos + "CODEC(".len()..];
-        let mut depth = 1usize;
-        for (idx, ch) in after.char_indices() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let inner = after[..idx].trim();
-                        return (!inner.is_empty()).then_some(inner);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
+        let (_, after) = self.definition.split_once("CODEC(")?;
+        let inner = after[..closing_bracket(after)?].trim();
+        (!inner.is_empty()).then_some(inner)
     }
+}
+
+/// Where the bracket ends that was opened right before `text`.
+fn closing_bracket(text: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// Whether `name` is a table OneUptime writes rows to by that name: one of the
@@ -314,6 +322,15 @@ impl ClickHouseBaseline {
     /// Its tables and materialized views, in the order they are created.
     pub fn objects(&self) -> &[BaselineObject] {
         &self.objects
+    }
+
+    /// Its tables, the storage tables before the Distributed tables over them.
+    fn tables(&self) -> impl Iterator<Item = &BaselineObject> {
+        self.objects.iter().filter(|object| !object.is_view())
+    }
+
+    fn views(&self) -> impl Iterator<Item = &BaselineObject> {
+        self.objects.iter().filter(|object| object.is_view())
     }
 
     /// Finds an object in the baseline by exact table or view name.
@@ -567,7 +584,7 @@ fn with_sharding_key(statement: &str, key: &str) -> String {
 }
 
 /// What `apply_clickhouse_baseline` did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClickHouseSchemaReport {
     /// The database was created.
@@ -579,6 +596,9 @@ pub struct ClickHouseSchemaReport {
     /// Missing columns added to existing tables (`table -> columns`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub added_columns: BTreeMap<String, Vec<String>>,
+    /// Views that differed from the release's, dropped and created anew.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views_made_anew: Vec<String>,
     /// Missing skip indexes added to existing storage tables (`table -> index names`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub added_indexes: BTreeMap<String, Vec<String>>,
@@ -588,6 +608,12 @@ pub struct ClickHouseSchemaReport {
     /// Versioned ClickHouse schema migrations applied during this run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applied_migrations: Vec<String>,
+    /// What could not be done, of the kinds the Migrations page lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<SchemaIssue>,
+    /// What else could not be done, such as adding an index, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_refusals: Vec<String>,
 }
 
 /// What `apply_clickhouse_baseline` would do, found without changing anything.
@@ -658,8 +684,7 @@ pub async fn apply_clickhouse_migrations(
          ORDER BY name",
         target.database, SCHEMA_MIGRATIONS_TABLE, target.cluster
     );
-    client
-        .execute_on_server(&create_table_sql)
+    execute_on_cluster(client, &create_table_sql, &[])
         .await
         .map_err(|err| {
             ClickHouseError::Schema(format!("creating {SCHEMA_MIGRATIONS_TABLE} failed: {err}"))
@@ -674,12 +699,14 @@ pub async fn apply_clickhouse_migrations(
         }
         for sql in migration.statements {
             let rendered = target.render_sql(sql);
-            client.execute_on_server(&rendered).await.map_err(|err| {
-                ClickHouseError::Schema(format!(
-                    "ClickHouse migration {} failed: {err}",
-                    migration.name
-                ))
-            })?;
+            execute_on_cluster(client, &rendered, &[])
+                .await
+                .map_err(|err| {
+                    ClickHouseError::Schema(format!(
+                        "ClickHouse migration {} failed: {err}",
+                        migration.name
+                    ))
+                })?;
         }
         let escaped = migration.name.replace('\'', "''");
         let insert_sql = format!(
@@ -695,6 +722,22 @@ pub async fn apply_clickhouse_migrations(
         newly_applied.push(migration.name.to_string());
     }
     Ok(newly_applied)
+}
+
+/// Runs a statement on every host of the cluster, and whether each did it in time. One that did not,
+/// as it is away or busy, does it by itself later: ClickHouse keeps the statement for it.
+async fn execute_on_cluster(
+    client: &ClickHouseClient,
+    sql: &str,
+    settings: &[(&str, &str)],
+) -> Result<bool, ClickHouseError> {
+    match client.execute_on_server_with_settings(sql, settings).await {
+        Ok(_) => Ok(true),
+        Err(ClickHouseError::Timeout(said)) if said.contains("distributed_ddl_task_timeout") => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn applied_migration_names(
@@ -898,247 +941,6 @@ pub async fn plan_clickhouse_baseline(
     }
 }
 
-/// Creates the database and every table and materialized view of `baseline`
-/// that is not there yet on every host of the cluster, reconciles any missing
-/// columns, skip indexes, and projections on existing tables via `ALTER TABLE ... ON CLUSTER`,
-/// and runs applicable built-in versioned ClickHouse migrations.
-pub async fn apply_clickhouse_baseline(
-    client: &ClickHouseClient,
-    baseline: &ClickHouseBaseline,
-    target: &ClusterTarget,
-) -> Result<ClickHouseSchemaReport, ClickHouseError> {
-    let plan = plan_clickhouse_baseline(client, baseline, target).await?;
-    if !plan.cluster_found {
-        return Err(ClickHouseError::Schema(format!(
-            "ClickHouse has no cluster named '{}' (CLICKHOUSE_CLUSTER_NAME). OneUptime creates its tables on a cluster: the ClickHouse it ships runs the one-node cluster of Clickhouse/config.d/cluster.xml, and one you run yourself needs a cluster of that name in its remote_servers, with Keeper",
-            target.cluster
-        )));
-    }
-    if !plan.database_exists {
-        client
-            .execute_on_server(&format!(
-                "CREATE DATABASE IF NOT EXISTS {} ON CLUSTER '{}'",
-                target.database, target.cluster
-            ))
-            .await?;
-    }
-
-    // Pre-cluster upgrade bridge (matching Node's AnalyticsTableManagement.reconcileDistributedTable):
-    // if an existing table with the name of a baseline Distributed table is still a legacy
-    // non-Distributed single-node table, rename it to `<Table>_preclustered` so the fresh
-    // `<Table>Local` + `Distributed <Table>` pair can be created cleanly.
-    let mut force_create: BTreeSet<String> = BTreeSet::new();
-    if plan.database_exists {
-        let engines = existing_table_engines(client, target)
-            .await
-            .unwrap_or_default();
-        for object in baseline.objects.iter().filter(|o| o.is_distributed()) {
-            let Some(engine) = engines.get(&object.name) else {
-                continue;
-            };
-            if engine == "Distributed" {
-                continue;
-            }
-            let backup_name = format!("{}_preclustered", object.name);
-            if engines.contains_key(&backup_name) {
-                return Err(ClickHouseError::Schema(format!(
-                    "cannot rename legacy non-Distributed table {}.{} to {}.{}: backup table {} already exists. Inspect and drop or move {} before retrying migration.",
-                    target.database,
-                    object.name,
-                    target.database,
-                    backup_name,
-                    backup_name,
-                    backup_name
-                )));
-            }
-            let rename_sql = format!(
-                "RENAME TABLE {}.{} TO {}.{} ON CLUSTER '{}'",
-                target.database, object.name, target.database, backup_name, target.cluster
-            );
-            client.execute_on_server(&rename_sql).await.map_err(|err| {
-                ClickHouseError::Schema(format!(
-                    "renaming legacy pre-clustered table {} to {} failed: {err}",
-                    object.name, backup_name
-                ))
-            })?;
-            force_create.insert(object.name.clone());
-        }
-    }
-
-    let mut created = Vec::new();
-    for object in baseline
-        .objects
-        .iter()
-        .filter(|object| plan.missing.contains(&object.name) || force_create.contains(&object.name))
-    {
-        client
-            .execute_on_server(&target.render(object))
-            .await
-            .map_err(|err| {
-                ClickHouseError::Schema(format!("creating {} failed: {err}", object.name))
-            })?;
-        created.push(object.name.clone());
-    }
-
-    // Reconcile missing columns on existing tables (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`)
-    // first so every source and target table has all baseline columns before any stale
-    // `TO`-backed materialized view is recreated.
-    let objects_by_name: BTreeMap<&str, &BaselineObject> = baseline
-        .objects
-        .iter()
-        .map(|o| (o.name.as_str(), o))
-        .collect();
-    let mut added_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut unfixable_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut views_to_recreate: Vec<(&BaselineObject, Vec<String>)> = Vec::new();
-    for (table_name, missing_cols) in &plan.missing_columns {
-        if force_create.contains(table_name) {
-            continue;
-        }
-        let Some(object) = objects_by_name.get(table_name.as_str()).copied() else {
-            continue;
-        };
-        if object.kind == ObjectKind::MaterializedView {
-            if object.uses_explicit_to_table() {
-                views_to_recreate.push((object, missing_cols.clone()));
-            } else {
-                unfixable_columns.insert(table_name.clone(), missing_cols.clone());
-            }
-            continue;
-        }
-        if object.kind != ObjectKind::Table {
-            unfixable_columns.insert(table_name.clone(), missing_cols.clone());
-            continue;
-        }
-        let col_defs: BTreeMap<&str, &BaselineColumnDef> = object
-            .column_definitions
-            .iter()
-            .map(|c| (c.name.as_str(), c))
-            .collect();
-        for col_name in missing_cols {
-            let Some(col_def) = col_defs.get(col_name.as_str()).copied() else {
-                unfixable_columns
-                    .entry(table_name.clone())
-                    .or_default()
-                    .push(col_name.clone());
-                continue;
-            };
-            let ddl = target.render_add_column(table_name, col_def);
-            client.execute_on_server(&ddl).await.map_err(|err| {
-                ClickHouseError::Schema(format!(
-                    "adding missing column {table_name}.{col_name} failed: {err}"
-                ))
-            })?;
-            added_columns
-                .entry(table_name.clone())
-                .or_default()
-                .push(col_name.clone());
-        }
-    }
-    for (view_obj, missing_cols) in views_to_recreate {
-        let drop_sql = format!(
-            "DROP VIEW IF EXISTS {}.{} ON CLUSTER '{}' SYNC",
-            target.database, view_obj.name, target.cluster
-        );
-        client.execute_on_server(&drop_sql).await.map_err(|err| {
-            ClickHouseError::Schema(format!(
-                "dropping stale materialized view {} failed: {err}",
-                view_obj.name
-            ))
-        })?;
-        client
-            .execute_on_server(&target.render(view_obj))
-            .await
-            .map_err(|err| {
-                ClickHouseError::Schema(format!(
-                    "recreating materialized view {} failed: {err}",
-                    view_obj.name
-                ))
-            })?;
-        added_columns.insert(view_obj.name.clone(), missing_cols);
-    }
-    if !unfixable_columns.is_empty() {
-        return Err(behind(&unfixable_columns));
-    }
-
-    // Reconcile missing skip indexes on existing storage tables.
-    let mut added_indexes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (table_name, missing_idx) in &plan.missing_indexes {
-        let Some(object) = objects_by_name.get(table_name.as_str()).copied() else {
-            continue;
-        };
-        if !object.is_storage_table() {
-            continue;
-        }
-        let idx_defs: BTreeMap<&str, &BaselineSkipIndex> = object
-            .skip_indexes
-            .iter()
-            .map(|i| (i.name.as_str(), i))
-            .collect();
-        for idx_name in missing_idx {
-            let Some(idx_def) = idx_defs.get(idx_name.as_str()).copied() else {
-                continue;
-            };
-            let ddl = target.render_add_index(table_name, idx_def);
-            client.execute_on_server(&ddl).await.map_err(|err| {
-                ClickHouseError::Schema(format!(
-                    "adding missing skip index {table_name}.{idx_name} failed: {err}"
-                ))
-            })?;
-            added_indexes
-                .entry(table_name.clone())
-                .or_default()
-                .push(idx_name.clone());
-        }
-    }
-
-    // Reconcile missing projections on existing storage tables.
-    let mut added_projections: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (table_name, missing_proj) in &plan.missing_projections {
-        let Some(object) = objects_by_name.get(table_name.as_str()).copied() else {
-            continue;
-        };
-        if !object.is_storage_table() {
-            continue;
-        }
-        let proj_defs: BTreeMap<&str, &BaselineProjection> = object
-            .projections
-            .iter()
-            .map(|p| (p.name.as_str(), p))
-            .collect();
-        for proj_name in missing_proj {
-            let Some(proj_def) = proj_defs.get(proj_name.as_str()).copied() else {
-                continue;
-            };
-            let ddl = target.render_add_projection(table_name, proj_def);
-            client.execute_on_server(&ddl).await.map_err(|err| {
-                ClickHouseError::Schema(format!(
-                    "adding missing projection {table_name}.{proj_name} failed: {err}"
-                ))
-            })?;
-            added_projections
-                .entry(table_name.clone())
-                .or_default()
-                .push(proj_name.clone());
-        }
-    }
-
-    // Apply applicable built-in versioned ClickHouse migrations.
-    let applicable_migrations = applicable_builtin_migrations(baseline);
-    let applied_migrations =
-        apply_clickhouse_migrations(client, target, &applicable_migrations).await?;
-
-    Ok(ClickHouseSchemaReport {
-        database_created: !plan.database_exists,
-        existing: baseline.objects.len() - created.len(),
-        created,
-        added_columns,
-        added_indexes,
-        added_projections,
-        applied_migrations,
-    })
-}
-
 async fn existing_table_engines(
     client: &ClickHouseClient,
     target: &ClusterTarget,
@@ -1160,17 +962,6 @@ async fn existing_table_engines(
         }
     }
     Ok(engines)
-}
-
-fn behind(missing_columns: &BTreeMap<String, Vec<String>>) -> ClickHouseError {
-    let tables = missing_columns
-        .iter()
-        .map(|(table, columns)| format!("{table} ({})", columns.join(", ")))
-        .collect::<Vec<_>>()
-        .join("; ");
-    ClickHouseError::Schema(format!(
-        "ClickHouse was last migrated by an older OneUptime release: these objects lack columns this release reads and cannot be altered in place: {tables}"
-    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1889,9 +1680,20 @@ mod tests {
             added_indexes: BTreeMap::new(),
             added_projections: BTreeMap::new(),
             applied_migrations: Vec::new(),
+            views_made_anew: vec!["A_mv".into()],
+            issues: vec![SchemaIssue {
+                column: Some("time".into()),
+                expected_type: Some("DateTime".into()),
+                actual_type: Some("Date".into()),
+                ..SchemaIssue::new(SchemaIssueKind::ColumnType, "A")
+            }],
+            other_refusals: vec!["adding an index failed".into()],
         };
         let value = serde_json::to_value(&report)?;
         assert_eq!(value["databaseCreated"], true);
+        // As the Migrations page reads it.
+        assert_eq!(value["issues"][0]["kind"], "ColumnType");
+        assert_eq!(value["issues"][0]["expectedType"], "DateTime");
         assert_eq!(
             serde_json::from_value::<ClickHouseSchemaReport>(value)?,
             report
@@ -2321,6 +2123,11 @@ mod tests {
                     "200 OK",
                     "TLocal\tprojectId\nTLocal\tseverity\nT_mv\tprojectId\n".to_string(),
                 )
+            } else if sql.contains("SELECT table, name, type FROM system.columns") {
+                (
+                    "200 OK",
+                    "TLocal\tprojectId\tString\nTLocal\tseverity\tString\n".to_string(),
+                )
             } else {
                 ("200 OK", String::new())
             }
@@ -2328,6 +2135,7 @@ mod tests {
         .await?;
         let mv_report = apply_clickhouse_baseline(&mock_mv.client, &baseline, &target).await?;
         assert_eq!(mv_report.added_columns["T_mv"], ["severity"]);
+        assert_eq!(mv_report.views_made_anew, ["T_mv"]);
         let mv_seen = mock_mv.seen.lock().clone();
         assert!(mv_seen
             .iter()
@@ -2337,8 +2145,8 @@ mod tests {
         }));
         mock_mv.handle.abort();
 
-        // 2b. Missing column on a MaterializedView WITHOUT an explicit `TO` target
-        // (implicit `.inner` storage) still refuses with `behind` to avoid data loss.
+        // 2b. A MaterializedView WITHOUT an explicit `TO` target holds its rows itself: it is
+        // left as it is, and all else goes on.
         let implicit_mv_sql = concat!(
             "-- ou:statement TLocal\n",
             "CREATE TABLE __OU_DATABASE__.TLocal\n",
@@ -2373,11 +2181,17 @@ mod tests {
             }
         })
         .await?;
-        let implicit_err =
-            apply_clickhouse_baseline(&mock_implicit_mv.client, &implicit_baseline, &target).await;
-        assert!(
-            matches!(implicit_err, Err(ClickHouseError::Schema(ref m)) if m.contains("T_implicit_mv"))
-        );
+        let implicit =
+            apply_clickhouse_baseline(&mock_implicit_mv.client, &implicit_baseline, &target)
+                .await?;
+        assert_eq!(implicit.issues.len(), 1);
+        assert_eq!(implicit.issues[0].kind, SchemaIssueKind::ViewLeftAsItIs);
+        assert_eq!(implicit.issues[0].view.as_deref(), Some("T_implicit_mv"));
+        assert!(!mock_implicit_mv
+            .seen
+            .lock()
+            .iter()
+            .any(|q| q.starts_with("DROP")));
         mock_implicit_mv.handle.abort();
 
         // 2c. Legacy non-Distributed table matching a Distributed baseline object
@@ -2493,7 +2307,8 @@ mod tests {
             mock_fail.handle.abort();
         }
 
-        // ALTER TABLE failure on column, index, and projection surfaces Schema error.
+        // What is not an answer of ClickHouse's ends the step at a column, an index and a
+        // projection alike: ClickHouse is away.
         for (fail_ddl, mock_cols, mock_idx, mock_proj) in [
             (
                 "ADD COLUMN",
@@ -2516,7 +2331,7 @@ mod tests {
         ] {
             let mock_alt_fail = spawn_mock_schema_server(move |sql| {
                 if sql.contains(fail_ddl) {
-                    ("500 Internal Server Error", "alter failed".to_string())
+                    ("502 Bad Gateway", "no upstream".to_string())
                 } else if sql.contains("FROM system.clusters") {
                     ("200 OK", "1\t1\n".to_string())
                 } else if sql.contains("FROM system.databases") {
@@ -2888,8 +2703,8 @@ mod tests {
         );
         mock_sys_tables_err.handle.abort();
 
-        // 5. Pre-clustered rename collision: if legacy non-Distributed table AND `<Table>_preclustered`
-        // both exist, apply_clickhouse_baseline returns a clear Schema error instead of silently skipping.
+        // 5. A table from before the cluster AND `<Table>_preclustered` are both there: neither is
+        // touched, it is said, and the rest of the step is done.
         let sample_baseline = ClickHouseBaseline::parse(SAMPLE)?;
         let mock_collision = spawn_mock_schema_server(|sql| {
             if sql.contains("FROM system.clusters") {
@@ -2908,14 +2723,47 @@ mod tests {
             }
         })
         .await?;
-        let collision_err =
-            apply_clickhouse_baseline(&mock_collision.client, &sample_baseline, &target).await;
-        assert!(
-            matches!(collision_err, Err(ClickHouseError::Schema(ref m)) if m.contains("Events_preclustered") && m.contains("already exists")),
-            "expected pre-clustered collision error, got {collision_err:?}"
-        );
+        let collision =
+            apply_clickhouse_baseline(&mock_collision.client, &sample_baseline, &target).await?;
+        assert_eq!(collision.created, ["EventsLocal", "Events_mv"]);
+        assert_eq!(collision.other_refusals.len(), 1);
+        assert!(collision.other_refusals[0].contains("Events_preclustered is there already"));
+        assert!(!mock_collision
+            .seen
+            .lock()
+            .iter()
+            .any(|q| q.starts_with("RENAME")));
         mock_collision.handle.abort();
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_host_that_is_late_is_no_refusal() -> Result<(), Box<dyn std::error::Error>> {
+        let baseline = ClickHouseBaseline::parse(SAMPLE)?;
+        let target = ClusterTarget::new("telemetry", "prod", None)?;
+        let mock = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas(") {
+                (
+                    "500 Internal Server Error",
+                    "Code: 279. DB::Exception: All connection tries failed. (ALL_CONNECTION_TRIES_FAILED)".to_string(),
+                )
+            } else if sql.contains("ON CLUSTER") {
+                (
+                    "408 Request Timeout",
+                    "Code: 159. DB::Exception: Distributed DDL task is not finished on 1 of 2 hosts. They are going to execute the query in background. Was waiting for 180 seconds, which is longer than distributed_ddl_task_timeout. (TIMEOUT_EXCEEDED)".to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+        let report = apply_clickhouse_baseline(&mock.client, &baseline, &target).await?;
+        assert_eq!(report.created, ["EventsLocal", "Events", "Events_mv"]);
+        assert_eq!(report.undone(), None);
+        mock.handle.abort();
         Ok(())
     }
 }
