@@ -208,7 +208,7 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | No se puede localizar a alguien a quien avisa una política: se dio de baja, no tiene ningún método verificado, solo recibe avisos donde sus últimos avisos no se entregaron, o no tiene ninguna regla para la gravedad en un proyecto sin alternativa. | **Abrir preparación** |
 | Los SMS, las llamadas, WhatsApp o Telegram están desactivados en el proyecto. | **Abrir canales de notificación** |
 | Al proyecto no le queda saldo para SMS y llamadas (OneUptime Cloud). | **Abrir facturación** |
-| El servidor aún no puede enviar correos ni SMS, ni hacer llamadas. | **Abrir el Panel de administración**, para los administradores del servidor |
+| El servidor aún no puede enviar correos ni SMS, ni hacer llamadas, o las notificaciones push están desactivadas en él. | **Abrir el Panel de administración**, para los administradores del servidor |
 
 Una alerta que una regla de incidentes de alertas convierte en un incidente que avisa a alguien no es una interrupción: se comprueban las políticas del incidente. Tampoco lo es un incidente o una alerta por los que solo avisa el episodio que abre su regla de agrupación: se comprueban las políticas del episodio.
 

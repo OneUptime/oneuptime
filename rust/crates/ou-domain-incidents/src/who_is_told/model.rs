@@ -148,7 +148,7 @@ impl PersonProblem {
             Self::OptedOut => "opted out of pages of this severity",
             Self::NoRuleNoFallback => "has no on-call rule for this severity, and this project doesn't fall back to verified methods",
             Self::NoVerifiedMethod => "has no verified notification method",
-            Self::ChannelsOff => "is reached only by channels that are off in this project",
+            Self::ChannelsOff => "is reached only by channels that are switched off",
             Self::PagesNotDelivered => "is paged only where their last pages were not delivered",
         }
     }
@@ -168,12 +168,14 @@ pub struct Person {
     /// Of those, the ones the page's first notifications go out by as it starts (#8860): none
     /// when the first of them waits.
     pub channels_at_once: Vec<Channel>,
-    /// No rule of theirs covers the severity: a page goes to what the fallback picks.
+    /// No rule of theirs can page them for the severity: a page goes to what the fallback picks.
     pub is_fallback: bool,
     /// Whether a page reaches them.
     pub is_reachable: bool,
     /// Why it does not.
     pub problem: Option<PersonProblem>,
+    /// The channels their rules for the severity go through, when each of them is off.
+    pub channels_off: Vec<Channel>,
 }
 
 /// What a page of one severity does for one person (`getWhoIsToldPersonReach`).
@@ -185,6 +187,8 @@ pub struct PersonReach {
     pub channels_at_once: Vec<Channel>,
     /// Whether it goes to what the fallback picks of their methods.
     pub is_fallback: bool,
+    /// The channels their rules go through, when each of them is off.
+    pub channels_off: Vec<Channel>,
     /// Whether it reaches them.
     pub is_reachable: bool,
     /// Why it does not.
@@ -214,7 +218,8 @@ pub struct PersonReachInputs<'a> {
     pub has_no_rule: bool,
     /// They opted out of the severity.
     pub is_opted_out: bool,
-    /// What the fallback picks of their methods, in the order it sends them.
+    /// What the fallback picks of their methods, in the order it sends them: read when none of
+    /// their rules can page them ([`rules_page`]).
     pub fallback_channels: &'a [Channel],
     /// The channels by which the fallback picks only methods whose last pages were not
     /// delivered.
@@ -223,8 +228,16 @@ pub struct PersonReachInputs<'a> {
     pub verified_channels: &'a [Channel],
     /// Whether the project falls back to verified methods.
     pub is_fallback_enabled: bool,
-    /// The channels the project switched off.
+    /// The channels that are off: the project's, and push while the server has it off.
     pub channels_off: &'a [Channel],
+}
+
+/// The channels by which the rules that name `methods` page somebody while `channels_off` send
+/// nothing.
+pub fn rules_page(methods: &[RuleMethod], channels_off: &[Channel]) -> Vec<Channel> {
+    let verified = methods.iter().filter(|method| method.is_verified);
+    let is_on = |channel: &Channel| !channels_off.contains(channel);
+    each_once(verified.map(|method| method.channel).filter(is_on))
 }
 
 /// Each channel once, in the order first met (`eachOnce`).
@@ -239,49 +252,51 @@ fn each_once(channels: impl IntoIterator<Item = Channel>) -> Vec<Channel> {
 }
 
 /// How a page of one severity reaches one person, as the real page does
-/// (`getWhoIsToldPersonReach`): by their rules for the kind and severity; with none, unless the
-/// project turned the fallback off or they opted out, by what the fallback picks of their
-/// methods. A channel the project switched off sends nothing, and a method whose last pages were
-/// not delivered reaches nobody.
+/// (`getWhoIsToldPersonReach`): by their rules for the kind and severity; when none of them can
+/// send it, unless the project turned the fallback off or they opted out, by what the fallback
+/// picks of their methods. A channel that is off sends nothing, and a method whose last pages
+/// were not delivered reaches nobody.
 pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
+    let by_rules = rules_page(inputs.rule_methods, inputs.channels_off);
+    let falls_back = by_rules.is_empty();
+    let rules_off = if falls_back {
+        rules_page(inputs.rule_methods, &[])
+    } else {
+        Vec::new()
+    };
     let unreachable =
         |channels: Vec<Channel>, is_fallback: bool, problem: PersonProblem| PersonReach {
+            channels_off: rules_off.clone(),
             channels,
             channels_at_once: Vec::new(),
             is_fallback,
             is_reachable: false,
             problem: Some(problem),
         };
-    if inputs.has_no_rule && inputs.is_opted_out {
+    // A rule of theirs counts for more than an opt-out beside it, also on a channel that is off.
+    if inputs.is_opted_out && falls_back && rules_off.is_empty() {
         return unreachable(Vec::new(), false, PersonProblem::OptedOut);
     }
     if inputs.has_no_rule && !inputs.is_fallback_enabled {
         return unreachable(Vec::new(), false, PersonProblem::NoRuleNoFallback);
     }
-    let candidates: Vec<Channel> = if inputs.has_no_rule {
-        inputs.fallback_channels.to_vec()
+    let verified = if !falls_back {
+        by_rules
+    } else if inputs.is_fallback_enabled {
+        each_once(inputs.fallback_channels.iter().copied())
     } else {
-        inputs
-            .rule_methods
-            .iter()
-            .filter(|method| method.is_verified)
-            .map(|method| method.channel)
-            .collect()
+        Vec::new()
     };
-    let verified = each_once(candidates);
     if verified.is_empty() {
-        // The fallback picks nothing while a method of theirs is verified on a channel the
-        // project switched off: that switch is the break.
-        let switched_off: Vec<Channel> = if inputs.has_no_rule {
-            each_once(inputs.verified_channels.iter().copied())
-                .into_iter()
-                .filter(|channel| inputs.channels_off.contains(channel))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // Nothing sends it while a method of theirs is verified on a channel that is off: that
+        // switch is the break.
+        let theirs =
+            inputs.verified_channels.iter().copied().filter(|channel| {
+                inputs.is_fallback_enabled && inputs.channels_off.contains(channel)
+            });
+        let switched_off = each_once(rules_off.iter().copied().chain(theirs));
         if !switched_off.is_empty() {
-            return unreachable(switched_off, true, PersonProblem::ChannelsOff);
+            return unreachable(switched_off, inputs.has_no_rule, PersonProblem::ChannelsOff);
         }
         return unreachable(
             Vec::new(),
@@ -295,7 +310,7 @@ pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
         .filter(|channel| !inputs.channels_off.contains(channel))
         .collect();
     if channels.is_empty() {
-        return unreachable(verified, inputs.has_no_rule, PersonProblem::ChannelsOff);
+        return unreachable(verified, falls_back, PersonProblem::ChannelsOff);
     }
     // The channels a page still gets through by: one with a method whose last pages were
     // delivered.
@@ -303,7 +318,7 @@ pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
         .iter()
         .copied()
         .filter(|channel| {
-            if inputs.has_no_rule {
+            if falls_back {
                 return !inputs.undelivered_fallback_channels.contains(channel);
             }
             inputs.rule_methods.iter().any(|method| {
@@ -312,14 +327,10 @@ pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
         })
         .collect();
     if delivered.is_empty() {
-        return unreachable(
-            channels,
-            inputs.has_no_rule,
-            PersonProblem::PagesNotDelivered,
-        );
+        return unreachable(channels, falls_back, PersonProblem::PagesNotDelivered);
     }
     // The fallback sends at once to all it picks; a rule may wait first.
-    let channels_at_once = if inputs.has_no_rule {
+    let channels_at_once = if falls_back {
         delivered.clone()
     } else {
         each_once(
@@ -334,7 +345,8 @@ pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
     PersonReach {
         channels: delivered,
         channels_at_once,
-        is_fallback: inputs.has_no_rule,
+        is_fallback: falls_back,
+        channels_off: rules_off,
         is_reachable: true,
         problem: None,
     }
@@ -591,6 +603,8 @@ pub struct Channels {
     /// OneUptime Cloud: the balance, in US cents, and whether it recharges itself.
     pub balance_in_usd_cents: Option<i64>,
     pub is_auto_recharge_on: Option<bool>,
+    /// The server has push notifications turned off.
+    pub is_push_off: bool,
     /// Self-hosted: whether the server can send each kind; `None` where it is not known.
     pub server_can_send_email: Option<bool>,
     pub server_can_send_sms: Option<bool>,
@@ -612,10 +626,10 @@ pub fn channels_switched_off(channels: &Channels) -> Vec<Channel> {
 }
 
 /// Whether a notification by `channel` goes out now, as the breaks judge it
-/// (`canWhoIsToldChannelSendNow`): not by a channel the project switched off, not by email, SMS
-/// or a call a self-hosted server cannot send yet - unless the project's own Twilio sends its SMS
-/// and calls - and on OneUptime Cloud not by one paid from a balance that is empty and does not
-/// recharge itself.
+/// (`canWhoIsToldChannelSendNow`): not by a channel the project switched off, not by push while
+/// the server has it off, not by email, SMS or a call a self-hosted server cannot send yet -
+/// unless the project's own Twilio sends its SMS and calls - and on OneUptime Cloud not by one
+/// paid from a balance that is empty and does not recharge itself.
 pub fn can_channel_send_now(channel: Channel, channels: &Channels) -> bool {
     if channels_switched_off(channels).contains(&channel) {
         return false;
@@ -634,6 +648,7 @@ pub fn can_channel_send_now(channel: Channel, channels: &Channels) -> bool {
                 || (channels.server_can_call != Some(false) && !has_no_balance)
         }
         Channel::WhatsApp | Channel::Telegram => !has_no_balance,
+        Channel::Push => !channels.is_push_off,
         _ => true,
     }
 }
@@ -661,7 +676,7 @@ text_enum! {
         ChannelOff => "ChannelOff",
         /// OneUptime Cloud: nothing left to pay for SMS and calls.
         NoBalance => "NoBalance",
-        /// Self-hosted: the server can't send email, SMS or calls yet.
+        /// Self-hosted: the server can't send email, SMS or calls yet, or has push turned off.
         ServerCannotSend => "ServerCannotSend",
     }
 }
@@ -690,6 +705,8 @@ text_enum! {
         Sms => "SMS",
         /// Phone calls.
         Call => "Call",
+        /// Push notifications.
+        Push => "Push",
     }
 }
 
@@ -843,6 +860,7 @@ pub fn break_message(brk: &Break) -> String {
         BreakKind::ServerCannotSend => match brk.channel {
             Some(BreakChannel::Server(ServerChannel::Email)) => "This server can't send email yet, so owners are not emailed and email pages are not sent. An admin of the server sets up email in the Admin Dashboard.".to_string(),
             Some(BreakChannel::Server(ServerChannel::Call)) => "This server can't make phone calls yet, so call pages are not sent. An admin of the server sets up Twilio in the Admin Dashboard.".to_string(),
+            Some(BreakChannel::Server(ServerChannel::Push)) => "Push notifications are turned off on this server, so push pages are not sent. An admin of the server can turn them on in the Admin Dashboard, under Settings > Push Notifications.".to_string(),
             _ => "This server can't send SMS yet, so SMS pages are not sent. An admin of the server sets up Twilio in the Admin Dashboard.".to_string(),
         },
     }
@@ -1052,13 +1070,14 @@ pub fn get_breaks(
         }
     }
 
-    // The project's switches, for a channel some page would use.
+    // The switches, for a channel some page would use or that all of somebody's rules go through.
     let mut wanted: HashSet<Channel> = HashSet::new();
     let mut used: HashSet<Channel> = HashSet::new();
     for event in &events {
         for policy in event.paged_policies() {
             for person in policy.all_people() {
                 used.extend(person.channels.iter().copied());
+                wanted.extend(person.channels_off.iter().copied());
                 if person.problem == Some(PersonProblem::ChannelsOff) {
                     wanted.extend(person.channels.iter().copied());
                 }
@@ -1087,12 +1106,15 @@ pub fn get_breaks(
         }
     }
 
-    // Self-hosted: what the server can't send yet.
+    // Self-hosted: what the server can't send yet, or has turned off.
     let server = |channel: ServerChannel| {
         let mut brk = Break::new(BreakKind::ServerCannotSend, BreakFix::ServerSettings);
         brk.channel = Some(BreakChannel::Server(channel));
         brk
     };
+    if channels.is_push_off && wanted.contains(&Channel::Push) {
+        add(server(ServerChannel::Push));
+    }
     let emails_anybody = does_anything || used.contains(&Channel::Email);
     if channels.server_can_send_email == Some(false) && emails_anybody {
         add(server(ServerChannel::Email));
@@ -1173,6 +1195,7 @@ mod tests {
             is_fallback: false,
             is_reachable: true,
             problem: None,
+            channels_off: Vec::new(),
         }
     }
 
@@ -1262,6 +1285,7 @@ mod tests {
                 channels: vec![Channel::Sms, Channel::Email],
                 channels_at_once: vec![Channel::Sms, Channel::Email],
                 is_fallback: false,
+                channels_off: Vec::new(),
                 is_reachable: true,
                 problem: None,
             }
@@ -1283,6 +1307,7 @@ mod tests {
                 channels: vec![Channel::Sms],
                 channels_at_once: Vec::new(),
                 is_fallback: false,
+                channels_off: vec![Channel::Sms],
                 is_reachable: false,
                 problem: Some(PersonProblem::ChannelsOff),
             }
@@ -1378,6 +1403,7 @@ mod tests {
                 channels: vec![Channel::Email, Channel::Push],
                 channels_at_once: vec![Channel::Email, Channel::Push],
                 is_fallback: true,
+                channels_off: Vec::new(),
                 is_reachable: true,
                 problem: None,
             }
@@ -1418,6 +1444,7 @@ mod tests {
                 channels: vec![Channel::Sms],
                 channels_at_once: Vec::new(),
                 is_fallback: true,
+                channels_off: Vec::new(),
                 is_reachable: false,
                 problem: Some(PersonProblem::ChannelsOff),
             }
@@ -1429,9 +1456,64 @@ mod tests {
                 channels: Vec::new(),
                 channels_at_once: Vec::new(),
                 is_fallback: true,
+                channels_off: Vec::new(),
                 is_reachable: false,
                 problem: Some(PersonProblem::NoVerifiedMethod),
             }
+        );
+    }
+
+    #[test]
+    fn a_page_whose_rules_all_go_through_channels_that_are_off_goes_to_what_the_fallback_picks() {
+        let by = |rules: &[RuleMethod], off: Channel, is_opted_out: bool, is_fallback: bool| {
+            person_reach(&PersonReachInputs {
+                rule_methods: rules,
+                has_no_rule: false,
+                is_opted_out,
+                fallback_channels: &[Channel::Email],
+                undelivered_fallback_channels: &[],
+                verified_channels: &[Channel::Email, off],
+                is_fallback_enabled: is_fallback,
+                channels_off: &[off],
+            })
+        };
+        for off in [
+            Channel::Sms,
+            Channel::Call,
+            Channel::WhatsApp,
+            Channel::Telegram,
+            Channel::Push,
+        ] {
+            let rule = method(off, true);
+            let fallen_back = PersonReach {
+                channels: vec![Channel::Email],
+                channels_at_once: vec![Channel::Email],
+                is_fallback: true,
+                channels_off: vec![off],
+                is_reachable: true,
+                problem: None,
+            };
+            assert_eq!(by(&[rule], off, false, true), fallen_back, "{off:?}");
+            // The rule counts for more than an opt-out beside it.
+            assert_eq!(by(&[rule], off, true, true), fallen_back, "{off:?}");
+            // The project pages people by their rules alone: nobody, and the switch is why.
+            let by_rules_alone = by(&[rule], off, false, false);
+            assert_eq!(by_rules_alone.problem, Some(PersonProblem::ChannelsOff));
+            assert_eq!(by_rules_alone.channels, vec![off]);
+            // Beside a rule that can send the page: by that one, and no fallback.
+            let beside = by(&[rule, method(Channel::Slack, true)], off, false, true);
+            assert_eq!(beside.channels, vec![Channel::Slack], "{off:?}");
+            assert!(!beside.is_fallback);
+            assert_eq!(beside.channels_off, Vec::new());
+        }
+        // Rules by methods that are not verified send nothing either, and no switch is why.
+        let unverified = [method(Channel::Call, false)];
+        let fallen_back = by(&unverified, Channel::Sms, false, true);
+        assert_eq!(fallen_back.channels, vec![Channel::Email]);
+        assert_eq!(fallen_back.channels_off, Vec::new());
+        assert_eq!(
+            by(&unverified, Channel::Sms, true, true).problem,
+            Some(PersonProblem::OptedOut)
         );
     }
 
@@ -1449,6 +1531,7 @@ mod tests {
                 channels: vec![Channel::Sms],
                 channels_at_once: Vec::new(),
                 is_fallback: false,
+                channels_off: Vec::new(),
                 is_reachable: false,
                 problem: Some(PersonProblem::PagesNotDelivered),
             }
@@ -1682,6 +1765,36 @@ mod tests {
         assert_eq!(
             breaks[1].message,
             "SMS is off in this project, so pages that use it are not sent. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels."
+        );
+        // Somebody whose rules all go through it, and whom the fallback still reaches.
+        let falls_back = |off: Channel| Policy {
+            people: vec![Person {
+                is_fallback: true,
+                channels_off: vec![off],
+                ..person()
+            }],
+            ..policy()
+        };
+        let by_sms = event(RecordKind::Incident, vec![falls_back(Channel::Sms)]);
+        let told = breaks_of(&[criteria(vec![by_sms])], &off);
+        assert_eq!(kinds(&told), vec![BreakKind::ChannelOff]);
+        assert_eq!(told[0].message, breaks[1].message);
+        // The same for push, which the server has off.
+        let by_push = event(RecordKind::Incident, vec![falls_back(Channel::Push)]);
+        let by_push = [criteria(vec![by_push])];
+        assert_eq!(breaks_of(&by_push, &channels()), Vec::new());
+        let push_off = Channels {
+            is_push_off: true,
+            ..channels()
+        };
+        assert!(!can_channel_send_now(Channel::Push, &push_off));
+        let told = breaks_of(&by_push, &push_off);
+        assert_eq!(kinds(&told), vec![BreakKind::ServerCannotSend]);
+        let push = BreakChannel::Server(ServerChannel::Push);
+        assert_eq!(told[0].channel, Some(push));
+        assert_eq!(
+            told[0].message,
+            "Push notifications are turned off on this server, so push pages are not sent. An admin of the server can turn them on in the Admin Dashboard, under Settings > Push Notifications."
         );
         // A channel switched off that no page would use is no break.
         assert_eq!(

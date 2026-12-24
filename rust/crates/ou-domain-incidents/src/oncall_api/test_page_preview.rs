@@ -5,11 +5,13 @@
 
 use super::test_page::assert_target_is_project_member;
 use super::*;
+use crate::readiness::is_channel_on;
 use crate::state::{EscalationRuleRecord, TestPagePreviewRuleMethod, TestPageUserPagingRules};
 use crate::who_is_told::levels::{Level, LevelReader, LevelTarget};
 use crate::who_is_told::targets::NotPaged;
 use ou_config::EnvSource;
 use ou_notifications::project_messaging::{CannotSend, PaidMessagingChannel};
+use ou_notifications::push_switch::PUSH_TURNED_OFF_MESSAGE;
 use serde_json::Map;
 
 /// How long a test waits to be acknowledged (`ON_CALL_TEST_PAGE_ANSWER_WINDOW_IN_MINUTES`).
@@ -118,7 +120,8 @@ impl<'a> TestPreview<'a> {
     }
 
     /// One person's methods for the test's severity, in the order that a page reaches them, or
-    /// with no rule the ones that the fallback picks (`getPersonPreview`).
+    /// the ones that the fallback picks when none of their rules can send it (`getPersonPreview`).
+    /// Where it finds none, those of their rules are shown with why each sends nothing.
     pub(super) async fn person(&self, user_id: &str) -> Result<PreviewedPerson, DomainError> {
         let store = &self.state.oncall_store;
         let user_name = store
@@ -135,9 +138,15 @@ impl<'a> TestPreview<'a> {
                 self.severity_id,
             )
             .await?;
+        let is_sent_by_rules = rules
+            .methods
+            .iter()
+            .any(|method| method.is_verified && is_channel_on(channel_of(method), &self.settings));
         let falls_back =
-            !rules.has_rule && !rules.is_opted_out && self.settings.is_fallback_enabled;
-        let methods = if falls_back {
+            !is_sent_by_rules && !rules.is_opted_out && self.settings.is_fallback_enabled;
+        let has_nothing_left = falls_back && rules.fallback.is_empty();
+        let is_fallback = falls_back && !has_nothing_left;
+        let methods = if is_fallback {
             &rules.fallback
         } else {
             &rules.methods
@@ -161,13 +170,17 @@ impl<'a> TestPreview<'a> {
                     "canAcknowledge".to_string(),
                     json!(can_acknowledge_test_page_channel(channel)),
                 );
-                if falls_back {
+                if is_fallback {
                     shown.insert("isFallback".to_string(), json!(true));
                 }
                 Value::Object(shown)
             })
             .collect();
-        let warnings = warnings_of(&rules, methods, &self.settings);
+        let mut warnings = Vec::new();
+        if !is_sent_by_rules {
+            warnings.push(nothing_by_rules(&rules, &self.settings));
+        }
+        warnings.extend(method_warnings(&rules, &self.settings, has_nothing_left));
         let mut shown = Map::new();
         shown.insert("userId".to_string(), json!(user_id));
         shown.insert("userName".to_string(), json!(user_name));
@@ -424,78 +437,108 @@ fn channel_of(method: &TestPagePreviewRuleMethod) -> &str {
     canonical_page_channel(&method.channel).unwrap_or(method.channel.as_str())
 }
 
-/// What the dialog warns about before anything is sent, as codes with their English sentences
-/// (`getPreviewWarningCodes`). `methods` are the ones that it lists.
-fn warnings_of(
-    rules: &TestPageUserPagingRules,
-    methods: &[TestPagePreviewRuleMethod],
-    settings: &ProjectReadinessSettings,
-) -> Vec<Value> {
-    let mut warnings = Vec::new();
+/// What the dialog warns about somebody none of whose rules can send the test, as a code with its
+/// English sentence (`getPreviewWarningCodes`).
+fn nothing_by_rules(rules: &TestPageUserPagingRules, settings: &ProjectReadinessSettings) -> Value {
     if rules.is_opted_out {
-        warnings.push(json!({
+        return json!({
             "code": "OptedOut",
             "message": "Opted out of pages of this severity, so the test sends nothing.",
-        }));
-    } else if !rules.has_rule {
-        let (code, message) = match methods.len() {
-            _ if !settings.is_fallback_enabled => (
-                "NoRuleNoFallback",
-                "No on-call rule covers this severity, and this project does not fall back to verified methods: the test sends nothing.",
-            ),
-            0 => (
-                "NoRuleNothingToFallBackTo",
-                "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.",
-            ),
-            1 => (
-                "NoRuleFallsBackToListed",
-                "No on-call rule covers this severity: like a real page, the test falls back to the method above.",
-            ),
-            _ => (
-                "NoRuleFallsBackToListed",
-                "No on-call rule covers this severity: like a real page, the test falls back to the methods above.",
-            ),
-        };
-        warnings.push(json!({ "code": code, "message": message }));
+        });
     }
+    let mut channels_off: Vec<&str> = Vec::new();
+    for method in rules.methods.iter().filter(|method| method.is_verified) {
+        let channel = channel_of(method);
+        if !channels_off.contains(&channel) {
+            channels_off.push(channel);
+        }
+    }
+    if !channels_off.is_empty() {
+        let (code, becomes) = if !settings.is_fallback_enabled {
+            (
+                "ChannelsOffNoFallback",
+                "and this project does not fall back to verified methods, so nothing is sent.",
+            )
+        } else if rules.fallback.is_empty() {
+            (
+                "ChannelsOffNothingToFallBackTo",
+                "and no other verified method can be used instead, so nothing is sent.",
+            )
+        } else {
+            (
+                "ChannelsOffFallsBack",
+                "so their other verified methods are used instead.",
+            )
+        };
+        return json!({
+            "code": code,
+            "channels": channels_off,
+            "message": format!("Every on-call rule for this severity goes through a channel that is off ({}), {becomes}", channels_off.join(", ")),
+        });
+    }
+    let (code, message) = match rules.fallback.len() {
+        _ if !settings.is_fallback_enabled => (
+            "NoRuleNoFallback",
+            "No on-call rule covers this severity, and this project does not fall back to verified methods: the test sends nothing.",
+        ),
+        0 => (
+            "NoRuleNothingToFallBackTo",
+            "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.",
+        ),
+        1 => (
+            "NoRuleFallsBackToListed",
+            "No on-call rule covers this severity: like a real page, the test falls back to the method above.",
+        ),
+        _ => (
+            "NoRuleFallsBackToListed",
+            "No on-call rule covers this severity: like a real page, the test falls back to the methods above.",
+        ),
+    };
+    json!({ "code": code, "message": message })
+}
 
-    // The fallback picks nothing on a channel that is off: with nothing left to pick, that is why.
-    let has_nothing_left =
-        !rules.has_rule && settings.is_fallback_enabled && rules.fallback.is_empty();
-    for (channel, is_on, paid) in [
+/// What the dialog warns about the methods of somebody's rules, and about all of theirs when the
+/// fallback `has_nothing_left` to pick: that their channel is off, or that they are not verified.
+fn method_warnings(
+    rules: &TestPageUserPagingRules,
+    settings: &ProjectReadinessSettings,
+    has_nothing_left: bool,
+) -> Vec<Value> {
+    let mut warnings = Vec::new();
+    for (channel, message) in [
+        ("Push", PUSH_TURNED_OFF_MESSAGE.to_string()),
         (
             "SMS",
-            settings.enable_sms_notifications,
-            PaidMessagingChannel::Sms,
+            CannotSend::ChannelOff.message(PaidMessagingChannel::Sms),
         ),
         (
             "Call",
-            settings.enable_call_notifications,
-            PaidMessagingChannel::Call,
+            CannotSend::ChannelOff.message(PaidMessagingChannel::Call),
         ),
         (
             "WhatsApp",
-            settings.enable_whatsapp_notifications,
-            PaidMessagingChannel::WhatsApp,
+            CannotSend::ChannelOff.message(PaidMessagingChannel::WhatsApp),
         ),
         (
             "Telegram",
-            settings.enable_telegram_notifications,
-            PaidMessagingChannel::Telegram,
+            CannotSend::ChannelOff.message(PaidMessagingChannel::Telegram),
         ),
     ] {
-        let is_wanted = methods.iter().any(|method| channel_of(method) == channel)
+        let is_wanted = rules
+            .methods
+            .iter()
+            .any(|method| channel_of(method) == channel)
             || (has_nothing_left && rules.verified_channels.iter().any(|on| on == channel));
-        if !is_on && is_wanted {
+        if is_wanted && !is_channel_on(channel, settings) {
             warnings.push(json!({
                 "code": "ChannelOff",
                 "channel": channel,
-                "message": CannotSend::ChannelOff.message(paid),
+                "message": message,
             }));
         }
     }
 
-    for method in methods.iter().filter(|method| !method.is_verified) {
+    for method in rules.methods.iter().filter(|method| !method.is_verified) {
         let channel = channel_of(method);
         let message = if channel == "Custom Channel" {
             "This custom channel is turned off, so the test can't use it.".to_string()
