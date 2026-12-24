@@ -8,11 +8,14 @@
 //! - The bytes of a file, held as text and sent as numbers ([`held_bytes`])
 //! - What a filter by a record's owners, by what it is linked to, or of several groups says
 //!   ([`record_filters`])
+//! - The kinds of file a record takes, and whether a file holds what its type says
+//!   ([`file_content`])
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
 
 pub mod codec;
 pub mod error;
+pub mod file_content;
 pub mod held_bytes;
 pub mod numbers;
 pub mod object_type;

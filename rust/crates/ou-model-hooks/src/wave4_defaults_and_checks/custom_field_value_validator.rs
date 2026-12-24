@@ -1,14 +1,15 @@
 //! Validates custom field values written onto a record against the project's
 //! `*CustomField` definitions (`Common/Types/CustomField/CustomFieldValueValidator.ts`).
 
-use super::custom_field_mapping::{
-    canonicalize_value, is_custom_field_value_empty, read_file_id_from_entry,
-    CUSTOM_FIELD_MAX_FILES,
-};
+use super::custom_field_mapping::canonicalize_value;
 use crate::custom_fields::dropdown_options;
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use ou_db_pg::custom_field_files::{
+    is_custom_field_value_empty, read_file_id, CUSTOM_FIELD_MAX_FILES,
+};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 const MAX_QUOTED_VALUE_LENGTH: usize = 80;
 const MAX_LISTED_OPTIONS: usize = 10;
@@ -199,7 +200,7 @@ fn validate_multi_select(
 
 struct FileReferences {
     is_list: bool,
-    file_ids: Vec<String>,
+    file_ids: Vec<Uuid>,
     unreadable_count: usize,
     duplicate_count: usize,
 }
@@ -214,8 +215,8 @@ fn read_file_references(value: &Value) -> FileReferences {
     let mut unreadable_count = 0usize;
     let mut duplicate_count = 0usize;
     for item in items {
-        if let Some(id) = read_file_id_from_entry(item) {
-            if seen.insert(id.clone()) {
+        if let Some(id) = read_file_id(item) {
+            if seen.insert(id) {
                 file_ids.push(id);
             } else {
                 duplicate_count += 1;
