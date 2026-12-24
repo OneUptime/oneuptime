@@ -3526,6 +3526,16 @@ impl ou_ingest::auth::JobEnqueuer for DownQueue {
             "down".to_string(),
         ))
     }
+    async fn push_to_lists(
+        &self,
+        _queue: &str,
+        _lists: &[ou_jobs::ListItems],
+        _most: u32,
+    ) -> Result<Vec<(String, u64)>, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
     async fn backlog_size(&self) -> Result<u64, ou_ingest::auth::JobEnqueueError> {
         Err(ou_ingest::auth::JobEnqueueError::Unavailable(
             "down".to_string(),

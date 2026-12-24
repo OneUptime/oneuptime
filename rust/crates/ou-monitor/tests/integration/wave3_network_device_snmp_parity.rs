@@ -12,6 +12,7 @@
 //!   never-polled & gone devices, per-spell deduplication, never mutating `NetworkDevice.isReachable`)
 //! - Live ClickHouse `NetworkFlowV1` & `LogItemV3` probe syslog builders + inserts!
 
+use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_base_api::InMemoryAuthResolver;
@@ -40,7 +41,6 @@ use ou_monitor::probe_flow_syslog::{
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::{MonitorRecords, RecordKind};
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::error::Error;
@@ -624,6 +624,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
                 "_type": "MonitorStep",
                 "value": {
                     "id": "nd-step",
+                    "networkDeviceMonitor": { "networkDeviceId": device_id.to_string() },
                     "monitorCriteria": {
                         "_type": "MonitorCriteria",
                         "value": {
@@ -686,16 +687,6 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
     .bind(format!("nd-mon-{monitor_id}"))
     .bind(env.online_id)
     .bind(steps)
-    .execute(&pg.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorNetworkDevice" ("_id", "version", "projectId", "monitorId", "networkDeviceId")
-           VALUES ($1, 1, $2, $3, $4)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(env.project_id)
-    .bind(monitor_id)
-    .bind(device_id)
     .execute(&pg.pool)
     .await?;
     env.store
@@ -852,7 +843,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
     )
     .await?;
     assert_eq!(trap_res.matched_device_ids, vec![device_id]);
-    assert_eq!(trap_res.monitors_evaluated, 1);
+    assert_eq!(trap_res.evaluations.len(), 1);
     assert_eq!(trap_res.log_rows_written, 1);
 
     let open_inc_after_trap: i64 = sqlx::query_scalar(

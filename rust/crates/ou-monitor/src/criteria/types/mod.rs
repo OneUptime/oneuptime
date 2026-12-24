@@ -1224,8 +1224,8 @@ pub use infra_and_network::{
     to_agent_disk_path,
 };
 pub(crate) use infra_and_network::{
-    device_says_nothing_of, interface_matches_scope, is_only_missed, row_index_of_scope,
-    snmp_table_row_matches,
+    device_says_nothing_of, interface_matches_scope, is_check_of_trap, is_only_missed,
+    row_index_of_scope, snmp_table_row_matches,
 };
 use telemetry::*;
 pub(crate) use telemetry::{

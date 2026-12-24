@@ -1,18 +1,22 @@
-//! What the monitors of a network device make of the traps it sends. Each trap goes through
-//! `process_snmp_trap` in the form a probe sends it on.
+//! What the monitors of a network device make of the traps it sends, each in the form a probe
+//! sends it on.
 
 use crate::complete_monitoring::{
     build_evaluator_and_store, seed_monitor, seed_project_fixture, single_criteria_steps,
     SeededProject,
 };
 use chrono::Utc;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria::JudgedMonitor;
 use ou_monitor::criteria_types::{judge_extended_filter, monitor_type};
-use ou_monitor::evaluator::PgMonitorEvaluator;
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
+use ou_monitor::evaluator::{EvaluationError, PgMonitorEvaluator};
+use ou_monitor::snmp_trap_routing::{
+    file_snmp_trap, judge_snmp_trap, lookup_device_tiers_by_probe_and_source, trap_of_device,
+    FiledSnmpTrap,
+};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -20,8 +24,8 @@ use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
 
-type TestError = Box<dyn Error + Send + Sync>;
-type TestResult = Result<(), TestError>;
+pub(super) type TestError = Box<dyn Error + Send + Sync>;
+pub(super) type TestResult = Result<(), TestError>;
 
 /// Datagrams that net-snmp sent, and what the receiver of a probe makes of each: its own tests
 /// read the same file.
@@ -29,24 +33,48 @@ const NET_SNMP_TRAPS: &str = include_str!("../../../ou-probe/tests/fixtures/net_
 /// The varbind each of them carries.
 const TEMPERATURE: &str = "1.3.6.1.4.1.318.2.3.3.0";
 
+/// Files a trap that a probe received and has every monitor of its sender judge it, once.
+pub(super) async fn process_snmp_trap(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    evaluator: &PgMonitorEvaluator,
+    probe_id: Uuid,
+    trap: Value,
+) -> Result<FiledSnmpTrap, EvaluationError> {
+    let address = trap["sourceIpAddress"].as_str().unwrap_or_default();
+    let senders = lookup_device_tiers_by_probe_and_source(pool, probe_id, address).await?;
+    let filed = file_snmp_trap(pool, clickhouse, probe_id, &senders, &trap).await?;
+    for evaluation in &filed.evaluations {
+        let trap = trap_of_device(pool, evaluation.network_device_id, &trap).await;
+        judge_snmp_trap(evaluator, probe_id, &trap, Utc::now(), evaluation).await?;
+    }
+    Ok(filed)
+}
+
 /// A project with a probe that takes the traps of its devices.
-struct Network {
+pub(super) struct Network {
     _database: TestPgDatabase,
-    pool: PgPool,
-    seeded: SeededProject,
-    evaluator: PgMonitorEvaluator,
-    store: Arc<InMemoryCoreStore>,
-    probe: Uuid,
+    pub(super) pool: PgPool,
+    pub(super) seeded: SeededProject,
+    pub(super) evaluator: PgMonitorEvaluator,
+    pub(super) store: Arc<InMemoryCoreStore>,
+    pub(super) probe: Uuid,
 }
 
 impl Network {
     async fn open() -> Result<Option<Self>, TestError> {
+        Self::open_with(Arc::new(LocalCacheBackend::new(100))).await
+    }
+
+    /// A network on which `lock` keeps two evaluations of a monitor apart.
+    pub(super) async fn open_with(
+        lock: Arc<dyn DistributedLock>,
+    ) -> Result<Option<Self>, TestError> {
         let Some((database, pool)) = fresh_pool().await? else {
             return Ok(None);
         };
         let seeded = seed_project_fixture(&pool).await?;
-        let (evaluator, store) =
-            build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+        let (evaluator, store) = build_evaluator_and_store(&pool, lock)?;
         let probe = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key",
@@ -67,7 +95,7 @@ impl Network {
         }))
     }
 
-    async fn device(&self, address: &str) -> Result<Uuid, TestError> {
+    pub(super) async fn device(&self, address: &str) -> Result<Uuid, TestError> {
         let device = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug",
@@ -85,7 +113,7 @@ impl Network {
     }
 
     /// A monitor of the device that opens an incident when all `filters` are met.
-    async fn monitor(&self, device: Uuid, filters: Value) -> Result<Uuid, TestError> {
+    pub(super) async fn monitor(&self, device: Uuid, filters: Value) -> Result<Uuid, TestError> {
         let of_device = ("networkDeviceMonitor", json!({ "networkDeviceId": device }));
         let steps = single_criteria_steps("step", "met", &self.seeded, filters, Some(of_device));
         seed_monitor(
@@ -106,7 +134,7 @@ impl Network {
     }
 
     /// Why each incident of the monitor was opened.
-    async fn incidents(&self, monitor: Uuid) -> Result<Vec<String>, TestError> {
+    pub(super) async fn incidents(&self, monitor: Uuid) -> Result<Vec<String>, TestError> {
         Ok(sqlx::query_scalar(
             r#"SELECT i."rootCause" FROM "Incident" i
                JOIN "IncidentMonitor" m ON m."incidentId" = i."_id" WHERE m."monitorId" = $1"#,

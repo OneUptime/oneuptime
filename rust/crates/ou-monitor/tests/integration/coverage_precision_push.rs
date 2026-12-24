@@ -12,6 +12,7 @@
 //!   `probe_agreement.rs`, `probe_behind.rs`, `syslog_device_matcher.rs`, `probe_flow_syslog.rs`,
 //!   `subscription_confirmation.rs`, `evidence_redaction.rs`, `grouping.rs`, `receiving_coverage.rs`
 
+use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface as _;
@@ -74,7 +75,6 @@ use ou_monitor::receiving_coverage::{
 };
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::schedule::next_execution;
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use ou_monitor::subscription_confirmation::{
     apply_fields_to_keep, find as find_sub_confirmation, get_fields_to_keep,
     has_expired as sub_confirmation_expired, IncomingRequestSubscriptionConfirmation,

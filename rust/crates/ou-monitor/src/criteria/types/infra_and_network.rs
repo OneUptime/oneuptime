@@ -462,15 +462,19 @@ pub(super) fn cmp_table_cell(
     })
 }
 
+/// Whether `check_on` is about what a device sends on its own.
+pub(crate) fn is_check_of_trap(check_on: &str) -> bool {
+    matches!(
+        check_on,
+        extra_check_on::SNMP_TRAP_RECEIVED | extra_check_on::SNMP_TRAP_VARBIND
+    )
+}
+
 /// Whether a device's check says nothing of what `check_on` is about, nor lets the checks before
 /// it say it (`SnmpMonitorCriteria.ts:559-583`): a trap is an event of its own, and a poll that
 /// walked nothing - the device has no credentials, or was only pinged - knows nothing of a walk.
 pub(crate) fn device_says_nothing_of(response: &Value, check_on: &str) -> bool {
     let has = |key: &str| response.get(key).is_some_and(|value| !value.is_null());
-    let is_of_trap = matches!(
-        check_on,
-        extra_check_on::SNMP_TRAP_RECEIVED | extra_check_on::SNMP_TRAP_VARBIND
-    );
     let is_of_walk = matches!(
         check_on,
         extra_check_on::SNMP_WALK_SUCCEEDING
@@ -492,7 +496,7 @@ pub(crate) fn device_says_nothing_of(response: &Value, check_on: &str) -> bool {
             | extra_check_on::SNMP_TRANSCEIVER_READING
             | extra_check_on::SNMP_TRANSCEIVER_RX_DROP
     );
-    (has("snmpTrapResponse") && !is_of_trap) || (is_of_walk && !has("snmpResponse"))
+    (has("snmpTrapResponse") && !is_check_of_trap(check_on)) || (is_of_walk && !has("snmpResponse"))
 }
 
 pub(super) fn judge_network_device_filter(

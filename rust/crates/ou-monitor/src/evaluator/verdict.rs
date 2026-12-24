@@ -45,6 +45,9 @@ impl PgMonitorEvaluator {
             hold_status || is_status_undecided(&criteria_list, &verdict, current.as_deref());
         let mut templates = AutoResolveTemplates::of_steps(&monitor.steps);
         templates.keep_open(&verdict.undecided_criteria_ids);
+        if is_event {
+            templates.keep_open(&criteria_that_polls_decide(&criteria_list));
+        }
         let judged = Judged {
             monitor,
             monitor_id,
@@ -267,63 +270,26 @@ impl PgMonitorEvaluator {
         };
 
         ensure_lock_held(guard)?;
-        let (incidents, alerts) = if judged.is_event {
-            let inc = self
-                .records
-                .load_open_without_resolving(
-                    RecordKind::Incident,
-                    judged.monitor.project_id,
-                    judged.monitor_id,
-                )
-                .await?;
-            let al = self
-                .records
-                .load_open_without_resolving(
-                    RecordKind::Alert,
-                    judged.monitor.project_id,
-                    judged.monitor_id,
-                )
-                .await?;
-            (inc, al)
-        } else {
-            let inc = self
-                .records
-                .resolve_open_per_series_with_log(
-                    RecordKind::Incident,
-                    Resolving {
-                        monitor_id: judged.monitor_id,
-                        project_id: judged.monitor.project_id,
-                        templates: &judged.templates,
-                        criteria_id: None,
-                        root_cause: resolve_root_cause,
-                        series_resolved_explicitly: explicit_resolved_set.is_some(),
-                    },
-                    &evaluated_set,
-                    &breaching_by_criteria_id,
-                    explicit_resolved_set.as_ref(),
-                    Some(check_to_keep(judged)),
-                )
-                .await?;
-            let al = self
-                .records
-                .resolve_open_per_series_with_log(
-                    RecordKind::Alert,
-                    Resolving {
-                        monitor_id: judged.monitor_id,
-                        project_id: judged.monitor.project_id,
-                        templates: &judged.templates,
-                        criteria_id: None,
-                        root_cause: resolve_root_cause,
-                        series_resolved_explicitly: explicit_resolved_set.is_some(),
-                    },
-                    &evaluated_set,
-                    &breaching_by_criteria_id,
-                    explicit_resolved_set.as_ref(),
-                    Some(check_to_keep(judged)),
-                )
-                .await?;
-            (inc, al)
+        let resolving = Resolving {
+            monitor_id: judged.monitor_id,
+            project_id: judged.monitor.project_id,
+            templates: &judged.templates,
+            criteria_id: None,
+            root_cause: resolve_root_cause,
+            series_resolved_explicitly: explicit_resolved_set.is_some(),
         };
+        let resolve = |kind| {
+            self.records.resolve_open_per_series_with_log(
+                kind,
+                resolving,
+                &evaluated_set,
+                &breaching_by_criteria_id,
+                explicit_resolved_set.as_ref(),
+                Some(check_to_keep(judged)),
+            )
+        };
+        let incidents = resolve(RecordKind::Incident).await?;
+        let alerts = resolve(RecordKind::Alert).await?;
         evaluation.incidents_resolved.extend(incidents.resolved);
         evaluation.alerts_resolved.extend(alerts.resolved);
 
@@ -580,43 +546,9 @@ impl PgMonitorEvaluator {
         };
 
         ensure_lock_held(guard)?;
-        let (incidents, alerts) = if judged.is_event {
-            let inc = self
-                .records
-                .load_open_without_resolving(
-                    RecordKind::Incident,
-                    judged.monitor.project_id,
-                    judged.monitor_id,
-                )
-                .await?;
-            let al = self
-                .records
-                .load_open_without_resolving(
-                    RecordKind::Alert,
-                    judged.monitor.project_id,
-                    judged.monitor_id,
-                )
-                .await?;
-            (inc, al)
-        } else {
-            let inc = self
-                .resolve(
-                    judged,
-                    RecordKind::Incident,
-                    Some(&met.criteria_id),
-                    &met.root_cause,
-                )
-                .await?;
-            let al = self
-                .resolve(
-                    judged,
-                    RecordKind::Alert,
-                    Some(&met.criteria_id),
-                    &met.root_cause,
-                )
-                .await?;
-            (inc, al)
-        };
+        let resolve = |kind| self.resolve(judged, kind, Some(&met.criteria_id), &met.root_cause);
+        let incidents = resolve(RecordKind::Incident).await?;
+        let alerts = resolve(RecordKind::Alert).await?;
         evaluation.incidents_resolved.extend(incidents.resolved);
         evaluation.alerts_resolved.extend(alerts.resolved);
 
