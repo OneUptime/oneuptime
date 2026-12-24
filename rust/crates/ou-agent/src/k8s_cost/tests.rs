@@ -520,6 +520,19 @@ async fn config_collapse_engine_errors_prometheus_errors_and_shipper_retries(
     assert_eq!(full_cfg.poll_interval_seconds, 60);
     assert_eq!(full_cfg.engine_settle_seconds, 30);
     assert_eq!(full_cfg.lookback_windows, 3);
+    let none_before = K8sCostConfig::from_env(&EnvSource::from_pairs([
+        ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+        ("ONEUPTIME_INGESTION_KEY", "k"),
+        ("CLUSTER_NAME", "c1"),
+        ("COST_ENGINE_URL", "http://oc:9003/"),
+        ("ENGINE_SETTLE_SECONDS", "0"),
+        ("LOOKBACK_WINDOWS", "0"),
+    ]))?;
+    let of_none = (
+        none_before.engine_settle_seconds,
+        none_before.lookback_windows,
+    );
+    assert_eq!(of_none, (0, 0));
     assert!(!full_cfg.include_idle);
     assert_eq!(full_cfg.ship_batch_size, MAX_SHIP_BATCH_SIZE);
     assert_eq!(full_cfg.export_max_retries, 2);

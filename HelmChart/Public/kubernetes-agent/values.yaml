@@ -1159,12 +1159,15 @@ cost:
     # How often to check whether a new closed window is ready.
     pollIntervalSeconds: 300
     # Wait after a window closes before querying it, so the engine has
-    # finished pricing/reconciling it.
+    # finished pricing/reconciling it. 0 queries it at the next poll.
     engineSettleSeconds: 120
     # Closed windows to (re-)ship on startup. The server skips windows
-    # that already have rows, so restarts cannot double-count.
+    # that already have rows, so restarts cannot double-count. With 0, the
+    # windows that closed before the start are not shipped.
     lookbackWindows: 2
-    # Ship the engine's __idle__ allocation so idle spend is queryable.
+    # Ship the engine's __idle__ allocation so idle spend is queryable. With
+    # false, the cost of idle capacity is left out, also when the engine
+    # sends it unasked.
     includeIdle: true
     # Currency code forwarded with every payload (informational).
     currency: USD
