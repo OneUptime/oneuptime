@@ -1878,7 +1878,6 @@ async fn telemetry_scanner_model_proof_metric_fallback_and_occurrences_prefilter
     .is_empty());
 
     // 5. fix_verification/store_configuration_watch.rs: deleted issue -> settles `Unverifiable` (`L161-172`)!
-    let dashboard = DashboardUrl::new(true, "app.example.com");
     let verifier =
         FixProductionVerifier::new(platform.pool.clone(), Arc::clone(&deps.service), ch.clone());
     let mut gone_fix = FollowedFix {
@@ -1907,7 +1906,7 @@ async fn telemetry_scanner_model_proof_metric_fallback_and_occurrences_prefilter
         linked_fix_shown_written: false,
     };
     let mut run = VerifierRun::new(now);
-    let _ = verify_store_configuration(&verifier, &dashboard, None, &mut gone_fix, &mut run).await;
+    let _ = verify_store_configuration(&verifier, &mut gone_fix, &mut run).await;
 
     // 6. telemetry/scanner/sampling.rs: run full scan job with metrics + logs
     let _scan = scan_project_telemetry_job(&deps, project_id, now).await;
@@ -2763,7 +2762,7 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
     assert!(!due.is_empty());
 
     // 15. linked_fixes.rs (`L302-307`) & fix_verification/mod.rs (`L37-43`): Debug formatting!
-    let live_v = LiveDataSecurityFixVerifier::new(platform.pool.clone(), dashboard.clone());
+    let live_v = LiveDataSecurityFixVerifier::new(platform.pool.clone());
     assert!(format!("{live_v:?}").contains("LiveDataSecurityFixVerifier"));
     let ch_dummy =
         ou_db_ch::ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"))?;

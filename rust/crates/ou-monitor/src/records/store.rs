@@ -882,8 +882,12 @@ impl MonitorRecords {
             opening.resources.monitor_steps(),
         )
         .await;
-        if let Some(lines) = open_stack_series
-            .as_ref()
+        if let Err(error) = &open_stack_series {
+            tracing::error!("Could not say what an OpenStack alert affects: {error}");
+        }
+        let open_stack_series = open_stack_series.as_ref().map(Option::as_ref);
+        let open_stack_context = open_stack_series.ok().flatten();
+        if let Some(lines) = open_stack_context
             .map(AlertContext::to_markdown)
             .filter(|lines| !lines.is_empty())
         {
@@ -897,8 +901,7 @@ impl MonitorRecords {
             };
             data.insert("description".to_string(), json!(combined));
         }
-        let reached = open_stack_series
-            .as_ref()
+        let reached = open_stack_context
             .map(AlertContext::projects_reached)
             .unwrap_or_default();
         let open_stack_rules = openstack_scoped_rules::read(
@@ -926,8 +929,7 @@ impl MonitorRecords {
             data.insert("remediationNotes".to_string(), json!(notes));
         }
         // Whoever asked to hear about a project this reaches, once they have seen who that tells
-        // (`OpenStackProjectNotices.prepareForIncident`): decided now, written down by the
-        // incident's first steps.
+        // (`OpenStackProjectNotices.prepareForIncident`): decided now, owed with the incident.
         let open_stack_notices = if kind == RecordKind::Incident {
             prepare_for_incident_in(
                 &self.service,
@@ -940,7 +942,7 @@ impl MonitorRecords {
                     monitor_steps: opening.resources.monitor_steps(),
                     now: Utc::now(),
                 },
-                open_stack_series.as_ref(),
+                open_stack_series,
             )
             .await
         } else {

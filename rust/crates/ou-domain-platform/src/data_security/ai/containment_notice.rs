@@ -1,16 +1,22 @@
 //! Containment email notice when OneUptime AI hides sensitive data without asking (Node's
-//! `Server/Utils/DataSecurity/DataSecurityContainmentNotice.ts` at `9d77202ce4e`).
+//! `Server/Utils/DataSecurity/DataSecurityContainmentNotice.ts` at `9d77202ce4e`), owed from the
+//! moment the change is noted as made ([`ChangeMadeWithoutAsking`]).
 
+use super::scrub_action::containment_of_scrub;
 use crate::data_security::feed::{issue_link, write_issue_line, IssueLine, BLUE_500};
+use async_trait::async_trait;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::DashboardUrl;
-use ou_notifications::email_templates::EmailEnvelope;
-use ou_workers::executors::support::ExecutorDeps;
-use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
-use serde_json::{json, Map};
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
+use ou_workers::executors::support::{failed, ExecutorDeps};
+use ou_workers::owed_notices::{simple_message, Notice, Telling, TIMELINE};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Most people one containment notice email goes to (`MAX_RECIPIENTS`).
@@ -25,11 +31,24 @@ pub struct ContainmentNoticeContent {
     pub action_lines: Vec<MarkdownText>,
 }
 
+/// What a change made without asking did, as its store's owners are told.
+#[derive(Debug, Clone)]
+pub struct Containment {
+    /// The store's name.
+    pub store_name: String,
+    /// The service the store is of.
+    pub service_id: Option<Uuid>,
+    /// Whether it hid a secret, which is to be rotated.
+    pub is_secret: bool,
+    /// What the email says.
+    pub content: ContainmentNoticeContent,
+}
+
 /// One recipient of a containment notice email.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoticeRecipient {
-    pub id: Uuid,
-    pub email: String,
+struct NoticeRecipient {
+    id: Uuid,
+    email: String,
 }
 
 /// Subject line of the containment notice email (`getContainmentNoticeSubject`).
@@ -94,7 +113,7 @@ pub fn build_containment_notice_markdown(
 
 /// Collects recipients: owners of the store (direct users + team members) and owners of its
 /// service (direct users + team members), deduplicated (`getRecipients`).
-pub async fn get_recipients(
+async fn get_recipients(
     pool: &PgPool,
     data_store_id: Uuid,
     service_id: Option<Uuid>,
@@ -185,116 +204,102 @@ pub async fn get_recipients(
     Ok(recipients)
 }
 
-/// Emails the store's and service's owners about an autonomous containment change and writes an
-/// `OwnersNotified` feed item on the issue (`DataSecurityContainmentNotice.send`). Never fails.
-#[allow(clippy::too_many_arguments)]
-pub async fn send_containment_notice(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    data_store_id: Uuid,
-    data_store_name: &str,
-    service_id: Option<Uuid>,
-    data_security_issue_id: Option<Uuid>,
-    is_secret: bool,
-    content: &ContainmentNoticeContent,
-) -> usize {
-    let recipients = match get_recipients(&deps.pool, data_store_id, service_id).await {
-        Ok(recipients) => recipients,
-        Err(error) => {
-            tracing::error!(
-                %project_id,
-                %data_store_id,
-                %error,
-                "DataSecurity: could not read containment notice recipients"
-            );
-            return 0;
-        }
-    };
-    if recipients.is_empty() {
-        if let Some(issue_id) = data_security_issue_id {
-            write_issue_line(
-                &deps.service,
-                project_id,
-                issue_id,
-                IssueLine {
-                    event_type: "OwnersNotified",
-                    color: BLUE_500,
-                    markdown: "No one was emailed about the change OneUptime AI made: neither the store nor its service has an owner.",
-                },
-                None,
-            )
-            .await;
-        }
-        return 0;
-    }
+/// A proposal whose change OneUptime AI made without asking, as the owners of its store and of
+/// the store's service are owed to hear of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeMadeWithoutAsking {
+    /// The project.
+    pub project_id: Uuid,
+    /// The proposal.
+    pub proposal_id: Uuid,
+}
 
-    let dashboard = DashboardUrl::from_env(&deps.env);
-    let ai_url = format!("{}/{project_id}/data-security/ai", dashboard.as_str());
-    let issue_url = match data_security_issue_id {
-        Some(issue_id) => issue_link(&dashboard, project_id, issue_id),
-        None => ai_url.clone(),
-    };
-    let subject = containment_notice_subject(data_store_name, is_secret);
-    let markdown = build_containment_notice_markdown(data_store_name, content, &issue_url, &ai_url);
-    let message = render_email_markdown(markdown.as_str());
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
+/// A proposal as its notice reads it: its title, its plan and what came of it, its store and its
+/// issue.
+type MadeProposal = (
+    Option<String>,
+    Option<Value>,
+    Option<Value>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
 
-    let mut emailed = 0usize;
-    for recipient in &recipients {
-        let vars = Map::from_iter([
-            ("subject".to_string(), json!(subject)),
-            ("message".to_string(), json!(message)),
-        ]);
-        let envelope = EmailEnvelope {
-            subject: subject.clone(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
+#[async_trait]
+impl Notice for ChangeMadeWithoutAsking {
+    const JOB: &'static str = "DataSecurity:TellOwnersOfAiChange";
+    const DOMAIN: JobDomain = JobDomain::DataSecurity;
+
+    /// Emails the owners, unless the change was taken back by now, and says on the issue's
+    /// timeline how many were emailed (`DataSecurityContainmentNotice.send`).
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let (pool, project_id) = (&deps.pool, self.project_id);
+        let proposal: Option<MadeProposal> = sqlx::query_as(
+            r#"SELECT "title", "plan", "result", "dataStoreId", "dataSecurityIssueId"
+               FROM "DataSecurityAiProposal"
+               WHERE "_id" = $1 AND "status" = 'AppliedWithoutAsking' AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.proposal_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?;
+        let Some((title, plan, result, Some(store_id), issue_id)) = proposal else {
+            return Ok(());
         };
-        let about = NotificationAbout {
-            project_id: Some(project_id),
-            user_id: Some(recipient.id),
-            ..NotificationAbout::default()
+        let title = title.unwrap_or_default();
+        let (plan, result) = (plan.as_ref(), result.as_ref());
+        let change = containment_of_scrub(pool, project_id, store_id, &title, plan, result)
+            .await
+            .map_err(failed)?;
+        let Some(change) = change else {
+            return Ok(());
         };
-        let outcome = dispatcher
-            .send_email(&recipient.email, envelope, &about, None)
-            .await;
-        if outcome.sent {
-            emailed += 1;
-        } else {
-            tracing::error!(
-                %project_id,
-                %data_store_id,
-                "DataSecurity: containment notice email failed: {}",
-                outcome.status_message
-            );
-        }
-    }
+        let recipients = get_recipients(pool, store_id, change.service_id)
+            .await
+            .map_err(failed)?;
 
-    if emailed > 0 {
-        if let Some(issue_id) = data_security_issue_id {
-            let line = if emailed == 1 {
-                "The owner of the store and its service was emailed about the change OneUptime AI made.".to_string()
-            } else {
-                format!(
-                    "The {emailed} owners of the store and its service were emailed about the change OneUptime AI made."
-                )
+        let dashboard = DashboardUrl::from_env(&deps.env);
+        let ai_url = format!("{}/{project_id}/data-security/ai", dashboard.as_str());
+        let issue_url = issue_id.map_or_else(
+            || ai_url.clone(),
+            |issue_id| issue_link(&dashboard, project_id, issue_id),
+        );
+        let store_name = &change.store_name;
+        let subject = containment_notice_subject(store_name, change.is_secret);
+        let markdown =
+            build_containment_notice_markdown(store_name, &change.content, &issue_url, &ai_url);
+        let message = render_email_markdown(markdown.as_str());
+        for NoticeRecipient { id, email } in &recipients {
+            let envelope = simple_message(&subject, &message);
+            telling.email_person(project_id, *id, email, envelope).await;
+        }
+
+        let Some(issue_id) = issue_id.filter(|_| telling.is_over()) else {
+            return Ok(());
+        };
+        let line = match telling.people_told().await? {
+            _ if recipients.is_empty() => "No one was emailed about the change OneUptime AI made: neither the store nor its service has an owner.".to_string(),
+            0 => return Ok(()),
+            1 => "The owner of the store and its service was emailed about the change OneUptime AI made.".to_string(),
+            emailed => format!(
+                "The {emailed} owners of the store and its service were emailed about the change OneUptime AI made."
+            ),
+        };
+        let service = Arc::clone(&deps.service);
+        let write = async move {
+            let line = IssueLine {
+                event_type: "OwnersNotified",
+                color: BLUE_500,
+                markdown: &line,
             };
-            write_issue_line(
-                &deps.service,
-                project_id,
-                issue_id,
-                IssueLine {
-                    event_type: "OwnersNotified",
-                    color: BLUE_500,
-                    markdown: &line,
-                },
-                None,
-            )
-            .await;
-        }
+            write_issue_line(&service, project_id, issue_id, line, None).await;
+            Ok(())
+        };
+        telling.tell(TIMELINE, write).await;
+        Ok(())
     }
-    emailed
 }

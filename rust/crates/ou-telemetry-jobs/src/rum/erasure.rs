@@ -46,13 +46,12 @@ use ou_db_ch::{
     format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
     SettingValue, Statement,
 };
-use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::delete_session_replay_blobs;
-use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
+use ou_workers::owed_notices::{Notice as _, ProjectOwnersEmail};
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::time::Duration;
@@ -915,7 +914,6 @@ impl ErasureStore<'_> {
     /// Runs one request to its end, or back to `Pending` (`processErasureRequest`).
     async fn process_erasure_request(
         &self,
-        deps: &ExecutorDeps,
         request: &ErasureRequest,
     ) -> Result<RequestOutcome, sqlx::Error> {
         // Claimed before any work: a re-run must not submit the subject's
@@ -984,23 +982,46 @@ impl ErasureStore<'_> {
                     .await?;
                     return Ok(RequestOutcome::Failed);
                 }
-                sqlx::query(
-                    r#"UPDATE "RumSessionErasureRequest" SET "status" = 'Failed', "attempts" = $2, "failureReason" = $3, "completedAt" = now(), "updatedAt" = now() WHERE "_id" = $1"#,
-                )
-                .bind(request.id)
-                .bind(attempts)
-                .bind(&failure_reason)
-                .execute(self.pool)
-                .await?;
+                self.record_final_failure(request, attempts, &failure_reason)
+                    .await?;
                 if request.kind() == Some(ErasureRequestType::ByIdentifiedUserKey) {
                     forget_erasure_user_keys(self.cache, &request.id.to_string()).await;
                 }
-                // A right-to-erasure request that cannot be done is a legal
-                // problem: it must reach a person. Best effort.
-                tell_owners_erasure_failed(deps, request, &failure_reason).await;
                 Ok(RequestOutcome::Failed)
             }
         }
+    }
+
+    /// The request failed for good. A right-to-erasure request that cannot be
+    /// done is a legal problem, which must reach a person: what its project's
+    /// owners are owed is written with it (Node's
+    /// `ProjectService.sendEmailToProjectOwners`).
+    async fn record_final_failure(
+        &self,
+        request: &ErasureRequest,
+        attempts: i32,
+        failure_reason: &str,
+    ) -> Result<(), sqlx::Error> {
+        let email = ProjectOwnersEmail {
+            project_id: request.project_id,
+            subject: "A session replay erasure request could not be completed".to_string(),
+            html: format!(
+                "A session replay erasure request (id {}) failed {MAX_ERASURE_ATTEMPTS} times and has been marked as failed. Last error: {failure_reason}. Parts of the requested erasure may be incomplete. Please review it under RUM > Session Replay, or re-create the request to retry — erasure requests carry a compliance deadline.",
+                request.id
+            ),
+        };
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            r#"UPDATE "RumSessionErasureRequest" SET "status" = 'Failed', "attempts" = $2, "failureReason" = $3, "completedAt" = now(), "updatedAt" = now() WHERE "_id" = $1"#,
+        )
+        .bind(request.id)
+        .bind(attempts)
+        .bind(failure_reason)
+        .execute(&mut *transaction)
+        .await?;
+        let owed = email.owed(format!("session-replay-erasure:{}", request.id));
+        owed.write_on(&mut transaction).await?;
+        transaction.commit().await
     }
 
     /// The work of one request: the sessions, chunk rows and product
@@ -1058,63 +1079,6 @@ enum RequestOutcome {
     Completed,
     Requeued,
     Failed,
-}
-
-/// Tells the project's owners that a request failed for good (Node's
-/// `ProjectService.sendEmailToProjectOwners`). Best effort.
-async fn tell_owners_erasure_failed(
-    deps: &ExecutorDeps,
-    request: &ErasureRequest,
-    failure_reason: &str,
-) {
-    let subject = "A session replay erasure request could not be completed";
-    let message = format!(
-        "A session replay erasure request (id {}) failed {MAX_ERASURE_ATTEMPTS} times and has been marked as failed. Last error: {failure_reason}. Parts of the requested erasure may be incomplete. Please review it under RUM > Session Replay, or re-create the request to retry — erasure requests carry a compliance deadline.",
-        request.id
-    );
-    let owners = match ou_db_pg::project_people::owners(&deps.service, request.project_id).await {
-        Ok(owners) => owners,
-        Err(error) => {
-            tracing::error!(
-                "{PROCESS_SESSION_ERASURE_REQUESTS}: could not notify Project Owners about failed erasure request {}: {error}",
-                request.id
-            );
-            return;
-        }
-    };
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    for owner in owners {
-        let Some(email) = owner.email.filter(|email| !email.trim().is_empty()) else {
-            continue;
-        };
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), json!(subject));
-        vars.insert("message".to_string(), json!(message));
-        let envelope = EmailEnvelope {
-            subject: subject.to_string(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_string()),
-            vars,
-            body: None,
-            language: None,
-        };
-        let about = NotificationAbout {
-            project_id: Some(request.project_id),
-            user_id: Some(owner.id),
-            ..NotificationAbout::default()
-        };
-        if !dispatcher
-            .send_email(&email, envelope, &about, None)
-            .await
-            .sent
-        {
-            tracing::error!(
-                "{PROCESS_SESSION_ERASURE_REQUESTS}: could not notify Project Owner {} about failed erasure request {}",
-                owner.id,
-                request.id
-            );
-        }
-    }
 }
 
 /// Every request waiting, and every one a dead run left `InProgress`,
@@ -1182,7 +1146,7 @@ pub async fn process_pending_erasure_requests(
         for request in requests {
             summary.requests += 1;
             match store
-                .process_erasure_request(deps, &request)
+                .process_erasure_request(&request)
                 .await
                 .map_err(|error| error.to_string())?
             {
@@ -1240,6 +1204,7 @@ mod tests {
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_workers::catalog::find_job_spec;
     use ou_workers::execution::JobDeadline;
+    use serde_json::json;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1661,7 +1626,7 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        // Seed an unsupported requestType on its final attempt -> marks Failed + runs tell_owners_erasure_failed!
+        // Seed an unsupported requestType on its final attempt -> marks Failed, and owes the owners an email.
         let req_unsupported = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "RumSessionErasureRequest"
@@ -1674,7 +1639,7 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        // Seed a ByIdentifiedUserKey request on final attempt with failing CH -> forgets user keys & notifies owners.
+        // Seed a ByIdentifiedUserKey request on final attempt with failing CH -> forgets user keys, and owes the owners an email.
         let req_user_ok = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "RumSessionErasureRequest"

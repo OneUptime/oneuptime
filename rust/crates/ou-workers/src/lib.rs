@@ -30,6 +30,7 @@ pub mod monitor_resources;
 pub mod network_settings;
 pub mod not_ported;
 pub mod notices_on_their_way;
+pub mod owed_notices;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;
@@ -52,6 +53,8 @@ pub mod stored_telemetry;
 pub mod subscriber_webhook;
 #[cfg(test)]
 pub(crate) mod test_helpers;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testing;
 pub mod update_check;
 pub mod uptime_precision;
 pub mod user_notifications;
@@ -154,6 +157,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     executors::scheduled_maintenance::register(registry, deps);
     executors::user_on_call_log::register(registry, deps);
     executors::owed_emails::register(registry, deps);
+    owed_notices::register_notice::<owed_notices::ProjectOwnersEmail>(registry, deps);
 }
 
 use crate::catalog::DomainExecutorRegistry;

@@ -36,6 +36,8 @@ use ou_db_pg::{find_table, DbError, InteractionProps};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::state::PlatformConfig;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::testing::run_owed_notices;
 use parking_lot::Mutex;
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Map, Value};
@@ -405,6 +407,11 @@ async fn ai_evaluate_issue_proposes_and_autonomously_applies_proven_telemetry_sc
         .await?;
     assert_eq!(finding[0]["isScrubbed"], json!(true));
 
+    // The notice is owed since the rule is there.
+    let mut jobs = DomainExecutorRegistry::ported_only();
+    ou_domain_platform::register_executors(&mut jobs, &h.deps);
+    let failed = run_owed_notices(&jobs, &h.pool).await?;
+    assert!(failed.is_empty(), "{failed:?}");
     let emails = h.mailbox.sent();
     assert!(
         emails.iter().any(|(to, subj, html)| {

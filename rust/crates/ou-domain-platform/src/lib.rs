@@ -200,6 +200,7 @@ pub use ou_security::ip_allowlist_allows;
 use ou_security::{PublicDashboardRateLimitBucket, RateLimitDecision};
 use ou_wire::{ErrorField, ExceptionCode};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor};
+use ou_workers::owed_notices::{register_notice, register_notice_of_the_catalog};
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use state::{CallerPrincipal, CredentialKind, PlatformDomainState};
@@ -708,7 +709,6 @@ pub fn register_executors_with_ai(
         "ThreatIntel:PollThreatIntelFeeds",
         "ThreatIntel:MatchThreatIntelIndicators",
         "SecurityHunts:RunScheduledHunts",
-        "SecurityHunts:SendNotification",
         "SecurityWatchlists:ReadListsFromUrls",
         "SecurityWatchlists:RemoveExpiredValues",
         "SecurityEntityRisk:Refresh",
@@ -724,6 +724,12 @@ pub fn register_executors_with_ai(
     ] {
         registry.register_job(job_name, Arc::clone(&detection_ops));
     }
+    register_notice_of_the_catalog::<security_hunts::notifications::HuntFound>(registry, deps);
+    register_notice::<security_blocklist_feed_health::StoppedReading>(registry, deps);
+    register_notice::<data_security::ai::containment_notice::ChangeMadeWithoutAsking>(
+        registry, deps,
+    );
+    register_notice::<data_security::fix_not_applied_notice::FixNotApplied>(registry, deps);
 
     security_threats_waiting::register(registry, deps);
     security_data_hooks::slo_left_open::register(registry, deps);
@@ -795,6 +801,7 @@ pub fn register_executors_with_ai(
         "Slo:EvaluateSlos",
         Arc::new(slo_evaluator::SloEvaluateExecutor::new(deps.clone())),
     );
+    slo_notifications::register_executors(registry, deps);
     registry.register_job(
         "SecurityEvents:EraseUsers",
         Arc::new(privacy_erasure::SecurityUserErasureExecutor::new(

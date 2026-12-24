@@ -7,7 +7,7 @@
 //! for them, so their jobs do nothing either.
 
 use super::domains::{job_folder, CustomDomainCertificates, SweepCount};
-use super::notices::{self, NoticeRun};
+use super::notices::{self, DomainsNotice, NoticeRun};
 use super::primary_host::{ensure_primary_host_certificate, ENSURE_PRIMARY_HOST_CERTIFICATE};
 use crate::state::CustomDomainKind;
 use async_trait::async_trait;
@@ -15,10 +15,10 @@ use chrono::Utc;
 use ou_admin::ingress_certificates::strip_port;
 use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_config::EnvSource;
-use ou_db_pg::PgService;
-use ou_notifications::email_service::MailService;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::owed_notices::register_notice;
+use ou_workers::ExecutorDeps;
 use std::fmt;
 use std::sync::Arc;
 
@@ -214,19 +214,19 @@ pub fn register_executors(
 
 /// What the daily notice reads of the server's settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoticeSettings {
+pub(super) struct NoticeSettings {
     /// `CUSTOM_DOMAIN_CERTIFICATE_EMAILS`: whether the owners are emailed (default on); the rows
     /// keep what was found either way.
-    pub may_tell: bool,
+    pub(super) may_tell: bool,
     /// HOST's name, without its port (`CertificateOwners.getPrimaryHostname`).
-    pub primary_host: String,
+    primary_host: String,
     /// The Dashboard's address (`DashboardClientUrl`), `None` without HOST.
-    pub dashboard_url: Option<String>,
+    pub(super) dashboard_url: Option<String>,
 }
 
 impl NoticeSettings {
     /// The settings as `env` sets them.
-    pub fn from_env(env: &EnvSource) -> Self {
+    pub(super) fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
         let may_tell = env.parse_bool(
             "CUSTOM_DOMAIN_CERTIFICATE_EMAILS",
@@ -249,8 +249,6 @@ impl NoticeSettings {
 
 struct NotifyOwnersJob {
     certs: Arc<CustomDomainCertificates>,
-    service: Arc<PgService>,
-    mail: Option<Arc<MailService>>,
     settings: NoticeSettings,
 }
 
@@ -273,13 +271,10 @@ impl DomainJobExecutor for NotifyOwnersJob {
         let done = notices::run(
             orders.pool(),
             orders.cache(),
-            &self.service,
-            self.mail.as_deref(),
             NoticeRun {
                 now: Utc::now(),
                 may_tell: self.settings.may_tell,
                 primary_host: &self.settings.primary_host,
-                dashboard_url: self.settings.dashboard_url.as_deref(),
                 deadline: Some(&ctx.deadline),
             },
         )
@@ -295,25 +290,21 @@ impl DomainJobExecutor for NotifyOwnersJob {
     }
 }
 
-/// Puts `Certificates:NotifyCustomDomainOwners` on the worker's executors: the certificates and
-/// failures `certs` reads, the rows `service` reads the owners from, the owners emailed with
-/// `mail`.
+/// Puts `Certificates:NotifyCustomDomainOwners` on the worker's executors, which reads the
+/// certificates and failures of `certs`, and the job that tells the owners what it finds.
 pub fn register_notify_executor(
     registry: &mut DomainExecutorRegistry,
     certs: &Arc<CustomDomainCertificates>,
-    service: Arc<PgService>,
-    mail: Option<Arc<MailService>>,
-    settings: NoticeSettings,
+    deps: &ExecutorDeps,
 ) {
     registry.register_job(
         NOTIFY_CUSTOM_DOMAIN_OWNERS,
         Arc::new(NotifyOwnersJob {
             certs: Arc::clone(certs),
-            service,
-            mail,
-            settings,
+            settings: NoticeSettings::from_env(&deps.env),
         }),
     );
+    register_notice::<DomainsNotice>(registry, deps);
 }
 
 struct PrimaryHostJob {
@@ -452,11 +443,12 @@ mod tests {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
-        let service = Arc::new(PgService::new(
+        let service = Arc::new(ou_db_pg::PgService::new(
             Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
             ou_db_pg::PgServiceConfig::default(),
         ));
         let cache = Arc::new(ou_cache::LocalCacheBackend::new(64));
+        let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache.clone());
         let orders = super::super::orders::CertificateOrders::new(
             pool,
             Arc::clone(&cache) as Arc<dyn ou_cache::CacheBackend>,
@@ -466,7 +458,7 @@ mod tests {
         );
         let certs = Arc::new(CustomDomainCertificates::new(
             orders,
-            Arc::clone(&service),
+            service,
             Arc::new(NoopReach),
             Arc::new(NoopDns),
             super::super::domains::CnameTargets {
@@ -478,13 +470,7 @@ mod tests {
 
         let mut reg = DomainExecutorRegistry::ported_only();
         register_executors(&mut reg, &certs);
-        register_notify_executor(
-            &mut reg,
-            &certs,
-            Arc::clone(&service),
-            None,
-            NoticeSettings::from_env(&EnvSource::new()),
-        );
+        register_notify_executor(&mut reg, &certs, &deps);
         register_primary_host_executor(
             &mut reg,
             &certs,
@@ -525,8 +511,6 @@ mod tests {
         // NotifyOwnersJob + PrimaryHostJob
         let notify_job = NotifyOwnersJob {
             certs: Arc::clone(&certs),
-            service,
-            mail: None,
             settings: NoticeSettings::from_env(&EnvSource::new()),
         };
         assert!(format!("{notify_job:?}").contains("NotifyOwnersJob"));

@@ -11,6 +11,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_model_hooks::js;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// How often a hunt runs on its own (`SecurityHuntSchedule`).
@@ -320,7 +321,8 @@ pub const SECURITY_EVENT_MAX_FUTURE_SKEW_IN_MINUTES: i64 = 60;
 
 /// When a run's events arrived: after `start_time`, up to and including `end_time`
 /// (`SecurityHuntRunWindow`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SecurityHuntRunWindow {
     /// Exclusive: what arrived by then, the run before counted.
     pub start_time: DateTime<Utc>,

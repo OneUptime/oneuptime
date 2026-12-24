@@ -3,80 +3,30 @@
 //! fetches, and the project's owners emailed once each time a firewall stops reading it. Each
 //! test looks at the emails the owners got and the columns written.
 
-use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_platform::security_blocklist_feed_health::check_feeds;
-use ou_model_hooks::DashboardUrl;
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::test_mail::TestMail;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
-use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const JOB: &str = "SecurityBlocklist:CheckFeedsAreRead";
 
-#[derive(Debug, Default)]
-struct Mailbox(Mutex<Vec<EmailMessage>>);
-
-impl Mailbox {
-    fn take(&self) -> Vec<EmailMessage> {
-        std::mem::take(&mut *self.0.lock())
-    }
-}
-
-#[derive(Debug)]
-struct ToMailbox(Arc<Mailbox>);
-
-#[async_trait]
-impl MailTransport for ToMailbox {
-    fn provider_name(&self) -> &'static str {
-        "Mailbox"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0 .0.lock().push(message.clone());
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl MailTransports for ToMailbox {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(ToMailbox(Arc::clone(&self.0)))
-    }
-}
-
 struct World {
     pool: PgPool,
-    service: Arc<PgService>,
-    mailbox: Arc<Mailbox>,
-    mail: Arc<MailService>,
-    deps: ExecutorDeps,
+    mail: TestMail,
+    /// The server's jobs, each with what carries it out.
+    jobs: DomainExecutorRegistry,
     project: Uuid,
 }
 
@@ -126,26 +76,7 @@ async fn member(pool: &PgPool, project: Uuid, permission: &str, name: &str) -> T
     Ok(user)
 }
 
-/// The server's own mail settings, as an install that sends email has them.
-async fn mail_server(pool: &PgPool) -> TestResult {
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
-               "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
-           VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
-                   'security@example.com', 'OneUptime')
-           ON CONFLICT ("_id") DO UPDATE SET
-               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
-               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
-               "smtpFromName" = EXCLUDED."smtpFromName""#,
-    )
-    .bind(Uuid::nil())
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 async fn world(pool: &PgPool) -> TestResult<World> {
-    mail_server(pool).await?;
     let project = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
@@ -161,35 +92,25 @@ async fn world(pool: &PgPool) -> TestResult<World> {
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
     ));
-    let mailbox = Arc::new(Mailbox::default());
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(Arc::clone(&service))),
-        Arc::new(ToMailbox(Arc::clone(&mailbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://oneuptime.example.com/admin".to_string(),
-    ));
+    let mail = TestMail::default();
+    let mail_service = mail.service(Arc::clone(&service));
     let deps = ExecutorDeps::new(
         pool.clone(),
-        Arc::clone(&service),
+        service,
         Arc::new(LocalCacheBackend::new(1_000)),
     )
     .with_env(EnvSource::from_pairs([
         ("HOST", "oneuptime.example.com"),
         ("HTTP_PROTOCOL", "https"),
     ]))
-    .with_mail_service(Arc::clone(&mail));
+    .with_mail_service(mail_service);
+    let mut jobs = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut jobs, &deps);
+    ou_domain_platform::register_executors(&mut jobs, &deps);
     Ok(World {
         pool: pool.clone(),
-        service,
-        mailbox,
         mail,
-        deps,
+        jobs,
         project,
     })
 }
@@ -247,18 +168,31 @@ impl World {
         .await?)
     }
 
+    /// Runs the job that looks at each feed: how many it looked at.
     async fn run(&self) -> TestResult<u64> {
-        let mut registry = DomainExecutorRegistry::ported_only();
-        ou_workers::register_executors(&mut registry, &self.deps);
-        ou_domain_platform::register_executors(&mut registry, &self.deps);
         let spec = find_job_spec(JOB, false).ok_or("the job is in the catalog")?;
-        assert!(registry.runs(spec), "{JOB} runs on the server");
+        assert!(self.jobs.runs(spec), "{JOB} runs on the server");
         let ctx = WorkerJobContext::new(JOB, spec.queue, json!({}), JobDeadline::none());
-        Ok(registry
-            .resolve(spec)
-            .execute(spec, &ctx)
-            .await?
-            .records_processed)
+        let done = self.jobs.resolve(spec).execute(spec, &ctx).await?;
+        Ok(done.records_processed)
+    }
+
+    /// Has the owners told what they are owed: what failed.
+    async fn tell(&self) -> TestResult<Vec<String>> {
+        Ok(run_owed_notices(&self.jobs, &self.pool).await?)
+    }
+
+    /// The firewall fetches `feed` at `at`: whoever was told that it stopped is not any more.
+    async fn reads_again(&self, feed: Uuid, at: DateTime<Utc>) -> TestResult {
+        self.fetched(feed, at).await?;
+        sqlx::query(
+            r#"UPDATE "SecurityBlocklistFeed" SET "lastFetchedAt" = $2, "stoppedReadingToldAt" = NULL WHERE "_id" = $1"#,
+        )
+        .bind(feed)
+        .bind(at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 }
 
@@ -312,66 +246,55 @@ async fn the_owners_are_told_once_each_time_a_firewall_stops_reading_its_feed() 
         3,
         "every feed a firewall fetched is looked at"
     );
-    let mail = w.mailbox.take();
-    assert_eq!(
-        mail.iter().map(|m| m.to.as_str()).collect::<Vec<_>>(),
-        vec!["olga@acme.example.com"],
-        "only the project's owners are told"
-    );
-    assert_eq!(
-        mail[0].subject,
-        "Your firewall stopped reading the blocklist feed Edge PAN"
-    );
-    let html = mail[0].html.replace("&nbsp;", "\u{a0}");
+    // Only the project's owners are told, once the mail server takes it.
+    w.mail.refuse(1);
+    assert_eq!(w.tell().await?.len(), 1);
+    assert!(w.tell().await?.is_empty());
+    let subject = "Your firewall stopped reading the blocklist feed Edge PAN";
+    let told = ("olga@acme.example.com".to_string(), subject.to_string());
+    assert_eq!(w.mail.taken(), std::slice::from_ref(&told));
+    let html = w.mail.bodies().concat().replace("&nbsp;", "\u{a0}");
     assert!(html.contains("Your firewall stopped reading the blocklist feed Edge PAN 45\u{a0}minutes ago, though it usually reads it every 5\u{a0}minutes."), "{html}");
     assert!(html.contains(&format!(
         "https://oneuptime.example.com/dashboard/{}/security-events/blocklist/feeds/{stopped}",
         w.project
     )));
-    let (usual, told) = w.state(stopped).await?;
+    let (usual, told_at) = w.state(stopped).await?;
     assert_eq!(usual, Some(300));
-    assert!(told.is_some());
+    assert!(told_at.is_some());
     assert_eq!(w.state(reading).await?, (Some(300), None));
     assert_eq!(w.state(revoked).await?, (Some(300), None));
     assert_eq!(w.state(unread).await?, (None, None));
 
     // Told once: the next pass finds it told.
     w.run().await?;
-    assert!(w.mailbox.take().is_empty());
+    assert!(w.tell().await?.is_empty());
+    assert_eq!(w.mail.taken().len(), 1);
 
-    // The firewall reads it again - its next fetch clears the mark - and stops again: told again.
-    let again = now + ChronoDuration::minutes(1);
-    w.fetched(stopped, again).await?;
-    sqlx::query(
-        r#"UPDATE "SecurityBlocklistFeed" SET "lastFetchedAt" = $2, "stoppedReadingToldAt" = NULL WHERE "_id" = $1"#,
-    )
-    .bind(stopped)
-    .bind(again)
-    .execute(&pool)
-    .await?;
-    let later = again + ChronoDuration::minutes(20);
-    // The other firewall kept reading its feed all along.
-    w.fetched(reading, later - ChronoDuration::minutes(1))
+    // The firewall reads it again and stops again: told again.
+    w.reads_again(stopped, now - ChronoDuration::minutes(20))
         .await?;
-    sqlx::query(r#"UPDATE "SecurityBlocklistFeed" SET "lastFetchedAt" = $2 WHERE "_id" = $1"#)
-        .bind(reading)
-        .bind(later - ChronoDuration::minutes(1))
-        .execute(&pool)
-        .await?;
-    let summary = check_feeds(
-        &pool,
-        &w.service,
-        &w.mail,
-        &DashboardUrl::from_env(&w.deps.env),
-        later,
-    )
-    .await?;
-    assert_eq!(summary.told, 1);
-    let mail = w.mailbox.take();
-    assert_eq!(mail.len(), 1);
-    assert!(mail[0]
-        .html
-        .replace("&nbsp;", "\u{a0}")
-        .contains("20\u{a0}minutes ago"));
+    w.run().await?;
+    assert!(w.tell().await?.is_empty());
+    assert_eq!(w.mail.taken(), [told.clone(), told]);
+    let html = w.mail.bodies().concat().replace("&nbsp;", "\u{a0}");
+    assert!(html.contains("20\u{a0}minutes ago"), "{html}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn owners_who_could_not_be_told_of_a_feed_are_not_told_once_it_is_read_again() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let now = Utc::now();
+    let fetched = every_five_minutes(now - ChronoDuration::minutes(45), 6);
+    let feed = w.feed("Edge PAN", "PaloAlto", true, &fetched).await?;
+    w.run().await?;
+    w.mail.refuse(1);
+    assert_eq!(w.tell().await?.len(), 1);
+
+    w.reads_again(feed, now).await?;
+    assert!(w.tell().await?.is_empty());
+    assert!(w.mail.taken().is_empty());
     Ok(())
 }

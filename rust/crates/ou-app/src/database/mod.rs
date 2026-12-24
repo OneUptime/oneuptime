@@ -84,7 +84,6 @@ use ou_domain_incidents::policy_runs::undelivered_level::{
     UndeliveredLevels, UndeliveredLevelsRelay,
 };
 use ou_domain_incidents::record_locks::lock_among_servers;
-use ou_domain_platform::data_security::fix_not_applied_notice::ChannelDispatcherFixEmailSender;
 use ou_domain_platform::data_security::fix_verification::LiveDataSecurityFixVerifier;
 use ou_domain_platform::data_security::linked_fixes::{
     DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
@@ -110,7 +109,6 @@ use ou_realtime::{
 use ou_security::{CacheRateLimitStore, ClientIpResolver};
 use ou_telemetry::telemetry_config::{self, TelemetryConfigVersions};
 use ou_telemetry::{CacheClock, PgBillingProjectAdmission, SystemClock};
-use ou_workers::user_notifications::ChannelDispatcher;
 use ou_workers::{PgQueueBackend, WorkerQueueBackend};
 use ou_workflow::builder::graph_changes::version_changes;
 use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
@@ -805,33 +803,14 @@ pub(crate) fn linked_fix_deploys(
     }
 }
 
-/// Live Data Security fix verifier (`TelemetryLeak` and `StoreConfiguration` checks, linked fixes,
-/// hourly leak re-watch, and `DataSecurityFixNotAppliedNotice` emails).
+/// Live Data Security fix verifier (`TelemetryLeak` and `StoreConfiguration` checks, linked fixes
+/// and hourly leak re-watch).
 pub(crate) fn data_security_fix_verifier(
-    env: &EnvSource,
-    service: &Arc<PgService>,
     datastores: &Datastores,
     realtime: &Arc<dyn RealtimeEventEmitter>,
-    public_base_url: &str,
 ) -> Arc<LiveDataSecurityFixVerifier> {
-    let cache = datastores.cache_backend();
-    let mail = Arc::new(crate::mail::mail_service_from_parts(
-        env,
-        Arc::clone(service),
-        Some(Arc::clone(&cache)),
-        public_base_url,
-    ));
-    let dispatcher = ChannelDispatcher::new(
-        datastores.postgres.clone(),
-        Some(mail),
-        env,
-        crate::billing_enabled(env),
-        public_base_url,
-    )
-    .with_cache(cache);
     Arc::new(
-        LiveDataSecurityFixVerifier::new(datastores.postgres.clone(), DashboardUrl::from_env(env))
-            .with_email_sender(Arc::new(ChannelDispatcherFixEmailSender::new(dispatcher)))
+        LiveDataSecurityFixVerifier::new(datastores.postgres.clone())
             .with_realtime(Arc::clone(realtime)),
     )
 }
@@ -844,10 +823,8 @@ pub(crate) fn data_security_linked_fixes(
     service: &Arc<PgService>,
     datastores: &Datastores,
     realtime: &Arc<dyn RealtimeEventEmitter>,
-    public_base_url: &str,
 ) -> DataSecurityLinkedFixes {
-    let ds_verifier =
-        data_security_fix_verifier(env, service, datastores, realtime, public_base_url);
+    let ds_verifier = data_security_fix_verifier(datastores, realtime);
     let verifier = linked_fix_deploys(env, service, datastores).with_data_security(ds_verifier);
     DataSecurityLinkedFixes::new(
         datastores.postgres.clone(),
@@ -1344,7 +1321,7 @@ impl AppDatabase {
         let live_workspace_messaging = LiveWorkspaceMessaging::new(
             datastores.postgres.clone(),
             Arc::clone(&service),
-            public_base_url.clone(),
+            public_base_url,
         )
         .with_approval_signing_key(approval_signing_key.clone())
         .with_playbook_approval_evidence(approval_evidence);
@@ -1362,7 +1339,6 @@ impl AppDatabase {
                 &service,
                 datastores,
                 &emitters.realtime,
-                &public_base_url,
             )));
         Ok(Self {
             config,

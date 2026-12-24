@@ -21,8 +21,10 @@ use super::executor::queue_awaited;
 use super::*;
 use crate::heap_future::boxed;
 use crate::hooks::HookContext;
+use crate::hooks::UpdateBy;
 use crate::metadata::find_table;
 use crate::query_timeout::{CancelOnTimeoutPool, PgConnFuture};
+use crate::writes_with_record::WritesWithRecord;
 use parking_lot::RwLock;
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -203,13 +205,27 @@ impl PgService {
         id: Uuid,
         columns: impl IntoIterator<Item = (&'a str, Value)>,
     ) -> Result<bool, DbError> {
+        self.write_columns_with(table_name, id, columns, Vec::new())
+            .await
+    }
+
+    /// [`Self::write_columns`], with `writes` in the transaction that writes the row: what people
+    /// are to be told of it ([`crate::owed_notices`]).
+    pub async fn write_columns_with<'a>(
+        &self,
+        table_name: &str,
+        id: Uuid,
+        columns: impl IntoIterator<Item = (&'a str, Value)>,
+        writes: Vec<Arc<dyn WritesWithRecord>>,
+    ) -> Result<bool, DbError> {
         let table = find_table(table_name)
             .ok_or_else(|| DbError::Database(format!("No table is named {table_name}.")))?;
         let data: PgRow = (columns.into_iter())
             .map(|(column, value)| (column.to_owned(), value))
             .collect();
-        let root = unhooked_root();
-        let written = boxed(|| self.update_one_by_id(table, id, data, None, &root)).await?;
+        let mut update_by = UpdateBy::by_id(id, data, unhooked_root());
+        update_by.writes = writes;
+        let written = boxed(|| self.update_by(table, update_by)).await?;
         Ok(written > 0)
     }
 

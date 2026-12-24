@@ -6,13 +6,12 @@ use crate::world::{
     certificate_of, long_ago, micros, store_certificate, targets, token, Flags, TestResult, World,
     SECRET, TARGET,
 };
-use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::custom_domain_certificates::domains::sweep_budget;
 use ou_domain_core::custom_domain_certificates::jobs::{
-    register_notify_executor, register_primary_host_executor, CertificateStep, NoticeSettings,
+    register_notify_executor, register_primary_host_executor, CertificateStep,
     NOTIFY_CUSTOM_DOMAIN_OWNERS,
 };
 use ou_domain_core::custom_domain_certificates::orders::{
@@ -26,7 +25,6 @@ use ou_workers::catalog::{core_job_catalog, DomainExecutorRegistry, InMemoryDoma
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
-use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -910,47 +908,10 @@ async fn hosts_certificate_is_not_ordered_where_oneuptime_does_not_keep_it() -> 
 
 mod notices {
     use super::*;
-    use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-    use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-    use ou_notifications::email_settings::{
-        EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
-    };
-    use ou_notifications::email_store::PgEmailStore;
-    use ou_notifications::email_templates::EmailRenderSettings;
-
-    /// The emails the mail service was given, kept.
-    #[derive(Debug, Default)]
-    struct Outbox(Mutex<Vec<EmailMessage>>);
-
-    #[derive(Debug)]
-    struct Keeping(Arc<Outbox>);
-
-    #[async_trait]
-    impl MailTransport for Keeping {
-        fn provider_name(&self) -> &'static str {
-            "Keeping"
-        }
-
-        async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-            self.0 .0.lock().push(message.clone());
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl MailTransports for Keeping {
-        async fn transport(
-            &self,
-            _server: &EmailServer,
-            _timeout: Option<std::time::Duration>,
-        ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-            Ok(Box::new(Keeping(Arc::clone(&self.0))))
-        }
-
-        fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-            Box::new(Keeping(Arc::clone(&self.0)))
-        }
-    }
+    use ou_config::EnvSource;
+    use ou_notifications::test_mail::TestMail;
+    use ou_workers::testing::run_owed_notices;
+    use ou_workers::ExecutorDeps;
 
     fn service_of(pool: &PgPool) -> Arc<PgService> {
         Arc::new(PgService::new(
@@ -1028,26 +989,24 @@ mod notices {
         .await
     }
 
-    async fn notify(
-        world: &World,
-        outbox: &Arc<Outbox>,
-        settings: NoticeSettings,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    /// The jobs that find what the owners are to hear, and tell them through `mail`.
+    fn jobs(world: &World, mail: &TestMail, may_tell: &'static str) -> DomainExecutorRegistry {
         let service = service_of(&world.pool);
-        let mail = Arc::new(MailService::new(
-            Arc::new(PgEmailStore::new(Arc::clone(&service))),
-            Arc::new(Keeping(Arc::clone(outbox))),
-            ServerEmailEnvironmentReading::default(),
-            EmailRenderSettings {
-                branding: None,
-                is_billing_enabled: false,
-                server_support_email: None,
-                year: None,
-            },
-            "https://oneuptime.acme.test/admin".to_string(),
-        ));
+        let mail_service = mail.service(Arc::clone(&service));
+        let deps = ExecutorDeps::new(world.pool.clone(), service, Arc::clone(&world.cache))
+            .with_env(EnvSource::from_pairs([
+                ("HOST", "oneuptime.acme.test"),
+                ("HTTP_PROTOCOL", "https"),
+                ("CUSTOM_DOMAIN_CERTIFICATE_EMAILS", may_tell),
+            ]))
+            .with_mail_service(mail_service);
         let mut registry = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
-        register_notify_executor(&mut registry, &world.certs, service, Some(mail), settings);
+        register_notify_executor(&mut registry, &world.certs, &deps);
+        registry
+    }
+
+    /// Runs the daily job: what it says it did.
+    async fn find(jobs: &DomainExecutorRegistry) -> Result<String, Box<dyn std::error::Error>> {
         let spec = core_job_catalog()
             .iter()
             .find(|spec| spec.name == NOTIFY_CUSTOM_DOMAIN_OWNERS)
@@ -1058,15 +1017,31 @@ mod notices {
             Value::Null,
             JobDeadline::with_timeout(std::time::Duration::from_secs(1_800)),
         );
-        Ok(registry.resolve(spec).execute(spec, &ctx).await?.summary)
+        Ok(jobs.resolve(spec).execute(spec, &ctx).await?.summary)
     }
 
-    fn settings(may_tell: bool) -> NoticeSettings {
-        NoticeSettings {
-            may_tell,
-            primary_host: "oneuptime.acme.test".to_string(),
-            dashboard_url: Some("https://oneuptime.acme.test/dashboard".to_string()),
-        }
+    /// Adds the domain `name` of a form, whose uploaded certificate ends in `days`.
+    async fn upload(world: &World, name: &str, days: i64) -> Result<Uuid, sqlx::Error> {
+        let flags = Flags {
+            custom: true,
+            verified: true,
+            ..Flags::default()
+        };
+        let since = micros(Utc::now() - Duration::days(30));
+        let id = world
+            .add_domain(CustomDomainKind::Form, name, flags, since)
+            .await?;
+        ends_in(world, id, days).await?;
+        Ok(id)
+    }
+
+    async fn ends_in(world: &World, form_domain: Uuid, days: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(r#"UPDATE "FormDomain" SET "customCertificateExpiresAt" = $1 WHERE "_id" = $2"#)
+            .bind(Utc::now() + Duration::days(days))
+            .bind(form_domain)
+            .execute(&world.pool)
+            .await
+            .map(|_| ())
     }
 
     #[tokio::test]
@@ -1117,25 +1092,7 @@ mod notices {
         )
         .await;
         // A certificate its owner uploaded, expiring in 20 days.
-        let uploaded = world
-            .add_domain(
-                CustomDomainKind::Form,
-                "uploaded.acme.test",
-                Flags {
-                    custom: true,
-                    verified: true,
-                    ..Flags::default()
-                },
-                since,
-            )
-            .await?;
-        sqlx::query(
-            r#"UPDATE "FormDomain" SET "customCertificateExpiresAt" = $1 WHERE "_id" = $2"#,
-        )
-        .bind(now + Duration::days(20))
-        .bind(uploaded)
-        .execute(&world.pool)
-        .await?;
+        let uploaded = upload(&world, "uploaded.acme.test", 20).await?;
         // Port 80 closed for two domains: the server's, not a project's.
         for name in ["closed-a.acme.test", "closed-b.acme.test"] {
             world
@@ -1174,37 +1131,36 @@ mod notices {
         )
         .await?;
 
-        let outbox = Arc::new(Outbox::default());
-        let summary = notify(&world, &outbox, settings(true)).await?;
+        let mail = TestMail::default();
+        let jobs = jobs(&world, &mail, "true");
+        let summary = find(&jobs).await?;
         assert!(
             summary
                 .contains("2 certificate notices kept, 2 domains told to the owners of 1 projects"),
             "{summary}"
         );
 
-        // One email to the owner, naming both domains.
-        let sent = outbox.0.lock().clone();
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        let email = sent.first().ok_or("no email")?;
-        assert_eq!(email.to, "olive@acme.test");
-        assert_eq!(
-            email.subject,
-            "2 custom domains of Acme stop opening over HTTPS soon"
-        );
-        assert!(email.html.contains("failing.acme.test"), "{}", email.html);
-        assert!(
-            email
-                .html
-                .contains("Its certificate has failed to renew for more than a day: A CAA record"),
-            "{}",
-            email.html
-        );
-        assert!(email.html.contains("uploaded.acme.test"));
-        assert!(email.html.contains(&format!(
-            "https://oneuptime.acme.test/dashboard/{}/status-pages/{}/domains",
-            world.project_id, world.status_page_id
-        )));
-        assert!(!email.html.contains("closed-a.acme.test"));
+        // One email to the owner, naming both domains, once the mail server takes it.
+        mail.refuse(1);
+        assert_eq!(run_owed_notices(&jobs, &world.pool).await?.len(), 1);
+        assert!(mail.taken().is_empty());
+        assert!(run_owed_notices(&jobs, &world.pool).await?.is_empty());
+        let subject = "2 custom domains of Acme stop opening over HTTPS soon";
+        let told = ("olive@acme.test".to_string(), subject.to_string());
+        assert_eq!(mail.taken(), [told]);
+        let html = mail.bodies().concat();
+        for said in [
+            "failing.acme.test",
+            "Its certificate has failed to renew for more than a day: A CAA record",
+            "uploaded.acme.test",
+            &format!(
+                "https://oneuptime.acme.test/dashboard/{}/status-pages/{}/domains",
+                world.project_id, world.status_page_id
+            ),
+        ] {
+            assert!(html.contains(said), "{said}: {html}");
+        }
+        assert!(!html.contains("closed-a.acme.test"));
 
         // Each told domain's row keeps the notice, told; its updatedAt is left as it was.
         let kept = notice_of(&world, CustomDomainKind::StatusPage, failing)
@@ -1229,12 +1185,46 @@ mod notices {
         );
 
         // The next run finds the same: nobody is told again.
-        let again = notify(&world, &outbox, settings(true)).await?;
+        let again = find(&jobs).await?;
         assert!(
             again.contains("0 certificate notices kept, 0 domains told"),
             "{again}"
         );
-        assert_eq!(outbox.0.lock().len(), 1);
+        assert!(run_owed_notices(&jobs, &world.pool).await?.is_empty());
+        assert_eq!(mail.taken().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_domain_that_has_its_certificate_by_now_is_not_told_of() -> TestResult {
+        let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let world = World::new(pool, targets(TARGET)).await?;
+        owner(&world, "olive@acme.test").await?;
+        upload(&world, "ends.acme.test", 20).await?;
+        let first = upload(&world, "first.acme.test", 20).await?;
+        let mail = TestMail::default();
+        let jobs = jobs(&world, &mail, "true");
+        find(&jobs).await?;
+        mail.refuse(1);
+        assert_eq!(run_owed_notices(&jobs, &world.pool).await?.len(), 1);
+
+        // Another certificate is uploaded before the owners could be told.
+        ends_in(&world, first, 300).await?;
+        assert!(run_owed_notices(&jobs, &world.pool).await?.is_empty());
+        let told = mail.taken();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told
+            .iter()
+            .all(|(_, subject)| subject.starts_with("ends.acme.test stops opening")));
+
+        // Of a project whose every domain has its certificate, nobody is told anything.
+        let second = upload(&world, "second.acme.test", 20).await?;
+        find(&jobs).await?;
+        mail.refuse(1);
+        assert_eq!(run_owed_notices(&jobs, &world.pool).await?.len(), 1);
+        ends_in(&world, second, 300).await?;
+        assert!(run_owed_notices(&jobs, &world.pool).await?.is_empty());
+        assert_eq!(mail.taken(), told);
         Ok(())
     }
 
@@ -1266,9 +1256,11 @@ mod notices {
         .await?;
         record_failure(world.cache.as_ref(), "removed.acme.test", "We could not renew the certificate of removed.acme.test because its CNAME record could not be verified.", Some(CertificateOrderFailureCause::CnameRemoved), now - Duration::days(2)).await;
 
-        let outbox = Arc::new(Outbox::default());
-        notify(&world, &outbox, settings(false)).await?;
-        assert!(outbox.0.lock().is_empty());
+        let mail = TestMail::default();
+        let jobs = jobs(&world, &mail, "false");
+        find(&jobs).await?;
+        assert!(run_owed_notices(&jobs, &world.pool).await?.is_empty());
+        assert!(mail.taken().is_empty());
         let kept = notice_of(&world, CustomDomainKind::Dashboard, removed)
             .await?
             .ok_or("no notice kept")?;

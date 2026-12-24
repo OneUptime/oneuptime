@@ -14,6 +14,7 @@ mod alert_investigation;
 mod alerts;
 mod answers_to_ai;
 mod bi;
+mod change_made_without_asking;
 mod check_from_sentence;
 mod checks_and_badges;
 mod circuit_breaker;

@@ -31,7 +31,7 @@ use ou_domain_platform::security_data_hooks::security_blocklist_jobs::SECURITY_B
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_hunts::hunt::SecurityHuntRunWindow;
-use ou_domain_platform::security_hunts::notifications::queue_hunt_found;
+use ou_domain_platform::security_hunts::notifications::HuntFound;
 use ou_domain_platform::security_playbook_blocklist::SecurityPlaybookBlocklistExecutor;
 use ou_domain_platform::tool_import::runs::{self, RunSettings};
 use ou_jobs::{ClaimedJob, PgJobQueue};
@@ -47,6 +47,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::fmt;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
@@ -205,7 +206,13 @@ impl Server {
             start_time: now - Duration::hours(1),
             end_time: now,
         };
-        queue_hunt_found(pool, project, Uuid::new_v4(), 3, &window).await;
+        let found = HuntFound {
+            project_id: project,
+            hunt_id: Uuid::new_v4(),
+            event_count: NonZeroU64::new(3).ok_or("no count")?,
+            window,
+        };
+        found.of_the_run().write_down(pool).await?;
         let arrivals = TimeRange {
             start_time: now - Duration::minutes(5),
             end_time: now,
