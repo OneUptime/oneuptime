@@ -58,8 +58,6 @@ use network_device_role::NetworkDeviceRoleHooks;
 pub use network_device_role::NETWORK_DEVICE_ROLE_ICONS;
 use on_call_rule::{OnCallRuleHooks, OnCallRuleKind};
 use user_notification_rule::UserNotificationRuleHooks;
-#[cfg(test)]
-use validations_and_guards::validate_totp_secret_value;
 use validations_and_guards::{
     BlockedEmailDomains, CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks,
     MonitorTestHooks, ReminderRuleChecks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
@@ -1026,20 +1024,6 @@ mod tests {
         assert!(!is_shipped_secret_value(
             "a1b2c3d4-e5f6-4789-abcd-ef0123456789"
         ));
-    }
-
-    #[test]
-    fn totp_secret_validator_accepts_base32_and_otpauth_only() {
-        assert!(validate_totp_secret_value(Some(&json!("JBSWY3DPEHPK3PXP"))).is_ok());
-        assert!(validate_totp_secret_value(Some(&json!(
-            "otpauth://totp/OneUptime:test@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OneUptime"
-        )))
-        .is_ok());
-        assert!(validate_totp_secret_value(Some(&json!("not-valid-base32!@#"))).is_err());
-        assert!(validate_totp_secret_value(Some(&json!(
-            "otpauth://hotp/Test?secret=JBSWY3DPEHPK3PXP"
-        )))
-        .is_err());
     }
 
     #[test]

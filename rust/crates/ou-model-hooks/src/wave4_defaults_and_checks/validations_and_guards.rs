@@ -1,6 +1,7 @@
 //! Monitor/notification/on-call/repository validations and Team/User protection hooks.
 
 use super::*;
+use crate::common::select_of;
 use crate::probe_pending_work::{feature, mark_pending};
 use crate::rule_criteria_hooks;
 use crate::scim_team_locks::identity_provider_owns_teams;
@@ -15,6 +16,7 @@ use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
+use ou_monitor_text::totp_secret::{read_stored_totp_secret, read_totp_secret};
 use ou_security::disposable_email::{self, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE};
 use ou_security::email_domain_blocklist::{self, BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE};
 use serde_json::{Map, Value};
@@ -122,68 +124,13 @@ impl ModelHooks for MonitorTestHooks {
     }
 }
 
-fn is_valid_base32_totp_secret(raw: &str) -> bool {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '=')
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    !cleaned.is_empty()
-        && cleaned.len() >= 8
-        && cleaned
-            .bytes()
-            .all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7'))
-}
-
-pub(super) fn validate_totp_secret_value(raw: Option<&Value>) -> Result<(), DbError> {
-    let text = extract_str(raw).unwrap_or_default();
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err(DbError::BadData(
-            "One-time password secret must be a base32 setup key or an otpauth://totp/ URI."
-                .to_string(),
-        ));
-    }
-    if let Some(rest) = trimmed.strip_prefix("otpauth://") {
-        let lower = rest.to_ascii_lowercase();
-        if !lower.starts_with("totp/") {
-            return Err(DbError::BadData(
-                "Only otpauth://totp/ links are supported for one-time password secrets."
-                    .to_string(),
-            ));
-        }
-        let secret_param = rest.split_once('?').map(|(_, q)| q).and_then(|q| {
-            q.split('&')
-                .find_map(|kv| {
-                    kv.split_once('=')
-                        .filter(|(k, _)| k.eq_ignore_ascii_case("secret"))
-                })
-                .map(|(_, v)| v)
-        });
-        if secret_param.is_none_or(|s| !is_valid_base32_totp_secret(s)) {
-            return Err(DbError::BadData(
-                "The otpauth://totp/ link must include a valid base32 secret parameter."
-                    .to_string(),
-            ));
-        }
-        return Ok(());
-    }
-    if !is_valid_base32_totp_secret(trimmed) {
-        return Err(DbError::BadData(
-            "One-time password secret must be a valid base32 setup key or an otpauth://totp/ URI."
-                .to_string(),
-        ));
-    }
-    Ok(())
-}
-
 fn is_totp_secret_type(val: Option<&Value>) -> bool {
-    extract_str(val).is_some_and(|s| {
-        s.eq_ignore_ascii_case("totp") || s.eq_ignore_ascii_case("onetimepassword")
-    })
+    val.and_then(Value::as_str) == Some("TOTP")
 }
 
 const TYPE_CHANGE_NEEDS_VALUE_MESSAGE: &str = "A secret's type changes only together with a new value, because the value it holds means something else in the other type. Enter the new value along with the type.";
+const SETUP_KEY_AS_TEXT_MESSAGE: &str = "This is the setup key the secret holds now. A Text secret is sent as written, so the key itself would be sent where the one-time code went. Enter the new text value, or keep the type One-time code (TOTP).";
+const ONE_VALUE_FOR_BOTH_TYPES_MESSAGE: &str = "This update gives one value to one-time code (TOTP) secrets and other secrets together. Update the one-time code secrets on their own.";
 
 /// Holds a written type to the two a secret has (`readSecretType`).
 fn check_secret_type(written: Option<&Value>) -> Result<(), DbError> {
@@ -196,6 +143,43 @@ fn check_secret_type(written: Option<&Value>) -> Result<(), DbError> {
     ))
 }
 
+/// Writes the setup key or link that `data` gives a one-time code secret in the form it is stored
+/// in, or refuses it with what is wrong with it (`readTotpSecretValue`).
+fn settle_setup_key(data: &mut PgRow) -> Result<(), DbError> {
+    let typed = extract_str(data.get("secretValue")).unwrap_or_default();
+    let read = read_totp_secret(&typed).map_err(DbError::BadData)?;
+    data.insert("secretValue".to_string(), Value::String(read.stored()));
+    Ok(())
+}
+
+/// Refuses to make Text of one-time code secrets that hold `value` as their setup key: a Text
+/// secret is sent as it is (`readTypeChange`).
+async fn refuse_setup_key_as_text(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+    value: &str,
+) -> Result<(), DbError> {
+    let Ok(as_setup_key) = read_totp_secret(value) else {
+        return Ok(());
+    };
+    let select = select_of(&["_id", "secretType", "secretValue"]);
+    let secrets = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    let holds_it = |secret: &PgRow| {
+        is_totp_secret_type(secret.get("secretType"))
+            && extract_str(secret.get("secretValue"))
+                .and_then(|held| read_stored_totp_secret(&held))
+                .is_some_and(|held| held.secret == as_setup_key.secret)
+    };
+    if secrets.iter().any(holds_it) {
+        return Err(DbError::BadData(SETUP_KEY_AS_TEXT_MESSAGE.to_string()));
+    }
+    Ok(())
+}
+
+/// `MonitorSecret`: its type, and the value of a one-time code (`MonitorSecretService`).
 #[derive(Debug, Default)]
 pub(super) struct MonitorSecretTotpHooks;
 
@@ -204,12 +188,12 @@ impl ModelHooks for MonitorSecretTotpHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let secret_type = create_by.data.get("secretType");
         check_secret_type(secret_type.filter(|written| !written.is_null()))?;
         if is_totp_secret_type(secret_type) {
-            validate_totp_secret_value(create_by.data.get("secretValue"))?;
+            settle_setup_key(&mut create_by.data)?;
         }
         Ok(OnCreate::new(create_by))
     }
@@ -219,36 +203,37 @@ impl ModelHooks for MonitorSecretTotpHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let explicit_type = update_by.data.get("secretType").cloned();
-        let explicit_val = update_by.data.get("secretValue").cloned();
-        if explicit_type.is_none() && explicit_val.is_none() {
-            return Ok(OnUpdate::new(update_by));
-        }
-        if let Some(ref st) = explicit_type {
-            check_secret_type(Some(st))?;
-            if extract_str(explicit_val.as_ref()).is_none() {
+        let written_type = update_by.data.get("secretType");
+        let value = update_by.data.get("secretValue");
+        if written_type.is_some() {
+            check_secret_type(written_type)?;
+            if value.is_none() {
                 return Err(DbError::BadData(
                     TYPE_CHANGE_NEEDS_VALUE_MESSAGE.to_string(),
                 ));
             }
-            if is_totp_secret_type(Some(st)) {
-                validate_totp_secret_value(explicit_val.as_ref())?;
+            if is_totp_secret_type(written_type) {
+                settle_setup_key(&mut update_by.data)?;
+                return Ok(OnUpdate::new(update_by));
             }
-            return Ok(OnUpdate::new(update_by));
-        }
-        if let Some(ref sv) = explicit_val {
-            let mut sel = Map::new();
-            sel.insert("_id".to_string(), Value::Bool(true));
-            sel.insert("secretType".to_string(), Value::Bool(true));
-            let rows = ctx
+            let text = extract_str(value).filter(|text| !text.trim().is_empty());
+            let text =
+                text.ok_or_else(|| DbError::BadData(TYPE_CHANGE_NEEDS_VALUE_MESSAGE.to_string()))?;
+            refuse_setup_key_as_text(ctx, &mut update_by, &text).await?;
+        } else if value.is_some() {
+            let select = select_of(&["_id", "secretType"]);
+            let secrets = ctx
                 .service
-                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sel)
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
-            if rows
-                .iter()
-                .any(|r| is_totp_secret_type(r.get("secretType")))
-            {
-                validate_totp_secret_value(Some(sv))?;
+            let is_totp = |secret: &PgRow| is_totp_secret_type(secret.get("secretType"));
+            if secrets.iter().any(is_totp) {
+                if !secrets.iter().all(is_totp) {
+                    return Err(DbError::BadData(
+                        ONE_VALUE_FOR_BOTH_TYPES_MESSAGE.to_string(),
+                    ));
+                }
+                settle_setup_key(&mut update_by.data)?;
             }
         }
         Ok(OnUpdate::new(update_by))
