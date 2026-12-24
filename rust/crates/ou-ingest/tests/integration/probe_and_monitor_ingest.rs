@@ -3604,8 +3604,17 @@ async fn server_monitor_ingest_verifies_secret_key_before_body_decode_or_queuein
         async fn find_server(
             &self,
             _secret_key: &str,
-        ) -> Result<Option<WatchedProcesses>, ou_ingest::monitor_ingest::LookupError> {
+        ) -> Result<
+            Option<ou_ingest::monitor_ingest::ServerAtEdge>,
+            ou_ingest::monitor_ingest::LookupError,
+        > {
             Err("valkey/postgres unavailable".into())
+        }
+        async fn record_server_report(
+            &self,
+            _monitor: &ou_ingest::monitor_ingest::ServerAtEdge,
+            _received_at: chrono::DateTime<Utc>,
+        ) {
         }
     }
 
