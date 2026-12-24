@@ -629,7 +629,7 @@ async fn every_heartbeat_says_where_a_runner_runs_and_what_its_host_allows() -> 
         (
             &IN_CLUSTER[1..],
             Value::Null,
-            [&["arch", "codeAgentSandbox"], &machine[1..]].concat(),
+            [&["arch", "codeAgentSandbox"][..], &machine[1..]].concat(),
         ),
     ] {
         let calls = run_with(
@@ -680,10 +680,9 @@ async fn an_in_cluster_runner_whose_key_is_refused_registers_again_and_goes_on()
             path if path.ends_with("/result") && refused.load(Ordering::SeqCst) => {
                 (StatusCode::SERVICE_UNAVAILABLE, json!({}))
             }
-            path if path.ends_with("/claim-next-job") && seen == 0 => (
-                StatusCode::OK,
-                bash_job("echo never run here")["job"].clone(),
-            ),
+            path if path.ends_with("/claim-next-job") && seen == 0 => {
+                (StatusCode::OK, bash_job("echo never run here"))
+            }
             _ => (StatusCode::OK, json!({"status": "ok", "accepted": true})),
         }),
         |calls| {
@@ -803,11 +802,13 @@ async fn a_runner_stopped_while_it_registers_signs_off_with_the_key_it_is_given(
     let app = Router::new()
         .route(
             REGISTER,
-            post(move || async move {
+            post(move || {
                 asked.notify_one();
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                let (status, answer) = registered("key-1");
-                (status, Json(answer))
+                async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let (status, answer) = registered("key-1");
+                    (status, Json(answer))
+                }
             }),
         )
         .fallback(record)
