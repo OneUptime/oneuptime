@@ -522,7 +522,7 @@ fn object(value: Value) -> Map<String, Value> {
     }
 }
 
-async fn run_sql(pool: &PgPool, sql: String) -> TestResult {
+pub(crate) async fn run_sql(pool: &PgPool, sql: String) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(pool)
         .await?;

@@ -1,0 +1,563 @@
+//! What a page says, in the language of the person it pages: what happened, how bad it is, why it
+//! reaches them and what they can do (`Types/OnCallDutyPolicy/OnCallPageWords.ts`,
+//! `OnCallPersonPage.ts`, `OnCallObserverPage.ts`, `OnCallAcknowledgementTimeout.ts`). Its push
+//! message is here, its email in [`email`], its message in a chat in [`chat`], its text message in
+//! [`sms`].
+
+pub(crate) mod chat;
+pub(crate) mod email;
+pub(crate) mod sms;
+
+use crate::policy_runs::execute_pending::PendingRecordKind;
+use ou_i18n::{fill_placeholders, isolate_value_for_reader, ServerTranslator};
+use std::borrow::Cow;
+
+/// What a policy pages again about: a record that somebody acknowledged and nobody resolved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PagedAgain {
+    /// How long after it was acknowledged, where the policy says so.
+    pub(crate) after_minutes: Option<u32>,
+}
+
+/// A page that somebody asked for, and through what it reaches the person.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AskedFor {
+    /// Who paged: their name, or their email address.
+    pub(crate) by: String,
+    /// The team the person was paged as a member of.
+    pub(crate) team: String,
+    /// The schedule the person was paged as on call in.
+    pub(crate) schedule: String,
+    /// What whoever paged wrote.
+    pub(crate) message: String,
+    /// The on-call policy they started, for a page of a policy.
+    pub(crate) policy: String,
+    /// The policy's level that pages the person.
+    pub(crate) level: Option<i32>,
+}
+
+/// A page, as its words need it.
+#[derive(Debug, Clone)]
+pub(crate) struct PageWords<'a> {
+    pub(crate) translator: ServerTranslator,
+    pub(crate) kind: PendingRecordKind,
+    /// "INC-42", or "#42" where the project has no prefix.
+    pub(crate) number: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) project: &'a str,
+    /// What its severity is called, in the page's language where the name is OneUptime's own.
+    pub(crate) severity: &'a str,
+    pub(crate) again: Option<PagedAgain>,
+    pub(crate) asked_for: Option<&'a AskedFor>,
+    /// Paged to be kept informed: there is nothing to escalate.
+    pub(crate) is_observer: bool,
+}
+
+/// Where the person opens the record and answers the page.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PageLinks<'a> {
+    /// The record in the Dashboard.
+    pub(crate) view: &'a str,
+    /// Where the page is acknowledged, or an observer says that they have seen it.
+    pub(crate) acknowledge: &'a str,
+    pub(crate) escalate: &'a str,
+}
+
+/// How much of a record's title and of a message a push says. A push service takes 4 KB with the
+/// links and names around them, and a character of many languages takes three bytes: a longer
+/// one is refused whole.
+const LONGEST_TITLE_IN_A_PUSH: usize = 100;
+const LONGEST_MESSAGE_IN_A_PUSH: usize = 200;
+
+/// A push message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PushWords {
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
+
+/// A record's kind at the start of a line.
+const fn label(kind: PendingRecordKind) -> &'static str {
+    match kind {
+        PendingRecordKind::Incident => "Incident",
+        PendingRecordKind::Alert => "Alert",
+        PendingRecordKind::IncidentEpisode => "Incident Episode",
+        PendingRecordKind::AlertEpisode => "Alert Episode",
+    }
+}
+
+/// `sentence` about records of `kind`: every kind has its own sentence in each language.
+fn about(kind: PendingRecordKind, sentence: &str) -> String {
+    sentence
+        .replace("{Kind}", label(kind))
+        .replace("{kind}", kind.noun())
+}
+
+/// `text` in at most `longest` characters, the last of them "…" where some are left out.
+fn shortened(text: &str, longest: usize) -> String {
+    if text.chars().count() <= longest {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(longest.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// So many minutes, in words: "2 hours 5 minutes" (`describeOnCallAcknowledgementTimeout`).
+fn duration(translator: ServerTranslator, minutes: u32) -> String {
+    let unit =
+        |one, other, count: u32| translator.translate_plural(one, other, i64::from(count), &[]);
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    let in_minutes = unit("{{count}} minute", "{{count}} minutes", rest);
+    if hours == 0 {
+        return in_minutes;
+    }
+    let in_hours = unit("{{count}} hour", "{{count}} hours", hours);
+    if rest == 0 {
+        return in_hours;
+    }
+    translator.translate_template(
+        "{{hours}} {{minutes}}",
+        &[("hours", &in_hours), ("minutes", &in_minutes)],
+    )
+}
+
+/// The kind's word as the language's label of a record with a number has it: "Vorfall".
+fn word_of_kind(translator: ServerTranslator, kind: PendingRecordKind) -> String {
+    const NUMBER: &str = "~#~";
+    let named = ServerTranslator::plain(Some(translator.language()))
+        .translate_template(&about(kind, "{Kind} {{number}}"), &[("number", NUMBER)]);
+    let word = named.replace(NUMBER, " ");
+    word.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The translator of a piece of `sentence` that is a sentence itself: both are in one language,
+/// also where only the piece has a translation (`composedValue`). A sentence without words of its
+/// own, such as "{{lead}}: {{record}}", is in every language.
+fn within(translator: ServerTranslator, sentence: &str) -> ServerTranslator {
+    let has_words = || {
+        fill_placeholders(sentence, |_| Some(Cow::Borrowed("")))
+            .chars()
+            .any(char::is_alphabetic)
+    };
+    let is_translated = translator.has_translation(sentence) || !has_words();
+    ServerTranslator::plain(is_translated.then(|| translator.language()))
+}
+
+impl AskedFor {
+    fn pager(&self, translator: ServerTranslator) -> String {
+        match self.by.trim() {
+            "" => translator.translate_text("Someone"),
+            name => name.to_string(),
+        }
+    }
+
+    /// Whether they started an on-call policy, rather than paging the person themselves.
+    pub(crate) fn is_policy(&self) -> bool {
+        !self.policy.trim().is_empty()
+    }
+
+    /// "Alice Kim paged you", "Alice Kim started Database escalation".
+    pub(crate) fn lead(&self, translator: ServerTranslator) -> String {
+        let pager = self.pager(translator);
+        let (policy, team, schedule) = (self.policy.trim(), self.team.trim(), self.schedule.trim());
+        let (sentence, value) = if !policy.is_empty() {
+            ("{{pager}} started {{policy}}", ("policy", policy))
+        } else if !team.is_empty() {
+            ("{{pager}} paged {{team}}", ("team", team))
+        } else if !schedule.is_empty() {
+            (
+                "{{pager}} paged whoever is on call in {{schedule}}",
+                ("schedule", schedule),
+            )
+        } else {
+            ("{{pager}} paged you", ("schedule", ""))
+        };
+        translator.translate_template(sentence, &[("pager", &pager), value])
+    }
+
+    /// Why the page reaches this person: "You're getting this because you're a member of SRE."
+    pub(crate) fn why(&self, translator: ServerTranslator) -> String {
+        let (policy, team, schedule) = (self.policy.trim(), self.team.trim(), self.schedule.trim());
+        let level = self
+            .level
+            .filter(|level| *level >= 1 && !policy.is_empty())
+            .map(|level| level.to_string());
+        let pager = self.pager(translator);
+        let sentence = match (level.is_some(), !team.is_empty(), !schedule.is_empty()) {
+            (true, true, _) => "You're getting this because you're a member of {{team}}, on level {{level}} of {{policy}}.",
+            (true, false, true) => "You're getting this because you're on call in {{schedule}}, on level {{level}} of {{policy}}.",
+            (true, false, false) => "You're getting this because you're on level {{level}} of {{policy}}.",
+            (false, true, _) => "You're getting this because you're a member of {{team}}.",
+            (false, false, true) => "You're getting this because you're on call in {{schedule}}.",
+            (false, false, false) if !policy.is_empty() => "You're getting this because {{policy}} pages you.",
+            (false, false, false) => "You're getting this because {{pager}} paged you by name.",
+        };
+        translator.translate_template(
+            sentence,
+            &[
+                ("team", team),
+                ("schedule", schedule),
+                ("level", level.as_deref().unwrap_or_default()),
+                ("policy", policy),
+                ("pager", &pager),
+            ],
+        )
+    }
+
+    /// What whoever paged wrote, on one line and at most 500 characters.
+    pub(crate) fn message(&self) -> String {
+        const LONGEST: usize = 500;
+        let on_one_line = self
+            .message
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        shortened(&on_one_line, LONGEST)
+    }
+
+    /// Their message, quoted as the language quotes.
+    pub(crate) fn quoted_message(&self, translator: ServerTranslator) -> Option<String> {
+        let message = self.message();
+        (!message.is_empty())
+            .then(|| translator.translate_template("“{{message}}”", &[("message", &message)]))
+    }
+
+    /// Their message in an email: "Alice Kim wrote: “Please look at the checkout.”"
+    pub(crate) fn message_line(&self, translator: ServerTranslator) -> Option<String> {
+        let message = self.message();
+        (!message.is_empty()).then(|| {
+            translator.translate_template(
+                "{{pager}} wrote: “{{message}}”",
+                &[("pager", &self.pager(translator)), ("message", &message)],
+            )
+        })
+    }
+}
+
+impl PageWords<'_> {
+    fn say(&self, sentence: &str, values: &[(&str, &str)]) -> String {
+        self.translator
+            .translate_template(&about(self.kind, sentence), values)
+    }
+
+    /// "Incident INC-42".
+    pub(crate) fn record(&self) -> String {
+        match self.number.trim() {
+            "" => self.say("{Kind}", &[]),
+            number => self.say("{Kind} {{number}}", &[("number", number)]),
+        }
+    }
+
+    /// How bad it is, on a line of its own: "Severity: High".
+    pub(crate) fn severity_line(&self) -> Option<String> {
+        let severity = self.severity.trim();
+        let label = self.translator.translate_text("Severity:");
+        // Chinese has the space in its colon.
+        let gap = if label.ends_with('：') { "" } else { " " };
+        let severity = isolate_value_for_reader(self.translator.language(), severity);
+        (!severity.is_empty()).then(|| format!("{label}{gap}{severity}"))
+    }
+
+    /// "Vorfall INC-42 (Hoch)", and "Kritischer Vorfall INC-42" where the severity names the
+    /// kind already: for a text message in a language other than English.
+    fn record_with_severity(&self, number: &str, severity: &str) -> String {
+        let named = match number {
+            "" => self.say("{Kind}", &[]),
+            number => self.say("{Kind} {{number}}", &[("number", number)]),
+        };
+        if severity.is_empty() {
+            return named;
+        }
+        let word = word_of_kind(self.translator, self.kind).to_lowercase();
+        if !word.is_empty() && severity.to_lowercase().contains(&word) {
+            return format!("{severity} {number}").trim_end().to_string();
+        }
+        format!("{named} ({severity})")
+    }
+
+    /// How long after it was acknowledged the record is still open, in the language of
+    /// `sentence`.
+    fn since(&self, again: PagedAgain, sentence: &str) -> String {
+        duration(
+            within(self.translator, sentence),
+            again.after_minutes.unwrap_or_default(),
+        )
+    }
+
+    /// The subject of its email.
+    pub(crate) fn email_subject(&self) -> String {
+        let lead_in = |sentence: &str| {
+            self.asked_for
+                .map(|asked| asked.lead(within(self.translator, sentence)))
+                .unwrap_or_default()
+        };
+        let sentence = match (self.is_observer, self.asked_for, self.again) {
+            (true, Some(_), _) => "FYI (observer): {{lead}} about {{record}} - {{title}}",
+            (true, None, _) => "FYI (observer): {{record}} - {{title}}",
+            (false, _, Some(_)) => {
+                return self.say(
+                    "ACTION REQUIRED: {Kind} {{number}} still not resolved - {{title}}",
+                    &[("number", self.number), ("title", self.title)],
+                )
+            }
+            (false, Some(asked), None) if asked.is_policy() => {
+                "ACTION REQUIRED: {{lead}} for {{record}} - {{title}}"
+            }
+            (false, Some(_), None) => "ACTION REQUIRED: {{lead}} about {{record}} - {{title}}",
+            (false, None, None) => {
+                return self.say(
+                    "ACTION REQUIRED: {Kind} {{number}} created - {{title}}",
+                    &[("number", self.number), ("title", self.title)],
+                )
+            }
+        };
+        self.translator.translate_template(
+            sentence,
+            &[
+                ("lead", &lead_in(sentence)),
+                ("record", &self.record()),
+                ("title", self.title.trim()),
+            ],
+        )
+    }
+
+    /// Its push message. How bad it is comes first in the body: of a long one, a phone shows only
+    /// the start.
+    pub(crate) fn push(&self) -> PushWords {
+        let said = self.push_without_severity();
+        PushWords {
+            body: match self.severity_line() {
+                Some(severity) => format!("{severity}\n{}", said.body),
+                None => said.body,
+            },
+            title: said.title,
+        }
+    }
+
+    fn push_without_severity(&self) -> PushWords {
+        let (record, project) = (self.record(), self.project.trim());
+        let title = &shortened(self.title.trim(), LONGEST_TITLE_IN_A_PUSH);
+        if self.is_observer {
+            let body = about(
+                self.kind,
+                if project.is_empty() {
+                    "{{lead}}: the people responding stay on this {kind}. Tap to view."
+                } else {
+                    "{{lead}}, in {{project}}: the people responding stay on this {kind}. Tap to view."
+                },
+            );
+            let lead = self.observer_lead(within(self.translator, &body));
+            return PushWords {
+                title: self.translator.translate_template(
+                    "FYI: {{record}}: {{title}}",
+                    &[("record", &record), ("title", title)],
+                ),
+                body: self
+                    .translator
+                    .translate_template(&body, &[("lead", &lead), ("project", project)]),
+            };
+        }
+        if let Some(asked) = self.asked_for {
+            return self.push_asked_for(asked, &record, title);
+        }
+        let identifier = match self.number.trim() {
+            "" => title.clone(),
+            number => format!("{number} ({title})"),
+        };
+        let has_number = !self.number.trim().is_empty();
+        let (title_words, body) = match self.again {
+            None if has_number => ("New {Kind} {{number}}: {{title}}", "A new {kind} has been created: {{identifier}} in {{project}}. Click to view details."),
+            None => ("New {Kind}: {{title}}", "A new {kind} has been created: {{identifier}} in {{project}}. Click to view details."),
+            Some(again) => (
+                if has_number { "{Kind} {{number}} still not resolved: {{title}}" } else { "{Kind} still not resolved: {{title}}" },
+                if again.after_minutes.is_some() {
+                    "{Kind} {{identifier}} in {{project}} is still not resolved {{duration}} after it was acknowledged. Click to view details."
+                } else {
+                    "{Kind} {{identifier}} in {{project}} is still not resolved after it was acknowledged. Click to view details."
+                },
+            ),
+        };
+        let since = self
+            .again
+            .map(|again| self.since(again, &about(self.kind, body)))
+            .unwrap_or_default();
+        PushWords {
+            title: self.say(title_words, &[("number", self.number), ("title", title)]),
+            body: self.say(
+                body,
+                &[
+                    ("identifier", &identifier),
+                    ("project", project),
+                    ("duration", &since),
+                ],
+            ),
+        }
+    }
+
+    fn push_asked_for(&self, asked: &AskedFor, record: &str, title: &str) -> PushWords {
+        let t = self.translator;
+        let project = self.project.trim();
+        let what = if project.is_empty() {
+            t.translate_template("{{title}}.", &[("title", title)])
+        } else {
+            t.translate_template(
+                "{{title}}, in {{project}}.",
+                &[("title", title), ("project", project)],
+            )
+        };
+        let message = shortened(&asked.message(), LONGEST_MESSAGE_IN_A_PUSH);
+        let text = if message.is_empty() {
+            what
+        } else {
+            t.translate_template(
+                "{{what}} “{{message}}”",
+                &[("what", &what), ("message", &message)],
+            )
+        };
+        let sentence = "{{lead}}: {{record}}";
+        PushWords {
+            title: t.translate_template(
+                sentence,
+                &[
+                    ("lead", &asked.lead(within(t, sentence))),
+                    ("record", record),
+                ],
+            ),
+            body: t.translate_template("{{text}} Click to view details.", &[("text", &text)]),
+        }
+    }
+
+    /// "You're paged as an observer", "Alice Kim paged SRE as observers".
+    fn observer_lead(&self, translator: ServerTranslator) -> String {
+        let Some(asked) = self.asked_for else {
+            return translator.translate_text("You're paged as an observer");
+        };
+        let pager = asked.pager(translator);
+        let (team, schedule) = (asked.team.trim(), asked.schedule.trim());
+        let sentence = match (team, schedule) {
+            ("", "") => "{{pager}} paged you as an observer",
+            ("", _) => "{{pager}} paged whoever is on call in {{schedule}} as an observer",
+            _ => "{{pager}} paged {{team}} as observers",
+        };
+        translator.translate_template(
+            sentence,
+            &[("pager", &pager), ("team", team), ("schedule", schedule)],
+        )
+    }
+
+    /// The first line of its chat message.
+    pub(crate) fn chat_headline(&self) -> String {
+        if self.again.is_some() {
+            // "Incident episode": of the two words only the first is a name here.
+            let kind = match self.kind {
+                PendingRecordKind::Incident => "Incident",
+                PendingRecordKind::Alert => "Alert",
+                PendingRecordKind::IncidentEpisode => "Incident episode",
+                PendingRecordKind::AlertEpisode => "Alert episode",
+            };
+            return self
+                .translator
+                .translate_text(&format!("{kind} still not resolved"));
+        }
+        if self.is_observer {
+            return self.observer_lead(self.translator);
+        }
+        match self.asked_for {
+            Some(asked) => asked.lead(self.translator),
+            None => self.say("New {kind} assigned to you", &[]),
+        }
+    }
+
+    /// Why its chat message reaches the person.
+    pub(crate) fn chat_why(&self) -> String {
+        let t = self.translator;
+        if let Some(again) = self.again {
+            let sentence = if again.after_minutes.is_some() {
+                "You're getting this because it is still not resolved {{duration}} after it was acknowledged."
+            } else {
+                "You're getting this because it is still not resolved after it was acknowledged."
+            };
+            return t.translate_template(sentence, &[("duration", &self.since(again, sentence))]);
+        }
+        let why = self.asked_for.map(|asked| asked.why(t));
+        if !self.is_observer {
+            return why.unwrap_or_else(|| {
+                t.translate_text("You're getting this because you're on call.")
+            });
+        }
+        let notice = self.observer_notice();
+        match why {
+            Some(why) => t.translate_template(
+                "{{first}} {{second}}",
+                &[("first", &why), ("second", &notice)],
+            ),
+            None => notice,
+        }
+    }
+
+    /// What an observer's page asks of them, and what answering it does.
+    pub(crate) fn observer_notice(&self) -> String {
+        self.say("You're paged as an observer, to keep you informed: the people responding stay on this {kind}. Acknowledging this page only says you've seen it. It does not acknowledge the {kind}.", &[])
+    }
+
+    /// The link of its chat message to the record.
+    pub(crate) fn view(&self) -> String {
+        self.say("View {kind} in OneUptime", &[])
+    }
+
+    /// The first line of the email of a page that somebody asked for: who paged whom about what,
+    /// and why this person.
+    pub(crate) fn asked_for_line(&self) -> Option<String> {
+        let asked = self.asked_for?;
+        let t = self.translator;
+        let project = self.project.trim();
+        let sentence = match (asked.is_policy(), project.is_empty()) {
+            (true, false) => "{{lead}} for {{record}} in the project {{project}}.".to_string(),
+            (true, true) => "{{lead}} for {{record}}.".to_string(),
+            (false, false) => about(
+                self.kind,
+                "{{lead}} about this {kind} in the project {{project}}.",
+            ),
+            (false, true) => about(self.kind, "{{lead}} about this {kind}."),
+        };
+        let first = t.translate_template(
+            &sentence,
+            &[
+                ("lead", &asked.lead(within(t, &sentence))),
+                ("record", &self.record()),
+                ("project", project),
+            ],
+        );
+        let (team, schedule) = (asked.team.trim(), asked.schedule.trim());
+        let second = if asked.is_policy() {
+            asked.why(t)
+        } else if !team.is_empty() {
+            t.translate_template("You're a member of {{team}}.", &[("team", team)])
+        } else if !schedule.is_empty() {
+            t.translate_template("You're on call in {{schedule}}.", &[("schedule", schedule)])
+        } else {
+            return Some(first);
+        };
+        Some(t.translate_template(
+            "{{first}} {{second}}",
+            &[("first", &first), ("second", &second)],
+        ))
+    }
+
+    /// The first line of the email of a page again.
+    pub(crate) fn again_line(&self) -> Option<String> {
+        let again = self.again?;
+        let project = self.project.trim();
+        let sentence = match (project.is_empty(), again.after_minutes.is_some()) {
+            (false, true) => "This {kind} in the project {{project}} is still not resolved {{duration}} after it was acknowledged.",
+            (false, false) => "This {kind} in the project {{project}} is still not resolved after it was acknowledged.",
+            (true, true) => "This {kind} is still not resolved {{duration}} after it was acknowledged.",
+            (true, false) => "This {kind} is still not resolved after it was acknowledged.",
+        };
+        let since = self.since(again, &about(self.kind, sentence));
+        Some(self.say(sentence, &[("project", project), ("duration", &since)]))
+    }
+}
+
+#[cfg(test)]
+mod tests;
