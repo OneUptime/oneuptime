@@ -8,6 +8,7 @@
 
 use crate::criteria::stored_id;
 use crate::probe_secrets::request_body_needs_any_body_capability;
+use crate::probe_store::canonical_version;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -62,10 +63,32 @@ pub mod probe_capability {
     ];
 }
 
-/// Default failure message when a probe is too old to generate TOTP codes.
-pub const PROBE_TOO_OLD_FOR_TOTP_MESSAGE: &str = "This probe is too old to generate one-time codes (TOTP). Update the probe to the latest release to run this monitor.";
-/// Default failure message when a probe is too old to send non-object/text request bodies.
-pub const PROBE_TOO_OLD_FOR_REQUEST_BODY_MESSAGE: &str = "This probe is too old to send a request body that is a JSON array, a single value, or plain text. Update the probe to the latest release to run this monitor.";
+/// The version of a development or test build.
+const DEVELOPMENT_VERSION: &str = "1.0.0";
+
+/// The release that `version` of OneUptime is. `None` for a development, test or pre-release
+/// build, which no probe can be updated to (`ProbeImage.isRelease`).
+pub(crate) fn release_of(version: &str) -> Option<String> {
+    canonical_version(version)
+        .filter(|release| release != DEVELOPMENT_VERSION && !release.contains('-'))
+}
+
+/// Why a step that needs `capability` did not run on a probe without it, and what to update the
+/// probe to: `release`, which this OneUptime runs, or the latest one where it runs none. The
+/// Dashboard knows these sentences by heart (`ProbeFailureCauses.ts`).
+fn step_not_run_message(capability: &str, release: Option<&str>) -> String {
+    let reason = if capability == probe_capability::TOTP_CODES {
+        "This check needs a one-time code, and this probe is too old to make one, so the check did not run."
+    } else {
+        "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run."
+    };
+    match release {
+        Some(release) => format!(
+            "{reason} Update the probe to OneUptime {release}, the release this OneUptime runs."
+        ),
+        None => format!("{reason} Update the probe to the latest OneUptime release."),
+    }
+}
 
 /// Whether an item gated for a probe is a Monitor or a MonitorTest (`ItemForProbeKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,16 +163,13 @@ pub fn missing_capability_for_step(
     step_value: &Value,
     monitor_type: Option<&str>,
     capabilities: &HashSet<String>,
-) -> Option<(&'static str, String)> {
+) -> Option<&'static str> {
     // 1. AnyRequestBody need (API monitors with non-object / text body).
     if monitor_type == Some("API") && !capabilities.contains(probe_capability::ANY_REQUEST_BODY) {
         let body = step_value.get("requestBody").and_then(Value::as_str);
         let fmt = step_value.get("requestBodyFormat").and_then(Value::as_str);
         if request_body_needs_any_body_capability(body, fmt) {
-            return Some((
-                probe_capability::ANY_REQUEST_BODY,
-                PROBE_TOO_OLD_FOR_REQUEST_BODY_MESSAGE.to_string(),
-            ));
+            return Some(probe_capability::ANY_REQUEST_BODY);
         }
     }
 
@@ -160,10 +180,7 @@ pub fn missing_capability_for_step(
             .and_then(Value::as_object)
             .is_some_and(|m| !m.is_empty());
         if has_totp {
-            return Some((
-                probe_capability::TOTP_CODES,
-                PROBE_TOO_OLD_FOR_TOTP_MESSAGE.to_string(),
-            ));
+            return Some(probe_capability::TOTP_CODES);
         }
     }
 
@@ -256,12 +273,13 @@ pub fn build_step_not_run(
 
 /// Filters out steps that `request_body.probeCapabilities` cannot run and generates
 /// synthetic `WithheldStepReport`s for each withheld step
-/// (`ProbeStepGate.keepStepsFromProbesTooOld`).
+/// (`ProbeStepGate.keepStepsFromProbesTooOld`). `release` is the one this OneUptime runs.
 pub fn keep_steps_from_probes_too_old(
     items: Vec<Value>,
     probe_id: &str,
     request_body: &Value,
     kind: ItemForProbeKind,
+    release: Option<&str>,
     now: DateTime<Utc>,
 ) -> GatedItems {
     let caps = parse_probe_capabilities(request_body);
@@ -294,7 +312,7 @@ pub fn keep_steps_from_probes_too_old(
         let mut any_withheld = false;
         for step in steps {
             let step_val = step.get("value").unwrap_or(&step);
-            if let Some((capability, message)) =
+            if let Some(capability) =
                 missing_capability_for_step(step_val, monitor_type.as_deref(), &caps)
             {
                 any_withheld = true;
@@ -306,7 +324,7 @@ pub fn keep_steps_from_probes_too_old(
                     &project_id,
                     probe_id,
                     now,
-                    &message,
+                    &step_not_run_message(capability, release),
                 );
                 withheld_reports.push(WithheldStepReport {
                     monitor_id: monitor_id.clone(),
@@ -402,6 +420,7 @@ mod tests {
             "probe-1",
             &json!({}),
             ItemForProbeKind::Monitor,
+            None,
             now,
         );
         // m-1 keeps s-plain; m-2 is dropped entirely because its only step needed AnyRequestBody.
@@ -430,6 +449,7 @@ mod tests {
             "probe-2",
             &json!({"probeCapabilities": probe_capability::ALL}),
             ItemForProbeKind::Monitor,
+            None,
             now,
         );
         assert_eq!(modern.items.len(), 2);
@@ -441,9 +461,58 @@ mod tests {
             "probe-3",
             &json!({"probeCapabilities": ["totp-codes", "any-request-body"]}),
             ItemForProbeKind::Monitor,
+            None,
             now,
         );
         assert_eq!(typo.withheld_reports.len(), 2);
+    }
+
+    /// In the Dashboard's own words, which it shows in the reader's language (issue #18152).
+    #[test]
+    fn a_step_that_did_not_run_says_what_to_update_the_probe_to() -> std::io::Result<()> {
+        let lists = ou_testkit::FailureSentences::read()?;
+        let one_time_code = json!({ "id": "s", "totpSecrets": { "Mfa": { "secret": "x" } } });
+        let array = json!({ "id": "s", "requestBody": "[1, 2, 3]" });
+        for (version, form, values) in [
+            (
+                "18.8.0",
+                "NamingServerRelease",
+                &[("version", "18.8.0")][..],
+            ),
+            (
+                "v18.8.0+build.7",
+                "NamingServerRelease",
+                &[("version", "18.8.0")],
+            ),
+            // Builds that are no release.
+            ("1.0.0", "", &[]),
+            ("18.9.0-beta.1", "", &[]),
+            ("unknown", "", &[]),
+        ] {
+            for (step, name) in [
+                (&one_time_code, "ProbeTooOldForOneTimeCodes"),
+                (&array, "ProbeTooOldForRequestBody"),
+            ] {
+                let item = json!({
+                    "_id": "m-1",
+                    "projectId": "p-1",
+                    "monitorType": "API",
+                    "monitorSteps": { "value": { "monitorStepsInstanceArray": [{ "value": step }] } }
+                });
+                let gated = keep_steps_from_probes_too_old(
+                    vec![item],
+                    "probe-1",
+                    &json!({}),
+                    ItemForProbeKind::Monitor,
+                    release_of(version).as_deref(),
+                    Utc::now(),
+                );
+                let said = gated.withheld_reports[0].response["failureCause"].as_str();
+                let expected = lists.cause(&format!("{name}{form}"), values);
+                assert_eq!(said, expected.as_deref(), "{version}");
+            }
+        }
+        Ok(())
     }
 
     #[test]
