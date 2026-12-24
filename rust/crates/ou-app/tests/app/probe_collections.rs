@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{SecondsFormat, TimeDelta, Utc};
 use ou_app::features::Composition;
 use ou_app::AppServer;
 use ou_config::EnvSource;
@@ -22,7 +22,11 @@ use ou_probe::openstack::inventory::{
 use ou_probe::openstack::otlp::{
     build_openstack_otlp_metrics, OpenStackServiceInventory, OpenStackServiceReading,
 };
-use ou_probe::openstack::types::{OpenStackCollectionReport, OpenStackServiceType};
+use ou_probe::openstack::types::{
+    OpenStackApiCheckResult, OpenStackApiServiceResult, OpenStackApiTokenResult,
+    OpenStackCheckFault, OpenStackCheckReport, OpenStackCollectionReport, OpenStackLifecycleRun,
+    OpenStackLifecycleStepResult, OpenStackServiceType,
+};
 use ou_probe::storage_array::otlp::StorageArrayOtlpResource;
 use ou_probe::storage_array::types::StorageArrayCollectionReport;
 use ou_probe::vmware::inventory::{
@@ -204,8 +208,17 @@ fn at_least(value: f64) -> Value {
     })
 }
 
+fn less_than(value: f64) -> Value {
+    with(at_least(value), json!({ "filterType": "Less Than" }))
+}
+
 fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    seconds_ago(0)
+}
+
+fn seconds_ago(seconds: i64) -> String {
+    let at = Utc::now() - TimeDelta::seconds(seconds);
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// What a probe reads of a host without an agent is in the charts, on the host's page and with
@@ -572,6 +585,144 @@ fn a_clouds_readings_and_events_are_on_its_pages_and_with_its_monitors() -> Test
             .await?;
         assert_eq!(site.alerts_of(failed).await?, ["Instance failed"]);
         assert_eq!(site.alerts_of(no_room).await?, ["No room"]);
+        Ok(())
+    })
+}
+
+/// What a probe's checks of an OpenStack cloud find is on the cloud's Checks page, in its charts
+/// and with its monitors. The last run of the lifecycle check is said again with each report, as
+/// it runs every half hour (#17883).
+#[test]
+fn what_a_clouds_checks_find_is_on_its_page_in_its_charts_and_with_its_monitors() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(site) = Site::open().await? else {
+            return Ok(());
+        };
+        let cloud = json!({
+            "name": "Berlin", "slug": "berlin", "collectionMethod": "Probe",
+        });
+        let cloud = site.collected("OpenStackCloud", cloud).await?;
+        let check: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "OpenStackCloudCheck" ("version", "projectId", "openStackCloudId",
+                   "settingsVersion", "isApiCheckEnabled", "isLifecycleCheckEnabled")
+               VALUES (1, $1, $2, $3, TRUE, TRUE) RETURNING "_id""#,
+        )
+        .bind(site.project)
+        .bind(cloud)
+        .bind(i32::try_from(SETTINGS)?)
+        .fetch_one(&site.pool)
+        .await?;
+        let mut monitors = Vec::new();
+        for (name, metric) in [
+            ("No instance starts", "openstack_check_lifecycle_success"),
+            ("Nova does not answer", "openstack_check_api_success"),
+        ] {
+            let of = json!({ "cloudIdentifier": "Berlin", "resourceFilters": {} });
+            let step = ("openstackMonitor", highest(metric, of));
+            let monitor = site.monitors.add(name, "OpenStack", step, less_than(1.0));
+            let monitor = monitor.await?;
+            assert!(site.alerts_of(monitor).await?.is_empty());
+            monitors.push((name, monitor));
+        }
+
+        let fault = OpenStackCheckFault {
+            source: "nova".to_string(),
+            code: Some(500),
+            message: "No valid host was found.".to_string(),
+        };
+        let run = OpenStackLifecycleRun {
+            run_id: "20261225t093000-1a2b3c".to_string(),
+            region_name: "RegionOne".to_string(),
+            started_at: seconds_ago(120),
+            finished_at: seconds_ago(60),
+            status: "Failed".to_string(),
+            failed_step: Some("server_active".to_string()),
+            fault: Some(fault.clone()),
+            message: None,
+            steps: vec![OpenStackLifecycleStepResult {
+                step: "server_active".to_string(),
+                status: "Failed".to_string(),
+                duration_in_ms: 41_000,
+                fault: Some(fault),
+                trace_id: None,
+            }],
+            phases: BTreeMap::from([("boot".to_string(), "Failed".to_string())]),
+            janitor: None,
+            leftover_count: 0,
+            verified_project_id: Some("p-1".to_string()),
+            verified_project_name: Some("oneuptime".to_string()),
+            trace_id: None,
+            request_count: 12,
+            write_count: 2,
+            warnings: Vec::new(),
+        };
+        let started = OpenStackCheckReport {
+            open_stack_cloud_check_id: check.to_string(),
+            settings_version: SETTINGS,
+            kind: "lifecycle".to_string(),
+            api: None,
+            lifecycle: Some(vec![run]),
+        };
+        let asked = OpenStackCheckReport {
+            open_stack_cloud_check_id: check.to_string(),
+            settings_version: SETTINGS,
+            kind: "api".to_string(),
+            api: Some(OpenStackApiCheckResult {
+                started_at: now(),
+                duration_in_ms: 1_400,
+                region_names: vec!["RegionOne".to_string()],
+                token: OpenStackApiTokenResult {
+                    status: "Passed".to_string(),
+                    duration_in_ms: 300,
+                    error_code: None,
+                    message: None,
+                },
+                services: vec![OpenStackApiServiceResult {
+                    region_name: "RegionOne".to_string(),
+                    service_type: "compute".to_string(),
+                    service_name: "nova".to_string(),
+                    read: "GET /servers?limit=1".to_string(),
+                    outcome: "Failing".to_string(),
+                    status: Some(503),
+                    duration_in_ms: 1_000,
+                    message: None,
+                }],
+                certificates: Vec::new(),
+                warnings: Vec::new(),
+            }),
+            lifecycle: None,
+        };
+        let page = r#"SELECT "lifecycleRecords" #>> '{RegionOne,lastVerdict,fault,message}' AS "met",
+                             "pinnedLifecycleProjectId" AS "project",
+                             "apiCheckResult" #>> '{services,0,outcome}' AS "nova"
+                      FROM "OpenStackCloudCheck" WHERE "projectId" = $1"#;
+        for (report, nova) in [(started, Value::Null), (asked, json!("Failing"))] {
+            let report = serde_json::to_value(report)?;
+            site.probe.ingest_openstack_checks_report(report).await?;
+            let expected = json!([
+                { "met": "No valid host was found.", "project": "p-1", "nova": nova },
+            ]);
+            site.holds(page, expected).await?;
+        }
+
+        let points = "SELECT value, attributes['resource.openstack.cloud.name'] AS cloud, \
+                      attributes['openstack.region.name'] AS region FROM MetricItemV3 WHERE name = ";
+        let reading = json!({ "value": 0, "cloud": "Berlin", "region": "RegionOne" });
+        for (metric, times) in [
+            ("openstack_check_api_success", 1),
+            ("openstack_check_lifecycle_success", 2),
+        ] {
+            let points = format!("{points}'{metric}'");
+            let found = rows_once(&site.clickhouse, &points, times).await?;
+            assert_eq!(found, vec![reading.clone(); times], "{metric}");
+        }
+        // Its checks go on when nothing collects the cloud any more: they do not say that it is
+        // heard from.
+        let seen = r#"SELECT "lastSeenAt" AS "at" FROM "OpenStackCloud" WHERE "projectId" = $1"#;
+        site.holds(seen, json!([{ "at": null }])).await?;
+        for (name, monitor) in monitors {
+            assert_eq!(site.alerts_of(monitor).await?, [name]);
+        }
         Ok(())
     })
 }
