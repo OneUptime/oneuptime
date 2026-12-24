@@ -53,11 +53,12 @@ fn call(message: &Message<'_>, headers: http::HeaderMap) -> Result<Request, Tele
             "Telnyx: TeXML Application ID (or Connection ID) is required for voice calls.",
         ));
     };
+    let (said, question) = message.opening();
     let texml = build_telnyx_texml_with_gather(
-        message.text,
+        said,
         message.voice().as_deref(),
         Some(message.language()),
-        message.keypad.as_ref(),
+        question.as_ref(),
     );
     let callback = message.callback_url();
     let body = object([

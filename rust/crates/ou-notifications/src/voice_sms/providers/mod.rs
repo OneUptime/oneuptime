@@ -5,7 +5,8 @@ mod asker;
 mod aws;
 pub(crate) mod azure;
 mod http_template;
-mod plivo;
+mod kept_calls;
+pub(crate) mod plivo;
 mod sinch;
 pub(crate) mod sip;
 mod telnyx;
@@ -164,6 +165,21 @@ impl<'a> Message<'a> {
         self.setting("callVoice")
     }
 
+    /// What a call says before its question, and the question with all it says again while
+    /// nobody presses a key. A page's question begins with the page itself: nothing is then said
+    /// before it.
+    fn opening(&self) -> (&str, Option<AlternativeCallGather>) {
+        let Some(rest) = &self.keypad else {
+            return (self.text, None);
+        };
+        let whole = self.config.dtmf_gather.as_ref();
+        let whole = whole.map(|gather| gather.after(""));
+        let has_all = whole
+            .as_ref()
+            .is_some_and(|whole| whole.intro_message != rest.intro_message);
+        (if has_all { "" } else { self.text }, whole)
+    }
+
     /// All a call says until it listens for a key.
     fn words(&self) -> String {
         let question = self
@@ -218,7 +234,8 @@ pub(super) async fn send(
         Kind::AmazonSns => aws::sns(message, &dispatcher.aws).await?,
         Kind::Telnyx => telnyx::request(message)?,
         Kind::Vonage => vonage::request(message)?,
-        Kind::Plivo => plivo::request(message)?,
+        Kind::Plivo if is_call => plivo::call(message, dispatcher.cache.as_deref()).await?,
+        Kind::Plivo => plivo::sms(message)?,
         Kind::Sinch => sinch::request(message)?,
         Kind::AzureAcs if is_call => azure::call(message, dispatcher.cache.as_deref()).await?,
         Kind::AzureAcs => azure::sms(message)?,

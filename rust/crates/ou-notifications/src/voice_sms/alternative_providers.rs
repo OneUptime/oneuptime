@@ -551,11 +551,12 @@ fn parse_tcp_endpoint(
     Ok((host, port, scheme_tls))
 }
 
-/// Computes Plivo's V3 signature (`X-Plivo-Signature-V3`) of a request as Node's
-/// `Providers/Plivo/PlivoWebhookSignature.ts` `computePlivoV3Signature` does:
-/// `base64(HMAC-SHA256(auth_token, canonical + "." + nonce))`, where `canonical` is the
-/// URL's origin and path, its query sorted by key and value, and — for a POST — `"."`
-/// and its form parameters sorted by key, each `key + value` (a key's values sorted).
+/// Plivo's V3 signature (`X-Plivo-Signature-V3`) of a request, as Plivo's own SDKs compute it
+/// (`plivo-python`'s `signature_v3.py`): `base64(HMAC-SHA256(auth_token, canonical + "." +
+/// nonce))`. `canonical` is the URL's origin and path, `"?"` and its query sorted by key and
+/// value, and for a POST `"."` and its form parameters sorted by key, each `key + value` (a
+/// key's values sorted). Without a query the parameters come right after the `"?"`: Node
+/// (`computePlivoV3Signature`) wrote a `"."` there too, and refused what Plivo had signed.
 fn plivo_v3_signature(
     auth_token: &str,
     url: &Url,
@@ -567,12 +568,7 @@ fn plivo_v3_signature(
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     query.sort();
-    let mut canonical = format!("{}{}", url.origin().ascii_serialization(), url.path());
-    if !query.is_empty() {
-        let sorted: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        canonical.push('?');
-        canonical.push_str(&sorted.join("&"));
-    }
+    let query: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let post_part: String = post_params
         .iter()
         .map(|(key, values)| {
@@ -581,17 +577,22 @@ fn plivo_v3_signature(
             pairs.concat()
         })
         .collect();
-    if !post_part.is_empty() {
-        canonical.push('.');
-        canonical.push_str(&post_part);
+    let mut canonical = format!("{}{}", url.origin().ascii_serialization(), url.path());
+    if !query.is_empty() || !post_part.is_empty() {
+        canonical.push('?');
+        canonical.push_str(&query.join("&"));
     }
+    if !query.is_empty() && !post_part.is_empty() {
+        canonical.push('.');
+    }
+    canonical.push_str(&post_part);
     canonical.push('.');
     canonical.push_str(nonce);
     STANDARD.encode(hmac_sha256(auth_token.as_bytes(), canonical.as_bytes()))
 }
 
 /// Verifies Plivo's V3 webhook signature header — one or more comma-separated
-/// signatures — in constant time, as Node's `verifyPlivoV3Signature` does. `post_params`
+/// signatures — in constant time (Node `verifyPlivoV3Signature`). `post_params`
 /// are a POST's form parameters (empty for a GET); a missing nonce, signature or token,
 /// or a URL that cannot be read, never verifies.
 pub fn verify_plivo_v3_signature(

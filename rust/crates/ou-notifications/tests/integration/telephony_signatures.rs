@@ -194,7 +194,7 @@ fn plivo_v3_signs_a_posts_sorted_parameters() -> TestResult {
     ]);
     let expected = hmac_sha256_base64(
         "token",
-        "https://a.example/plivo/answer.CallUUIDu-1Digits1Digits9To+1555.nonce",
+        "https://a.example/plivo/answer?CallUUIDu-1Digits1Digits9To+1555.nonce",
     )?;
     assert!(verify_plivo_v3_signature(
         "token",
@@ -206,7 +206,7 @@ fn plivo_v3_signs_a_posts_sorted_parameters() -> TestResult {
     // A parameter with no values adds nothing.
     let with_empty = params(&[("Empty", &[]), ("To", &["+1555"])]);
     let expected_empty =
-        hmac_sha256_base64("token", "https://a.example/plivo/answer.To+1555.nonce")?;
+        hmac_sha256_base64("token", "https://a.example/plivo/answer?To+1555.nonce")?;
     assert!(verify_plivo_v3_signature(
         "token",
         "https://a.example/plivo/answer",
@@ -215,6 +215,41 @@ fn plivo_v3_signs_a_posts_sorted_parameters() -> TestResult {
         &expected_empty
     ));
     Ok(())
+}
+
+/// The examples Plivo tests its own SDK with (`plivo-python`'s `test_signature.py`).
+#[test]
+fn plivo_v3_signatures_are_the_ones_plivo_makes() {
+    let form = params(&[("CallUUID", &["abc"]), ("From", &["14155550100"])]);
+    for (url, form, signature) in [
+        (
+            "https://example.com/answer?b=2&a=1",
+            &BTreeMap::new(),
+            "HluExHgAFlS85zbkyPGdu74LyNEfFDqs60mE34TFbdQ=",
+        ),
+        (
+            "https://example.com/answer?b=2&a=1",
+            &form,
+            "ZzLkHpmvSRaYNUSnpb5wXY5X9Y+RD572Fu5BPX8nVsM=",
+        ),
+        (
+            "http://example.com/answer",
+            &form,
+            "Fu/TqrInsE+jdOWvNgZVOs71Yq4gJ/JCzPUoDNA4pF8=",
+        ),
+    ] {
+        assert!(
+            verify_plivo_v3_signature(
+                "test-auth-token",
+                url,
+                form,
+                "12345678901234567890",
+                signature
+            ),
+            "{url} with {} parameters",
+            form.len()
+        );
+    }
 }
 
 #[test]

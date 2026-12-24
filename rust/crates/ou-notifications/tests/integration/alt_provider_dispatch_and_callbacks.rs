@@ -51,9 +51,7 @@ fn sign_plivo_v3(
         let mut sorted: Vec<(&String, &String)> = params.iter().collect();
         sorted.sort_by_key(|(a, _)| *a);
         let query_joined: String = sorted.iter().map(|(k, v)| format!("{k}{v}")).collect();
-        if !base.ends_with('.') {
-            base.push('.');
-        }
+        base.push(if url.contains('?') { '.' } else { '?' });
         base.push_str(&query_joined);
     }
     let _ = method;
