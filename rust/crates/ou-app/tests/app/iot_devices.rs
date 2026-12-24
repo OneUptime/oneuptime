@@ -1,6 +1,7 @@
 //! A device that reports over MQTT to a whole server: from what it publishes to its readings, its
 //! place in the inventory and the monitor that says it is offline.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{TimeDelta, Utc};
@@ -79,6 +80,11 @@ impl Pump {
     }
 }
 
+/// Where a device reaches a server over WebSocket.
+fn mqtt_at(url: &str) -> String {
+    url.replacen("http", "ws", 1) + "/mqtt"
+}
+
 /// Waits until the inventory says of pump-1 whether it is up, and its battery.
 async fn inventory_says(pool: &PgPool, is_up: bool) -> TestResult {
     let started = Instant::now();
@@ -132,8 +138,9 @@ fn device_offline() -> ((&'static str, Value), Value) {
 }
 
 /// A device that says nothing of itself but its readings is up. One that lost its connection and
-/// is back, another way, stays up; one whose connection is cut is reported offline (#18031). One
-/// whose server stops is not, and what it said last is stored (#18201).
+/// is back, another way or on another server, stays up (#18221); one whose connection is cut is
+/// reported offline (#18031). One whose server stops is not, and what it said last is stored
+/// (#18201).
 #[test]
 fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> TestResult {
     on_a_stack_of_its_own(|| async {
@@ -195,7 +202,7 @@ fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> Te
         };
 
         let (url, _serving) = serve(server.router.clone()).await?;
-        let url = url.replacen("http", "ws", 1) + "/mqtt";
+        let url = mqtt_at(&url);
         let _over_web = pump.reports_to(&url).await?;
         assert_eq!(ups(1).await?, [1.0]);
         inventory_says(&pool, true).await?;
@@ -206,20 +213,36 @@ fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> Te
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let mut over_tcp = TcpStream::connect(listener.local_addr()?).await?;
         let (_running, stopped) = tokio::sync::oneshot::channel();
-        tokio::spawn(broker.serve_tcp(listener, stopped));
+        tokio::spawn(Arc::clone(&broker).serve_tcp(listener, stopped));
         for (said, heard) in pump.says().into_iter().zip(Pump::hears()) {
             over_tcp.write_all(&said).await?;
             let mut answer = vec![0; heard.len()];
             over_tcp.read_exact(&mut answer).await?;
             assert_eq!(answer, heard);
         }
-        assert_eq!(ups(3).await?, [1.0, 0.0, 1.0]);
+        assert_eq!(ups(2).await?, [1.0, 1.0]);
+
+        // Then it is back on another server, before this one learns that it is gone from here.
+        let own_files = tempfile::tempdir()?;
+        let wal = own_files.path().display().to_string();
+        let settings = [&settings[..], &[("TELEMETRY_WAL_DIR", wal.as_str())]].concat();
+        let other = compose(&services.env(&settings), files.path(), Vec::new()).await?;
+        mounted(&other).await?;
+        let (other_url, _serving_too) = serve(other.router.clone()).await?;
+        let elsewhere = pump.reports_to(&mqtt_at(&other_url)).await?;
+        over_tcp.set_zero_linger()?;
+        drop(over_tcp);
+        let started = Instant::now();
+        while broker.active_connections() > 0 && started.elapsed() < LIMIT {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(broker.active_connections(), 0);
+        assert_eq!(ups(3).await?, [1.0, 1.0, 1.0]);
         inventory_says(&pool, true).await?;
         assert!(monitors.judge(monitor, &worker).await?.is_empty());
 
-        over_tcp.set_zero_linger()?;
-        drop(over_tcp);
-        assert_eq!(ups(4).await?, [1.0, 0.0, 1.0, 0.0]);
+        drop(elsewhere);
+        assert_eq!(ups(4).await?, [1.0, 1.0, 1.0, 0.0]);
         inventory_says(&pool, false).await?;
         assert_eq!(monitors.judge(monitor, &worker).await?, ["Device offline"]);
 
@@ -229,7 +252,7 @@ fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> Te
         server.routes.drain_background_tasks(limit).await;
         let ended = tokio::time::timeout(LIMIT, over_web.next()).await?;
         assert!(!matches!(ended, Some(Ok(Message::Binary(_)))), "{ended:?}");
-        assert_eq!(ups(5).await?, [1.0, 0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(ups(5).await?, [1.0, 1.0, 1.0, 0.0, 1.0]);
         Ok(())
     })
 }
