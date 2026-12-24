@@ -26,6 +26,8 @@ use crate::security_project_turns::Turn;
 use chrono::Utc;
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::ClickHouseClient;
+/// The product the setup test's events name.
+pub use ou_telemetry::security_event_rows::SETUP_TEST_PRODUCT_NAME;
 use ou_workers::ExecutorDeps;
 use run::{forward_destination, Destination};
 use send::DestinationTransport;
@@ -34,9 +36,6 @@ use siems::{DestinationSettings, Siem, UNKNOWN_PROVIDER_MESSAGE};
 use sqlx::Row;
 use tokio::time::Instant;
 use uuid::Uuid;
-
-/// The product the setup test's events name (`SETUP_TEST_PRODUCT_NAME`).
-pub const SETUP_TEST_PRODUCT_NAME: &str = "OneUptime setup test";
 
 /// What one sweep did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

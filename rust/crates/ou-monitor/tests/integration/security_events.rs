@@ -140,6 +140,27 @@ async fn an_event_counts_from_when_it_arrived() -> TestResult {
     Ok(())
 }
 
+/// **Send a test attack** pages nobody, whatever a monitor counts.
+#[tokio::test]
+async fn the_events_of_a_test_attack_count_for_no_monitor() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    for (product, expected) in [("OneUptime setup test", 0), ("SSH", 1)] {
+        let source = Uuid::new_v4();
+        let fields = json!({ "message": "a failed sign-in", "productName": product });
+        let events = [event(&project, source, fields)];
+        project.insert("SecurityEventItemV1", &events).await?;
+        let config = json!({ "telemetryServiceIds": [source], "lastXSecondsOfEvents": 300 });
+        let config = ("securityEventsMonitor", config);
+        let opened = project
+            .incidents_of(monitor_type::SECURITY_EVENTS, config, above_none())
+            .await?;
+        assert_eq!(opened, expected, "{product}");
+    }
+    Ok(())
+}
+
 /// While OneUptime is behind in storing what it received, the window of a check ends where the
 /// stored telemetry ends. An event counts from when it was stored, so none is missing before the
 /// check was due.

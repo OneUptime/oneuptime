@@ -22,7 +22,7 @@ Abra **Productos → Eventos de seguridad**. En **Vista general**, haga clic en 
 
 ### Enviar un ataque de prueba
 
-Haga clic en **Enviar un ataque de prueba**. Una docena de inicios de sesión fallidos desde una dirección de documentación recorren el procesamiento real: se almacenan, la regla de fuerza bruta los detecta y se abre un caso. No se avisa a nadie y ningún SIEM los recibe.
+Haga clic en **Enviar un ataque de prueba**. Una docena de inicios de sesión fallidos desde una dirección de documentación recorren el procesamiento real: se almacenan, la regla de fuerza bruta los detecta y se abre un caso. No se avisa a nadie y ningún SIEM los recibe. Estos eventos son solo de la prueba: sus demás reglas, fuentes de inteligencia de amenazas y monitores no los cuentan, y **Ejecutar sobre eventos pasados** los deja fuera.
 
 ### Abrir el caso
 

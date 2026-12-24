@@ -1,6 +1,7 @@
 //! What a Security Events monitor counts: the events its step asks for, counted as a search on
 //! the Events page counts them (`MonitorStepSecurityEventsMonitorUtil.toQuery`), so a watchlist
-//! it reads holds what it holds there.
+//! it reads holds what it holds there. The events of **Send a test attack** are the test's alone,
+//! and do not count.
 //!
 //! An event counts from when it was stored, as detection rules and hunts read events (#17729): a
 //! connection imports what a product found every few minutes, so most of it happened before the
@@ -18,7 +19,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::reads::{count_rows_as, CountAsError};
 use ou_db_pg::InteractionProps;
 use ou_security::sigma::watchlists::is_watchlist_name;
-use ou_telemetry::security_event_rows::MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES;
+use ou_telemetry::security_event_rows::{
+    MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES, SETUP_TEST_PRODUCT_NAME,
+};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -49,9 +52,11 @@ fn events_asked_for(
     let (earliest, latest) = (start - ChronoDuration::days(1), end + ahead);
     let happened = json!({ "_type": "InBetween", "startValue": earliest, "endValue": latest });
     let arrived = json!({ "arrivedAfter": start, "arrivedUntil": end });
+    let no_test = json!({ "_type": "NotEqual", "value": SETUP_TEST_PRODUCT_NAME });
     let mut query = Map::from_iter([
         ("time".to_string(), happened),
         ("securityEventArrival".to_string(), arrived),
+        ("productName".to_string(), no_test),
     ]);
     for (column, key) in [
         ("primaryEntityId", "telemetryServiceIds"),
@@ -161,6 +166,10 @@ mod tests {
         for window in ["time", "securityEventArrival"] {
             query.remove(window).ok_or(window)?;
         }
+        assert_eq!(
+            query.remove("productName"),
+            Some(json!({ "_type": "NotEqual", "value": "OneUptime setup test" }))
+        );
         Ok(Value::Object(query))
     }
 

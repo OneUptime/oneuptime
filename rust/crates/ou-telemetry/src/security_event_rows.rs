@@ -15,6 +15,10 @@ use uuid::Uuid;
 pub const MAX_SECURITY_EVENT_AGE_IN_DAYS: i64 = 366;
 /// Nor one more than this ahead of now (`MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES`).
 pub const MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES: i64 = 60;
+/// The product that the events of **Send a test attack** name (`SETUP_TEST_PRODUCT_NAME`). They
+/// are the test's alone: no other rule, no threat intel feed and no monitor counts them, and no
+/// SIEM is sent them.
+pub const SETUP_TEST_PRODUCT_NAME: &str = "OneUptime setup test";
 /// A trace, span or session id longer than this is no id (`MAX_SECURITY_EVENT_TELEMETRY_ID_LENGTH`).
 const MAX_SECURITY_EVENT_TELEMETRY_ID_LENGTH: usize = 128;
 
