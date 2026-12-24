@@ -31,7 +31,7 @@ use ou_domain_incidents::state::{
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
     ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
     StateTimelineRecordKind, StatusPageSummary, UnconfiguredAiDraftProvider,
-    UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher, WhoWasToldEntry,
+    UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher,
     CODE_TASK_NO_LLM_PROVIDER_MESSAGE, NO_LLM_PROVIDER_MESSAGE,
 };
 use ou_domain_incidents::who_is_told::for_model::describe_for_model;

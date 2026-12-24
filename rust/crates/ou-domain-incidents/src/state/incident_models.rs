@@ -647,58 +647,6 @@ pub struct StatusPageSummary {
     pub enable_notifications: bool,
 }
 
-/// Notification delivery audit row for `GET /who-was-told/{incident,alert}/:id`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WhoWasToldEntry {
-    /// Entry UUID.
-    pub id: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Record kind (`"incident"` or `"alert"`).
-    pub record_kind: String,
-    /// Record UUID.
-    pub record_id: String,
-    /// Channel (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"WhatsApp"`, `"Telegram"`, `"Webhook"`,
-    /// `"Slack"`, `"MicrosoftTeams"`, `"Mattermost"`, `"Matrix"`).
-    pub channel: String,
-    /// Recipient display name or destination address/channel.
-    pub recipient_label: String,
-    /// Status (`"Sent"`, `"Success"`, `"Delivered"`, `"Error"`, `"Failed"`, etc.).
-    pub status: String,
-    /// Sent timestamp.
-    pub sent_at: DateTime<Utc>,
-    /// Whether caller needs restricted read permission to see this entry.
-    pub restricted: bool,
-    /// Target user UUID when the notification went to a project user.
-    #[serde(default)]
-    pub user_id: Option<String>,
-    /// Target user display name when known.
-    #[serde(default)]
-    pub user_name: Option<String>,
-    /// Provider or server status message (shown only when failed / not answered).
-    #[serde(default)]
-    pub status_message: Option<String>,
-    /// Optional error code (e.g. Twilio SMS/Call error code).
-    #[serde(default)]
-    pub error_code: Option<String>,
-    /// Workspace type when posted to a workspace (`"Slack"`, `"MicrosoftTeams"`, etc.).
-    #[serde(default)]
-    pub workspace_type: Option<String>,
-    /// Workspace channel ID when posted to a workspace.
-    #[serde(default)]
-    pub channel_id: Option<String>,
-    /// Workspace channel name when posted to a workspace.
-    #[serde(default)]
-    pub channel_name: Option<String>,
-    /// Destination address / webhook host when not sent to a user.
-    #[serde(default)]
-    pub address: Option<String>,
-    /// Whether the notification was sent as part of an on-call duty policy page.
-    #[serde(default)]
-    pub is_on_call_page: bool,
-}
-
 /// AI activity log entry for `IncidentAlertAiActivityAPI`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

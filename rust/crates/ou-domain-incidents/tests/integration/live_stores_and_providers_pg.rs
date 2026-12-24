@@ -1,6 +1,5 @@
 //! Live PostgreSQL integration tests for Wave 3A (`ou-domain-incidents`):
-//! - All 9 newly implemented PG store methods (`affected_resources`, `who_was_told`,
-//!   `ai_activity_logs`, `user_readiness`).
+//! - The PG store's `affected_resources`, `ai_activity_logs` and `user_readiness`.
 //! - `LiveNotificationDispatcher` (`dispatch_page`, `dispatch_setup_reminder`,
 //!   `refresh_holiday_calendar` over a live local HTTP ICS endpoint + SSRF policy).
 //! - `LiveAiDraftProvider` (`generate_draft`, `summarize_call_transcript`, `start_code_task`
@@ -50,7 +49,7 @@ use ou_domain_incidents::state::{
     IncidentsSharedParts, IncidentsStore, ManualClock, NoteAudience, NotificationDispatcher,
     OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord, PrivacyScope, ProjectRecord,
     ReadinessMethodRecord, ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind,
-    StoredUserOverride, UserReadinessProfile, WhoWasToldEntry,
+    StoredUserOverride, UserReadinessProfile,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveAiDraftProvider};
@@ -291,153 +290,6 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
         .ok_or("missing NetworkSite")?;
     assert_eq!(site.kind, "networkSite");
     assert_eq!(site.subtitle.as_deref(), Some("EU-Central"));
-
-    Ok(())
-}
-
-// ============================================================================
-// 2. Who Was Told (all 8 notification log tables, statusPageId IS NULL, User join)
-// ============================================================================
-
-#[tokio::test]
-async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
-    seed_base_project(&pool).await?;
-    let store = PgIncidentsStore::new(pool.clone());
-
-    let base_time = Utc
-        .with_ymd_and_hms(2026, 6, 10, 12, 0, 0)
-        .single()
-        .ok_or("invalid time")?;
-
-    // Insert via direct SQL across all 8 notification log tables to verify exact Node schema reads:
-    // 1. EmailLog (with ADA -> name 'Ada Lovelace', plus a statusPageId row that MUST be excluded)
-    // 2. SmsLog (with GRACE -> NULL name, falls back to email 'grace@example.com')
-    // 3. CallLog (no userId -> falls back to toNumber '+14155550199')
-    // 4. PushNotificationLog (no userId -> falls back to deviceName 'Ada iPhone')
-    // 5. WhatsAppLog (no userId -> toNumber '+14155550188')
-    // 6. TelegramLog (no userId -> toChatId 'chat-98765')
-    // 7. WebhookLog (no userId -> extracts URL host 'hooks.partner.example')
-    // 8. WorkspaceNotificationLog ('SendMessage' included; 'CreateChannel' excluded!)
-    let email_id = Uuid::new_v4();
-    let status_page_email_id = Uuid::new_v4();
-    let sms_id = Uuid::new_v4();
-    let call_id = Uuid::new_v4();
-    let push_id = Uuid::new_v4();
-    let wa_id = Uuid::new_v4();
-    let tg_id = Uuid::new_v4();
-    let wh_id = Uuid::new_v4();
-    let ws_send_id = Uuid::new_v4();
-    let ws_other_id = Uuid::new_v4();
-
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "EmailLog" ("_id", "projectId", "incidentId", "userId", "toEmail", "subject", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{email_id}', '{PROJ}', '{INC_1}', '{ADA}', 'ada@example.com', 'Incident INC-1', 'Success', 1, '2026-06-10T12:08:00Z', '2026-06-10T12:08:00Z');
-           INSERT INTO "EmailLog" ("_id", "projectId", "incidentId", "statusPageId", "toEmail", "subject", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{status_page_email_id}', '{PROJ}', '{INC_1}', '{STATUS_PAGE}', 'sub@customer.com', 'Status Update', 'Success', 1, '2026-06-10T12:09:00Z', '2026-06-10T12:09:00Z');
-           INSERT INTO "SmsLog" ("_id", "projectId", "incidentId", "userId", "toNumber", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{sms_id}', '{PROJ}', '{INC_1}', '{GRACE}', '+14155550101', 'Success', 1, '2026-06-10T12:07:00Z', '2026-06-10T12:07:00Z');
-           INSERT INTO "CallLog" ("_id", "projectId", "incidentId", "toNumber", "callData", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{call_id}', '{PROJ}', '{INC_1}', '+14155550199', '{{}}'::jsonb, 'Success', 1, '2026-06-10T12:06:00Z', '2026-06-10T12:06:00Z');
-           INSERT INTO "PushNotificationLog" ("_id", "projectId", "incidentId", "title", "deviceName", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{push_id}', '{PROJ}', '{INC_1}', 'Page', 'Ada iPhone', 'Success', 1, '2026-06-10T12:05:00Z', '2026-06-10T12:05:00Z');
-           INSERT INTO "WhatsAppLog" ("_id", "projectId", "incidentId", "toNumber", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{wa_id}', '{PROJ}', '{INC_1}', '+14155550188', 'Error', 1, '2026-06-10T12:04:00Z', '2026-06-10T12:04:00Z');
-           INSERT INTO "TelegramLog" ("_id", "projectId", "incidentId", "toChatId", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{tg_id}', '{PROJ}', '{INC_1}', 'chat-98765', 'Success', 1, '2026-06-10T12:03:00Z', '2026-06-10T12:03:00Z');
-           INSERT INTO "WebhookLog" ("_id", "projectId", "incidentId", "webhookUrl", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{wh_id}', '{PROJ}', '{INC_1}', 'https://hooks.partner.example/v1/notify', 'Success', 1, '2026-06-10T12:02:00Z', '2026-06-10T12:02:00Z');
-           INSERT INTO "WorkspaceNotificationLog" ("_id", "projectId", "incidentId", "workspaceType", "actionType", "channelName", "status", "version", "createdAt", "updatedAt")
-           VALUES ('{ws_send_id}', '{PROJ}', '{INC_1}', 'Slack', 'SendMessage', '#incidents', 'Success', 1, '2026-06-10T12:01:00Z', '2026-06-10T12:01:00Z'),
-                  ('{ws_other_id}', '{PROJ}', '{INC_1}', 'Slack', 'CreateChannel', '#inc-1', 'Success', 1, '2026-06-10T12:00:30Z', '2026-06-10T12:00:30Z');"#
-    )))
-    .execute(&pool)
-    .await?;
-
-    let rows = store.list_who_was_told(PROJ, "incident", INC_1).await?;
-    assert_eq!(
-        rows.len(),
-        8,
-        "all 8 channels without statusPage/non-SendMessage"
-    );
-    // Descending order by createdAt:
-    let got_ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(
-        got_ids,
-        vec![
-            email_id.to_string(),
-            sms_id.to_string(),
-            call_id.to_string(),
-            push_id.to_string(),
-            wa_id.to_string(),
-            tg_id.to_string(),
-            wh_id.to_string(),
-            ws_send_id.to_string(),
-        ]
-    );
-    assert_eq!(rows[0].recipient_label, "Ada Lovelace");
-    assert_eq!(rows[1].recipient_label, "grace@example.com");
-    assert_eq!(rows[2].recipient_label, "+14155550199");
-    assert_eq!(rows[3].recipient_label, "Ada iPhone");
-    assert_eq!(rows[4].recipient_label, "+14155550188");
-    assert_eq!(rows[5].recipient_label, "chat-98765");
-    assert_eq!(rows[6].recipient_label, "hooks.partner.example");
-    assert_eq!(rows[7].channel, "Slack");
-    assert_eq!(rows[7].recipient_label, "#incidents");
-
-    // Roundtrip via `add_who_was_told` for an alert across Email & MicrosoftTeams + upsert conflict.
-    let alert_email_id = Uuid::new_v4().to_string();
-    let alert_teams_id = Uuid::new_v4().to_string();
-    store
-        .add_who_was_told(WhoWasToldEntry {
-            id: alert_email_id.clone(),
-            project_id: PROJ.to_string(),
-            record_kind: "alert".to_string(),
-            record_id: ALERT_1.to_string(),
-            channel: "email".to_string(),
-            recipient_label: "ops@example.com".to_string(),
-            status: "Pending".to_string(),
-            sent_at: base_time,
-            restricted: false,
-            ..WhoWasToldEntry::default()
-        })
-        .await?;
-    // Upsert updates status in place.
-    store
-        .add_who_was_told(WhoWasToldEntry {
-            id: alert_email_id.clone(),
-            project_id: PROJ.to_string(),
-            record_kind: "alert".to_string(),
-            record_id: ALERT_1.to_string(),
-            channel: "Email".to_string(),
-            recipient_label: "ops@example.com".to_string(),
-            status: "Success".to_string(),
-            sent_at: base_time,
-            restricted: false,
-            ..WhoWasToldEntry::default()
-        })
-        .await?;
-    store
-        .add_who_was_told(WhoWasToldEntry {
-            id: alert_teams_id.clone(),
-            project_id: PROJ.to_string(),
-            record_kind: "alert".to_string(),
-            record_id: ALERT_1.to_string(),
-            channel: "MicrosoftTeams".to_string(),
-            recipient_label: "War Room".to_string(),
-            status: "Success".to_string(),
-            sent_at: base_time + Duration::minutes(1),
-            restricted: false,
-            ..WhoWasToldEntry::default()
-        })
-        .await?;
-
-    let alert_rows = store.list_who_was_told(PROJ, "alert", ALERT_1).await?;
-    assert_eq!(alert_rows.len(), 2);
-    assert_eq!(alert_rows[0].id, alert_teams_id);
-    assert_eq!(alert_rows[0].channel, "MicrosoftTeams");
-    assert_eq!(alert_rows[1].id, alert_email_id);
-    assert_eq!(alert_rows[1].status, "Success");
 
     Ok(())
 }
