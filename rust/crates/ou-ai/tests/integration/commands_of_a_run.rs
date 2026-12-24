@@ -17,8 +17,8 @@ use crate::runs_a_limit_stops::{tool, Failure, Limits, Reply, Scripted, Shop};
 
 type TestResult = Result<(), Failure>;
 
-const NOW: Duration = Duration::ZERO;
-const PODS: &str =
+pub(crate) const NOW: Duration = Duration::ZERO;
+pub(crate) const PODS: &str =
     "NAME      READY   STATUS             RESTARTS\ncheckout  0/1     CrashLoopBackOff   12";
 const NOT_FOUND: &str =
     "[stdout]\n\n[stderr]\nError from server (NotFound): pods \"made-up-pod\" not found";
@@ -37,7 +37,7 @@ pub(crate) enum Does {
     Nothing,
 }
 
-fn prints(output: &str) -> Does {
+pub(crate) fn prints(output: &str) -> Does {
     Does::Run(0, output.to_string())
 }
 
@@ -99,7 +99,7 @@ pub(crate) async fn play_agents(pool: &PgPool, does: &[(&str, Does)]) -> Result<
 
 /// An AI service of the project's own, unless it has one: without any, an investigation looks at
 /// nothing of the project's infrastructure.
-async fn ai_service(pool: &PgPool, project: Uuid) -> Result<(), sqlx::Error> {
+pub(crate) async fn ai_service(pool: &PgPool, project: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO "LlmProvider" (version, "projectId", name, slug, "llmType", "isGlobalLlm")
            SELECT 1, $1, 'Model', 'model', 'OpenAI', FALSE
@@ -177,7 +177,7 @@ async fn docker_host(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, s
 }
 
 /// `run_kubectl` on `cluster`, as the model asks for it.
-fn kubectl(cluster: Uuid, command: &str) -> (&'static str, Value) {
+pub(crate) fn kubectl(cluster: Uuid, command: &str) -> (&'static str, Value) {
     let arguments = json!({ "clusterId": cluster, "command": command, "rationale": "To see it" });
     ("run_kubectl", arguments)
 }
@@ -191,7 +191,7 @@ fn docker(host: Uuid, command: &str) -> (&'static str, Value) {
 }
 
 /// The tools of the run `run` of the project.
-fn tools_of(shop: &Shop, run: Uuid) -> PgClickHouseToolExecutor {
+pub(crate) fn tools_of(shop: &Shop, run: Uuid) -> PgClickHouseToolExecutor {
     PgClickHouseToolExecutor::new(
         shop.pool.clone(),
         None,
@@ -206,7 +206,7 @@ fn tools_of(shop: &Shop, run: Uuid) -> PgClickHouseToolExecutor {
 }
 
 /// What `tools` answer to `call`.
-async fn answer(
+pub(crate) async fn answer(
     tools: &PgClickHouseToolExecutor,
     shop: &Shop,
     call: (&'static str, Value),
@@ -218,7 +218,7 @@ async fn answer(
 }
 
 /// The commands that were queued, the first first.
-async fn queued(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+pub(crate) async fn queued(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT script FROM "RunnerJob" WHERE script IS NOT NULL ORDER BY "createdAt""#,
     )
@@ -227,7 +227,7 @@ async fn queued(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
 }
 
 /// What the model was told of each call of its run, in order.
-fn told(model: &Scripted) -> Vec<String> {
+pub(crate) fn told(model: &Scripted) -> Vec<String> {
     let asked = model.asked();
     let last = asked
         .iter()
@@ -240,7 +240,7 @@ fn told(model: &Scripted) -> Vec<String> {
         .collect()
 }
 
-fn no_limits() -> Arc<Limits> {
+pub(crate) fn no_limits() -> Arc<Limits> {
     Arc::new(Limits(AIAgentRunLimits::default()))
 }
 

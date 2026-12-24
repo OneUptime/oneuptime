@@ -2,7 +2,8 @@
 //! (#17689): a person presses it, the server, as `ou_app::compose` builds it, queues the
 //! commands, and the agent, which is the one a chart installs, takes them, puts them through its
 //! checks and runs them. And an investigation that reads the cluster the same way (#18148), from
-//! its incident to what a person whose role is Viewer sees of it.
+//! its incident to what a person whose role is Viewer sees of it, or through the Runner that an
+//! older chart installed (#18365).
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
+use axum::Router;
 use ou_agent::config::{AgentRuntimeConfig, CollectorKind};
 use ou_agent::framework::{Collector, CollectorContext};
 use ou_agent::health::HealthState;
@@ -173,6 +175,32 @@ impl World {
     }
 }
 
+/// The Runner that an older chart installed in the cluster of `world`, in place of its AI agent:
+/// its id and its key.
+async fn runner_instead_of_the_agent(world: &mut World) -> TestResult<(Uuid, String)> {
+    // The agent signs off as it stops.
+    world.stop.send(true)?;
+    (&mut world.agent).await?;
+    let (runner, key) = (Uuid::new_v4(), Uuid::new_v4().to_string());
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
+                                 "connectionStatus", "lastAlive", "canRunAiCommands", "hostInfo")
+           VALUES ($1, 1, $2, 'kubernetes-agent/prod', 'prod', $3, 'connected', now(), true, $4)"#,
+    )
+    .bind(runner)
+    .bind(world.project)
+    .bind(&key)
+    .bind(json!({ "kubernetes": world.posture }))
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiAccessRunnerId" = $2 WHERE "_id" = $1"#)
+        .bind(world.cluster)
+        .bind(runner)
+        .execute(&world.pool)
+        .await?;
+    Ok((runner, key))
+}
+
 /// What each of the test's commands printed.
 fn printed(tested: &Value) -> Vec<&str> {
     tested["results"]
@@ -215,26 +243,7 @@ fn test_connection_gives_the_runner_in_the_cluster_the_words_of_its_commands() -
         let Some(mut world) = World::new().await? else {
             return Ok(());
         };
-        // The agent signs off as it stops.
-        world.stop.send(true)?;
-        (&mut world.agent).await?;
-        let runner = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
-                                     "connectionStatus", "lastAlive", "canRunAiCommands", "hostInfo")
-               VALUES ($1, 1, $2, 'kubernetes-agent/prod', 'prod', $3, 'connected', now(), true, $4)"#,
-        )
-        .bind(runner)
-        .bind(world.project)
-        .bind(Uuid::new_v4().to_string())
-        .bind(json!({ "kubernetes": world.posture }))
-        .execute(&world.pool)
-        .await?;
-        sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiAccessRunnerId" = $2 WHERE "_id" = $1"#)
-            .bind(world.cluster)
-            .bind(runner)
-            .execute(&world.pool)
-            .await?;
+        let (runner, _) = runner_instead_of_the_agent(&mut world).await?;
 
         // Answers each command with what its job carries.
         let pool = world.pool.clone();
@@ -382,6 +391,34 @@ async fn investigation(world: &World) -> TestResult<(Uuid, Uuid)> {
     Ok((incident, run))
 }
 
+/// What the worker that takes up an investigation in `world` works with, asking `model`.
+fn worker(world: &World, model: &Arc<Reader>) -> QueuedRunServices {
+    QueuedRunServices {
+        pool: world.pool.clone(),
+        clickhouse: None,
+        project_llm: Arc::clone(model) as Arc<dyn ProjectLlm>,
+        run_limits: Arc::new(PgAiRunLimitsReader::new(world.pool.clone())),
+        external_mcp: None,
+        model_service: None,
+        remediation: None,
+        recording_sample_percent: 0,
+    }
+}
+
+/// The card on the page of `incident`, for the person of `world`.
+async fn card(world: &World, incident: Uuid) -> TestResult<Value> {
+    let project = world.project.to_string();
+    let person = [
+        ("cookie", world.cookie.as_str()),
+        ("tenantid", project.as_str()),
+    ];
+    let path = "/api/ai-investigation/incident";
+    let body = json!({ "incidentId": incident });
+    let answer = post_json(&world.server.router, path, &body, &person).await?;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    answer.json()
+}
+
 /// What a command printed is read to its end by the model alone: whoever may only view the
 /// project reads which command ran and that it ended with an error, and the page of the cluster
 /// says that the access failed.
@@ -407,18 +444,8 @@ fn a_command_of_an_investigation_is_read_to_its_end_and_shows_its_output_to_nobo
             cluster: world.cluster,
             told: Mutex::default(),
         });
-        let services = QueuedRunServices {
-            pool: world.pool.clone(),
-            clickhouse: None,
-            project_llm: Arc::clone(&model) as Arc<dyn ProjectLlm>,
-            run_limits: Arc::new(PgAiRunLimitsReader::new(world.pool.clone())),
-            external_mcp: None,
-            model_service: None,
-            remediation: None,
-            recording_sample_percent: 0,
-        };
         let (incident, run) = investigation(&world).await?;
-        execute_queued_ai_run(&services, Some(run), None, None).await?;
+        execute_queued_ai_run(&worker(&world, &model), Some(run), None, None).await?;
 
         let told = model.told.lock().clone();
         let [first, end] = &told[..] else {
@@ -438,16 +465,7 @@ fn a_command_of_an_investigation_is_read_to_its_end_and_shows_its_output_to_nobo
             "{end}"
         );
 
-        let project = world.project.to_string();
-        let viewer = [
-            ("cookie", world.cookie.as_str()),
-            ("tenantid", project.as_str()),
-        ];
-        let path = "/api/ai-investigation/incident";
-        let body = json!({ "incidentId": incident });
-        let answer = post_json(&world.server.router, path, &body, &viewer).await?;
-        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
-        let card: Value = answer.json()?;
+        let card = card(&world, incident).await?;
         let ran = card["events"]
             .as_array()
             .into_iter()
@@ -481,6 +499,78 @@ fn a_command_of_an_investigation_is_read_to_its_end_and_shows_its_output_to_nobo
         assert_eq!(
             error.as_deref(),
             Some("Error from server (Forbidden): the pods of payments are forbidden")
+        );
+        Ok(())
+    })
+}
+
+/// The Runner `runner` at work, as one asks the server: each command it is handed prints the
+/// pods.
+async fn run_what_is_handed_out(
+    router: Router,
+    (runner, key): (Uuid, String),
+    handed_out: Arc<Mutex<Vec<Value>>>,
+) -> TestResult {
+    let who = json!({ "agentId": runner, "agentKey": key });
+    let result = json!({
+        "agentId": runner, "agentKey": key,
+        "success": true, "exitCode": 0, "output": "checkout 0/1",
+    });
+    loop {
+        let path = "/runner-ingest/claim-next-job";
+        let claimed: Value = post_json(&router, path, &who, &[]).await?.json()?;
+        let job = claimed["job"].clone();
+        let Some(id) = job["jobId"].as_str() else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let path = format!("/runner-ingest/job/{id}/result");
+        handed_out.lock().push(job);
+        post_json(&router, &path, &result, &[]).await?;
+    }
+}
+
+/// An investigation reads a cluster whose agent is of an older chart through the Runner in it
+/// (#18365), which asks the server for its commands and is handed those of its own cluster.
+#[test]
+fn an_investigation_reads_a_cluster_through_the_runner_an_older_chart_put_there() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(mut world) = World::new().await? else {
+            return Ok(());
+        };
+        let runner = runner_instead_of_the_agent(&mut world).await?;
+        let handed_out: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let at_work = tokio::spawn({
+            let (router, handed_out) = (world.server.router.clone(), Arc::clone(&handed_out));
+            async move {
+                if let Err(error) = run_what_is_handed_out(router, runner, handed_out).await {
+                    tracing::error!("the Runner ended: {error}");
+                }
+            }
+        });
+        let model = Arc::new(Reader {
+            cluster: world.cluster,
+            told: Mutex::default(),
+        });
+        let (incident, run) = investigation(&world).await?;
+        execute_queued_ai_run(&worker(&world, &model), Some(run), None, None).await?;
+        at_work.abort();
+
+        let told = model.told.lock().clone();
+        assert!(told[0].contains("checkout 0/1"), "{told:?}");
+        let handed_out = handed_out.lock().clone();
+        let [job] = &handed_out[..] else {
+            return Err(format!("not one command: {handed_out:?}").into());
+        };
+        assert_eq!(job["stepType"], "Kubectl");
+        assert_eq!(job["payload"]["args"], json!(["get", "pods", "-n", "shop"]));
+        let card = card(&world, incident).await?;
+        let report = card["analysisMarkdown"].as_str().unwrap_or_default();
+        assert!(
+            report.contains(&format!(
+                "- **[C1]** {COMMAND} on cluster \"{CLUSTER}\" \u{2014} succeeded"
+            )),
+            "{report}"
         );
         Ok(())
     })

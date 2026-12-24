@@ -175,6 +175,41 @@ pub(crate) async fn seed_cluster(
     Ok((cluster_id, agent_id))
 }
 
+/// The Kubernetes AI agent `agent` of the cluster `cluster` makes way for the Runner that an
+/// older chart put in it.
+pub(crate) async fn runner_instead_of(
+    world: &World,
+    cluster: Uuid,
+    agent: Uuid,
+) -> TestResult<Uuid> {
+    let runner: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Runner" (version, "projectId", name, slug, key, "connectionStatus",
+               "lastAlive", "canRunAiCommands", "hostInfo")
+           SELECT 1, a."projectId", 'kubernetes-agent/' || c."clusterIdentifier", c.slug,
+                  a."_id"::text, 'connected', now(), TRUE,
+                  jsonb_build_object('kubernetes', COALESCE(a.posture, '{}') || jsonb_build_object(
+                      'inCluster', TRUE, 'clusterIdentifier', c."clusterIdentifier"))
+             FROM "KubernetesAiAgent" a
+             JOIN "KubernetesCluster" c ON c."_id" = a."kubernetesClusterId"
+            WHERE a."_id" = $1 AND c."_id" = $2
+           RETURNING "_id""#,
+    )
+    .bind(agent)
+    .bind(cluster)
+    .fetch_one(&world.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiAccessRunnerId" = $2 WHERE "_id" = $1"#)
+        .bind(cluster)
+        .bind(runner)
+        .execute(&world.pool)
+        .await?;
+    sqlx::query(r#"DELETE FROM "KubernetesAiAgent" WHERE "_id" = $1"#)
+        .bind(agent)
+        .execute(&world.pool)
+        .await?;
+    Ok(runner)
+}
+
 pub(crate) async fn link_cluster_to_incident(
     pool: &PgPool,
     incident_id: Uuid,

@@ -3,14 +3,11 @@
 //! it printed.
 
 use super::*;
-use crate::commands_of_a_run::{cluster, play_agents, Does};
+use crate::cluster_behind_a_runner::{cluster_with_a_runner, sent_to};
+use crate::commands_of_a_run::{cluster, play_agents, prints, Does, PODS};
 
-/// The fixture of the chat with a cluster `prod` in its project, its agent playing `does`.
-async fn asked_about_a_cluster(
-    pool: PgPool,
-    does: &[(&str, Does)],
-    script: impl FnOnce(Uuid) -> Vec<Reply>,
-) -> Result<(Fixture, Uuid), Failure> {
+/// The fixture of the chat.
+async fn chat(pool: PgPool) -> Result<Fixture, Failure> {
     // Nothing here reads telemetry, so nothing asks this server for any.
     let telemetry: Arc<dyn ClickHouseQueryClient> = Arc::new(HttpClickHouseQueryClient::new(
         "http://127.0.0.1:9",
@@ -18,10 +15,27 @@ async fn asked_about_a_cluster(
         "",
         "none",
     )?);
-    let f = fixture_reading(pool, ScriptedProjectLlm::new(Vec::new()), telemetry).await?;
+    fixture_reading(pool, ScriptedProjectLlm::new(Vec::new()), telemetry).await
+}
+
+/// The chat with a cluster `prod` in its project, its agent playing `does`, and the run of a
+/// question on the cluster's page.
+async fn asked_about_a_cluster(
+    pool: PgPool,
+    does: &[(&str, Does)],
+    script: impl FnOnce(Uuid) -> Vec<Reply>,
+) -> Result<(Fixture, Uuid), Failure> {
+    let f = chat(pool).await?;
     let prod = cluster(&f.pool, f.project, "prod").await?;
     play_agents(&f.pool, does).await?;
-    f.llm.script.lock().extend(script(prod));
+    let run = ask_on_its_page(&f, prod, script(prod)).await?;
+    Ok((f, run))
+}
+
+/// The run of a question on the page of the cluster `prod`, which the model answers with
+/// `script`.
+async fn ask_on_its_page(f: &Fixture, prod: Uuid, script: Vec<Reply>) -> Result<Uuid, Failure> {
+    f.llm.script.lock().extend(script);
     let asked = f
         .ask(json!({
             "content": "Which pods of this cluster fail?",
@@ -35,7 +49,7 @@ async fn asked_about_a_cluster(
         }))
         .await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
-    Ok((f, asked.run))
+    Ok(asked.run)
 }
 
 fn kubectl(cluster: Uuid, command: &str) -> Reply {
@@ -129,5 +143,31 @@ async fn an_agent_that_does_not_answer_is_asked_once_in_a_conversation() -> Test
             format!("{on} an earlier command, so it was unreachable for the rest of this investigation."),
         ]
     );
+    Ok(())
+}
+
+/// A cluster whose Kubernetes agent was installed by an older chart has a Runner in it, and no
+/// Kubernetes AI agent (#18365).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cluster_with_only_a_runner_in_it_is_read_through_that_in_a_conversation() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = chat(pool).await?;
+    let (prod, runner) = cluster_with_a_runner(&f.pool, f.project).await?;
+    play_agents(&f.pool, &[("%", prints(PODS))]).await?;
+    let script = vec![
+        Reply::Call("list_command_targets", "{}"),
+        kubectl(prod, "kubectl get pods -n shop"),
+        Reply::Answer("checkout restarts [C2]."),
+    ];
+    ask_on_its_page(&f, prod, script).await?;
+
+    let targets = told_for(&f.llm, "call-list_command_targets");
+    assert!(
+        targets.contains(&prod.to_string()) && targets.contains("kubernetes-agent/prod"),
+        "{targets}"
+    );
+    let pods = told_for(&f.llm, "call-run_kubectl");
+    assert!(pods.contains(PODS), "{pods}");
+    assert_eq!(sent_to(&f.pool).await?, [(Some(runner), None)]);
     Ok(())
 }

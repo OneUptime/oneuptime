@@ -20,6 +20,7 @@ mod auto_remediation_engine_live;
 mod chat_ops_pg;
 mod closed_loop_pg;
 mod cloud_live_read_tool_pg;
+mod cluster_behind_a_runner;
 mod code_agent_memory_live;
 mod code_agent_telemetry_live;
 mod code_connect_routes;
