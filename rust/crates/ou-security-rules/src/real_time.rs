@@ -6,7 +6,7 @@
 //! A write that queues nothing costs nothing but the reading, and one whose queue cannot be
 //! reached is stored all the same: the events are never lost for their rules.
 
-use crate::reader::RuleReader;
+use crate::reader::{is_unread, RuleReader};
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_security::sigma::screen::{screen_row, uses_regular_expression, ScreenVerdict};
@@ -39,6 +39,10 @@ pub const MAX_ATTEMPTS: u32 = 5;
 const FIRST_DELAY: Duration = Duration::from_secs(5);
 /// A rule that counts waits for the rest of its window's events a little longer.
 const WINDOWED_FIRST_DELAY: Duration = Duration::from_secs(10);
+/// How often a job is tried whose events could not be judged, or what they matched not be written:
+/// for 40 minutes, each wait twice as long as the one before. A database that is started again, or
+/// whose standby takes over, is back by then.
+const TRIES: i32 = 10;
 /// How far behind the clock a scheduled run judges.
 const EVALUATION_DELAY_IN_SECONDS: i64 = 120;
 const MAX_LOOKBACK_IN_MINUTES: i64 = 24 * 60;
@@ -99,6 +103,9 @@ pub struct RealTimeJob {
     /// How many jobs before this one began it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub continued: u32,
+    /// Whether a job before this one may have judged them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judged_before: bool,
     /// For a rule just moved to real time: the rule...
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_id: Option<Uuid>,
@@ -151,7 +158,7 @@ async fn queue(
             "data": job,
         }),
     );
-    queued.max_attempts = 1;
+    queued.max_attempts = TRIES;
     queued.delay = delay;
     queued.idempotency_key = Some(key);
     PgJobQueue::new(pool.clone())
@@ -207,14 +214,9 @@ pub async fn enqueue_handover(
 ) -> Result<(), JobError> {
     let until_end = (window.end_time - Utc::now()).to_std().unwrap_or_default();
     let job = RealTimeJob {
-        project_id,
-        events: Vec::new(),
-        attempt: 1,
-        rules: Vec::new(),
-        arrival: None,
-        continued: 0,
         rule_id: Some(rule_id),
         window: Some(window),
+        ..events_job(project_id, Vec::new(), Vec::new(), None)
     };
     // The rest of a handover, queued while it runs, ends as it does.
     let key = format!(
@@ -257,7 +259,8 @@ struct ScreenedRule {
 type ProjectRules = HashMap<Uuid, (Instant, Arc<Vec<ScreenedRule>>)>;
 static RULES: LazyLock<Mutex<ProjectRules>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-async fn load_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<ScreenedRule>, sqlx::Error> {
+async fn load_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<ScreenedRule>, String> {
+    let unread = |error: sqlx::Error| format!("The real-time rules could not be read: {error}");
     let rows = sqlx::query(
         r#"SELECT "_id", "sigmaRuleYaml", "matchCountThreshold"::bigint AS "threshold", "distinctCountField"
            FROM "DetectionRule"
@@ -267,23 +270,22 @@ async fn load_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<ScreenedRule>
     .bind(project_id)
     .bind(MAX_REAL_TIME_RULES)
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(unread)?;
     let reader = RuleReader::new(pool, project_id);
     let mut rules = Vec::new();
     for row in rows {
-        let id: Uuid = row.try_get("_id")?;
-        let yaml: Option<String> = row.try_get("sigmaRuleYaml")?;
+        let id: Uuid = row.try_get("_id").map_err(unread)?;
+        let yaml: Option<String> = row.try_get("sigmaRuleYaml").map_err(unread)?;
+        let threshold: Option<i64> = row.try_get("threshold").map_err(unread)?;
+        let distinct: Option<String> = row.try_get("distinctCountField").map_err(unread)?;
         match reader.parse(Some(id), yaml.as_deref().unwrap_or("")).await {
             Ok(definition) => rules.push(ScreenedRule {
                 id,
-                counts_in_windows: counts_in_windows(
-                    &definition,
-                    row.try_get("threshold")?,
-                    row.try_get::<Option<String>, _>("distinctCountField")?
-                        .as_deref(),
-                ),
+                counts_in_windows: counts_in_windows(&definition, threshold, distinct.as_deref()),
                 rules: definition.rules().into_iter().cloned().collect(),
             }),
+            Err(error) if is_unread(&error) => return Err(error),
             Err(error) => {
                 tracing::error!(rule_id = %id, error = %error, "RealTimeDetections: a rule could not be read");
             }
@@ -292,7 +294,7 @@ async fn load_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<ScreenedRule>
     Ok(rules)
 }
 
-async fn rules_of(pool: &PgPool, project_id: Uuid) -> Result<Arc<Vec<ScreenedRule>>, sqlx::Error> {
+async fn rules_of(pool: &PgPool, project_id: Uuid) -> Result<Arc<Vec<ScreenedRule>>, String> {
     if let Some((read_at, rules)) = RULES.lock().get(&project_id) {
         if read_at.elapsed() < RULES_CACHE_TTL {
             return Ok(Arc::clone(rules));
@@ -339,6 +341,26 @@ fn arrival_of(rows: &[&Value]) -> Option<TimeRange> {
         start_time: second(stored.iter().min()?.timestamp())?,
         end_time: second(last.timestamp() + i64::from(last.timestamp_subsec_nanos() > 0))?,
     })
+}
+
+/// A job for the events of a write, not looked for yet.
+fn events_job(
+    project_id: Uuid,
+    events: Vec<Candidate>,
+    rules: Vec<JobRule>,
+    arrival: Option<TimeRange>,
+) -> RealTimeJob {
+    RealTimeJob {
+        project_id,
+        events,
+        attempt: 1,
+        rules,
+        arrival,
+        continued: 0,
+        judged_before: false,
+        rule_id: None,
+        window: None,
+    }
 }
 
 /// The jobs a write's rows make for `rules`.
@@ -394,19 +416,11 @@ fn jobs_of(project_id: Uuid, rows: &[Value], rules: &[ScreenedRule]) -> Vec<Real
                 })
                 .collect();
             let stored: Vec<&Value> = chunk.iter().filter_map(|index| rows.get(*index)).collect();
-            RealTimeJob {
-                project_id,
-                events: chunk
-                    .iter()
-                    .filter_map(|index| candidates.get(index).cloned())
-                    .collect(),
-                attempt: 1,
-                rules,
-                arrival: arrival_of(&stored),
-                continued: 0,
-                rule_id: None,
-                window: None,
-            }
+            let events = chunk
+                .iter()
+                .filter_map(|index| candidates.get(index).cloned())
+                .collect();
+            events_job(project_id, events, rules, arrival_of(&stored))
         })
         .collect()
 }

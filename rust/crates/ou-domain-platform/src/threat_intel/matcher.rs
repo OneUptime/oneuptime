@@ -6,18 +6,24 @@
 //! an incident when the feed opens them, a case through the case ingest - which screens it as
 //! every source's detection is screened - and risk for the addresses it names.
 //!
-//! Each window is checked once, at its close, against the indicators known then: intel that lands
+//! Each window is checked at its close, against the indicators known then: intel that lands
 //! later is not joined against events already checked. A feed's window starts where its last check
-//! ended, at most a day back; a feed never checked looks a quarter hour back. The values the most
-//! events matched open records; past [`MAX_GROUPS_PER_EVALUATION`] they are recorded and one case
-//! about the feed holds them, never dropped without a word.
+//! ended, at most a day back; a feed never checked looks a quarter hour back, and no check looks
+//! at more than that at once. The values the most events matched open records; past
+//! [`MAX_GROUPS_PER_EVALUATION`] they are recorded and one case about the feed holds them, never
+//! dropped without a word.
+//!
+//! A check that failed, that could not write all it matched, or that was cut short, is done again
+//! with the same window before any other of the feed ([`crate::security_kept_matches`]). What a
+//! check writes is known by the window's end, so nothing opens twice.
 
 use super::indicator_matches::{
     find_indicator_matches, IndicatorMatchGroup, DETECTION_FINDING_CLASS_UID,
 };
 use super::indicator_range::is_indicator_range;
+use crate::detection_reads::read_written_findings;
 use crate::security_case_ingest::{
-    record_detections, SecurityDetectionSignal, SOURCE_THREAT_INTEL,
+    record_detections_of_run, SecurityDetectionSignal, LONGEST_WAIT_FOR_CASES, SOURCE_THREAT_INTEL,
 };
 use crate::security_data_arrivals::{Pipeline, SECURITY_EVENTS};
 use crate::security_data_hooks::common::{date_text, now as js_now, table};
@@ -26,10 +32,14 @@ use crate::security_entity_links::EventConnectionWindow;
 use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use crate::security_entity_risk::score::{risk_points_for_severity, Observation};
 use crate::security_event_alerting::{
-    open_deduped_records_with_links, resolve_severity_id, AlertableMatch, SecurityRecordKind,
+    open_deduped_records, resolve_severity_id, AlertableMatch, RecordsToOpen, SecurityRecordKind,
 };
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, telemetry_service_from_name,
+};
+use crate::security_kept_matches::{
+    forget, keep, kept_runs, note_given_up, still_said, Failure, Judge, JudgedEvents, KeptRun,
+    Unwritten, Written,
 };
 use crate::security_project_turns::Turn;
 use crate::security_signals::entities::{
@@ -44,7 +54,7 @@ use crate::security_signals::{
     detection_fingerprints_of_source, DetectionFingerprintKind, DetectionFingerprints,
 };
 use chrono::{DateTime, Duration, Utc};
-use ou_db_ch::{QuerySettings, Statement};
+use ou_db_ch::{ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::InteractionProps;
 use ou_markdown::FeedMarkdown;
 use ou_security::log_parsers::js::{js_lower, js_trim};
@@ -52,7 +62,8 @@ use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::redaction::short_error_text;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration as StdDuration;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -61,7 +72,8 @@ use uuid::Uuid;
 pub const MATCH_THREAT_INTEL_INDICATORS_JOB: &str = "ThreatIntel:MatchThreatIntelIndicators";
 /// How far back a check reads, at most (`THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES`).
 pub const MATCH_MAX_LOOKBACK_IN_MINUTES: i64 = 24 * 60;
-/// How far back a feed's first check reads (`THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES`).
+/// How far back a feed's first check reads (`THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES`), and
+/// how much any check does.
 pub const FIRST_MATCH_WINDOW_IN_MINUTES: i64 = 15;
 /// The indicator values one check opens records for (`THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION`).
 pub const MAX_GROUPS_PER_EVALUATION: usize = 100;
@@ -75,12 +87,13 @@ pub const THREAT_INTEL_PRODUCT_NAME: &str = "OneUptime Threat Intel";
 /// The projects with an enabled feed. A check reads the events since the last one.
 const PIPELINE: Pipeline = Pipeline {
     name: "ThreatIntelMatcher",
-    turned_on: r#"SELECT "projectId", '',
-            to_char("lastEvaluatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-            "lastEvaluatedAt"
-        FROM "ThreatIntelFeed"
-        WHERE "isEnabled" = true AND "deletedAt" IS NULL
-        ORDER BY "lastEvaluatedAt" ASC NULLS FIRST, "_id" ASC"#,
+    turned_on: r#"SELECT feed."projectId", '',
+            to_char(feed."lastEvaluatedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            GREATEST(feed."lastEvaluatedAt", kept."last_tried_at") AS "lastTurnAt"
+        FROM "ThreatIntelFeed" feed
+        LEFT JOIN "ou_matches_to_write_again" kept ON kept."source_id" = feed."_id"
+        WHERE feed."isEnabled" = true AND feed."deletedAt" IS NULL
+        ORDER BY "lastTurnAt" ASC NULLS FIRST, feed."_id" ASC"#,
     table_of: |_| Some(SECURITY_EVENTS),
 };
 
@@ -212,6 +225,23 @@ pub fn describe_feed_overflow(
         "This check matched {matched_text} indicator values. Alerts, incidents and cases opened for the {} with the most matches; {recorded}. Check the feed for indicators that match everyday values, or raise its Minimum Confidence.",
         format_count(opened)
     )
+}
+
+/// One check of a feed.
+#[derive(Debug, Clone, Copy)]
+struct Check<'a> {
+    feed: &'a MatchFeed,
+    /// The arrivals it reads: from when, and until when.
+    window: (DateTime<Utc>, DateTime<Utc>),
+    /// For a window that is checked again: when it first was.
+    first_tried_at: Option<DateTime<Utc>>,
+}
+
+impl Check<'_> {
+    /// What the case detections and the risk of its matches are known by.
+    fn firing_key(&self) -> String {
+        format!("check:{}", self.window.1.timestamp_millis())
+    }
 }
 
 /// `getDateAsFormattedString`, as the case lines write a window's ends.
@@ -495,20 +525,24 @@ impl ThreatIntelMatches {
         project_id: Uuid,
         until: Instant,
     ) -> Result<(u64, MatchResult, bool), String> {
+        // The longest unchecked first; a feed never checked before any.
         let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "name", "shouldCreateAlert", "shouldCreateIncident",
-                      "shouldWriteDetectionFinding", "shouldCreateCase", "alertSeverityId",
-                      "incidentSeverityId", "lastEvaluatedAt"
-               FROM "ThreatIntelFeed"
-               WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
-               ORDER BY "_id" ASC"#,
+            r#"SELECT feed."_id", feed."projectId", feed."name", feed."shouldCreateAlert",
+                      feed."shouldCreateIncident", feed."shouldWriteDetectionFinding",
+                      feed."shouldCreateCase", feed."alertSeverityId", feed."incidentSeverityId",
+                      feed."lastEvaluatedAt"
+               FROM "ThreatIntelFeed" feed
+               LEFT JOIN "ou_matches_to_write_again" kept ON kept."source_id" = feed."_id"
+               WHERE feed."projectId" = $1 AND feed."isEnabled" = true AND feed."deletedAt" IS NULL
+               ORDER BY GREATEST(feed."lastEvaluatedAt", kept."last_tried_at") ASC NULLS FIRST,
+                        feed."_id" ASC"#,
         )
         .bind(project_id)
         .fetch_all(&self.deps.pool)
         .await
         .map_err(|error| format!("The feeds of project {project_id} could not be read: {error}"))?;
         use sqlx::Row;
-        let mut feeds: Vec<MatchFeed> = rows
+        let feeds: Vec<MatchFeed> = rows
             .iter()
             .filter_map(|row| {
                 Some(MatchFeed {
@@ -532,8 +566,6 @@ impl ThreatIntelMatches {
                 })
             })
             .collect();
-        // The longest unchecked first; a feed never checked before any.
-        feeds.sort_by_key(|feed| feed.last_evaluated_at.map_or(0, |at| at.timestamp_millis()));
         let mut checked = 0;
         let mut total = MatchResult::default();
         for feed in &feeds {
@@ -549,18 +581,16 @@ impl ThreatIntelMatches {
     }
 
     /// `evaluateFeedRecordingFailure`: a check, a failure recorded on the feed rather than thrown.
+    /// The feed stays where it was, and the next check reads the same events.
     pub async fn evaluate_feed_recording_failure(&self, feed: &MatchFeed) -> Option<MatchResult> {
         match self.evaluate_feed(feed).await {
             Ok(result) => Some(result),
             Err(error) => {
                 tracing::error!(feed_id = %feed.id, error = %error, "ThreatIntelMatcher: error evaluating feed");
-                let data = Map::from_iter([
-                    ("lastEvaluatedAt".to_string(), json!(date_text(js_now()))),
-                    (
-                        "lastMatchError".to_string(),
-                        json!(short_error_text(&error)),
-                    ),
-                ]);
+                let data = Map::from_iter([(
+                    "lastMatchError".to_string(),
+                    json!(short_error_text(&error)),
+                )]);
                 let written = match table("ThreatIntelFeed") {
                     Ok(feeds) => self
                         .deps
@@ -581,31 +611,143 @@ impl ThreatIntelMatches {
 }
 
 impl ThreatIntelMatches {
-    /// `evaluateFeed`: one check of one feed (see the module).
+    /// `evaluateFeed`: checks one feed (see the module): the window its last check could not get
+    /// through first, then what arrived since.
     ///
     /// # Errors
     ///
-    /// When the events or the indicators cannot be read.
+    /// When the events or the indicators cannot be read, or what they matched not be written:
+    /// what the feed says until the same events are checked again.
     pub async fn evaluate_feed(&self, feed: &MatchFeed) -> Result<MatchResult, String> {
+        let now = js_now();
+        let kept = kept_runs(&self.deps.pool, &[feed.id])
+            .await?
+            .remove(&feed.id)
+            .filter(|kept| {
+                feed.last_evaluated_at
+                    .is_none_or(|at| kept.judged_from >= at)
+            });
+        let mut from = feed
+            .last_evaluated_at
+            .unwrap_or_else(|| now - Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES))
+            .max(now - Duration::minutes(MATCH_MAX_LOOKBACK_IN_MINUTES));
+        let mut total = MatchResult::default();
+        if let Some(kept) = kept {
+            let again = Check {
+                feed,
+                window: (kept.judged_from, kept.judged_until),
+                first_tried_at: Some(kept.first_tried_at),
+            };
+            total.add(&self.check(&again).await?);
+            from = kept.judged_until;
+        }
+        while from < now {
+            let until = now.min(from + Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES));
+            let check = Check {
+                feed,
+                window: (from, until),
+                first_tried_at: None,
+            };
+            total.add(&self.check(&check).await?);
+            from = until;
+        }
+        Ok(total)
+    }
+
+    /// One check, recorded on the feed.
+    async fn check(&self, check: &Check<'_>) -> Result<MatchResult, String> {
         let ch = self
             .deps
             .clickhouse
             .as_ref()
             .ok_or("ClickHouse is not configured on this server.")?;
-        let end = js_now();
-        let earliest = end - Duration::minutes(MATCH_MAX_LOOKBACK_IN_MINUTES);
-        let start = feed
-            .last_evaluated_at
-            .unwrap_or_else(|| end - Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES))
-            .max(earliest);
-        let window = (start, end);
-        let matches = find_indicator_matches(
+        let &Check { feed, window, .. } = check;
+        let pool = &self.deps.pool;
+        let began_at = js_now();
+        let found = find_indicator_matches(
             ch,
             (feed.project_id, feed.id),
             window,
             MAX_FINDINGS_PER_EVALUATION + 1,
         )
-        .await?;
+        .await;
+        let mut noted: Option<KeptRun> = None;
+        if !matches!(&found, Ok(groups) if groups.is_empty()) {
+            // Before anything is written, so a check that is cut short is known, and done again.
+            let events = JudgedEvents {
+                source_id: feed.id,
+                project_id: feed.project_id,
+                from: window.0,
+                until: window.1,
+                began_at,
+            };
+            let kept = keep(pool, &events).await;
+            noted = Some(kept.map_err(|error| format!("The check could not be noted: {error}"))?);
+        }
+        let mut given_up: Option<String> = None;
+        let mut unwritten = Unwritten::default();
+        let (result, overflow_notice) = match (found, &noted) {
+            (Ok(groups), _) => self.record_matches(ch, check, groups, &mut unwritten).await,
+            (Err(failure), Some(noted)) if noted.is_given_up(failure.is_refusal()) => {
+                let why = failure.to_string();
+                given_up = Some(Judge::Feed.gave_up("its events", noted.tries, &why));
+                (MatchResult::default(), None)
+            }
+            (Err(failure), _) => return Err(failure.into()),
+        };
+        if let Some(noted) = noted.filter(|_| !unwritten.is_empty()) {
+            if !noted.is_given_up(unwritten.is_refused()) {
+                return Err(unwritten.as_failure());
+            }
+            given_up = Some(unwritten.as_given_up(Judge::Feed, noted.tries));
+        }
+        if let Some(given_up) = &given_up {
+            note_given_up(pool, feed.id, feed.project_id, given_up).await;
+        }
+        let notices: Vec<String> = [given_up, overflow_notice].into_iter().flatten().collect();
+        let said = if notices.is_empty() {
+            still_said(pool, feed.id, js_now()).await
+        } else {
+            let notice = notices.join(" ");
+            tracing::warn!(feed_id = %feed.id, "ThreatIntelMatcher: {notice}");
+            Some(notice)
+        };
+        let until = date_text(window.1);
+        let mut data = Map::from_iter([
+            ("lastEvaluatedAt".to_string(), json!(&until)),
+            ("lastMatchError".to_string(), json!(said)),
+        ]);
+        if result.matched_indicators > 0 {
+            data.insert("lastMatchAt".to_string(), json!(until));
+        }
+        self.deps
+            .service
+            .update_one_by_id(
+                table("ThreatIntelFeed").map_err(|error| error.to_string())?,
+                feed.id,
+                data,
+                None,
+                &InteractionProps::root(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if noted.is_some() {
+            forget(pool, feed.id).await;
+        }
+        Ok(result)
+    }
+
+    /// Records what a check matched as its feed asks, each part of it whatever became of the
+    /// others, and what it could not write in `unwritten`. What the check did, and what it says
+    /// of more matches than it opens records for.
+    async fn record_matches(
+        &self,
+        ch: &ClickHouseClient,
+        check: &Check<'_>,
+        matches: Vec<IndicatorMatchGroup>,
+        unwritten: &mut Unwritten,
+    ) -> (MatchResult, Option<String>) {
+        let &Check { feed, window, .. } = check;
         let split = split_groups(matches);
         let writes_findings = feed.should_write_detection_finding != Some(false);
         let overflow_notice = (!split.overflow.is_empty() || split.more_than_read).then(|| {
@@ -622,100 +764,103 @@ impl ThreatIntelMatches {
             total_matches: split.recorded.iter().map(|group| group.match_count).sum(),
             ..MatchResult::default()
         };
-        if !split.recorded.is_empty() {
-            let secret = self.deps.service.encryption_secret().to_string();
-            if feed.should_create_alert != Some(false) {
-                result.alerts_created = self
-                    .open_records(
-                        SecurityRecordKind::Alert,
-                        feed,
-                        &split.opened,
-                        window,
-                        &secret,
-                    )
-                    .await;
+        if split.recorded.is_empty() {
+            return (result, None);
+        }
+        let secret = self.deps.service.encryption_secret().to_string();
+        if feed.should_create_alert != Some(false) {
+            let kind = SecurityRecordKind::Alert;
+            result.alerts_created = self
+                .open_records(kind, check, &split.opened, &secret, unwritten)
+                .await;
+        }
+        // === true, as a detection rule's incident gate is.
+        if feed.should_create_incident == Some(true) {
+            let kind = SecurityRecordKind::Incident;
+            result.incidents_created = self
+                .open_records(kind, check, &split.opened, &secret, unwritten)
+                .await;
+        }
+        let mut finding_uids: BTreeMap<String, String> = BTreeMap::new();
+        if writes_findings {
+            for group in &split.recorded {
+                let fingerprint =
+                    fingerprints_of(&secret, feed, &group.indicator_value).fingerprint;
+                let until = window.1.timestamp_millis();
+                finding_uids.insert(
+                    group.indicator_value.clone(),
+                    format!("threat-intel:{}:{fingerprint}:{until}", feed.id),
+                );
             }
-            // === true, as a detection rule's incident gate is.
-            if feed.should_create_incident == Some(true) {
-                result.incidents_created = self
-                    .open_records(
-                        SecurityRecordKind::Incident,
-                        feed,
-                        &split.opened,
-                        window,
-                        &secret,
-                    )
-                    .await;
-            }
-            let mut finding_uids: BTreeMap<String, String> = BTreeMap::new();
-            if writes_findings {
-                finding_uids = self.write_findings(feed, &split.recorded, &secret).await?;
-                result.findings_written = finding_uids.len() as u64;
-            }
-            if feed.should_create_case != Some(false) {
-                let matched_events = self
-                    .read_matched_events(feed.project_id, &split.opened, window)
-                    .await;
-                let mut signals: Vec<SecurityDetectionSignal> = split
-                    .opened
-                    .iter()
-                    .map(|group| {
-                        let fingerprints = fingerprints_of(&secret, feed, &group.indicator_value);
-                        SecurityDetectionSignal {
-                            project_id: feed.project_id,
-                            source: SOURCE_THREAT_INTEL.to_string(),
-                            fingerprint: fingerprints.fingerprint,
-                            former_fingerprints: fingerprints.former_fingerprints,
-                            title: format!("{} — {}", feed.display_name(), group.indicator_value),
-                            description: Some(match_markdown(feed, group, window)),
-                            severity: severity_for_confidence(group.confidence).to_string(),
-                            event_count: group.match_count,
-                            group_value: Some(group.indicator_value.clone()),
-                            entities: match_group_entities(group),
-                            rule_name: (!feed.name.is_empty()).then(|| feed.name.clone()),
-                            threat_intel_feed_id: Some(feed.id),
-                            sample_message: (!group.sample_message.is_empty())
-                                .then(|| group.sample_message.clone()),
-                            event_uid: finding_uids.get(&group.indicator_value).cloned(),
-                            matched_events: matched_events.get(&group.indicator_value).cloned(),
-                            seen_at: end,
-                            ..SecurityDetectionSignal::default()
-                        }
-                    })
-                    .collect();
-                if let Some(notice) = &overflow_notice {
-                    signals.push(overflow_signal(feed, &split.overflow, notice, window));
+            let findings = self.write_findings(ch, check, &split.recorded, &finding_uids);
+            match findings.await {
+                Ok(written) => result.findings_written = written,
+                Err(failure) => {
+                    tracing::error!(feed_id = %feed.id, error = %failure, "ThreatIntelMatcher: the feed's findings could not be written");
+                    unwritten.add(Written::Finding, split.recorded.len(), failure);
                 }
-                let ingested = record_detections(&self.deps, signals).await;
-                result.cases_opened = ingested.cases_opened;
             }
-            self.record_risk(feed, &split.opened, end).await;
         }
-        if let Some(notice) = &overflow_notice {
-            tracing::warn!(feed_id = %feed.id, "ThreatIntelMatcher: {notice}");
-        }
-        let mut data = Map::from_iter([
-            ("lastEvaluatedAt".to_string(), json!(date_text(end))),
-            (
-                "lastMatchError".to_string(),
-                overflow_notice.map_or(Value::Null, Value::String),
-            ),
-        ]);
-        if !split.recorded.is_empty() {
-            data.insert("lastMatchAt".to_string(), json!(date_text(end)));
-        }
-        self.deps
-            .service
-            .update_one_by_id(
-                table("ThreatIntelFeed").map_err(|error| error.to_string())?,
-                feed.id,
-                data,
+        if feed.should_create_case != Some(false) {
+            let matched_events = self
+                .read_matched_events(feed.project_id, &split.opened, window)
+                .await;
+            let of_check = SecurityDetectionSignal {
+                project_id: feed.project_id,
+                source: SOURCE_THREAT_INTEL.to_string(),
+                rule_name: (!feed.name.is_empty()).then(|| feed.name.clone()),
+                threat_intel_feed_id: Some(feed.id),
+                seen_at: window.1,
+                firing_key: Some(check.firing_key()),
+                is_brought_again: check.first_tried_at.is_some(),
+                ..SecurityDetectionSignal::default()
+            };
+            let mut signals: Vec<SecurityDetectionSignal> = split
+                .opened
+                .iter()
+                .map(|group| {
+                    let fingerprints = fingerprints_of(&secret, feed, &group.indicator_value);
+                    SecurityDetectionSignal {
+                        fingerprint: fingerprints.fingerprint,
+                        former_fingerprints: fingerprints.former_fingerprints,
+                        title: format!("{} — {}", feed.display_name(), group.indicator_value),
+                        description: Some(match_markdown(feed, group, window)),
+                        severity: severity_for_confidence(group.confidence).to_string(),
+                        event_count: group.match_count,
+                        group_value: Some(group.indicator_value.clone()),
+                        entities: match_group_entities(group),
+                        sample_message: (!group.sample_message.is_empty())
+                            .then(|| group.sample_message.clone()),
+                        event_uid: finding_uids.get(&group.indicator_value).cloned(),
+                        matched_events: matched_events.get(&group.indicator_value).cloned(),
+                        ..of_check.clone()
+                    }
+                })
+                .collect();
+            if let Some(notice) = &overflow_notice {
+                signals.push(SecurityDetectionSignal {
+                    firing_key: of_check.firing_key.clone(),
+                    is_brought_again: of_check.is_brought_again,
+                    ..overflow_signal(feed, &split.overflow, notice, window)
+                });
+            }
+            let ingested = record_detections_of_run(
+                &self.deps,
                 None,
-                &InteractionProps::root(),
+                feed.project_id,
+                &signals,
+                LONGEST_WAIT_FOR_CASES,
             )
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(result)
+            .await;
+            result.cases_opened = ingested.result.cases_opened;
+            let failures = ingested
+                .not_recorded
+                .into_iter()
+                .map(|(_, failure)| failure);
+            unwritten.add_each(Written::Case, failures);
+        }
+        self.record_risk(check, &split.opened, unwritten).await;
+        (result, overflow_notice)
     }
 }
 
@@ -776,15 +921,16 @@ fn overflow_signal(
 
 impl ThreatIntelMatches {
     /// `openAlertsForMatches` / `openIncidentsForMatches`: matches partitioned by the severity their
-    /// confidence earns, each partition at its own project severity.
+    /// confidence earns, each partition at its own project severity. How many were opened.
     async fn open_records(
         &self,
         kind: SecurityRecordKind,
-        feed: &MatchFeed,
+        check: &Check<'_>,
         groups: &[IndicatorMatchGroup],
-        window: (DateTime<Utc>, DateTime<Utc>),
         secret: &str,
+        unwritten: &mut Unwritten,
     ) -> u64 {
+        let &Check { feed, window, .. } = check;
         let mut partitions: Vec<(&'static str, Vec<&IndicatorMatchGroup>)> = Vec::new();
         for group in groups {
             let severity = severity_for_confidence(group.confidence);
@@ -817,7 +963,8 @@ impl ThreatIntelMatches {
                 }
                 Err(error) => {
                     tracing::error!(feed_id = %feed.id, error = %error, "ThreatIntelMatcher: the project's severities could not be read");
-                    return created;
+                    unwritten.add(kind.into(), members.len(), error.into());
+                    continue;
                 }
             };
             let matches: Vec<AlertableMatch> = members
@@ -840,35 +987,43 @@ impl ThreatIntelMatches {
                     }
                 })
                 .collect();
-            created += open_deduped_records_with_links(
-                &self.deps.service,
-                &self.deps.pool,
-                self.deps.clickhouse.as_ref(),
+            let to_open = RecordsToOpen {
                 kind,
-                feed.project_id,
+                project_id: feed.project_id,
                 severity_id,
-                &matches,
-                Some(EventConnectionWindow {
+                matches: &matches,
+                event_window: Some(EventConnectionWindow {
                     start: window.0,
                     end: window.1,
                 }),
-                &label,
+                first_judged_at: check.first_tried_at,
+                log_label: &label,
+            };
+            let records = open_deduped_records(
+                &self.deps.service,
+                &self.deps.pool,
+                self.deps.clickhouse.as_ref(),
+                &to_open,
             )
             .await;
+            created += records.opened();
+            unwritten.add_each(kind.into(), records.unwritten);
         }
         created
     }
 
     /// `riskFindingsForIndicatorMatches` and the recorder: each indicator the check opens adds to
     /// the risk of the address it names - a range's, the addresses inside it the events named. A
-    /// domain or a file hash is threat intel's to judge, not somebody to look into.
+    /// domain or a file hash is threat intel's to judge, not somebody to look into. An address
+    /// that several of them name counts once a check, with the worst.
     async fn record_risk(
         &self,
-        feed: &MatchFeed,
+        check: &Check<'_>,
         opened: &[IndicatorMatchGroup],
-        seen_at: DateTime<Utc>,
+        unwritten: &mut Unwritten,
     ) {
-        let findings: Vec<RiskFinding> = opened
+        let feed = check.feed;
+        let mut findings: Vec<RiskFinding> = opened
             .iter()
             .filter_map(|group| {
                 let observables: Vec<String> =
@@ -892,15 +1047,26 @@ impl ThreatIntelMatches {
                         source_name: feed.display_name().to_string(),
                         severity: severity.to_string(),
                         points,
-                        seen_at,
+                        seen_at: check.window.1,
                         threat_intel_feed_id: Some(feed.id.to_string()),
+                        firing_key: Some(check.firing_key()),
                         ..Observation::default()
                     },
                 })
             })
             .collect();
+        findings.sort_by_key(|finding| Reverse(finding.observation.points));
+        let mut counted: HashSet<(String, String)> = HashSet::new();
+        for finding in &mut findings {
+            let entities = &mut finding.entities;
+            entities.retain(|entity| counted.insert(entity.clone()));
+        }
+        findings.retain(|finding| !finding.entities.is_empty());
         if !findings.is_empty() {
-            EntityRisk::new(self.deps.clone()).record(findings).await;
+            let recorded = EntityRisk::new(self.deps.clone())
+                .record_of_run(feed.project_id, findings, LONGEST_WAIT_FOR_CASES)
+                .await;
+            unwritten.append(recorded);
         }
     }
 
@@ -982,19 +1148,23 @@ impl ThreatIntelMatches {
 
 impl ThreatIntelMatches {
     /// `writeThreatIntelFindings`: a Detection Finding for each indicator value the check records,
-    /// under the threat intel service, its provenance the indicator's STIX identity. The finding's
-    /// event id, by value.
+    /// under the threat intel service, its provenance the indicator's STIX identity. A window that
+    /// is checked again gets those it has none of yet. How many it wrote.
     async fn write_findings(
         &self,
-        feed: &MatchFeed,
+        ch: &ClickHouseClient,
+        check: &Check<'_>,
         groups: &[IndicatorMatchGroup],
-        secret: &str,
-    ) -> Result<BTreeMap<String, String>, String> {
-        let ch = self
-            .deps
-            .clickhouse
-            .as_ref()
-            .ok_or("ClickHouse is not configured on this server.")?;
+        uids: &BTreeMap<String, String>,
+    ) -> Result<u64, Failure> {
+        let feed = check.feed;
+        let written: BTreeSet<String> = match check.first_tried_at {
+            Some(since) => {
+                let uids: Vec<String> = uids.values().cloned().collect();
+                read_written_findings(ch, feed.project_id, &uids, since).await?
+            }
+            None => BTreeSet::new(),
+        };
         let service = telemetry_service_from_name(
             &self.deps.pool,
             feed.project_id,
@@ -1003,16 +1173,13 @@ impl ThreatIntelMatches {
         .await?;
         let (category_uid, category_name) =
             ou_security::log_parsers::ocsf::ocsf_category_for_class_uid(2004);
-        let mut uids: BTreeMap<String, String> = BTreeMap::new();
         let mut rows: Vec<Value> = Vec::new();
         for group in groups {
+            let uid = uids.get(&group.indicator_value);
+            let Some(event_uid) = uid.filter(|uid| !written.contains(*uid)).cloned() else {
+                continue;
+            };
             let now = js_now();
-            let nanos = Utc::now()
-                .timestamp_nanos_opt()
-                .unwrap_or_else(|| now.timestamp_millis() * 1_000_000);
-            let fingerprint = fingerprints_of(secret, feed, &group.indicator_value).fingerprint;
-            let event_uid = format!("threat-intel:{}:{fingerprint}:{nanos}", feed.id);
-            uids.insert(group.indicator_value.clone(), event_uid.clone());
             let severity = severity_for_confidence(group.confidence);
             let from = range_addresses_text(group)
                 .map(|addresses| format!(" from {addresses}"))
@@ -1089,7 +1256,9 @@ impl ThreatIntelMatches {
                 now,
             ));
         }
-        insert_security_event_rows(ch, &rows).await?;
-        Ok(uids)
+        if !rows.is_empty() {
+            insert_security_event_rows(ch, &rows).await?;
+        }
+        Ok(rows.len() as u64)
     }
 }

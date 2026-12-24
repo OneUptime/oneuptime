@@ -21,7 +21,9 @@
 //! A run records where it got to only once it has done what its matches ask: a run that fails,
 //! or a worker that stops part way, leaves the rule where it was (`evaluatingUntil` marks the
 //! stretch being judged), and the next run judges the same stretch again, each firing done once
-//! (#10489). A rule whose run failed backs off: it is tried again at its next interval, or within
+//! (#10489). So does a run that could not write a case, an alert or anything else of what it
+//! matched ([`crate::security_kept_matches`]).
+//! A rule whose run failed backs off: it is tried again at its next interval, or within
 //! the hour when that is longer, and the run that works judges everything since its last good
 //! one, a day at a time (#10490).
 //!
@@ -42,6 +44,10 @@ use crate::detection_rule_exceptions::{
     and_restrictions, exceptions_filter, load_exceptions_for_project, DetectionRuleException,
 };
 use crate::security_arrivals::iso;
+use crate::security_case_ingest::LONGEST_WAIT_FOR_CASES;
+use crate::security_kept_matches::{
+    forget, kept_runs, still_said, Failure, Judge, JudgedEvents, KeptRun, Unwritten,
+};
 use crate::security_project_turns::{give_turns, Turn};
 use crate::sigma_clickhouse::{compile, field_expression};
 use crate::sigma_correlations::Correlation;
@@ -51,7 +57,7 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ClickHouseClient, Statement};
 use ou_security::sigma::rule_set::describe_timespan;
 use ou_security::sigma::{DetectionRuleDefinition, DetectionRuleHeader, SigmaCorrelationType};
-use ou_security_rules::reader::RuleReader;
+use ou_security_rules::reader::{is_unread, RuleReader};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -263,23 +269,46 @@ pub fn pick_arrival_windows(
     )
 }
 
-/// Which firing a judgement is (#10489): where its stretch starts, its window, and whether it may
-/// have been recorded already (`DetectionRuleFiring`).
-#[derive(Debug, Clone, Copy)]
+/// Which firing a judgement is (#10489), and since when something of it may be there already
+/// (`DetectionRuleFiring`).
+#[derive(Debug, Clone)]
 pub(super) struct Firing {
-    pub(super) stretch_start: DateTime<Utc>,
-    pub(super) window_start: Option<DateTime<Utc>>,
-    pub(super) may_repeat: bool,
+    /// What the names of its groups' firings begin with ([`firing_name`]).
+    pub(super) name: String,
+    /// None of its findings was written before this.
+    pub(super) events_after: DateTime<Utc>,
+    /// For events that are judged again: when they first were.
+    pub(super) first_judged_at: Option<DateTime<Utc>>,
 }
 
-pub(super) fn firing_key_prefix(firing: &Firing) -> String {
-    format!(
-        "run:{}:{}:",
-        firing.stretch_start.timestamp_millis(),
-        firing
-            .window_start
-            .map_or("each".to_string(), |w| w.timestamp_millis().to_string())
-    )
+impl Firing {
+    /// That of the arrivals of a stretch, or of a window of the rule's interval they are in.
+    fn of_stretch(
+        range: &ArrivalRange,
+        window_start: Option<DateTime<Utc>>,
+        first_judged_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            name: firing_name(range.arrived_after.timestamp_millis(), window_start),
+            events_after: range.arrived_after,
+            first_judged_at,
+        }
+    }
+}
+
+/// What a firing's name begins with, its group's fingerprint following: a number only its stretch
+/// has, or its events in real time, and its window (`security_signals::get_firing_key_places`).
+pub(super) fn firing_name(
+    number: impl std::fmt::Display,
+    window_start: Option<DateTime<Utc>>,
+) -> String {
+    let window = window_start.map_or("each".to_string(), |at| at.timestamp_millis().to_string());
+    format!("run:{number}:{window}:")
+}
+
+/// The earliest a run gets to the arrivals of `range`.
+pub(super) fn earliest_judgement(range: &ArrivalRange) -> DateTime<Utc> {
+    range.arrived_until + Duration::seconds(DETECTION_EVALUATION_DELAY_IN_SECONDS)
 }
 
 /// A due rule, as a run reads it.
@@ -520,7 +549,7 @@ pub(super) struct RuleRead {
     pub(super) restrict_to: Option<Statement>,
     pub(super) count_arrival: Option<DetectionArrival>,
     pub(super) read_first_seen: bool,
-    /// Which firing it is, for a scheduled run's; a real-time one has no other to tell it from.
+    /// Which firing it is; the setup test's is none.
     pub(super) firing: Option<Firing>,
     /// True during `SecuritySetup.runTest`: skips alerts, incidents, findings, entity risk,
     /// overflow cases, and schedule stamps; marks case signals as `is_setup_test`.
@@ -539,6 +568,10 @@ pub(super) struct Judgement {
     pub(super) overflow_notice: Option<String>,
     /// That it did not read all it was asked to.
     pub(super) read_notice: Option<String>,
+    /// What of its matches could not be written.
+    pub(super) unwritten: Unwritten,
+    /// That the rule goes on without it.
+    pub(super) given_up: Option<String>,
 }
 
 impl Judgement {
@@ -554,11 +587,15 @@ impl Judgement {
         if other.read_notice.is_some() {
             self.read_notice = other.read_notice;
         }
+        self.unwritten.append(other.unwritten);
+        if other.given_up.is_some() {
+            self.given_up = other.given_up;
+        }
     }
 
     /// What the rule says of the run (`joinDetectionRunNotices`).
     pub(super) fn notice(&self) -> Option<String> {
-        let notices: Vec<&str> = [&self.overflow_notice, &self.read_notice]
+        let notices: Vec<&str> = [&self.given_up, &self.overflow_notice, &self.read_notice]
             .into_iter()
             .filter_map(Option::as_deref)
             .collect();
@@ -594,6 +631,8 @@ pub(super) struct RunContext<'a> {
     pub(super) project_llm: Option<&'a dyn ProjectLlm>,
     pub(super) encryption_secret: String,
     pub(super) deadline: Instant,
+    /// When its job has to come to an end.
+    pub(super) ends_at: Instant,
     /// The moment the run judges at.
     pub(super) now: DateTime<Utc>,
 }
@@ -601,6 +640,12 @@ pub(super) struct RunContext<'a> {
 impl RunContext<'_> {
     pub(super) fn has_time_left(&self) -> bool {
         Instant::now() < self.deadline
+    }
+
+    /// How long a run waits for its turn to write the project's cases, or its risk.
+    pub(super) fn longest_wait(&self) -> StdDuration {
+        let left = self.ends_at.saturating_duration_since(Instant::now());
+        left.min(LONGEST_WAIT_FOR_CASES)
     }
 }
 
@@ -660,7 +705,8 @@ pub(super) fn describe_overflow(
 ///
 /// # Errors
 ///
-/// When the rule cannot be read, ClickHouse is unreachable, or the rule YAML fails to compile.
+/// When the rule cannot be read, ClickHouse is unreachable, the rule YAML fails to compile, or
+/// the case could not be written.
 pub async fn evaluate_rule_for_setup_test(
     deps: &ExecutorDeps,
     project_id: Uuid,
@@ -689,12 +735,14 @@ pub async fn evaluate_rule_for_setup_test(
         read_rule(&row).ok_or("The setup test's detection rule is missing required fields.")?;
     let mut reader = RuleReader::new(&deps.pool, project_id);
     let definition = bind_definition(&rule, &mut reader).await?;
+    let deadline = Instant::now() + StdDuration::from_secs(60);
     let context = RunContext {
         deps,
         clickhouse,
         project_llm: None,
         encryption_secret: deps.service.encryption_secret().to_string(),
-        deadline: Instant::now() + StdDuration::from_secs(60),
+        deadline,
+        ends_at: deadline,
         now,
     };
     let read = RuleRead {
@@ -726,6 +774,9 @@ pub async fn evaluate_rule_for_setup_test(
         &mut marked,
     )
     .await?;
+    if !judgement.unwritten.is_empty() {
+        return Err(judgement.unwritten.in_words());
+    }
     Ok(judgement.cases_opened)
 }
 
@@ -775,6 +826,7 @@ pub async fn evaluate_due_detection_rules_with_ai(
                 project_llm,
                 encryption_secret: deps.service.encryption_secret().to_string(),
                 deadline: until.into_std(),
+                ends_at: (started + budget).into_std(),
                 now: time(),
             };
             async move { evaluate_project_rules(&context, project_id).await }
@@ -945,17 +997,26 @@ pub(super) async fn record_failure(context: &RunContext<'_>, rule_id: Uuid, erro
 pub(super) async fn bind_definition(
     rule: &DetectionRule,
     reader: &mut RuleReader<'_>,
-) -> Result<RuleDefinition, String> {
-    let definition = reader.parse(Some(rule.id), &rule.sigma_rule_yaml).await?;
-    let definition = reader.bind(definition).await?;
-    let (condition, group) = match &definition {
+) -> Result<RuleDefinition, Failure> {
+    let failure = |error: String| {
+        if is_unread(&error) {
+            Failure::from(error)
+        } else {
+            Failure::of_what_is_wrong(error)
+        }
+    };
+    let definition = reader.parse(Some(rule.id), &rule.sigma_rule_yaml).await;
+    let definition = reader.bind(definition.map_err(failure)?).await;
+    let definition = definition.map_err(failure)?;
+    let compiled = match &definition {
         DetectionRuleDefinition::Single { rule: sigma, .. } => {
-            (compile(sigma)?, rule.group_field().map(field_expression))
+            compile(sigma).map(|condition| (condition, rule.group_field().map(field_expression)))
         }
         DetectionRuleDefinition::Correlation {
             correlation, steps, ..
-        } => Correlation { correlation, steps }.events_read()?,
+        } => Correlation { correlation, steps }.events_read(),
     };
+    let (condition, group) = compiled.map_err(Failure::of_what_is_wrong)?;
     Ok(RuleDefinition {
         header: definition.header(),
         definition,
@@ -979,16 +1040,47 @@ pub(super) async fn run_scheduled(
         rule.interval,
         rule.last_failed_at,
     );
+    let pool = &context.deps.pool;
     let mut judge_again = stretch_to_judge_again(rule.last_evaluated_at, rule.evaluating_until);
+    let mut kept: Option<KeptRun> = match &judge_again {
+        Some(again) => (kept_runs(pool, &[rule.id]).await?)
+            .remove(&rule.id)
+            .filter(|kept| kept.is_of(again.arrived_after, again.arrived_until)),
+        None => None,
+    };
     let mut arrived_after = judge_again.map_or(scheduled.arrived_after, |r| r.arrived_after);
     let mut total = Judgement::default();
     while judge_again.is_some() || arrived_after < scheduled.arrived_until {
         let range =
             judge_again.unwrap_or_else(|| next_stretch(arrived_after, scheduled.arrived_until));
-        let may_repeat = judge_again.is_some();
-        let (judged_until, judgement) =
-            judge_arrivals(context, rule, &definition, &range, exceptions, may_repeat).await?;
+        let first_judged_at = judge_again.map(|again| {
+            kept.map_or_else(|| earliest_judgement(&again), |kept| kept.first_tried_at)
+        });
+        let began_at = Utc::now();
+        let (judged_until, mut judgement) = judge_arrivals(
+            context,
+            rule,
+            &definition,
+            &range,
+            exceptions,
+            first_judged_at,
+        )
+        .await?;
+        let events = JudgedEvents {
+            source_id: rule.id,
+            project_id: rule.project_id,
+            from: range.arrived_after,
+            until: judged_until,
+            began_at,
+        };
+        let given_up = judgement
+            .unwritten
+            .give_up_or_keep(pool, &events, Judge::Rule);
+        judgement.given_up = given_up.await?;
         record_scheduled_run(context, rule, judged_until, &judgement).await?;
+        if kept.take().is_some() && judgement.given_up.is_none() {
+            forget(pool, rule.id).await;
+        }
         arrived_after = judged_until;
         total.add(judgement);
         judge_again = None;
@@ -999,16 +1091,14 @@ pub(super) async fn run_scheduled(
     Ok(total)
 }
 
+/// Records how far the run got, and what the rule says of it.
 pub(super) async fn record_scheduled_run(
     context: &RunContext<'_>,
     rule: &DetectionRule,
     judged_until: DateTime<Utc>,
     judgement: &Judgement,
 ) -> Result<(), String> {
-    let notice = judgement.notice();
-    if let Some(notice) = &notice {
-        tracing::warn!(rule_id = %rule.id, "DetectionRuleEvaluator: {notice}");
-    }
+    let notice = notice_of(context, rule, judgement).await;
     let judged_until = json!(iso(judged_until));
     let mut run = vec![
         ("evaluatingUntil", Value::Null),
@@ -1024,6 +1114,21 @@ pub(super) async fn record_scheduled_run(
         .await
         .map_err(|e| format!("Where the rule's run got to could not be recorded: {e}"))?;
     Ok(())
+}
+
+/// What the rule says of a run that worked: what the run has to say, or what one of the last day
+/// gave up on.
+pub(super) async fn notice_of(
+    context: &RunContext<'_>,
+    rule: &DetectionRule,
+    judgement: &Judgement,
+) -> Option<String> {
+    let notice = judgement.notice();
+    if let Some(notice) = &notice {
+        tracing::warn!(rule_id = %rule.id, "DetectionRuleEvaluator: {notice}");
+        return Some(notice.clone());
+    }
+    still_said(&context.deps.pool, rule.id, Utc::now()).await
 }
 
 /// Marks the stretch on the rule before any of its firings does anything (`markScheduledRun`).
@@ -1060,17 +1165,18 @@ pub(super) fn run_arrival(
     }
 }
 
-/// A stretch of arrivals, judged as the rule fires (`judgeArrivals`).
+/// A stretch of arrivals, judged as the rule fires (`judgeArrivals`); one that is judged again
+/// first was at `first_judged_at`.
 pub(super) async fn judge_arrivals(
     context: &RunContext<'_>,
     rule: &DetectionRule,
     definition: &RuleDefinition,
     range: &ArrivalRange,
     exceptions: &[DetectionRuleException],
-    may_repeat: bool,
-) -> Result<(DateTime<Utc>, Judgement), String> {
+    first_judged_at: Option<DateTime<Utc>>,
+) -> Result<(DateTime<Utc>, Judgement), Failure> {
     let (happened_after, happened_before) = arrival_event_time_bounds(range);
-    let mut marked = may_repeat;
+    let mut marked = first_judged_at.is_some();
     if !rule.counts_in_windows() && definition.correlation().is_none() {
         let arrival = run_arrival(range, happened_after, happened_before);
         let read = RuleRead {
@@ -1081,11 +1187,7 @@ pub(super) async fn judge_arrivals(
             restrict_to: Some(arrival.is_candidate()),
             count_arrival: None,
             read_first_seen: true,
-            firing: Some(Firing {
-                stretch_start: range.arrived_after,
-                window_start: None,
-                may_repeat,
-            }),
+            firing: Some(Firing::of_stretch(range, None, first_judged_at)),
             is_setup_test: false,
         };
         let judgement = judge(
@@ -1153,11 +1255,11 @@ pub(super) async fn judge_arrivals(
             restrict_to: None,
             count_arrival: Some(arrival),
             read_first_seen: false,
-            firing: Some(Firing {
-                stretch_start: range.arrived_after,
-                window_start: Some(window_start),
-                may_repeat,
-            }),
+            firing: Some(Firing::of_stretch(
+                range,
+                Some(window_start),
+                first_judged_at,
+            )),
             is_setup_test: false,
         };
         let judgement = judge(
@@ -1186,7 +1288,7 @@ pub(super) async fn read_arrival_windows(
     condition: &Statement,
     range: &ArrivalRange,
     limit: usize,
-) -> Result<Vec<ArrivalWindow>, String> {
+) -> Result<Vec<ArrivalWindow>, Failure> {
     let (happened_after, happened_before) = arrival_event_time_bounds(range);
     let window_seconds = interval_minutes(rule.interval) * 60;
     let mut stmt = Statement::from_sql("SELECT intDiv(toUnixTimestamp(time), ");

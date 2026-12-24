@@ -10,7 +10,7 @@
 //!   (store/project daily limit + nothing-to-do skips), `ai/group_proposals.rs` (multi-store no
 //!   declared code), `issue_groups.rs` (multi-turn AIRun), `discovery.rs` (re-seen store + cloud
 //!   resource), `actions/people.rs` (`ProjectInvitation` invitee), `fix_verification/store_configuration_watch.rs`
-//!   (deleted issue -> `Unverifiable`), `integrations.rs` (`on_issues_opened`)
+//!   (deleted issue -> `Unverifiable`), `integrations.rs` (`start_elsewhere`)
 //! - Live ClickHouse `telemetry/scrub_proof/evaluator.rs` (model re-reads + numeric attribute/tag),
 //!   `telemetry/occurrences.rs` (`append_prefilter` + `get_finding_occurrences` with model),
 //!   `fix_verification/telemetry_leak_reads.rs` (`find_data_at_places` with model & unavailable model),
@@ -107,7 +107,7 @@ use ou_domain_platform::data_security::group_fix::{
 };
 use ou_domain_platform::data_security::grouping::{Cause, GroupFacts};
 use ou_domain_platform::data_security::identities::write_identities;
-use ou_domain_platform::data_security::integrations::{on_issues_opened, OpenedOnStore};
+use ou_domain_platform::data_security::integrations::{start_elsewhere, OpenedOnStore};
 use ou_domain_platform::data_security::issue_groups::{CodeFixState, IssueGroups};
 use ou_domain_platform::data_security::kinds::{kind, telemetry_store_key};
 use ou_domain_platform::data_security::linked_fixes::DataSecurityLinkedFixes;
@@ -982,6 +982,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
         .reconcile_store(&ReconcileInput {
             project_id,
             data_store_id: store1,
+            sensitivity: Sensitivity::Restricted,
             exposure: "Public",
             estimated_records: Some(500),
             is_production: true,
@@ -1000,6 +1001,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
         .reconcile_store(&ReconcileInput {
             project_id,
             data_store_id: store1,
+            sensitivity: Sensitivity::Restricted,
             exposure: "Public",
             estimated_records: Some(500),
             is_production: true,
@@ -1520,12 +1522,12 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
         .unwrap_or_default();
     let _ = prepare_set_owners(&inv_args, &owner_ctx).await?;
 
-    // 10. integrations.rs: on_issues_opened (`L159-166`)
+    // 10. integrations.rs: start_elsewhere of a Critical issue
     let settings = Settings {
         open_cases_for_critical_issues: true,
         ..Settings::default()
     };
-    on_issues_opened(
+    let _ = start_elsewhere(
         &deps,
         project_id,
         &settings,
@@ -1542,6 +1544,7 @@ async fn reconciler_regressions_record_draft_proposals_field_suggestions_engine_
             database_server_id: None,
             service_id: None,
         }],
+        now,
     )
     .await;
 
@@ -2313,7 +2316,7 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
     }).as_object().cloned().unwrap_or_default();
     let _ = prepare_save_rule(&wide_res, &owner_ctx).await?;
 
-    // 7. integrations.rs: on_issues_opened raising a Security Case, Alert, AND Incident (`L159-166`)!
+    // 7. integrations.rs: start_elsewhere raising a Security Case, Alert, AND Incident!
     sqlx::query(r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "order", "color") VALUES ($1, 1, $2, 'Open', 'open', 1, '#ff0000')"#)
         .bind(Uuid::new_v4()).bind(project_id).execute(&platform.pool).await?;
     sqlx::query(r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "order", "color") VALUES ($1, 1, $2, 'Critical', 'critical', 1, '#ff0000')"#)
@@ -2336,7 +2339,7 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
         incident_severity_id: Some(i_sev),
         ..Settings::default()
     };
-    on_issues_opened(
+    let _ = start_elsewhere(
         &deps,
         project_id,
         &settings,
@@ -2353,6 +2356,7 @@ async fn final_94_plus_coverage_blitz() -> TestResult {
             database_server_id: None,
             service_id: None,
         }],
+        now,
     )
     .await;
 

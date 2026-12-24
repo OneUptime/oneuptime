@@ -5,6 +5,7 @@
 //!   product and the service map.
 //! - Every day, every project with a store and checks on is evaluated, so accepted risks expire
 //!   and stale data ages into its check on time even when nothing was scanned.
+//! - Once a store is evaluated, what its new issues owe elsewhere is done ([`super::opened_issues`]).
 //! - A little after each evaluation, the project's issues are grouped by what made them.
 //! - A store's owners' email held for OneUptime AI's analysis is sent.
 //! - Every five minutes the stores whose content is due are claimed, and each is sampled by a job
@@ -31,19 +32,23 @@ use super::jobs::{
     READ_DUE_CONNECTIONS_JOB, RECORD_PROJECT_STORE_CHANGES_JOB, RECORD_STORE_CHANGES_JOB,
     SCAN_PROJECT_TELEMETRY_JOB, SCAN_STORE_JOB,
 };
+use super::opened_issues::{self, IssuesOpened, ISSUES_OPENED_JOB};
 use super::schedules::{discovery_projects, evaluation_projects};
 use super::telemetry::scanner::{scan_project_telemetry_job, telemetry_scan_projects};
 use crate::data_observability::collection::DatabaseHostGuard;
 use crate::data_observability::store_scanner::server_database_host_guard;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_db_pg::job_with_record::take_gathered;
 use ou_db_pg::server_products::{
     off_product_of_record_table, ProductKey, ServerProductsOff, ServerProductsSource,
 };
 use ou_domain_core::cloud_savings::clouds::Clouds;
-use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::catalog::{DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::queues::QueueName;
+use serde::Deserialize as _;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -58,7 +63,7 @@ pub const SCAN_DUE_STORES_JOB: &str = "DataSecurity:ScanDueStores";
 /// Queues a telemetry scan for every eligible project with recent telemetry.
 pub const SCAN_TELEMETRY_JOB: &str = "DataSecurity:ScanTelemetry";
 
-/// The jobs [`DataSecurityExecutor`] runs.
+/// The jobs [`DataSecurityExecutor`] runs, beside [`JOBS_NODE_DID_NOT_HAVE`].
 pub const JOBS: [&str; 14] = [
     DISCOVER_JOB,
     DISCOVER_PROJECT_JOB,
@@ -76,7 +81,18 @@ pub const JOBS: [&str; 14] = [
     SCAN_TELEMETRY_JOB,
 ];
 
-/// Runs [`JOBS`].
+/// What it does in a job of its own that Node did as an issue opened.
+pub static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
+    name: ISSUES_OPENED_JOB,
+    domain: JobDomain::DataSecurity,
+    kind: JobKind::OneOff,
+    queue: QueueName::Worker,
+    timeout_ms: 600_000,
+    allow_overlap: false,
+    is_enterprise: false,
+}];
+
+/// Runs [`JOBS`] and [`JOBS_NODE_DID_NOT_HAVE`].
 #[derive(Debug)]
 pub struct DataSecurityExecutor {
     deps: ExecutorDeps,
@@ -339,6 +355,33 @@ impl DataSecurityExecutor {
         ))
     }
 
+    async fn execute_issues_opened(
+        &self,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let failed = |error: String| HandlerError::Failed(error);
+        // What opens on the store from here on is the next job's.
+        let gathered = take_gathered(&self.deps.pool, QueueName::Worker.as_str(), &ctx.payload)
+            .await
+            .map_err(|error| failed(error.to_string()))?;
+        let Some(payload) = gathered else {
+            return Ok(done(0, "Another run has the issues that opened".into()));
+        };
+        let opened = IssuesOpened::deserialize(payload.get("data").unwrap_or(&payload))
+            .map_err(|error| failed(error.to_string()))?;
+        let through = opened_issues::run(&self.deps, &opened)
+            .await
+            .map_err(failed)?;
+        Ok(done(
+            through,
+            format!(
+                "Store {}: {through} of {} issues that opened have what they start elsewhere",
+                opened.data_store_id,
+                opened.issue_ids.len()
+            ),
+        ))
+    }
+
     async fn execute_record_project_store_changes(
         &self,
         ctx: &WorkerJobContext,
@@ -466,6 +509,7 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     ),
                 ))
             }
+            ISSUES_OPENED_JOB => self.execute_issues_opened(ctx).await,
             NOTIFY_OWNERS_JOB => {
                 let payload = ctx.payload.get("data").unwrap_or(&ctx.payload);
                 let Some(notice) = HeldOwnerNotice::read(payload) else {

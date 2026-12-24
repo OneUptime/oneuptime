@@ -12,6 +12,7 @@ mod flows;
 mod given_names;
 mod group_naming;
 mod grouping;
+mod opened_issues;
 mod owners;
 mod partial_jobs_live;
 mod probe_scans;

@@ -1,16 +1,18 @@
-//! Updates that go with a create ([`OnCreate::updates`]) over a real PostgreSQL (`OU_TEST_PG_URL`):
-//! the record and all of them are written, or nothing is.
+//! Updates that go with a create ([`OnCreate::updates`]), and the server's own writes that do
+//! ([`CreateBy::writes`]), over a real PostgreSQL (`OU_TEST_PG_URL`): the record and all of them are
+//! written, or nothing is.
 
 use async_trait::async_trait;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{
-    DbError, FailedStatement, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
-    PgHookRegistry, PgRow, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
-    UpdateBy,
+    CreateBy, DbError, FailedStatement, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig, RecordingAuditEmitter,
+    SqlxPgExecutor, UpdateBy,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -118,6 +120,40 @@ impl ModelHooks for ProjectHooks {
             statement.failed_step,
             on_update.is_some()
         ));
+    }
+}
+
+/// A label that is written with a new team, of its id and name.
+#[derive(Debug)]
+struct LabelOfTeam;
+
+#[async_trait]
+impl WritesWithRecord for LabelOfTeam {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id", "name"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        if !before.is_empty() {
+            return Err(DbError::BadData(format!("it was {before:?}")));
+        }
+        let of_team = |column: &str| after.get(column).and_then(Value::as_str);
+        sqlx::query(
+            r#"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+               VALUES ($1::uuid, 1, $2, $3, $3, '#000000')"#,
+        )
+        .bind(of_team("_id"))
+        .bind(PROJECT)
+        .bind(of_team("name"))
+        .execute(connection)
+        .await
+        .map(drop)
+        .map_err(|error| DbError::Database(error.to_string()))
     }
 }
 
@@ -255,6 +291,42 @@ async fn a_record_and_the_updates_that_go_with_it_are_written_together_or_not_at
         .collect();
     updated.sort_unstable();
     assert_eq!(updated, ["Project", "Team"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_the_server_writes_with_a_new_record_is_there_with_it_or_neither_is() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    let create = || async {
+        let data = row(json!({ "name": "SRE", "projectId": PROJECT }));
+        let mut create_by = CreateBy::new(data, InteractionProps::root());
+        create_by.writes.push(Arc::new(LabelOfTeam));
+        let created = world.service.create_with(table("Team")?, create_by).await?;
+        Ok::<_, DbError>(created.record)
+    };
+    let labels = || async {
+        sqlx::query_as::<_, (String, String)>(r#"SELECT _id::text, name FROM "Label""#)
+            .fetch_all(&world.pool)
+            .await
+    };
+
+    world.fail_next("Label", "INSERT").await?;
+    let failed = create().await;
+    assert!(
+        matches!(&failed, Err(error) if error.to_string().contains("the write failed")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        world.stands().await?,
+        (vec!["Last".to_string()], None, "Acme".to_string())
+    );
+    assert!(labels().await?.is_empty());
+
+    let team = create().await?;
+    assert_eq!(world.stands().await?, after(&["Last", "SRE"], "SRE"));
+    let id = team["_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(labels().await?, [(id, "SRE".to_string())]);
     Ok(())
 }
 

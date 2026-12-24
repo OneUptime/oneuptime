@@ -8,7 +8,7 @@ use ou_domain_platform::data_security::access::{AccessEntry, UnreadAccess};
 use ou_domain_platform::data_security::discovery::{
     discover_project, record_cloud_reads, CloudStoreRead, DiscoveryResult,
 };
-use ou_domain_platform::data_security::evaluator::evaluate_project;
+use ou_domain_platform::data_security::issue_alerts::ISSUES_CLOSED_JOB;
 use ou_domain_platform::data_security::kinds::kind;
 use ou_domain_platform::data_security::schedules::{discovery_projects, evaluation_projects};
 use ou_telemetry_jobs::liveness_sweeps::cleanup_stale_cloud_resources;
@@ -242,7 +242,7 @@ async fn bucket_of_an_account_that_cannot_be_read(h: &Harness) -> TestResult {
            FROM "DataStore""#,
     ])
     .await?;
-    evaluate_project(&h.deps, h.project, Utc::now()).await?;
+    h.evaluate(Utc::now()).await?;
     Ok(())
 }
 
@@ -255,6 +255,7 @@ async fn a_store_whose_account_cannot_be_read_stays_with_its_issues_and_alerts()
     let standing = async || -> TestResult<Vec<Value>> {
         cleanup_stale_cloud_resources(&h.deps, &JobDeadline::none()).await?;
         discover_project(&h.deps, h.project, Utc::now()).await?;
+        h.run_waiting(ISSUES_CLOSED_JOB).await?;
         h.read(
             r#"SELECT store."isArchived" AS "archived", issue."status", issue."resolution",
                       state."name" AS "alert"

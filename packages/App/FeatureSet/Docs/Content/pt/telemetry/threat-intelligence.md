@@ -197,6 +197,7 @@ A cada minuto, os indicadores ativos de cada feed habilitado são comparados com
 
 - A primeira verificação cobre os últimos 15 minutos. Depois de uma queda, a próxima verificação recupera no máximo as últimas 24 horas.
 - Cada janela é verificada uma vez. A inteligência que chega depois que a janela dela foi verificada só vale para eventos posteriores.
+- Uma verificação que falha, porque seus eventos não puderam ser lidos ou um caso, um alerta ou um incidente não pôde ser gravado, é refeita a cada minuto e não abre nada duas vezes. O que é recusado três vezes, ou ainda falha depois de uma hora, é abandonado, e o **Último erro de correspondência** do feed diz por um dia o que falta.
 - Um evento que chega atrasado, com um horário anterior à verificação anterior, ainda é marcado na chegada, mas não é comparado.
 - Cada verificação registra cada valor de indicador correspondente como um Detection Finding, até 10.000 por feed. Alertas, incidentes e casos abrem para os 100 valores vistos no maior número de eventos; o restante compartilha um caso sobre o feed, e o **Último erro de correspondência** do feed diz quantos corresponderam.
 

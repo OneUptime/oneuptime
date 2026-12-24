@@ -68,7 +68,7 @@ use ou_domain_platform::data_security::content_scan::sampler::sample_database;
 use ou_domain_platform::data_security::content_scan::setup::scan_setup;
 use ou_domain_platform::data_security::kinds::{kind, telemetry_store_key};
 use ou_domain_platform::data_security::reconciler::{ExistingIssue, ReconcileInput, Reconciler};
-use ou_domain_platform::data_security::risk::Severity;
+use ou_domain_platform::data_security::risk::{Sensitivity, Severity};
 use ou_domain_platform::data_security::store_telemetry_retention::{
     read_for_stores, TelemetryStoreRef,
 };
@@ -1517,6 +1517,7 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
         .reconcile_store(&ReconcileInput {
             project_id,
             data_store_id: s1,
+            sensitivity: Sensitivity::Restricted,
             exposure: "Public",
             estimated_records: Some(100),
             is_production: true,
