@@ -758,7 +758,18 @@ impl IncidentsDomainState {
             DomainError::Conflict(
                 "This server's token signing key is set once, as it starts.".to_string(),
             )
-        })
+        })?;
+        self.sign_public_note_asks();
+        Ok(())
+    }
+
+    /// The messages that ask somebody to approve a public note carry buttons signed with this
+    /// server's key, as a press of one is checked with it.
+    fn sign_public_note_asks(&self) {
+        if let (Some(teller), Some(key)) = (self.schedule_change_teller(), self.token_signing_key())
+        {
+            teller.public_note_asks().set_token_signing_key(key);
+        }
     }
 
     /// Registers an [`OnCallTestPageEventsObserver`] for `test_page/sent`, `test_page/acknowledged`,
@@ -937,6 +948,7 @@ impl IncidentsDomainState {
         teller: impl Into<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>,
     ) {
         *self.schedule_change_teller.write() = Some(teller.into());
+        self.sign_public_note_asks();
     }
 
     /// What tells a save of a schedule's layers at once, when the server gave one.

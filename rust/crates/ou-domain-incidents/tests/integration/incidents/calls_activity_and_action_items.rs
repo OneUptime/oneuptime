@@ -479,7 +479,7 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
 async fn tracking_postmortem_action_items_reads_and_creates_as_the_caller() -> TestResult {
     let w = World::new().await?;
     let mut inc = incident(INC_1);
-    inc.postmortem_note = "## Action items\n- [ ] Add alerts\n* [ ] Add a runbook\n- [x] Rotate keys\n  - [X] Page the DB team\n- [ ]   \nSee the timeline.".to_string();
+    inc.postmortem_note = "## Action items\n- [ ] Add alerts\n  - [ ] Nested detail ignored\n* [ ] Add a runbook\n- [x] Rotate keys\n* [X] Page the DB team\n- [ ]   \nSee the timeline.".to_string();
     w.store.upsert_incident(inc).await?;
     let mut secret = incident(INC_2);
     secret.privacy = private_to(&[OWNER], &[]);

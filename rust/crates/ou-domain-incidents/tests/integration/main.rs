@@ -3,6 +3,7 @@
 mod ai_drafts_pg;
 mod ai_outcomes_pg;
 mod audit4_regressions_pg;
+mod audit5_regressions_pg;
 mod audit_p1_oncall_16126_pg;
 mod call_transcript_providers;
 mod call_transcripts_pg;
@@ -25,6 +26,7 @@ mod owner_reminders_pg;
 mod paging_feed_pg;
 mod pg_rows;
 mod pg_unavailable;
+mod public_note_approvers_pg;
 mod reaction_notes_pg;
 mod readiness_pg;
 mod record_access_and_owner_rule_preview_pg;

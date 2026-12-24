@@ -83,6 +83,7 @@ use ou_db_pg::{
     find_table, CreateBy, DatabaseRequestType, DbError, FindBy, InteractionProps, PgRow, PgService,
     PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
+use ou_notifications::public_note_approval::PublicNoteKind;
 use ou_schema_ir::{table_permissions as ir_table_permissions, TablePermissionsDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};

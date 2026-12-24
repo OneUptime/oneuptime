@@ -65,6 +65,7 @@ pub use oncall::{
     ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
 pub use postmortem_hooks::MAX_POSTMORTEM_VERSION_NAME_LENGTH;
+pub(crate) use postmortem_hooks::TRACKED_FROM_NOTE_FLAG;
 pub use public_notes::{
     APPROVAL_STEP_NEEDS_APPROVER_MESSAGE, ATTACHMENTS_OF_PUBLISHED_NOTE_MESSAGE,
     LAST_APPROVAL_STEP_WHILE_ON_MESSAGE, NOTE_CHANGED_MEANWHILE_MESSAGE,
@@ -137,6 +138,19 @@ pub type PostmortemMarkdownReader = Arc<
         + Sync,
 >;
 
+/// What takes a postmortem note written anywhere but in the postmortem editor - the API, a
+/// template, a workflow, OneUptime AI - into the postmortem as people are editing it (Node's
+/// `PostmortemCollaboration.onNoteWrittenElsewhere`; here `ou_realtime`'s
+/// `publish_external_postmortem_change`): called with the project's id, the incident's id and
+/// the note as it was written, empty when it was cleared.
+///
+/// It runs in the background and is never waited for: it takes the lock of the postmortem's
+/// document, which the editor's own write-back holds while it waits for the incident's update.
+/// So it says itself what went wrong, and a postmortem that could not take the note reads it
+/// again when it is next opened.
+pub type PostmortemExternalNoteChangeCallback =
+    Arc<dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// The most rows Node reads of a project's list in one go (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: u32 = 10_000;
 
@@ -166,6 +180,9 @@ pub struct IncidentsHookDeps {
     pub undelivered_levels: UndeliveredLevelsRelay,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
+    /// What merges a postmortem note written outside its editor into the postmortem as people
+    /// are editing it.
+    pub postmortem_external_note_change: Option<PostmortemExternalNoteChangeCallback>,
     /// What the hooks post in a record's channels, invite people to them and set their topic
     /// through (Node's `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills
     /// it with the workspace engine; until then it does nothing, and says so.
@@ -203,6 +220,10 @@ impl fmt::Debug for IncidentsHookDeps {
                 "has_postmortem_markdown_reader",
                 &self.postmortem_markdown_reader.is_some(),
             )
+            .field(
+                "has_postmortem_external_note_change",
+                &self.postmortem_external_note_change.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -219,6 +240,7 @@ impl IncidentsHookDeps {
             schedule_change_teller: ScheduleChangeTellerRelay::default(),
             undelivered_levels: UndeliveredLevelsRelay::default(),
             postmortem_markdown_reader: None,
+            postmortem_external_note_change: None,
             workspace_messaging: WorkspaceMessagingRelay::new(),
             project_llm: ou_ai::ProjectLlmRelay::new(),
             call_transcripts: CallTranscriptsRelay::default(),
@@ -295,6 +317,18 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_postmortem_markdown_reader(mut self, reader: PostmortemMarkdownReader) -> Self {
         self.postmortem_markdown_reader = Some(reader);
+        self
+    }
+
+    /// These deps, merging a postmortem note written outside its editor into the postmortem as
+    /// people are editing it through `callback`. The editor's own write-back says so on its props
+    /// ([`WriteSource::PostmortemEditor`](ou_db_pg::WriteSource)) and is not handed back to it.
+    #[must_use]
+    pub fn with_postmortem_external_note_change(
+        mut self,
+        callback: PostmortemExternalNoteChangeCallback,
+    ) -> Self {
+        self.postmortem_external_note_change = Some(callback);
         self
     }
 

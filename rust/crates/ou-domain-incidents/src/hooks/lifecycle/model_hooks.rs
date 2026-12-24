@@ -842,6 +842,29 @@ impl ModelHooks for ReminderRuleHooks {
         }
         Ok(())
     }
+
+    /// The first rule that matches a record decides its reminders, so another order can give
+    /// an open record another rule: the next reminder of each is worked out again.
+    async fn on_move_in_list_success(
+        &self,
+        _ctx: HookContext<'_>,
+        row: &PgRow,
+        _changed_rows: &[MovedRow],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if let Some(pool) = self.postgres.as_ref() {
+            if let Some(pid) =
+                project_of(row, props.tenant_id.as_deref()).and_then(|s| Uuid::parse_str(&s).ok())
+            {
+                if let Err(err) =
+                    refresh_open_records_for_reminder_rule(pool, self.kind, pid, Utc::now()).await
+                {
+                    tracing::error!(project_id = %pid, error = %err, "Failed refreshing open records after reminder rule move");
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 // ============================================================================

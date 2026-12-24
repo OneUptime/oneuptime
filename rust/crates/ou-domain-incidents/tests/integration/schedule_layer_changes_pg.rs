@@ -6,7 +6,9 @@
 //!   them of gets a catch-up, and whoever was reminded of a shift that is no longer theirs is
 //!   told who covers it;
 //! - one saved on the Dashboard's Layers page is told at once, and the jobs then find nothing
-//!   left to tell (#14815).
+//!   left to tell (#14815);
+//! - a holiday calendar deleted from under a layer puts the layer back on call, told by the next
+//!   run (#16828).
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -17,11 +19,13 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::build_router;
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::schedule_handoff::{
@@ -50,7 +54,7 @@ use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::not_ported::NOT_PORTED_JOBS;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -463,6 +467,89 @@ async fn a_layer_change_made_through_the_api_tells_catch_ups_and_reassigned_shif
     );
     assert!(mailbox.take().is_empty());
     assert_eq!((told("catch_up_sent"), told("reassigned_sent")), (1.0, 1.0));
+    Ok(())
+}
+
+/// Who is on call on the schedule, as it is kept.
+async fn on_call(pool: &PgPool, schedule: Uuid) -> TestResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT "currentUserIdOnRoster" FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// #16828: a layer is off on its calendar's holidays. A calendar deleted on one of them left the
+/// schedule with nobody on call, for everything that reads its roster, until its next hand-over.
+#[tokio::test]
+async fn deleting_a_holiday_calendar_puts_its_layers_back_on_call() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let seeded = seed(&pool, &deps).await?;
+    mailbox.take();
+    let job = "OnCallDutySchedule:TellLayerChanges";
+    assert_eq!(on_call(&pool, seeded.schedule).await?, Some(seeded.ana));
+
+    // The layer is off on a calendar with a holiday today, and the schedule knows it.
+    let calendar = Uuid::new_v4();
+    exec(&pool, r#"INSERT INTO "HolidayCalendar" ("_id", "projectId", "name", "version", "createdAt", "updatedAt") VALUES ($1, $2, 'Company days', 1, NOW(), NOW())"#, &[calendar, seeded.project]).await?;
+    exec(&pool, r#"INSERT INTO "Holiday" ("_id", "projectId", "holidayCalendarId", "name", "startsOn", "endsOn", "version", "createdAt", "updatedAt") VALUES (gen_random_uuid(), $1, $2, 'Break', CURRENT_DATE - 2, CURRENT_DATE + 2, 1, NOW(), NOW())"#, &[seeded.project, calendar]).await?;
+    exec(
+        &pool,
+        r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "holidayCalendarId" = $2 WHERE "_id" = $1"#,
+        &[seeded.layer, calendar],
+    )
+    .await?;
+    exec(&pool, r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = NOW() - INTERVAL '1 second' WHERE "_id" = $1"#, &[seeded.schedule]).await?;
+    assert_eq!(run_job(&deps, job).await?, 1);
+    assert_eq!(on_call(&pool, seeded.schedule).await?, None);
+    mailbox.take();
+    let version = shift_version(&pool, seeded.schedule).await?;
+
+    // The project's owner deletes the calendar, as the product deletes a record.
+    let mut hooks = PgHookRegistry::new();
+    let hook_deps = IncidentsHookDeps::new(false).with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &hook_deps)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let mut owner = InteractionProps::public();
+    owner.user_id = Some(seeded.owner.to_string());
+    owner.tenant_id = Some(seeded.project.to_string());
+    owner.current_plan = Some(PlanType::Enterprise);
+    owner.user_tenant_access_permission.insert(
+        seeded.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let calendars = find_table("HolidayCalendar").ok_or("the HolidayCalendar table")?;
+    let query = Map::from_iter([("_id".to_string(), json!(calendar))]);
+    assert_eq!(
+        service
+            .delete_by(calendars, DeleteBy::new(query, owner))
+            .await?,
+        1
+    );
+
+    // The next run finds the schedule waiting: Ana is on call again, and hears so.
+    assert!(waiting(&pool, seeded.schedule).await?);
+    assert!(shift_version(&pool, seeded.schedule).await? > version);
+    assert_eq!(run_job(&deps, job).await?, 1);
+    assert_eq!(on_call(&pool, seeded.schedule).await?, Some(seeded.ana));
+    let told = mailbox.take();
+    let on_call_now = (
+        "ana@acme.test".to_string(),
+        "You are now on-call for Payments".to_string(),
+    );
+    assert!(told.contains(&on_call_now), "{told:?}");
     Ok(())
 }
 
