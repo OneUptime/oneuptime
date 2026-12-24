@@ -27,7 +27,7 @@
 | `with the same name already exists` | 改用同類其他記錄都沒有的名稱，或匯入占用該名稱的記錄：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
 | 網域或主機名稱的 `already exists` | 改用其他記錄都沒有的值，或匯入占用該值的記錄：請參閱[其他記錄已在使用的網域和識別碼](#其他記錄已在使用的網域和識別碼) |
 | `Cannot import non-existent remote object` | 檢查 ID 和金鑰的權限：請參閱[匯入資源](/docs/terraform/importing-resources#疑難排解) |
-| `Provider produced inconsistent result after apply` | 升級提供者：請參閱[apply 之後結果不一致](#apply-之後結果不一致) |
+| `Provider produced inconsistent result after apply` | 升級提供者，或依 OneUptime 儲存的寫法填寫該值：請參閱[apply 之後結果不一致](#apply-之後結果不一致) |
 | 計畫建立了一個你沒有新增的資源 | 金鑰已無法讀取它，OneUptime 回應了 `404`：先恢復金鑰的讀取權限，再用 `terraform import` 匯入該資源：請參閱[資源離開 state，下一次 apply 又建立了它](#資源離開-state下一次-apply-又建立了它) |
 | apply 之後 `priority` 或 `order` 發生變化 | 為每一項指派一個其他項目都沒有的編號：請參閱[會移動的優先順序或順序](#會移動的優先順序或順序) |
 | `Invalid Configuration for Read-Only Attribute` | 從設定中移除該屬性：請參閱[唯讀屬性](#唯讀屬性) |
@@ -134,10 +134,27 @@ Terraform 會平行執行同一次 apply 中的變更，因此如果建立或重
 
 `Provider produced inconsistent result after apply` 表示提供者傳回的值與它計畫的不同。舊版提供者會在伺服器計算出的值上出現這種情況：伺服器在 `monitor_steps` 中加入的預設值、伺服器以另一種格式寫入的時間戳記、像 `probe_version` 這樣被包裝的值，以及伺服器持續更新的屬性，例如傳入請求監測器最後一次收到心跳的時間。它們也會在 API 以文字形式傳送小數時把它讀成 null，所以狀態頁長條顏色規則的每次 apply 都會在 `uptime_percent_greater_than_or_equal_to` 上失敗。目前的提供者能處理所有這些情況：時間戳記依時間點比較，標籤清單是集合，數字會依你寫的樣子讀回，你沒有設定的屬性會保留計畫值，直到下一次重新整理讀取伺服器的值。
 
+OneUptime 也會以自己的寫法儲存某些值，例如在連結的主機名稱後加上 `/`。舊版提供者也把它當成另一個值。目前的提供者會在 state 中依你的設定所寫的樣子保留這樣的值，只有當 OneUptime 中的值變成另一個時才計畫變更。
+
 :::steps
 1. 升級提供者：在提供者需求中保留 `version = "{{TERRAFORM_PROVIDER_VERSION}}"`，然後執行 `terraform init -upgrade`。
 2. 再次套用。失敗的 apply 標記為 tainted 的資源會被取代一次，之後的計畫就是空的。如果想保留資源原樣，請先依位址取消標記：`terraform untaint oneuptime_status_page_history_chart_bar_color.operational`。
 :::
+
+如果暫時無法升級，請依 OneUptime 儲存的寫法填寫該值。錯誤會在 `but now` 之後顯示它：
+
+| 資源 | 屬性 | 原本的寫法 | 改寫為 |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+其他所有連結和電子郵件地址也以同樣的方式儲存。
 
 如果目前的提供者仍然這樣失敗，請在 [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues) 回報，並附上提供者版本、資源類型、會失敗的最小 `resource` 區塊，以及完整的錯誤。錯誤中會指出值發生變化的屬性，這是最有用的資訊。
 
