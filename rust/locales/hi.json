@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{project}} में {{record}}",
   "{{record}} in {{project}} is still not resolved": "{{project}} में {{record}} अब तक हल नहीं",
   "{{record}} is still not resolved": "{{record}} अब तक हल नहीं",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}} से {{end}} तक {{amount}} में से {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}} में {{amount}} में से {{spent}}",
   "{{startDate}} - {{endDate}}": "{{startDate}} – {{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - सदस्यता प्रबंधित करें",

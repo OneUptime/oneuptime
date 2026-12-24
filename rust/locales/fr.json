@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{record}} dans {{project}}",
   "{{record}} in {{project}} is still not resolved": "{{record}} dans {{project}} : toujours en cours",
   "{{record}} is still not resolved": "{{record}} : toujours en cours",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} sur {{amount}}, {{start}} – {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} sur {{amount}} en {{month}}",
   "{{startDate}} - {{endDate}}": "{{startDate}} – {{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - Gérer l'abonnement",
