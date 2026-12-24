@@ -440,6 +440,7 @@ impl PgService {
         normalize_bytea_for_wire(table, &mut stored_row);
         if self.executor.enforces_required_fields() {
             check_required_fields(table, &mut stored_row, &props)?;
+            check_required_lists(table, &on_create.create_by.data, &props)?;
         }
 
         let compiled = compile_insert(table, &stored_row)?;
