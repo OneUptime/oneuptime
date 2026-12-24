@@ -257,7 +257,7 @@ impl PgAuthResolver {
     }
 
     /// The clock's time, for a query.
-    fn now(&self) -> DateTime<Utc> {
+    pub(super) fn now(&self) -> DateTime<Utc> {
         DateTime::from_timestamp_millis(self.now_ms()).unwrap_or_default()
     }
 
