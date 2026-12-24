@@ -4,6 +4,7 @@
 //! fixes" - checked by the decisions it makes and the chain it keeps of them.
 
 use chrono::{Duration, Utc};
+use ou_ai::policy_gateway::service::{MAX_LIVE_ACTIVE_INCIDENTS, MAX_LIVE_MAINTENANCE_WINDOWS};
 use ou_ai::policy_gateway::types::{
     PolicyActionCategory, PolicyDecisionEffect, PolicyDecisionReasonCode, PolicyEvaluationContext,
     PolicyEvaluationRequest, PolicyExecutionPlane, PolicyRiskTier, PolicyTarget,
@@ -219,6 +220,62 @@ impl Harness {
         }
         Ok(id)
     }
+
+    /// More open incidents of `severity` than one read takes, on `service` when one is given.
+    async fn many_incidents(
+        &self,
+        severity: Uuid,
+        state: Uuid,
+        service: Option<Uuid>,
+    ) -> TestResult {
+        sqlx::query(
+            r#"WITH added AS (
+                   INSERT INTO "Incident" ("version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId")
+                   SELECT 1, $1, 'Incident ' || n, 'incident-' || n || '-' || $2::text, $3, $2
+                     FROM generate_series(0, $4::bigint) n
+                RETURNING "_id")
+               INSERT INTO "IncidentService" ("incidentId", "serviceId")
+               SELECT added."_id", $5::uuid FROM added WHERE $5::uuid IS NOT NULL"#,
+        )
+        .bind(self.project_id)
+        .bind(severity)
+        .bind(state)
+        .bind(MAX_LIVE_ACTIVE_INCIDENTS)
+        .bind(service)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// More maintenance events in `state` than one read takes, each started `started` hours ago
+    /// and planned until `ends` hours from now.
+    async fn many_maintenances(&self, state: Uuid, started: i64, ends: i64) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance" ("version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+               SELECT 1, $1, 'Maintenance ' || n, 'maintenance-' || n || '-' || $2::text, $2, $3, $4
+                 FROM generate_series(0, $5::bigint) n"#,
+        )
+        .bind(self.project_id)
+        .bind(state)
+        .bind(Utc::now() - Duration::hours(started))
+        .bind(Utc::now() + Duration::hours(ends))
+        .bind(MAX_LIVE_MAINTENANCE_WINDOWS)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Makes the record `id` of `table` older than every other.
+    async fn age(&self, table: &str, id: Uuid) -> TestResult {
+        let sql = format!(
+            r#"UPDATE "{table}" SET "createdAt" = NOW() - interval '1 day' WHERE "_id" = $1"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -401,6 +458,85 @@ async fn an_open_critical_incident_freezes_a_feature_change_on_its_service() -> 
                 .await
                 .decision
                 .allowed
+        );
+    }
+    Ok(())
+}
+
+/// What a change is refused for does not hang on how many other incidents are open (#18847).
+#[tokio::test]
+async fn an_open_critical_incident_is_found_among_many_newer_incidents() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let lists = h.incident_lists().await?;
+    let (checkout, marketing, billing) = (
+        h.service("checkout").await?,
+        h.service("marketing").await?,
+        h.service("billing").await?,
+    );
+    let outage = h
+        .incident("Checkout is down", lists.sev1, lists.created, &[checkout])
+        .await?;
+    h.age("Incident", outage).await?;
+    let on = |service: Uuid| h.code_write(PolicyActionCategory::FeatureChange, Some(service));
+
+    // Newer small ones, then newer critical ones of another service.
+    for (severity, service) in [(lists.minor, None), (lists.sev1, Some(marketing))] {
+        h.many_incidents(severity, lists.created, service).await?;
+        let refused = h.gateway.evaluate(on(checkout), None).await.decision;
+        assert!(!refused.allowed && !refused.fail_closed, "{refused:?}");
+        assert_eq!(
+            refused.summary,
+            "Action blocked during active critical incident freeze (Checkout is down)."
+        );
+        let details = refused
+            .reasons
+            .first()
+            .and_then(|reason| reason.details.clone())
+            .ok_or("no details")?;
+        assert_eq!(details["incidentIds"], json!([outage.to_string()]));
+    }
+    // None of them holds a change to a service without a critical incident.
+    let elsewhere = h.gateway.evaluate(on(billing), None).await.decision;
+    assert!(elsewhere.allowed, "{elsewhere:?}");
+    // One on no service at all does.
+    let everywhere = h
+        .incident("Everything is down", lists.sev1, lists.created, &[])
+        .await?;
+    h.age("Incident", everywhere).await?;
+    let refused = h.gateway.evaluate(on(billing), None).await.decision;
+    assert_eq!(
+        refused.summary,
+        "Action blocked during active critical incident freeze (Everything is down)."
+    );
+    Ok(())
+}
+
+/// Nor on how many other maintenance events were planned for the same time (#18847).
+#[tokio::test]
+async fn a_maintenance_event_in_progress_is_found_among_many_newer_events() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let [_scheduled, ongoing, _ended, completed, _reviewing] = h.maintenance_states().await?;
+    let event = h.maintenance("Database upgrade", -1, 1, ongoing).await?;
+    h.age("ScheduledMaintenance", event).await?;
+    // Newer ones: completed before their planned end, then planned to have ended an hour ago.
+    for (state, started, ends) in [(completed, 1, 1), (ongoing, 48, -1)] {
+        h.many_maintenances(state, started, ends).await?;
+        let refused = h
+            .gateway
+            .evaluate(
+                h.code_write(PolicyActionCategory::FeatureChange, None),
+                None,
+            )
+            .await
+            .decision;
+        assert!(!refused.allowed && !refused.fail_closed, "{refused:?}");
+        assert_eq!(
+            refused.summary,
+            "Action blocked by active change-freeze window \"Database upgrade\"."
         );
     }
     Ok(())
