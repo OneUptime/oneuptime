@@ -46,6 +46,8 @@ export interface SchemaDumpAttribute {
   allowed_values?: Array<string> | undefined;
   default?: string | undefined;
   nested?: Record<string, SchemaDumpAttribute> | undefined;
+  // Whether a change of it replaces the resource.
+  replaces?: boolean | undefined;
 }
 
 export interface SchemaDumpBlock {
@@ -1099,6 +1101,14 @@ terraform import ${provider}_${handwritten.name}.example <on_call_duty_policy_sc
     if (defaultText) {
       parts.push(defaultText);
     }
+    if (attr.replaces) {
+      /*
+       * The Crossplane provider takes its field descriptions from this line,
+       * without the sentences that name Terraform: it replaces nothing, and
+       * reports such a change as one it cannot make.
+       */
+      parts.push("Changing it makes Terraform replace the resource.");
+    }
 
     if (attr.nested && Object.keys(attr.nested).length > 0) {
       const anchor: string = `nestedatt--${attributePath.join("--")}`;
@@ -1226,7 +1236,7 @@ description: |-
 # ${provider}_${resource.name} (Resource)
 
 ${resourceDescription}
-${renamedNote}
+${renamedNote}${this.getReplacedNote(resource)}
 ## Example Usage
 
 \`\`\`terraform
@@ -1235,9 +1245,57 @@ ${this.generateResourceExample(resource, block)}
 ${this.getResourceGuide(resource)}
 ## Schema
 
-${this.renderSchema(this.withGuideLinks(resource, block.attributes))}
+${this.renderSchema(
+  this.withGuideLinks(
+    resource,
+    this.withReplacements(resource, block.attributes),
+  ),
+)}
 
 ${importSection}`;
+  }
+
+  /*
+   * What a change does to a record that OneUptime has no update for: every
+   * attribute replaces it. Empty for every other page.
+   */
+  private getReplacedNote(resource: TerraformResource): string {
+    const isReplaced: boolean =
+      !resource.operations?.update &&
+      Object.values(resource.schema).some((attr: TerraformAttribute) => {
+        return Boolean(attr.forceNew);
+      });
+
+    if (!isReplaced) {
+      return "";
+    }
+
+    const replacement: string = resource.operations?.delete
+      ? "Terraform deletes the record and creates a new one, with an `id` of its own."
+      : "Terraform creates a new record, with an `id` of its own. The old one stays in OneUptime, which has no delete for it either.";
+
+    return `
+~> **A change replaces it:** OneUptime has no update for this resource. When you change an attribute, ${replacement}
+`;
+  }
+
+  // The attributes, each that only a create takes marked as one that replaces.
+  private withReplacements(
+    resource: TerraformResource,
+    attributes: Record<string, SchemaDumpAttribute>,
+  ): Record<string, SchemaDumpAttribute> {
+    const marked: Record<string, SchemaDumpAttribute> = { ...attributes };
+
+    for (const [name, attr] of Object.entries(resource.schema)) {
+      const attributeName: string = StringUtils.toTerraformAttributeName(name);
+      const shown: SchemaDumpAttribute | undefined = marked[attributeName];
+
+      if (attr.forceNew && (shown?.required || shown?.optional)) {
+        marked[attributeName] = { ...shown, replaces: true };
+      }
+    }
+
+    return marked;
   }
 
   /*

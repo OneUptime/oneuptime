@@ -456,7 +456,9 @@ func PlanPersonID(ctx context.Context, client *Client, req resource.ModifyPlanRe
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(a.ID), planned)...)
 	}
 
-	if a.Replaces && hasState && !stateID.IsNull() && !planned.Equal(stateID) {
+	// Named for a record that has nobody yet too: only a create takes it.
+	isNamed := !configID.IsNull() || !email.IsNull()
+	if a.Replaces && hasState && isNamed && !planned.Equal(stateID) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root(a.ID))
 	}
 }
@@ -539,7 +541,8 @@ func PlanPeopleIDs(ctx context.Context, client *Client, req resource.ModifyPlanR
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(a.ID), planned)...)
 	}
 
-	if a.Replaces && hasState && !stateIDs.IsNull() && !planned.Equal(stateIDs) {
+	areNamed := !configIDs.IsNull() || !emails.IsNull()
+	if a.Replaces && hasState && areNamed && !planned.Equal(stateIDs) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root(a.ID))
 	}
 }
