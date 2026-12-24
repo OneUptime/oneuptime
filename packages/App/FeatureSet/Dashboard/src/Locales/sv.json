@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "Det budgetfönstret har börjat om och användningen är tillbaka under taket; det här är den senaste förbrukningen av budgeten, inte en pågående. Höj budgeten om du väntar dig samma trafik igen.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "Den koden stämmer inte. Ange den sexsiffriga kod som din autentiseringsapp visar nu.",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "Den koden stämmer inte. Ange koden från det senaste meddelandet vi skickade, eller skicka en ny kod.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "Den koden har redan använts. Vänta tills din autentiseringsapp visar nästa och ange den.",
   "That counts as down, so an incident opens.": "Det räknas som nere, så en incident öppnas.",
   "That counts as down, so its status changes to Offline.": "Det räknas som nere, så dess status ändras till Offline.",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",
