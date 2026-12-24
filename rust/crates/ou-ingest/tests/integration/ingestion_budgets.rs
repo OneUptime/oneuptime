@@ -147,9 +147,10 @@ async fn of_several_signals_only_the_one_over_its_budget_is_dropped() -> TestRes
 
 /// A gate that counts everything, and notes what it was asked.
 #[derive(Debug, Default)]
-struct NotingGate {
+pub(crate) struct NotingGate {
     admitted: Mutex<Vec<(BudgetSignal, u64)>>,
-    settled: Mutex<Vec<(u64, u64)>>,
+    /// What each batch counted as it arrived, and what it was settled to.
+    pub(crate) settled: Mutex<Vec<(u64, u64)>>,
 }
 
 #[async_trait]

@@ -163,7 +163,7 @@ async fn stored_row(
         &[message],
         Utc::now(),
     )
-    .await
+    .await?
     .into_iter()
     .map(|log| log.row)
     .collect::<Vec<_>>();
@@ -377,7 +377,7 @@ async fn a_forwarded_line_is_stored_under_node_keys() -> TestResult {
         &[message],
         Utc::now(),
     )
-    .await
+    .await?
     .into_iter()
     .map(|log| log.row)
     .collect::<Vec<_>>();
@@ -439,7 +439,7 @@ async fn a_line_is_stored_for_each_device_at_its_address_and_kept_when_none_is()
         &[line("10.15.84.1"), line("10.15.84.99")],
         Utc::now(),
     )
-    .await;
+    .await?;
     // Each device's under its own name's service; the unmatched one under the shared one.
     let mut filed: Vec<(Option<Uuid>, String)> = logs
         .iter()
