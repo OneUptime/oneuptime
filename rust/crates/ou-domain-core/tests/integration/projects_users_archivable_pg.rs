@@ -1882,6 +1882,72 @@ async fn seat_limit_enforced_on_team_member_invite_and_bulk_update_profiles_emai
     Ok(())
 }
 
+/// A row of an import with a text longer than an account takes, or with a phone number that is
+/// none, fails alone and says what to change; the others are imported.
+#[tokio::test]
+async fn an_import_says_which_people_have_a_name_too_long() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    let (fits, too_long) = ("é".repeat(50), "é".repeat(51));
+    let rows = [
+        "email,name,phone".to_string(),
+        format!("target@acme.test,{too_long},"),
+        format!("newcomer@acme.test,{too_long},"),
+        format!("other@acme.test,{fits},+1 (415) 555-0142"),
+        "owner@acme.test,Olive,call me".to_string(),
+    ];
+    let (status, answered) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/user/bulk-update-profiles",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "csvText": rows.join("\n"), "createMissingUsers": true })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    let refusal = "name length cannot be more than 50 characters";
+    let failed = |row: i64, email: &str, error: &str| json!({ "rowNumber": row, "email": email, "error": error });
+    assert_eq!(
+        answered["failed"],
+        json!([
+            failed(2, "target@acme.test", refusal),
+            failed(3, "newcomer@acme.test", refusal),
+            failed(
+                5,
+                "owner@acme.test",
+                "Phone is not in valid format: call me"
+            ),
+        ])
+    );
+    assert_eq!(
+        (&answered["createdCount"], &answered["updatedCount"]),
+        (&json!(1), &json!(0))
+    );
+    let people: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "email", "name", "companyPhoneNumber" FROM "User"
+           WHERE "email" IN ('newcomer@acme.test', 'other@acme.test', 'owner@acme.test')
+           ORDER BY "email""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let person = |email: &str, name: &str, phone: Option<&str>| {
+        (
+            email.to_string(),
+            Some(name.to_string()),
+            phone.map(str::to_string),
+        )
+    };
+    assert_eq!(
+        people,
+        [
+            person("other@acme.test", &fits, Some("+14155550142")),
+            person("owner@acme.test", "Olive Owner", None),
+        ]
+    );
+    Ok(())
+}
+
 /// `#16137`: `global_config_*` SSO endpoints run targeted SQL without loading
 /// `"File"."file"` BYTEA blobs or overwriting `"User"` rows, and unrelated
 /// `PgCoreStore::upsert_user` calls never implicitly revoke concurrent non-SSO sessions.
