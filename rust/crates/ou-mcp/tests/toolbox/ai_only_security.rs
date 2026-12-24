@@ -13,6 +13,7 @@ use crate::resources::make;
 use crate::responses::id;
 use crate::shared_reads::{a_run_about, member, person, AnyResult, Server};
 use crate::shared_telemetry::fields;
+use crate::shown::shown_to;
 
 const ADDRESS: &str = "198.51.100.7";
 
@@ -199,7 +200,9 @@ async fn the_cases_of_a_list_are_those_its_statuses_count_as() -> TestResult {
 
         let next = told(json!({ "limit": 1, "skip": 1 })).await?;
         assert!(
-            next.starts_with("Security cases (open) - 1 of 2\nShowing rows 2\u{2013}2 of 2 total."),
+            next.starts_with(
+                "Security cases (open) - 2 found\nShowing rows 2\u{2013}2 of 2 total."
+            ),
             "{next}"
         );
         assert_eq!(fields(&next, "title"), ["Brute force from 198.51.100.7"]);
@@ -292,6 +295,123 @@ async fn one_case_is_told_with_what_fired_on_it_and_how_it_was_closed() -> TestR
         }
         assert_eq!(fields(&told, "declaredIncident"), [declared], "{told}");
         assert!(told.ends_with("Detections (latest first):\n(no rows found)"));
+    }
+    Ok(())
+}
+
+/// `#16994`: a list of cases is shown as a table and one case as its card, and each source is
+/// said in the reader's language. What the project calls a status and a priority is data.
+#[tokio::test]
+async fn cases_are_shown_in_a_table_and_one_as_its_card() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::new().await?);
+    let cases = seed_cases(&server.pool).await?;
+    let viewer = person(vec![UserPermission::allow("SecurityViewer")]);
+    let tool = "query_security_cases";
+
+    let about = json!({ "entity": ADDRESS });
+    assert_eq!(
+        shown_to(&viewer, &server, tool, about.clone()).await?,
+        json!({
+            "id": "", "type": "Table", "title": "Security cases (2)",
+            "data": {
+                "columns": [
+                    { "key": "case", "title": "Case", "type": "text" },
+                    { "key": "title", "title": "Title", "type": "text" },
+                    { "key": "status", "title": "Status", "type": "text" },
+                    { "key": "priority", "title": "Priority", "type": "text" },
+                    { "key": "aiVerdict", "title": "AI Verdict", "type": "text" },
+                ],
+                "rows": [
+                    {
+                        "case": "CASE-2", "title": "New admin key", "status": "With the bank",
+                        "priority": "Some day",
+                    },
+                    {
+                        "case": "CASE-1", "title": "Brute force from 198.51.100.7",
+                        "status": "Fresh", "priority": "Now or never",
+                        "aiVerdict": "Likely Malicious",
+                    },
+                ],
+                "tableWords": {
+                    "title": {
+                        "template": "Security cases ({{count}})",
+                        "values": { "count": { "figure": 2 } },
+                    },
+                    "cells": [{}, { "aiVerdict": { "term": "Likely Malicious" } }],
+                },
+            },
+        })
+    );
+    let one = json!({ "securityCaseId": cases.brute_force });
+    assert_eq!(
+        shown_to(&viewer, &server, tool, one.clone()).await?,
+        json!({
+            "id": "", "type": "ResourceCard", "title": "Security case",
+            "data": {
+                "resourceType": "Security case",
+                "heading": "CASE-1 Brute force from 198.51.100.7",
+                "subheading": "Fresh · Now or never",
+                "statusColor": "#000000",
+                "fields": [
+                    { "label": "Detections", "value": "2" },
+                    { "label": "Entities", "value": "IP Address: 198.51.100.7" },
+                ],
+                "words": {
+                    "kind": { "term": "Security case" },
+                    "line": ["Fresh", "Now or never"],
+                    "facts": [
+                        { "label": { "term": "Detections" }, "value": { "figure": 2 } },
+                        {
+                            "label": { "term": "Entities" },
+                            "value": { "list": [{
+                                "template": "{{type}}: {{value}}",
+                                "values": { "type": { "term": "IP Address" }, "value": ADDRESS },
+                            }] },
+                        },
+                    ],
+                },
+                "origin": "Read",
+            },
+        })
+    );
+
+    let cases_alone = person(vec![UserPermission::allow("ReadSecurityCase")]);
+    let count = json!({ "figure": 2 });
+    let case = "CASE-1 Brute force from 198.51.100.7";
+    for (reader, arguments, words) in [
+        (
+            &viewer,
+            about,
+            json!({
+                "template": "Security cases (open, about {{entity}}) - {{count}} found",
+                "values": { "entity": ADDRESS, "count": count },
+            }),
+        ),
+        (
+            &viewer,
+            one.clone(),
+            json!({
+                "template": "Security case {{case}} ({{detections}})",
+                "values": {
+                    "case": case,
+                    "detections": {
+                        "list": [{ "template": "{{count}} detections", "count": 2 }],
+                    },
+                },
+            }),
+        ),
+        // How much fired is not told to whoever may not read it.
+        (
+            &cases_alone,
+            one,
+            json!({
+                "template": "{{kind}} {{name}}",
+                "values": { "kind": { "term": "Security case" }, "name": case },
+            }),
+        ),
+    ] {
+        let source = server.answer(reader, tool, arguments).await??.details;
+        assert_eq!(source.and_then(|source| source.words), Some(words));
     }
     Ok(())
 }
@@ -394,7 +514,7 @@ async fn the_playbooks_that_are_on_are_told_with_their_steps() -> TestResult {
         let told = |arguments: Value| server.told(&props, "query_security_playbooks", arguments);
         let all = told(json!({})).await?;
         assert!(
-            all.starts_with("Security playbooks that are on (2 found)\n"),
+            all.starts_with("Security playbooks that are on (2)\n"),
             "{all}"
         );
         assert_eq!(
@@ -411,7 +531,7 @@ async fn the_playbooks_that_are_on_are_told_with_their_steps() -> TestResult {
         );
         let next = told(json!({ "limit": 1, "skip": 1 })).await?;
         assert!(
-            next.starts_with("Security playbooks that are on (1 of 2)\nShowing rows 2\u{2013}2"),
+            next.starts_with("Security playbooks that are on (2)\nShowing rows 2\u{2013}2"),
             "{next}"
         );
         assert_eq!(fields(&next, "name"), ["Look at a stolen key"]);

@@ -40,7 +40,7 @@ type Failure = Box<dyn std::error::Error>;
 /// Stands in for the code behind Data Security's buttons, which this crate cannot reach: it
 /// writes a decision into the issue, and only an accepted risk asks first in every mode.
 #[derive(Debug)]
-struct StandInButtons;
+pub(crate) struct StandInButtons;
 
 fn accepts_the_risk(args: &Map<String, Value>) -> bool {
     args.get("change").and_then(Value::as_str) == Some("accept-risk")

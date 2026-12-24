@@ -15,19 +15,58 @@ use crate::data_security::reconciler::status;
 use crate::data_security::risk::Severity;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_ai::read_widgets::shown::figure;
+use ou_ai::read_widgets::Column;
+use ou_ai::setup_actions::words::{term, text as said, Sentence};
 use ou_ai::tool_serialize::{arg_string, Page, Row};
 use ou_db_pg::{DbError, InteractionProps, PgRow};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// What a list may be asked for, and the status it stands for: every issue for the last.
-const STATUSES: [(&str, Option<&str>); 5] = [
-    ("open", Some(status::OPEN)),
-    ("accepted", Some(status::ACCEPTED)),
-    ("resolved", Some(status::RESOLVED)),
-    ("not-an-issue", Some(status::NOT_AN_ISSUE)),
-    ("all", None),
+/// Issues that can be asked for.
+struct Listed {
+    /// As they are asked for.
+    word: &'static str,
+    /// Their status; none for issues of every status.
+    status: Option<&'static str>,
+    /// What the list is called, and what the one of a single severity is.
+    label: &'static str,
+    of_severity: &'static str,
+}
+
+/// The open ones first: those are listed when nothing is said.
+const LISTS: [Listed; 5] = [
+    Listed {
+        word: "open",
+        status: Some(status::OPEN),
+        label: "Data security issues (open) - {{count}} found",
+        of_severity: "Data security issues (open, {{severity}}) - {{count}} found",
+    },
+    Listed {
+        word: "accepted",
+        status: Some(status::ACCEPTED),
+        label: "Data security issues (accepted) - {{count}} found",
+        of_severity: "Data security issues (accepted, {{severity}}) - {{count}} found",
+    },
+    Listed {
+        word: "resolved",
+        status: Some(status::RESOLVED),
+        label: "Data security issues (resolved) - {{count}} found",
+        of_severity: "Data security issues (resolved, {{severity}}) - {{count}} found",
+    },
+    Listed {
+        word: "not-an-issue",
+        status: Some(status::NOT_AN_ISSUE),
+        label: "Data security issues (not-an-issue) - {{count}} found",
+        of_severity: "Data security issues (not-an-issue, {{severity}}) - {{count}} found",
+    },
+    Listed {
+        word: "all",
+        status: None,
+        label: "Data security issues (all) - {{count}} found",
+        of_severity: "Data security issues (all, {{severity}}) - {{count}} found",
+    },
 ];
 
 /// The most severe first.
@@ -85,17 +124,18 @@ pub(super) async fn query_data_security_issues(
     if let Some(id) = one {
         return one_issue(reads, id).await;
     }
-    let which = one_of(args, "status", &STATUSES.map(|(word, _)| word))?.unwrap_or("open");
+    let asked = one_of(args, "status", &LISTS.map(|listed| listed.word))?;
+    let [open, ..] = &LISTS;
+    let which = LISTS
+        .iter()
+        .find(|listed| asked == Some(listed.word))
+        .unwrap_or(open);
     let severity = one_of(args, "severity", &SEVERITIES.map(Severity::as_str))?;
     let store = store_asked(args)?;
     let check = arg_string(args, "checkId");
 
     let mut query = Map::new();
-    let stored = STATUSES
-        .into_iter()
-        .find(|(word, _)| *word == which)
-        .and_then(|(_, stored)| stored);
-    if let Some(status) = stored {
+    if let Some(status) = which.status {
         query.insert("status".to_string(), json!(status));
     }
     if let Some(severity) = severity {
@@ -125,12 +165,26 @@ pub(super) async fn query_data_security_issues(
         .iter()
         .map(|issue| issue_list_row(issue, group_of(&groups, issue)))
         .collect();
+    let count = ("count", figure(total));
     let label = match severity {
-        Some(severity) => format!("Data security issues ({which}, {severity})"),
-        None => format!("Data security issues ({which})"),
+        Some(severity) => {
+            Sentence::of(which.of_severity, vec![("severity", term(severity)), count])
+        }
+        None => Sentence::of(which.label, vec![count]),
     };
     let target = json!({ "type": "DataSecurityIssues" });
-    Ok(Answer::page_of(&label, page, &rows, total, target))
+    let title = Sentence::of(
+        "Data security issues ({{count}})",
+        vec![("count", figure(rows.len()))],
+    );
+    let columns = [
+        Column::text("title", "Issue"),
+        Column::text("store", "Store"),
+        Column::text("severity", "Severity"),
+        Column::number("riskScore", "Risk"),
+        Column::text("status", "Status"),
+    ];
+    Ok(Answer::page_of(label, page, &rows, total, target).with_table(&title, &columns, &rows))
 }
 
 /// Refuses a store that is not there and a check that nothing is called: that no issue names one
@@ -179,10 +233,14 @@ async fn one_issue(reads: Reads<'_>, id: Uuid) -> Result<Answer, DbError> {
         .find(|title| !title.is_empty())
         .unwrap_or_default();
     let answer = Answer {
-        label: format!("Data security issue: {title}"),
+        label: Sentence::of(
+            "Data security issue: {{title}}",
+            vec![("title", said(title))],
+        ),
         told: Told::rows(&[row]),
         row_count: 1,
         target: CitationTarget::data_security_issue(id).to_json(),
+        widget: None,
     };
     let of_store = select.get("dataStore").and_then(Value::as_object);
     let reads_store =

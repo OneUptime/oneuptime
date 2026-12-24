@@ -70,22 +70,6 @@ fn ch_row(project: Uuid, entity: Uuid, fields: Value) -> Value {
     row
 }
 
-async fn call_json(
-    exec: &dyn ObservabilityToolExecutor,
-    project: Uuid,
-    tool: &str,
-    args: Value,
-) -> Result<Value, Box<dyn std::error::Error>> {
-    let outcome = exec
-        .execute_observability_tool(&project.to_string(), tool, &map_of(args))
-        .await
-        .map_err(|e| format!("{tool} returned Err: {e}"))?;
-    if !outcome.success {
-        return Err(format!("{tool} failed: {:?}", outcome.error_message).into());
-    }
-    Ok(serde_json::from_str(&outcome.text)?)
-}
-
 fn owner_props(project: Uuid, user: Uuid) -> InteractionProps {
     InteractionProps {
         tenant_id: Some(project.to_string()),
@@ -927,8 +911,12 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
     .await?;
     assert_eq!(fields(&rums, "id"), [rum_id.to_string()], "{rums}");
 
-    let repos = call_json(&exec, project_id, "list_code_repositories", json!({})).await?;
-    assert_eq!(repos["rows"][0]["organizationName"], json!("acme"));
+    // GitHub's are read through its App, which this project has not installed.
+    let repositories = told(&exec, project_id, "list_code_repositories", json!({})).await?;
+    assert!(
+        repositories.starts_with("(no code repository in this project whose source"),
+        "{repositories}"
+    );
 
     let slos = told(
         &exec,
@@ -1104,15 +1092,6 @@ async fn r3_t5_05_pg_read_tools_match_node_mcp_parity() -> TestResult {
         [rum_id.to_string()],
         "{rum_by_id}"
     );
-
-    let repos_search = call_json(
-        &exec,
-        project_id,
-        "list_code_repositories",
-        json!({ "search": "checkout" }),
-    )
-    .await?;
-    assert_eq!(repos_search["count"], json!(1));
 
     let slo_by_id = told(
         &exec,

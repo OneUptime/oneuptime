@@ -1033,78 +1033,142 @@
   },
   {
     "name": "query_data_stores",
-    "description": "List Data Security data stores with sensitivity, exposure, and findings counts.",
+    "description": "Data Security's data stores - the buckets, databases, warehouses and telemetry streams OneUptime watches - with how sensitive each is (Restricted, Confidential, Internal, Public), the kinds of sensitive data found in it, how exposed it is and its open issues, riskiest first. Pass dataStoreId for one store with what was found where (each data type by column, field, object pattern or attribute, with counts and confidence - never a value), who can reach it and its open issues. Without it, list stores: filter by sensitivity (that level or above), dataType (a data type's id or name, such as credit-card-number or Email address), exposure (Public, Other accounts, Internet reachable, Private, Unknown), provider (aws, azure, gcp, self-managed, oneuptime) or name (part of a store's name). Answers \"which stores hold card numbers\", \"what is public\" and \"what do we have in eu-west-1\".",
     "inputSchema": {
       "type": "object",
       "properties": {
         "dataStoreId": {
-          "type": "string"
+          "type": "string",
+          "description": "One store's ID, for what was found in it, who can reach it and its open issues."
         },
         "sensitivity": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Restricted",
+            "Confidential",
+            "Internal",
+            "Public"
+          ],
+          "description": "Only stores at least this sensitive."
         },
         "dataType": {
-          "type": "string"
+          "type": "string",
+          "description": "Only stores holding this data type: its id or its name."
         },
         "exposure": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Public",
+            "Other accounts",
+            "Internet reachable",
+            "Private",
+            "Unknown",
+            "Not checked yet",
+            "Can't be checked"
+          ],
+          "description": "Only stores this exposed."
         },
         "provider": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "aws",
+            "azure",
+            "gcp",
+            "self-managed",
+            "oneuptime"
+          ],
+          "description": "Only stores of this provider."
         },
         "name": {
-          "type": "string"
+          "type": "string",
+          "description": "Only stores whose name contains this."
         },
         "limit": {
-          "type": "integer"
+          "type": "number",
+          "description": "Maximum stores to list (default 15, max 50)."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Rows to skip for paging through a large result (default 0, max 500)."
         }
       }
     }
   },
   {
     "name": "query_data_security_issues",
-    "description": "List Data Security posture issues by status, severity, check, or data store.",
+    "description": "Data Security issues: what is wrong with how a data store keeps its data - a public bucket, a database open to the internet, no encryption or backups, secrets or plaintext passwords in a store, sensitive data in logs, data outside its allowed regions - each with a severity and a risk score from 0 to 100. Pass dataSecurityIssueId for one issue with its evidence, why it matters and how to fix it on the store's cloud (console steps, the CLI command and Terraform). Without it, list issues riskiest first: status (open by default, accepted, resolved, not-an-issue or all), severity (Critical, High, Medium, Low), dataStoreId or checkId. An issue one mistake made together with others says so: issueGroup is the cause they share (a module, a stack, a tag, who created them or a name pattern), with how many issues the group holds, open and fixed - Fix the Cause on Data Security > Issues fixes every one at once. Answers \"what should we fix first\".",
     "inputSchema": {
       "type": "object",
       "properties": {
         "dataSecurityIssueId": {
-          "type": "string"
+          "type": "string",
+          "description": "One issue's ID, for its evidence and how to fix it."
         },
         "status": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "open",
+            "accepted",
+            "resolved",
+            "not-an-issue",
+            "all"
+          ],
+          "description": "Which issues to list (default \"open\")."
         },
         "severity": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Critical",
+            "High",
+            "Medium",
+            "Low"
+          ],
+          "description": "Only issues of this severity."
         },
         "dataStoreId": {
-          "type": "string"
+          "type": "string",
+          "description": "Only the issues of this store."
         },
         "checkId": {
-          "type": "string"
+          "type": "string",
+          "description": "Only the issues of this check, such as public-read or not-encrypted-at-rest."
         },
         "limit": {
-          "type": "integer"
+          "type": "number",
+          "description": "Maximum issues to list (default 15, max 50)."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Rows to skip for paging through a large result (default 0, max 500)."
         }
       }
     }
   },
   {
     "name": "query_data_store_access",
-    "description": "Inspect principals with access to Data Security data stores.",
+    "description": "Who and what can reach Data Security's data stores, from each cloud's own access settings (bucket policies and ACLs, role assignments, IAM bindings, snapshot shares) and from traces: the internet, other accounts, roles, users, groups, service principals, service accounts and services. Pass dataStoreId for everyone who can reach one store, public and outside access first. Pass principal - part of a role's ARN, a user, group or service account, or a service's name - for every store it can reach, most sensitive first: the blast radius of a leaked credential or a breached host. externalOnly=true keeps only access from outside the project's connected accounts. Exactly one of dataStoreId and principal.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "dataStoreId": {
-          "type": "string"
+          "type": "string",
+          "description": "One store's ID: who can reach it."
         },
         "principal": {
-          "type": "string"
+          "type": "string",
+          "description": "Part of a principal's id or name: what it can reach."
         },
         "externalOnly": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Only access from outside the project's connected accounts."
         },
         "limit": {
-          "type": "integer"
+          "type": "number",
+          "description": "Maximum entries to list (default 25, max 50)."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Rows to skip for paging through a large result (default 0, max 500)."
         }
       }
     }
@@ -1344,21 +1408,34 @@
   },
   {
     "name": "query_security_cases",
-    "description": "List and inspect Security Cases and their linked detections.",
+    "description": "Read security cases. Pass securityCaseId for one case with its detections (what fired, how often, the entities it names, a sample event message) and the incident it declared, if any. Without it, list cases: status=\"open\" (default), \"closed\" or \"all\", and entity to list only the cases about one user, host, IP address or domain - a recurrence, or a wider attack.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "securityCaseId": {
-          "type": "string"
+          "type": "string",
+          "description": "One case's ID, for its full details and detections."
         },
         "status": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "open",
+            "closed",
+            "all"
+          ],
+          "description": "Which cases to list (default \"open\")."
         },
         "entity": {
-          "type": "string"
+          "type": "string",
+          "description": "Only the cases about this entity (a user, host, IP address or domain)."
         },
         "limit": {
-          "type": "integer"
+          "type": "number",
+          "description": "Maximum cases to list (default 10, max 25)."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Rows to skip for paging through a large result (default 0, max 500)."
         }
       }
     }
@@ -1407,10 +1484,19 @@
   },
   {
     "name": "query_security_playbooks",
-    "description": "List available security response playbooks and their step definitions.",
+    "description": "List the project's security playbooks that are on: each one's ID, name, what starts it and its steps in order, marking the steps that wait for a person's approval (containment does unless a Security Admin turned it off). Use it to say which playbook fits a case.",
     "inputSchema": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "limit": {
+          "type": "number",
+          "description": "Maximum playbooks to list (default 50, max 50)."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Rows to skip for paging through a large result (default 0, max 500)."
+        }
+      }
     }
   },
   {
@@ -1834,7 +1920,16 @@
     "description": "List the code repositories connected to this project, with the repositoryId needed by search_code and read_code_file. Call this first when the user asks about source code and you do not already know which repository to look in.",
     "inputSchema": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "limit": {
+          "type": "number",
+          "description": "Maximum repositories to list (default 50, max 50)."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Rows to skip for paging through a large result (default 0, max 500)."
+        }
+      }
     }
   },
   {

@@ -463,18 +463,12 @@ async fn the_telemetry_tools_read_the_baselines_columns_and_leave_the_company_ai
         let read = told(&tools, project, tool, arguments).await?;
         assert_eq!(fields(&read, field), [wanted], "{tool}: {read}");
     }
-    for (tool, arguments, key) in [
-        (
-            "query_network_transceivers",
-            json!({ "networkDeviceId": dev_id.to_string() }),
-            "transceivers",
-        ),
-        ("get_profile_hotspots", json!({}), "profiles"),
-    ] {
-        let read = answer(&tools, project, tool, arguments).await?;
-        assert_eq!(read["count"], json!(1), "{tool}: {read}");
-        assert!(read[key].is_array(), "{tool}: {read}");
-    }
+    let device = json!({ "networkDeviceId": dev_id.to_string() });
+    let optics = told(&tools, project, "query_network_transceivers", device).await?;
+    assert_eq!(fields(&optics, "port"), ["Eth1/1"], "{optics}");
+    let hotspots = answer(&tools, project, "get_profile_hotspots", json!({})).await?;
+    assert_eq!(hotspots["count"], json!(1), "{hotspots}");
+    assert!(hotspots["profiles"].is_array(), "{hotspots}");
 
     // The spans: the company AI tool's chat is left out of every read of them...
     let no_chat = format!("Trace {CHAT_TRACE} (0 spans)\n(no data found)");
@@ -957,27 +951,24 @@ async fn rum_containers_and_transceivers_scope_group_and_enforce_viewer_rbac() -
     );
 
     // 3. Transceivers (#16582): PG NetworkDevice.transceiverSnapshot, interfaceName/problemsOnly, viewer RBAC.
-    let transceivers = answer(
+    let transceivers = told(
         &project_tools,
         project,
         "query_network_transceivers",
         json!({ "networkDeviceId": dev_a.to_string(), "interfaceName": "ETH0" }),
     )
     .await?;
-    assert_eq!(transceivers["count"], json!(1), "{transceivers}");
-    assert_eq!(transceivers["transceivers"][0]["port"], json!("eth0"));
-    assert_eq!(transceivers["transceivers"][0]["optic"], json!("FS SFP-0"));
-    assert_eq!(transceivers["networkDeviceId"], json!(dev_a.to_string()));
+    assert_eq!(fields(&transceivers, "port"), ["eth0"], "{transceivers}");
+    assert_eq!(fields(&transceivers, "optic"), ["FS SFP-0"]);
 
-    let problems_only = answer(
+    let problems_only = told(
         &project_tools,
         project,
         "query_network_transceivers",
         json!({ "networkDeviceId": dev_a.to_string(), "problemsOnly": true }),
     )
     .await?;
-    assert_eq!(problems_only["count"], json!(1), "{problems_only}");
-    assert_eq!(problems_only["transceivers"][0]["port"], json!("eth1"));
+    assert_eq!(fields(&problems_only, "port"), ["eth1"], "{problems_only}");
 
     let dev_denied = viewer_tools
         .execute_observability_tool(

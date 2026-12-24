@@ -19,7 +19,7 @@ impl World {
             let id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug,
                        "repositoryHostedAt", "organizationName", "repositoryName")
-                   VALUES (1, $1, $2, $2, 'GitHub', 'acme', $2) RETURNING "_id""#,
+                   VALUES (1, $1, $2, $2, 'Git', 'acme', $2) RETURNING "_id""#,
             )
             .bind(self.project_id)
             .bind(name)
@@ -66,7 +66,7 @@ impl World {
         self.work_reaching(run, &model, Some(self.mcp_access()))
             .await?;
         let told = model.tool_answers().concat();
-        assert!(told.contains("\"count\""), "{told}");
+        assert!(told.contains("plain Git repositor"), "{told}");
         Ok(REPOSITORIES
             .into_iter()
             .filter(|name| told.contains(name))
