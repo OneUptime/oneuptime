@@ -1,5 +1,4 @@
-//! The test page an answer offers, and the one sent from it (Node's `AIChatTestPage.ts` and the
-//! parts of `OnCallTestPageService.getResult` that `POST /ai-chat/message-test-page` reads).
+//! The test page an answer offers, and the one sent from it (Node's `AIChatTestPage.ts`).
 //!
 //! An answer offers a test page on one of its cards (a `ResourceCard` widget's
 //! `data.testPage`): the on-call policy's, or one to the person themselves. Once one is sent,
@@ -12,17 +11,6 @@ use uuid::Uuid;
 
 use super::page_context::is_uuid_text;
 use crate::tool_serialize::parse_js_date;
-
-/// Who a test page was for (`OnCallTestPageKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TestPageKind {
-    /// A policy's levels.
-    Policy,
-    /// Someone other than whoever sent it.
-    Member,
-    /// The person who sent it.
-    Myself,
-}
 
 /// What an answer offers (`AIChatTestPageOffer`), at its card.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,45 +94,35 @@ pub fn with_test_page_sent(widgets: &[Value], found: &OfferOnCard, sent: &Value)
     )
 }
 
-/// Who a test page was for (`getKindOf`): a policy's, else whether it paged anyone but its
-/// sender.
-pub fn kind_of(
-    policy_id: Option<Uuid>,
-    sender: Option<Uuid>,
-    recipients: &[Option<Uuid>],
-) -> TestPageKind {
-    if policy_id.is_some() {
-        return TestPageKind::Policy;
-    }
-    let paged_somebody_else = recipients
-        .iter()
-        .flatten()
-        .any(|recipient| Some(*recipient) != sender);
-    if paged_somebody_else {
-        TestPageKind::Member
-    } else {
-        TestPageKind::Myself
-    }
-}
-
-/// Whether a test page is the one an answer offers (`isTestPageOfOffer`): the policy's own
-/// test, or one to the person themselves, which paged no one else.
-pub fn is_test_page_of_offer(
+/// Whether the test page that `result` tells of is the one an answer offers
+/// (`isTestPageOfOffer`): the policy's own test, or one to `caller` themselves, which paged no
+/// one else.
+pub(super) fn is_test_page_of_offer(
     found: &OfferOnCard,
-    kind: TestPageKind,
-    policy_id: Option<Uuid>,
-    recipients: &[Option<Uuid>],
+    result: &Map<String, Value>,
     caller: Uuid,
 ) -> bool {
+    let text = |key: &str| result.get(key).and_then(Value::as_str).unwrap_or_default();
     if let Some(offered) = found.policy_id() {
-        return kind == TestPageKind::Policy
-            && policy_id.is_some_and(|policy| policy.to_string() == offered);
+        return text("kind") == "Policy" && text("policyId").eq_ignore_ascii_case(offered);
     }
-    kind == TestPageKind::Myself
-        && recipients
-            .iter()
+    let caller = caller.to_string();
+    let steps = result.get("steps").and_then(Value::as_array);
+    text("kind") == "Self"
+        && steps
+            .into_iter()
             .flatten()
-            .all(|recipient| *recipient == caller)
+            .filter_map(|step| step.get("userId")?.as_str())
+            .all(|paged| paged.eq_ignore_ascii_case(&caller))
+}
+
+/// When the test page that `result` tells of was sent; now, for a result that does not say it.
+pub(super) fn started_at(result: &Map<String, Value>) -> DateTime<Utc> {
+    result
+        .get("startedAt")
+        .and_then(Value::as_str)
+        .and_then(parse_js_date)
+        .unwrap_or_else(Utc::now)
 }
 
 /// What a test page sent from an answer is recorded as (`AIChatTestPageSent`).
@@ -253,38 +231,42 @@ mod tests {
     fn a_test_page_matches_the_offer_it_was_sent_from() -> Result<(), String> {
         let me = Uuid::from_u128(1);
         let someone = Uuid::from_u128(2);
-        let policy = Uuid::parse_str(POLICY).map_err(|error| error.to_string())?;
         let mine = offer_on_card(&[card(json!({ "kind": "self" }))]).ok_or("no offer")?;
         let policys =
             offer_on_card(&[card(json!({ "kind": "policy", "policyId": POLICY }))]).ok_or("no")?;
+        let is_of = |found: &OfferOnCard, result: Value| {
+            result
+                .as_object()
+                .is_some_and(|result| is_test_page_of_offer(found, result, me))
+        };
+        // A step without a person is one that found nobody to page.
+        let to =
+            |kind: &str, person: Uuid| json!({ "kind": kind, "steps": [{ "userId": person }, {}] });
 
-        let to_me = [Some(me), None];
-        let kind = kind_of(None, Some(me), &to_me);
-        assert_eq!(kind, TestPageKind::Myself);
-        assert!(is_test_page_of_offer(&mine, kind, None, &to_me, me));
-        assert!(!is_test_page_of_offer(&policys, kind, None, &to_me, me));
+        assert!(is_of(&mine, to("Self", me)));
+        assert!(!is_of(&policys, to("Self", me)));
+        assert!(!is_of(&mine, to("Member", someone)));
+        // One that somebody else sent to themselves.
+        assert!(!is_of(&mine, to("Self", someone)));
 
-        let to_someone = [Some(someone)];
-        let kind = kind_of(None, Some(me), &to_someone);
-        assert_eq!(kind, TestPageKind::Member);
-        assert!(!is_test_page_of_offer(&mine, kind, None, &to_someone, me));
-
-        let kind = kind_of(Some(policy), Some(me), &to_someone);
-        assert_eq!(kind, TestPageKind::Policy);
-        assert!(is_test_page_of_offer(
-            &policys,
-            kind,
-            Some(policy),
-            &to_someone,
-            me
-        ));
-        assert!(!is_test_page_of_offer(
-            &policys,
-            kind,
-            Some(me),
-            &to_someone,
-            me
-        ));
+        let mut of_a_policy = to("Policy", someone);
+        assert!(!is_of(&policys, of_a_policy.clone()));
+        let another = Uuid::from_u128(3).to_string();
+        for (policy, is_offered) in [(POLICY, true), (another.as_str(), false)] {
+            of_a_policy["policyId"] = json!(policy);
+            assert_eq!(is_of(&policys, of_a_policy.clone()), is_offered, "{policy}");
+            assert!(!is_of(&mine, of_a_policy.clone()));
+        }
         Ok(())
+    }
+
+    #[test]
+    fn a_test_page_was_sent_when_its_result_says() {
+        let result = json!({ "startedAt": "2026-11-19T10:15:00.123456Z" });
+        let at = result.as_object().map(started_at);
+        assert_eq!(
+            at.map(crate::tool_serialize::iso),
+            Some("2026-11-19T10:15:00.123Z".to_string())
+        );
     }
 }

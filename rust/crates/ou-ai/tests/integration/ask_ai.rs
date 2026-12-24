@@ -3046,7 +3046,8 @@ async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
     Ok(())
 }
 
-/// Reads one test page, of `run`, for `asker` alone: one that Ana answered on her phone.
+/// Reads one test page, of `run`, for `asker` alone, who sent it to herself: one that Ana
+/// answered on her phone.
 #[derive(Debug)]
 struct AnsweredTestPage {
     run: Uuid,
@@ -3078,15 +3079,16 @@ impl IncidentsToolReader for AnsweredTestPage {
         _project_id: Uuid,
         props: &InteractionProps,
         execution_log_id: Uuid,
-    ) -> Result<Map<String, Value>, String> {
+    ) -> Result<Map<String, Value>, DbError> {
         if execution_log_id != self.run || props.user_id != Some(self.asker.to_string()) {
-            return Err("Test page not found.".to_string());
+            return Err(DbError::BadData("Test page not found.".to_string()));
         }
         let result = json!({
             "kind": "Self", "recordKind": "Incident", "severityName": "Critical",
             "status": "Acknowledged", "acknowledgedByName": "Ana", "acknowledgedChannel": "SMS",
+            "startedAt": "2026-12-25T10:15:00.123456Z",
             "steps": [{
-                "userName": "Ana", "status": "Acknowledged",
+                "userId": self.asker, "userName": "Ana", "status": "Acknowledged",
                 "deliveries": [{ "channel": "SMS", "status": "Acknowledged" }],
             }],
         });
@@ -3127,29 +3129,12 @@ async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
         .bind(&card)
         .execute(&f.pool)
         .await?;
+    // Which test pages the person may read, the reader of their results says (#18871).
     let log = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
-               ("_id", "version", "projectId", "status", "statusMessage", "userNotificationEventType", "createdByUserId")
-           VALUES ($1, 1, $2, 'Executed', 'Sent', 'Test Page', $3)"#,
-    )
-    .bind(log)
-    .bind(f.project)
-    .bind(f.asker)
-    .execute(&f.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline"
-               ("_id", "version", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType",
-                "statusMessage", "status", "alertSentToUserId")
-           VALUES ($1, 1, $2, $3, 'Test Page', 'Sent', 'Sent', $4)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(f.project)
-    .bind(log)
-    .bind(f.asker)
-    .execute(&f.pool)
-    .await?;
+    install_incidents_tool_reader(Arc::new(AnsweredTestPage {
+        run: log,
+        asker: f.asker,
+    }));
 
     let refusals = [
         (
@@ -3184,7 +3169,7 @@ async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
     assert_eq!(reply["messageId"], json!(message));
     assert_eq!(reply["testPage"]["executionLogId"], json!(log.to_string()));
     let sent_at = reply["testPage"]["sentAt"].as_str().unwrap_or_default();
-    assert!(sent_at.ends_with('Z') && sent_at.contains('T'), "{sent_at}");
+    assert_eq!(sent_at, "2026-12-25T10:15:00.123Z");
     let widgets: Option<Value> =
         sqlx::query_scalar(r#"SELECT "widgets" FROM "AIConversationMessage" WHERE "_id" = $1"#)
             .bind(asked.assistant_message)
@@ -3198,10 +3183,6 @@ async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
     );
 
     // The next answer is written from what became of it (#18768).
-    install_incidents_tool_reader(Arc::new(AnsweredTestPage {
-        run: log,
-        asker: f.asker,
-    }));
     let next = f
         .ask(json!({
             "content": "Did the test page reach Ana?",

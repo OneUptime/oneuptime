@@ -10,8 +10,9 @@
 //! it pages.
 //!
 //! And what became of a test page that was sent from an answer of Ask AI
-//! (`OnCallTestPageService.getResult`), which no tool asks for: Ask AI reads it with the
-//! conversation so far (`ask_ai::test_page_notes`).
+//! (`OnCallTestPageService.getResult`), which no tool asks for: Ask AI reads it as the test page
+//! is recorded on its answer (`ask_ai::routes`), and with the conversation so far
+//! (`ask_ai::test_page_notes`).
 //!
 //! The reading is `ou-domain-incidents`' (Setup Health's findings and the pages that fix them;
 //! the monitor's whole chain); this crate does not depend on it, so the app installs it at boot
@@ -23,7 +24,7 @@
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{DbError, InteractionProps};
 use ou_notifications::paging_methods::Reach;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -43,8 +44,10 @@ pub const NOT_READ_HERE: &str =
     "This server does not read Setup Health or who is told for OneUptime AI, so nothing was read.";
 
 /// What a server that reads no test pages for Ask AI answers.
-pub(crate) const NO_TEST_PAGES_READ_HERE: &str =
-    "This server does not read test pages for OneUptime AI.";
+pub(crate) fn no_test_pages_read_here() -> DbError {
+    let why = "This server does not read test pages for OneUptime AI.";
+    DbError::ServiceUnavailable(why.to_string())
+}
 
 /// The page of the project's Setup Health (`SETUP_HEALTH_DASHBOARD_PATH`).
 const SETUP_HEALTH_PAGE: &str = "/dashboard/:projectId/home/setup-health";
@@ -144,14 +147,14 @@ pub trait IncidentsToolReader: Send + Sync + std::fmt::Debug {
 
     /// What became of the test page whose run is `execution_log_id`, as it stands now, in the
     /// fields the Dashboard draws it from (`OnCallTestPageService.getResult`): only for a
-    /// `props` that may read it.
+    /// `props` that may read it, which is decided here for all who ask.
     async fn test_page_result(
         &self,
         _project_id: Uuid,
         _props: &InteractionProps,
         _execution_log_id: Uuid,
-    ) -> Result<Map<String, Value>, String> {
-        Err(NO_TEST_PAGES_READ_HERE.to_string())
+    ) -> Result<Map<String, Value>, DbError> {
+        Err(no_test_pages_read_here())
     }
 }
 
