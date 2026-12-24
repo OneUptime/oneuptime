@@ -216,6 +216,55 @@ impl Warehouse {
         Ok(alert)
     }
 
+    /// The team Finance and the label Payroll: what the one owns or carries the other is set apart.
+    async fn finance(&self) -> TestResult<(Uuid, Uuid)> {
+        let (team, label) = (Uuid::new_v4(), Uuid::new_v4());
+        for statement in [
+            format!(
+                r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+                   VALUES ('{team}', 1, '{{project}}', 'Finance', 'finance')"#
+            ),
+            format!(
+                r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                    VALUES ('{label}', 1, '{{project}}', 'Payroll', 'payroll', '#000000')"##
+            ),
+        ] {
+            self.run(&statement).await?;
+        }
+        Ok((team, label))
+    }
+
+    /// `team` owns the `record` of the kind that `owned` names: `DataAsset`, `Service`.
+    async fn owns(&self, team: Uuid, owned: &str, record: Uuid) -> TestResult {
+        let mut column = owned.to_string();
+        column[..1].make_ascii_lowercase();
+        self.run(&format!(
+            r#"INSERT INTO "{owned}OwnerTeam" ("version", "projectId", "teamId", "{column}Id")
+               VALUES (1, '{{project}}', '{team}', '{record}')"#
+        ))
+        .await
+    }
+
+    /// From now on `team` has `permission` for the records that carry `label` alone; without one,
+    /// for those that it owns.
+    async fn may(&self, team: Uuid, permission: &str, label: Option<Uuid>) -> TestResult {
+        let grant = Uuid::new_v4();
+        let scope = if label.is_some() { "All" } else { "Owned" };
+        self.run(&format!(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "scope",
+                                             "isBlockPermission")
+               VALUES ('{grant}', 1, '{{project}}', '{team}', '{permission}', '{scope}', false)"#
+        ))
+        .await?;
+        let Some(label) = label else {
+            return Ok(());
+        };
+        self.run(&format!(
+            r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ('{grant}', '{label}')"#
+        ))
+        .await
+    }
+
     async fn make_private(&self, alert: Uuid) -> TestResult {
         let private = r#"UPDATE "Alert" SET "isPrivate" = true WHERE "_id" = "#;
         self.run(&format!("{private}'{alert}'")).await
@@ -433,36 +482,21 @@ async fn what_an_owner_or_a_label_sets_apart_from_a_reader_is_neither_named_nor_
     let caused = warehouse
         .alert(3, "Secret report is late", 1, about, Some(alert))
         .await?;
-    let [team, label, by_label] = [(); 3].map(|()| Uuid::new_v4());
-    let own = orders.revenue;
-    for statement in [
-        format!(
-            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
-               VALUES ('{team}', 1, '{{project}}', 'Finance', 'finance')"#
-        ),
-        format!(
-            r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
-                VALUES ('{label}', 1, '{{project}}', 'Payroll', 'payroll', '#000000')"##
-        ),
-        format!(
-            r#"INSERT INTO "DataAssetOwnerTeam" ("version", "projectId", "teamId", "dataAssetId")
-               VALUES (1, '{{project}}', '{team}', '{salaries}'), (1, '{{project}}', '{team}', '{rates}'),
-                      (1, '{{project}}', '{team}', '{own}')"#
-        ),
-        format!(
-            r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ('{payroll}', '{label}')"#
-        ),
-        format!(
-            r#"INSERT INTO "DataPipelineOwnerTeam" ("version", "projectId", "teamId", "dataPipelineId")
-               VALUES (1, '{{project}}', '{team}', '{sync}')"#
-        ),
-        format!(
-            r#"INSERT INTO "ServiceOwnerTeam" ("version", "projectId", "teamId", "serviceId")
-               VALUES (1, '{{project}}', '{team}', '{portal}')"#
-        ),
+    let (team, label) = warehouse.finance().await?;
+    for (owned, record) in [
+        ("DataAsset", salaries),
+        ("DataAsset", rates),
+        ("DataAsset", orders.revenue),
+        ("DataPipeline", sync),
+        ("Service", portal),
     ] {
-        warehouse.run(&statement).await?;
+        warehouse.owns(team, owned, record).await?;
     }
+    warehouse
+        .run(&format!(
+            r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ('{payroll}', '{label}')"#
+        ))
+        .await?;
     let apart = [
         "hr.salaries",
         "pay.rates",
@@ -489,24 +523,10 @@ async fn what_an_owner_or_a_label_sets_apart_from_a_reader_is_neither_named_nor_
     for alert in [cause, caused] {
         warehouse.make_private(alert).await?;
     }
-    warehouse
-        .run(&format!(
-            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "scope",
-                                             "isBlockPermission")
-               VALUES ('{by_label}', 1, '{{project}}', '{team}', 'ReadService', 'All', false),
-                      ('{}', 1, '{{project}}', '{team}', 'ReadDataAsset', 'Owned', false),
-                      ('{}', 1, '{{project}}', '{team}', 'ReadDataPipeline', 'Owned', false),
-                      ('{}', 1, '{{project}}', '{team}', 'ReadService', 'Owned', false)"#,
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            Uuid::new_v4()
-        ))
-        .await?;
-    warehouse
-        .run(&format!(
-            r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ('{by_label}', '{label}')"#
-        ))
-        .await?;
+    warehouse.may(team, "ReadService", Some(label)).await?;
+    for permission in ["ReadDataAsset", "ReadDataPipeline", "ReadService"] {
+        warehouse.may(team, permission, None).await?;
+    }
     let told = warehouse.told(alert, &telemetry).await?;
     assert_does_not_name(&told, &apart);
     assert_does_not_name(&told, &secrets);
@@ -524,6 +544,94 @@ async fn what_an_owner_or_a_label_sets_apart_from_a_reader_is_neither_named_nor_
         ],
     );
     assert_eq!(told.matches("- The pipeline ").count(), 1, "{told}");
+    Ok(())
+}
+
+/// Whoever may see an alert reads on it which table or pipeline it is about: that one is told
+/// whatever sets it apart, and nothing else that is set apart.
+#[tokio::test]
+async fn an_alert_on_what_is_set_apart_itself_is_told_its_lineage_and_its_runs() -> TestResult {
+    let warehouse = ou_testkit::or_skip!(Warehouse::open().await?);
+    let telemetry = away()?;
+    // hr.salaries is read into analytics.daily_revenue, and payroll_sync builds marts.revenue from
+    // it and staging.orders.
+    let orders = warehouse.orders().await?;
+    let salaries = warehouse.table("hr.salaries", 24 * 60).await?;
+    let sync = warehouse.pipeline("payroll_sync").await?;
+    warehouse.ran(sync, 4, 60, None).await?;
+    for (from, to, pipeline) in [
+        (salaries, orders.revenue, None),
+        (salaries, orders.marts, Some(sync)),
+        (orders.staging, orders.marts, Some(sync)),
+    ] {
+        warehouse.built(Some(from), to, pipeline).await?;
+    }
+    let about = ("dataAssetId", orders.revenue);
+    let late = warehouse.alert(1, "Late", 2, about, None).await?;
+    let about = ("dataPipelineId", sync);
+    let missing = warehouse.alert(2, "Missing", 2, about, None).await?;
+
+    // Every role of the project reads all of it.
+    let told = warehouse.told(late, &telemetry).await?;
+    let upstream = "  Upstream, what it is built from: 3 tables, 2 with a problem.";
+    assert_tells(&told, &[upstream, "  - hr.salaries, 1 step up"]);
+    let told = warehouse.told(missing, &telemetry).await?;
+    let upstream = "  Upstream, what it reads: 2 tables, 1 with a problem.";
+    assert_tells(&told, &[upstream, "  - hr.salaries (Warehouse), 1 step up"]);
+
+    // A role reads only what its team owns; or, of the tables, only those that carry its label, as
+    // pipelines carry none.
+    let (team, label) = warehouse.finance().await?;
+    let apart_by_label = format!(
+        r#"INSERT INTO "DataAssetLabel" ("dataAssetId", "labelId")
+           VALUES ('{salaries}', '{label}'), ('{}', '{label}')"#,
+        orders.revenue
+    );
+    for by_label in [false, true] {
+        if by_label {
+            for table in [
+                "TeamPermission",
+                "DataAssetOwnerTeam",
+                "DataPipelineOwnerTeam",
+            ] {
+                warehouse.run(&format!(r#"DELETE FROM "{table}""#)).await?;
+            }
+            warehouse.run(&apart_by_label).await?;
+            warehouse.may(team, "ReadDataAsset", Some(label)).await?;
+        } else {
+            warehouse.owns(team, "DataAsset", salaries).await?;
+            warehouse.owns(team, "DataAsset", orders.revenue).await?;
+            warehouse.owns(team, "DataPipeline", sync).await?;
+            warehouse.may(team, "ReadDataAsset", None).await?;
+            warehouse.may(team, "ReadDataPipeline", None).await?;
+        }
+        let told = warehouse.told(late, &telemetry).await?;
+        assert_tells(
+            &told,
+            &[
+                "- The table: analytics.daily_revenue (Warehouse) is late by 22 hours",
+                "- Its lineage (the tables it is built from, and the tables built from it), ",
+                "  Upstream, what it is built from: 2 tables, 1 with a problem.",
+                "  - raw.orders, 2 steps up, through staging.orders: late by 22 hours",
+                "  Downstream, what is built from it: 1 table, none with a problem.",
+                "- The pipeline airflow/dbt_build writes this table",
+                "  - FAIL, started 5 hours ago",
+            ],
+        );
+        assert_does_not_name(&told, &["hr.salaries"]);
+        let told = warehouse.told(missing, &telemetry).await?;
+        assert_tells(
+            &told,
+            &[
+                "- This alert is about the pipeline airflow/payroll_sync ",
+                "  - COMPLETE, started 4 hours ago (2026-11-10T08:00:00.000Z), took 1 minute",
+                "- The pipeline's lineage (the tables it reads, and the tables it writes and what is built from them), ",
+                "  Upstream, what it reads: 1 table, none with a problem.",
+                "  Downstream, what it writes and what is built from that: 1 table, none with a problem.",
+            ],
+        );
+        assert_does_not_name(&told, &["hr.salaries", "daily_revenue"]);
+    }
     Ok(())
 }
 
