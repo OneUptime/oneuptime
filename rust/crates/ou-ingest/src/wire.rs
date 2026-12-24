@@ -30,6 +30,7 @@ use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 use sha1::Sha1;
+use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::convert::Infallible;
 use std::future::Future;
@@ -519,6 +520,15 @@ fn read_onto<R: Read>(
 /// Returns true if `bytes` start with the two-byte gzip magic header (`0x1f 0x8b`).
 pub fn is_gzip_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
+}
+
+/// What `bytes` say where they are text, with U+FFFD for a letter that is no UTF-8. `None` for
+/// what has a zero byte beside such a letter, as protobuf does.
+pub(crate) fn text_of_bytes(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(Cow::Borrowed(text)),
+        Err(_) => (!bytes.contains(&0)).then(|| String::from_utf8_lossy(bytes)),
+    }
 }
 
 /// Decodes an HTTP body according to `Content-Encoding` (`identity`, `gzip`,
