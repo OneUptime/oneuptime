@@ -16,8 +16,8 @@ use ou_domain_core::pg_store::{
 };
 use ou_domain_core::{
     build_router, CloudConnectionRecord, CoreDomainConfig, CoreDomainState, DomainError,
-    NetworkDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
-    OpenStackNoticeRecord, ResourceAiAgentRecord,
+    NetworkDiscoveryImportRecord, NetworkInventoryStore, OpenStackNoticeRecord,
+    ResourceAiAgentRecord,
 };
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
@@ -37,7 +37,6 @@ const EDGE: &str = "de000000-0000-4000-8000-000000000002";
 const LOBBY: &str = "de000000-0000-4000-8000-000000000003";
 const RETIRED: &str = "de000000-0000-4000-8000-000000000004";
 const ELSEWHERE: &str = "de000000-0000-4000-8000-000000000005";
-const SPINE: &str = "de000000-0000-4000-8000-000000000006";
 const SCAN: &str = "5c000000-0000-4000-8000-000000000001";
 const SCAN_IMPORT: &str = "1a000000-0000-4000-8000-000000000001";
 const DEVICES_IMPORT: &str = "1a000000-0000-4000-8000-000000000002";
@@ -176,16 +175,10 @@ async fn network_rows_are_the_rows_both_releases_read_and_write() -> TestResult 
     devices_node_made_are_read_with_their_links(&pool).await?;
     clear(&pool).await?;
     projects(&pool).await?;
-    what_rust_writes_of_a_device_is_what_node_reads(&pool).await?;
-    clear(&pool).await?;
-    projects(&pool).await?;
     sites_are_read_with_the_maintenance_naming_them(&pool).await?;
     clear(&pool).await?;
     projects(&pool).await?;
     discovery_imports_are_the_runners_rows(&pool).await?;
-    clear(&pool).await?;
-    projects(&pool).await?;
-    appliances_are_the_serial_numbers_devices_hold(&pool).await?;
     clear(&pool).await?;
     projects(&pool).await?;
     hosts_log_sessions_and_notices_are_nodes_rows(&pool).await?;
@@ -337,24 +330,6 @@ async fn node_devices(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
-/// The devices a device's live links run to, in the order they were made,
-/// gone devices too.
-async fn links_from(
-    pool: &PgPool,
-    device: &str,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let rows = sqlx::query(
-        r#"SELECT "toDeviceId" FROM "NetworkDeviceLink"
-           WHERE "fromDeviceId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
-    )
-    .bind(id(device)?)
-    .fetch_all(pool)
-    .await?;
-    rows.iter()
-        .map(|row| Ok(row.try_get::<Uuid, _>("toDeviceId")?.to_string()))
-        .collect()
-}
-
 async fn version_of(
     pool: &PgPool,
     table: &str,
@@ -417,132 +392,6 @@ async fn devices_node_made_are_read_with_their_links(pool: &PgPool) -> TestResul
         assert!(store.get_network_device(project, device).await?.is_none());
     }
     assert!(store.list_network_devices("nope").await?.is_empty());
-    Ok(())
-}
-
-fn device(
-    id: &str,
-    project: &str,
-    name: &str,
-    status: &str,
-    neighbors: &[&str],
-) -> NetworkDeviceRecord {
-    NetworkDeviceRecord {
-        id: id.to_string(),
-        project_id: project.to_string(),
-        name: name.to_string(),
-        ip_address: "10.0.0.9".to_string(),
-        site_id: Some(HQ.to_string()),
-        status: status.to_string(),
-        neighbor_device_ids: neighbors.iter().map(|n| n.to_string()).collect(),
-        ..Default::default()
-    }
-}
-
-async fn what_rust_writes_of_a_device_is_what_node_reads(pool: &PgPool) -> TestResult {
-    node_devices(pool).await?;
-    node_link(pool, CORE, LOBBY, "2026-01-05T00:00:00Z", false).await?;
-    node_link(pool, CORE, RETIRED, "2026-01-03T00:00:00Z", false).await?;
-    let store = store(pool);
-
-    let upper_edge = EDGE.to_uppercase();
-    let spine = device(
-        SPINE,
-        PROJECT,
-        "Spine",
-        "Up",
-        &[EDGE, &upper_edge, ELSEWHERE, RETIRED, LOBBY],
-    );
-    store.upsert_network_device(spine.clone()).await?;
-    let row = sqlx::query(
-        r#"SELECT "name", "hostname", "siteId", "isReachable", "slug", "version",
-           "createdByActorType", "serialNumber" FROM "NetworkDevice" WHERE "_id" = $1"#,
-    )
-    .bind(id(SPINE)?)
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(row.try_get::<String, _>("name")?, "Spine");
-    assert_eq!(row.try_get::<String, _>("hostname")?, "10.0.0.9");
-    assert_eq!(row.try_get::<Option<Uuid>, _>("siteId")?, Some(id(HQ)?));
-    assert_eq!(row.try_get::<Option<bool>, _>("isReachable")?, Some(true));
-    assert!(row.try_get::<String, _>("slug")?.starts_with("spine-"));
-    assert_eq!(row.try_get::<i32, _>("version")?, 1);
-    assert_eq!(
-        row.try_get::<Option<String>, _>("createdByActorType")?
-            .as_deref(),
-        Some("System")
-    );
-    assert_eq!(links_from(pool, SPINE).await?, vec![EDGE, LOBBY]);
-    let read = store
-        .get_network_device(PROJECT, SPINE)
-        .await?
-        .ok_or("no device")?;
-    assert_eq!(read.neighbor_device_ids, vec![EDGE, LOBBY]);
-    assert_eq!(read.status, "Up");
-
-    // The same device again is no change.
-    store.upsert_network_device(spine).await?;
-    assert_eq!(version_of(pool, "NetworkDevice", SPINE).await?, 1);
-    assert_eq!(links_from(pool, SPINE).await?, vec![EDGE, LOBBY]);
-
-    // A device with no name, polled to neither, naming one neighbor less.
-    store
-        .upsert_network_device(device(SPINE, PROJECT, "", "Degraded", &[LOBBY]))
-        .await?;
-    assert_eq!(version_of(pool, "NetworkDevice", SPINE).await?, 2);
-    let reachable: Option<bool> =
-        sqlx::query_scalar(r#"SELECT "isReachable" FROM "NetworkDevice" WHERE "_id" = $1"#)
-            .bind(id(SPINE)?)
-            .fetch_one(pool)
-            .await?;
-    assert_eq!(reachable, None);
-    assert_eq!(links_from(pool, SPINE).await?, vec![LOBBY]);
-    let unlinked: i64 =
-        sqlx::query_scalar(r#"SELECT count(*) FROM "NetworkDeviceLink" WHERE "fromDeviceId" = $1"#)
-            .bind(id(SPINE)?)
-            .fetch_one(pool)
-            .await?;
-    assert_eq!(unlinked, 1);
-
-    // A link to a device that is gone is Node's to clear.
-    store
-        .upsert_network_device(device(CORE, PROJECT, "Core", "Down", &[EDGE]))
-        .await?;
-    assert_eq!(links_from(pool, CORE).await?, vec![RETIRED, EDGE]);
-    assert_eq!(
-        store
-            .get_network_device(PROJECT, CORE)
-            .await?
-            .ok_or("no device")?
-            .status,
-        "Down"
-    );
-
-    // Another project's device, or a deleted one, is not the project's.
-    for gone in [ELSEWHERE, RETIRED] {
-        assert!(not_found(
-            store
-                .upsert_network_device(device(gone, PROJECT, "Taken", "Up", &[]))
-                .await,
-            "Network device not found."
-        ));
-    }
-    assert_eq!(version_of(pool, "NetworkDevice", ELSEWHERE).await?, 1);
-    let mut no_site = device(SPINE, PROJECT, "Spine", "Up", &[]);
-    no_site.site_id = Some(MISSING.to_string());
-    assert!(refers_to_nothing(
-        store.upsert_network_device(no_site).await
-    ));
-    for (device_id, project, neighbor, site) in [
-        ("nope", PROJECT, EDGE, HQ),
-        (SPINE, "nope", EDGE, HQ),
-        (SPINE, PROJECT, "nope", HQ),
-        (SPINE, PROJECT, EDGE, "nope"),
-    ] {
-        let mut odd = device(device_id, project, "Spine", "Up", &[neighbor]);
-        odd.site_id = Some(site.to_string());
-        assert!(not_a_uuid(store.upsert_network_device(odd).await));
-    }
     Ok(())
 }
 
@@ -1031,114 +880,6 @@ async fn discovery_imports_are_the_runners_rows(pool: &PgPool) -> TestResult {
                 .await
         ));
     }
-    Ok(())
-}
-
-/// The serial number each device of `devices` holds.
-async fn serials(
-    pool: &PgPool,
-    devices: &[&str],
-) -> Result<Vec<Option<String>>, Box<dyn std::error::Error>> {
-    let mut held = Vec::new();
-    for device in devices {
-        held.push(
-            sqlx::query_scalar(r#"SELECT "serialNumber" FROM "NetworkDevice" WHERE "_id" = $1"#)
-                .bind(id(device)?)
-                .fetch_one(pool)
-                .await?,
-        );
-    }
-    Ok(held)
-}
-
-async fn appliances_are_the_serial_numbers_devices_hold(pool: &PgPool) -> TestResult {
-    node_devices(pool).await?;
-    for (device, serial) in [
-        (CORE, " q2xx-0001 "),
-        (EDGE, "Q2XX-0002"),
-        (LOBBY, "   "),
-        (RETIRED, "Q2XX-0003"),
-        (ELSEWHERE, "Q2XX-0002"),
-    ] {
-        sqlx::query(r#"UPDATE "NetworkDevice" SET "serialNumber" = $1 WHERE "_id" = $2"#)
-            .bind(serial)
-            .bind(id(device)?)
-            .execute(pool)
-            .await?;
-    }
-    let store = store(pool);
-
-    assert_eq!(
-        store.list_linked_appliances(PROJECT).await?,
-        vec![
-            json!({ "applianceId": "Q2XX-0001", "networkDeviceId": CORE }),
-            json!({ "applianceId": "Q2XX-0002", "networkDeviceId": EDGE }),
-        ]
-    );
-
-    // One appliance is one device: linking it moves it.
-    store
-        .set_linked_appliance(PROJECT, " q2xx-0002", Some(CORE.to_uppercase()))
-        .await?;
-    assert_eq!(
-        serials(pool, &[CORE, EDGE, ELSEWHERE]).await?,
-        vec![
-            Some("Q2XX-0002".to_string()),
-            None,
-            Some("Q2XX-0002".to_string())
-        ]
-    );
-    assert_eq!(
-        store.list_linked_appliances(PROJECT).await?,
-        vec![json!({ "applianceId": "Q2XX-0002", "networkDeviceId": CORE })]
-    );
-    assert_eq!(version_of(pool, "NetworkDevice", CORE).await?, 2);
-    store
-        .set_linked_appliance(PROJECT, "Q2XX-0002", Some(CORE.to_string()))
-        .await?;
-    assert_eq!(version_of(pool, "NetworkDevice", CORE).await?, 2);
-    store
-        .set_linked_appliance(PROJECT, &"q".repeat(64), Some(LOBBY.to_string()))
-        .await?;
-    assert_eq!(serials(pool, &[LOBBY]).await?, vec![Some("Q".repeat(64))]);
-    // Only what Meraki prints as a serial number is one, as Node takes it.
-    for not_a_serial in [
-        "q".repeat(65),
-        "Q2XX 0001".to_string(),
-        " ".to_string(),
-        "Q2XX-ÄÖ".to_string(),
-    ] {
-        assert!(matches!(
-            store
-                .set_linked_appliance(PROJECT, &not_a_serial, Some(LOBBY.to_string()))
-                .await,
-            Err(DomainError::BadData(m)) if m == "deviceSerial is not a serial number"
-        ));
-    }
-    store
-        .set_linked_appliance(PROJECT, "q2xx-0002", None)
-        .await?;
-    assert_eq!(
-        serials(pool, &[CORE, ELSEWHERE]).await?,
-        vec![None, Some("Q2XX-0002".to_string())]
-    );
-
-    for gone in [ELSEWHERE, RETIRED] {
-        assert!(not_found(
-            store
-                .set_linked_appliance(PROJECT, "Q2XX-0009", Some(gone.to_string()))
-                .await,
-            "Network device not found."
-        ));
-    }
-    assert!(not_a_uuid(
-        store
-            .set_linked_appliance(PROJECT, "Q2XX-0009", Some("nope".to_string()))
-            .await
-    ));
-    assert!(not_a_uuid(
-        store.set_linked_appliance("nope", "Q2XX-0009", None).await
-    ));
     Ok(())
 }
 
@@ -2044,11 +1785,6 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
         store.get_network_device(PROJECT, CORE).await.map(|_| ())
     ));
     assert!(unavailable(
-        store
-            .upsert_network_device(device(CORE, PROJECT, "Core", "Up", &[]))
-            .await
-    ));
-    assert!(unavailable(
         store.list_network_sites(PROJECT).await.map(|_| ())
     ));
     assert!(unavailable(
@@ -2063,14 +1799,6 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
     assert!(unavailable(
         store
             .upsert_discovery_import(import(NEW_IMPORT, PROJECT, None, "Running", 0))
-            .await
-    ));
-    assert!(unavailable(
-        store.list_linked_appliances(PROJECT).await.map(|_| ())
-    ));
-    assert!(unavailable(
-        store
-            .set_linked_appliance(PROJECT, "Q2XX-0001", Some(CORE.to_string()))
             .await
     ));
     assert!(unavailable(store.list_hosts(PROJECT).await.map(|_| ())));

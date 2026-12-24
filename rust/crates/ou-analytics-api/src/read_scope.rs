@@ -20,15 +20,19 @@ use async_trait::async_trait;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::metadata::{find_relation, find_table, join_table_columns};
 use ou_db_pg::{
-    HeldPermissions, OwnerTableEntry, OwnerTableRegistry, PermissionScope, UserPermission,
+    HeldPermissions, InteractionProps, OwnerTableEntry, OwnerTableRegistry, PermissionScope,
+    UserPermission,
 };
 use ou_schema_ir::ChTableDescriptor;
+use serde_json::Map;
 use sqlx::PgPool;
 
+use crate::caller::caller_of;
 use crate::scope::{
-    check_table_level_permissions, denied_columns_for_table, granting_table_permissions,
-    may_operate_on_table, owned_through_for_table, required_table_permissions, table_wildcard,
-    CallerContext, OperationKind, OwnedThroughSpec, ProjectReadScope, TelemetryReadScope,
+    authorize_and_scope_query, check_table_level_permissions, denied_columns_for_table,
+    granting_table_permissions, may_operate_on_table, owned_through_for_table,
+    required_table_permissions, table_wildcard, CallerContext, OperationKind, OwnedThroughSpec,
+    ProjectReadScope, TelemetryReadScope, TelemetryServiceFilter,
 };
 use crate::AnalyticsApiError;
 
@@ -604,6 +608,20 @@ impl ReadScopes {
     /// Underlying PostgreSQL pool exposed by the backing store, if any.
     pub fn pg_pool(&self) -> Option<&PgPool> {
         self.store.pg_pool()
+    }
+
+    /// Whose rows of `table` the person `props` describe may read
+    /// (`TelemetryReadAccess.getServiceFilter`), as the filter a query of a
+    /// route's own takes. Refuses who may read none of the table.
+    pub async fn filter_of(
+        &self,
+        props: &InteractionProps,
+        table: &ChTableDescriptor,
+    ) -> Result<TelemetryServiceFilter, AnalyticsApiError> {
+        let read = OperationKind::Read;
+        let caller = self.scope_to_table(caller_of(props), table, read).await?;
+        let scope = authorize_and_scope_query(&caller, table, read, &mut Map::new(), &[])?;
+        Ok(scope.to_service_filter(None, None))
     }
 
     /// `caller`, with what it may reach of `table` for `op` filled in: the

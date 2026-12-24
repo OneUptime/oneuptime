@@ -662,11 +662,6 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
         ),
         (
             Method::POST,
-            "/api/network-traffic/usage-appliances",
-            Some(json!({})),
-        ),
-        (
-            Method::POST,
             "/api/inventory-item/overview",
             Some(json!({})),
         ),
@@ -776,12 +771,12 @@ async fn wave2_network_devices_sites_discovery_hosts_cloud_and_resource_ai() -> 
         (
             Method::POST,
             "/api/network-traffic/link-appliance".to_string(),
-            Some(json!({ "applianceId": CID, "deviceId": DEV_1 })),
+            Some(json!({ "networkDeviceId": DEV_1 })),
         ),
         (
             Method::POST,
             "/api/network-traffic/unlink-appliance".to_string(),
-            Some(json!({ "applianceId": CID })),
+            Some(json!({})),
         ),
         (
             Method::POST,

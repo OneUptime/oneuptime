@@ -15,7 +15,7 @@ use super::meraki::{
 use super::reader::{
     iso, organization_name_of, read_meraki, ControllerRead, PullState, BACKFILL_MS,
 };
-use super::store::{Refile, TrafficStore};
+use super::store::{cluster_of, refile_since, Refile, TrafficStore};
 use super::summary::{count_unadded, ReadStatus, ReadSummary};
 use super::topology::record_topology;
 use super::usage::{usage_row_batches, DeviceMatches, RowOwner};
@@ -39,8 +39,6 @@ const MAX_DURATION: StdDuration = StdDuration::from_secs(6 * 60);
 const READ_INTERVALS: [i64; 5] = [5, 10, 15, 30, 60];
 /// `DEFAULT_NETWORK_CONTROLLER_READ_INTERVAL_IN_MINUTES`.
 pub const DEFAULT_READ_INTERVAL: i64 = 5;
-/// The days of traffic kept (`MAX_NETWORK_TRAFFIC_RANGE_DAYS`).
-const TRAFFIC_DAYS: i64 = 31;
 
 /// `INVENTORY_NOT_RECORDED_WARNING`.
 pub const INVENTORY_NOT_RECORDED_WARNING: &str =
@@ -252,10 +250,7 @@ impl ControllerReader<'_> {
         )
         .map_err(did_not_complete)?;
         api_key.clone_from(&settings.api_key);
-        let cluster = self
-            .env
-            .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
-            .unwrap_or_else(|| "oneuptime".to_string());
+        let cluster = cluster_of(self.env);
         let store = TrafficStore {
             client: self.clickhouse.ok_or_else(|| {
                 did_not_complete("this server has no telemetry store.".to_string())
@@ -366,8 +361,7 @@ impl ControllerReader<'_> {
             appliances: pending(&matches.by_serial, &filed.filed_appliances),
             networks: pending(&matches.by_network, &filed.filed_networks),
         };
-        let since = now - Duration::days(TRAFFIC_DAYS + 1);
-        match store.refile(&refile, since).await {
+        match store.refile(&refile, refile_since(now)).await {
             Ok(_) => {
                 let now_filed = |found: &HashMap<String, Uuid>| {
                     found
@@ -581,7 +575,7 @@ fn did_not_complete(reason: String) -> MerakiFailure {
 
 /// `NetworkControllerDeviceMatcher.match`: the device here each appliance is, by serial, by
 /// MAC, or by what a controller's reading says; and each network's first such appliance.
-async fn match_appliances(
+pub(super) async fn match_appliances(
     pool: &PgPool,
     project_id: Uuid,
     appliances: &[ControllerDevice],

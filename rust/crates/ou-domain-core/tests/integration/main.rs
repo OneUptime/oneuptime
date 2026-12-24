@@ -4,6 +4,7 @@ mod a4_w2_domain_pg;
 mod account_emails_pg;
 mod admin_notification_methods_pg;
 mod app_platforms_pg;
+mod appliance_link_pg_ch;
 mod audit_core_defaults_billing_pg;
 mod audit_core_devices_cloud_pg;
 mod audit_core_openstack_monitors_pg;
