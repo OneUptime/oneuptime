@@ -10,7 +10,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::code_fix_queue::why_nothing_takes_run;
 use ou_workers::executors::runner_status::update_runner_live_status_at;
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Value};
+use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
