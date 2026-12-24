@@ -1056,11 +1056,11 @@ mod tests {
         );
         assert_eq!(
             comment_outcome.return_values["organization-label-id"],
-            org_label_id
+            org_label_id.as_str()
         );
         assert_eq!(
             comment_outcome.return_values["note"],
-            format!("**Comment added in Huntress**\n\nAnalyst isolated host <{WORD_JOINER_STR}img src=x>")
+            json!(format!("**Comment added in Huntress**\n\nAnalyst isolated host <{WORD_JOINER_STR}img src=x>"))
         );
 
         // Closed report produces closed note, missing configured severity falls back to rank order.

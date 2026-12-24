@@ -74,7 +74,7 @@ fn normalize_operator_text(raw: &str) -> String {
 /// is `==`. Anything else must name a comparison; when it does not, the
 /// error holds the stored value as `String()` writes it.
 pub(crate) fn resolve_operator(raw: Option<&Value>) -> Result<Operator, String> {
-    let Some(raw) = raw.filter(|value| js::is_truthy(value)) else {
+    let Some(raw) = raw.filter(js::is_truthy) else {
         return Ok(Operator::Compare(Comparison::EqualTo));
     };
     let text = js::value_to_string(raw);
@@ -534,7 +534,7 @@ pub(crate) fn run_switch(
         }
         logs.push(reason.clone());
         return Ok(ComponentRunOutcome {
-            return_values: json!({}),
+            return_values: json!({}).into(),
             execute_port: case.id.clone(),
             execute_port_reason: Some(reason),
             suspend_for_ms: None,
@@ -549,7 +549,7 @@ pub(crate) fn run_switch(
     };
     logs.push(reason.clone());
     Ok(ComponentRunOutcome {
-        return_values: json!({}),
+        return_values: json!({}).into(),
         execute_port: "default".to_string(),
         execute_port_reason: Some(reason),
         suspend_for_ms: None,

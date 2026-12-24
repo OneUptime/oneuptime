@@ -424,7 +424,7 @@ fn read_document(
     missing: String,
     not_object: String,
 ) -> Result<Value, StepError> {
-    let Some(value) = value.filter(|value| js::is_truthy(value)) else {
+    let Some(value) = value.filter(js::is_truthy) else {
         return Err(StepError::Refused(missing));
     };
     let value = match value {
@@ -885,12 +885,12 @@ async fn run_trigger(
         Some(Value::Object(data)) => data.clone(),
         _ => Map::new(),
     };
-    if let Some(id) = args.get("_id").filter(|id| js::is_truthy(id)) {
+    if let Some(id) = args.get("_id").filter(js::is_truthy) {
         data.insert("_id".to_string(), id.clone());
     }
     let id = data
         .get("_id")
-        .filter(|id| js::is_truthy(id))
+        .filter(js::is_truthy)
         .map(js::value_to_string);
     if let Some(id) = id.as_deref().filter(|id| is_uuid(id)) {
         if store.is_private_record(table.name(), id).await {
