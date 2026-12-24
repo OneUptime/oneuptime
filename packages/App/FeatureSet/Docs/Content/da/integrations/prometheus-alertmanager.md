@@ -84,7 +84,7 @@ En selvhostet installation har sin egen vært i stedet for `oneuptime.com`.
 `[*]` læser hver advarsel i en notifikation, så en notifikation med tre advarsler kan åbne tre hændelser, op til **Maks. hændelser pr. anmodning** (`100`, medmindre du ændrer det). Hver advarsels egen `status` afgør, hvad der sker med dens hændelse: når én advarsel i en notifikation er løst, og to stadig er udløst, lukkes kun den løste advarsels hændelse. Se [Modtagelse af advarsler fra et andet system](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system) for, hvad hver indstilling gør.
 
 > [!WARNING]
-> Gruppér efter en værdi, der er forskellig fra advarsel til advarsel inden for én notifikation. Alertmanagers `fingerprint` er en hash af en advarsels samlede etiketsæt, så den er altid forskellig. En etiket i din rutes `group_by` er aldrig forskellig: det er netop den, der samler advarslerne i én notifikation. Gruppering efter `requestBody.alerts[*].labels.alertname` med ruten nedenfor folder hver advarsel i en notifikation sammen til én hændelse, som får den første advarsels status.
+> Gruppér efter en værdi, som hver advarsel har for sig selv. Alertmanagers `fingerprint` er sådan en: den er en hash af en advarsels samlede etiketsæt. Advarsler, der deler en værdi, såsom `requestBody.alerts[*].labels.alertname`, deler én hændelse. Den forbliver åben, så længe én af dem i notifikationen stadig er udløst. Men OneUptime vurderer hver notifikation for sig: med ruten nedenfor, som sender hver `instance` i sin egen notifikation, løser genopretningen på én server hændelsen, mens advarslen stadig er udløst på en anden. Gruppér kun efter sådan en etiket, når din rute samler alle advarsler, der deler den, i én notifikation.
 
 På en OpenStack-cloud knytter du også monitoren til cloudens side. En monitor for indgående anmodninger nævner ingen cloud i sine egne indstillinger, så dens hændelser ville nå **Hændelser** og ikke clouden. Åbn monitorens **Oversigt → Tilknyttede ressourcer** og tilføj OpenStack-clouden: hver hændelse er så også på cloudens **Hændelser**-side. [OpenStack efter udrulningsværktøj](/docs/telemetry/openstack-deployment-tools) har modtageren for hvert værktøj, der kører en Alertmanager, det sted, værktøjet læser den fra.
 
@@ -265,7 +265,6 @@ Når watchdog-advarslen ikke er kommet i ti minutter, går watchdog-monitoren of
 - Kontrollér, at ingen modtager sætter `send_resolved: false`: så sender Alertmanager aldrig en genopretning.
 - Kriteriets hændelse skal have **Løs hændelse automatisk**, under **Flere felter**.
 - **Felt, der signalerer genopretning** skal være `requestBody.alerts[*].status`, og **Værdi, der betyder genoprettet** præcis `resolved`. Sammenligningen skelner mellem store og små bogstaver.
-- Advarsler i en notifikation ud over **Maks. hændelser pr. anmodning** læses slet ikke, så deres genopretninger går også tabt.
 - En genopretning, der springes over, fordi for mange notifikationer ventede (se nedenfor), lader sin hændelse stå åben for altid: Alertmanager gentager udløste advarsler, men aldrig en genopretning. Løs sådan en hændelse manuelt.
 :::
 
@@ -282,7 +281,7 @@ En henvisning til et felt, som notifikationen ikke har, bliver stående, som den
 :::
 
 :::details For mange hændelser
-Gruppér din rute efter færre etiketter, eller hæv `group_interval`, så Alertmanager sender relaterede advarsler sammen. En lavere **Maks. hændelser pr. anmodning** begrænser hændelserne fra én notifikation, men advarsler ud over grænsen læses ikke, så deres genopretninger går også tabt.
+Gruppér din rute efter færre etiketter, eller hæv `group_interval`, så Alertmanager sender relaterede advarsler sammen. En lavere **Maks. hændelser pr. anmodning** begrænser hændelserne fra én notifikation, men udløste advarsler ud over grænsen åbner ingen hændelse, så ingen får besked om dem.
 :::
 
 :::details Et udbrud af notifikationer

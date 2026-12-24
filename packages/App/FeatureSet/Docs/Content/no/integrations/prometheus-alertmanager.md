@@ -84,7 +84,7 @@ En selvdriftet installasjon har sin egen vert i stedet for `oneuptime.com`.
 `[*]` leser hvert varsel i en varsling, så en varsling med tre varsler kan åpne tre hendelser, opptil **Maks. hendelser per forespørsel** (`100` med mindre du endrer det). Hvert varsels egen `status` avgjør hva som skjer med hendelsen: når ett varsel i en varsling er løst og to fortsatt er utløst, lukkes bare hendelsen til det løste varselet. Se [Motta varsler fra et annet system](/docs/monitor/incoming-request-monitor#motta-varsler-fra-et-annet-system) for hva hver innstilling gjør.
 
 > [!WARNING]
-> Grupper etter en verdi som varierer fra varsel til varsel innenfor én varsling. Alertmanagers `fingerprint` er en hash av hele etikettsettet til et varsel, så den varierer alltid. En etikett i `group_by` for ruten din varierer aldri: det er nettopp den som samler varslene i én varsling. Gruppering etter `requestBody.alerts[*].labels.alertname` med ruten nedenfor slår sammen hvert varsel i en varsling til én hendelse, som får statusen til det første varselet.
+> Grupper etter en verdi som hvert varsel har for seg selv. Alertmanagers `fingerprint` er en slik: den er en hash av hele etikettsettet til et varsel. Varsler som deler en verdi, som `requestBody.alerts[*].labels.alertname`, deler én hendelse. Den forblir åpen så lenge ett av dem i varslingen fortsatt er aktivt. Men OneUptime vurderer hver varsling for seg: med ruten nedenfor, som sender hver `instance` i sin egen varsling, løser gjenopprettingen på én server hendelsen mens varselet fortsatt er aktivt på en annen. Grupper etter en slik etikett bare når ruten din samler alle varsler som deler den, i én varsling.
 
 På en OpenStack-sky kobler du monitoren til skyen også. Innstillingene til en monitor for innkommende forespørsler navngir ingen sky, så hendelsene dens ville havnet under **Hendelser** og ikke i skyen. Åpne monitorens **Oversikt → Tilkoblede ressurser** og legg til OpenStack-skyen: hver hendelse er da også på skyens side **Hendelser**. [OpenStack etter distribusjonsverktøy](/docs/telemetry/openstack-deployment-tools) har mottakeren for hvert verktøy som kjører en Alertmanager, på stedet verktøyet leser den fra.
 
@@ -265,7 +265,6 @@ Når watchdog-varselet ikke har kommet på ti minutter, blir watchdog-monitoren 
 - Kontroller at ingen mottaker setter `send_resolved: false`: da sender Alertmanager aldri en gjenoppretting.
 - Hendelsen i kriteriet trenger **Løs hendelse automatisk**, under **Flere felt**.
 - **Felt som signaliserer gjenoppretting** må være `requestBody.alerts[*].status`, og **Verdi som betyr gjenopprettet** nøyaktig `resolved`. Sammenligningen skiller mellom store og små bokstaver.
-- Varsler i en varsling utover **Maks. hendelser per forespørsel** leses ikke i det hele tatt, så gjenopprettingene deres går også tapt.
 - En gjenoppretting som hoppes over fordi for mange varslinger ventet (se nedenfor), lar hendelsen sin stå åpen for alltid: Alertmanager gjentar utløste varsler, men aldri en gjenoppretting. Løs en slik hendelse manuelt.
 :::
 
@@ -282,7 +281,7 @@ En referanse til et felt som varslingen ikke har, blir stående slik den er skre
 :::
 
 :::details For mange hendelser
-Grupper ruten din etter færre etiketter, eller øk `group_interval`, slik at Alertmanager sender relaterte varsler sammen. En lavere **Maks. hendelser per forespørsel** begrenser hendelsene fra én varsling, men varsler utover grensen leses ikke, så gjenopprettingene deres går også tapt.
+Grupper ruten din etter færre etiketter, eller øk `group_interval`, slik at Alertmanager sender relaterte varsler sammen. En lavere **Maks. hendelser per forespørsel** begrenser hendelsene fra én varsling, men aktive varsler utover grensen åpner ingen hendelse, så ingen får beskjed om dem.
 :::
 
 :::details Et utbrudd av varslinger

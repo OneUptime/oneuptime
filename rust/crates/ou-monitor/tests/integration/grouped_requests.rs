@@ -22,7 +22,8 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
 /// What Node's `IncomingRequestIncidentGrouping` reads in each of these requests, for each of
-/// these settings.
+/// these settings. Two rules are not Node's: a value fires while any of its alerts does, and only
+/// values that fire count towards the most a request opens (issues #17764 and #18143).
 const NODE_GROUPINGS: &str = include_str!("../fixtures/node_request_groupings.json");
 
 /// The steps of the monitors of the documentation, as the Dashboard's form saves them
@@ -33,7 +34,7 @@ const DASHBOARD_MONITORS: &str = include_str!("../fixtures/dashboard_request_mon
 fn answer_of(request: &Value, criteria: &Map<String, Value>) -> Value {
     let mut answer = Map::new();
     match decide_for_matched_criteria(request, criteria, false) {
-        GroupingDecision::PerKeys(matches) => {
+        GroupingDecision::PerKeys { matches, .. } => {
             let opens = matches
                 .iter()
                 .map(|one| json!([one.fingerprint, one.labels, one.root_cause]));
@@ -78,6 +79,31 @@ fn a_request_is_split_into_its_values_as_node_splits_it() -> TestResult {
     }
     assert!(groupings.len() > 30);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+    Ok(())
+}
+
+/// Every recovery of a request is read, and a value that fires behind them opens its incident.
+#[test]
+fn a_request_of_many_recoveries_is_read_to_its_end() -> TestResult {
+    let monitors: Value = serde_json::from_str(DASHBOARD_MONITORS)?;
+    let mut steps = monitors["By name"].clone();
+    let criteria = criteria_of(&mut steps).next().ok_or("the criteria")?;
+    let criteria = criteria.as_object().ok_or("its settings")?;
+    let alert =
+        |name: String, status: &str| json!({ "status": status, "labels": { "alertname": name } });
+    let over = (0..20_000).map(|number| alert(format!("A{number}"), "resolved"));
+    let alerts: Vec<Value> = over.chain([alert("Disk".into(), "firing")]).collect();
+    let request = json!({ "requestBody": { "status": "firing", "alerts": alerts } });
+
+    let GroupingDecision::PerKeys { matches, left_out } =
+        decide_for_matched_criteria(&request, criteria, false)
+    else {
+        return Err("nothing fires".into());
+    };
+    let names: Vec<_> = matches.iter().map(|one| &one.labels["alertname"]).collect();
+    assert_eq!((names, left_out), (vec![&json!("Disk")], 0));
+    let recovered = collect_recoveries(&request, &[criteria], None);
+    assert_eq!(recovered.fingerprints.len(), 20_000);
     Ok(())
 }
 
@@ -189,6 +215,18 @@ impl Receiver {
         Ok((open.map(alert).collect(), all))
     }
 
+    /// What the check of the last notification says of values that it left out.
+    async fn left_out(&self) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT event->>'title' FROM "Monitor", jsonb_array_elements(
+                   "incomingMonitorRequest"::jsonb->'evaluationSummary'->'events') event
+               WHERE "_id" = $1 AND event->>'type' = 'series-left-out'"#,
+        )
+        .bind(self.monitor_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
     /// Asserts that these alerts have an open incident and an open alert each, `all` of each
     /// were ever opened, and the monitor is Offline as long as one is open.
     async fn stands_at(&self, open: &[&str], all: i64, when: &str) -> TestResult {
@@ -254,6 +292,77 @@ async fn each_alert_of_a_tool_has_an_incident_that_its_recovery_resolves() -> Te
             assert!(titles.iter().all(|title| title.starts_with("Shop")));
         }
     }
+    Ok(())
+}
+
+/// Two servers of one alert, whose recovery stands before or after the one that still fires.
+#[tokio::test]
+async fn an_incident_is_open_while_one_of_its_alerts_fires() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (fires, is_over) = (("Disk", "firing"), ("Disk", "resolved"));
+    for one_fires in [[is_over, fires], [fires, is_over]] {
+        let tool = Receiver::of_docs(&pool, "By name", |_| {}).await?;
+        tool.told(1, &one_fires).await?;
+        tool.stands_at(&["Disk"], 1, "it opens when one fires")
+            .await?;
+        tool.told(2, &one_fires).await?;
+        tool.stands_at(&["Disk"], 1, "it stays open").await?;
+        tool.told(3, &[is_over, is_over]).await?;
+        tool.stands_at(&[], 1, "both have recovered").await?;
+    }
+    Ok(())
+}
+
+/// **Max incidents per request** counts each value that fires, once. Whatever stands behind that
+/// many still says how the values are that are known, and which have recovered.
+#[tokio::test]
+async fn a_request_opens_no_more_incidents_than_its_criteria_allows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let tool = Receiver::of_docs(&pool, "By name", |steps| {
+        for criteria in criteria_of(steps).filter(|one| one["createIncidents"] == json!(true)) {
+            criteria["incidentGrouping"]["maxKeysPerPayload"] = json!(2);
+        }
+    })
+    .await?;
+    let fires = |name| (name, "firing");
+    let is_over = |name| (name, "resolved");
+
+    let five = [
+        fires("Disk"),
+        fires("Disk"),
+        fires("Cpu"),
+        fires("Fan"),
+        fires("Disk"),
+    ];
+    tool.told(1, &five).await?;
+    tool.stands_at(&["Cpu", "Disk"], 2, "one value three times")
+        .await?;
+    assert_eq!(tool.left_out().await?, ["Values left out: 1"]);
+
+    tool.told(
+        2,
+        &[is_over("Cpu"), is_over("Disk"), fires("Fan"), fires("Disk")],
+    )
+    .await?;
+    tool.stands_at(&["Disk", "Fan"], 3, "a recovery takes no place")
+        .await?;
+    assert!(tool.left_out().await?.is_empty());
+
+    let two_and_recoveries = [fires("Net"), fires("Ram"), is_over("Fan"), is_over("Disk")];
+    tool.told(3, &two_and_recoveries).await?;
+    tool.stands_at(&["Net", "Ram"], 5, "recoveries behind two that fire")
+        .await?;
+
+    let ram_last = [
+        is_over("Ram"),
+        fires("Disk"),
+        fires("Fan"),
+        fires("Net"),
+        fires("Ram"),
+    ];
+    tool.told(4, &ram_last).await?;
+    tool.stands_at(&["Disk", "Net", "Ram"], 6, "Ram's second alert fires")
+        .await?;
     Ok(())
 }
 

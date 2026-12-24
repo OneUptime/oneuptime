@@ -84,7 +84,7 @@ En egenvärdad installation har sin egen värd i stället för `oneuptime.com`.
 `[*]` läser varje larm i en avisering, så en avisering med tre larm kan öppna tre incidenter, upp till **Max antal incidenter per förfrågan** (`100` om du inte ändrar det). Varje larms egen `status` avgör vad som händer med dess incident: när ett larm i en avisering är löst och två fortfarande är utlösta stängs bara det lösta larmets incident. Se [Ta emot larm från ett annat system](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system) för vad varje inställning gör.
 
 > [!WARNING]
-> Gruppera efter ett värde som skiljer sig från larm till larm inom en avisering. Alertmanagers `fingerprint` är en hash av ett larms hela etikettuppsättning, så den skiljer sig alltid. En etikett i din routes `group_by` skiljer sig aldrig: det är den som samlar larmen i en avisering. Att gruppera efter `requestBody.alerts[*].labels.alertname` med routen nedan slår ihop varje larm i en avisering till en incident, som får det första larmets status.
+> Gruppera efter ett värde som varje larm har för sig självt. Alertmanagers `fingerprint` är ett sådant: den är en hash av ett larms hela etikettuppsättning. Larm som delar ett värde, till exempel `requestBody.alerts[*].labels.alertname`, delar en incident. Den förblir öppen så länge ett av dem i aviseringen fortfarande är aktivt. Men OneUptime bedömer varje avisering för sig: med routen nedan, som skickar varje `instance` i en egen avisering, löser återhämtningen på en server incidenten medan larmet fortfarande är aktivt på en annan. Gruppera efter en sådan etikett bara när din route samlar alla larm som delar den i en avisering.
 
 I ett OpenStack-moln länkar du även monitorn till molnet. En monitor av typen Inkommande begäran har inga egna inställningar som namnger något moln, så dess incidenter skulle hamna under **Incidenter** och inte hos molnet. Öppna monitorns **Översikt → Länkade resurser** och lägg till OpenStack-molnet: varje incident finns då också på molnets sida **Incidenter**. [OpenStack per driftsättningsverktyg](/docs/telemetry/openstack-deployment-tools) har mottagaren för varje verktyg som kör en Alertmanager, på det ställe där verktyget läser den.
 
@@ -265,7 +265,6 @@ När watchdog-larmet inte har kommit på tio minuter går watchdog-monitorn offl
 - Kontrollera att ingen mottagare anger `send_resolved: false`: då skickar Alertmanager aldrig någon återhämtning.
 - Kriteriets incident behöver **Lös incident automatiskt**, under **Fler fält**.
 - **Fält som signalerar återhämtning** måste vara `requestBody.alerts[*].status`, och **Värde som betyder återhämtad** exakt `resolved`. Jämförelsen är skiftlägeskänslig.
-- Larm i en avisering utöver **Max antal incidenter per förfrågan** läses inte alls, så deras återhämtningar går också förlorade.
 - En återhämtning som hoppas över för att för många aviseringar väntade (se nedan) lämnar sin incident öppen för alltid: Alertmanager upprepar utlösta larm, men aldrig en återhämtning. Lös en sådan incident manuellt.
 :::
 
@@ -282,7 +281,7 @@ En referens till ett fält som aviseringen inte har lämnas som den är skriven,
 :::
 
 :::details För många incidenter
-Gruppera din route efter färre etiketter, eller höj `group_interval`, så att Alertmanager skickar relaterade larm tillsammans. En lägre **Max antal incidenter per förfrågan** begränsar incidenterna från en avisering, men larm utöver gränsen läses inte, så deras återhämtningar går också förlorade.
+Gruppera din route efter färre etiketter, eller höj `group_interval`, så att Alertmanager skickar relaterade larm tillsammans. En lägre **Max antal incidenter per förfrågan** begränsar incidenterna från en avisering, men aktiva larm utöver gränsen öppnar ingen incident, så ingen får veta något om dem.
 :::
 
 :::details En skur av aviseringar
