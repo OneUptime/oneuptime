@@ -317,12 +317,6 @@ async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new
     served.sort_unstable();
     assert_eq!(served, ["198.51.100.9", "2001:db8::/32"], "{served:?}");
 
-    // A feed with nothing to serve has nothing to hold back.
-    let mut empty = loaded.clone();
-    empty.entries.clear();
-    let empty = store.hold_blocklist_feed_to_protections(empty).await?;
-    assert!(!empty.protection_check_unavailable);
-
     // What protects an address cannot be read: the feed says so, and the firewall keeps the list
     // it has. This server keeps what it read a minute; another one, which has not read the
     // project yet, cannot tell.
@@ -343,6 +337,17 @@ async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new
         .hold_blocklist_feed_to_protections(loaded.clone())
         .await?;
     assert!(unreadable.protection_check_unavailable);
+    // A feed with nothing to serve has nothing to hold back.
+    for (state, is_unavailable) in [("Lifted", false), ("Active", true)] {
+        sqlx::query(r#"UPDATE "SecurityBlock" SET "state" = $1"#)
+            .bind(state)
+            .execute(&pool)
+            .await?;
+        let held = other_server
+            .hold_blocklist_feed_to_protections(loaded.clone())
+            .await?;
+        assert_eq!(held.protection_check_unavailable, is_unavailable, "{state}");
+    }
     // It reads again on the next fetch, not a minute later.
     sqlx::query(r#"ALTER TABLE "NetworkAddressNameMoved" RENAME TO "NetworkAddressName""#)
         .execute(&pool)

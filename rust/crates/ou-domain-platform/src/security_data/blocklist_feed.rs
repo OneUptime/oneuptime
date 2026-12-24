@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::dashboards_integrations::dashboard_pg_service;
+use crate::security_blocklist_reconciler::types::entry_comment;
+use crate::security_cloud_waf::types::SecurityBlockReason;
 use crate::security_data_hooks::common::date_text;
 use crate::security_data_hooks::network_address_block::{
     contains_block, parse as parse_address_block, AddressFamily, NetworkAddressBlock,
@@ -33,6 +35,7 @@ use ou_security::{
 };
 use serde_json::json;
 use sha2::Sha256;
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -172,23 +175,72 @@ fn entry_matches_family(entry: &BlocklistFeedEntry, family: Option<&str>) -> boo
     }
 }
 
-/// How many entries a feed holds at most: the oldest blocks
-/// (`SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS`).
-pub(crate) const BLOCKLIST_FEED_MAX_ENTRIES: i64 = 20_000;
+/// How many addresses and ranges a feed serves at most.
+const BLOCKLIST_FEED_MAX_ENTRIES: i64 = 20_000;
 
-/// What a feed serves of the blocks in force, each its address or range and what is said of it,
-/// the oldest first: each address or range once, in the order of the addresses, so that the same
-/// blocks always make the same file (`selectSecurityBlocklistFeedEntries`).
-pub(crate) fn blocklist_feed_entries(
-    blocks: impl IntoIterator<Item = (String, String)>,
-) -> Vec<BlocklistFeedEntry> {
+/// What a block says that a full feed has no place for: a sentence of the Dashboard's
+/// (`SECURITY_BLOCKLIST_FEED_FULL_REASON`).
+const FEED_FULL: &str = "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.";
+
+/// What is `blocked` at feed `$1`, of the family it serves, and the `places` of `$2` addresses
+/// and ranges after the first `$3`. Those that a person blocked come first, then the newest, so
+/// a feed that is full does not go by age alone.
+const BLOCKED_AT_FEED: &str = r#"WITH blocked AS (
+        SELECT b."_id", b."value", b."source", b."createdAt", b."expiresAt", b."securityCaseId"
+        FROM "SecurityBlocklistFeed" AS f
+        JOIN "SecurityBlock" AS b ON b."projectId" = f."projectId"
+        WHERE f."_id" = $1
+          AND b."deletedAt" IS NULL
+          AND b."state" = 'Active'
+          AND b."indicatorType" IN ('IpAddress', 'IpRange', 'Cidr')
+          AND (b."expiresAt" IS NULL OR b."expiresAt" > now())
+          AND (
+              b."action" = 'Block'
+              OR (b."action" = 'Challenge' AND b."challengeFallsBackToBlock" = true)
+          )
+          AND (
+              (f."family" = 'Both' AND f."firewall" <> 'CheckPoint')
+              OR (strpos(b."value", ':') > 0) = (f."family" = 'IPv6')
+          )
+    ), places AS (
+        SELECT "value" FROM blocked
+        GROUP BY "value"
+        ORDER BY bool_or("source" = 'Person') DESC, max("createdAt") DESC, "value"
+        LIMIT $2 OFFSET $3
+    )"#;
+
+/// What feed `feed_id` serves of the blocks in force: each address or range once, with what is
+/// said of its oldest block, in the order of the addresses, so that the same blocks always make
+/// the same file (`selectSecurityBlocklistFeedEntries`).
+pub(crate) async fn blocklist_feed_entries(
+    pool: &PgPool,
+    feed_id: Uuid,
+) -> Result<Vec<BlocklistFeedEntry>, sqlx::Error> {
+    let sql = format!(
+        r#"{BLOCKED_AT_FEED}
+           SELECT blocked."value", c."caseNumberWithPrefix", blocked."expiresAt"
+           FROM places
+           JOIN blocked ON blocked."value" = places."value"
+           LEFT JOIN "SecurityCase" AS c
+               ON c."_id" = blocked."securityCaseId" AND c."deletedAt" IS NULL
+           ORDER BY blocked."createdAt", blocked."_id""#
+    );
+    let blocks: Vec<(String, Option<String>, Option<DateTime<Utc>>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(feed_id)
+            .bind(BLOCKLIST_FEED_MAX_ENTRIES)
+            .bind(0_i64)
+            .fetch_all(pool)
+            .await?;
     let mut entries = BTreeMap::new();
-    for (value, comment) in blocks {
+    for (value, case_number, expires_at) in blocks {
         if let Some(block) = parse_address_block(&value) {
-            entries.entry(block).or_insert(comment);
+            entries
+                .entry(block)
+                .or_insert_with(|| entry_comment(case_number.as_deref(), expires_at));
         }
     }
-    entries
+    Ok(entries
         .into_iter()
         .map(|(block, comment)| BlocklistFeedEntry {
             is_ipv6: block.family == AddressFamily::V6,
@@ -196,7 +248,29 @@ pub(crate) fn blocklist_feed_entries(
             comment: Some(comment),
             active: true,
         })
-        .collect()
+        .collect())
+}
+
+/// The addresses and ranges that are blocked at feed `feed_id` and have no place in it, as it is
+/// full: what [`blocklist_feed_entries`] leaves out.
+pub(crate) async fn blocked_without_a_place(
+    pool: &PgPool,
+    feed_id: Uuid,
+) -> Result<HashSet<String>, sqlx::Error> {
+    let sql = format!(r#"{BLOCKED_AT_FEED} SELECT "value" FROM places"#);
+    let values: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(feed_id)
+        .bind(None::<i64>)
+        .bind(BLOCKLIST_FEED_MAX_ENTRIES)
+        .fetch_all(pool)
+        .await?;
+    Ok(values.into_iter().collect())
+}
+
+/// Why a block has no place in the feed called `feed`.
+pub(crate) fn feed_full_reason(feed: &str) -> SecurityBlockReason {
+    SecurityBlockReason::with_values(FEED_FULL, [("feed", feed)])
+        .with_numbers([("entries", BLOCKLIST_FEED_MAX_ENTRIES as f64)])
 }
 
 /// `comment` on one line of printable text, as a firewall reads a line break in it as a line of
@@ -808,13 +882,12 @@ async fn handle_blocklist_feed_fetch(
     // What the project blocks now, of the family the feed serves, held to everything the project
     // protects as it is served - read only now that the fetch is let in. When what would protect
     // an entry cannot be read: 503 with Retry-After, and the firewall keeps the list it has.
-    let mut feed = feed;
-    feed.entries
-        .retain(|entry| entry_matches_family(entry, feed_family.as_deref()));
-    let feed = match state.store.hold_blocklist_feed_to_protections(feed).await {
+    let mut feed = match state.store.hold_blocklist_feed_to_protections(feed).await {
         Ok(feed) => feed,
         Err(err) => return err.into_response(),
     };
+    feed.entries
+        .retain(|entry| entry_matches_family(entry, feed_family.as_deref()));
     if feed.protection_check_unavailable {
         return PlatformError::ServiceUnavailable {
             message: "OneUptime could not check the blocklist against your protected addresses, so it served nothing new. Your firewall keeps the list it has; it is tried again in a minute.".to_string(),
@@ -1036,6 +1109,13 @@ pub(super) async fn blocklist_feed_revoke_secret(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_feed_is_told_in_a_sentence_the_dashboard_translates() {
+        let words =
+            include_str!("../../../../../packages/App/FeatureSet/Dashboard/src/Locales/en.json");
+        assert!(words.contains(&json!(FEED_FULL).to_string()));
+    }
 
     #[test]
     fn blocklist_source_ip_allows_fails_closed_on_malformed_non_empty_allowlist() {

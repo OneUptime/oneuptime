@@ -36,6 +36,7 @@ use ou_crypto::encrypt;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_block_destinations::find_for_project;
 use ou_domain_platform::security_blocklist_reconciler::types::{
     provider_name, sweep_range, SECURITY_BLOCK_HELD_BACK_PREFIX,
@@ -45,6 +46,7 @@ use ou_domain_platform::security_blocklist_reconciler::{
 };
 use ou_domain_platform::security_cloud_waf::service::blocklist_mutex_key;
 use ou_domain_platform::security_playbook_blocklist::SecurityPlaybookBlocklistExecutor;
+use ou_domain_platform::state::{PlatformConfig, PlatformStore};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
@@ -1448,6 +1450,164 @@ async fn a_pass_goes_on_until_no_block_is_left() -> TestResult {
     .await?;
     reconcile_project(&rec_deps, project_id, now + Duration::minutes(2), false).await?;
     assert_eq!(enforcements(&pool, project_id).await?, first);
+    Ok(())
+}
+
+/// How each block of the project stands after a pass that no destination is known to hold, or that
+/// one is to let go, the oldest first.
+async fn blocks_not_applied(
+    pool: &PgPool,
+    rec_deps: &ReconcileDeps,
+    project_id: Uuid,
+    now: DateTime<Utc>,
+) -> TestResult<Value> {
+    reconcile_project(rec_deps, project_id, now, false).await?;
+    let rows: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+        r#"SELECT b."value", e."state", e."errorReason"
+           FROM "SecurityBlockEnforcement" AS e
+           JOIN "SecurityBlock" AS b ON b."_id" = e."securityBlockId"
+           WHERE e."projectId" = $1 AND e."state" <> 'Applied'
+           ORDER BY b."createdAt""#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(json!(rows))
+}
+
+/// A feed serves 20,000 addresses. When more are blocked, those that a person blocked keep their
+/// places, then the newest do, and each block without a place says so on its page (#18863).
+#[tokio::test]
+async fn a_full_feed_says_which_blocks_it_has_no_place_for() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_exec_deps, rec_deps, _cache) = build_deps(&pool).await?;
+    let project_id = seed_project(&pool, "Full Feed").await?;
+    let now = Utc::now();
+    // The firewall holds the oldest block, which a person made, and 19,999 automatic ones.
+    seed_block(
+        &pool,
+        project_id,
+        None,
+        "IpAddress",
+        "203.0.113.7",
+        "Block",
+        "Edge",
+        None,
+        false,
+        now - Duration::days(30),
+    )
+    .await?;
+    let automatic = r#"INSERT INTO "SecurityBlock" (
+            "version", "projectId", "indicatorType", "value", "source", "createdAt"
+        )
+        SELECT 1, $1, 'IpAddress', host($2::inet + n), 'AutomaticResponse', $3 + n * interval '1 second'
+        FROM generate_series(1, $4::int) AS n"#;
+    sqlx::query(automatic)
+        .bind(project_id)
+        .bind("1.0.0.0")
+        .bind(now - Duration::days(2))
+        .bind(19_999)
+        .execute(&pool)
+        .await?;
+    let feed_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlocklistFeed" (
+               "_id", "version", "projectId", "name", "servedValues", "servedConfirmedAt"
+           )
+           SELECT $1, 1, $2, 'Edge FW', jsonb_agg("value"), $3
+           FROM "SecurityBlock" WHERE "projectId" = $2"#,
+    )
+    .bind(feed_id)
+    .bind(project_id)
+    .bind(now - Duration::minutes(2))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlockEnforcement" (
+               "version", "projectId", "securityBlockId", "destinationKey", "destinationName",
+               "provider", "connectionId", "state", "appliedAt", "lastConfirmedAt"
+           )
+           SELECT 1, "projectId", "_id", $2, 'Edge FW', 'Feed', $3, 'Applied', $4, $4
+           FROM "SecurityBlock" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .bind(format!("Feed:{feed_id}"))
+    .bind(feed_id)
+    .bind(now - Duration::minutes(2))
+    .execute(&pool)
+    .await?;
+    sqlx::query(automatic)
+        .bind(project_id)
+        .bind("198.51.100.0")
+        .bind(now - Duration::minutes(1))
+        .bind(2)
+        .execute(&pool)
+        .await?;
+
+    let full = json!({
+        "template": "Not applied: {{reason}}",
+        "parts": { "reason": {
+            "template": "{{feed}} is full: a feed serves at most {{entries}} addresses, first those a person blocked, then the newest.",
+            "values": { "feed": "Edge FW" },
+            "numbers": { "entries": 20_000 }
+        } }
+    });
+    assert_eq!(
+        blocks_not_applied(&pool, &rec_deps, project_id, now).await?,
+        json!([
+            ["1.0.0.1", "Failed", full],
+            ["1.0.0.2", "Failed", full],
+            ["198.51.100.1", "Pending", null],
+            ["198.51.100.2", "Pending", null]
+        ])
+    );
+    let error: Option<String> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "error" FROM "SecurityBlockEnforcement" WHERE "state" = 'Failed'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        error.as_deref(),
+        Some("Not applied: Edge FW is full: a feed serves at most 20,000 addresses, first those a person blocked, then the newest.")
+    );
+
+    // The firewall fetches the list: it serves the very blocks that have a place.
+    let store = PgPlatformStore::new(pool.clone(), &PlatformConfig::default());
+    let feed = store
+        .get_blocklist_feed(&feed_id.to_string())
+        .await?
+        .ok_or("no feed")?;
+    let feed = store.hold_blocklist_feed_to_protections(feed).await?;
+    let served: Vec<&str> = feed
+        .entries
+        .iter()
+        .map(|entry| entry.address.as_str())
+        .collect();
+    assert_eq!(served.len(), 20_000);
+    sqlx::query(
+        r#"UPDATE "SecurityBlocklistFeed" SET "servedValues" = $1, "servedConfirmedAt" = $2"#,
+    )
+    .bind(json!(served))
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        blocks_not_applied(&pool, &rec_deps, project_id, now + Duration::minutes(1)).await?,
+        json!([["1.0.0.1", "Failed", full], ["1.0.0.2", "Failed", full]])
+    );
+
+    // A place that a lifted block leaves goes to the newest of those without one.
+    sqlx::query(r#"UPDATE "SecurityBlock" SET "state" = 'Lifted' WHERE "value" = '1.0.0.9'"#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        blocks_not_applied(&pool, &rec_deps, project_id, now + Duration::minutes(2)).await?,
+        json!([
+            ["1.0.0.1", "Failed", full],
+            ["1.0.0.2", "Pending", null],
+            ["1.0.0.9", "Removing", null]
+        ])
+    );
     Ok(())
 }
 
