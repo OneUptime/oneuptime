@@ -13,26 +13,39 @@
 //!   its name, description, labels or retention earns one ([`MEANINGFUL_UPDATE_COLUMNS`]): each
 //!   of these is written on every heartbeat.
 //!
+//! What an update wrote is compared with what the row held before: a save that changes nothing
+//! gets no line, and a line names the fields that changed.
+//!
+//! What OneUptime writes with SQL of its own, where no hook runs, tells its lines through
+//! [`write_discovered_line`], [`write_updated_line_in`] and [`cleaned_up`].
+//!
 //! Each line is written after the write it tells of, and one that cannot be written is logged:
 //! the write goes on, as in Node, where each writer ran on its own. A database added by a person
 //! also says what found it (`**Discovered from**`), and one added with no person named says how
 //! it came (`describeCreationOrigin`) as far as the row tells it.
 
+pub mod cleaned_up;
+
 use crate::feed::{
-    create_feed_item, find_by_id, text_of, user_markdown, FeedItem, BLUE_500, GRAY_500, GREEN_500,
-    YELLOW_500,
+    columns, create_feed_item, find_by_id, text_of, user_markdown, FeedItem, BLUE_500, GRAY_500,
+    GREEN_500, YELLOW_500,
 };
 use crate::owner_feeds::{actor_of, id_of, OwnedResource, OWNED_RESOURCES};
+use crate::service_references::table_named;
 use crate::DashboardUrl;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
 use ou_config::EnvSource;
 use ou_db_pg::{
-    DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow,
-    PgService, PgServiceConfig, SqlxPgExecutor,
+    find_relation, relation_id, CarryForward, DbError, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_wire::LIMIT_MAX;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -47,6 +60,9 @@ pub const MEANINGFUL_UPDATE_COLUMNS: [&str; 6] = [
     "retainTelemetryDataForDays",
     "telemetryRetentionConfig",
 ];
+
+/// The one of them whose change has a line of its own.
+const IS_ARCHIVED: &str = "isArchived";
 
 /// How the "added" line names a kind of resource and the value its telemetry is matched on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,21 +225,10 @@ pub fn register_resource_feed_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
 ) -> Result<(), HookRegistryError> {
-    for words in RESOURCE_FEEDS {
-        let Some(resource) = OWNED_RESOURCES
-            .iter()
-            .find(|resource| resource.table == words.table)
-        else {
-            return Err(HookRegistryError::UnknownTable(words.table.to_string()));
-        };
-        registry.register_additional(
-            words.table,
-            Arc::new(ResourceFeedHooks {
-                words,
-                resource: *resource,
-                dashboard_url: deps.dashboard_url.clone(),
-            }),
-        )?;
+    for table in resource_feed_tables() {
+        let hooks = ResourceFeedHooks::of(table, &deps.dashboard_url)
+            .ok_or_else(|| HookRegistryError::UnknownTable(table.to_string()))?;
+        registry.register_additional(table, Arc::new(hooks))?;
     }
     Ok(())
 }
@@ -263,21 +268,11 @@ pub async fn write_discovered_line(
     table: &str,
     record_id: &str,
 ) {
-    let Some(words) = RESOURCE_FEEDS.iter().find(|words| words.table == table) else {
+    let Some(hooks) = ResourceFeedHooks::of(table, dashboard_url) else {
         return;
     };
-    let Some(resource) = OWNED_RESOURCES
-        .iter()
-        .find(|resource| resource.table == words.table)
-    else {
-        return;
-    };
-    let hooks = ResourceFeedHooks {
-        words: *words,
-        resource: *resource,
-        dashboard_url: dashboard_url.clone(),
-    };
-    let held: Vec<&str> = ou_db_pg::find_table(words.table)
+    let table = hooks.words.table;
+    let held: Vec<&str> = ou_db_pg::find_table(table)
         .map(|descriptor| {
             CREATED_LINE_COLUMNS
                 .into_iter()
@@ -290,16 +285,13 @@ pub async fn write_discovered_line(
                 .collect()
         })
         .unwrap_or_default();
-    let written = match find_by_id(service, words.table, record_id, &held).await {
+    let written = match find_by_id(service, table, record_id, &held).await {
         Ok(Some(created)) => hooks.write_created(service, &created, None).await,
         Ok(None) => Ok(()),
         Err(error) => Err(error),
     };
     if let Err(error) = written {
-        tracing::error!(
-            "{}: the line of a resource ingest added was not written: {error}",
-            words.table
-        );
+        tracing::error!("{table}: the line of a resource ingest added was not written: {error}");
     }
 }
 
@@ -307,12 +299,40 @@ pub async fn write_discovered_line(
 /// database discovery or a Runner's registration does: the resource read as OneUptime, its
 /// links to the dashboard the server's settings name (`HTTP_PROTOCOL`, `HOST`).
 pub async fn write_discovered_line_in(pool: &PgPool, table: &str, record_id: &str) {
+    let (service, dashboard_url) = in_database(pool);
+    write_discovered_line(&service, &dashboard_url, table, record_id).await;
+}
+
+/// Writes the "updated" line of the resource `record_id` of `table`, whose `changed` columns
+/// OneUptime gave another value with its own SQL, where no hook runs: a pool that follows the
+/// name its Xen Orchestra gives it. A line that cannot be written is logged.
+pub async fn write_updated_line_in(pool: &PgPool, table: &str, record_id: &str, changed: &[&str]) {
+    let (service, dashboard_url) = in_database(pool);
+    let Some(hooks) = ResourceFeedHooks::of(table, &dashboard_url) else {
+        return;
+    };
+    let query = Map::from_iter([("_id".to_string(), json!(record_id))]);
+    let written = match hooks.rows(&service, query, (0, 1), changed).await {
+        Ok(rows) => match rows.into_values().next() {
+            Some(row) => hooks.write_changed(&service, &row, changed, None).await,
+            None => Ok(()),
+        },
+        Err(error) => Err(error),
+    };
+    if let Err(error) = written {
+        tracing::error!("{table}: the line of a resource changed was not written: {error}");
+    }
+}
+
+/// What writes a line for a path that holds only the database: a service that reads and writes
+/// as OneUptime, and the dashboard the server's settings name.
+fn in_database(pool: &PgPool) -> (PgService, DashboardUrl) {
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::without_key(),
     );
     let env = EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new());
-    write_discovered_line(&service, &DashboardUrl::from_env(&env), table, record_id).await;
+    (service, DashboardUrl::from_env(&env))
 }
 
 /// The columns of an update that earn an "updated" line (`getUpdatedColumnsWorthRecording`),
@@ -339,6 +359,33 @@ pub fn database_discovery_source_label(source: Option<&str>) -> &'static str {
     }
 }
 
+/// What `row` holds of `column`, to compare it with what it held: labels by their ids, in any
+/// order, and nothing for the empty text or setting that a form sends for none.
+fn held(row: &PgRow, column: &str) -> Option<Value> {
+    match row.get(column)? {
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::Object(setting) if setting.is_empty() => None,
+        Value::Array(records) => {
+            let ids: BTreeSet<String> = records.iter().filter_map(relation_id::read).collect();
+            (!ids.is_empty()).then(|| json!(ids))
+        }
+        value => Some(value.clone()),
+    }
+}
+
+/// The rows of an update as they were before it, by their ids.
+#[derive(Debug)]
+struct RowsBefore(HashMap<String, PgRow>);
+
+/// A resource as its lines name it.
+#[derive(Debug)]
+struct Named {
+    record_id: String,
+    project_id: String,
+    link: MarkdownText,
+}
+
 /// The feed hooks of one kind of resource.
 #[derive(Debug, Clone)]
 pub struct ResourceFeedHooks {
@@ -348,6 +395,83 @@ pub struct ResourceFeedHooks {
 }
 
 impl ResourceFeedHooks {
+    /// Those of `table`, none for a table without such a feed.
+    fn of(table: &str, dashboard_url: &DashboardUrl) -> Option<Self> {
+        let words = RESOURCE_FEEDS.iter().find(|words| words.table == table)?;
+        let mut resources = OWNED_RESOURCES.iter();
+        let resource = resources.find(|resource| resource.table == words.table)?;
+        Some(Self {
+            words: *words,
+            resource: *resource,
+            dashboard_url: dashboard_url.clone(),
+        })
+    }
+
+    /// The columns `data` writes whose change earns a line, of those the table has.
+    fn columns_written(&self, data: &PgRow) -> Vec<&'static str> {
+        let mut written = columns_worth_recording(data);
+        if let Some(table) = ou_db_pg::find_table(self.words.table) {
+            written.retain(|column| {
+                table.find_column(column).is_some() || find_relation(table, column).is_some()
+            });
+        }
+        written
+    }
+
+    /// What the rows `query` names, in the window `(skip, limit)`, hold of `wanted`, and their
+    /// project, by their ids: read as OneUptime.
+    async fn rows(
+        &self,
+        service: &PgService,
+        query: Map<String, Value>,
+        (skip, limit): (u64, u32),
+        wanted: &[&str],
+    ) -> Result<HashMap<String, PgRow>, DbError> {
+        let mut select = columns(&["_id", "projectId"]);
+        for column in wanted {
+            let read = if *column == "labels" {
+                json!({ "_id": true })
+            } else {
+                json!(true)
+            };
+            select.insert((*column).to_string(), read);
+        }
+        let table = table_named(self.words.table)?;
+        let root = InteractionProps::root();
+        let found = service
+            .find_by(table, query, Some(&select), None, skip, limit, &root, false)
+            .await?;
+        let by_id = |row: PgRow| (id_of(&row, "_id"), row);
+        Ok(found.rows.into_iter().map(by_id).collect())
+    }
+
+    /// The resource `row` holds, as its lines name it; none for one of no project.
+    async fn named(&self, service: &PgService, row: &PgRow) -> Result<Option<Named>, DbError> {
+        let (record_id, project_id) = (id_of(row, "_id"), id_of(row, "projectId"));
+        if record_id.is_empty() || project_id.is_empty() {
+            return Ok(None);
+        }
+        let link = self.link(service, &project_id, &record_id).await?;
+        Ok(Some(Named {
+            record_id,
+            project_id,
+            link,
+        }))
+    }
+
+    /// A line of the event `event` ("Updated") that says `words` around the resource's name.
+    fn line(&self, named: &Named, event: &str, color: &str, words: [&str; 2]) -> FeedItem {
+        let line = FeedMarkdown::template(&words, &[MarkdownArg::Markdown(&named.link)]);
+        FeedItem {
+            record_id: named.record_id.clone(),
+            project_id: named.project_id.clone(),
+            event_type: format!("{}{event}", self.words.table),
+            feed_info_in_markdown: line.into_string(),
+            display_color: Some(color.to_string()),
+            ..FeedItem::default()
+        }
+    }
+
     /// "[Host web-1](…)": the resource as its lines name it (`get<Resource>MarkdownLink`).
     async fn link(
         &self,
@@ -532,110 +656,92 @@ impl ResourceFeedHooks {
         Ok((line, join_paragraphs(&more)))
     }
 
-    /// Writes the lines of an update of the rows `updated_ids` (`write<Resource>UpdatedFeed`).
+    /// Writes the lines of an update of the rows `updated_ids` (`write<Resource>UpdatedFeed`): of
+    /// what it changed of each, and none of a row it left as it was.
     async fn write_updated(
         &self,
         service: &PgService,
         on_update: &OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let data = &on_update.update_by.data;
-        let changed = columns_worth_recording(data);
-        if changed.is_empty() || updated_ids.is_empty() {
+        let written = self.columns_written(&on_update.update_by.data);
+        if written.is_empty() || updated_ids.is_empty() {
             return Ok(());
         }
-        let archive_change = data.contains_key("isArchived");
-        let is_archived = data
-            .get("isArchived")
-            .is_some_and(|value| value.as_bool().unwrap_or(false));
-        let others: Vec<&str> = changed
-            .iter()
-            .copied()
-            .filter(|column| *column != "isArchived")
-            .collect();
+        let ids: Vec<String> = updated_ids.iter().map(ToString::to_string).collect();
+        let query = Map::from_iter([(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        )]);
+        let limit = u32::try_from(ids.len()).unwrap_or(LIMIT_MAX);
+        let rows = self.rows(service, query, (0, limit), &written).await?;
+        let before = on_update.carry_forward.get::<RowsBefore>();
         let updated_by = actor_of(&on_update.update_by.props);
-        for id in updated_ids {
-            let record_id = id.to_string();
-            let Some(row) =
-                find_by_id(service, self.words.table, &record_id, &["projectId"]).await?
-            else {
+        for id in &ids {
+            let Some(row) = rows.get(id) else {
                 continue;
             };
-            let project_id = id_of(&row, "projectId");
-            if project_id.is_empty() {
-                continue;
-            }
-            let link = self.link(service, &project_id, &record_id).await?;
-            if archive_change {
-                let (event, color, line) = if is_archived {
-                    (
-                        "Archived",
-                        YELLOW_500,
-                        FeedMarkdown::template(
-                            &["🗄️ ", " was archived."],
-                            &[MarkdownArg::Markdown(&link)],
-                        ),
-                    )
-                } else {
-                    (
-                        "Restored",
-                        BLUE_500,
-                        FeedMarkdown::template(
-                            &["♻️ ", " was restored from the archive."],
-                            &[MarkdownArg::Markdown(&link)],
-                        ),
-                    )
-                };
-                create_feed_item(
-                    service,
-                    self.resource.feed,
-                    FeedItem {
-                        record_id: record_id.clone(),
-                        project_id: project_id.clone(),
-                        event_type: format!("{}{event}", self.words.table),
-                        feed_info_in_markdown: line.into_string(),
-                        display_color: Some(color.to_string()),
-                        user_id: updated_by.clone(),
-                        ..FeedItem::default()
-                    },
-                )
-                .await;
-            }
-            if !others.is_empty() {
-                let fields: Vec<MarkdownText> = others
-                    .iter()
-                    .map(|column| FeedMarkdown::template(&["`", "`"], &[MarkdownArg::Text(column)]))
-                    .collect();
-                let fields: Vec<MarkdownArg<'_>> =
-                    fields.iter().map(MarkdownArg::Markdown).collect();
-                let fields = FeedMarkdown::join(&fields, ", ");
-                create_feed_item(
-                    service,
-                    self.resource.feed,
-                    FeedItem {
-                        record_id,
-                        project_id,
-                        event_type: format!("{}Updated", self.words.table),
-                        feed_info_in_markdown: FeedMarkdown::template(
-                            &["📝 ", " was updated."],
-                            &[MarkdownArg::Markdown(&link)],
-                        )
-                        .into_string(),
-                        more_information_in_markdown: Some(
-                            FeedMarkdown::template(
-                                &["**Updated fields**: ", ""],
-                                &[MarkdownArg::Markdown(&fields)],
-                            )
-                            .into_string(),
-                        ),
-                        display_color: Some(GRAY_500.to_string()),
-                        user_id: updated_by.clone(),
-                        ..FeedItem::default()
-                    },
-                )
-                .await;
-            }
+            // Of a row that could not be read before the write, all that was written is told.
+            let was = before.and_then(|before| before.0.get(id));
+            let changed: Vec<&str> = written
+                .iter()
+                .copied()
+                .filter(|column| was.is_none_or(|was| held(was, column) != held(row, column)))
+                .collect();
+            self.write_changed(service, row, &changed, updated_by.as_deref())
+                .await?;
         }
+        Ok(())
+    }
+
+    /// Writes the lines of a resource whose `changed` columns, all worth one, hold something
+    /// else than before, as `row` holds them now: one for its archive or its restore, and one
+    /// for everything else.
+    async fn write_changed(
+        &self,
+        service: &PgService,
+        row: &PgRow,
+        changed: &[&str],
+        changed_by: Option<&str>,
+    ) -> Result<(), DbError> {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let Some(named) = self.named(service, row).await? else {
+            return Ok(());
+        };
+        let feed = self.resource.feed;
+        let user_id = changed_by.map(str::to_string);
+        if changed.contains(&IS_ARCHIVED) {
+            let line = if row.get(IS_ARCHIVED) == Some(&json!(true)) {
+                self.line(&named, "Archived", YELLOW_500, ["🗄️ ", " was archived."])
+            } else {
+                let words = ["♻️ ", " was restored from the archive."];
+                self.line(&named, "Restored", BLUE_500, words)
+            };
+            let user_id = user_id.clone();
+            create_feed_item(service, feed, FeedItem { user_id, ..line }).await;
+        }
+        let fields: Vec<MarkdownText> = changed
+            .iter()
+            .filter(|column| **column != IS_ARCHIVED)
+            .map(|column| FeedMarkdown::template(&["`", "`"], &[MarkdownArg::Text(column)]))
+            .collect();
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let fields: Vec<MarkdownArg<'_>> = fields.iter().map(MarkdownArg::Markdown).collect();
+        let fields = FeedMarkdown::join(&fields, ", ");
+        let more = FeedMarkdown::template(
+            &["**Updated fields**: ", ""],
+            &[MarkdownArg::Markdown(&fields)],
+        );
+        let line = FeedItem {
+            more_information_in_markdown: Some(more.into_string()),
+            user_id,
+            ..self.line(&named, "Updated", GRAY_500, ["📝 ", " was updated."])
+        };
+        create_feed_item(service, feed, line).await;
         Ok(())
     }
 }
@@ -909,6 +1015,32 @@ impl ModelHooks for ResourceFeedHooks {
         Ok(created)
     }
 
+    /// Reads what the rows hold of the columns the update writes, to tell after it which of them
+    /// it changed. A read that fails stops no write.
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let written = self.columns_written(&update_by.data);
+        if written.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let page = (update_by.skip, update_by.limit);
+        let query = update_by.query.clone();
+        let carry_forward = match self.rows(ctx.service, query, page, &written).await {
+            Ok(rows) => CarryForward::new(RowsBefore(rows)),
+            Err(error) => {
+                tracing::warn!(
+                    "{}: what an update changes could not be read before it: {error}",
+                    self.words.table
+                );
+                CarryForward::default()
+            }
+        };
+        Ok(OnUpdate::with_carry_forward(update_by, carry_forward))
+    }
+
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
@@ -931,7 +1063,6 @@ impl ModelHooks for ResourceFeedHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn every_kind_has_a_feed_and_a_link() {
@@ -969,6 +1100,28 @@ mod tests {
         assert_eq!(
             columns_worth_recording(&data),
             vec!["name", "description", "isArchived"]
+        );
+    }
+
+    #[test]
+    fn a_column_holds_the_same_however_none_is_written_and_labels_in_any_order() {
+        let was = row(json!({
+            "name": "web-1", "description": null, "telemetryRetentionConfig": null,
+            "labels": [{ "_id": "b" }, { "_id": "a" }], "isArchived": false,
+        }));
+        let is = row(json!({
+            "name": "web-1", "description": "", "telemetryRetentionConfig": {},
+            "labels": [{ "_id": "a" }, { "_id": "b" }], "isArchived": true,
+        }));
+        let changed: Vec<&str> = MEANINGFUL_UPDATE_COLUMNS
+            .into_iter()
+            .filter(|column| held(&was, column) != held(&is, column))
+            .collect();
+        assert_eq!(changed, [IS_ARCHIVED]);
+        assert_eq!(held(&row(json!({ "labels": [] })), "labels"), None);
+        assert_ne!(
+            held(&was, "labels"),
+            held(&row(json!({ "labels": [{ "_id": "a" }] })), "labels")
         );
     }
 
