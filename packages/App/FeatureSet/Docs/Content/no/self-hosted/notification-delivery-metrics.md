@@ -29,7 +29,7 @@ Hver melding teller i `notification.send.count`, på hver kanal, ikke bare vaktt
 
 ## Slå dem på
 
-Ingenting registreres før OneUptime har en OpenTelemetry-eksportør: uten en koster målingene ingenting og lagres ingen steder. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP. Med eller uten eksportør teller siden Levering under OneUptime-tilstand i Admin Dashboard meldingene til alle prosjekter det siste døgnet, og hvorfor de mislyktes.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP. Med eller uten eksportør teller siden Levering under OneUptime-tilstand i Admin Dashboard meldingene til alle prosjekter det siste døgnet, og hvorfor de mislyktes.
 
 :::tabs
 @tab Kubernetes

@@ -131,7 +131,7 @@ Prometheus, OneUptime के मेट्रिक्स दो में से
 - **वह उन्हें स्क्रेप करता है।** OneUptime की हर सेवा अपने मेट्रिक्स Prometheus के फ़ॉर्मैट में `/metrics` पर परोसती है, उस पोर्ट पर जिसे `OPENTELEMETRY_PROMETHEUS_PORT` बताता है (Helm चार्ट में `metrics.prometheus`)। चार्ट एक ServiceMonitor, नीचे दिए अलर्ट और एक Grafana डैशबोर्ड जोड़ सकता है। इसके लिए किसी OTLP एंडपॉइंट की ज़रूरत नहीं होती।
 - **OneUptime उन्हें भेजता है।** Prometheus 3 को `--web.enable-otlp-receiver` के साथ शुरू करें, और OneUptime के एंडपॉइंट को `http://prometheus:9090/api/v1/otlp` पर, उसके हेडर को `none` पर, और मेट्रिक्स टेम्पोरैलिटी को खाली सेट करें। तब Prometheus हर मेट्रिक की इकाई उसके नाम में जोड़ता है, `http.server.request.duration` के लिए `http_server_request_duration_milliseconds_bucket`, और `1` इकाई वाला गेज `_ratio` पर ख़त्म होता है। उसका `job` लेबल सेवा का नाम होता है। नीचे दिए अलर्ट और डैशबोर्ड स्क्रेप किए गए नाम पढ़ते हैं: इस तरह पढ़ने के लिए हर नाम में इकाई जोड़ें।
 
-स्क्रेप किए गए नाम मेट्रिक्स के ही नाम होते हैं, हर `.` की जगह `_` के साथ। काउंटर `_total` पर ख़त्म होता है, हिस्टोग्राम `_bucket`, `_sum` और `_count` होता है, और इकाई नाम में नहीं होती: `worker.job.count` से `worker_job_count_total` बनता है, और `http.server.request.duration` से `http_server_request_duration_bucket`। हर मेट्रिक के एट्रिब्यूट उसके लेबल होते हैं, उनमें भी `.` की जगह `_` के साथ। `target_info` में सेवा के अपने एट्रिब्यूट होते हैं, जैसे `service_name`। काउंटर और हिस्टोग्राम चलते हुए कुल योग होते हैं, मेट्रिक्स टेम्पोरैलिटी चाहे जो कहे। हर मेट्रिक हर सेवा में अधिकतम 5,000 सीरीज़ रखता है, जैसा OTLP एक्सपोर्ट भी करता है।
+स्क्रेप किए गए नाम मेट्रिक्स के ही नाम होते हैं, हर `.` की जगह `_` के साथ। काउंटर `_total` पर ख़त्म होता है, हिस्टोग्राम `_bucket`, `_sum` और `_count` होता है, और इकाई नाम में नहीं होती: `worker.job.count` से `worker_job_count_total` बनता है, और `http.server.request.duration` से `http_server_request_duration_bucket`। हर मेट्रिक के एट्रिब्यूट उसके लेबल होते हैं, उनमें भी `.` की जगह `_` के साथ। `target_info` में सेवा के अपने एट्रिब्यूट होते हैं, जैसे `service_name`। काउंटर और हिस्टोग्राम चलते हुए कुल योग होते हैं, मेट्रिक्स टेम्पोरैलिटी चाहे जो कहे। हर मेट्रिक हर सेवा में अधिकतम 5,000 सीरीज़ रखता है, जैसा OTLP एक्सपोर्ट भी करता है। What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 यह पोर्ट कभी सार्वजनिक नहीं होता। Helm चार्ट इसे हर वर्कलोड की अपनी एक ClusterIP Service, `<release>-<workload>-metrics`, के ज़रिए परोसता है, जिसे कोई ingress, Gateway route या LoadBalancer नहीं परोसता। Docker Compose इसके लिए कोई पोर्ट प्रकाशित नहीं करता।
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### HTTP अनुरोध
 
-हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं।
+हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं। `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
