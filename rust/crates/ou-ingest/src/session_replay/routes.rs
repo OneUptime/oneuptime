@@ -526,6 +526,7 @@ pub(super) async fn answer_chunk(
                 limit_decision.reason,
                 BUDGET_EXHAUSTED_DISABLED_REASON | "app-monthly-budget-exhausted"
             ) {
+                state.mark_budget_used_up(&accepted.rum_application_id);
                 if let Some(valkey) = state.valkey.as_deref() {
                     record_budget_seal_hints(valkey, &key_policy.project_id, &staged).await;
                 }
@@ -560,6 +561,7 @@ pub(super) async fn answer_chunk(
             },
         );
     };
+    let mut mark = None;
     for frame in &staged {
         // A chunk of a session erasure took is dropped, never written: it
         // would bring part of an erased recording back (`isSessionErased`).
@@ -632,11 +634,12 @@ pub(super) async fn answer_chunk(
                 },
             );
         }
+        mark = Some(ReplayMark::ChunkStored);
         // Only now that it is stored: a chunk sent again counts nothing twice.
         count_signals(state, &accepted, &frame.envelope, received_at).await;
     }
 
-    state.mark_application_alive(&accepted.rum_application_id);
+    state.mark_application_alive(&accepted.rum_application_id, mark);
     send_chunk_directive(StatusCode::ACCEPTED, &decision)
 }
 
@@ -1042,7 +1045,7 @@ pub(super) async fn session_replay_config(
         );
     };
 
-    state.mark_application_alive(&policy.rum_application_id);
+    state.mark_application_alive(&policy.rum_application_id, None);
 
     if let Some(pause) = resolve_budget_pause(&state, project_id, &policy).await {
         return config_response(

@@ -27,7 +27,9 @@ pub(super) use crate::replay_artifacts::{
     DEFAULT_RECORDER_PUBLIC_DIR, IMMUTABLE_RECORDER_CACHE_CONTROL, LOADER_CACHE_CONTROL,
     RECORDER_CACHE_CONTROL,
 };
-pub(super) use crate::replay_liveness::{ApplicationLiveness, InMemoryApplicationLiveness};
+pub(super) use crate::replay_liveness::{
+    ApplicationLiveness, InMemoryApplicationLiveness, ReplayMark,
+};
 pub(super) use crate::replay_policy::{
     frustration_signals_config, is_origin_allowed, is_sampled, normalize_frustration_settings,
     parse_masking_mode, FrustrationSignalsConfig, InMemorySessionReplayPolicySource,
@@ -1249,8 +1251,12 @@ impl SessionReplayState {
     }
 
     /// Records the application seen alive, without waiting for the write
-    /// (`markApplicationAlive`).
-    pub(super) fn mark_application_alive(&self, rum_application_id: &str) {
+    /// (`markApplicationAlive`), and then what came of its chunks (`mark`).
+    pub(super) fn mark_application_alive(
+        &self,
+        rum_application_id: &str,
+        mark: Option<ReplayMark>,
+    ) {
         let liveness = self.liveness.clone();
         let id = rum_application_id.to_string();
         ou_runtime::requests::spawn(async move {
@@ -1260,7 +1266,27 @@ impl SessionReplayState {
                 );
                 tracing::warn!("{message}");
             }
+            // After it, not beside it: both write the application's row.
+            if let Some(mark) = mark {
+                mark_replay(liveness.as_ref(), &id, mark).await;
+            }
         });
+    }
+
+    /// Records that a chunk of the application was refused for a used-up budget, without waiting
+    /// for the write.
+    pub(super) fn mark_budget_used_up(&self, rum_application_id: &str) {
+        let liveness = self.liveness.clone();
+        let id = rum_application_id.to_string();
+        tokio::spawn(async move {
+            mark_replay(liveness.as_ref(), &id, ReplayMark::BudgetUsedUp).await;
+        });
+    }
+}
+
+async fn mark_replay(liveness: &dyn ApplicationLiveness, id: &str, mark: ReplayMark) {
+    if let Err(error) = liveness.mark_replay(id, mark).await {
+        tracing::warn!(%error, ?mark, "a RUM application's replay health was not written");
     }
 }
 

@@ -21,7 +21,7 @@ use ou_config::EnvSource;
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, KeyType, MemoryIngestBuffer, TelemetryKeyPolicy};
 use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::{
-    ApplicationLiveness, InMemoryApplicationLiveness, RumApplicationLiveness,
+    ApplicationLiveness, InMemoryApplicationLiveness, ReplayMark, RumApplicationLiveness,
 };
 use ou_ingest::replay_policy::{
     new_application_view, InMemorySessionReplayPolicySource, PgSessionReplayPolicySource,
@@ -451,6 +451,10 @@ struct UnwritableLiveness;
 #[async_trait::async_trait]
 impl ApplicationLiveness for UnwritableLiveness {
     async fn update_last_seen(&self, _: &str) -> Result<(), PolicyReadError> {
+        Err(PolicyReadError("the database is gone".to_string()))
+    }
+
+    async fn mark_replay(&self, _: &str, _: ReplayMark) -> Result<(), PolicyReadError> {
         Err(PolicyReadError("the database is gone".to_string()))
     }
 }
@@ -1581,6 +1585,96 @@ async fn a_config_is_paused_while_its_budget_is_spent() -> TestResult {
     );
     replay.delete_key(&daily).await?;
     Ok(())
+}
+
+/// What the budget alerts, Settings and Replay Health read of an application (#17216): when its
+/// last chunk was stored, written once however many came that minute, and when one was refused for
+/// a used-up budget. Asking for its settings says neither.
+#[tokio::test]
+async fn an_application_says_when_it_last_recorded_and_when_its_budget_ran_out() -> TestResult {
+    let options = Options {
+        valkey: true,
+        ..Options::default()
+    };
+    let Some(replay) = build(Backend::Postgres, options).await? else {
+        return Ok(());
+    };
+    let Rows::Postgres { pool, .. } = &replay.rows else {
+        return Err("the rows are on PostgreSQL".into());
+    };
+    let shop = replay
+        .put_app("shop", &json!({ "sessionReplayMonthlyBudgetInGB": 1 }), 3)
+        .await?;
+    // Every write of either time leaves a line.
+    sqlx::raw_sql(
+        r#"CREATE TABLE "Marks" ("id" serial, "storedAt" timestamptz, "refusedAt" timestamptz);
+           CREATE FUNCTION "noteMark"() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               INSERT INTO "Marks" ("storedAt", "refusedAt")
+               VALUES (NEW."sessionReplayLastChunkReceivedAt", NEW."sessionReplayBudgetExceededAt");
+               RETURN NEW;
+           END $$;
+           CREATE TRIGGER "noteMark" AFTER UPDATE
+               OF "sessionReplayLastChunkReceivedAt", "sessionReplayBudgetExceededAt"
+               ON "RumApplication" FOR EACH ROW EXECUTE FUNCTION "noteMark"();"#,
+    )
+    .execute(pool)
+    .await?;
+    let headers = for_app("shop");
+    let headers = borrowed(&headers);
+    let answer = send(&replay.app, get(CONFIG, &headers)?).await?;
+    assert_eq!(answer.json()?["enabled"], true);
+    replay.wait_until_alive(&shop).await?;
+    assert!(marks_once(pool, 0).await?.is_empty());
+
+    for index in 0..100 {
+        let request = post(CHUNK, &headers, chunk("shop", "s-1", index, json!({})))?;
+        let answer = send(&replay.app, request).await?;
+        assert_eq!(answer.status, StatusCode::ACCEPTED, "{index}");
+    }
+    let marks = marks_once(pool, 1).await?;
+    assert_eq!(marks, [(true, false)]);
+
+    let monthly = monthly_application_byte_key(&replay.project_id, &shop, Utc::now());
+    replay.set_key(&monthly, "1073741824").await?;
+    for index in 100..110 {
+        let request = post(CHUNK, &headers, chunk("shop", "s-1", index, json!({})))?;
+        let answer = send(&replay.app, request).await?;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            answer.header("x-oneuptime-replay-reason"),
+            Some("app-monthly-budget-exhausted")
+        );
+    }
+    let marks = marks_once(pool, 2).await?;
+    assert_eq!(marks, [(true, false), (true, true)]);
+    replay.delete_key(&monthly).await?;
+    Ok(())
+}
+
+/// The writes of an application's two times so far, whether each of the times was set a moment ago,
+/// once there are `expected`, at most five seconds later.
+async fn marks_once(pool: &PgPool, expected: usize) -> Result<Vec<(bool, bool)>, Failure> {
+    let recent = |column: &str| {
+        format!(
+            r#"COALESCE("{column}" BETWEEN NOW() - INTERVAL '1 minute' AND NOW() + INTERVAL '1 minute', FALSE)"#
+        )
+    };
+    let sql = format!(
+        r#"SELECT {}, {} FROM "Marks" ORDER BY "id""#,
+        recent("storedAt"),
+        recent("refusedAt")
+    );
+    for _ in 0..100 {
+        let marks: Vec<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .fetch_all(pool)
+            .await?;
+        if marks.len() >= expected {
+            return Ok(marks);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!("there were never {expected} writes").into())
 }
 
 #[tokio::test]
