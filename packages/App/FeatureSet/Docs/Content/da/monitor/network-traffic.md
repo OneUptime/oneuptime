@@ -60,7 +60,7 @@ Opsamleren er slået til som standard. Dens indstillinger er miljøvariabler på
 
 På `probe-1`, den sonde, en selvhostet OneUptime kører med Docker Compose, sætter du de første fire i `config.env` som `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` og `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` og kører derefter `npm start`.
 
-De 6.000 datagrammer i minuttet deles af alle enheder, der eksporterer til sonden. Med hundredvis af enheder skal du hæve `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` eller fordele enhederne på flere sonder: datagrammer over grænsen kasseres, og sondens log fortæller hvor mange (se [Fejlfinding](#fejlfinding)). Et Meraki-miljø behøver slet ingen eksport: se [Cisco Meraki uden NetFlow](#cisco-meraki-uden-netflow).
+De 6.000 datagrammer i minuttet deles af alle enheder, der eksporterer til sonden. Når de er brugt op, kommer en enhed, der har sendt mindre end en tiendedel af dem, stadig igennem, op til lige så mange igen for alle sådanne enheder. Med hundredvis af enheder skal du hæve `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` eller fordele enhederne på flere sonder: datagrammer over grænsen kasseres, og sondens log fortæller hvor mange, og hvilken adresse der sendte flest (se [Fejlfinding](#fejlfinding)). Et Meraki-miljø behøver slet ingen eksport: se [Cisco Meraki uden NetFlow](#cisco-meraki-uden-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)
 

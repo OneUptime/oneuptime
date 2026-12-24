@@ -952,7 +952,7 @@ Legen Sie nach dem Hinzufügen des Pakets wie üblich für jedes Kriterium Schwe
 
 ## SNMP-Traps
 
-Die Abfrage erkennt ein Problem bei der nächsten Abfrage; Traps erkennen es in Sekunden. Jede Sonde betreibt einen SNMP-Trap-Empfänger, der v1-, v2c- und v3-Traps und Informs annimmt und an OneUptime weiterleitet. Er bestätigt jeden Inform, damit das Gerät ihn nicht erneut sendet.
+Die Abfrage erkennt ein Problem bei der nächsten Abfrage; Traps erkennen es in Sekunden. Jede Sonde betreibt einen SNMP-Trap-Empfänger, der v1-, v2c- und v3-Traps und Informs annimmt und an OneUptime weiterleitet. Er bestätigt jeden Inform, den er annimmt, damit das Gerät ihn nicht erneut sendet.
 
 ```mermaid title="Vom Trap zum Vorfall"
 flowchart TB
@@ -977,6 +977,8 @@ Der Empfänger ist standardmäßig an und lauscht auf UDP 162. Konfigurieren Sie
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | Der UDP-Port, auf dem der Empfänger lauscht. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Wie viele Traps er pro Minute weiterleitet, bevor er den Rest verwirft. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Die SNMPv3-Engine-ID der Sonde, in Hex (5 bis 32 Oktette). Setzen Sie sie nur, um die Engine-ID eines Empfängers zu behalten, den diese Sonde ersetzt. | Aus der ID der Sonde abgeleitet |
+
+Das Limit gilt für alle Geräte zusammen. Ist es aufgebraucht, kommen die Traps eines Geräts, das weniger als ein Zehntel davon gesendet hat, weiterhin durch, für alle diese Geräte zusammen noch einmal so viele. So bringt ein einzelnes lautes Gerät die anderen nicht zum Schweigen. Den Rest verwirft die Sonde und schreibt ins Log, wie viele es waren und welche Adresse am meisten gesendet hat. Einen Inform, den sie verwirft, bestätigt sie nicht, sodass das Gerät ihn erneut sendet.
 
 Mit Host-Networking, das jede Einrichtung auf der Seite [Benutzerdefinierte Sonden](/docs/probe/custom-probe) verwendet, empfängt die Sonde Traps unter der eigenen Adresse des Hosts. Ohne Host-Networking veröffentlichen Sie den UDP-Port, damit Traps die Sonde erreichen:
 

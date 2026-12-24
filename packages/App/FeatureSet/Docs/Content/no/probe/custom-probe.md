@@ -647,7 +647,7 @@ En sonde lager bare utgående tilkoblinger, med mindre du slår på en lytter el
 
 I en container kan en port bare nås fra andre maskiner med vertsnettverk eller når du publiserer den.
 
-Syslog-mottakeren videresender høyst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` meldinger i minuttet, `600` som standard. Over det videresender den fortsatt meldingene den leser som nettverkshendelser, opptil like mange til, forkaster resten og logger hvor mange den forkastet.
+Syslog-mottakeren videresender høyst `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` meldinger i minuttet, `600` som standard. Over det videresender den fortsatt meldingene fra en enhet som har sendt mindre enn en tiendedel av det, opptil like mange til, og de den leser som nettverkshendelser, opptil like mange til. Den forkaster resten og logger hvor mange den forkastet, og hvilken adresse som sendte flest.
 
 Så lenge OneUptime ikke kan nås, også når sonden starter før OneUptime, tar sonden vare på SNMP-traps, syslog-meldinger og flytposter som kommer inn, og sender dem når OneUptime svarer, de eldste først. Den tar vare på opptil 2 000 traps, 5 000 meldinger og 15 000 flytposter, færre når de er store; over det forkaster den de eldste og logger hvor mange. De ligger bare i minnet på sonden, så de går tapt når sonden startes på nytt.
 
