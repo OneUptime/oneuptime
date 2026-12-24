@@ -1,0 +1,201 @@
+//! Which monitors nothing checks: `Monitor.isNoProbeEnabledOnThisMonitor` (no probe is switched
+//! on for it) and `Monitor.isAllProbesDisconnectedFromThisMonitor` (every one that is stopped
+//! answering), worked out again for many monitors in one statement, as Node's
+//! `MonitorService.refreshProbeStatus` does. Only a monitor whose flags change is written.
+//!
+//! With billing on, a monitor that a global probe checks keeps what it says: OneUptime Cloud
+//! looks after its global probes itself.
+
+use crate::monitor_probe::{PROBEABLE_MONITOR_TYPES, PROBE_DISCONNECTED};
+use sqlx::PgPool;
+use std::collections::HashSet;
+use uuid::Uuid;
+
+/// How many monitors one statement works out.
+const MONITORS_AT_ONCE: i64 = 1_000;
+
+/// A monitor whose flags a probe changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangedMonitor {
+    /// The monitor.
+    pub id: Uuid,
+    /// Whether the probe is switched on for it.
+    pub uses_probe: bool,
+    /// Whether all its probes are disconnected now, when that is what changed.
+    pub all_probes_disconnected: Option<bool>,
+}
+
+/// Works out the flags of every monitor of `probe_id` again, once the probe's own row says that
+/// it connected or disconnected: the monitors that changed.
+pub async fn refresh_monitors_of_probe(
+    pool: &PgPool,
+    probe_id: Uuid,
+    is_billing_enabled: bool,
+) -> Result<Vec<ChangedMonitor>, sqlx::Error> {
+    let mut changed = Vec::new();
+    let mut after: Option<Uuid> = None;
+    loop {
+        let monitors: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"SELECT mp."monitorId", BOOL_OR(COALESCE(mp."isEnabled", false))
+               FROM "MonitorProbe" mp
+               WHERE mp."probeId" = $1
+                 AND mp."deletedAt" IS NULL
+                 AND mp."monitorId" IS NOT NULL
+                 AND ($2::uuid IS NULL OR mp."monitorId" > $2)
+               GROUP BY mp."monitorId"
+               ORDER BY mp."monitorId" ASC
+               LIMIT $3"#,
+        )
+        .bind(probe_id)
+        .bind(after)
+        .bind(MONITORS_AT_ONCE)
+        .fetch_all(pool)
+        .await?;
+        let Some((last, _)) = monitors.last() else {
+            return Ok(changed);
+        };
+        after = Some(*last);
+        let uses_probe: HashSet<Uuid> = monitors
+            .iter()
+            .filter(|(_, is_enabled)| *is_enabled)
+            .map(|(id, _)| *id)
+            .collect();
+        let ids: Vec<Uuid> = monitors.into_iter().map(|(id, _)| id).collect();
+        let written = write_flags(pool, &ids, is_billing_enabled).await?;
+        changed.extend(
+            written
+                .into_iter()
+                .map(|(id, all_probes_disconnected)| ChangedMonitor {
+                    id,
+                    uses_probe: uses_probe.contains(&id),
+                    all_probes_disconnected,
+                }),
+        );
+    }
+}
+
+/// Puts right the monitors that say something else than their probes do, as one that a server
+/// before this one marked, or one whose probe moved while the server stopped: how many.
+pub async fn put_monitor_flags_right(
+    pool: &PgPool,
+    is_billing_enabled: bool,
+) -> Result<u64, sqlx::Error> {
+    let mut put_right = 0_u64;
+    let mut after: Option<Uuid> = None;
+    loop {
+        // Those marked, and those with a probe that does not answer: no other can be wrong.
+        let monitors: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT m."_id" AS "monitorId"
+               FROM "Monitor" m
+               WHERE m."isAllProbesDisconnectedFromThisMonitor"
+                 AND m."deletedAt" IS NULL
+                 AND ($1::uuid IS NULL OR m."_id" > $1)
+               UNION
+               SELECT mp."monitorId"
+               FROM "Probe" p
+               INNER JOIN "MonitorProbe" mp ON mp."probeId" = p."_id"
+               WHERE p."connectionStatus" = $2
+                 AND p."deletedAt" IS NULL
+                 AND mp."isEnabled"
+                 AND mp."deletedAt" IS NULL
+                 AND mp."monitorId" IS NOT NULL
+                 AND ($1::uuid IS NULL OR mp."monitorId" > $1)
+               ORDER BY "monitorId" ASC
+               LIMIT $3"#,
+        )
+        .bind(after)
+        .bind(PROBE_DISCONNECTED)
+        .bind(MONITORS_AT_ONCE)
+        .fetch_all(pool)
+        .await?;
+        let Some(last) = monitors.last() else {
+            return Ok(put_right);
+        };
+        after = Some(*last);
+        let written = write_flags(pool, &monitors, is_billing_enabled).await?;
+        put_right = put_right.saturating_add(u64::try_from(written.len()).unwrap_or(u64::MAX));
+    }
+}
+
+/// Writes what the probes of `monitor_ids` say of them, where it is something else than what
+/// they say: each monitor written, and whether all its probes are disconnected now when that
+/// changed.
+async fn write_flags(
+    pool: &PgPool,
+    monitor_ids: &[Uuid],
+    is_billing_enabled: bool,
+) -> Result<Vec<(Uuid, Option<bool>)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"WITH target AS (
+             SELECT m."_id" AS "monitorId",
+                    COALESCE(m."isNoProbeEnabledOnThisMonitor", false) AS "oldNoProbe",
+                    COALESCE(m."isAllProbesDisconnectedFromThisMonitor", false) AS "oldAllDisconnected",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                    ) AS "hasEnabled",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      INNER JOIN "Probe" p
+                        ON p."_id" = mp."probeId"
+                       AND p."deletedAt" IS NULL
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                        AND p."isGlobalProbe" = true
+                    ) AS "hasGlobalEnabled",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      LEFT JOIN "Probe" p
+                        ON p."_id" = mp."probeId"
+                       AND p."deletedAt" IS NULL
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                        AND COALESCE(p."connectionStatus", '') <> $4
+                    ) AS "hasNonDisconnectedEnabled"
+             FROM "Monitor" m
+             WHERE m."_id" = ANY($1::uuid[])
+               AND m."deletedAt" IS NULL
+               AND m."monitorType" = ANY($2::text[])
+           ),
+           calc AS (
+             SELECT "monitorId",
+                    "oldNoProbe",
+                    NOT "hasEnabled" AS "newNoProbe",
+                    "oldAllDisconnected",
+                    CASE
+                      WHEN NOT "hasEnabled" THEN false
+                      WHEN $3::boolean AND "hasGlobalEnabled" THEN "oldAllDisconnected"
+                      ELSE NOT "hasNonDisconnectedEnabled"
+                    END AS "newAllDisconnected"
+             FROM target
+           )
+           UPDATE "Monitor" AS m
+           SET "isNoProbeEnabledOnThisMonitor" = calc."newNoProbe",
+               "isAllProbesDisconnectedFromThisMonitor" = calc."newAllDisconnected",
+               "updatedAt" = CURRENT_TIMESTAMP
+           FROM calc
+           WHERE m."_id" = calc."monitorId"
+             AND (
+               calc."oldNoProbe" IS DISTINCT FROM calc."newNoProbe"
+               OR calc."oldAllDisconnected" IS DISTINCT FROM calc."newAllDisconnected"
+             )
+           RETURNING m."_id",
+                     CASE
+                       WHEN calc."oldAllDisconnected" IS DISTINCT FROM calc."newAllDisconnected"
+                       THEN calc."newAllDisconnected"
+                     END"#,
+    )
+    .bind(monitor_ids)
+    .bind(PROBEABLE_MONITOR_TYPES)
+    .bind(is_billing_enabled)
+    .bind(PROBE_DISCONNECTED)
+    .fetch_all(pool)
+    .await
+}

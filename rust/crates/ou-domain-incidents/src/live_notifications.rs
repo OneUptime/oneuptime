@@ -1141,7 +1141,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         let trimmed_base = self.public_base_url.trim();
         let settings_link = (!trimmed_base.is_empty()).then(|| {
             format!(
-                "{}/dashboard/{}/user-settings/notification-rules",
+                "{}/dashboard/{}/user-settings/on-call-rules",
                 trimmed_base.trim_end_matches('/'),
                 project_uuid
             )

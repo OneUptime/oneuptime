@@ -393,7 +393,7 @@ impl UserNotificationService {
         if allow_non_chat {
             self.deliver_user_webhook_notifications(req, &setting, &about, &mut summary)
                 .await;
-            self.deliver_user_custom_channel_notifications(req, &setting, &mut summary)
+            self.deliver_user_custom_channel_notifications(req, &setting, &about, &mut summary)
                 .await;
         }
 
@@ -845,6 +845,7 @@ impl UserNotificationService {
         &self,
         req: &SendUserNotificationRequest,
         setting: &sqlx::postgres::PgRow,
+        about: &NotificationAbout,
         summary: &mut SendUserNotificationSummary,
     ) {
         // 9. Custom Notification Channels (server-scoped, HTTP + MQTT, v1 payload, deliveryHealth;
@@ -919,6 +920,19 @@ impl UserNotificationService {
                 continue;
             };
             let cfg = self.dispatcher.custom_channel_config_from_row(cid, &row);
+            let identity = CustomChannelIdentity::of(cid.to_string(), Some(cfg.name.as_str()));
+            let about_channel = NotificationAbout {
+                custom_channel: identity.clone(),
+                ..about.clone()
+            };
+            if let Some(refused) = self
+                .dispatcher
+                .refuse_for_blocked_project(DeliveryChannel::CustomChannel, &about_channel)
+                .await
+            {
+                Self::record_summary_outcome(summary, &refused);
+                continue;
+            }
             let payload =
                 build_custom_channel_notification_payload(&CustomChannelNotificationInput {
                     sent_at: Utc::now(),
@@ -939,10 +953,7 @@ impl UserNotificationService {
             // A custom channel is the server's own (`CustomNotificationChannelDeliveryService`).
             let mut dispatch = DeliveryDispatch::start(DeliveryChannel::CustomChannel)
                 .via(DeliveryProvider::CustomChannel)
-                .to_custom_channel(CustomChannelIdentity::of(
-                    cid.to_string(),
-                    Some(cfg.name.as_str()),
-                ))
+                .to_custom_channel(identity)
                 .for_project(Some(req.project_id));
             let delivery = send_custom_channel(
                 &self.dispatcher.webhook_ssrf_policy,

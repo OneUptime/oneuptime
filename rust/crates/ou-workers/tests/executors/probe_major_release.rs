@@ -129,7 +129,7 @@ async fn project(pool: &PgPool) -> Result<Project, sqlx::Error> {
     Ok(Project { id, members })
 }
 
-async fn team(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, sqlx::Error> {
+pub(super) async fn team(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
         r#"INSERT INTO "Team" (version, "projectId", name, slug) VALUES (1, $1, $2, $2) RETURNING _id"#,
     )
@@ -140,7 +140,7 @@ async fn team(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, sqlx::Er
 }
 
 /// A member of `team` whose verified address is `email`.
-async fn person(
+pub(super) async fn person(
     pool: &PgPool,
     project: Uuid,
     team: Uuid,
@@ -175,7 +175,7 @@ async fn person(
 }
 
 /// A connected custom probe of `project` that says it runs `reported`.
-async fn probe(
+pub(super) async fn probe(
     pool: &PgPool,
     project: Uuid,
     name: &str,
@@ -195,7 +195,7 @@ async fn probe(
     .await
 }
 
-async fn owned_by(
+pub(super) async fn owned_by(
     pool: &PgPool,
     project: Uuid,
     probe: Uuid,

@@ -1,6 +1,7 @@
 //! Production executors for `Monitor` (10), `Probe` (4), `TelemetryMonitor` (1),
 //! and `Slo` (1) worker jobs (4 domains, 16 core jobs).
 
+mod affected_monitors;
 mod probe_status;
 mod template_change_auth;
 mod template_sync;

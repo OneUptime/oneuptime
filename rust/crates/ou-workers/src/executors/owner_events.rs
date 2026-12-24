@@ -279,7 +279,7 @@ pub(crate) struct Listed {
 
 /// A moment as Node writes it to `prefs`' reader: in their time zone, or in six when they chose
 /// none, on their clock.
-fn date_for(at: DateTime<Utc>, prefs: &UserLocalePrefs) -> String {
+pub(crate) fn date_for(at: DateTime<Utc>, prefs: &UserLocalePrefs) -> String {
     let zones: Vec<&str> = prefs.timezone.iter().map(String::as_str).collect();
     dates_in_timezones(
         at,

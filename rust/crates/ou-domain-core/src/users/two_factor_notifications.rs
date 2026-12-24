@@ -5,6 +5,7 @@ use ou_db_pg::{find_table, AuditEvent, DeleteBy, UpdateBy};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::user_notifications::DeliveryChannel;
 
 // ============================================================================
 // 2FA Handlers (TOTP, Backup Codes, WebAuthn)
@@ -1618,6 +1619,20 @@ pub(super) async fn custom_channel_test(
         let project = assert_sender_is_member_of(&props, body_id("projectId"))?;
         let project_id = project.to_string();
         let channel_cfg = custom_channel_config_from_row(&state, cid, &row);
+        let about = NotificationAbout {
+            project_id: Some(project),
+            ..NotificationAbout::default()
+        };
+        if let Some(refused) = build_live_channel_dispatcher(&state, pool)
+            .refuse_for_blocked_project(DeliveryChannel::CustomChannel, &about)
+            .await
+        {
+            return Ok(Json(json!({
+                "ok": false,
+                "responseStatusCode": 403,
+                "statusMessage": refused.status_message,
+            })));
+        }
         let project_label = sqlx::query_scalar::<_, String>(
             r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )

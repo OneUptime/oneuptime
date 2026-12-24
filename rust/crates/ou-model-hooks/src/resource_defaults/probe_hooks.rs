@@ -13,7 +13,7 @@
 //!   immediately.
 
 use super::*;
-use crate::monitor_probe::PROBE_DISCONNECTED;
+use crate::probe_flags::refresh_monitors_of_probe;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -48,26 +48,6 @@ const TRAP_USER_PROBE_COLUMNS: &[&str] = &["isGlobalProbe", "projectId", "projec
 /// (`ProbeService.onUpdateSuccess` & `ProbeUpdateEffects`).
 const AUTH_INVALIDATING_PROBE_COLUMNS: &[&str] =
     &["key", "isGlobalProbe", "projectId", "project", "deletedAt"];
-
-const REFRESH_PROBE_STATUS_BATCH_SIZE: i64 = 1_000;
-
-const PROBED_MONITOR_TYPES: &[&str] = &[
-    "Website",
-    "API",
-    "Ping",
-    "IP",
-    "Port",
-    "SSL Certificate",
-    "SQL Query",
-    "Database",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "External Status Page",
-];
 
 /// Formats the Valkey key for `ProbeAuthCache` (`probe-auth-key-hash-<lowercaseProbeId>`).
 pub fn probe_auth_cache_key(probe_id: &str) -> String {
@@ -206,112 +186,8 @@ impl ProbeHooks {
         let Some(pool) = self.postgres.as_ref() else {
             return;
         };
-        let probable_types: Vec<&str> = PROBED_MONITOR_TYPES.to_vec();
-        let mut cursor: Option<Uuid> = None;
-
-        loop {
-            let batch_res: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
-                r#"SELECT mp."monitorId"
-                   FROM "MonitorProbe" mp
-                   WHERE mp."probeId" = $1::uuid
-                     AND mp."deletedAt" IS NULL
-                     AND mp."monitorId" IS NOT NULL
-                     AND ($2::uuid IS NULL OR mp."monitorId" > $2::uuid)
-                   GROUP BY mp."monitorId"
-                   ORDER BY mp."monitorId" ASC
-                   LIMIT $3"#,
-            )
-            .bind(probe_id)
-            .bind(cursor)
-            .bind(REFRESH_PROBE_STATUS_BATCH_SIZE)
-            .fetch_all(pool)
-            .await;
-
-            let batch = match batch_res {
-                Ok(ids) => ids,
-                Err(err) => {
-                    tracing::warn!(probe_id = %probe_id, error = %err, "failed listing monitors for probe status refresh");
-                    return;
-                }
-            };
-            let Some(&last_id) = batch.last() else {
-                break;
-            };
-            cursor = Some(last_id);
-
-            let update_res = sqlx::query(
-                r#"WITH target AS (
-                     SELECT m."_id" AS "monitorId",
-                            COALESCE(m."isNoProbeEnabledOnThisMonitor", false) AS "oldNoProbe",
-                            COALESCE(m."isAllProbesDisconnectedFromThisMonitor", false) AS "oldAllDisconnected",
-                            EXISTS (
-                              SELECT 1
-                              FROM "MonitorProbe" mp
-                              WHERE mp."monitorId" = m."_id"
-                                AND mp."deletedAt" IS NULL
-                                AND mp."isEnabled" = true
-                            ) AS "hasEnabled",
-                            EXISTS (
-                              SELECT 1
-                              FROM "MonitorProbe" mp
-                              INNER JOIN "Probe" p
-                                ON p."_id" = mp."probeId"
-                               AND p."deletedAt" IS NULL
-                              WHERE mp."monitorId" = m."_id"
-                                AND mp."deletedAt" IS NULL
-                                AND mp."isEnabled" = true
-                                AND p."isGlobalProbe" = true
-                            ) AS "hasGlobalEnabled",
-                            EXISTS (
-                              SELECT 1
-                              FROM "MonitorProbe" mp
-                              LEFT JOIN "Probe" p
-                                ON p."_id" = mp."probeId"
-                               AND p."deletedAt" IS NULL
-                              WHERE mp."monitorId" = m."_id"
-                                AND mp."deletedAt" IS NULL
-                                AND mp."isEnabled" = true
-                                AND COALESCE(p."connectionStatus", '') <> $4
-                            ) AS "hasNonDisconnectedEnabled"
-                     FROM "Monitor" m
-                     WHERE m."_id" = ANY($1::uuid[])
-                       AND m."deletedAt" IS NULL
-                       AND m."monitorType" = ANY($2::text[])
-                   ),
-                   calc AS (
-                     SELECT "monitorId",
-                            "oldNoProbe",
-                            NOT "hasEnabled" AS "newNoProbe",
-                            "oldAllDisconnected",
-                            CASE
-                              WHEN NOT "hasEnabled" THEN false
-                              WHEN $3::boolean AND "hasGlobalEnabled" THEN "oldAllDisconnected"
-                              ELSE NOT "hasNonDisconnectedEnabled"
-                            END AS "newAllDisconnected"
-                     FROM target
-                   )
-                   UPDATE "Monitor" AS m
-                   SET "isNoProbeEnabledOnThisMonitor" = calc."newNoProbe",
-                       "isAllProbesDisconnectedFromThisMonitor" = calc."newAllDisconnected",
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   FROM calc
-                   WHERE m."_id" = calc."monitorId"
-                     AND (
-                       calc."oldNoProbe" IS DISTINCT FROM calc."newNoProbe"
-                       OR calc."oldAllDisconnected" IS DISTINCT FROM calc."newAllDisconnected"
-                     )"#,
-            )
-            .bind(&batch)
-            .bind(&probable_types)
-            .bind(self.billing_enabled)
-            .bind(PROBE_DISCONNECTED)
-            .execute(pool)
-            .await;
-
-            if let Err(err) = update_res {
-                tracing::warn!(probe_id = %probe_id, error = %err, "failed refreshing monitor probe status flags");
-                return;
-            }
+        if let Err(err) = refresh_monitors_of_probe(pool, probe_id, self.billing_enabled).await {
+            tracing::warn!(probe_id = %probe_id, error = %err, "failed refreshing monitor probe status flags");
         }
     }
 }

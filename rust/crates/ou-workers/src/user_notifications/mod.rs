@@ -26,10 +26,10 @@ use ou_db_pg::milestones::{
 };
 use ou_db_pg::AccessChangeRelay;
 use ou_delivery_ledger::{
-    CustomChannelIdentity, DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryOutcome,
-    DeliveryProvider,
+    CustomChannelIdentity, DeliveryConfig, DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
 };
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
+use ou_notifications::blocked_projects::BlockedProjectCache;
 use ou_notifications::custom_channel::{
     record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
     CustomChannelConfig, MqttChannelConfig, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
@@ -38,12 +38,13 @@ use ou_notifications::custom_channel::{
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, EmailAbout};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
+use ou_notifications::email_store::{PgEmailStore, STUCK_NOTIFICATION_STATUS_MESSAGE};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
     is_retryable_webhook_status, ExpoPushClient, SignedWebhookDelivery, TelegramClient,
     WhatsAppClient,
 };
+use ou_notifications::notification_records::NotificationRecords;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 pub use ou_notifications::project_messaging::{
@@ -74,6 +75,7 @@ use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
+mod blocked_project;
 mod push_and_messaging;
 mod service;
 mod sms_and_call;
@@ -81,6 +83,7 @@ mod sms_and_call;
 mod tests;
 mod workspace_dm;
 
+pub use ou_delivery_ledger::DeliveryChannel;
 pub use push_and_messaging::PushPresentation;
 pub use service::{
     ExceptionAssignmentNotice, SendUserNotificationRequest, SendUserNotificationSummary,
@@ -485,13 +488,20 @@ fn workspace_delivery_provider(workspace_type: &str) -> DeliveryProvider {
     }
 }
 
-/// What the SMPP sessions a dispatcher binds do with their SMSCs' delivery receipts: write
-/// them to the SMS logs in `pool`, as every other provider report is written.
-fn smpp_receipts_of(pool: &PgPool) -> Arc<dyn ou_notifications::smpp_session::SmppReceipts> {
-    let service = Arc::new(ou_db_pg::PgService::new(
+/// The records in `pool`, read and written without hooks.
+fn records_service_of(pool: &PgPool) -> Arc<ou_db_pg::PgService> {
+    Arc::new(ou_db_pg::PgService::new(
         Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
         ou_db_pg::PgServiceConfig::default(),
-    ));
+    ))
+}
+
+/// What the SMPP sessions a dispatcher binds do with their SMSCs' delivery receipts: write
+/// them to the SMS logs in `pool`, as every other provider report is written.
+fn smpp_receipts_of(
+    pool: &PgPool,
+    service: Arc<ou_db_pg::PgService>,
+) -> Arc<dyn ou_notifications::smpp_session::SmppReceipts> {
     Arc::new(
         ou_notifications::router::alt_callbacks::StoreSmppReceipts::new(Arc::new(
             ou_notifications::router::stores::PgNotificationDataStore::new(pool.clone(), service),
@@ -531,6 +541,9 @@ pub struct ChannelDispatcher {
     send_results: Option<Arc<dyn SendResultObserver>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
     milestones: ProjectMilestonesRelay,
+    /// Where it reads whether a project is blocked, and the answers this server keeps.
+    records: Arc<dyn NotificationRecords>,
+    blocked_projects: Arc<BlockedProjectCache>,
 }
 
 impl fmt::Debug for ChannelDispatcher {
@@ -612,7 +625,8 @@ impl ChannelDispatcher {
         let teams_cloud =
             MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
-        let smpp_receipts = smpp_receipts_of(&pool);
+        let records = records_service_of(&pool);
+        let smpp_receipts = smpp_receipts_of(&pool, Arc::clone(&records));
         Self {
             pool,
             mail_service,
@@ -642,6 +656,8 @@ impl ChannelDispatcher {
             send_results: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             milestones: ProjectMilestonesRelay::new(),
+            records: Arc::new(PgEmailStore::new(records)),
+            blocked_projects: blocked_project::kept_answers(),
         }
     }
 
@@ -698,25 +714,14 @@ impl ChannelDispatcher {
         payload: &Value,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
+        let channel = DeliveryChannel::CustomChannel;
         if !self.custom_channels_are_active() {
-            // Not sent, for OneUptime Health > Delivery too (`recordNotSent`): it never reaches
-            // the sender that counts the rest.
-            let mut delivery = self.start_delivery(DeliveryChannel::CustomChannel, about);
-            self.record_not_sent(
-                &mut delivery,
-                about.user_on_call_log_timeline_id,
-                CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
-            )
-            .await;
-            // With no time of its own: no provider was asked.
-            delivery.end_untimed(DeliveryOutcome::NotSent);
-            return ChannelDeliveryOutcome {
-                sent: false,
-                log_status: "Error".to_string(),
-                status_message: CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE.to_string(),
-                provider_id: None,
-                cost_cents: 0,
-            };
+            return self
+                .not_sent(channel, about, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE)
+                .await;
+        }
+        if let Some(refused) = self.refuse_for_blocked_project(channel, about).await {
+            return refused;
         }
 
         let channel_id_opt = about

@@ -1215,6 +1215,18 @@ impl RecordHooks {
                             "Failed finalizing suppressed alert created notification hold"
                         );
                     }
+                    or_logged(
+                        leave_paging_to_episode(
+                            ctx.service,
+                            &self.feeds,
+                            pool,
+                            proj_uuid,
+                            rec_uuid,
+                        )
+                        .await,
+                        (),
+                        "Leaving an alert's pages to its episode failed in AlertService.onCreateSuccess",
+                    );
                 } else {
                     release_created_notification(self.postgres.as_ref(), names, created).await;
                     let scheduled = schedule_on_call_policies_for_record(
