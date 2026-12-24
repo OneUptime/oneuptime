@@ -29,6 +29,8 @@ pub const QUERY_OR_GROUPS_KEY: &str = "$or";
 pub const BOUND_WATCHLIST_OP_TYPE: &str = "__BoundWatchlist";
 /// Lambda variable name for array-column watchlist matching (`WATCHLIST_ELEMENT`).
 const WATCHLIST_ELEMENT_VAR: &str = "__watchlist_element";
+/// Max URL bytes per watchlist `exactValues` hex-encoded parameter chunk (`100 KiB`).
+const MAX_WATCHLIST_CHUNK_BYTES: usize = 100 * 1024;
 /// Maximum rows inspected by `exceptionScope` subquery.
 pub const EXCEPTION_SCOPE_MAX_OCCURRENCES: usize = 10_000;
 /// Time slack added around outer query bounds for `exceptionScope` (minutes).

@@ -1,59 +1,185 @@
 use super::*;
-use crate::value_match::{on_watchlist, Watchlist, WatchlistFeed};
-
-/// Appends whether `expr`, or an element of it when it is an array, is on the watchlist that
-/// `bound` (`__BoundWatchlist`) holds, or is not (`SecurityWatchlistCondition`).
-pub(super) fn append_bound_watchlist(
-    stmt: &mut Statement,
-    expr: &Statement,
-    bound: &Map<String, Value>,
-    is_array: bool,
-) {
-    let texts = |of: &Map<String, Value>, key: &str| -> Vec<String> {
-        let texts = of.get(key).and_then(Value::as_array).into_iter().flatten();
-        texts
-            .filter_map(Value::as_str)
-            .map(ToString::to_string)
-            .collect()
-    };
-    let exact_values: Vec<String> = texts(bound, "exactValues")
-        .iter()
-        .map(|value| value.to_lowercase())
-        .collect();
-    let (patterns, ranges) = (texts(bound, "patterns"), texts(bound, "ranges"));
-    let feed = bound.get("threatIntelFeed").and_then(Value::as_object);
-    let indicator_types = feed
-        .map(|feed| texts(feed, "indicatorTypes"))
-        .unwrap_or_default();
-    let of_feed = |key: &str| feed.and_then(|feed| feed.get(key)).and_then(Value::as_str);
-    let watchlist = Watchlist {
-        exact_values: &exact_values,
-        patterns: &patterns,
-        ranges: &ranges,
-        feed: of_feed("projectId")
-            .zip(of_feed("feedId"))
-            .map(|(project_id, feed_id)| WatchlistFeed {
-                project_id,
-                feed_id,
-                indicator_types: &indicator_types,
-            }),
-    };
-    let is_negated = bound.get("negated") == Some(&Value::Bool(true));
-    stmt.push_sql(if is_negated { "NOT (" } else { "(" });
-    if is_array {
-        let element = Statement::from_sql(WATCHLIST_ELEMENT_VAR);
-        stmt.push_sql(&format!("arrayExists({WATCHLIST_ELEMENT_VAR} -> "));
-        stmt.append(&on_watchlist(&element, &watchlist));
-        stmt.push_sql(", ");
-        stmt.append(expr);
-        stmt.push_sql(")");
-    } else {
-        stmt.append(&on_watchlist(expr, &watchlist));
-    }
-    stmt.push_sql(")");
-}
 
 impl<'a> StatementGenerator<'a> {
+    /// Compiles a server-bound watchlist operator (`__BoundWatchlist`) into
+    /// parameterized ClickHouse SQL matching Node's `SecurityWatchlistMatch.ts`:
+    /// exact values (hex-kept-out-of-plan set chunks), wildcard patterns (`LIKE`),
+    /// IP CIDR ranges (`isIPAddressInRange`), threat intel feeds (`GLOBAL IN`),
+    /// array column wrapping (`arrayExists`), and negation (`NOT (...)`).
+    pub(super) fn append_bound_watchlist(
+        &self,
+        stmt: &mut Statement,
+        expr: &Statement,
+        obj: &Map<String, Value>,
+        is_array: bool,
+    ) -> Result<(), ClickHouseError> {
+        let negated = obj.get("negated").and_then(Value::as_bool).unwrap_or(false);
+        let exact_values: Vec<String> = obj
+            .get("exactValues")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let patterns: Vec<String> = obj
+            .get("patterns")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ranges: Vec<String> = obj
+            .get("ranges")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let threat_feed = obj.get("threatIntelFeed").and_then(Value::as_object);
+
+        let build_text_match = |target: &Statement| -> Statement {
+            let mut parts: Vec<Statement> = Vec::new();
+
+            // Exact values chunked so no hex parameter exceeds 100 KiB.
+            if !exact_values.is_empty() {
+                let mut current: Vec<String> = Vec::new();
+                let mut current_bytes = 0usize;
+                let flush = |chunk: &mut Vec<String>, parts: &mut Vec<Statement>| {
+                    if chunk.is_empty() {
+                        return;
+                    }
+                    let mut p = Statement::from_sql("lowerUTF8(");
+                    p.append(target);
+                    p.push_sql(") IN ");
+                    p.push_hex_set_param(chunk);
+                    parts.push(p);
+                    chunk.clear();
+                };
+                for val in &exact_values {
+                    let est = val.len() * 2 + 12;
+                    if !current.is_empty() && current_bytes + est > MAX_WATCHLIST_CHUNK_BYTES {
+                        flush(&mut current, &mut parts);
+                        current_bytes = 0;
+                    }
+                    current.push(val.clone());
+                    current_bytes += est;
+                }
+                flush(&mut current, &mut parts);
+            }
+
+            // Wildcard patterns: `lowerUTF8(expr) LIKE <hex-wrapped LIKE pattern>`.
+            for pat in &patterns {
+                let like_pat = glob_to_like_pattern(pat);
+                let mut p = Statement::from_sql("lowerUTF8(");
+                p.append(target);
+                p.push_sql(") LIKE ");
+                p.push_text_param(&like_pat, ParamOptions::keep_out_of_plan());
+                parts.push(p);
+            }
+
+            // IP CIDR ranges: `(isIPv4String(e) OR isIPv6String(e)) AND (isIPAddressInRange(e, cidr) OR ...)`.
+            if !ranges.is_empty() {
+                let mut p = Statement::from_sql("((isIPv4String(");
+                p.append(target);
+                p.push_sql(") OR isIPv6String(");
+                p.append(target);
+                p.push_sql(")) AND (");
+                for (idx, cidr) in ranges.iter().enumerate() {
+                    if idx > 0 {
+                        p.push_sql(" OR ");
+                    }
+                    p.push_sql("isIPAddressInRange(");
+                    p.append(target);
+                    p.push_sql(", ");
+                    p.push_text_param(cidr, ParamOptions::keep_out_of_plan());
+                    p.push_sql(")");
+                }
+                p.push_sql("))");
+                parts.push(p);
+            }
+
+            // Threat intel feed: `lowerUTF8(expr) GLOBAL IN (SELECT lowerUTF8(indicatorValue) ...)`.
+            if let Some(feed) = threat_feed {
+                if let (Some(pid), Some(fid)) = (
+                    feed.get("projectId").and_then(Value::as_str),
+                    feed.get("feedId").and_then(Value::as_str),
+                ) {
+                    let mut p = Statement::from_sql("lowerUTF8(");
+                    p.append(target);
+                    p.push_sql(") GLOBAL IN (SELECT lowerUTF8(indicatorValue) FROM ");
+                    p.push_identifier(&self.database);
+                    p.push_sql(".ThreatIntelIndicatorItemV1 FINAL WHERE projectId = ");
+                    p.push_param(ChParamType::String, pid.to_string());
+                    p.push_sql(" AND feedId = ");
+                    p.push_param(ChParamType::String, fid.to_string());
+                    p.push_sql(" AND revoked = 0 AND validUntil >= now()");
+                    if let Some(types) = feed.get("indicatorTypes").and_then(Value::as_array) {
+                        let type_strs: Vec<String> = types
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(ToString::to_string)
+                            .collect();
+                        if !type_strs.is_empty() {
+                            p.push_sql(" AND indicatorType IN ");
+                            p.push_text_array_param(&type_strs, ParamOptions::plain());
+                        }
+                    }
+                    p.push_sql(")");
+                    parts.push(p);
+                }
+            }
+
+            if parts.is_empty() {
+                Statement::from_sql("0")
+            } else if parts.len() == 1 {
+                parts.remove(0)
+            } else {
+                let mut combined = Statement::from_sql("(");
+                for (idx, part) in parts.iter().enumerate() {
+                    if idx > 0 {
+                        combined.push_sql(" OR ");
+                    }
+                    combined.append(part);
+                }
+                combined.push_sql(")");
+                combined
+            }
+        };
+
+        let inner = if is_array {
+            let elem = Statement::from_sql(WATCHLIST_ELEMENT_VAR);
+            let mut arr_stmt =
+                Statement::from_sql(format!("arrayExists({WATCHLIST_ELEMENT_VAR} -> "));
+            arr_stmt.append(&build_text_match(&elem));
+            arr_stmt.push_sql(", ");
+            arr_stmt.append(expr);
+            arr_stmt.push_sql(")");
+            arr_stmt
+        } else {
+            build_text_match(expr)
+        };
+
+        if negated {
+            stmt.push_sql("NOT (");
+            stmt.append(&inner);
+            stmt.push_sql(")");
+        } else {
+            stmt.push_sql("(");
+            stmt.append(&inner);
+            stmt.push_sql(")");
+        }
+        Ok(())
+    }
+
     pub(super) fn append_multi_search(
         &self,
         stmt: &mut Statement,
@@ -1322,8 +1448,8 @@ mod tests {
         );
         let compiled = gen.to_where_statement(&query, None)?;
         assert!(compiled.sql.contains("isIPAddressInRange("));
-        assert!(compiled.sql.contains(" OR (isIPAddressInRange("));
-        assert!(compiled.sql.contains("WHERE indicatorTypeLatest IN"));
+        assert!(compiled.sql.contains(" OR isIPAddressInRange("));
+        assert!(compiled.sql.contains("AND indicatorType IN"));
         assert!(compiled.sql.matches("lowerUTF8(").count() >= 3);
 
         // top_groups_statement rejects out-of-range count and handles Total + ranks_by_column=false + multi group_by.

@@ -22,7 +22,6 @@ pub mod telemetry_writer;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tls;
-pub mod value_match;
 pub mod wal;
 pub mod wal_claim;
 

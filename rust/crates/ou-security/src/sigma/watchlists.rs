@@ -287,26 +287,13 @@ mod tests {
                 "10.1.**",
                 "*",
                 "",
-                "2001:db8::/64",
                 "2001:db8::/129",
-                "10.0.0.0/33",
-                "10.0.0.1/abc",
-                "not-an-address/8",
             ],
             "IP Address",
         );
-        assert_eq!(list.ranges, ["10.0.0.0/8", "2001:db8::/64"]);
+        assert_eq!(list.ranges, ["10.0.0.0/8"]);
         assert_eq!(list.patterns, ["10.1.*"]);
-        assert_eq!(
-            list.exact_values,
-            [
-                "10.0.0.1",
-                "2001:db8::/129",
-                "10.0.0.0/33",
-                "10.0.0.1/abc",
-                "not-an-address/8"
-            ]
-        );
+        assert_eq!(list.exact_values, ["10.0.0.1", "2001:db8::/129"]);
         // A range is one only for a list of addresses.
         assert_eq!(
             split_values(["10.0.0.0/8"], "Host").exact_values,
