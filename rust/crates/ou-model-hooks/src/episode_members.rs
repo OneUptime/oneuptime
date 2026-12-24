@@ -2,9 +2,13 @@
 //! Mattermost and Matrix channels say it, and as each record's own feed does (Node's
 //! `IncidentEpisodeMemberService` and `AlertEpisodeMemberService`).
 
+use crate::alert_feed::ALERT_FEED;
 use crate::entry_words::{episode_of_member, member_removed, members_added, mention, Mention};
-use crate::feed::{find_by_id, GREEN_500, YELLOW_500};
+use crate::feed::{find_by_id, FeedTable, GREEN_500, YELLOW_500};
+use crate::feed_posts::{entry_message, EntryAuthor};
+use crate::incident_feed::INCIDENT_FEED;
 use crate::record_entries::{RecordEntry, RecordFeeds};
+use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 
@@ -17,7 +21,8 @@ struct Members {
     /// The episode's entries of a record added to it, and of one removed.
     added: &'static str,
     removed: &'static str,
-    /// The record's own entries of it.
+    /// The record's own feed, and its entries of it.
+    feed: FeedTable,
     joined: &'static str,
     left: &'static str,
 }
@@ -29,6 +34,7 @@ const INCIDENTS: Members = Members {
     number: "incidentNumber",
     added: "IncidentAdded",
     removed: "IncidentRemoved",
+    feed: INCIDENT_FEED,
     joined: "IncidentUpdated",
     left: "IncidentUpdated",
 };
@@ -40,6 +46,7 @@ const ALERTS: Members = Members {
     number: "alertNumber",
     added: "AlertAdded",
     removed: "AlertRemoved",
+    feed: ALERT_FEED,
     joined: "AddedToEpisode",
     left: "RemovedFromEpisode",
 };
@@ -85,6 +92,31 @@ impl Members {
         }
         Ok((there, mentions))
     }
+}
+
+/// What a record's own feed says of the episode it joined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinedEntry {
+    /// The feed of the records such an episode holds.
+    pub feed: FeedTable,
+    /// The entry's type.
+    pub event_type: &'static str,
+    /// Its words.
+    pub markdown: String,
+    /// Its color.
+    pub display_color: &'static str,
+}
+
+/// The entry for the own feed of each record that joined an episode of the kind `episode`, whose
+/// row has its number, its title and whether it is private. None for a kind that is no episode.
+pub fn joined_entry(episode: WorkspaceEventType, row: &PgRow) -> Option<JoinedEntry> {
+    let members = members_of(episode)?;
+    Some(JoinedEntry {
+        feed: members.feed,
+        event_type: members.joined,
+        markdown: episode_of_member(false, &mention("Episode", "episodeNumber", row)),
+        display_color: YELLOW_500,
+    })
 }
 
 async fn episode_mention(
@@ -144,6 +176,49 @@ impl RecordFeeds {
         let is_told = told.is_ok();
         log_failure(episode, told);
         is_told
+    }
+
+    /// Writes in an episode's feed, in one entry of `first_added_at`, which records its grouping
+    /// rule added to it one after the other, and posts it in its channels, whose topic follows a
+    /// title that counts them. The records' own feeds have it already ([`joined_entry`]). On another
+    /// try, what the episode's feed says already goes to the channels alone: the server may have
+    /// stopped before they had it.
+    pub async fn tell_members_gathered(
+        &self,
+        service: &PgService,
+        episode: &WorkspaceRecord,
+        member_ids: &[String],
+        first_added_at: Option<DateTime<Utc>>,
+        is_another_try: bool,
+    ) -> Result<(), DbError> {
+        let Some(members) = members_of(episode.event_type) else {
+            return Ok(());
+        };
+        let (_, mentions) = members.mentions_of_those_there(service, member_ids).await?;
+        let Some(said) = members_added(&mentions, &members.label.to_lowercase()) else {
+            return Ok(());
+        };
+        let is_in_feed = is_another_try
+            && self
+                .has_entry(service, episode, members.added, |told| told == said)
+                .await?;
+        if is_in_feed {
+            let author = EntryAuthor::default();
+            let message = entry_message(episode.clone(), members.added, said, author);
+            self.workspace_messaging.post_message(&message).await;
+        } else {
+            let mut entry = RecordEntry::new(members.added, said)
+                .color(YELLOW_500)
+                .posted();
+            if let Some(at) = first_added_at {
+                entry = entry.at(at);
+            }
+            self.write_checked(service, episode, entry).await?;
+        }
+        self.workspace_messaging
+            .refresh_channel_topic(episode)
+            .await;
+        Ok(())
     }
 
     /// Whether an episode's feed says that these records were added to it at once
