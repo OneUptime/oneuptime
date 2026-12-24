@@ -1,34 +1,28 @@
 use super::*;
 
 #[test]
-fn hold_state_right_away_wins_and_earliest_hold_wins() {
-    let t1 = DateTime::parse_from_rfc3339("2026-12-16T09:00:00Z")
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
-    let t2 = DateTime::parse_from_rfc3339("2026-12-16T11:00:00Z")
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
-
-    let mut state = PolicyHoldState::HeldUntil {
-        until: t2,
-        is_ai_hold: false,
+fn of_the_rules_that_page_a_policy_the_first_to_page_it_counts() {
+    let hold = |minutes: i64, waits_for: WaitsFor| PagingHold {
+        until: DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::minutes(minutes),
+        waits_for,
+        timezone: None,
     };
-    state.merge(Some((t1, true)));
-    assert_eq!(
-        state,
-        PolicyHoldState::HeldUntil {
-            until: t1,
-            is_ai_hold: true
-        }
-    );
-    assert_eq!(state.as_hold_until(), Some((t1, true)));
+    let hours = hold(120, WaitsFor::WorkingHours);
+    let ai = hold(10, WaitsFor::OneUptimeAi);
+    let [payments, database, web] = [1, 2, 3].map(Uuid::from_u128);
 
-    state.merge(None);
-    assert_eq!(state, PolicyHoldState::RightAway);
-    assert_eq!(state.as_hold_until(), None);
+    let mut holds = PolicyHolds::default();
+    holds.add_rule(&[payments, database], Some(&hours));
+    holds.add_rule(&[payments], Some(&ai));
+    assert_eq!(holds.of(&payments), Some(ai));
+    assert_eq!(holds.of(&database), Some(hours.clone()));
 
-    state.merge(Some((t1, false)));
-    assert_eq!(state, PolicyHoldState::RightAway);
+    // One that pages right away comes before all others, also before those looked at later.
+    holds.add_rule(&[payments], None);
+    assert_eq!(holds.of(&payments), None);
+    holds.add_rule(&[payments], Some(&hours));
+    assert_eq!(holds.of(&payments), None);
+    assert_eq!(holds.of(&web), None);
 }
 
 #[test]

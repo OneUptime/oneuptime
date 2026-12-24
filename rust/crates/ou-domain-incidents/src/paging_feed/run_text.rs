@@ -413,6 +413,19 @@ pub fn run_waiting_markdown(input: &RunWaitingFeedTextInput) -> String {
     join(&sentences, " ").to_string()
 }
 
+/// Why a page was not held for OneUptime AI though its on-call rule would have let it respond
+/// first (`AiFirstResponder.sayWhyNotHeld`).
+pub fn page_not_held_for_ai_markdown(reason: &str) -> String {
+    md(
+        &[
+            "**OneUptime AI did not hold this page.** ",
+            " The on-call policies paged right away.",
+        ],
+        &[t(reason)],
+    )
+    .to_string()
+}
+
 /// A run that goes on, because the state that had ended it was deleted from its record's state
 /// timeline (#17698): "On-call policy PolicyX goes on paging: the incident is no longer
 /// acknowledged."

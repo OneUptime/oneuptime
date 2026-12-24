@@ -22,16 +22,19 @@
 //!    [`hand_started_run_to_escalation`] if advancing fails).
 
 use crate::escalation::{EscalationEngine, RunPlace};
-use crate::paging_feed::RunFeedNews;
+use crate::paging_feed::runs::tell_run;
+use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
 use crate::pg::pg_err;
 use crate::policy_runs::execute_pending::{
     announce_run_ended, read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
+use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::runs::hand_started_run_to_escalation;
 use crate::policy_runs::stuck::StuckIn;
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::{records_opened_lately, AI_HOLD_OUTAGE_RECORD_COUNT, AI_HOLD_OUTAGE_WINDOW_MINUTES};
 use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_delivery_ledger::timing::{self, PageStartMoment};
@@ -85,6 +88,14 @@ impl AiHeldRecordKind {
         match self {
             Self::Incident => "incident",
             Self::Alert => "alert",
+        }
+    }
+
+    /// The column of a run that names the record it pages about.
+    const fn run_column(self) -> &'static str {
+        match self {
+            Self::Incident => "triggeredByIncidentId",
+            Self::Alert => "triggeredByAlertId",
         }
     }
 
@@ -948,20 +959,31 @@ async fn page_first_level(
     }
 }
 
-/// Releases any active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
-/// on `record_id`, because of `reason` (`#14416` Finding 3), and answers the runs released: the
-/// caller tells the record's feed of them and starts them.
+/// Which of the pages OneUptime AI holds in a project go to people before their time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldPages {
+    /// Every one.
+    All,
+    /// Those about its incidents, or about its alerts.
+    OfKind(AiHeldRecordKind),
+    /// Those about one incident or alert.
+    OfRecord(AiHeldRecordKind, Uuid),
+}
+
+/// Lets go of `pages`, which OneUptime AI holds in `project_id`, because of `reason`, and answers
+/// their runs: the caller tells the records' feeds of them and starts them
+/// ([`start_released_runs`]).
 pub async fn release_ai_holds_now(
     pool: &PgPool,
     project_id: Uuid,
-    kind: AiHeldRecordKind,
-    record_id: Uuid,
+    pages: HeldPages,
     reason: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<Uuid>, DomainError> {
-    let record_col = match kind {
-        AiHeldRecordKind::Incident => "triggeredByIncidentId",
-        AiHeldRecordKind::Alert => "triggeredByAlertId",
+    let (about, record_id) = match pages {
+        HeldPages::All => ("_id", None),
+        HeldPages::OfKind(kind) => (kind.run_column(), None),
+        HeldPages::OfRecord(kind, record_id) => (kind.run_column(), Some(record_id)),
     };
     let clipped: String = reason.chars().take(MAX_EARLY_REASON_LEN).collect();
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -974,7 +996,8 @@ pub async fn release_ai_holds_now(
                "version" = "version" + 1,
                "updatedAt" = NOW()
            WHERE "projectId" = $1
-             AND "{record_col}" = $2
+             AND "{about}" IS NOT NULL
+             AND ($2::uuid IS NULL OR "{about}" = $2)
              AND "status" = 'Waiting'
              AND "aiHoldOutcome" = $6
              AND "deletedAt" IS NULL
@@ -989,6 +1012,55 @@ pub async fn release_ai_holds_now(
     .fetch_all(pool)
     .await
     .map_err(pg_err("release_ai_holds_now"))
+}
+
+/// An incident or an alert opened in `project_id`: with enough others just before it, that looks
+/// like an outage, and people take every page OneUptime AI holds in the project
+/// (`AiFirstResponder.onRecordCreated`). Answers the runs let go, as [`release_ai_holds_now`]
+/// does. A project where it holds none is asked nothing more.
+pub(crate) async fn release_ai_holds_in_an_outage(
+    pool: &PgPool,
+    project_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Vec<Uuid>, DomainError> {
+    let holds_any: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "projectId" = $1 AND "status" = 'Waiting' AND "aiHoldOutcome" = $2
+                 AND "deletedAt" IS NULL)"#,
+    )
+    .bind(project_id)
+    .bind(AI_HOLD_HOLDING)
+    .fetch_one(pool)
+    .await
+    .map_err(pg_err("release_ai_holds_in_an_outage"))?;
+    if !holds_any {
+        return Ok(Vec::new());
+    }
+    let opened = records_opened_lately(pool, project_id, None, now)
+        .await
+        .map_err(pg_err("release_ai_holds_in_an_outage"))?;
+    // The one that just opened is among them.
+    if opened - 1 < AI_HOLD_OUTAGE_RECORD_COUNT {
+        return Ok(Vec::new());
+    }
+    let reason = format!(
+        "{opened} alerts and incidents opened within {AI_HOLD_OUTAGE_WINDOW_MINUTES} minutes, which looks like an outage."
+    );
+    release_ai_holds_now(pool, project_id, HeldPages::All, &reason, now).await
+}
+
+/// Says in their records' feeds that the runs `run_ids`, let go before their time, start paging,
+/// and why, and starts them.
+pub(crate) async fn start_released_runs(
+    feed: PagingFeedDeps<'_>,
+    run_starter: &RunStarterRelay,
+    run_ids: Vec<Uuid>,
+) {
+    for run_id in &run_ids {
+        tell_run(feed, *run_id, RunFeedNews::StartedFromWaiting).await;
+    }
+    run_starter.start_in_background(run_ids);
 }
 
 #[cfg(test)]

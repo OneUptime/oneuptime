@@ -58,7 +58,7 @@ use crate::grouping::{
 };
 use crate::incidents_api::MAX_EPISODE_MEMBERS_PER_ADD;
 use crate::monitor_pause::apply_monitors_on_incident_create;
-use crate::paging_feed::runs::tell_runs_created;
+use crate::paging_feed::runs::{tell_runs_created, tell_why_ai_does_not_hold};
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::policy_runs::run_starter::RunStarterRelay;
@@ -132,6 +132,7 @@ pub(super) fn register(
             postgres: deps.postgres.clone(),
             encryption_secret: deps.encryption_secret.clone(),
             project_llm: deps.project_llm.clone(),
+            first_responder: deps.first_responder.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
             run_starter: deps.run_starter.clone(),
@@ -807,6 +808,8 @@ pub(super) struct RecordHooks {
     encryption_secret: String,
     /// The project's AI service, asked before an automatic investigation is queued.
     project_llm: ou_ai::ProjectLlmRelay,
+    /// What says whether a new one's page waits for OneUptime AI.
+    first_responder: ou_ai::FirstResponder,
     /// What its feed is written, and its channels told, with.
     feeds: RecordFeeds,
     /// Shared cache for remembering failed initial on-call run feed entries.
@@ -1152,6 +1155,9 @@ pub(super) async fn start_runs(
         (),
         "The feed of a record created already handled could not be told that nobody was paged",
     );
+    if let Some(reason) = &scheduled.ai_does_not_hold {
+        tell_why_ai_does_not_hold(feed.service, kind, project_id, record_id, reason).await;
+    }
     tell_runs_created(feed, &scheduled.execution_log_ids).await;
     run_starter.start_in_background(due_now.clone());
 }
