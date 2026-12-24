@@ -17,8 +17,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::hashed_address::{
-    canonicalize_ip_address, extract_matched_addresses, is_scrubbed_ipv4, is_scrubbed_ipv6,
-    scrub_hash_token_of_ip,
+    extract_matched_addresses, hashed_form_of, scrub_hash_token_of_ip,
 };
 use ou_analytics_api::pprof::{encode_and_compress_pprof, PprofProfile, PprofSample};
 use ou_analytics_api::read_scope::{
@@ -52,7 +51,6 @@ use ou_wire::{to_error_reference, HEADER_REQUEST_ID};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -441,33 +439,28 @@ fn pprof_encoder_produces_valid_gzipped_protobuf_with_leaf_first_locations() -> 
 }
 
 #[test]
-fn hashed_address_ip_classification_canonicalization_and_token_format() -> TestResult {
-    let v4 = |s: &str| -> Result<Ipv4Addr, std::net::AddrParseError> { s.parse() };
-    let v6 = |s: &str| -> Result<Ipv6Addr, std::net::AddrParseError> { s.parse() };
+fn hashed_address_ip_classification_canonicalization_and_token_format() {
+    let is_hashed =
+        |address: &str| hashed_form_of(TEST_ENCRYPTION_SECRET, TEST_TENANT_ID, address).is_some();
 
     // Public & documentation IPv4s are scrubbed; private/loopback/link-local are NOT
-    assert!(is_scrubbed_ipv4(v4("203.0.113.5")?));
-    assert!(is_scrubbed_ipv4(v4("8.8.8.8")?));
-    assert!(!is_scrubbed_ipv4(v4("10.0.0.1")?));
-    assert!(!is_scrubbed_ipv4(v4("127.0.0.1")?));
-    assert!(!is_scrubbed_ipv4(v4("169.254.169.254")?));
-    assert!(!is_scrubbed_ipv4(v4("192.168.1.50")?));
-    assert!(!is_scrubbed_ipv4(v4("172.16.0.1")?));
-    assert!(!is_scrubbed_ipv4(v4("100.64.0.1")?));
+    assert!(is_hashed("203.0.113.5"));
+    assert!(is_hashed("8.8.8.8"));
+    assert!(!is_hashed("10.0.0.1"));
+    assert!(!is_hashed("127.0.0.1"));
+    assert!(!is_hashed("169.254.169.254"));
+    assert!(!is_hashed("192.168.1.50"));
+    assert!(!is_hashed("172.16.0.1"));
+    assert!(!is_hashed("100.64.0.1"));
 
     // Public/doc IPv6 scrubbed; loopback/ULA/link-local NOT scrubbed
-    assert!(is_scrubbed_ipv6(v6("2001:db8::1")?));
-    assert!(is_scrubbed_ipv6(v6(
-        "2001:0db8:0000:0000:0000:0000:0000:0001"
-    )?));
-    assert!(!is_scrubbed_ipv6(v6("::1")?));
-    assert!(!is_scrubbed_ipv6(v6("fe80::1")?));
-    assert!(!is_scrubbed_ipv6(v6("fc00::1")?));
+    assert!(is_hashed("2001:db8::1"));
+    assert!(is_hashed("2001:0db8:0000:0000:0000:0000:0000:0001"));
+    assert!(!is_hashed("::1"));
+    assert!(!is_hashed("fe80::1"));
+    assert!(!is_hashed("fc00::1"));
 
     // Expanded & compressed IPv6 canonicalize to the same token!
-    let c1 = canonicalize_ip_address("2001:0db8:0000:0000:0000:0000:0000:0001");
-    let c2 = canonicalize_ip_address("2001:db8::1");
-    assert_eq!(c1, c2);
     let t1 = scrub_hash_token_of_ip(TEST_ENCRYPTION_SECRET, TEST_TENANT_ID, "2001:db8::1");
     let t2 = scrub_hash_token_of_ip(
         TEST_ENCRYPTION_SECRET,
@@ -488,7 +481,6 @@ fn hashed_address_ip_classification_canonicalization_and_token_format() -> TestR
         ],
     );
     assert_eq!(matched, vec!["203.0.113.5", "2001:db8::1"]);
-    Ok(())
 }
 
 #[test]

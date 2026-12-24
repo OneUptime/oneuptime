@@ -12,7 +12,6 @@ use crate::common;
 use crate::common::{send_json, TestResult};
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ou_analytics_api::hashed_address::hashed_form_of;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_domain_platform::pg_store::PgPlatformStore;
@@ -20,6 +19,7 @@ use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
     PlatformDomainState, PlatformStore,
 };
+use ou_telemetry::scrub_hash_token;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -671,10 +671,9 @@ async fn an_address_search_also_finds_the_logs_whose_address_was_hashed() -> Tes
     let Some(fx) = Fixture::new().await? else {
         return Ok(());
     };
-    let text = "login from 203.0.113.7";
-    let project = fx.project.to_string();
-    let hashed =
-        hashed_form_of(&fx.secret, &project, text).ok_or("the address is not one a rule hashes")?;
+    let text = "login, client:203.0.113.7";
+    let token = scrub_hash_token(&fx.secret, &fx.project.to_string(), "203.0.113.7");
+    let hashed = format!("login, client:{token}");
     let seeded = [
         Log {
             project: fx.project,

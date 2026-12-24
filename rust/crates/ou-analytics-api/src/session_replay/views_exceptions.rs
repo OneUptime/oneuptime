@@ -633,7 +633,7 @@ pub(super) fn parse_hashed_address_texts(
         let Some(s) = item.as_str() else {
             continue;
         };
-        if s.len() > MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH {
+        if s.encode_utf16().count() > MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH {
             return Err(AnalyticsApiError::BadData(format!(
                 "Each search text must be at most {MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH} characters."
             )));

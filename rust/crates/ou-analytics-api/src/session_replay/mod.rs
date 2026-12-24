@@ -16,9 +16,8 @@ pub(crate) use views_exceptions::*;
 
 pub(super) use crate::caller::RequestCaller;
 pub(super) use crate::hashed_address::{
-    extract_matched_addresses, hmac_sha256, holds_any_scrubbed_address,
-    project_is_hashing_addresses, HashedAddressSignal, MAX_HASHED_ADDRESS_SEARCH_TEXTS,
-    MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH,
+    extract_matched_addresses, holds_any_scrubbed_address, project_is_hashing_addresses,
+    HashedAddressSignal, MAX_HASHED_ADDRESS_SEARCH_TEXTS, MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH,
 };
 pub(super) use crate::scope::{held_permissions_for_caller, CallerContext, TelemetryReadScope};
 pub(super) use crate::telemetry_api::authorize_guarded_read;
@@ -29,6 +28,7 @@ pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::Json;
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 pub(super) use ou_config::EnvSource;
+use ou_crypto::hmac_sha256_bytes;
 pub(super) use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, to_array_text, ChParamType, ParamOptions,
     QuerySettings, Statement,
@@ -129,7 +129,7 @@ pub fn build_replay_target_key(
         app_identifier.trim().to_lowercase(),
         user_ref.trim()
     );
-    let digest = hmac_sha256(encryption_secret.as_bytes(), message.as_bytes());
+    let digest = hmac_sha256_bytes(encryption_secret.as_bytes(), message.as_bytes());
     format!("{TARGET_KEY_PREFIX}{project_id}:{}", hex::encode(digest))
 }
 
@@ -242,7 +242,10 @@ pub fn build_identified_user_keys(
     }
     let derive = |sec: &str| {
         let project_key = format!("{sec}:{project_id}");
-        hex::encode(hmac_sha256(project_key.as_bytes(), trimmed.as_bytes()))
+        hex::encode(hmac_sha256_bytes(
+            project_key.as_bytes(),
+            trimmed.as_bytes(),
+        ))
     };
     let mut keys = vec![derive(secret)];
     if let Some(prev) = previous.filter(|prev| !prev.is_empty() && *prev != secret) {
