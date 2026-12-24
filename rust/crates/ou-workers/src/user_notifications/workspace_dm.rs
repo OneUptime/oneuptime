@@ -109,8 +109,17 @@ impl ChannelDispatcher {
         };
 
         let mut kept_dm_target: Option<(String, String, Option<String>, Option<String>)> = None;
+        // A tool the counts have no channel for has no sender either.
+        let blocked = match workspace_delivery_channel(workspace_type) {
+            Some(channel) => self.blocked_project_reason(channel, about).await,
+            None => None,
+        };
+        if blocked.is_some() {
+            delivery.mark_not_sent();
+        }
 
         let send_res: Result<(Option<String>, String), String> = match workspace_type {
+            _ if blocked.is_some() => Err(blocked.unwrap_or_default()),
             "Slack" => {
                 self.dispatch_slack_dm(
                     project_id,

@@ -1,9 +1,13 @@
 //! Probe disconnection grace, silence cutoff, and status-change notifications.
 
+use super::affected_monitors::tell_owners_of_affected_monitors;
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
-use crate::executors::owner_notifications::resolve_project_owner_user_ids;
+use crate::executors::owner_events::date_for;
+use crate::executors::owner_notifications::{
+    build_whatsapp_payload, load_user_locale_prefs, resolve_project_owner_user_ids,
+};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
 use crate::user_notifications::{
@@ -13,12 +17,20 @@ use crate::user_notifications::{
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::probe_flags::{put_monitor_flags_right, refresh_monitors_of_probe};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::telephony_config::build_notification_sms;
+use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
+
+/// How often the monitors' flags are compared with their probes.
+const MONITOR_FLAGS_COMPARED_EVERY: StdDuration = StdDuration::from_secs(60 * 60);
+/// The cache key that says they were, within that time.
+const MONITOR_FLAGS_COMPARED_KEY: &str = "monitor-probe-flags-compared";
 
 /// Checks the shared Redis/Valkey post-downtime grace window for `Probe:UpdateConnectionStatus`
 /// (`ProbeConnectionDowntimeGrace.canMarkProbesDisconnected`). Fails open on cache error.
@@ -285,16 +297,42 @@ pub(super) struct ProbeFlipCandidate {
     pub(super) new_status: &'static str,
 }
 
+impl ProbeFlipCandidate {
+    pub(super) fn is_disconnected(&self) -> bool {
+        self.new_status == "disconnected"
+    }
+
+    /// Its new status, as people read it.
+    pub(super) fn status_label(&self) -> &'static str {
+        if self.is_disconnected() {
+            "Disconnected"
+        } else {
+            "Connected"
+        }
+    }
+
+    /// Its name, as messages write it.
+    pub(super) fn shown_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            "Probe".to_string()
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Tells the probe's owners, or the project's when it has none, that it connected or
+/// disconnected, and since when: in their own time zone and on their own clock.
 pub(super) async fn notify_probe_owners_on_status_change(
     deps: &ExecutorDeps,
     probe: &ProbeFlipCandidate,
     now: DateTime<Utc>,
-) {
+) -> Result<(), sqlx::Error> {
     let Some(project_id) = probe.project_id else {
-        return;
+        return Ok(());
     };
     if probe.is_global_probe && deps.billing_enabled {
-        return;
+        return Ok(());
     }
 
     // Resolve explicit probe owners (ProbeOwnerUser + ProbeOwnerTeam -> TeamMember),
@@ -316,111 +354,90 @@ pub(super) async fn notify_probe_owners_on_status_change(
     )
     .bind(probe.id)
     .fetch_all(&deps.pool)
-    .await
-    .unwrap_or_default();
-
-    let (owner_ids, has_explicit_owners) = if !explicit_users.is_empty() {
-        (explicit_users, true)
+    .await?;
+    let has_explicit_owners = !explicit_users.is_empty();
+    let owner_ids = if has_explicit_owners {
+        explicit_users
     } else {
-        let project_owners = resolve_project_owner_user_ids(&deps.pool, project_id)
-            .await
-            .unwrap_or_default();
-        (project_owners, false)
+        resolve_project_owner_user_ids(&deps.pool, project_id).await?
     };
-
     if owner_ids.is_empty() {
-        return;
+        return Ok(());
     }
 
-    let project_name: String = sqlx::query_scalar(
+    let project_name: Option<Option<String>> = sqlx::query_scalar(
         r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_optional(&deps.pool)
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_else(|| "Project".to_string());
+    .await?;
+    let project_name = project_name
+        .flatten()
+        .unwrap_or_else(|| "Project".to_string());
 
-    let status_label = if probe.new_status == "connected" {
-        "Connected"
-    } else {
-        "Disconnected"
-    };
-    let probe_name = if probe.name.trim().is_empty() {
-        "Probe".to_string()
-    } else {
-        probe.name.clone()
-    };
+    let status = probe.status_label();
+    let probe_name = probe.shown_name();
     let probe_description = if probe.description.trim().is_empty() {
         "No description provided".to_string()
     } else {
         probe.description.clone()
     };
     let view_probes_link = format!(
-        "{}/dashboard/{}/settings/probes/{}",
+        "{}/dashboard/{project_id}/monitors/settings/probes/{}",
         deps.public_base_url(),
-        project_id,
         probe.id
     );
-    let last_alive_str = probe.last_alive.unwrap_or(now).to_rfc3339();
-    let subject = format!("[Probe {status_label}] {probe_name}");
+    let last_alive = probe.last_alive.unwrap_or(now);
+    let sentence = format!("Probe {probe_name} is {status}.");
 
     let notif_service = UserNotificationService::from_executor_deps(deps);
     for user_id in owner_ids {
+        let prefs = load_user_locale_prefs(&deps.pool, user_id).await;
         let mut vars = Map::new();
-        vars.insert(
-            "title".to_string(),
-            Value::String(format!("{probe_name} is {status_label}")),
-        );
-        vars.insert("probeName".to_string(), Value::String(probe_name.clone()));
-        vars.insert(
-            "probeDescription".to_string(),
-            Value::String(probe_description.clone()),
-        );
-        vars.insert(
-            "projectName".to_string(),
-            Value::String(project_name.clone()),
-        );
-        vars.insert(
-            "probeStatus".to_string(),
-            Value::String(status_label.to_string()),
-        );
-        vars.insert(
-            "lastAlive".to_string(),
-            Value::String(last_alive_str.clone()),
-        );
-        vars.insert(
-            "viewProbesLink".to_string(),
-            Value::String(view_probes_link.clone()),
-        );
+        let mut set = |key: &str, value: String| {
+            vars.insert(key.to_string(), Value::String(value));
+        };
+        set("title", format!("{probe_name} is {status}"));
+        set("probeName", probe_name.clone());
+        set("probeDescription", probe_description.clone());
+        set("projectName", project_name.clone());
+        set("probeStatus", status.to_string());
+        set("lastAlive", date_for(last_alive, &prefs));
+        set("viewProbesLink", view_probes_link.clone());
         if has_explicit_owners {
-            vars.insert("isOwner".to_string(), Value::String("true".to_string()));
+            set("isOwner", "true".to_string());
         }
 
-        let sms_message = format!("Probe {probe_name} is {status_label}.");
-        let call_message = format!(
-            "This is a message from OneUptime. Probe {probe_name} is {status_label}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
-        );
         let req = SendUserNotificationRequest {
             project_id,
             user_id,
             event_type: EVENT_PROBE_STATUS_CHANGED_OWNER.to_string(),
             channels: NotificationChannelsScope::All,
             email_envelope: EmailEnvelope {
-                subject: subject.clone(),
+                subject: format!("[Probe {status}] {probe_name}"),
                 is_subject_literal: true,
                 template_type: Some("ProbeConnectionStatusChange.hbs".to_string()),
                 vars,
                 body: None,
                 language: None,
             },
-            sms_message: sms_message.clone(),
-            call_message,
-            push_title: subject.clone(),
-            push_body: sms_message,
+            sms_message: build_notification_sms(&sentence),
+            call_message: format!(
+                "This is a message from OneUptime. {sentence} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+            ),
+            push_title: format!("Probe {status}: {probe_name}"),
+            push_body: format!(
+                "Probe {probe_name} is {status} in {project_name}. Click to view details."
+            ),
             push_url: Some(view_probes_link.clone()),
-            whatsapp: None,
+            whatsapp: Some(build_whatsapp_payload(
+                WhatsAppTemplateId::ProbeStatusChangedOwnerNotification,
+                &[
+                    ("probe_name", probe_name.clone()),
+                    ("probe_status", status.to_string()),
+                    ("probe_link", view_probes_link.clone()),
+                ],
+            )),
             telegram_html: None,
             workspace_markdown: None,
             about: NotificationAbout {
@@ -438,11 +455,13 @@ pub(super) async fn notify_probe_owners_on_status_change(
             );
         }
     }
+    Ok(())
 }
 
 /// Synchronizes `Probe.connectionStatus` (`'connected'` / `'disconnected'`) in both directions
 /// using lowercase status values, discounts OneUptime's own downtime via
-/// `ProbeConnectionDowntimeGrace` + `InstanceReceivingPeriod`, notifies probe owners on real
+/// `ProbeConnectionDowntimeGrace` + `InstanceReceivingPeriod`, has the probe's monitors say
+/// whether anything checks them still, notifies their owners and the probe's on real
 /// transitions (`connected` <-> `disconnected`, skipping `NULL -> anything`), and triggers
 /// `ProbeStatusMonitor:CheckProbeStatus` (`#14425` Finding 1).
 pub(super) async fn update_probe_connection_status(
@@ -561,6 +580,7 @@ pub(super) async fn update_probe_connection_status(
 
     let mut updated_count = 0u64;
     let mut any_real_transition = false;
+    let mut has_failed_refresh = false;
 
     for candidate in flips {
         if deadline.has_passed() {
@@ -585,11 +605,36 @@ pub(super) async fn update_probe_connection_status(
         }
         updated_count = updated_count.saturating_add(1);
 
+        let refreshed =
+            refresh_monitors_of_probe(&deps.pool, candidate.id, deps.billing_enabled).await;
+        let changed_monitors = match refreshed {
+            Ok(changed) => changed,
+            Err(err) => {
+                tracing::error!(
+                    probe_id = %candidate.id,
+                    error = %err,
+                    "Probe:UpdateConnectionStatus: could not refresh the monitors of the probe"
+                );
+                has_failed_refresh = true;
+                Vec::new()
+            }
+        };
+
         // Skip owner notifications for NULL -> anything (matches ProbeService.onBeforeUpdate).
         if let Some(prev) = candidate.previous_status.as_deref() {
             if !prev.eq_ignore_ascii_case(candidate.new_status) {
                 any_real_transition = true;
-                notify_probe_owners_on_status_change(deps, &candidate, now).await;
+                let told = [
+                    tell_owners_of_affected_monitors(deps, &candidate, &changed_monitors).await,
+                    notify_probe_owners_on_status_change(deps, &candidate, now).await,
+                ];
+                for err in told.into_iter().filter_map(Result::err) {
+                    tracing::error!(
+                        probe_id = %candidate.id,
+                        error = %err,
+                        "Probe:UpdateConnectionStatus: owner notification failed"
+                    );
+                }
             }
         }
     }
@@ -606,5 +651,48 @@ pub(super) async fn update_probe_connection_status(
         let _ = queue.enqueue(&job).await;
     }
 
+    if !deadline.has_passed() {
+        compare_monitor_flags(deps, has_failed_refresh).await;
+    }
+
     Ok(updated_count)
+}
+
+/// Puts right the monitors whose flags a probe's change did not reach: what a server before this
+/// one left, or one that stopped between the two. Every monitor is read for it, so it is done
+/// once an hour, and in a run whose own refresh failed (`is_due`).
+async fn compare_monitor_flags(deps: &ExecutorDeps, is_due: bool) {
+    if !is_due {
+        match deps.cache.get(MONITOR_FLAGS_COMPARED_KEY).await {
+            Ok(None) => {}
+            Ok(Some(_)) => return,
+            Err(err) => {
+                tracing::warn!(error = %err, "Probe:UpdateConnectionStatus: the cache did not say when the monitors' flags were compared last");
+                return;
+            }
+        }
+    }
+    let kept = match put_monitor_flags_right(&deps.pool, deps.billing_enabled).await {
+        Ok(put_right) => {
+            if put_right > 0 {
+                tracing::info!(
+                    "Probe:UpdateConnectionStatus: {put_right} monitor(s) said something else than their probes, and were put right"
+                );
+            }
+            deps.cache
+                .set(
+                    MONITOR_FLAGS_COMPARED_KEY,
+                    "1".to_string(),
+                    MONITOR_FLAGS_COMPARED_EVERY,
+                )
+                .await
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "Probe:UpdateConnectionStatus: could not compare the monitors' flags with their probes; the next run tries again");
+            deps.cache.delete(MONITOR_FLAGS_COMPARED_KEY).await
+        }
+    };
+    if let Err(err) = kept {
+        tracing::warn!(error = %err, "Probe:UpdateConnectionStatus: could not keep when the monitors' flags were compared");
+    }
 }

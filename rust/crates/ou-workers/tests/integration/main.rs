@@ -3,6 +3,7 @@
 mod basic_cron_and_standby;
 mod cron_and_stagger;
 mod cron_lock_keeping;
+mod dashboard_links;
 mod execution_and_leases;
 mod not_ported;
 mod owner_and_user_notifications_parity;

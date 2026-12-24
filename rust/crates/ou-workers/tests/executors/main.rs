@@ -17,6 +17,7 @@ mod monitor_status_follow_up;
 mod monitor_status_timelines;
 mod monitor_template_sweep;
 mod on_call_page_counts;
+mod probe_connection_status;
 mod probe_major_release;
 mod recording_rules;
 mod registry;

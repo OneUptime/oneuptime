@@ -658,6 +658,14 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
                 .push((record_type.to_string(), project_id, record_id));
             Ok(())
         }
+
+        async fn is_paged_by_episode(&self, _: Uuid, _: Uuid) -> Result<bool, String> {
+            Ok(false)
+        }
+
+        async fn leave_paging_to_episode(&self, _: Uuid, _: Uuid) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);

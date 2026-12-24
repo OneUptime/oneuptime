@@ -222,11 +222,15 @@ impl RecordCreatedFollowUpConsumer {
         };
         let project_id = text(&row, "projectId").unwrap_or_default();
         let record = WorkspaceRecord::new(project_id, kind, id.to_string());
-        let is_quiet = data.get("isQuiet") == Some(&json!(true));
+        let is_quiet = match data.get("isQuiet").and_then(Value::as_bool) {
+            Some(is_quiet) => is_quiet,
+            // The create ended before it said so.
+            None => self.is_paged_by_episode(&record).await?,
+        };
 
         // One part that fails is run again; the others are not kept from the record.
         let written = self.write_what_is_missing(&record, &row).await;
-        let paged = self.start_on_call_policies(&record).await;
+        let paged = self.start_on_call_policies(&record, is_quiet).await;
         let told = self
             .tell_channels(&record, &row, is_quiet, is_created_posted)
             .await;
@@ -377,8 +381,28 @@ impl RecordCreatedFollowUpConsumer {
         .map_err(failed)
     }
 
-    /// Starts the on-call policies of a new record its create did not.
-    async fn start_on_call_policies(&self, record: &WorkspaceRecord) -> Result<(), HandlerError> {
+    /// Whether an alert's grouping rule pages for its episode instead of the alert.
+    async fn is_paged_by_episode(&self, record: &WorkspaceRecord) -> Result<bool, HandlerError> {
+        let (WorkspaceEventType::Alert, Some(starter)) =
+            (record.event_type, &self.deps.on_call_policy_starter)
+        else {
+            return Ok(false);
+        };
+        let project_id = Uuid::parse_str(&record.project_id).map_err(failed)?;
+        let id = Uuid::parse_str(&record.id).map_err(failed)?;
+        starter
+            .is_paged_by_episode(project_id, id)
+            .await
+            .map_err(failed)
+    }
+
+    /// Starts the on-call policies of a new record its create did not: none of an alert whose
+    /// grouping rule pages for its episode instead (`is_quiet`).
+    async fn start_on_call_policies(
+        &self,
+        record: &WorkspaceRecord,
+        is_quiet: bool,
+    ) -> Result<(), HandlerError> {
         let (Some(starter), Some(_), Some(table)) = (
             &self.deps.on_call_policy_starter,
             timeline_of(record.event_type),
@@ -388,10 +412,14 @@ impl RecordCreatedFollowUpConsumer {
         };
         let project_id = Uuid::parse_str(&record.project_id).map_err(failed)?;
         let id = Uuid::parse_str(&record.id).map_err(failed)?;
-        starter
-            .start_policies_for_record(table, project_id, id)
-            .await
-            .map_err(failed)
+        let started = if is_quiet {
+            starter.leave_paging_to_episode(project_id, id).await
+        } else {
+            starter
+                .start_policies_for_record(table, project_id, id)
+                .await
+        };
+        started.map_err(failed)
     }
 
     /// Opens a new record's channels, posts its Created message in them and everywhere its rules

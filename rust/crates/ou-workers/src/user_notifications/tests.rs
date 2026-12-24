@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use tokio::net::TcpListener;
 
+mod blocked_project;
 mod secret_messages;
 
 #[derive(Debug, Default)]

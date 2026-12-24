@@ -52,7 +52,7 @@ use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
 use crate::record_on_call::{
-    apply_incident_on_call_rules_on_change, on_record_state_changed,
+    apply_incident_on_call_rules_on_change, leave_paging_to_episode, on_record_state_changed,
     reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
     schedule_on_call_policies_for_record,
 };

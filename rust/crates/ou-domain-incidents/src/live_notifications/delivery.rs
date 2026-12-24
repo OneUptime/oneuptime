@@ -507,6 +507,13 @@ impl LiveNotificationDispatcher {
         target: &DispatchTargetMethod,
         push_level_override: Option<&str>,
     ) -> Result<String, String> {
+        if let Some(refused) = ctx
+            .channel_dispatcher
+            .refuse_for_blocked_project(DeliveryChannel::Push, &ctx.about)
+            .await
+        {
+            return Err(refused.status_message);
+        }
         let page = ctx.page;
         let content = ctx.content;
         let clean_title = ctx.clean_title;
@@ -977,6 +984,13 @@ impl LiveNotificationDispatcher {
                 )
                 .await;
             return Err(out.status_message);
+        }
+        if let Some(refused) = ctx
+            .channel_dispatcher
+            .refuse_for_blocked_project(DeliveryChannel::CustomChannel, &ctx.about)
+            .await
+        {
+            return Err(refused.status_message);
         }
 
         let page = ctx.page;
