@@ -2,7 +2,11 @@ use super::*;
 use crate::criteria::date_at;
 use crate::criteria_types::is_only_missed;
 use crate::incoming_request::iso_time;
-use crate::probe_agreement::{left_out_event, take_out_late};
+use crate::probe_agreement::{left_out_event, take_out_late, AssignedProbeRow};
+use ou_model_hooks::probe_disagreement::{self, ProbeCheck};
+
+/// How long the cache may take to count a check among those of the other probes.
+const COUNTED_WITHIN: Duration = Duration::from_secs(2);
 
 impl PgMonitorEvaluator {
     /// `MonitorEvaluationLock.acquire`: one evaluation of a monitor at a
@@ -37,6 +41,37 @@ impl PgMonitorEvaluator {
         Err(EvaluationError::Locked(
             "another evaluation of the monitor holds it".to_string(),
         ))
+    }
+
+    /// Counts a check of `probe` against what the other enabled probes of the monitor see, which
+    /// shows a probe that fails what they pass. The check does not wait for it.
+    fn count_among_probes(
+        &self,
+        (monitor, probe): (Uuid, Uuid),
+        probes: &[AssignedProbeRow],
+        check: &Value,
+        at: DateTime<Utc>,
+    ) {
+        let is_online = check.get("isOnline").and_then(Value::as_bool);
+        let has_others = probes.iter().filter(|probe| probe.is_enabled).count() > 1;
+        let (Some(is_online), Some(cache), true) = (is_online, self.cache.clone(), has_others)
+        else {
+            return;
+        };
+        tokio::spawn(async move {
+            let check = ProbeCheck {
+                probe,
+                monitor,
+                is_online,
+                at,
+            };
+            let counted = probe_disagreement::count_check(cache.as_ref(), check);
+            match tokio::time::timeout(COUNTED_WITHIN, counted).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::debug!(%probe, %error, "could not count a check"),
+                Err(_) => tracing::debug!(%probe, "the cache was too slow to count a check"),
+            }
+        });
     }
 
     pub(super) async fn evaluate_held(
@@ -86,6 +121,7 @@ impl PgMonitorEvaluator {
         let Some(response) = read.as_deref() else {
             return Ok(evaluation);
         };
+        self.count_among_probes((monitor_id, reporting_probe_id), &probes, response, now);
         self.stamp_first_measured(&monitor, monitor_id, now).await;
         let Some(step) = step else {
             return Ok(evaluation);

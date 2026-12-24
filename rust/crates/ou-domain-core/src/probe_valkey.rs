@@ -2,7 +2,7 @@
 //! Redis keys, freshness windows, and response shapes:
 //! - `probe-scheduling-metrics` (Hash) -> `/probe/work-status` & device-poll-capacity gating
 //! - `probe-replica-diagnostics:<probeId>` (Hash) -> `/probe/:id/self-checks` & poll capacity
-//! - `probe-agreement:<probeId>:<minute>` (Hash) -> `/probe/:id/self-checks` disagreement
+//! - what [`probe_disagreement`] counts -> `/probe/:id/self-checks` disagreement
 //! - `probe-device-polls-claimed:<probeId>:<minute>` (String) -> `/probe/:id/device-poll-capacity`
 //! - `probe-refusal-<probeId>` (String, hyphenated `GlobalCache`) -> `/probe/:id/key-refusal`
 //! - `probe-recent-problems:<probeId>` (Hash) -> `/probe/:id/recent-problems` & `/global-recent-problems`
@@ -10,10 +10,12 @@
 use crate::state::ProbeRecord;
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, CacheStructures};
+use ou_model_hooks::probe_disagreement::{self, ProbeDisagreement};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 /// Valkey hash holding app-replica scheduling snapshots (`ProbeSchedulingMetricsSnapshot`).
 pub const PROBE_SCHEDULING_METRICS_KEY: &str = "probe-scheduling-metrics";
@@ -21,8 +23,6 @@ pub const PROBE_SCHEDULING_METRICS_KEY: &str = "probe-scheduling-metrics";
 pub const PROBE_REPLICA_DIAGNOSTICS_PREFIX: &str = "probe-replica-diagnostics:";
 /// Valkey string prefix for per-minute claimed device polls (`probe-device-polls-claimed:<probeId>:<minute>`).
 pub const PROBE_DEVICE_POLLS_CLAIMED_PREFIX: &str = "probe-device-polls-claimed:";
-/// Valkey hash prefix for per-probe per-minute agreement counters (`probe-agreement:<probeId>:<minute>`).
-pub const PROBE_AGREEMENT_PREFIX: &str = "probe-agreement:";
 /// Valkey string prefix for probe key refusal (`GlobalCache` hyphenated: `probe-refusal-<probeId>`).
 pub const PROBE_REFUSAL_PREFIX: &str = "probe-refusal-";
 /// Valkey string prefix for probe key reset record (`probe-key-reset-<probeId>`).
@@ -35,7 +35,6 @@ const SCHEDULING_STALE_AFTER_MS: i64 = 30_000;
 const REPLICA_DIAGNOSTICS_FRESH_MS: i64 = 300_000;
 const LIVE_COPY_WITHIN_MS: i64 = 180_000;
 const RECENT_PROBLEMS_FRESH_MS: i64 = 86_400_000;
-const DISAGREEMENT_WINDOW_MINUTES: i64 = 10;
 const POLL_MINUTES_COUNTED: i64 = 10;
 const POLL_MIN_MINUTES_COUNTED: usize = 3;
 const POLL_HEADROOM: f64 = 1.25;
@@ -261,7 +260,7 @@ pub async fn read_probe_recent_problems(
     rows.into_iter().map(|(_, _, v)| v).collect()
 }
 
-/// Reads `probe-replica-diagnostics:<probeId>` and `probe-agreement:<probeId>:<minute>`
+/// Reads `probe-replica-diagnostics:<probeId>`, and whether the probe fails what the others pass,
 /// matching Node's `ProbeSelfChecks` answer: `{ replicas, disagreement? }`.
 pub async fn read_probe_self_checks(
     cache: Option<&Arc<dyn CacheBackend>>,
@@ -341,49 +340,25 @@ pub async fn read_probe_self_checks(
     replicas_with_sort.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let replicas: Vec<Value> = replicas_with_sort.into_iter().map(|(_, _, v)| v).collect();
 
-    // Agreement window: last 10 minutes (`probe-agreement:<probeId>:<minute>`).
-    let current_minute = now_ms / 60_000;
-    let mut check_count = 0u64;
-    let mut failed_check_count = 0u64;
-    let mut monitors: HashSet<String> = HashSet::new();
-
-    for offset in 0..DISAGREEMENT_WINDOW_MINUTES {
-        let minute = current_minute - offset;
-        let agree_key = format!("{PROBE_AGREEMENT_PREFIX}{pid_lower}:{minute}");
-        if let Some(map) = read_hash_all(cache, &agree_key).await {
-            if let Some(c) = map.get("c").and_then(|s| s.parse::<u64>().ok()) {
-                check_count = check_count.saturating_add(c);
-            }
-            if let Some(f) = map.get("f").and_then(|s| s.parse::<u64>().ok()) {
-                failed_check_count = failed_check_count.saturating_add(f);
-            }
-            for field in map.keys() {
-                if let Some(mid) = field.strip_prefix("m:") {
-                    monitors.insert(mid.to_string());
-                }
-            }
-        }
-    }
-
-    let monitor_count = monitors.len() as u64;
     let mut out = Map::new();
     out.insert("replicas".to_string(), Value::Array(replicas));
-    if check_count > 0 && monitor_count >= 10 {
-        let ratio = (failed_check_count as f64) / (check_count as f64);
-        if ratio > 0.8 {
-            let failed_percent = ((ratio * 100.0).round() as u64).min(100);
-            out.insert(
-                "disagreement".to_string(),
-                json!({
-                    "checkCount": check_count,
-                    "failedCheckCount": failed_check_count,
-                    "monitorCount": monitor_count,
-                    "failedPercent": failed_percent,
-                }),
-            );
-        }
+    if let Some(disagreement) = read_disagreement(cache, probe_id, now_ms).await {
+        out.insert("disagreement".to_string(), json!(disagreement));
     }
     Value::Object(out)
+}
+
+/// Whether the probe fails what the other probes pass; none when the cache does not answer.
+async fn read_disagreement(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    probe_id: &str,
+    now_ms: i64,
+) -> Option<ProbeDisagreement> {
+    let probe = Uuid::parse_str(probe_id.trim()).ok()?;
+    let now = DateTime::from_timestamp_millis(now_ms)?;
+    let read = probe_disagreement::disagreement_of(cache?.as_ref(), probe, now);
+    let read = tokio::time::timeout(VALKEY_READ_TIMEOUT, read).await;
+    read.ok()?.ok()?
 }
 
 fn round_up_step(val: u64, step: u64) -> u64 {
@@ -567,6 +542,7 @@ pub fn sanitize_snmp_trap_receiver(raw: Option<&Value>) -> Value {
 mod tests {
     use super::*;
     use ou_cache::{CacheError, LocalCacheBackend};
+    use ou_model_hooks::probe_disagreement::ProbeCheck;
 
     /// Keeps `fields` as the hash at `key`.
     async fn keep(cache: &LocalCacheBackend, key: &str, fields: Value) -> Result<(), CacheError> {
@@ -621,7 +597,7 @@ mod tests {
         );
 
         // 2. Key refusal: valid wrongKey, invalid reason, empty refusedAt
-        let pid = "probe-abc";
+        let pid = "5e1f0000-0000-4000-8000-000000000001";
         mem.set(
             &format!("{PROBE_REFUSAL_PREFIX}{pid}"),
             json!({"refusedAt": "2026-12-18T10:00:00Z", "reason": "wrongKey", "clientAddress": "1.2.3.4", "sentVersion": "1.0"}).to_string(),
@@ -679,18 +655,25 @@ mod tests {
             }),
         )
         .await?;
-        let cur_min = now_ms / 60_000;
-        let mut agree = Map::new();
-        agree.insert("c".into(), json!("100"));
-        agree.insert("f".into(), json!("90"));
-        for idx in 0..12 {
-            agree.insert(format!("m:mon-{idx}"), json!("1"));
+        let at = DateTime::from_timestamp_millis(now_ms).ok_or("a time")?;
+        for _ in 0..12 {
+            let monitor = Uuid::new_v4();
+            for (probe, is_online) in [(Uuid::new_v4(), true), (Uuid::parse_str(pid)?, false)] {
+                let check = ProbeCheck {
+                    probe,
+                    monitor,
+                    is_online,
+                    at,
+                };
+                probe_disagreement::count_check(cache.as_ref(), check).await?;
+            }
         }
-        let agreement = format!("{PROBE_AGREEMENT_PREFIX}{pid}:{cur_min}");
-        keep(&mem, &agreement, Value::Object(agree)).await?;
         let checks = read_probe_self_checks(Some(&cache), pid, now_ms).await;
         assert_eq!(checks["replicas"].as_array().map(Vec::len), Some(1));
-        assert_eq!(checks["disagreement"]["failedPercent"], 90);
+        assert_eq!(
+            checks["disagreement"],
+            json!({ "checkCount": 12, "failedCheckCount": 12, "monitorCount": 12, "failedPercent": 100 })
+        );
 
         // 5. Device poll capacity: Unknown (disconnected / not late / refusing), NeedsMore (saturated & unsaturated), CatchingUp
         let mut probe = ProbeRecord {
@@ -716,6 +699,7 @@ mod tests {
         );
         // Clear refusal so capacity evaluates
         mem.delete(PROBE_SCHEDULING_METRICS_KEY).await?;
+        let cur_min = now_ms / 60_000;
         for off in 1..=5 {
             mem.set(
                 &format!("{PROBE_DEVICE_POLLS_CLAIMED_PREFIX}{pid}:{}", cur_min - off),
