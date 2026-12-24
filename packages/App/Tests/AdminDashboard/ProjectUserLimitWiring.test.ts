@@ -67,6 +67,12 @@ const authPgStoreSource: string = stripComments(
     nodePath.join(REPO_ROOT, "rust/crates/ou-auth/src/pg_store"),
   ),
 );
+const peopleLimitSource: string = stripComments(
+  fs.readFileSync(
+    nodePath.join(REPO_ROOT, "rust/crates/ou-db-pg/src/hooks/people_limit.rs"),
+    "utf8",
+  ),
+);
 const EE_LICENSE_PATH: string = nodePath.join(
   REPO_ROOT,
   "ee/Rust/ou-ee/src/license.rs",
@@ -115,7 +121,7 @@ describe("Project > Subscription > Users", () => {
   test("the card is where this test thinks it is", () => {
     expect(card.trim()).not.toBe("");
     expect(card).toContain('id: "model-detail-project-users"');
-    expect(authPgStoreSource).toContain('SELECT p."seatLimit"');
+    expect(authPgStoreSource).toContain('SELECT "seatLimit"');
   });
 
   test("it sits beside the active monitor limit, before the balances", () => {
@@ -185,8 +191,8 @@ describe("Project > Subscription > Users", () => {
    * round: nothing, or 0, is no limit.
    */
   test("it reads the limit by the one rule the server holds", () => {
-    expect(authPgStoreSource).toContain(
-      'let limit: Option<i32> = row.try_get("seatLimit")',
+    expect(peopleLimitSource).toContain(
+      "let seats = seat_limit.filter(|&seats| seats > 0);",
     );
     expect(compact(subscriptionSource)).toContain(
       compact(
@@ -258,7 +264,8 @@ describe("Project > Subscription > Users", () => {
     });
 
     test("the server enforces seat limits with billing gating", () => {
-      expect(authPgStoreSource).toContain('SELECT p."seatLimit"');
+      expect(authPgStoreSource).toContain("if !self.is_billing_enabled {");
+      expect(authPgStoreSource).toContain("ProjectPeopleLimit::new(");
 
       if (hasEe()) {
         expect(fs.existsSync(EE_LICENSE_PATH)).toBe(true);

@@ -60,6 +60,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_billing::SubscriptionPlans;
 use ou_config::EnvSource;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
 use ou_db_pg::AccessChangeRelay;
@@ -146,6 +147,10 @@ pub struct PgIdentityStore {
     protocol: HttpProtocol,
     issues_free_custom_domain_certificates: bool,
     first_account_setup_token: RwLock<Option<String>>,
+    /// Whether the server bills its projects, and so holds them to their plans.
+    is_billing_enabled: bool,
+    /// The plans it sells, by which it knows the Free one.
+    subscription_plans: SubscriptionPlans,
     /// The server's environment: how it sends email, where `GLOBAL_EMAIL_*` says.
     environment: EnvSource,
     /// Where the sessions it ends are announced (`RealtimeAccessChanges.announce`): nowhere
@@ -182,12 +187,21 @@ impl PgIdentityStore {
             protocol: config.protocol,
             issues_free_custom_domain_certificates: false,
             first_account_setup_token: RwLock::new(None),
+            is_billing_enabled: config.is_billing_enabled,
+            subscription_plans: SubscriptionPlans::default(),
             environment: config.environment.clone(),
             access_changes: None,
             session_audit: None,
             account_created: None,
             milestones: ProjectMilestonesRelay::new(),
         }
+    }
+
+    /// The same store, knowing the Free plan by its price too, not only by the name in a
+    /// project's row.
+    pub fn with_subscription_plans(mut self, plans: SubscriptionPlans) -> Self {
+        self.subscription_plans = plans;
+        self
     }
 
     /// Registers an [`AccountCreatedObserver`] invoked after a new account is committed.
