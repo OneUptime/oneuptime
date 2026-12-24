@@ -22,7 +22,7 @@ flowchart TB
     result -->|"Nej, eller en fejl"| nomatch["Filteret matcher ikke"]
 ```
 
-Fordi pladsholderne erstattes som tekst, bliver `{{responseBody.item}}` til den rå værdi. En streng skal stå i anførselstegn for at være en JavaScript-streng; et tal eller en boolesk værdi skal ikke — se [Regler for anførselstegn](#regler-for-anførselstegn). Udtryk kører på OneUptime-serveren, i en isoleret sandkasse.
+En pladsholder står for sin værdi. I anførselstegn bliver den en del af strengen; uden anførselstegn er den selve værdien, f.eks. et tal eller en boolesk værdi — se [Regler for anførselstegn](#regler-for-anførselstegn). Udtryk kører på OneUptime-serveren, i en isoleret sandkasse.
 
 ## Tilføj et filter af typen JavaScript-udtryk
 
@@ -82,7 +82,7 @@ JavaScript-udtryk tilbydes for monitorer af typen Website, API, Indgående anmod
 
 ### Monitorer for indgående e-mail
 
-Filteret tilbydes, men der er ingen e-mailfelter knyttet til det: et udtryk kan ikke læse emnet, afsenderen, brødteksten eller modtageren. Brug i stedet e-mailfiltertyperne — se [Indgående e-mail-monitor](/docs/monitor/incoming-email-monitor#tilgængelige-filtertyper).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` og `emailHeaders` indeholder e-mailen. De fleste kontroller kræver intet udtryk: brug e-mailfiltertyperne — se [Indgående e-mail-monitor](/docs/monitor/incoming-email-monitor#tilgængelige-filtertyper).
 
 ## Eksempler
 
@@ -131,7 +131,7 @@ For en monitor for databasetilstand læser du én metrik ved at skrive det prikk
 
 ## Regler for anførselstegn
 
-`{{var}}` erstattes med værdien, som tekst. For at sammenligne en streng skal du sætte den i anførselstegn, som i `"{{responseBody.item}}" === "hello"`; for at sammenligne et tal skal du lade det stå uden, som i `{{responseStatusCode}} === 200`.
+`{{var}}` erstattes med værdien. For at sammenligne en streng skal du sætte den i anførselstegn, som i `"{{responseBody.item}}" === "hello"`; for at sammenligne et tal skal du lade det stå uden, som i `{{responseStatusCode}} === 200`.
 
 | Værditype | Skriv den | Eksempel |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ For en monitor for databasetilstand læser du én metrik ved at skrive det prikk
 Tre ting, du skal være opmærksom på:
 
 - **En pladsholder i anførselstegn er alene altid sand.** `"{{responseBody.healthy}}"` er den ikke-tomme streng `"false"`, når feltet er `false`. Sammenlign den: `"{{responseBody.healthy}}" === "true"`, eller lad den stå uden anførselstegn: `{{responseBody.healthy}} === true`.
-- **Værdier escapes ikke.** En værdi, der indeholder et dobbelt anførselstegn eller et linjeskift, afslutter strengen for tidligt, og udtrykket fejler. For at søge efter tekst på en HTML-side skal du i stedet bruge filteret **Svarets brødtekst**.
+- **Værdier escapes.** Et dobbelt anførselstegn eller et linjeskift i en værdi afslutter ikke strengen for tidligt, så `"{{responseBody}}".includes("Sign in")` finder tekst på en hel HTML-side. Uden et udtryk gør filteret **Svarets brødtekst** det samme.
 - **En sti, der mangler, bliver stående, som den er skrevet.** Hvis kontrollen ikke har et sådant felt, bliver `{{responseBody.item}}` stående i udtrykket, som det er, hvilket som regel er en syntaksfejl — så filteret matcher ikke.
 
 ## Begrænsninger
@@ -153,7 +153,7 @@ Et udtryk har 5 sekunder til at køre. Et udtryk, der tager længere tid eller k
 ## Fejlfinding
 
 :::details Udtrykket matcher aldrig
-Kontrollér først anførselstegnene: en strengpladsholder uden anførselstegn bliver til et løst ord, hvilket er en syntaksfejl, og en fejl matcher aldrig. Kontrollér derefter, at stien findes i kontrollens resultat — en pladsholder for en sti, der ikke findes, udfyldes ikke.
+Kontrollér først stien: en pladsholder for en sti, der ikke findes i kontrollens resultat, udfyldes ikke, hvilket som regel er en syntaksfejl, og en fejl matcher aldrig. Kontrollér derefter anførselstegnene: i anførselstegn er et tal en streng, så `"{{responseStatusCode}}" === 200` matcher aldrig.
 :::
 
 :::details Udtrykket matcher altid

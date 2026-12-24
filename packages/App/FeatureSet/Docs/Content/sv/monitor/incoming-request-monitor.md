@@ -89,7 +89,7 @@ Skicka **GET**- eller **POST**-förfrågningar till den här URL:en. HEAD godtas
 
 ### Skicka en förfrågningskropp
 
-Om du vill använda fält i kroppen — `{{requestBody.status}}` i en incidenttitel, en JSON-sökväg i gruppering av incidenter eller ett kriterium med ett JavaScript-uttryck — skickar du `Content-Type: application/json`. Det är formatet som den här dokumentationen utgår från genomgående. Kroppen måste vara ett JSON-objekt eller en JSON-matris: ogiltig JSON, eller ett ensamt värde som `"error"`, avvisas med en `500`.
+Om du vill använda fält i kroppen — `{{requestBody.status}}` i en incidenttitel, en JSON-sökväg i gruppering av incidenter eller ett kriterium med ett JavaScript-uttryck — skickar du `Content-Type: application/json`. Det är formatet som den här dokumentationen utgår från genomgående. Kroppen måste vara ett JSON-objekt eller en JSON-matris: ogiltig JSON, eller ett ensamt värde som `"error"`, avvisas med en `400`.
 
 | Innehållstyp | Vad kriterier och mallar ser |
 | --- | --- |
@@ -558,7 +558,7 @@ Headernamn och headervärden jämförs i sin helhet. Ange hela värdet, som `app
 Klicka på **Bekräfta prenumeration** på kortet **Monitor-sammanfattning** på monitorns **Översikt**. Om nyare förfrågningar har kommit öppnar du **Övervakningsloggar** och klickar på **Visa sammanfattning** på bekräftelsens rad. När **Behåll förfrågans innehåll** är avstängt behåller monitorn ingen kropp och därmed ingen länk heller: slå på det i monitorns **Inställningar**, så visas den senaste förfrågan igen med sin länk.
 :::
 
-:::details Avsändaren får en 500
+:::details Avsändaren får en 400
 Förfrågan säger `Content-Type: application/json`, men kroppen är inte ett JSON-objekt eller en JSON-matris. Skicka giltig JSON, eller en annan innehållstyp.
 :::
 

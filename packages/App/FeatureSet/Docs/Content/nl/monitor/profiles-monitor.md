@@ -82,7 +82,7 @@ Zet de ID van de service in `telemetryServiceIds`, of laat de lijst leeg om prof
 | `telemetryServiceIds` | Profielen van een van deze telemetrieservices. | Leeg: elke service |
 | `entityKeys` | Profielen van een van deze hosts, pods, containers en andere infrastructuurentiteiten. | Leeg: elke entiteit |
 | `attributes` | Profielen waarvan de attributen deze waarden hebben. | Leeg: geen voorwaarde |
-| `lastXSecondsOfProfiles` | Profielen die binnen dit aantal seconden vóór de evaluatie zijn begonnen. | Geen: stel het altijd in, anders wordt elk opgeslagen profiel geteld en zakt het aantal nooit naar 0 |
+| `lastXSecondsOfProfiles` | Profielen die binnen dit aantal seconden vóór de evaluatie zijn begonnen. | `300`: de laatste vijf minuten |
 
 Alle filters die u instelt, moeten overeenkomen voordat een profiel wordt gelezen. In het formulier stelt **Functie** `functionName` in, **Wat analyseren** stelt `profileTypes` in (**Elk soort profiel** laat het leeg), **Profielen bewaken gedurende (tijd)** stelt `lastXSecondsOfProfiles` in, en **Filteren op service** en **Filteren op infrastructuurentiteit** stellen `telemetryServiceIds` en `entityKeys` in.
 

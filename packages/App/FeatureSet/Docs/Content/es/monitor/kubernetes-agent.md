@@ -342,7 +342,7 @@ El [OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry
 
 **El perfilado está desactivado por defecto:** cuesta más CPU y memoria por nodo que la instrumentación eBPF. Actívelo con `--set profiling.enabled=true`.
 
-Con la instrumentación eBPF también activada (lo predeterminado), cada muestra lleva la traza a la que pertenece, así que un span tiene su propio flame graph. Para ello, el chart pide a OBI que mantenga disponible el contexto de traza en curso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), lo que cuesta un poco a las aplicaciones instrumentadas en cada cambio de contexto asíncrono. Establezca `profiling.obiProcessContext=false` para tener flame graphs sin el enlace a los spans.
+Con la instrumentación eBPF también activada (desactivada por defecto), cada muestra lleva la traza a la que pertenece, así que un span tiene su propio flame graph. Para ello, el chart pide a OBI que mantenga disponible el contexto de traza en curso (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), lo que cuesta un poco a las aplicaciones instrumentadas en cada cambio de contexto asíncrono. Establezca `profiling.obiProcessContext=false` para tener flame graphs sin el enlace a los spans.
 
 El perfilado necesita **Linux 5.10** o posterior, y un pod privilegiado con los ID de proceso del nodo: no puede ejecutarse en GKE Autopilot ni en EKS Fargate, y sus presets lo dejan desactivado. En nodos que son a su vez contenedores, como kind o k3d, no distingue los procesos, y casi ninguna muestra se enlaza a un span.
 

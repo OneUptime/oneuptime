@@ -124,7 +124,7 @@ Die Kriterien eines Traces-Monitors haben einen **Filtertyp**: **Span-Anzahl**, 
 | **Anomal niedrig** | unter diesem Bereich liegt |
 | **Anomal** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
 
-Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. OneUptime rechnet die Anzahl in eine Rate pro Minute um und vergleicht sie mit Fenstern gleicher Länge um dieselbe Zeit in früheren Wochen, so weit das **Baseline-Fenster** zurückreicht; was gerade geschieht, ist nie Teil dieses Vergleichs. Die Baseline umfasst nur die Dienste und Span-Status des Monitors: Seine Span-Namen- und Attributfilter gehören nicht dazu. Minuten ohne Spans zählen mit, sodass ein oft stiller Dienst nicht als ungewöhnlich niedrig gilt, nur weil er still ist. Als ungewöhnlich hoch gilt ein Fenster nur im Vergleich mit den Fenstern, die Spans enthielten, und nur mit mindestens 20, 10 oder 5 Spans bei der Empfindlichkeit Niedrig, Mittel oder Hoch, sodass weder der übliche Schub eines Jobs noch die ersten paar Spans eines stillen Dienstes auslösen. Solange die Dienste des Monitors keine zwei Wochen Verlauf haben, lernt das Kriterium noch und löst nicht aus.
+Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. OneUptime rechnet die Anzahl in eine Rate pro Minute um und vergleicht sie mit Fenstern gleicher Länge um dieselbe Zeit in früheren Wochen, so weit das **Baseline-Fenster** zurückreicht; was gerade geschieht, ist nie Teil dieses Vergleichs. Die Baseline zählt mit allen Filtern des Monitors, auch mit seinen Span-Namen- und Attributfiltern. Ein Monitor mit einem davon braucht die gespeicherten Spans von mehr als zwei Wochen: Werden sie kürzer aufbewahrt, lernt das Kriterium immer weiter und löst nie aus. Minuten ohne Spans zählen mit, sodass ein oft stiller Dienst nicht als ungewöhnlich niedrig gilt, nur weil er still ist. Als ungewöhnlich hoch gilt ein Fenster nur im Vergleich mit den Fenstern, die Spans enthielten, und nur mit mindestens 20, 10 oder 5 Spans bei der Empfindlichkeit Niedrig, Mittel oder Hoch, sodass weder der übliche Schub eines Jobs noch die ersten paar Spans eines stillen Dienstes auslösen. Solange die Dienste des Monitors keine zwei Wochen Verlauf haben, lernt das Kriterium noch und löst nicht aus.
 
 Ein in „Monitor erstellen“ angelegter Traces-Monitor beginnt mit der Regel dessen, was Sie unter **Worüber soll dieser Monitor Sie informieren?** gewählt haben:
 
@@ -133,7 +133,7 @@ Ein in „Monitor erstellen“ angelegter Traces-Monitor beginnt mit der Regel d
 | **Zu viele fehlgeschlagene Anfragen** | **Span-Status** **Fehler**, **Mehr als** `10` in **Letzte 5 Minuten** | Erstellt eine Warnung, die sich selbst behebt |
 | **Anfragen bleiben aus** | **Genau** `0` in **Letzte 10 Minuten** | Meldet einen Vorfall, der sich selbst behebt |
 
-Ein über die API oder Terraform ohne Kriterien angelegter Traces-Monitor beginnt mit diesen Kriterien:
+Ein über die API oder Terraform angelegter Traces-Monitor hat nur die Kriterien, die Sie ihm geben. Ohne Kriterien wird er nie ausgewertet und bleibt in dem Status, in dem er begonnen hat. Diese beiden sind ein Anfang:
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Das Erfassen einer Ausnahme ändert den Status eines Spans nicht. Filtern Sie na
 :::
 
 :::details Ein Anomaliekriterium löst nie aus
-Es lernt noch: Die Dienste des Monitors haben innerhalb des **Baseline-Fenster** noch keine zwei Wochen Verlauf.
+Es lernt noch: Die Dienste des Monitors haben innerhalb des **Baseline-Fenster** noch keine zwei Wochen Verlauf, oder der Monitor filtert nach Span-Namen oder Attribut und seine Spans werden nicht länger als zwei Wochen aufbewahrt. Bei einem Monitor mit **Gruppieren nach Attributen** passen Anomaliebedingungen nie; verwenden Sie dort einen Schwellenwert.
 :::
 
 ## Nächste Schritte

@@ -89,7 +89,7 @@ https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
 
 ### 发送请求体
 
-如果你想引用请求体中的字段（事件标题中的 `{{requestBody.status}}`、事件分组中的 JSON 路径，或 JavaScript 表达式条件），请发送 `Content-Type: application/json`。本文档通篇都假定使用这种格式。请求体必须是 JSON 对象或数组：格式错误的 JSON，或者像 `"error"` 这样的单个值，会以 `500` 拒绝。
+如果你想引用请求体中的字段（事件标题中的 `{{requestBody.status}}`、事件分组中的 JSON 路径，或 JavaScript 表达式条件），请发送 `Content-Type: application/json`。本文档通篇都假定使用这种格式。请求体必须是 JSON 对象或数组：格式错误的 JSON，或者像 `"error"` 这样的单个值，会以 `400` 拒绝。
 
 | 内容类型 | 条件和模板看到的内容 |
 | --- | --- |
@@ -558,7 +558,7 @@ Event Grid 会验证这样的端点：它把验证码原样回传，或者它的
 在监视器 **概览** 上的 **监视器摘要** 卡片中点击 **确认订阅**。如果之后又有新的请求到达，请打开 **监视日志**，在该确认请求所在的行上点击 **查看摘要**。关闭 **保留请求内容** 时，监视器不保留请求体，因此也不会保留链接：在监视器的 **设置** 中打开它，最新的请求就会连同链接再次显示。
 :::
 
-:::details 发送方收到 500
+:::details 发送方收到 400
 请求声明了 `Content-Type: application/json`，但请求体不是 JSON 对象或数组。请发送有效的 JSON，或使用其他内容类型。
 :::
 

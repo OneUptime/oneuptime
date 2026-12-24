@@ -150,7 +150,7 @@ A Sum or a Count only counts as low on a complete data point with another comple
 
 A Metrics monitor made in Create Monitor starts on one rule, on its first query: **The average** over **Last 5 minutes**, **Above** the **Value** you enter, and **Create an alert**.
 
-A new Metrics monitor created through the API or Terraform without criteria starts with two criteria on its first query, both with the **Any Value** aggregation:
+A new Metrics monitor created through the API or Terraform has only the criteria you give it. Without any, it is never judged and stays in the status it started in. These two on its first query are a start, both with the **Any Value** aggregation:
 
 | Criteria | Condition | Effect |
 | --- | --- | --- |
@@ -247,10 +247,10 @@ Type it, such as `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, 
 
 ### Set the rule
 
-In **When to alert**, pick how each series is **Measured as**, a **Time window**, a **Condition** and a **Value**, as for metric queries. The expression is evaluated at every minute of the window, so **Every value (the whole window)** over **Last 5 minutes** asks a series to breach for five minutes, as `for: 5m` does in a Prometheus alert rule.
+In **When to alert**, pick how each series is **Measured as**, a **Time window**, a **Condition** and a **Value**, as for metric queries. The expression is evaluated at every minute of the window, so **Every value (the whole window)** over **Last 5 minutes** asks a series to breach for five minutes, as `for: 5m` does in a Prometheus alert rule. A window longer than an hour is evaluated 30 to 60 times instead, at equal distances, a day's every 24 minutes: what happens between two of them is not seen.
 :::
 
-- **A comparison in the expression** keeps only the series it holds true for: `rate(errors_total[5m]) > 0.1` returns the series above 0.1, and no other. Click **Move to When to alert** to make it the rule's, so the chart shows every series and the rule judges each one. As long as the comparison is in the expression, **Every value (the whole window)** asks that it holds at every minute. A minute at which it does not, although the data is there, starts the wait again and resolves the alert, as in Prometheus, and the monitor's log names that minute. A minute without data does neither.
+- **A comparison in the expression** keeps only the series it holds true for: `rate(errors_total[5m]) > 0.1` returns the series above 0.1, and no other. Click **Move to When to alert** to make it the rule's, so the chart shows every series and the rule judges each one. As long as the comparison is in the expression, **Every value (the whole window)** asks that it holds at every minute that is evaluated. A minute at which it does not, although the data is there, starts the wait again and resolves the alert, as in Prometheus, and the monitor's log names that minute. A minute without data does neither.
 - **Every series is judged on every check.** One check keeps up to 60,000 data points, such as those of 1,000 series over an hour or of 12,000 over 5 minutes. When the expression returns more, it keeps the series with an alert or incident open first, then those that meet a criteria. Only when these alone are too many are some of them left out: nothing opens or resolves for them on that check, and the monitor's log says how many they are. Then aggregate the expression with `sum by (...)`, add label matchers, or shorten the time window.
 - **The limits of every PromQL query hold**, over the metrics of the services the monitor names, or of the whole project when it names none.
 - **Its charts draw the expression.** The card at the top of the monitor's **Overview** page charts every series the expression returns, and an incident or alert it opens charts the one series that opened it, with the criteria's value as a line and the side that alerts shaded. They read it as you may read it, with the same limits as the [PromQL](/docs/telemetry/promql) page.

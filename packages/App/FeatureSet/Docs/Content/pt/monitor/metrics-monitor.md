@@ -150,7 +150,7 @@ Uma soma ou uma contagem só conta como baixa em um ponto de dados completo segu
 
 Um monitor de métricas criado em Criar monitor começa com uma regra na sua primeira consulta: **A média** em **Últimos 5 minutos**, **Acima de** o **Valor** que você informar, e **Criar um alerta**.
 
-Um novo monitor de métricas criado pela API ou pelo Terraform sem critérios começa com dois critérios na sua primeira consulta, ambos com a agregação **Qualquer valor**:
+Um novo monitor de métricas criado pela API ou pelo Terraform tem só os critérios que você der a ele. Sem nenhum, ele nunca é avaliado e fica no status em que começou. Estes dois na sua primeira consulta são um começo, ambos com a agregação **Qualquer valor**:
 
 | Critério | Condição | Efeito |
 | --- | --- | --- |
@@ -247,10 +247,10 @@ Digite-a, por exemplo `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]
 
 ### Definir a regra
 
-Em **Quando alertar**, escolha em **Medido como** como cada série é medida, uma **Janela de tempo**, uma **Condição** e um **Valor**, como nas consultas de métricas. A expressão é avaliada a cada minuto da janela, então **Cada valor (a janela inteira)** em **Últimos 5 minutos** pede que uma série ultrapasse o limite por cinco minutos, como `for: 5m` numa regra de alerta do Prometheus.
+Em **Quando alertar**, escolha em **Medido como** como cada série é medida, uma **Janela de tempo**, uma **Condição** e um **Valor**, como nas consultas de métricas. A expressão é avaliada a cada minuto da janela, então **Cada valor (a janela inteira)** em **Últimos 5 minutos** pede que uma série ultrapasse o limite por cinco minutos, como `for: 5m` numa regra de alerta do Prometheus. Uma janela de mais de uma hora é avaliada, em vez disso, de 30 a 60 vezes, a intervalos iguais, a de um dia a cada 24 minutos: o que acontece entre duas avaliações não é visto.
 :::
 
-- **Uma comparação na expressão** mantém só as séries para as quais ela é verdadeira: `rate(errors_total[5m]) > 0.1` retorna as séries acima de 0.1, e nenhuma outra. Clique em **Mover para Quando alertar** para torná-la a comparação da regra: o gráfico passa a mostrar cada série, e a regra julga cada uma. Enquanto a comparação ficar na expressão, **Cada valor (a janela inteira)** pede que ela seja verdadeira a cada minuto. Um minuto em que ela não é, embora os dados estejam lá, recomeça a espera e resolve o alerta, como no Prometheus, e o log do monitor cita esse minuto. Um minuto sem dados não faz nem uma coisa nem outra.
+- **Uma comparação na expressão** mantém só as séries para as quais ela é verdadeira: `rate(errors_total[5m]) > 0.1` retorna as séries acima de 0.1, e nenhuma outra. Clique em **Mover para Quando alertar** para torná-la a comparação da regra: o gráfico passa a mostrar cada série, e a regra julga cada uma. Enquanto a comparação ficar na expressão, **Cada valor (a janela inteira)** pede que ela seja verdadeira a cada minuto avaliado. Um minuto em que ela não é, embora os dados estejam lá, recomeça a espera e resolve o alerta, como no Prometheus, e o log do monitor cita esse minuto. Um minuto sem dados não faz nem uma coisa nem outra.
 - **Cada série é julgada em cada verificação.** Uma verificação guarda até 60.000 pontos de dados, como os de 1.000 séries em uma hora ou de 12.000 em 5 minutos. Quando a expressão retorna mais, ela guarda primeiro as séries com um alerta ou incidente aberto, depois as que atendem a um critério. Só quando essas sozinhas já são demais algumas ficam de fora: nessa verificação nada se abre nem se resolve para elas, e o log do monitor diz quantas são. Nesse caso, agregue a expressão com `sum by (...)`, adicione seletores de rótulos ou encurte a janela de tempo.
 - **Valem os limites de toda consulta PromQL**, sobre as métricas dos serviços que o monitor nomeia, ou de todo o projeto quando ele não nomeia nenhum.
 - **Os gráficos dele desenham a expressão.** O cartão no topo da página **Visão geral** do monitor desenha cada série que a expressão retorna, e um incidente ou alerta que ele abre desenha a única série que o abriu, com o valor do critério como uma linha e o lado que alerta sombreado. Eles a leem como você pode lê-la, com os mesmos limites da página [PromQL](/docs/telemetry/promql).

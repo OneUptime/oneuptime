@@ -22,7 +22,7 @@ flowchart TB
     result -->|"Nein, oder ein Fehler"| nomatch["Filter trifft nicht zu"]
 ```
 
-Weil Platzhalter als Text ersetzt werden, wird `{{responseBody.item}}` zum rohen Wert. Eine Zeichenkette muss in Anführungszeichen stehen, um eine JavaScript-Zeichenkette zu sein; eine Zahl oder ein boolescher Wert nicht — siehe [Regeln für Anführungszeichen](#regeln-für-anführungszeichen). Ausdrücke laufen auf dem OneUptime-Server, in einer isolierten Sandbox.
+Ein Platzhalter steht für seinen Wert. In Anführungszeichen wird er Teil der Zeichenkette; ohne Anführungszeichen ist er der Wert selbst, etwa eine Zahl oder ein boolescher Wert — siehe [Regeln für Anführungszeichen](#regeln-für-anführungszeichen). Ausdrücke laufen auf dem OneUptime-Server, in einer isolierten Sandbox.
 
 ## Einen Filter JavaScript-Ausdruck hinzufügen
 
@@ -82,7 +82,7 @@ JavaScript-Ausdrücke werden für Monitore der Typen Website, API, Eingehende An
 
 ### Monitore für eingehende E-Mails
 
-Der Filter wird angeboten, aber keine E-Mail-Felder sind an ihn gebunden: Ein Ausdruck kann weder den Betreff noch den Absender, den Text oder den Empfänger lesen. Verwenden Sie stattdessen die E-Mail-Filtertypen — siehe [Eingehende-E-Mail-Überwachung](/docs/monitor/incoming-email-monitor#verfügbare-filtertypen).
+`emailSubject`, `emailFrom`, `emailTo`, `emailBody` und `emailHeaders` enthalten die E-Mail. Die meisten Prüfungen brauchen keinen Ausdruck: Verwenden Sie die E-Mail-Filtertypen — siehe [Eingehende-E-Mail-Überwachung](/docs/monitor/incoming-email-monitor#verfügbare-filtertypen).
 
 ## Beispiele
 
@@ -131,7 +131,7 @@ Für einen Datenbank-Integritäts-Monitor lesen Sie eine einzelne Metrik, indem 
 
 ## Regeln für Anführungszeichen
 
-`{{var}}` wird durch den Wert ersetzt, als Text. Um eine Zeichenkette zu vergleichen, setzen Sie sie in Anführungszeichen, wie in `"{{responseBody.item}}" === "hello"`; um eine Zahl zu vergleichen, lassen Sie sie ohne, wie in `{{responseStatusCode}} === 200`.
+`{{var}}` wird durch den Wert ersetzt. Um eine Zeichenkette zu vergleichen, setzen Sie sie in Anführungszeichen, wie in `"{{responseBody.item}}" === "hello"`; um eine Zahl zu vergleichen, lassen Sie sie ohne, wie in `{{responseStatusCode}} === 200`.
 
 | Werttyp | So schreiben | Beispiel |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Für einen Datenbank-Integritäts-Monitor lesen Sie eine einzelne Metrik, indem 
 Drei Dinge, auf die Sie achten sollten:
 
 - **Ein Platzhalter allein in Anführungszeichen ist immer wahr.** `"{{responseBody.healthy}}"` ist die nicht leere Zeichenkette `"false"`, wenn das Feld `false` ist. Vergleichen Sie ihn: `"{{responseBody.healthy}}" === "true"`, oder lassen Sie ihn ohne Anführungszeichen: `{{responseBody.healthy}} === true`.
-- **Werte werden nicht maskiert.** Ein Wert, der ein doppeltes Anführungszeichen oder einen Zeilenumbruch enthält, beendet die Zeichenkette zu früh, und der Ausdruck schlägt fehl. Um nach Text in einer HTML-Seite zu suchen, verwenden Sie stattdessen den Filter **Antworttext**.
+- **Werte werden maskiert.** Ein doppeltes Anführungszeichen oder ein Zeilenumbruch in einem Wert beendet die Zeichenkette nicht zu früh, `"{{responseBody}}".includes("Sign in")` findet Text also in einer ganzen HTML-Seite. Ohne Ausdruck leistet der Filter **Antworttext** dasselbe.
 - **Ein fehlender Pfad bleibt, wie er ist.** Hat die Prüfung kein solches Feld, bleibt `{{responseBody.item}}` unverändert im Ausdruck stehen, was meist ein Syntaxfehler ist — der Filter trifft also nicht zu.
 
 ## Grenzen
@@ -153,7 +153,7 @@ Ein Ausdruck hat 5 Sekunden Zeit zum Ausführen. Einer, der länger braucht oder
 ## Fehlerbehebung
 
 :::details Der Ausdruck trifft nie zu
-Prüfen Sie zuerst die Anführungszeichen: Ein Zeichenketten-Platzhalter ohne Anführungszeichen wird zu einem nackten Wort, was ein Syntaxfehler ist, und ein Fehler trifft nie zu. Prüfen Sie dann, ob der Pfad im Prüfergebnis existiert — ein Platzhalter für einen Pfad, den es nicht gibt, wird nicht ausgefüllt.
+Prüfen Sie zuerst den Pfad: Ein Platzhalter für einen Pfad, den es im Prüfergebnis nicht gibt, wird nicht ausgefüllt, was meist ein Syntaxfehler ist, und ein Fehler trifft nie zu. Prüfen Sie dann die Anführungszeichen: In Anführungszeichen ist eine Zahl eine Zeichenkette, `"{{responseStatusCode}}" === 200` trifft also nie zu.
 :::
 
 :::details Der Ausdruck trifft immer zu

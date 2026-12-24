@@ -202,7 +202,7 @@ En monitor, der aldrig har modtaget en e-mail, regner sit oprettelsestidspunkt s
 | --------------------- | ------------------------------------- |
 | **Evalueres til sand** | Udtrykket returnerer en sand værdi |
 
-Udtrykket kører i en sandkasse uden bundne e-mailfelter, så det kan ikke læse emnet, afsenderen, teksten eller modtageren af den besked, der udløste tjekket. Brug filtertyperne **E-mailemne**, **E-mailens afsenderadresse**, **E-mailens brødtekst** og **E-mailens modtageradresse** for at matche på e-mailens indhold.
+Udtrykket kan læse den e-mail, der udløste tjekket: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` og `{{emailHeaders}}` udfyldes. For at matche på en enkelt af dem kræver filtertyperne **E-mailemne**, **E-mailens afsenderadresse**, **E-mailens brødtekst** og **E-mailens modtageradresse** intet udtryk.
 
 ## Eksempler på konfigurationer
 

@@ -124,7 +124,7 @@ Los criterios de un monitor de trazas tienen un único **Tipo de filtro**: **Nú
 | **Anómalamente bajo** | por debajo de ese rango |
 | **Anómalo** | fuera de ese rango, en cualquier sentido |
 
-Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia solo abarca los servicios y los estados de span del monitor: sus filtros de nombre de span y de atributos no forman parte de ella. Los minutos sin spans también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron spans, y solo con al menos 20, 10 o 5 spans con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni los primeros spans de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
+Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. OneUptime convierte el recuento en una tasa por minuto y la compara con ventanas de la misma duración en torno a la misma hora de semanas anteriores, hasta donde llega la **Ventana de referencia**; lo que ocurre ahora nunca forma parte de esa comparación. La referencia cuenta con todos los filtros del monitor, incluidos los de nombre de span y de atributos. Un monitor con alguno de estos necesita los spans almacenados de más de dos semanas: donde se conservan menos tiempo, el criterio sigue aprendiendo y nunca se dispara. Los minutos sin spans también cuentan, así que un servicio que suele estar en silencio no se considera inusualmente bajo por estarlo. Una ventana solo se considera inusualmente alta frente a las ventanas que tuvieron spans, y solo con al menos 20, 10 o 5 spans con la sensibilidad Baja, Media o Alta, de modo que ni la ráfaga habitual de una tarea ni los primeros spans de un servicio silencioso lo disparan. Hasta que los servicios del monitor tengan dos semanas de historial, el criterio sigue aprendiendo y no se dispara.
 
 Un monitor de trazas creado en Crear monitor empieza con la regla de lo que elegiste en **¿Sobre qué debe avisarte este monitor?**:
 
@@ -133,7 +133,7 @@ Un monitor de trazas creado en Crear monitor empieza con la regla de lo que eleg
 | **Demasiadas solicitudes fallidas** | **Estado del span** **Error**, **Más de** `10` en **Últimos 5 minutos** | Crea una alerta, que se resuelve sola |
 | **Las solicitudes dejan de llegar** | **Exactamente** `0` en **Últimos 10 minutos** | Declara un incidente, que se resuelve solo |
 
-Un monitor de trazas creado mediante la API o Terraform sin criterios empieza con estos criterios:
+Un monitor de trazas creado mediante la API o Terraform solo tiene los criterios que usted le dé. Sin ninguno nunca se evalúa y se queda en el estado en el que empezó. Estos dos son un comienzo:
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ Registrar una excepción no cambia el estado de un span. Filtra por **Error**, o
 :::
 
 :::details Un criterio de anomalía nunca se dispara
-Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial dentro de la **Ventana de referencia**.
+Sigue aprendiendo: los servicios del monitor aún no tienen dos semanas de historial dentro de la **Ventana de referencia**, o el monitor filtra por nombre de span o atributo y sus spans no se conservan más de dos semanas. En un monitor con **Agrupar por atributos**, las condiciones de anomalía nunca coinciden; usa ahí un umbral.
 :::
 
 ## Próximos pasos

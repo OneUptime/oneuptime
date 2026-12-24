@@ -89,7 +89,7 @@ Send **GET** or **POST** requests to this URL. HEAD is accepted and treated as G
 
 ### Sending a request body
 
-If you want to address fields inside the body — `{{requestBody.status}}` in an incident title, a JSON path in incident grouping, or a JavaScript Expression criteria — send `Content-Type: application/json`. It is the format these docs assume throughout. The body must be a JSON object or array: malformed JSON, or a bare value such as `"error"`, is refused with a `500`.
+If you want to address fields inside the body — `{{requestBody.status}}` in an incident title, a JSON path in incident grouping, or a JavaScript Expression criteria — send `Content-Type: application/json`. It is the format these docs assume throughout. The body must be a JSON object or array: malformed JSON, or a bare value such as `"error"`, is refused with a `400`.
 
 | Content type | What criteria and templates see |
 | --- | --- |
@@ -558,7 +558,7 @@ Header names and values are compared whole. Give the complete value, such as `ap
 Click **Confirm Subscription** in the **Monitor Summary** card on the monitor's **Overview**. If newer requests have arrived, open **Monitoring Logs** and click **View Summary** on the confirmation's row. With **Keep request content** off, the monitor keeps no body, so no link either: turn it on in the monitor's **Settings**, and the latest request is shown again with its link.
 :::
 
-:::details The sender gets a 500
+:::details The sender gets a 400
 The request says `Content-Type: application/json` but its body is not a JSON object or array. Send valid JSON, or a different content type.
 :::
 

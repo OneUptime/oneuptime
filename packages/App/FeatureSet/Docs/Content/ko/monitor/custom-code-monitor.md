@@ -223,7 +223,7 @@ return {
 
 | 이름 | 설명 |
 | --- | --- |
-| `axios` | Promise 기반 HTTP 클라이언트입니다. `axios(...)` 를 호출하거나 `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request`, `create` 를 호출합니다. 요청과 응답 크기는 제한되며(각각 10 MB), 리디렉션은 따르지 않고, 프로브의 프록시는 사용하지 않습니다. |
+| `axios` | Promise 기반 HTTP 클라이언트입니다. `axios(...)` 를 호출하거나 `axios.get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `request`, `create` 를 호출합니다. 한 번의 실행에서 모든 요청은 합쳐서 10 MB까지, 모든 응답도 합쳐서 10 MB까지이며, 리디렉션은 따르지 않고, 프로브의 프록시는 사용하지 않습니다. |
 | `crypto` | `createHash` 와 `createHmac`(각 조각마다 `update()` 를 호출한 뒤 `digest()`), `randomBytes`, `randomInt`, `randomUUID`. Node.js의 `crypto` 모듈이 아니므로 암호화나 서명 기능은 없습니다. |
 | `http`, `https` | `axios` 에 넘길 `Agent` 클래스만 있습니다. 예: `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. `request` 나 `get` 은 없습니다. |
 | `console.log` | 디버깅용 데이터를 기록합니다. `console.log` 만 있고 `console.error` 등은 없습니다. |

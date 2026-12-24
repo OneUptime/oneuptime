@@ -202,7 +202,7 @@ Ein Monitor, der noch nie eine E-Mail erhalten hat, zählt seine Erstellungszeit
 | --------------------- | ------------------------------------- |
 | **Ergibt wahr** | Der Ausdruck liefert einen wahren Wert |
 
-Der Ausdruck läuft in einer Sandbox, an die keine E-Mail-Felder gebunden sind, er kann also Betreff, Absender, Text oder Empfänger der auslösenden Nachricht nicht lesen. Verwenden Sie die Filtertypen **E-Mail-Betreff**, **E-Mail-Absenderadresse**, **E-Mail-Text** und **E-Mail-Empfängeradresse**, um auf den Inhalt der E-Mail zu prüfen.
+Der Ausdruck kann die E-Mail lesen, die die Prüfung ausgelöst hat: `{{emailSubject}}`, `{{emailFrom}}`, `{{emailTo}}`, `{{emailBody}}` und `{{emailHeaders}}` werden ausgefüllt. Um nur eines davon zu prüfen, brauchen die Filtertypen **E-Mail-Betreff**, **E-Mail-Absenderadresse**, **E-Mail-Text** und **E-Mail-Empfängeradresse** keinen Ausdruck.
 
 ## Beispielkonfigurationen
 
