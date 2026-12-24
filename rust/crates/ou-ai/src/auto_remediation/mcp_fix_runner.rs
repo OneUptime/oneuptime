@@ -48,6 +48,7 @@ use crate::remediation::MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR;
 
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
+use super::lasting_fix::repositories_of_rule;
 use super::mcp_changes::{capped, persist, policy_target};
 use super::mcp_plan::{change_count, McpCallPlan, MAX_STORED_MCP_RESULT_CHARS};
 use super::plan_runner::{
@@ -337,6 +338,8 @@ async fn execute_mcp_fix(
         mcp_call_tool: Some(toolkit.fix_call_tool()),
         mcp: Some(toolkit),
         preferred_provider,
+        code_repositories: repositories_of_rule(pool, project_id, fix.auto_remediation_rule_id)
+            .await,
     };
     let settling = remediation.clone();
     let ended = run_fix(services, run, attempt, move |analysis: String| async move {

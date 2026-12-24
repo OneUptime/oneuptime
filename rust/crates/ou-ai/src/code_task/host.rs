@@ -11,6 +11,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ou_code_host::allowance::{
+    is_code_repository_allowed, CodeRepositoryAllowance, EVERY_CODE_REPOSITORY,
+};
 use ou_code_host::github::app::code::CodeReader;
 use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::GitHubApp;
@@ -20,6 +23,7 @@ use ou_code_host::hosts::types::CodeHostBranchNames;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, PgService};
 use parking_lot::Mutex;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::access::Repository;
@@ -108,6 +112,8 @@ pub struct RepositoryReaders {
     github_app: Option<Arc<GitHubApp>>,
     code_hosts: Option<CodeHosts>,
     trees: Arc<TreeCache>,
+    /// The repositories the code tools read with them.
+    allowance: CodeRepositoryAllowance,
 }
 
 impl std::fmt::Debug for RepositoryReaders {
@@ -127,7 +133,23 @@ impl RepositoryReaders {
             github_app: None,
             code_hosts: None,
             trees: Arc::default(),
+            allowance: EVERY_CODE_REPOSITORY,
         }
+    }
+
+    /// These readers for a run whose AI rules allow `allowance`: the code tools read, and name,
+    /// no other repository.
+    #[must_use]
+    pub(crate) fn held_to(&self, allowance: CodeRepositoryAllowance) -> Self {
+        Self {
+            allowance,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the code tools may read, and name, the repository `id`.
+    pub(crate) fn may_read(&self, id: Uuid) -> bool {
+        is_code_repository_allowed(Some(&self.allowance), Some(&json!(id.to_string())))
     }
 
     /// Reads GitHub's repositories through the GitHub App `app`.
