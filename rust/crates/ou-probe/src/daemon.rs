@@ -1940,6 +1940,10 @@ mod tests {
         let (logs, _guard) = capture_logs();
         let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
         wait_until(&|| cp.check_ins.load(Ordering::SeqCst) >= 3).await?;
+        // The settings it runs with are in its log, also while it reaches no OneUptime.
+        assert_eq!(logs.count("INFO message=Settings of this probe: {"), 1);
+        let ingest_url = format!("\"probeIngestUrl\":\"{base}/probe-ingest\"");
+        assert_eq!(logs.count(&ingest_url), 1);
 
         // Meanwhile it is live, and not ready, and says why.
         let http = reqwest::Client::new();

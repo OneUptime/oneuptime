@@ -664,11 +664,11 @@ Dès que la sonde joint de nouveau OneUptime, vous pouvez lire la même chose su
 :::steps
 #### Lire le bloc d'environnement affiché au démarrage
 
-Chaque sonde affiche au démarrage un bloc JSON avec l'URL de OneUptime qu'elle utilise, le délai de ses requêtes, ses réglages de proxy, les résolveurs DNS dont elle a hérité, la version de Node et de l'OS, et si la vérification TLS a été désactivée. Sa page le montre sous **Paramètres de démarrage**. Joignez ce bloc chaque fois que vous signalez un problème.
+Chaque sonde affiche ses réglages au démarrage, sur une ligne qui commence par `Settings of this probe` : l'URL de OneUptime qu'elle utilise, le délai de ses requêtes, ses réglages de proxy, les résolveurs DNS dont elle a hérité, sa version et le système d'exploitation sur lequel elle tourne. Sa page les montre sous **Paramètres de démarrage**. Joignez-les chaque fois que vous signalez un problème.
 
 #### Trouver le rapport d'échec
 
-Chaque requête échouée vers OneUptime journalise un bloc contenant `stalledAt` et `whatThisMeans`. `stalledAt` est la phase que la requête n'a jamais franchie :
+Chaque requête échouée vers OneUptime journalise une ligne avec `stalledAt` et ce que cela signifie. `stalledAt` est la phase que la requête n'a jamais franchie :
 
 | `stalledAt` | Ce que cela signifie |
 | --- | --- |
@@ -679,8 +679,6 @@ Chaque requête échouée vers OneUptime journalise un bloc contenant `stalledAt
 | `WaitingForServerResponse` | La requête a été livrée et le serveur n'a rien renvoyé. **Le réseau de la sonde va bien** – vérifiez le serveur OneUptime, son répartiteur de charge et son proxy inverse. |
 | `ResponseBody` | Le serveur a commencé à répondre et s'est arrêté en cours de route. |
 | `Unknown` | La sonde n'a pas pu savoir où la requête s'est arrêtée. Lisez ensuite l'autotest de connectivité, plus bas. |
-
-Le même bloc indique aussi `deadlineOverrunInMs`. Si un délai de 45000ms a pris bien plus que 45000ms en temps réel, c'est le processus de la sonde lui-même qui était bloqué – vérifiez `probeProcess.eventLoopMaxDriftInMs` dans le bloc avant d'examiner le réseau.
 
 #### Lire l'autotest de connectivité
 

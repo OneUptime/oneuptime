@@ -30,6 +30,7 @@
 //! that hold an address in it, not a host name that resolves into it.
 
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
+use serde_json::{json, Value};
 use std::sync::Arc;
 use url::Url;
 
@@ -128,6 +129,18 @@ impl ProbeProxy {
         self.http.is_some() || self.https.is_some()
     }
 
+    /// The proxies and the hosts reached directly, for the probe's log and its page: that a proxy
+    /// wants a user name and a password, and not which.
+    pub(crate) fn settings_json(&self) -> Value {
+        let shown = |proxy: &Option<Url>| proxy.as_ref().map(without_credentials);
+        json!({
+            "http": shown(&self.http),
+            "https": shown(&self.https),
+            "all": shown(&self.all),
+            "noProxy": *self.no_proxy,
+        })
+    }
+
     /// The entry of `NO_PROXY` that sends a request to `url` directly, if any.
     pub fn bypass_entry(&self, url: &Url) -> Option<&str> {
         let host = url.host_str()?;
@@ -210,6 +223,17 @@ impl ProbeProxy {
             is_proxy: proxy.is_some(),
         }
     }
+}
+
+/// `url` with `***` for its user name and password, if it has them.
+fn without_credentials(url: &Url) -> String {
+    let mut shown = url.clone();
+    if !url.username().is_empty() || url.password().is_some() {
+        // Only a URL without a host refuses them, and that holds none.
+        let _ = shown.set_username("***");
+        let _ = shown.set_password(Some("***"));
+    }
+    shown.to_string()
 }
 
 /// The proxy the first of `names` holds, if any of them is set, as the Node
@@ -816,6 +840,28 @@ mod tests {
         let mut warnings = Vec::new();
         let proxy = ProbeProxy::from_env(&EnvSource::from_pairs(pairs.to_vec()), &mut warnings)?;
         Ok((proxy, warnings))
+    }
+
+    #[test]
+    fn the_settings_a_probe_shows_name_its_proxies_without_their_passwords() -> TestResult {
+        let (set, _) = proxy(&[
+            (
+                "HTTPS_PROXY_URL",
+                "http://probe:a-password@proxy.example.com:3128",
+            ),
+            ("ALL_PROXY", "http://other.example.com:8080"),
+            ("NO_PROXY", "10.0.0.0/8, oneuptime.example.com"),
+        ])?;
+        assert_eq!(
+            set.settings_json(),
+            json!({
+                "http": null,
+                "https": "http://***:***@proxy.example.com:3128/",
+                "all": "http://other.example.com:8080/",
+                "noProxy": ["10.0.0.0/8", "oneuptime.example.com"],
+            })
+        );
+        Ok(())
     }
 
     /// A probe with an http proxy and `entries` as its NO_PROXY.
