@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use ou_runbook::{
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
     LlmCallOptions, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor, WorkingCopy,
+    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
+    TelemetryService, TelemetryToolAnswer, TelemetryToolsOffer, WorkingCopy,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -64,16 +65,36 @@ impl CodeAgentServer for ScriptedServer {
         self.llm_completion(task_id, messages, tools).await
     }
 
+    async fn telemetry_tools(&self, _task_id: &str) -> Result<TelemetryToolsOffer, CodeAgentError> {
+        let tool = |name: &str| LlmToolDefinition {
+            name: name.to_string(),
+            description: "Reads production.".to_string(),
+            parameters: json!({ "type": "object", "properties": {} }),
+        };
+        Ok(TelemetryToolsOffer {
+            tools: vec![tool("get_recent_logs"), tool("get_broken_metric")],
+            services: vec![TelemetryService {
+                id: "service-1".to_string(),
+                name: "api".to_string(),
+                path_in_repository: None,
+            }],
+            ..TelemetryToolsOffer::default()
+        })
+    }
+
     async fn run_telemetry_tool(
         &self,
         _task_id: &str,
         tool_name: &str,
         arguments: Value,
-    ) -> Result<String, CodeAgentError> {
+    ) -> Result<TelemetryToolAnswer, CodeAgentError> {
         if tool_name == "get_broken_metric" {
-            return Err(CodeAgentError::BackendError("metrics are down".to_string()));
+            return Err(CodeAgentError::Refused("metrics are down".to_string()));
         }
-        Ok(format!("{tool_name} {arguments}"))
+        Ok(TelemetryToolAnswer {
+            output: format!("{tool_name} {arguments}"),
+            ..TelemetryToolAnswer::default()
+        })
     }
 
     async fn open_pull_request(
@@ -177,7 +198,7 @@ async fn a_telemetry_tool_answers_through_the_server() -> TestResult {
         answers,
         [
             "get_recent_logs {\"service\":\"api\"}",
-            "backend API error: metrics are down"
+            "Error: metrics are down"
         ]
     );
     // The run builds nothing itself; with no command but a blank one, verification is
