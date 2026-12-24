@@ -93,6 +93,7 @@ impl PgMonitorEvaluator {
             keeping_status: verdict
                 .per_series_mode
                 .then_some(verdict.series_keeping_status.as_slice()),
+            reasons: ReasonsOfCheck::new(&verdict, &summary),
             is_event,
             configured_destination: configured_destination.clone(),
             step,
@@ -229,6 +230,9 @@ impl PgMonitorEvaluator {
             ));
         }
 
+        if let Some(root_cause) = evaluation.root_cause.take() {
+            evaluation.root_cause = Some(judged.reasons.whole(root_cause).await);
+        }
         populate_summary_events_with_series(
             &mut summary,
             &evaluation,
@@ -897,6 +901,14 @@ impl PgMonitorEvaluator {
             );
             return Ok(StatusOfCheck::default());
         };
+        // A criteria that gives the monitor back found nothing that is wrong.
+        let is_back = same_id(judged.default_status.as_deref(), &wanted);
+        let whole = if is_back {
+            None
+        } else {
+            Some(self.whole_reason(judged, criteria, root_cause).await)
+        };
+        let root_cause = whole.as_deref().unwrap_or(root_cause);
         self.change_status(judged, status, root_cause, StatusMove::Criteria, true)
             .await
     }

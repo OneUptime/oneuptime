@@ -68,8 +68,8 @@ fn has_stopped_breaching(
 pub struct MonitorRecords {
     pub(super) pool: PgPool,
     pub(super) service: Arc<PgService>,
-    pub(super) clickhouse: Option<ClickHouseClient>,
-    pub(super) dashboard: DashboardUrl,
+    pub(crate) clickhouse: Option<ClickHouseClient>,
+    pub(crate) dashboard: DashboardUrl,
     incidents_disabled: bool,
     alerts_disabled: bool,
     run_feed: OnCallRunFeedRelay,
@@ -687,6 +687,7 @@ impl MonitorRecords {
         let Some(words) = words_of_record(kind, opening, template, about) else {
             return Ok(None);
         };
+        let words = words.explained(about, evidence);
         let Some(severity) = self.severity(kind, opening, template).await? else {
             return Ok(None);
         };

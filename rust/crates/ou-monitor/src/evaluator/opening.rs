@@ -255,8 +255,10 @@ impl PgMonitorEvaluator {
             evidence.evaluation_details = build_evaluation_details(judged, one.criteria, summary);
             let named = exceptions.for_records(one.criteria, records).await;
             judged.resources.name_exceptions(named);
+            let mut reasons = self.whole_reasons(judged, one, records).await.into_iter();
             let opening = opening_of(judged, one.criteria, one.root_cause);
             for record in records {
+                evidence.root_cause = reasons.next().flatten();
                 // A lost lock stops all of it: another server judges the monitor now.
                 ensure_lock_held(guard)?;
                 let opened = self
