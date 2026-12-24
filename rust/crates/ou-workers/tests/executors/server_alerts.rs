@@ -240,6 +240,25 @@ impl ServerAlertSenders for KeptSenders {
     }
 }
 
+/// Senders that nothing gets through.
+#[derive(Debug)]
+struct DeadSenders;
+
+#[async_trait]
+impl ServerAlertSenders for DeadSenders {
+    async fn push(&self, _title: &str, _body: &str, _click_action: &str) -> bool {
+        false
+    }
+
+    async fn sms(&self, _to: &str, _text: &str) -> bool {
+        false
+    }
+
+    async fn email(&self, _to: &str, _title: &str, _body: &str) -> bool {
+        false
+    }
+}
+
 // ============================================================================
 // A destination's test
 // ============================================================================
@@ -731,6 +750,38 @@ async fn a_message_goes_only_through_the_server_s_channels_that_can_send_now() -
         state["findings"].get("background-jobs-failing").is_none(),
         "{state}"
     );
+    Ok(())
+}
+
+/// The log is the only place that says so, at every LOG_LEVEL but OFF.
+#[tokio::test]
+async fn the_log_says_what_no_master_admin_could_be_told_of() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    set_email_health(
+        &pool,
+        json!({"email": {"failingSince": "2026-12-16T09:00:00.000Z", "lastFailure": "550 rejected"}}),
+    )
+    .await?;
+    let now = Utc::now();
+    for at in [now - Duration::minutes(5), now] {
+        record_check(&pool, &check(at, &["self-heartbeat-not-taken"])).await?;
+    }
+    let sender = ServerAlertDestinationSender::new(&deps);
+    let log = ou_testkit::CapturedLog::default();
+    let listening = log.listen();
+    assert_eq!(tell(&deps, &DeadSenders, &sender, now).await?, 0);
+    drop(listening);
+
+    let mut said = log.lines();
+    said.retain(|line| line.contains("Master admins could not be told"));
+    assert_eq!(said.len(), 2, "{said:?}");
+    for line in &said {
+        assert!(line.starts_with("WARN "), "{line}");
+        assert!(line.ends_with(" operator_notice=true"), "{line}");
+    }
     Ok(())
 }
 
