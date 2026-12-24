@@ -2993,6 +2993,7 @@ name = "native-tls"
 version = "0.2.18"
 dependencies = [
  "http",
+ "ou-connect",
  "ou-tls",
 ]
 
@@ -3685,6 +3686,7 @@ name = "ou-connect"
 version = "18.8.0"
 dependencies = [
  "futures",
+ "http",
  "tokio",
 ]
 

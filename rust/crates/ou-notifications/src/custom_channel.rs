@@ -556,7 +556,7 @@ impl CustomChannelFailure {
             WhyNoAnswer::NotARequest
             | WhyNoAnswer::ProxyLogin
             | WhyNoAnswer::ProxyNotReached
-            | WhyNoAnswer::ProxyRefused
+            | WhyNoAnswer::ProxyRefused(_)
             | WhyNoAnswer::NotConnected
             | WhyNoAnswer::BrokenOff => Self::NoAnswer,
         }
@@ -1306,7 +1306,7 @@ mod tests {
             ),
             (WhyNoAnswer::ProxyLogin, Failure::NoAnswer, false),
             (WhyNoAnswer::ProxyNotReached, Failure::NoAnswer, false),
-            (WhyNoAnswer::ProxyRefused, Failure::NoAnswer, false),
+            (WhyNoAnswer::ProxyRefused(None), Failure::NoAnswer, false),
             (WhyNoAnswer::NotConnected, Failure::NoAnswer, false),
             (WhyNoAnswer::NotInTime, Failure::Timeout, true),
             (WhyNoAnswer::BrokenOff, Failure::NoAnswer, true),

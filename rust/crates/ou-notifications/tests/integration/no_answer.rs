@@ -120,17 +120,26 @@ async fn what_the_outbound_proxy_refused_is_told_and_not_which_proxy_it_is() -> 
         "HTTP/1.1 407 Proxy Authentication Required\r\nproxy-authenticate: Basic\r\ncontent-length: 0\r\n\r\n",
     )
     .await?;
-    let refuses = server_answering("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n").await?;
+    // Its own words name it, and are not told.
+    let refuses =
+        server_answering("HTTP/1.1 403 Blocked by proxy.internal\r\ncontent-length: 0\r\n\r\n")
+            .await?;
+    let hangs_up = server_answering("").await?;
     let nobody = refused_url().await?;
     let not_reached = "the outbound proxy could not be reached";
     for (proxy, base, why) in [
         (
             &*wants_a_login,
             "https://telegram.example.com",
-            "the outbound proxy did not accept the user name and password it was given",
+            "the outbound proxy answered 407 and did not accept the user name and password it was given",
         ),
         (
             refuses.as_str(),
+            "https://telegram.example.com",
+            "the outbound proxy answered 403 Forbidden and did not open a connection to it",
+        ),
+        (
+            &*hangs_up,
             "https://telegram.example.com",
             "the outbound proxy did not open a connection to it",
         ),
