@@ -5,13 +5,83 @@ use ou_notifications::email_log::clip_text;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
+use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_http_kit::WEBHOOK_PRIVATE_NETWORK_HINT;
 use ou_notifications::slack::{
-    build_slack_blocks, slack_failure_reason, BuiltSlackBlocks, SlackBlockInput,
+    build_slack_blocks, slack_failure_reason, BuiltSlackBlocks, SlackBlockInput, SlackError,
+};
+use ou_notifications::teams::TeamsError;
+use ou_notifications::workspace_bot_posts::{cannot_post_as_bot_reason, CheckedMattermostServer};
+use ou_notifications::workspace_connection::ProjectAuth;
+use ou_notifications::workspace_refusal::{
+    account_not_connected_line, describe_slack_error, describe_teams_error, microsoft_teams_family,
+    project_not_connected_line, slack_family, with_detail, workspace_display_name,
+    MICROSOFT_TEAMS_REFUSALS,
 };
 use ou_runtime::job_places::WaitsOutside;
+use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+/// Why Microsoft Teams takes no message for somebody who has not added the OneUptime app: the
+/// bot is then not part of a chat with them (`sendDirectMessageToUserAsBot`).
+const TEAMS_APP_NOT_ADDED: &str = "The OneUptime app is not installed for this Microsoft Teams user. Ask them to add the OneUptime app in Microsoft Teams (personal scope) so the bot can message them directly.";
+
+/// Why no message goes to a Mattermost server whose address was not found, or may not be called:
+/// one sentence for both, so that it tells nobody which names a private network has.
+const MATTERMOST_ADDRESS_REFUSED: &str = "Mattermost server URL refused: its address was not found, or is on a private network, which is not allowed.";
+
+/// What a person reads of a direct message Slack did not take, worded as for a post in a channel.
+/// Slack calls somebody it does not know a channel it did not find.
+fn slack_refusal(error: &SlackError) -> String {
+    let unknown_person = match error {
+        SlackError::Api { code, .. } if code.trim() == "channel_not_found" => {
+            slack_family("user_not_found")
+        }
+        _ => None,
+    };
+    match unknown_person {
+        Some(family) => with_detail(family.reason, WorkspaceType::Slack, "channel_not_found"),
+        None => describe_slack_error(error),
+    }
+}
+
+/// What a person reads of a direct message Microsoft Teams did not take, worded as for a post in
+/// a channel, and without the bot's token when Microsoft says it back.
+fn teams_refusal(error: &TeamsError, bot_token: &str) -> String {
+    if let TeamsError::Api {
+        status_code,
+        code,
+        message,
+    } = error
+    {
+        let code = code.as_deref().unwrap_or_default();
+        let family = microsoft_teams_family(Some(*status_code), code, message);
+        if family == MICROSOFT_TEAMS_REFUSALS.first() {
+            return TEAMS_APP_NOT_ADDED.to_owned();
+        }
+    }
+    describe_teams_error(error).replace(bot_token, "[REDACTED]")
+}
+
+/// Where Microsoft Teams takes an organization's messages: at the address it gave OneUptime, else
+/// at the cloud's own, also when the one stored is not Microsoft's
+/// (`MicrosoftTeamsServiceUrl.firstTrustedOrDefault`).
+pub(super) fn trusted_service_url(
+    teams: &MicrosoftTeamsClient,
+    stored: Option<&str>,
+) -> Result<String, TeamsError> {
+    teams
+        .service_url_of(stored)
+        .or_else(|_| teams.service_url_of(None))
+}
+
+/// The id of what Mattermost answered with.
+fn id_in(answer: &Value) -> Option<String> {
+    let id = answer.get("id").and_then(Value::as_str)?.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
 
 struct WorkspaceDmPayload<'a> {
     workspace_type: &'a str,
@@ -118,8 +188,12 @@ impl ChannelDispatcher {
             delivery.mark_not_sent();
         }
 
+        let workspace = WorkspaceType::from_value(workspace_type);
         let send_res: Result<(Option<String>, String), String> = match workspace_type {
             _ if blocked.is_some() => Err(blocked.unwrap_or_default()),
+            _ if target_channel_or_user.trim().is_empty() => Err(account_not_connected_line(
+                workspace.map_or(workspace_type, |known| workspace_display_name(known)),
+            )),
             "Slack" => {
                 self.dispatch_slack_dm(
                     project_id,
@@ -139,7 +213,9 @@ impl ChannelDispatcher {
                 self.dispatch_mattermost_dm(project_id, target_channel_or_user, markdown_message)
                     .await
             }
-            other => Err(format!("Unsupported workspace type: {other}")),
+            other => Err(format!(
+                "Direct messages are not supported for workspace type {other}."
+            )),
         };
 
         let (sent, log_status, thread_id, status_message) = match send_res {
@@ -217,6 +293,41 @@ impl ChannelDispatcher {
         }
     }
 
+    /// The project's connection to a workspace, its token decrypted. `Err` is the line the
+    /// person's on-call log shows.
+    async fn project_connection(
+        &self,
+        project_id: Uuid,
+        workspace: WorkspaceType,
+    ) -> Result<ProjectAuth, String> {
+        let name = workspace_display_name(workspace);
+        let row: Option<(String, String, Value)> = sqlx::query_as(
+            r#"SELECT "authToken", "workspaceProjectId", "miscData" FROM "WorkspaceProjectAuthToken"
+               WHERE "projectId" = $1 AND "workspaceType" = $2
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(workspace.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(%project_id, %error, "Could not read a project's connection to {name}.");
+            format!("OneUptime could not read this project's connection to {name}. Try again in a few minutes.")
+        })?;
+        row.and_then(|(auth_token, workspace_project_id, misc_data)| {
+            Some(ProjectAuth {
+                id: None,
+                is_broken: false,
+                workspace_project_id,
+                auth_token: self.decrypt_secret(Some(auth_token))?,
+                auth_token_expires_at: None,
+                misc_data,
+            })
+        })
+        .ok_or_else(|| project_not_connected_line(name))
+    }
+
     async fn dispatch_slack_dm(
         &self,
         project_id: Uuid,
@@ -226,69 +337,55 @@ impl ChannelDispatcher {
         delivery: &mut DeliveryDispatch,
         kept_dm_target: &mut Option<(String, String, Option<String>, Option<String>)>,
     ) -> Result<(Option<String>, String), String> {
-        let token_row: Option<(String, Option<String>)> = sqlx::query_as(
-            r#"SELECT "authToken", "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'Slack'
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        let workspace_project_id = token_row.as_ref().and_then(|(_, wpid)| wpid.clone());
-        match self.decrypt_secret(token_row.map(|(tok, _)| tok)) {
-            Some(auth_token) => {
-                let empty_uploads = HashMap::new();
-                let (fallback_text, built) = match dm_blocks {
-                    Some(custom) => (
-                        custom.notification_text.as_str(),
-                        BuiltSlackBlocks {
-                            blocks: custom.slack_blocks.clone(),
-                            blocks_without_images: custom.slack_blocks.clone(),
-                        },
-                    ),
-                    None => (
-                        markdown_message,
-                        build_slack_blocks(
-                            &[SlackBlockInput::Markdown(markdown_message.to_string())],
-                            &empty_uploads,
-                            false,
-                        ),
-                    ),
-                };
-                match self
-                    .slack_client
-                    .chat_post_message(
-                        &auth_token,
-                        target_channel_or_user,
-                        fallback_text,
-                        &built,
-                        None,
-                    )
-                    .outside()
-                    .await
-                {
-                    Ok(res) => {
-                        *kept_dm_target = Some((
-                            res.channel.clone(),
-                            res.ts.clone(),
-                            workspace_project_id,
-                            None,
-                        ));
-                        Ok((
-                            Some(res.ts.clone()),
-                            format!("Slack message sent ({}).", res.ts),
-                        ))
-                    }
-                    Err(e) => {
-                        delivery.set_failure_reason(slack_failure_reason(&e));
-                        Err(e.to_string())
-                    }
-                }
+        let auth = self
+            .project_connection(project_id, WorkspaceType::Slack)
+            .await?;
+        let empty_uploads = HashMap::new();
+        let (fallback_text, built) = match dm_blocks {
+            Some(custom) => (
+                custom.notification_text.as_str(),
+                BuiltSlackBlocks {
+                    blocks: custom.slack_blocks.clone(),
+                    blocks_without_images: custom.slack_blocks.clone(),
+                },
+            ),
+            None => (
+                markdown_message,
+                build_slack_blocks(
+                    &[SlackBlockInput::Markdown(markdown_message.to_string())],
+                    &empty_uploads,
+                    false,
+                ),
+            ),
+        };
+        let sent = self
+            .slack_client
+            .chat_post_message(
+                &auth.auth_token,
+                target_channel_or_user,
+                fallback_text,
+                &built,
+                None,
+            )
+            .outside()
+            .await;
+        match sent {
+            Ok(res) => {
+                *kept_dm_target = Some((
+                    res.channel.clone(),
+                    res.ts.clone(),
+                    Some(auth.workspace_project_id),
+                    None,
+                ));
+                Ok((
+                    Some(res.ts.clone()),
+                    format!("Slack message sent ({}).", res.ts),
+                ))
             }
-            None => Err("Slack workspace token is not configured.".to_string()),
+            Err(error) => {
+                delivery.set_failure_reason(slack_failure_reason(&error));
+                Err(slack_refusal(&error))
+            }
         }
     }
 
@@ -306,21 +403,13 @@ impl ChannelDispatcher {
             dm_blocks,
             ..
         } = *payload;
-        let token_row: Option<(String, Value, Option<String>)> = sqlx::query_as(
-            r#"SELECT "authToken", "miscData", "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams'
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        let Some((raw_token, misc, workspace_project_id)) = token_row else {
-            return Err("Microsoft Teams workspace token is not configured.".to_string());
-        };
-        let service_url = misc.get("serviceUrl").and_then(Value::as_str);
+        let auth = self
+            .project_connection(project_id, WorkspaceType::MicrosoftTeams)
+            .await?;
+        let misc = &auth.misc_data;
+        let stored_url = misc.get("serviceUrl").and_then(Value::as_str);
+        let service_url = trusted_service_url(&self.teams_client, stored_url)
+            .map_err(|error| describe_teams_error(&error))?;
         let tenant_id = misc
             .get("tenantId")
             .or_else(|| misc.get("microsoftTeamsTenantId"))
@@ -348,11 +437,10 @@ impl ChannelDispatcher {
                 .get_bot_access_token(tid, cid, csec)
                 .outside()
                 .await
-                .map_err(|e| e.to_string())?,
-            _ => self
-                .decrypt_secret(Some(raw_token))
-                .ok_or_else(|| "Microsoft Teams bot credentials are not configured.".to_string())?,
+                .map_err(|error| describe_teams_error(&error))?,
+            _ => auth.auth_token.clone(),
         };
+        let refused = |error: TeamsError| teams_refusal(&error, &bot_token);
 
         // Check for a captured personal chat conversationId on the user's
         // WorkspaceUserAuthToken first; otherwise open one with createConversation.
@@ -394,7 +482,7 @@ impl ChannelDispatcher {
             };
             self.teams_client
                 .create_personal_conversation(
-                    service_url,
+                    Some(&service_url),
                     &bot_token,
                     &bot_member_id,
                     target_channel_or_user,
@@ -402,21 +490,17 @@ impl ChannelDispatcher {
                 )
                 .outside()
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(refused)?
         } else {
             target_channel_or_user.to_owned()
         };
 
         match dm_blocks {
             Some(custom) => {
-                let resolved_url = self
-                    .teams_client
-                    .service_url_of(service_url)
-                    .map_err(|e| e.to_string())?;
                 let activity_id = self
                     .teams_client
                     .send_card(
-                        &resolved_url,
+                        &service_url,
                         &conv_id,
                         &bot_token,
                         &custom.teams_card,
@@ -424,12 +508,12 @@ impl ChannelDispatcher {
                     )
                     .outside()
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(refused)?;
                 *kept_dm_target = Some((
                     conv_id,
                     activity_id.clone(),
-                    workspace_project_id,
-                    Some(resolved_url),
+                    Some(auth.workspace_project_id),
+                    Some(service_url),
                 ));
                 Ok((
                     Some(activity_id.clone()),
@@ -439,7 +523,7 @@ impl ChannelDispatcher {
             None => self
                 .teams_client
                 .send_proactive_card(
-                    service_url,
+                    Some(&service_url),
                     &conv_id,
                     &bot_token,
                     title,
@@ -454,144 +538,71 @@ impl ChannelDispatcher {
                         format!("Microsoft Teams message sent ({}).", res.activity_id),
                     )
                 })
-                .map_err(|e| e.to_string()),
+                .map_err(refused),
         }
+    }
+
+    /// The addresses of the server at `url`, which the outbound policy lets OneUptime call: every
+    /// request of a message goes to these, wherever the server's name leads meanwhile.
+    pub(super) async fn checked_addresses(&self, url: &str) -> Result<Vec<IpAddr>, String> {
+        let found = resolve_url_ips_with(self.host_resolver.as_ref(), url)
+            .outside()
+            .await;
+        let checked = found.and_then(|addresses| {
+            self.webhook_ssrf_policy
+                .validate_url_and_ips(url, &addresses)
+                .map_err(|refusal| refusal.to_string())?;
+            Ok(addresses)
+        });
+        checked.map_err(|reason| {
+            tracing::warn!(%reason, "A direct message was not sent: the address of the project's Mattermost server was not found, or may not be called.");
+            format!("{MATTERMOST_ADDRESS_REFUSED}{WEBHOOK_PRIVATE_NETWORK_HINT}")
+        })
     }
 
     async fn dispatch_mattermost_dm(
         &self,
         project_id: Uuid,
-        target_channel_or_user: &str,
+        person: &str,
         markdown_message: &str,
     ) -> Result<(Option<String>, String), String> {
-        let token_row: Option<(String, Value)> = sqlx::query_as(
-            r#"SELECT "authToken", "miscData" FROM "WorkspaceProjectAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost'
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        let Some((raw_token, misc)) = token_row else {
-            return Err("Mattermost workspace token is not configured.".to_string());
+        let auth = self
+            .project_connection(project_id, WorkspaceType::Mattermost)
+            .await?;
+        let (url, token, _) = auth
+            .mattermost_credentials()
+            .ok_or_else(|| cannot_post_as_bot_reason(WorkspaceType::Mattermost, true))?;
+        let addresses = self.checked_addresses(&url).await?;
+        let server = CheckedMattermostServer {
+            url,
+            token,
+            addresses,
         };
-        // Node's MattermostConnection stores `{serverUrl, accessToken, teamId, botUserId}`
-        // as JSON inside `authToken`; fall back to plain token + `miscData` if not JSON.
-        let decrypted = self.decrypt_secret(Some(raw_token));
-        let parsed_conn = decrypted
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s.trim()).ok())
-            .filter(|v| v.is_object());
-
-        let access_token = parsed_conn
-            .as_ref()
-            .and_then(|c| c.get("accessToken").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or(decrypted);
-        let server_url = parsed_conn
-            .as_ref()
-            .and_then(|c| c.get("serverUrl").and_then(Value::as_str))
-            .or_else(|| {
-                misc.get("serverUrl")
-                    .or_else(|| misc.get("mattermostServerUrl"))
-                    .and_then(Value::as_str)
-            })
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let mut bot_user_id = parsed_conn
-            .as_ref()
-            .and_then(|c| c.get("botUserId").and_then(Value::as_str))
-            .or_else(|| misc.get("botUserId").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-
-        let (Some(token), Some(base_url)) = (access_token, server_url) else {
-            return Err("Mattermost workspace token or serverUrl is incomplete.".to_string());
+        let policy = &self.webhook_ssrf_policy;
+        let not_readable =
+            |what: &str| format!("Mattermost answered with a {what} OneUptime could not read.");
+        let bot = match auth.connection_value("botUserId") {
+            Some(bot) => bot,
+            None => {
+                let me = server.call(policy, Method::GET, "/api/v4/users/me", None);
+                id_in(&me.outside().await?).ok_or_else(|| not_readable("bot account"))?
+            }
         };
-        let base = base_url.trim_end_matches('/');
-        // The server's address is checked once, and every request of
-        // the send goes to the address checked.
-        let http_client = self
-            .pinned_client_for(base)
-            .await
-            .map_err(|err| format!("Mattermost server URL refused: {err}"))?;
-        // Resolve botUserId via `/api/v4/users/me` if not stored.
-        if bot_user_id.is_none() {
-            if let Ok(resp) = http_client
-                .get(format!("{base}/api/v4/users/me"))
-                .bearer_auth(&token)
-                .send()
-                .outside()
-                .await
-            {
-                if resp.status().is_success() {
-                    if let Ok(me) = resp.json::<Value>().outside().await {
-                        bot_user_id = me.get("id").and_then(Value::as_str).map(str::to_owned);
-                    }
-                }
-            }
-        }
-
-        // Open a direct message channel `[botUserId, targetUserId]`
-        // via `POST /api/v4/channels/direct` (#14450 Finding 3).
-        let channel_id = if let Some(ref bot_uid) = bot_user_id {
-            match http_client
-                .post(format!("{base}/api/v4/channels/direct"))
-                .bearer_auth(&token)
-                .json(&json!([bot_uid, target_channel_or_user]))
-                .send()
-                .outside()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {
-                    let body: Value = resp.json().outside().await.unwrap_or_else(|_| json!({}));
-                    body.get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            "Mattermost direct channel response missing id.".to_string()
-                        })?
-                }
-                Ok(resp) => {
-                    return Err(format!(
-                        "Mattermost direct channel API returned HTTP {}",
-                        resp.status()
-                    ))
-                }
-                Err(err) => return Err(err.to_string()),
-            }
-        } else {
-            target_channel_or_user.to_owned()
-        };
-
-        let post_url = format!("{base}/api/v4/posts");
-        match http_client
-            .post(&post_url)
-            .bearer_auth(&token)
-            .json(&json!({
-                "channel_id": channel_id,
-                "message": markdown_message,
-            }))
-            .send()
-            .outside()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                let body: Value = resp.json().outside().await.unwrap_or_else(|_| json!({}));
-                let pid = body.get("id").and_then(Value::as_str).map(str::to_owned);
-                Ok((pid, "Mattermost message sent.".to_string()))
-            }
-            Ok(resp) => Err(format!("Mattermost API returned HTTP {}", resp.status())),
-            Err(err) => Err(err.to_string()),
-        }
+        let members = json!([bot, person]);
+        let direct = server.call(
+            policy,
+            Method::POST,
+            "/api/v4/channels/direct",
+            Some(&members),
+        );
+        let channel = id_in(&direct.outside().await?)
+            .ok_or_else(|| not_readable("direct message channel"))?;
+        let post = json!({ "channel_id": channel, "message": markdown_message });
+        let posted = server.call(policy, Method::POST, "/api/v4/posts", Some(&post));
+        Ok((
+            id_in(&posted.outside().await?),
+            "Mattermost message sent.".to_string(),
+        ))
     }
 
     async fn record_kept_live_dm(

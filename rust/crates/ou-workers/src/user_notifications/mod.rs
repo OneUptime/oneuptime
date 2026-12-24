@@ -28,7 +28,7 @@ use ou_db_pg::AccessChangeRelay;
 use ou_delivery_ledger::{
     CustomChannelIdentity, DeliveryConfig, DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
 };
-use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::blocked_projects::BlockedProjectCache;
 use ou_notifications::custom_channel::{
     record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
@@ -1022,24 +1022,6 @@ impl ChannelDispatcher {
     pub fn with_host_resolver(mut self, resolver: Arc<dyn HostResolver>) -> Self {
         self.host_resolver = resolver;
         self
-    }
-
-    /// A client for the server at `base`, pinned to the addresses its host name resolved to once
-    /// they passed the SSRF policy (Node's `SafeWebhookRequest`): every request of a send goes to
-    /// the address checked, so a host name that later resolves elsewhere changes nothing. `Err`
-    /// says why the address is refused.
-    async fn pinned_client_for(&self, base: &str) -> Result<reqwest::Client, String> {
-        let ips = resolve_url_ips_with(self.host_resolver.as_ref(), base).await?;
-        let checked = self
-            .webhook_ssrf_policy
-            .validate_url_and_ips(base, &ips)
-            .map_err(|error| error.to_string())?;
-        let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30));
-        pinned_client(builder, &checked, ips)
-            .build()
-            .map_err(|error| error.to_string())
     }
 
     /// Overrides the SSRF policy applied to webhooks and alternative telephony providers.

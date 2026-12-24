@@ -119,6 +119,54 @@ pub(super) async fn call_pinned_server(
     })
 }
 
+/// A project's Mattermost server, for a message to one person: every call goes to `addresses`,
+/// which the outbound policy let through when the server's name was looked up.
+pub struct CheckedMattermostServer {
+    pub url: String,
+    pub token: String,
+    pub addresses: Vec<IpAddr>,
+}
+
+/// Without the bot's token.
+impl std::fmt::Debug for CheckedMattermostServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckedMattermostServer")
+            .field("url", &self.url)
+            .field("addresses", &self.addresses)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CheckedMattermostServer {
+    /// One call to the server's API as the project's bot.
+    ///
+    /// # Errors
+    ///
+    /// Why it failed, worded as for a post in a channel.
+    pub async fn call(
+        &self,
+        policy: &SsrfPolicy,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        call_pinned_server(
+            policy,
+            PinnedServerCall {
+                workspace_type: WorkspaceType::Mattermost,
+                method,
+                server_url: &self.url,
+                path,
+                token: &self.token,
+                body,
+                resolved_ips: self.addresses.clone(),
+            },
+        )
+        .await
+        .map_err(|refusal| refusal.message)
+    }
+}
+
 impl WorkspaceBotPosts {
     // ----------------------------------------------------------- Mattermost
 
