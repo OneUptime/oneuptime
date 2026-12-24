@@ -1,6 +1,6 @@
 //! A syslog line read: its priority, its header (RFC 5424 or RFC 3164) and the text after it
 //! (`SyslogMessageParser.ts`). This is the one reader every syslog path shares: lines posted to
-//! `/syslog/v1/logs`, the UDP and TCP listeners, and the line a probe forwards in `raw`, so
+//! `/syslog/v1/logs`, those a probe hears over UDP and TCP, and the line it forwards in `raw`, so
 //! each keeps the same fields and the vendor parsers read the same text.
 
 use crate::text::is_js_whitespace;
@@ -81,7 +81,7 @@ pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
 }
 
 /// [`parse_syslog_message`], for a message that came in at `received_at`: an RFC 3164 timestamp
-/// does not say its year ([`time_without_a_year`]).
+/// does not say its year.
 pub fn parse_syslog_message_received_at(
     raw: &str,
     received_at: DateTime<Utc>,
@@ -316,7 +316,7 @@ fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, Str
 /// year nor its zone. The year is the one that puts the time nearest to `received_at`, so that a
 /// message written just before the new year is not a year ahead when it comes in just after. `None`
 /// for a day that neither the year of `received_at` nor the one before or after it has.
-pub fn time_without_a_year(
+fn time_without_a_year(
     month: u32,
     day: u32,
     time: NaiveTime,

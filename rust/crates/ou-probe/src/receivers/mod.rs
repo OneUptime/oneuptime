@@ -13,6 +13,7 @@
 //! - a forward that fails fast is sent again, within the 30 seconds one forward gets
 //!   ([`forward_with_retries`]);
 //! - `waiting`: what OneUptime does not take now is kept and goes when it does;
+//! - `receive_times`: the messages of a burst keep their order;
 //! - an IPv6 socket beside the IPv4 one on each port, where the host has IPv6 ([`bind_udp`],
 //!   [`bind_tcp`]);
 //! - `open_port`: opens a port;
@@ -22,6 +23,7 @@ pub mod closed_ports;
 pub mod flow_address_namer;
 pub mod netflow;
 pub mod open_port;
+mod receive_times;
 mod recent_informs;
 pub mod snmp_trap;
 pub mod snmp_v3;

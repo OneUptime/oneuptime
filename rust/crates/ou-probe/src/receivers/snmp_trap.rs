@@ -10,6 +10,7 @@ use crate::monitors::snmp::{
     acknowledge_snmp_inform, ber_read_tlv, decode_snmp_message, peek_snmp_version, trap_value_text,
     SnmpMessage, SnmpVersion, PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
 };
+use crate::receivers::receive_times::ReceiveTimes;
 use crate::receivers::recent_informs::{Inform, RecentInforms};
 use crate::receivers::snmp_v3::{
     engine_id, shown, written, Notification, Outcome, SnmpV3, SnmpV3TrapUser,
@@ -151,6 +152,7 @@ pub struct SnmpTrapReceiver {
     /// Whether OneUptime has named the SNMPv3 users, once at least.
     users_known: Arc<watch::Sender<bool>>,
     heard: Arc<Mutex<Heard>>,
+    times: Arc<ReceiveTimes>,
     waiting: Arc<Mutex<Waiting<SnmpTrap>>>,
     flush_batch_size: usize,
     batch_is_full: Arc<Notify>,
@@ -182,6 +184,7 @@ impl SnmpTrapReceiver {
             v3: Arc::default(),
             users_known: Arc::new(watch::Sender::new(false)),
             heard: Arc::default(),
+            times: Arc::default(),
             waiting: Arc::new(Mutex::new(Waiting::new(most_waiting, bytes_of))),
             flush_batch_size: SNMP_TRAP_FLUSH_BATCH_SIZE,
             batch_is_full: Arc::default(),
@@ -332,7 +335,7 @@ impl SnmpTrapReceiver {
     fn take(&self, notification: Notification, sender: IpAddr, now: DateTime<Utc>) -> bool {
         self.heard.lock().last_at = Some(now);
         let request_id = notification.message.request_id;
-        let Some(trap) = trap_of(notification, normalize_source_ip(sender), now) else {
+        let Some(mut trap) = trap_of(notification, normalize_source_ip(sender), now) else {
             tracing::debug!(
                 "An SNMP message does not say which trap it is, so it is not forwarded"
             );
@@ -368,6 +371,7 @@ impl SnmpTrapReceiver {
         }
         let (waiting, drops) = {
             let mut waiting = self.waiting.lock();
+            trap.received_at = self.times.next(now);
             waiting.push(trap);
             (waiting.len(), waiting.drops_to_say("traps"))
         };
@@ -1838,6 +1842,31 @@ mod tests {
         let senders = taken.iter().map(|trap| trap.source_ip_address.as_str());
         assert_eq!(senders.collect::<Vec<_>>(), ["10.0.0.1", "10.0.0.2"]);
         assert!(taken[0].received_at <= came_by);
+        Ok(())
+    }
+
+    /// OneUptime is told the time in milliseconds, and orders a device's traps by it.
+    #[tokio::test]
+    async fn each_trap_of_a_burst_has_a_later_time_than_the_one_before() -> TestResult {
+        let (base_url, taken) =
+            spawn_ingest_collector(TRAP_BATCH_ROUTE, "snmpTraps", StatusCode::OK).await?;
+        let receiver = SnmpTrapReceiver::new(probe_client(&base_url)?, 100);
+        let device: SocketAddr = "10.0.0.1:162".parse()?;
+        for request_id in 1..=50 {
+            receiver.ingest_datagram(&v2c_trap(request_id)?, device);
+        }
+        assert_eq!(receiver.flush().await?, 50);
+
+        let taken = taken.lock().clone();
+        let times: Vec<&str> = taken
+            .iter()
+            .filter_map(|trap| trap["receivedAt"].as_str())
+            .collect();
+        assert_eq!(times.len(), 50);
+        assert!(
+            times.is_sorted_by(|before, after| before < after),
+            "{times:?}"
+        );
         Ok(())
     }
 
