@@ -26,7 +26,7 @@ use ou_analytics_api::read_scope::{
 use ou_analytics_api::scope::SnappedWindowCache;
 use ou_analytics_api::session_replay::{
     build_identified_user_keys, build_replay_target_key, encode_replay_chunk_frames,
-    has_session_recording_ended, has_tab_recording_ended, normalize_seconds_watched,
+    has_session_recording_ended, has_tab_recording_ended, normalize_seconds_watched, TabEnd,
 };
 use ou_analytics_api::source_maps::{
     normalize_path, parse_source_map, resolve_frames_with_maps, score_bundle_match,
@@ -2206,26 +2206,44 @@ async fn session_replay_validation_cursors_manifest_flow_and_target_edge_branche
         .len(),
         1
     );
-    assert!(has_tab_recording_ended(true, 0));
-    assert!(has_tab_recording_ended(false, 479));
-    assert!(!has_tab_recording_ended(false, 10));
+    let closed = TabEnd {
+        closed_at_ms: Some(40_000),
+        last_start_ms: 30_000,
+        max_chunk_index: 2,
+    };
+    let open = TabEnd {
+        closed_at_ms: None,
+        ..closed
+    };
+    let full = TabEnd {
+        max_chunk_index: 479,
+        ..open
+    };
+    for (tab, has_ended) in [(closed, true), (open, false), (full, true)] {
+        assert_eq!(has_tab_recording_ended(&tab), has_ended, "{tab:?}");
+        let session = has_session_recording_ended(false, &[closed, tab], 1_000, 120_000);
+        assert_eq!(session, has_ended, "{tab:?}");
+    }
+    // Another piece may have begun up to a flush interval and ten seconds after the last one.
+    for (last_start_ms, has_ended) in [(65_000, true), (65_001, false), (400_000, false)] {
+        let tab = TabEnd {
+            last_start_ms,
+            ..closed
+        };
+        assert_eq!(has_tab_recording_ended(&tab), has_ended, "{tab:?}");
+    }
     assert!(!has_session_recording_ended(
         true,
-        &[(true, 1)],
+        &[closed],
         1_000,
         120_000
     ));
     assert!(!has_session_recording_ended(false, &[], 1_000, 120_000));
+    // Its newest piece came less than a minute ago.
     assert!(!has_session_recording_ended(
         false,
-        &[(false, 1)],
-        1_000,
-        120_000
-    ));
-    assert!(has_session_recording_ended(
-        false,
-        &[(true, 2)],
-        1_000,
+        &[closed],
+        60_001,
         120_000
     ));
     assert_eq!(normalize_seconds_watched(f64::NAN), 0);

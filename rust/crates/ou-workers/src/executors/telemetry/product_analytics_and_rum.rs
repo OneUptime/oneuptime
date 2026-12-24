@@ -433,8 +433,7 @@ pub(super) async fn is_session_erased(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FinalizeMode {
-    /// Every tab has ended (`isFinal` or max chunk index >= 479) and 60s grace
-    /// elapsed (`Rum:FinalizeEndedSessions`).
+    /// Every tab has ended, and 60s grace elapsed (`Rum:FinalizeEndedSessions`).
     Ended,
     /// No chunk arrived for 10 minutes (`Rum:FinalizeSessions`).
     IdleTimeout,

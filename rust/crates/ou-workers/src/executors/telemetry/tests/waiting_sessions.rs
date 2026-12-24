@@ -202,6 +202,82 @@ async fn a_session_is_over_when_each_of_its_tabs_is() -> TestResult {
     Ok(())
 }
 
+/// A tab that somebody left and opened again with the Back button goes on after the piece that
+/// closed it, with a recorder of an older release: it is over once that is closed as well (#18190).
+#[tokio::test]
+async fn a_tab_that_went_on_after_it_was_closed_is_not_over() -> TestResult {
+    let (_db, ch) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let project = Uuid::new_v4();
+    let now = Utc::now();
+    let started = now - ChronoDuration::minutes(30);
+    let at =
+        |ms| ou_db_ch::format_clickhouse_datetime64(started + ChronoDuration::milliseconds(ms));
+    let mut recorded = Recorded::default();
+    // When each piece began and ended, and whether it closed the tab.
+    for (minutes_ago, session, pieces) in [
+        (
+            9,
+            "closed",
+            vec![(0, 20_000, false), (20_000, 40_000, true)],
+        ),
+        // What a recorder of an older release still sends, up to a flush interval and ten seconds
+        // after what it saw last.
+        (
+            8,
+            "seen-off",
+            vec![(0, 40_000, true), (65_000, 65_000, false)],
+        ),
+        (7, "back", vec![(0, 40_000, true), (65_001, 80_000, false)]),
+        (
+            6,
+            "back-and-closed",
+            vec![
+                (0, 40_000, true),
+                (300_000, 310_000, false),
+                (310_000, 320_000, true),
+            ],
+        ),
+        // The pieces of a tab arrive in any order.
+        (
+            5,
+            "back-first",
+            vec![(300_000, 310_000, false), (0, 40_000, true)],
+        ),
+    ] {
+        let arrived = now - ChronoDuration::minutes(minutes_ago);
+        recorded.session(project, session, started, arrived, &[]);
+        for (index, (began, ended, is_final)) in pieces.into_iter().enumerate() {
+            let chunk = json!({
+                "projectId": project, "rumApplicationId": project, "sessionId": session,
+                "tabId": "tab", "chunkIndex": index, "isFinal": is_final,
+                "chunkStartTime": at(began), "chunkEndTime": at(ended),
+                "version": arrived.timestamp_millis(), "retentionDate": "2099-01-01 00:00:00",
+            });
+            recorded.chunks.push_str(&format!("{chunk}\n"));
+        }
+    }
+    recorded.store(&ch).await?;
+
+    assert_eq!(
+        waiting(&ch, FinalizeMode::Ended, now, 10).await?,
+        ["closed", "seen-off", "back-and-closed"]
+    );
+    // The others are over once nothing arrives of them any more.
+    let later = now + ChronoDuration::minutes(5);
+    assert_eq!(
+        waiting(&ch, FinalizeMode::IdleTimeout, later, 10).await?,
+        [
+            "closed",
+            "seen-off",
+            "back",
+            "back-and-closed",
+            "back-first"
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_session_that_cannot_be_read_waits_and_the_others_are_finished() -> TestResult {
     let project = Uuid::new_v4();
