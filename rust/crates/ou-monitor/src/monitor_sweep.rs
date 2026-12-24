@@ -242,7 +242,7 @@ impl SweepJudges<'_> {
             match evaluated.await {
                 Ok(evaluated) => match evaluated.map_err(IngestError::from) {
                     Ok(_) => judgements.done += 1,
-                    Err(IngestError::Retry(error)) => {
+                    Err(IngestError::Retry(error) | IngestError::Passing(error)) => {
                         tracing::error!(
                             "{}: error processing monitor {monitor_id}: {error}",
                             self.job_name
