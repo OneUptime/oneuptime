@@ -3902,6 +3902,269 @@ async fn host_ai_collector_registers_a_host_described_by_the_environment(
     Ok(())
 }
 
+const AWS: AiResourceType = AiResourceType::AwsAccount;
+const AZURE: AiResourceType = AiResourceType::AzureSubscription;
+const GOOGLE: AiResourceType = AiResourceType::GoogleCloudProject;
+
+#[test]
+fn a_cloud_agent_is_named_by_the_account_its_settings_name_and_by_no_host() {
+    let named = |kind, settings: &[(&str, &str)]| {
+        let env = EnvSource::from_pairs(settings.iter().copied());
+        let config = ResourceAiConfig::from_env(&env, Some(kind));
+        (config.resource_identifier, config.identity_problem)
+    };
+    let subscription = (
+        "AZURE_SUBSCRIPTION_ID",
+        "0000000A-0000-4000-8000-0000000000A1",
+    );
+    let host = ("HOSTNAME", "box-1");
+    for (kind, settings, account) in [
+        (
+            AWS,
+            vec![("AWS_ACCOUNT_ID", "123456789012"), host],
+            "123456789012",
+        ),
+        (
+            AZURE,
+            vec![subscription, host],
+            "0000000a-0000-4000-8000-0000000000a1",
+        ),
+        (
+            GOOGLE,
+            vec![("GOOGLE_CLOUD_PROJECT", "prod-project"), host],
+            "prod-project",
+        ),
+        (
+            AWS,
+            vec![
+                ("AWS_ACCOUNT_ID", "123456789012"),
+                ("ONEUPTIME_AI_AGENT_RESOURCE_NAME", "210987654321"),
+            ],
+            "210987654321",
+        ),
+        // Nothing names its account, so it asks its cloud when it starts.
+        (AWS, vec![host, subscription], ""),
+        (AZURE, vec![("HOST_NAME", "box-1")], ""),
+        (GOOGLE, vec![("ONEUPTIME_HOST_NAME", "box-1"), host], ""),
+    ] {
+        let expected = (account.to_string(), None);
+        assert_eq!(named(kind, &settings), expected, "{settings:?}");
+    }
+    // What is no id of an account stands for none, and the agent says what to set.
+    for (kind, name, value, expected) in [
+        (
+            AWS,
+            "AWS_ACCOUNT_ID",
+            "production",
+            "an AWS account id (12 digits). Set it to the AWS account",
+        ),
+        (
+            AZURE,
+            "AZURE_SUBSCRIPTION_ID",
+            "Production",
+            "an Azure subscription id (a GUID). Set it to the Azure subscription",
+        ),
+        (
+            GOOGLE,
+            "GOOGLE_CLOUD_PROJECT",
+            "123456789012",
+            "a Google Cloud project id. Set it to the Google Cloud project",
+        ),
+    ] {
+        let problem = format!("{name}=\"{value}\" is not {expected} the agent serves, or leave it unset: the agent asks its cloud which one it is in.");
+        assert_eq!(
+            named(kind, &[(name, value), host]),
+            (String::new(), Some(problem))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cloud_agent_tells_which_account_it_is_in_and_which_one_its_command_was_written_for(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bodies: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let kept = Arc::clone(&bodies);
+    let app = Router::new().route(
+        "/resource-ai-agent-ingest/register",
+        post(move |Json(body): Json<Value>| async move {
+            kept.lock().push(body);
+            Json(json!({
+                "agentId": "agent-1", "agentKey": "key-1", "resourceId": "another-account"
+            }))
+        }),
+    );
+    let base = serve(app).await?;
+    let written_for = "5F0C6A3E-1111-4222-8333-444455556666";
+    for (kind, name, account, in_command, sent) in [
+        (
+            AWS,
+            "AWS_ACCOUNT_ID",
+            "123456789012",
+            written_for,
+            json!(written_for.to_lowercase()),
+        ),
+        (
+            AZURE,
+            "AZURE_SUBSCRIPTION_ID",
+            "0000000a-0000-4000-8000-0000000000a1",
+            written_for,
+            json!(written_for.to_lowercase()),
+        ),
+        (
+            GOOGLE,
+            "GOOGLE_CLOUD_PROJECT",
+            "prod-project",
+            written_for,
+            json!(written_for.to_lowercase()),
+        ),
+        // An older command names no account of OneUptime's.
+        (AWS, "AWS_ACCOUNT_ID", "123456789012", "", Value::Null),
+        (
+            AWS,
+            "AWS_ACCOUNT_ID",
+            "123456789012",
+            "123456789012",
+            Value::Null,
+        ),
+        // Only a cloud's agent has one.
+        (
+            AiResourceType::Host,
+            "HOST_NAME",
+            "box-1",
+            written_for,
+            Value::Null,
+        ),
+    ] {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base.as_str()),
+            ("ONEUPTIME_AI_AGENT_KEY", "k"),
+            ("ONEUPTIME_AI_CLOUD_ACCOUNT_ID", in_command),
+            (name, account),
+        ]);
+        let config = ResourceAiConfig::from_env(&env, Some(kind));
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client = ResourceAiIngestClient::new(&base, "k", http);
+        // The second time too: what OneUptime answered is nothing the agent was given.
+        for previous_key in [None, Some("key-1")] {
+            client
+                .register_with_continuity(&config, &[], previous_key)
+                .await?;
+            let body = bodies.lock().pop().ok_or("nothing was sent")?;
+            assert_eq!(body["resourceIdentifier"], account);
+            assert_eq!(body["resourceId"], sent, "{kind:?} {in_command:?}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cloud_agent_registers_nothing_until_it_knows_which_account_it_is_in(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let logs = LogCapture::start()?;
+    let (base, state) = start_loop_fake(false).await?;
+    // Its cloud cannot be reached: nothing listens where its proxy should be.
+    let proxy = tokio::net::TcpSocket::new_v4()?;
+    proxy.bind("127.0.0.1:0".parse()?)?;
+    let proxy = format!("http://{}", proxy.local_addr()?);
+    let start = |settings: &[(&str, &str)]| -> Result<_, Box<dyn std::error::Error>> {
+        let mut all = vec![
+            ("ONEUPTIME_URL", base.as_str()),
+            ("ONEUPTIME_AI_AGENT_KEY", "k"),
+            ("HOSTNAME", "box-1"),
+            ("HTTPS_PROXY", proxy.as_str()),
+            ("AWS_REGION", "eu-west-1"),
+            ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            (
+                "AWS_SECRET_ACCESS_KEY",
+                "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            ),
+        ];
+        all.extend(settings.iter().copied());
+        let env = EnvSource::from_pairs(all);
+        let config = ResourceAiConfig::from_env(&env, Some(AWS));
+        let (tx, rx) = watch::channel(false);
+        let run = run_resource_ai_loop("resource-ai", config, loop_ctx(env)?, rx);
+        Ok((tx, tokio::spawn(run)))
+    };
+    let (tx, run) = start(&[])?;
+    let asked = "AWS_ACCOUNT_ID is not set, and the agent could not ask its cloud which AWS account it is in. Set it (or ONEUPTIME_AI_AGENT_RESOURCE_NAME) to the AWS account the agent serves. It asks again, less and less often, until it can.";
+    wait_until(|| logs.text().is_ok_and(|text| text.contains(asked))).await?;
+    tx.send(true)?;
+    joined(run).await??;
+    assert_eq!(state.lock().register_bodies, Vec::<Value>::new());
+
+    // An account named by anything but its id ends it at once, with the setting to correct.
+    let (_tx, run) = start(&[("AWS_ACCOUNT_ID", "production")])?;
+    let ended = joined(run).await?.err().ok_or("it must not run")?;
+    assert!(
+        matches!(&ended, AgentError::Config(ConfigError::InvalidValue { key, .. }) if key == "AWS_ACCOUNT_ID"),
+        "{ended}"
+    );
+    assert_eq!(state.lock().register_bodies, Vec::<Value>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_that_is_refused_says_why_in_oneuptimes_own_words(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let own_key = "ouca_5f0c6a3e-1111-4222-8333-444455556666_0123";
+    for (key, status, answer, said) in [
+        (
+            "k",
+            403,
+            json!({"message": "Run the setup command again.", "reason": "agent_key_required"}),
+            "OneUptime refused the project's telemetry ingestion key for this Cloud AI agent: Run the setup command again.",
+        ),
+        (
+            own_key,
+            403,
+            json!({"message": "The agent runs in another account.", "reason": "resource_not_found"}),
+            "OneUptime refused the registration: The agent runs in another account.",
+        ),
+        (
+            "k",
+            403,
+            json!({"message": "It was online a minute ago.", "reason": "previous_instance_online"}),
+            "Waiting for this resource's previous AI agent to go offline: It was online a minute ago.",
+        ),
+        (
+            own_key,
+            401,
+            json!({"message": "A newer key replaced this one."}),
+            "OneUptime refused the agent's key (ONEUPTIME_AI_AGENT_KEY): A newer key replaced this one.",
+        ),
+        (
+            "k",
+            401,
+            json!({"error": "Invalid ingestion key."}),
+            "OneUptime refused the agent's API key: Invalid ingestion key.",
+        ),
+        (
+            "k",
+            500,
+            json!({"message": "Try again in a minute."}),
+            "OneUptime could not register the agent: Try again in a minute.",
+        ),
+        ("k", 502, Value::Null, "resource AI register failed with HTTP 502"),
+    ] {
+        let status = StatusCode::from_u16(status)?;
+        let app = Router::new().route(
+            "/resource-ai-agent-ingest/register",
+            post(move || async move { (status, Json(answer)) }),
+        );
+        let base = serve(app).await?;
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client = ResourceAiIngestClient::new(&base, key, http);
+        let refused = client.register(&loop_config(&base), &[]).await;
+        let error = refused.err().ok_or("it must be refused")?;
+        assert!(
+            matches!(&error, AgentError::Http(message) if message == said),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_robin(
 ) -> Result<(), Box<dyn std::error::Error>> {
