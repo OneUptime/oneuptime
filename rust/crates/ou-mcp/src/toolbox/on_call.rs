@@ -49,6 +49,16 @@ fn value_of(record: &PgRow, key: &str) -> Value {
     plain(record, key).cloned().unwrap_or(Value::Null)
 }
 
+/// What `key` says of the level a run is on: nothing while it has begun none, for which an older
+/// version of this server wrote place 0.
+fn of_its_level(run: &PgRow, key: &str) -> Value {
+    let value = value_of(run, key);
+    if value == json!(0) && value_of(run, "lastExecutedEscalationRuleId").is_null() {
+        return Value::Null;
+    }
+    value
+}
+
 fn related<'a>(record: &'a PgRow, relation: &str) -> Option<&'a Map<String, Value>> {
     record.get(relation).and_then(Value::as_object)
 }
@@ -646,6 +656,7 @@ pub(super) async fn query_on_call_pages(
                 "lastExecutedEscalationRuleOrder": true, "acknowledgedAt": true,
                 "onCallDutyPolicyId": true, "triggeredByWorkflowName": true,
                 "onCallDutyPolicy": { "_id": true, "name": true },
+                "lastExecutedEscalationRuleId": true,
                 "triggeredByIncident": { "_id": true, "title": true, "incidentNumber": true },
                 "triggeredByAlert": { "_id": true, "title": true },
                 "triggeredByUser": person, "acknowledgedByUser": person,
@@ -801,7 +812,7 @@ pub(super) async fn query_on_call_pages(
                 ("statusMessage", value_of(log, "statusMessage")),
                 (
                     "escalatedToRuleOrder",
-                    value_of(log, "lastExecutedEscalationRuleOrder"),
+                    of_its_level(log, "lastExecutedEscalationRuleOrder"),
                 ),
                 ("acknowledgedBy", json!(name_of(log, "acknowledgedByUser"))),
                 ("acknowledgedAt", moment_text(log, "acknowledgedAt")),

@@ -74,8 +74,7 @@ impl LevelsAhead {
         let last_order = log.last_executed_escalation_rule_order;
         let mut levels = next_rules_after(rules, last_order, on_rule_id);
         if log.tests_first_level_only() {
-            let is_on_no_level_yet = on_rule_id.is_none() && last_order == 0;
-            levels.truncate(usize::from(is_on_no_level_yet));
+            levels.truncate(usize::from(log.level_order().is_none()));
         }
         Self {
             levels,
