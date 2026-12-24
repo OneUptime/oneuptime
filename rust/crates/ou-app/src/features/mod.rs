@@ -210,7 +210,8 @@ pub struct Started {
     /// The MCP closed-loop event broadcaster listening on Valkey Pub/Sub (`#13949`).
     mcp_broadcaster: OnceCell<Option<Arc<McpEventBroadcaster>>>,
     /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
-    /// and queue-shedder refresher running; `None` without Telemetry or Valkey.
+    /// and queue-shedder refresher running; `None` in a process that neither takes
+    /// telemetry nor runs jobs.
     otlp: OnceCell<Option<Arc<ProductionOtlpRuntime>>>,
     /// The per-minute counts of the RUM applications, written as each minute
     /// ends and, all of them, as the server stops; `None` without Telemetry.
@@ -358,39 +359,15 @@ impl Composition {
                 }
             })
             .await?;
-        // Telemetry's ingest before the workers, so what a job reads of a cloud's metrics goes
-        // through it (#14927).
+        // The telemetry pipeline before the workers, so what their jobs bring goes through it: what
+        // is read of a cloud's metrics (#14927), and what the probes collect (#18216).
         let otlp = self
             .started
             .otlp
-            .get_or_try_init(|| async {
-                if self
-                    .config
-                    .enabled_features
-                    .contains(&FeatureSet::Telemetry)
-                {
-                    let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
-                        self,
-                        &signing_key,
-                    )?);
-                    // Through the telemetry writers when TELEMETRY_WRITER_URL names them (#14694).
-                    let delivery = ingest::wal_delivery_client(self, &signing_key)?;
-                    // What ClickHouse did not take as this process stops goes to another
-                    // replica, when TELEMETRY_WAL_HANDOFF_URL names them (#14872).
-                    if let Some(handoff) = ingest::wal_handoff(self, &signing_key)? {
-                        runtime.service.wal_writer.set_handoff(handoff);
-                    }
-                    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-                    let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
-                    let mut bg = self.started.background.lock().await;
-                    bg.otlp_shutdown = Some(shutdown_tx);
-                    bg.otlp_tasks = handles;
-                    Ok::<_, String>(Some(runtime))
-                } else {
-                    Ok(None)
-                }
-            })
-            .await?;
+            .get_or_try_init(|| self.start_otlp(&signing_key))
+            .await?
+            .as_ref()
+            .filter(|_| self.takes_telemetry());
         let incoming_request_stores = self.incoming_request_stores().await;
         // What the models' hooks, the jobs and OneUptime AI reach: the same in every role, and in
         // place before a job runs.
@@ -460,7 +437,7 @@ impl Composition {
             .started
             .rum_metrics
             .get_or_init(|| async {
-                let metrics = Arc::new(ingest::rum_metrics(&self.datastores, otlp.as_ref()?));
+                let metrics = Arc::new(ingest::rum_metrics(&self.datastores, otlp?));
                 let mut background = self.started.background.lock().await;
                 let shutdown = background.otlp_shutdown.as_ref()?.subscribe();
                 let writing = tokio::spawn(Arc::clone(&metrics).run(shutdown));
@@ -480,7 +457,7 @@ impl Composition {
             auth,
             workers: background_jobs.as_ref(),
             realtime: realtime.as_ref(),
-            otlp: otlp.as_ref(),
+            otlp,
             rum_metrics: rum_metrics.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
@@ -493,11 +470,7 @@ impl Composition {
             .started
             .mqtt_broker
             .get_or_try_init(|| async {
-                if self
-                    .config
-                    .enabled_features
-                    .contains(&FeatureSet::Telemetry)
-                {
+                if self.takes_telemetry() {
                     Ok::<_, String>(Some(ingest::build_mqtt_broker(&context)))
                 } else {
                     Ok(None)
@@ -506,6 +479,58 @@ impl Composition {
             .await?;
         context.mqtt_broker = mqtt_broker.as_ref();
         Ok(mount_with(&context, Some(Arc::clone(shared))))
+    }
+
+    /// Whether this process takes telemetry itself, over its routes and its ports.
+    fn takes_telemetry(&self) -> bool {
+        self.config
+            .enabled_features
+            .contains(&FeatureSet::Telemetry)
+    }
+
+    /// The telemetry pipeline, running, of a process that takes telemetry or whose jobs bring some.
+    /// One that only runs jobs goes on without it where it cannot start, as these jobs page people.
+    async fn start_otlp(
+        &self,
+        signing_key: &TokenSigningKey,
+    ) -> Result<Option<Arc<ProductionOtlpRuntime>>, String> {
+        let takes_telemetry = self.takes_telemetry();
+        if !takes_telemetry && !self.config.enabled_features.contains(&FeatureSet::Workers) {
+            return Ok(None);
+        }
+        match self.run_otlp(signing_key).await {
+            Ok(runtime) => Ok(Some(runtime)),
+            Err(error) if takes_telemetry => Err(error),
+            Err(error) => {
+                tracing::error!(
+                    "What this process's jobs bring, such as the probes' collections, is stored without the projects' rules, retention and inventory: {error}"
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    async fn run_otlp(
+        &self,
+        signing_key: &TokenSigningKey,
+    ) -> Result<Arc<ProductionOtlpRuntime>, String> {
+        let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
+            self,
+            signing_key,
+        )?);
+        // Through the telemetry writers when TELEMETRY_WRITER_URL names them (#14694).
+        let delivery = ingest::wal_delivery_client(self, signing_key)?;
+        // What ClickHouse did not take as this process stops goes to another replica, when
+        // TELEMETRY_WAL_HANDOFF_URL names them (#14872).
+        if let Some(handoff) = ingest::wal_handoff(self, signing_key)? {
+            runtime.service.wal_writer.set_handoff(handoff);
+        }
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
+        let mut background = self.started.background.lock().await;
+        background.otlp_shutdown = Some(shutdown_tx);
+        background.otlp_tasks = handles;
+        Ok(runtime)
     }
 
     /// The raised log levels of this process ([`log_level_controller`]).
@@ -536,9 +561,8 @@ impl Composition {
             .clone()
     }
 
-    /// The shared production [`OtlpIngestService`], once Telemetry has mounted
-    /// (used by `oneuptime` to serve OTLP over gRPC on the exact same ingest
-    /// service as OTLP over HTTP).
+    /// The [`OtlpIngestService`] of this process, once it runs: what its routes and ports take
+    /// and what its jobs bring goes through the same one.
     pub fn otlp_service(&self) -> Option<Arc<OtlpIngestService>> {
         self.started
             .otlp
@@ -718,7 +742,10 @@ impl Routes {
                     mounts.mounted.len(),
                     mounts.not_mounted.len()
                 );
-                routes.otlp_service.send_replace(composition.otlp_service());
+                let taken = composition
+                    .otlp_service()
+                    .filter(|_| composition.takes_telemetry());
+                routes.otlp_service.send_replace(taken);
                 routes.mqtt_broker.send_replace(composition.mqtt_broker());
                 routes.self_monitoring_db.send_replace(Some(
                     crate::own_telemetry::SelfMonitoringDbSource::from_env(
