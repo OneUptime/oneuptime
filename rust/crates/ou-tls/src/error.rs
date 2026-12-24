@@ -140,6 +140,19 @@ impl TlsError {
         Some(code.to_string())
     }
 
+    /// Its words and what a log needs beside them: that a certificate is a CA's, where the words
+    /// do not say whose it is, and the code.
+    pub fn in_full(&self) -> String {
+        let whose = match self {
+            Self::Certificate(problem) if problem.is_of_ca() => ", the CA's",
+            _ => "",
+        };
+        match self.code().filter(|code| code != UNSPECIFIED) {
+            Some(code) => format!("{self}{whose} ({code})"),
+            None => format!("{self}{whose}"),
+        }
+    }
+
     /// Whether the server's certificate was refused: for who signed it, its dates, its name, its
     /// form.
     pub fn is_of_certificate(&self) -> bool {
@@ -266,6 +279,8 @@ pub(crate) fn line(errors: &ErrorStack) -> String {
 pub struct ChainProblem {
     number: c_int,
     words: &'static str,
+    /// How far from the server's own certificate the one it is about is.
+    depth: u32,
 }
 
 // OpenSSL's numbers for what it finds wrong with certificates (`X509_V_ERR_...`).
@@ -275,6 +290,10 @@ const BAD_NOT_BEFORE: c_int = 13;
 const BAD_NOT_AFTER: c_int = 14;
 const ISSUER_UNKNOWN: c_int = 20;
 const FIRST_UNVERIFIED: c_int = 21;
+const INVALID_PURPOSE: c_int = 26;
+
+/// Node's code for what it had no name for.
+const UNSPECIFIED: &str = "UNSPECIFIED";
 
 /// The codes Node had (`error.code`), which are OpenSSL's names.
 const CODES: [(c_int, &str); 20] = [
@@ -294,7 +313,7 @@ const CODES: [(c_int, &str); 20] = [
     (22, "CERT_CHAIN_TOO_LONG"),
     (23, "CERT_REVOKED"),
     (25, "PATH_LENGTH_EXCEEDED"),
-    (26, "INVALID_PURPOSE"),
+    (INVALID_PURPOSE, "INVALID_PURPOSE"),
     (27, "CERT_UNTRUSTED"),
     (28, "CERT_REJECTED"),
     (79, "INVALID_CA"),
@@ -306,14 +325,24 @@ impl ChainProblem {
     pub(crate) const FIRST_UNVERIFIED: Self = Self {
         number: FIRST_UNVERIFIED,
         words: "unable to verify the first certificate",
+        depth: 0,
     };
+
+    /// What OpenSSL found wrong with the certificate `depth` steps from the server's own.
+    pub(crate) fn at(result: X509VerifyResult, depth: u32) -> Self {
+        Self {
+            number: result.as_raw(),
+            words: result.error_string(),
+            depth,
+        }
+    }
 
     /// Node's code for it, `UNSPECIFIED` where Node had none.
     pub fn code(self) -> &'static str {
         CODES
             .iter()
             .find(|(number, _)| *number == self.number)
-            .map_or("UNSPECIFIED", |(_, code)| code)
+            .map_or(UNSPECIFIED, |(_, code)| code)
     }
 
     /// OpenSSL's words for it, without Node's advice.
@@ -326,17 +355,13 @@ impl ChainProblem {
         self.number == ISSUER_UNKNOWN
     }
 
+    /// Whether it is about a CA's certificate, and its words do not say so.
+    fn is_of_ca(self) -> bool {
+        self.depth > 0 && (self.is_of_time() || self.number == INVALID_PURPOSE)
+    }
+
     /// Whether it is about the time a certificate is valid, which OpenSSL looks at last.
     pub(crate) fn is_of_time(self) -> bool {
         [NOT_YET_VALID, EXPIRED, BAD_NOT_BEFORE, BAD_NOT_AFTER].contains(&self.number)
-    }
-}
-
-impl From<X509VerifyResult> for ChainProblem {
-    fn from(result: X509VerifyResult) -> Self {
-        Self {
-            number: result.as_raw(),
-            words: result.error_string(),
-        }
     }
 }

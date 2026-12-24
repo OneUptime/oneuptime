@@ -21,6 +21,7 @@ use std::time::Duration;
 use ou_cache::CacheError;
 use ou_db_ch::ClickHouseError;
 use ou_db_pg::pooler::{is_prepared_statement_lost, KEEPS_NO_PREPARED_STATEMENTS};
+use ou_db_pg::tls::tls_error;
 
 use crate::text::scrub_message;
 
@@ -62,6 +63,8 @@ pub enum DatastoreFailureKind {
     HostNotFound,
     /// TLS could not be set up.
     Tls,
+    /// This server refused its certificate.
+    Certificate(CertificateFault),
     /// It turned down the user name or the password.
     Authentication,
     /// It has no database by the name OneUptime uses.
@@ -78,6 +81,23 @@ pub enum DatastoreFailureKind {
     Unknown,
 }
 
+/// What is wrong with the certificate of a datastore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateFault {
+    /// No CA this server trusts signed it.
+    Signer,
+    /// It is for another host.
+    Name,
+    /// It has expired, or is not valid yet.
+    Dates,
+    /// The CA that signed it has expired, or is not valid yet.
+    DatesOfCa,
+    /// The CA that signed it may not sign for servers.
+    RightsOfCa,
+    /// It is not made for a server.
+    Usage,
+}
+
 impl DatastoreFailureKind {
     /// Its key in the health catalogue (`InstallationHealthDatastoreErrorKind`).
     pub const fn key(self) -> &'static str {
@@ -85,7 +105,7 @@ impl DatastoreFailureKind {
             Self::Refused => "refused",
             Self::Unreachable => "unreachable",
             Self::HostNotFound => "host-not-found",
-            Self::Tls => "tls",
+            Self::Tls | Self::Certificate(_) => "tls",
             Self::Authentication => "authentication",
             Self::DatabaseMissing => "database-missing",
             Self::TooManyConnections => "too-many-connections",
@@ -101,7 +121,7 @@ impl DatastoreFailureKind {
             Self::Refused => "connection refused",
             Self::Unreachable => "no connection",
             Self::HostNotFound => "host name not found",
-            Self::Tls => "TLS failed",
+            Self::Tls | Self::Certificate(_) => "TLS failed",
             Self::Authentication => "authentication failed",
             Self::DatabaseMissing => "database does not exist",
             Self::TooManyConnections => "too many connections",
@@ -112,6 +132,10 @@ impl DatastoreFailureKind {
             Self::DiskFull => "disk full",
             Self::Unknown => "unexpected error",
         }
+    }
+
+    const fn is_of_tls(self) -> bool {
+        matches!(self, Self::Tls | Self::Certificate(_))
     }
 }
 
@@ -131,7 +155,8 @@ pub struct DatastoreFailure {
 impl DatastoreFailure {
     /// Why PostgreSQL did not answer.
     pub fn of_postgres(error: &sqlx::Error) -> Self {
-        let chain = messages_of(error);
+        let chain =
+            tls_error(error).map_or_else(|| messages_of(error), |refusal| vec![refusal.in_full()]);
         let code = match error {
             sqlx::Error::Database(refusal) => refusal.code().map(|code| code.to_string()),
             _ => None,
@@ -144,7 +169,10 @@ impl DatastoreFailure {
                 "no answer in time",
                 None,
             )),
-            sqlx::Error::Tls(_) => Some(Found::of(DatastoreFailureKind::Tls, None)),
+            sqlx::Error::Tls(_) => chain.last().map(|said| {
+                let found = of_words(said).filter(|found| found.kind.is_of_tls());
+                found.unwrap_or_else(|| Found::of_tls(said))
+            }),
             _ => None,
         };
         let mut failure = Self::sorted(Datastore::Postgres, found, &chain);
@@ -191,7 +219,16 @@ impl DatastoreFailure {
         match found {
             Some(found) => Self {
                 kind: found.kind,
-                reason: found.reason.to_string(),
+                reason: match &found.detail {
+                    Some(detail) => {
+                        format!(
+                            "{}: {}",
+                            found.reason,
+                            without_sentences(&first_line(detail))
+                        )
+                    }
+                    None => found.reason.to_string(),
+                },
                 code: found.code,
                 error: if error.is_empty() {
                     found.reason.to_string()
@@ -220,6 +257,13 @@ impl DatastoreFailure {
     /// or turns this process away (`isWorthWaitingFor`).
     pub fn is_worth_waiting_for(&self) -> bool {
         self.kind != DatastoreFailureKind::Unknown
+    }
+
+    /// Whether TLS to the datastore cannot be made as it and the settings are: this server
+    /// refuses its certificate, or they have no cipher in common. A connection that was only cut
+    /// off may stand the next time.
+    pub fn is_tls_refused(&self) -> bool {
+        self.kind.is_of_tls() && self.code.as_deref() != Some(CUT_OFF)
     }
 
     /// Whether it is expected of a datastore whose container is still starting,
@@ -294,9 +338,50 @@ pub fn waiting_line(
 /// " " and the setting to check, or "" when there is none, to end a sentence
 /// about `failure` with.
 pub fn with_hint(datastore: Datastore, failure: &DatastoreFailure, options: HintOptions) -> String {
+    if let DatastoreFailureKind::Certificate(fault) = failure.kind {
+        return format!(" {}", certificate_to_check(datastore, fault, options));
+    }
     match setting_to_check(datastore, failure.kind, options) {
         "" => String::new(),
         hint => format!(" {hint}"),
+    }
+}
+
+/// What to do about a certificate of `datastore` that is refused, with the one setting it is
+/// about. What waits for the certificate to be made anew has a way out until then: the
+/// datastore's own certificate, named as its CA, is trusted for itself.
+fn certificate_to_check(
+    datastore: Datastore,
+    fault: CertificateFault,
+    options: HintOptions,
+) -> String {
+    use CertificateFault as Fault;
+    let name = datastore.name();
+    let (host, ca) = match datastore {
+        Datastore::Postgres => (
+            "DATABASE_HOST in config.env (Helm: externalPostgres.host)",
+            "DATABASE_SSL_CA in config.env (Helm: externalPostgres.ssl.ca)",
+        ),
+        Datastore::Valkey => (
+            if options.is_sentinel {
+                "VALKEY_SENTINELS in config.env (Helm: externalValkey.sentinel.nodes)"
+            } else {
+                "VALKEY_HOST in config.env (Helm: externalValkey.host)"
+            },
+            "VALKEY_TLS_CA in config.env (Helm: externalValkey.tls.ca)",
+        ),
+        Datastore::ClickHouse => (
+            "CLICKHOUSE_HOST in config.env (Helm: externalClickhouse.host)",
+            "CLICKHOUSE_TLS_CA in config.env (Helm: externalClickhouse.tls.ca)",
+        ),
+    };
+    match fault {
+        Fault::Signer => format!("Check {ca}: it has to hold the CA that signed {name}'s certificate, or that certificate itself if it is self-signed."),
+        Fault::Name => format!("Check {host}: it has to be a name or an address that {name}'s certificate holds."),
+        Fault::Dates => format!("Check the dates of {name}'s certificate, and renew it if this server's clock is right."),
+        Fault::DatesOfCa => format!("Check the dates of the CA that signed {name}'s certificate, and renew it. Until then, put {name}'s own certificate in {ca}."),
+        Fault::RightsOfCa => format!("Check that the CA that signed {name}'s certificate is marked as one (basicConstraints CA:TRUE), and make it anew if not. Until then, put {name}'s own certificate in {ca}."),
+        Fault::Usage => format!("Check what {name}'s certificate may be used for (extendedKeyUsage and keyUsage), and make one for a server (serverAuth)."),
     }
 }
 
@@ -313,7 +398,7 @@ pub const fn setting_to_check(
         | (Datastore::Valkey | Datastore::ClickHouse, Kind::NoPreparedStatements) => "",
         (Datastore::Postgres, Kind::Refused | Kind::Unreachable) => "Check that PostgreSQL is running, and DATABASE_HOST and DATABASE_PORT in config.env (Helm: externalPostgres.host and externalPostgres.port).",
         (Datastore::Postgres, Kind::HostNotFound) => "Check DATABASE_HOST in config.env (Helm: externalPostgres.host).",
-        (Datastore::Postgres, Kind::Tls) => "Check DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY and DATABASE_SSL_REJECT_UNAUTHORIZED in config.env (Helm: externalPostgres.ssl).",
+        (Datastore::Postgres, Kind::Tls | Kind::Certificate(_)) => "Check DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY and DATABASE_SSL_REJECT_UNAUTHORIZED in config.env (Helm: externalPostgres.ssl).",
         (Datastore::Postgres, Kind::Authentication) => "Check DATABASE_USERNAME and DATABASE_PASSWORD in config.env (Helm: postgresql.auth.postgresPassword, or externalPostgres.username and externalPostgres.password or its existingSecret).",
         (Datastore::Postgres, Kind::DatabaseMissing) => "Check DATABASE_NAME in config.env (Helm: externalPostgres.database), or create the database.",
         (Datastore::Postgres, Kind::TooManyConnections) => "Check PostgreSQL's max_connections against DATABASE_MAX_OPEN_CONNECTIONS: raise the first, or lower the second.",
@@ -324,14 +409,14 @@ pub const fn setting_to_check(
         (Datastore::Valkey, Kind::Refused | Kind::Unreachable) => "Check that Valkey is running, and VALKEY_HOST and VALKEY_PORT in config.env (Helm: externalValkey.host and externalValkey.port).",
         (Datastore::Valkey, Kind::HostNotFound) if options.is_bundled => "Check VALKEY_HOST in config.env, or REDIS_HOST, its older name: empty it to run OneUptime without Valkey, or add ha to COMPOSE_PROFILES to start the Valkey Compose comes with (Helm: externalValkey.host).",
         (Datastore::Valkey, Kind::HostNotFound) => "Check VALKEY_HOST in config.env (Helm: externalValkey.host).",
-        (Datastore::Valkey, Kind::Tls) => "Check VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT and VALKEY_TLS_KEY in config.env (Helm: externalValkey.tls).",
+        (Datastore::Valkey, Kind::Tls | Kind::Certificate(_)) => "Check VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT and VALKEY_TLS_KEY in config.env (Helm: externalValkey.tls).",
         (Datastore::Valkey, Kind::Authentication) => "Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret).",
         (Datastore::Valkey, Kind::DatabaseMissing) => "Check VALKEY_DB in config.env (Helm: externalValkey.database).",
         (Datastore::Valkey, Kind::TooManyConnections) => "Check Valkey's maxclients, and raise it.",
         (Datastore::Valkey, Kind::DiskFull) => "Check the free space on Valkey's disk, and that Valkey may write its snapshot there (Helm: valkey.master.persistence.size).",
         (Datastore::ClickHouse, Kind::Refused | Kind::Unreachable) => "Check that ClickHouse is running, and CLICKHOUSE_HOST and CLICKHOUSE_PORT in config.env (Helm: externalClickhouse.host and externalClickhouse.port).",
         (Datastore::ClickHouse, Kind::HostNotFound) => "Check CLICKHOUSE_HOST in config.env (Helm: externalClickhouse.host).",
-        (Datastore::ClickHouse, Kind::Tls) => "Check CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT and CLICKHOUSE_TLS_KEY in config.env (Helm: externalClickhouse.isHostHttps and externalClickhouse.tls).",
+        (Datastore::ClickHouse, Kind::Tls | Kind::Certificate(_)) => "Check CLICKHOUSE_IS_HOST_HTTPS, CLICKHOUSE_TLS_ENABLED, CLICKHOUSE_TLS_CA, CLICKHOUSE_TLS_CERT and CLICKHOUSE_TLS_KEY in config.env (Helm: externalClickhouse.isHostHttps and externalClickhouse.tls).",
         (Datastore::ClickHouse, Kind::Authentication) => "Check CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in config.env (Helm: clickhouse.auth.password, or externalClickhouse.username and externalClickhouse.password or its existingSecret).",
         (Datastore::ClickHouse, Kind::DatabaseMissing) => "Check CLICKHOUSE_DATABASE in config.env (Helm: externalClickhouse.database).",
         (Datastore::ClickHouse, Kind::TooManyConnections) => "Check ClickHouse's max_concurrent_queries (CLICKHOUSE_MAX_CONCURRENT_QUERIES), and raise it.",
@@ -344,6 +429,8 @@ pub const fn setting_to_check(
 struct Found {
     kind: DatastoreFailureKind,
     reason: &'static str,
+    /// What the error itself says that `reason` does not.
+    detail: Option<String>,
     code: Option<String>,
 }
 
@@ -356,7 +443,17 @@ impl Found {
         Self {
             kind,
             reason,
+            detail: None,
             code: code.map(str::to_string),
+        }
+    }
+
+    /// TLS failed, for what `message` says at its end.
+    fn of_tls(message: &str) -> Self {
+        let said = message.rsplit(": ").next().map(str::to_string);
+        Self {
+            detail: said.filter(|said| !said.is_empty()),
+            ..Self::of(DatastoreFailureKind::Tls, None)
         }
     }
 }
@@ -496,6 +593,28 @@ struct Words {
     code: Option<&'static str>,
 }
 
+/// The code of a connection that was closed.
+const CUT_OFF: &str = "ECONNRESET";
+
+const NOT_SIGNED: &str = "TLS failed: no CA this server trusts signed its certificate";
+const CA_MAY_NOT_SIGN: &str =
+    "TLS failed: the CA that signed its certificate may not sign for servers";
+
+/// The row for what `ou-tls` says of a certificate it refuses.
+const fn certificate(
+    any_of: &'static [&'static str],
+    fault: CertificateFault,
+    reason: &'static str,
+    code: &'static str,
+) -> Words {
+    Words {
+        any_of,
+        kind: DatastoreFailureKind::Certificate(fault),
+        reason: Some(reason),
+        code: Some(code),
+    }
+}
+
 const WORDS: &[Words] = &[
     Words {
         any_of: &["wrongpass"],
@@ -611,9 +730,111 @@ const WORDS: &[Words] = &[
         reason: Some("network unreachable"),
         code: Some("ENETUNREACH"),
     },
+    // What is said of a CA's certificate holds the words for the server's own.
+    certificate(
+        &["certificate has expired, the ca's"],
+        CertificateFault::DatesOfCa,
+        "TLS failed: the CA that signed its certificate has expired",
+        "CERT_HAS_EXPIRED",
+    ),
+    certificate(
+        &["certificate has expired"],
+        CertificateFault::Dates,
+        "TLS failed: its certificate has expired",
+        "CERT_HAS_EXPIRED",
+    ),
+    certificate(
+        &["clock is incorrect, the ca's"],
+        CertificateFault::DatesOfCa,
+        "TLS failed: the CA that signed its certificate is not valid yet",
+        "CERT_NOT_YET_VALID",
+    ),
+    certificate(
+        &["certificate is not yet valid"],
+        CertificateFault::Dates,
+        "TLS failed: its certificate is not valid yet",
+        "CERT_NOT_YET_VALID",
+    ),
+    certificate(
+        &["does not match certificate's altnames"],
+        CertificateFault::Name,
+        "TLS failed: its certificate is for another host",
+        "ERR_TLS_CERT_ALTNAME_INVALID",
+    ),
+    certificate(
+        &["self-signed certificate in certificate chain"],
+        CertificateFault::Signer,
+        NOT_SIGNED,
+        "SELF_SIGNED_CERT_IN_CHAIN",
+    ),
+    certificate(
+        &["self-signed certificate"],
+        CertificateFault::Signer,
+        "TLS failed: its certificate is self-signed, and is not the CA this server was given",
+        "DEPTH_ZERO_SELF_SIGNED_CERT",
+    ),
+    certificate(
+        &["unable to verify the first certificate"],
+        CertificateFault::Signer,
+        NOT_SIGNED,
+        "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    ),
+    certificate(
+        &["unable to get local issuer certificate"],
+        CertificateFault::Signer,
+        NOT_SIGNED,
+        "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    ),
+    certificate(
+        &["unable to get issuer certificate"],
+        CertificateFault::Signer,
+        NOT_SIGNED,
+        "UNABLE_TO_GET_ISSUER_CERT",
+    ),
+    certificate(
+        &["invalid ca certificate"],
+        CertificateFault::RightsOfCa,
+        CA_MAY_NOT_SIGN,
+        "INVALID_CA",
+    ),
+    certificate(
+        &["unsuitable certificate purpose, the ca's"],
+        CertificateFault::RightsOfCa,
+        CA_MAY_NOT_SIGN,
+        "INVALID_PURPOSE",
+    ),
+    certificate(
+        &["unsuitable certificate purpose"],
+        CertificateFault::Usage,
+        "TLS failed: its certificate is not made for a server",
+        "INVALID_PURPOSE",
+    ),
+    Words {
+        any_of: &["no common cipher"],
+        kind: DatastoreFailureKind::Tls,
+        reason: Some("TLS failed: it and this server have no TLS cipher in common"),
+        code: None,
+    },
+    Words {
+        any_of: &["no common tls version"],
+        kind: DatastoreFailureKind::Tls,
+        reason: Some("TLS failed: it speaks neither TLS 1.2 nor 1.3"),
+        code: None,
+    },
+    Words {
+        any_of: &["before the tls handshake was done"],
+        kind: DatastoreFailureKind::Tls,
+        reason: Some("the connection was closed during the TLS handshake"),
+        code: Some(CUT_OFF),
+    },
     Words {
         any_of: &[
             "certificate",
+            "tls failed",
+            "tls could not be set up",
+            "does not speak tls",
+            "the tls connection",
+            "diffie-hellman key",
             "does not support ssl",
             "server does not support tls",
             "ssl is not enabled",
@@ -661,16 +882,27 @@ const WORDS: &[Words] = &[
 
 fn of_words(message: &str) -> Option<Found> {
     let lower = message.to_lowercase();
-    WORDS
+    let words = WORDS
         .iter()
-        .find(|words| words.any_of.iter().any(|word| lower.contains(word)))
-        .map(|words| {
-            Found::with(
-                words.kind,
-                words.reason.unwrap_or(words.kind.reason()),
-                words.code,
-            )
-        })
+        .find(|words| words.any_of.iter().any(|word| lower.contains(word)))?;
+    let reason = match (words.kind, words.reason) {
+        (DatastoreFailureKind::Tls, None) => return Some(Found::of_tls(message)),
+        (kind, reason) => reason.unwrap_or(kind.reason()),
+    };
+    let mut found = Found::with(words.kind, reason, words.code);
+    if words.kind == DatastoreFailureKind::Certificate(CertificateFault::Name) {
+        found.detail = names_in(message);
+    }
+    Some(found)
+}
+
+/// Which host a certificate does not name, and which it does, in Node's words: of "Host: db. is
+/// not in the cert's altnames: DNS:other", with no ". " in it.
+fn names_in(message: &str) -> Option<String> {
+    let (_, said) = message.split_once("certificate's altnames: ")?;
+    let said = said.strip_prefix("Host: ").unwrap_or(said);
+    let said = said.split(" (ERR_TLS").next()?;
+    Some(said.replacen(". is not", " is not", 1))
 }
 
 fn has(message: &str, words: &str) -> bool {
@@ -774,6 +1006,137 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    /// What TLS found is said of every datastore, not only that it failed (#17370), with the
+    /// setting it is about. The words are `ou-tls`'s, after those each client puts before them.
+    #[test]
+    fn what_is_wrong_with_a_certificate_is_said_of_every_datastore() {
+        for (found, cause, check) in [
+            (
+                "certificate has expired (CERT_HAS_EXPIRED)",
+                "its certificate has expired (CERT_HAS_EXPIRED)",
+                "Check the dates of ",
+            ),
+            (
+                "certificate has expired, the CA's (CERT_HAS_EXPIRED)",
+                "the CA that signed its certificate has expired (CERT_HAS_EXPIRED)",
+                "Check the dates of the CA ",
+            ),
+            (
+                "certificate is not yet valid or the system clock is incorrect (CERT_NOT_YET_VALID)",
+                "its certificate is not valid yet (CERT_NOT_YET_VALID)",
+                "Check the dates of ",
+            ),
+            (
+                "certificate is not yet valid or the system clock is incorrect, the CA's (CERT_NOT_YET_VALID)",
+                "the CA that signed its certificate is not valid yet (CERT_NOT_YET_VALID)",
+                "Check the dates of the CA ",
+            ),
+            (
+                "Hostname/IP does not match certificate's altnames: Host: db.example.com. is not in the cert's altnames: DNS:other.example.com (ERR_TLS_CERT_ALTNAME_INVALID)",
+                "its certificate is for another host: db.example.com is not in the cert's altnames: DNS:other.example.com (ERR_TLS_CERT_ALTNAME_INVALID)",
+                "_HOST in config.env (Helm: ",
+            ),
+            (
+                "Hostname/IP does not match certificate's altnames: IP: 10.0.0.7 is not in the cert's list: 10.0.0.8 (ERR_TLS_CERT_ALTNAME_INVALID)",
+                "its certificate is for another host: IP: 10.0.0.7 is not in the cert's list: 10.0.0.8 (ERR_TLS_CERT_ALTNAME_INVALID)",
+                "_HOST in config.env (Helm: ",
+            ),
+            (
+                "unable to verify the first certificate (UNABLE_TO_VERIFY_LEAF_SIGNATURE)",
+                "no CA this server trusts signed its certificate (UNABLE_TO_VERIFY_LEAF_SIGNATURE)",
+                "_CA in config.env (Helm: ",
+            ),
+            (
+                "self-signed certificate (DEPTH_ZERO_SELF_SIGNED_CERT)",
+                "its certificate is self-signed, and is not the CA this server was given (DEPTH_ZERO_SELF_SIGNED_CERT)",
+                "_CA in config.env (Helm: ",
+            ),
+            (
+                "self-signed certificate in certificate chain (SELF_SIGNED_CERT_IN_CHAIN)",
+                "no CA this server trusts signed its certificate (SELF_SIGNED_CERT_IN_CHAIN)",
+                "_CA in config.env (Helm: ",
+            ),
+            (
+                "unsuitable certificate purpose, the CA's (INVALID_PURPOSE)",
+                "the CA that signed its certificate may not sign for servers (INVALID_PURPOSE)",
+                "is marked as one (basicConstraints CA:TRUE)",
+            ),
+            (
+                "unsuitable certificate purpose (INVALID_PURPOSE)",
+                "its certificate is not made for a server (INVALID_PURPOSE)",
+                "make one for a server (serverAuth)",
+            ),
+            (
+                "no common cipher, or no site under this name: the server refused every TLS cipher offered (alert 40, handshake failure) (ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE)",
+                "it and this server have no TLS cipher in common",
+                "_TLS_CA, ",
+            ),
+            (
+                "EE certificate key too weak",
+                "EE certificate key too weak",
+                "_TLS_CA, ",
+            ),
+            (
+                "TLS could not be set up: key values mismatch",
+                "key values mismatch",
+                "_TLS_CA, ",
+            ),
+        ] {
+            for (datastore, before) in [
+                (Datastore::Postgres, ""),
+                (Datastore::Valkey, "cache backend error: TLS Error: "),
+                (
+                    Datastore::ClickHouse,
+                    "ClickHouse HTTP error: error sending request for url (https://clickhouse:8443/): client error (Connect): ",
+                ),
+            ] {
+                let failure = DatastoreFailure::of_message(datastore, &format!("{before}{found}"));
+                assert_eq!(failure.kind.key(), "tls", "{found}");
+                assert_eq!(failure.describe(), format!("TLS failed: {cause}"));
+                assert!(failure.is_worth_waiting_for() && failure.is_tls_refused());
+                assert!(!failure.is_transient_at_startup());
+                let hint = with_hint(datastore, &failure, HintOptions::default());
+                let check = match datastore {
+                    Datastore::Postgres => check.replace("_TLS_CA", "_SSL_CA"),
+                    Datastore::Valkey | Datastore::ClickHouse => check.to_string(),
+                };
+                assert!(hint.starts_with(" Check ") && hint.contains(&check), "{hint}");
+                // The doctor reads the line to its end.
+                let line = waiting_line(
+                    datastore,
+                    "datastore.example.com:1234",
+                    &failure,
+                    Duration::from_secs(5),
+                    HintOptions::default(),
+                );
+                let read = ou_ops::doctor::services::datastore_wait_of(&[line]);
+                assert_eq!(
+                    read.map(|wait| (wait.cause, format!(" {}", wait.check))),
+                    Some((failure.describe(), hint))
+                );
+            }
+        }
+    }
+
+    /// A datastore that hangs up in the middle of the handshake may be starting: an update does
+    /// not stop for it, and the settings of TLS are still what to look at.
+    #[test]
+    fn a_handshake_that_was_cut_off_is_no_refusal() {
+        let cut_off = DatastoreFailure::of_message(
+            Datastore::Valkey,
+            "cache backend error: TLS Error: the server closed the connection before the TLS handshake was done (ECONNRESET)",
+        );
+        assert_eq!(cut_off.kind, DatastoreFailureKind::Tls);
+        assert!(!cut_off.is_tls_refused());
+        assert_eq!(
+            cut_off.describe(),
+            "the connection was closed during the TLS handshake (ECONNRESET)"
+        );
+        // Neither is a name that does not resolve.
+        let gone = DatastoreFailure::of_message(Datastore::Valkey, "name or service not known");
+        assert!(!gone.is_tls_refused());
     }
 
     #[test]
@@ -1048,6 +1411,7 @@ mod tests {
             Kind::Unreachable,
             Kind::HostNotFound,
             Kind::Tls,
+            Kind::Certificate(CertificateFault::Signer),
             Kind::Authentication,
             Kind::DatabaseMissing,
             Kind::TooManyConnections,

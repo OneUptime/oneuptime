@@ -37,12 +37,11 @@ impl fmt::Display for Error {
 }
 
 impl fmt::Debug for Error {
-    /// The words, and the code after them: fred keeps nothing of an error but this.
+    /// In full: fred keeps nothing of an error but this.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)?;
-        match TlsError::of(&self.0).and_then(TlsError::code) {
-            Some(code) => write!(f, " ({code})"),
-            None => Ok(()),
+        match TlsError::of(&self.0) {
+            Some(error) => f.write_str(&error.in_full()),
+            None => fmt::Display::fmt(self, f),
         }
     }
 }

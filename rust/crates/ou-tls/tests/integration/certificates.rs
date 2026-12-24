@@ -6,7 +6,7 @@ use crate::{Extensions, TestResult, ALTNAMES, PRINCIPAL};
 use ou_tls::testing::{
     cases, Certificate, Digest, Key, Speaks, TestError, UsedBy, Valid, Wanted, HOST,
 };
-use ou_tls::{Check, Options};
+use ou_tls::{Check, Options, TlsError};
 use tokio::net::TcpStream;
 
 const TAKEN: &str = "TLS_AES_256_GCM_SHA384";
@@ -68,6 +68,10 @@ fn rows() -> Result<Vec<Row>, TestError> {
     let no_authority = Certificate::self_signed(Wanted {
         authority: Some(false),
         ..Wanted::authority("Not an authority")
+    })?;
+    let expired_root = Certificate::self_signed(Wanted {
+        valid: Valid::Expired,
+        ..Wanted::authority("Expired Root")
     })?;
     let between = root.sign(Wanted::authority("Lab Intermediate"))?;
     let chained = between.sign(good)?;
@@ -132,6 +136,15 @@ fn rows() -> Result<Vec<Row>, TestError> {
             TAKEN,
             FIRST_UNVERIFIED,
         ),
+        of_root(
+            "an authority itself",
+            Wanted {
+                authority: Some(true),
+                ..good
+            },
+            TAKEN,
+            FIRST_UNVERIFIED,
+        )?,
         row(
             "sent with the one between",
             chained.clone().sent_with(&between),
@@ -201,6 +214,13 @@ fn rows() -> Result<Vec<Row>, TestError> {
             EXPIRED,
             EXPIRED,
         )?,
+        row(
+            "under an expired authority",
+            expired_root.sign(good)?,
+            &expired_root,
+            EXPIRED,
+            FIRST_UNVERIFIED,
+        ),
         of_root(
             "for clients",
             Wanted {
@@ -292,6 +312,53 @@ async fn the_cases_for_the_tests_of_clients_are_as_they_say() -> TestResult {
     Ok(())
 }
 
+/// A log needs the code as well, and whose certificate it is where the words do not say.
+#[tokio::test]
+async fn a_problem_in_full_says_whose_certificate_it_is() -> TestResult {
+    let expired = "certificate has expired";
+    let purpose = "unsuitable certificate purpose";
+    for case in cases()? {
+        let Some(refused) = case.refused else {
+            continue;
+        };
+        let server = serving(Speaks::Tls13, &case.certificate).await?;
+        let stream = TcpStream::connect(server.address).await?;
+        let refusal = trusting(&case.ca)?.connect("localhost", stream).await;
+        let error = refusal.err().ok_or("it was taken")?;
+        let full = TlsError::of(&error)
+            .map(TlsError::in_full)
+            .unwrap_or_default();
+        let expected = match case.kind {
+            "expired" => format!("{expired} (CERT_HAS_EXPIRED)"),
+            "under an expired CA" => format!("{expired}, the CA's (CERT_HAS_EXPIRED)"),
+            "for clients" => format!("{purpose} (INVALID_PURPOSE)"),
+            "under a CA that is not marked as one" => {
+                format!("{purpose}, the CA's (INVALID_PURPOSE)")
+            }
+            "of another CA" => format!("{refused} (UNABLE_TO_VERIFY_LEAF_SIGNATURE)"),
+            _ => "Hostname/IP does not match certificate's altnames: Host: localhost. is not in \
+                  the cert's altnames: DNS:other.example.com (ERR_TLS_CERT_ALTNAME_INVALID)"
+                .to_string(),
+        };
+        assert_eq!(full, expected, "{}", case.kind);
+        // Everyone else is told what Node said.
+        assert!(!error.to_string().contains("the CA's"), "{error}");
+    }
+    // Node had no name for some.
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let weak = root.sign(Wanted {
+        key: Key::Rsa1024,
+        ..Wanted::default()
+    })?;
+    let server = serving(Speaks::Anything, &weak).await?;
+    let stream = TcpStream::connect(server.address).await?;
+    let refusal = trusting(&root)?.connect(HOST, stream).await;
+    let error = refusal.err().ok_or("it was taken")?;
+    let full = TlsError::of(&error).map(TlsError::in_full);
+    assert_eq!(full.as_deref(), Some("EE certificate key too weak"));
+    Ok(())
+}
+
 /// Where no certificate is checked, none is refused for its form (point 2 of #17370), and the
 /// connection says what a check would have found.
 #[tokio::test]
@@ -377,6 +444,22 @@ async fn a_certificate_in_the_list_is_trusted_for_itself() -> TestResult {
     let server = serving(Speaks::Tls13, &own).await?;
     assert_eq!(reach(&server, &trusting(&between)?, HOST).await?, TAKEN);
     assert_eq!(reach(&server, &trusting(&own)?, HOST).await?, TAKEN);
+
+    // The way out of an authority that has expired, or that is none, until it is made anew.
+    for wanted in [
+        Wanted {
+            valid: Valid::Expired,
+            ..Wanted::authority("Lab Root")
+        },
+        Wanted {
+            authority: Some(false),
+            ..Wanted::authority("Lab Root")
+        },
+    ] {
+        let own = Certificate::self_signed(wanted)?.sign(Wanted::default())?;
+        let server = serving(Speaks::Tls13, &own).await?;
+        assert_eq!(reach(&server, &trusting(&own)?, HOST).await?, TAKEN);
+    }
 
     let expired = between.sign(Wanted {
         valid: Valid::Expired,

@@ -11,7 +11,7 @@ use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
 use std::net::SocketAddr;
 use std::time::Duration;

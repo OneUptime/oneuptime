@@ -605,9 +605,7 @@ pub fn describe_postgres_tls_error_with_info(
     info: &PostgresTlsInfo,
 ) -> Option<String> {
     let refusal = tls_error(error).filter(|error| info.verify && error.is_of_certificate())?;
-    let code = refusal
-        .code()
-        .map_or_else(String::new, |code| format!(" ({code})"));
+    let refusal = refusal.in_full();
     let signer = if info.has_ca {
         "the CA in DATABASE_SSL_CA"
     } else {
@@ -618,7 +616,7 @@ pub fn describe_postgres_tls_error_with_info(
         host => host,
     };
     Some(format!(
-        "TLS verification of PostgreSQL's certificate failed: {refusal}{code}. \
+        "TLS verification of PostgreSQL's certificate failed: {refusal}. \
          OneUptime checks the certificate (DATABASE_SSL_REJECT_UNAUTHORIZED=true): {signer} must have signed it, for {host}. \
          Give the CA that signed it in DATABASE_SSL_CA (externalPostgres.ssl.ca, or its existingSecret, in the Helm chart), \
          connect by a host name or address the certificate holds, or renew a certificate that expired."

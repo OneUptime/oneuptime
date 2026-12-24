@@ -58,7 +58,7 @@ struct Findings {
 
 impl Findings {
     fn add(&mut self, context: &X509StoreContextRef) {
-        let problem = ChainProblem::from(context.error());
+        let problem = ChainProblem::at(context.error(), context.error_depth());
         self.alone |= problem.is_unknown_issuer() && context.error_depth() == 0;
         self.chain = Some(problem);
     }
@@ -152,7 +152,8 @@ impl Judge {
         let problem = found.judged.then(|| found.problem()).flatten();
         let result = ssl.verify_result();
         problem.or_else(|| {
-            (result != X509VerifyResult::OK).then(|| TlsError::Certificate(result.into()))
+            (result != X509VerifyResult::OK)
+                .then(|| TlsError::Certificate(ChainProblem::at(result, 0)))
         })
     }
 }

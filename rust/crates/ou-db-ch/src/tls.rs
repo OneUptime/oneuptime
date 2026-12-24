@@ -13,6 +13,9 @@ use ou_tls::{Connector, Identity, Options, Roots, TlsError};
 use reqwest::ClientBuilder;
 #[cfg(not(feature = "openssl"))]
 use reqwest::{Certificate, Identity};
+use std::error::Error;
+#[cfg(feature = "openssl")]
+use std::io;
 
 /// `builder`, set up for the TLS `config` asks for.
 #[cfg(feature = "openssl")]
@@ -36,6 +39,21 @@ pub(crate) fn with_tls(
     }
     let connector = Connector::new(&roots, options).map_err(unusable_client_certificate)?;
     Ok(builder.use_preconfigured_tls(native_tls::TlsConnector::from(connector)))
+}
+
+/// What `cause`, one of the causes of a request that failed, says: a refusal of TLS in full.
+#[cfg(feature = "openssl")]
+pub(crate) fn words(cause: &(dyn Error + 'static)) -> String {
+    let inner = cause.downcast_ref().and_then(io::Error::get_ref);
+    match inner.and_then(|inner| inner.downcast_ref::<native_tls::Error>()) {
+        Some(refusal) => format!("{refusal:?}"),
+        None => cause.to_string(),
+    }
+}
+
+#[cfg(not(feature = "openssl"))]
+pub(crate) fn words(cause: &(dyn Error + 'static)) -> String {
+    cause.to_string()
 }
 
 #[cfg(feature = "openssl")]

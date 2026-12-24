@@ -15,6 +15,7 @@ pub use wal_flush::*;
 use crate::settings::{ClickHouseInsertSettings, InsertCompression, QuerySettings};
 use crate::statement::{bare_identifier, Statement};
 use crate::telemetry_writer::TelemetryWriterClient;
+use crate::tls::words;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::{ClickHouseReadEndpoint, ConfigWarning, EnvSource};
@@ -80,7 +81,9 @@ impl From<reqwest::Error> for ClickHouseError {
         // With its causes: on its own it says that the request failed, and not
         // that the connection was refused, or the host name not found.
         let causes = std::iter::successors(std::error::Error::source(&err), |cause| cause.source());
-        let said = causes.fold(err.to_string(), |said, cause| format!("{said}: {cause}"));
+        let said = causes.fold(err.to_string(), |said, cause| {
+            format!("{said}: {}", words(cause))
+        });
         if err.is_timeout() {
             Self::Timeout(said)
         } else {

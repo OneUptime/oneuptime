@@ -16,8 +16,6 @@ use ou_http_kit::{
     trusting_process_roots, AllowlistEntry, CertificateCheck, PinnedRequest, RetryConfig,
     SsrfPolicy, TlsOptions, TrustRoots,
 };
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -242,7 +240,7 @@ async fn in_a_child(
 
 #[tokio::test]
 async fn every_default_client_trusts_the_certificates_node_extra_ca_certs_names() -> TestResult {
-    if let Some((port, ca)) = child_settings()? {
+    if let Some((port, _)) = child_settings()? {
         for (client, got) in every_default_client(port).await {
             assert_eq!(got, Ok("tls ok".to_string()), "{client}");
         }

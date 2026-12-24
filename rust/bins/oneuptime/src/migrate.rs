@@ -28,6 +28,7 @@
 //! goes on.
 
 use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
+use ou_app::datastore_wait::{Datastore, HintOptions};
 use ou_cache::{CacheMode, DistributedLock, ValkeyCacheBackend, ValkeyTimeouts};
 use ou_config::setup::SetupConfig;
 use ou_config::{
@@ -65,14 +66,14 @@ use ou_setup::run_record::{RunPhase, RunRecorder};
 use ou_setup::startup::{
     plan_startup_migrations, run_startup_migrations, StartupStep, STARTUP_MIGRATION_LOCK_WAIT,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::datastores::ask_postgres;
+use crate::datastores::{ask_clickhouse_and_valkey, ask_postgres, refusal, Asked};
 
 /// Where the upgrade guide is.
 pub(crate) const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrading";
@@ -231,6 +232,8 @@ async fn run_migrate_with(
             }
         })?;
     check_postgres(&config.postgres).await?;
+    // Said before anything is migrated: the release before this one goes on.
+    refuse(ask_clickhouse_and_valkey(env).await)?;
     let recorder = RunRecorder::begin_job(&version);
     let run = Run {
         pool: &pool,
@@ -259,24 +262,53 @@ async fn run_migrate_with(
     report.map(|report| report.to_string())
 }
 
-/// `oneuptime migrate --check-connection`: whether this release can use the PostgreSQL the
-/// settings lead to, asked by an update while the release before it still runs.
+/// `oneuptime migrate --check-connection`: whether this release can use the datastores the
+/// settings lead to, asked by an update while the release before it still runs. Every refusal is
+/// a line of its own. A ClickHouse or a Valkey that is away is none: the server waits for it.
 pub(crate) async fn check_connection(env: &EnvSource) -> Result<String, String> {
-    check_postgres(&DatastoreConfig::from_env(env).postgres).await?;
-    Ok(json!({ "postgres": "ok" }).to_string())
+    let settings = DatastoreConfig::from_env(env);
+    let (postgres, others) = tokio::join!(
+        check_postgres(&settings.postgres),
+        ask_clickhouse_and_valkey(env)
+    );
+    let mut answers = Map::from_iter([("postgres".to_string(), Value::from("ok"))]);
+    for asked in &others {
+        answers.insert(asked.key.to_string(), Value::from(asked.answer.as_str()));
+    }
+    match (postgres, refuse(others)) {
+        (Ok(()), Ok(())) => Ok(Value::Object(answers).to_string()),
+        (Err(postgres), Err(others)) => Err(format!("{postgres}\n{others}")),
+        (Err(refused), Ok(())) | (Ok(()), Err(refused)) => Err(refused),
+    }
+}
+
+/// Fails if this release refuses the TLS of one of the datastores `asked`: a line for each.
+fn refuse(asked: Vec<Asked>) -> Result<(), String> {
+    let refused: Vec<String> = asked
+        .into_iter()
+        .filter_map(|asked| asked.refused)
+        .collect();
+    if refused.is_empty() {
+        return Ok(());
+    }
+    Err(refused.join("\n"))
 }
 
 /// Whether the PostgreSQL in `settings` takes what this server asks of it.
 async fn check_postgres(settings: &PostgresSettings) -> Result<(), String> {
     let limit = Duration::from_millis(settings.connect_timeout_ms.max(1));
-    ask_postgres(postgres_options(settings), limit)
-        .await
-        .map_err(|failure| {
-            format!(
-                "could not use PostgreSQL at {}:{} (DATABASE_HOST, DATABASE_PORT): {}",
-                settings.host, settings.port, failure.error
-            )
-        })
+    let Err(failure) = ask_postgres(postgres_options(settings), limit).await else {
+        return Ok(());
+    };
+    let target = format!("{}:{}", settings.host, settings.port);
+    if failure.is_tls_refused() {
+        let options = HintOptions::default();
+        return Err(refusal(Datastore::Postgres, &target, &failure, options));
+    }
+    Err(format!(
+        "could not use PostgreSQL at {target} (DATABASE_HOST, DATABASE_PORT): {}",
+        failure.error
+    ))
 }
 
 /// The connection options of the PostgreSQL in `settings`, with the TLS the

@@ -388,7 +388,19 @@ pub fn cases() -> Result<Vec<Case>, TestError> {
         names: &["other.example.com"],
         ..good
     };
+    let for_clients = Wanted {
+        used_by: UsedBy::Clients,
+        ..good
+    };
     let ca = Certificate::self_signed(Wanted::authority("Internal CA"))?;
+    let expired_ca = Certificate::self_signed(Wanted {
+        valid: Valid::Expired,
+        ..Wanted::authority("Expired CA")
+    })?;
+    let no_ca = Certificate::self_signed(Wanted {
+        authority: Some(false),
+        ..Wanted::authority("No CA")
+    })?;
     let other = Certificate::self_signed(Wanted::authority("Other CA"))?;
     let own = Certificate::self_signed(of_localhost(Wanted::plain_self_signed()))?;
     let version_1 = ca.sign(of_localhost(Wanted::version_1()))?;
@@ -421,6 +433,24 @@ pub fn cases() -> Result<Vec<Case>, TestError> {
             ca.sign(expired)?,
             &ca,
             Some("certificate has expired"),
+        ),
+        case(
+            "under an expired CA",
+            expired_ca.sign(good)?,
+            &expired_ca,
+            Some("certificate has expired"),
+        ),
+        case(
+            "under a CA that is not marked as one",
+            no_ca.sign(good)?,
+            &no_ca,
+            Some("unsuitable certificate purpose"),
+        ),
+        case(
+            "for clients",
+            ca.sign(for_clients)?,
+            &ca,
+            Some("unsuitable certificate purpose"),
         ),
     ])
 }
