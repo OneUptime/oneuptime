@@ -150,6 +150,46 @@ impl PgOnCallStore {
         })
     }
 
+    /// Whether the record was acknowledged or beyond at `since` or at any time after it, by its
+    /// state timeline. A minute more is looked at: two servers' clocks differ.
+    pub(super) async fn was_triggered_record_taken_since_impl(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        let (Some(timeline), Some(project), Some(record)) = (
+            state_timeline_of(record_kind),
+            uuid_of(project_id),
+            uuid_of(record_id),
+        ) else {
+            return Ok(true);
+        };
+        let StateTimeline {
+            table,
+            record: record_column,
+            state,
+            states,
+        } = timeline;
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "{table}" moved
+                   JOIN "{states}" state ON state."_id" = moved."{state}"
+                   WHERE moved."{record_column}" = $1 AND moved."deletedAt" IS NULL
+                     AND (moved."endsAt" IS NULL OR moved."endsAt" >= $3)
+                     AND state."order" >= (SELECT MIN(first."order") FROM "{states}" first
+                         WHERE first."projectId" = $2 AND first."isAcknowledgedState"
+                         AND first."deletedAt" IS NULL))"#
+        )))
+        .bind(record)
+        .bind(project)
+        .bind(since - chrono::Duration::minutes(1))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
     /// See [`OnCallStore::read_acknowledger`].
     pub(super) async fn read_acknowledger_impl(
         &self,

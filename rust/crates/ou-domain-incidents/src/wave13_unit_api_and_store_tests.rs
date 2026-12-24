@@ -268,12 +268,6 @@ impl OnCallStore for DefaultProfilesStore {
     ) -> Result<Option<ExecutionLogRecord>, DomainError> {
         self.inner.get_execution_log(execution_log_id).await
     }
-    async fn list_execution_logs(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExecutionLogRecord>, DomainError> {
-        self.inner.list_execution_logs(project_id).await
-    }
     async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
         self.inner.upsert_execution_log(log).await
     }
@@ -348,11 +342,29 @@ impl OnCallStore for DefaultProfilesStore {
     ) -> Result<Option<UserOnCallLogRecord>, DomainError> {
         self.inner.get_user_on_call_log(id).await
     }
-    async fn list_user_on_call_logs(
+    async fn list_pages_of_run(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        self.inner.list_pages_of_run(execution_log_id).await
+    }
+    async fn list_pages_of_person(
+        &self,
+        run: &ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        self.inner.list_pages_of_person(run, user_id).await
+    }
+    async fn list_pages_of_person_about(
         &self,
         project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        user_id: &str,
     ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
-        self.inner.list_user_on_call_logs(project_id).await
+        self.inner
+            .list_pages_of_person_about(project_id, record_kind, record_id, user_id)
+            .await
     }
     async fn upsert_user_on_call_log(&self, log: UserOnCallLogRecord) -> Result<(), DomainError> {
         if self.fail_upsert_user_log.load(Ordering::SeqCst) {
@@ -368,13 +380,11 @@ impl OnCallStore for DefaultProfilesStore {
     ) -> Result<Option<UserOnCallLogTimelineRecord>, DomainError> {
         self.inner.get_user_on_call_log_timeline(id).await
     }
-    async fn list_user_on_call_log_timelines(
+    async fn list_notifications_of_run(
         &self,
         execution_log_id: &str,
     ) -> Result<Vec<UserOnCallLogTimelineRecord>, DomainError> {
-        self.inner
-            .list_user_on_call_log_timelines(execution_log_id)
-            .await
+        self.inner.list_notifications_of_run(execution_log_id).await
     }
     async fn upsert_user_on_call_log_timeline(
         &self,
