@@ -25,6 +25,8 @@ pub(super) use crate::escalation::{
     TriggeredRecordKind, UserNotificationExecutionStatus, UserOnCallLogRecord,
     UserOnCallLogTimelineRecord,
 };
+use crate::hooks::PagedByPolicy;
+use crate::on_their_way;
 pub(super) use crate::paging_feed::{PagingFeed, RunFeedNews};
 pub(super) use crate::readiness::{
     refused_by_recipient, ReadinessFacts, SentPage, Standing, JUDGED_CHANNELS, PAGES_JUDGED,
@@ -1141,6 +1143,15 @@ impl OnCallStore for PgOnCallStore {
     ) -> Result<u64, DomainError> {
         self.mark_schedules_for_holiday_calendar_refresh_impl(calendar_id)
             .await
+    }
+
+    fn give_role_of_policy(&self, run: &ExecutionLogRecord, people: &[String]) {
+        let paged = PagedByPolicy::of(run, people);
+        let Some((feed, paged)) = self.paging_feed.as_ref().zip(paged) else {
+            return;
+        };
+        let service = feed.deps().service.clone();
+        on_their_way::after_pages(async move { paged.give_role(&service).await });
     }
 
     async fn acknowledge_triggered_record(
