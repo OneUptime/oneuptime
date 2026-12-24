@@ -4,10 +4,13 @@
 //! Each change a cloud's activity log or health feed gives ([`CloudChange`]) becomes one
 //! `ChangeEventV1` row, written once:
 //!
-//! - A change is claimed in the shared cache by its project, cloud, account and event id for
-//!   three days before it is written, so two reads that overlap (each starts twenty minutes
-//!   before the last one stopped) never write it twice. A claim the cache cannot answer writes
-//!   the change: a repeat is better than a change left out.
+//! - A change is claimed in the shared cache by its project, cloud, account and event id before
+//!   it is written, so two reads that overlap (each starts twenty minutes before the last one
+//!   stopped) never write it twice. It counts as recorded once it is written: its claim says so
+//!   for three days from then on. Until then the claim holds for ten minutes, and a read that
+//!   meets it hands the change back ([`RecordOutcome::being_written`]), as the one that has it may
+//!   have stopped. A claim the cache cannot answer writes the change: a repeat is better than a
+//!   change left out.
 //! - It is filed under the Cloud Resource it names, found by every name the cloud gives it
 //!   ([`ResourceIndex`]), and under the account's `CloudAccount` row.
 //! - What cannot be written is handed back ([`RecordOutcome::unwritten`]) and its claims let go,
@@ -42,8 +45,15 @@ const WRITE_BATCH_SIZE: usize = 200;
 const INDEX_MAX_ARCHIVED_RESOURCES: i64 = 10_000;
 /// The claims' namespace in the shared cache (`CLOUD_CHANGE_CLAIM_NAMESPACE`).
 pub const CLOUD_CHANGE_CLAIM_NAMESPACE: &str = "cloud-change-recorded";
-/// How long a claim is kept (`CLOUD_CHANGE_CLAIM_SECONDS`): longer than any read looks back.
+/// How long the claim of a change that is written is kept (`CLOUD_CHANGE_CLAIM_SECONDS`): longer
+/// than any read looks back.
 pub const CLOUD_CHANGE_CLAIM: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// How long a read has for writing a change before another may write it.
+const TIME_TO_WRITE: Duration = Duration::from_secs(10 * 60);
+/// What a claim says while its change is being written.
+const BEING_WRITTEN: &str = "writing";
+/// What it says once the change is written.
+const WRITTEN: &str = "1";
 /// The most resource ids a change keeps (`CLOUD_CHANGE_RESOURCE_IDS_KEPT`).
 pub const CLOUD_CHANGE_RESOURCE_IDS_KEPT: usize = 20;
 const CLOUD_CHANGE_RESOURCE_ID_MAX_LENGTH: usize = 300;
@@ -535,6 +545,9 @@ pub struct RecordOutcome {
     pub already_recorded: usize,
     /// The event ids of what could not be written: read again.
     pub unwritten: Vec<String>,
+    /// The event ids of what another read was writing: read again too, as that one may have
+    /// stopped before it was done.
+    pub being_written: Vec<String>,
 }
 
 /// Where the changes go: the shared cache that claims them and recalls OneUptime's own AWS
@@ -557,21 +570,39 @@ impl std::fmt::Debug for ChangeSink<'_> {
     }
 }
 
-/// `claim`: true when this read claimed it, false when another already had, `None` when it
-/// has no event id or the cache cannot answer.
-async fn claim(sink: &ChangeSink<'_>, project_id: Uuid, change: &CloudChange) -> Option<bool> {
-    if change.event_id.is_empty() {
-        return None;
+/// What the shared cache says of a change.
+enum Claim {
+    /// This read has it to write.
+    Held,
+    /// It is written.
+    Written,
+    /// Another read has it to write.
+    BeingWritten,
+    /// It has no event id, or the cache cannot answer: this read writes it.
+    Unknown,
+}
+
+/// `claim`: claims the change of `key` for this read, unless it is written or another read has it.
+async fn claim(sink: &ChangeSink<'_>, key: &str, change: &CloudChange) -> Claim {
+    let Some(claims) = sink.claims.filter(|_| !change.event_id.is_empty()) else {
+        return Claim::Unknown;
+    };
+    let claimed = claims
+        .set_if_absent(key, BEING_WRITTEN.to_string(), TIME_TO_WRITE)
+        .await;
+    match claimed {
+        Ok(true) => return Claim::Held,
+        Ok(false) => {}
+        Err(_) => return Claim::Unknown,
     }
-    let claims = sink.claims?;
-    claims
-        .set_if_absent(
-            &claim_key(project_id, change),
-            "1".to_string(),
-            CLOUD_CHANGE_CLAIM,
-        )
-        .await
-        .ok()
+    let Some(cache) = sink.cache else {
+        return Claim::Written;
+    };
+    match cache.get(key).await {
+        Ok(Some(says)) if says == WRITTEN => Claim::Written,
+        // One that cannot be read may be of a change that is still being written.
+        _ => Claim::BeingWritten,
+    }
 }
 
 /// A change to write, and whether this read holds its claim.
@@ -587,9 +618,23 @@ async fn release(sink: &ChangeSink<'_>, project_id: Uuid, pending: &[Pending<'_>
         return;
     };
     for entry in pending.iter().filter(|entry| entry.claimed) {
-        // Its value is always "1": letting go of it is deleting it, as Node's `deleteKey` did.
         let _ = claims
-            .delete_if_value(&claim_key(project_id, entry.change), "1")
+            .delete_if_value(&claim_key(project_id, entry.change), BEING_WRITTEN)
+            .await;
+    }
+}
+
+/// Has the claims this read holds of the changes in `batch`, which is written, say so.
+async fn say_written(sink: &ChangeSink<'_>, project_id: Uuid, batch: &[(Pending<'_>, Value)]) {
+    let Some(claims) = sink.claims else {
+        return;
+    };
+    for (entry, _) in batch.iter().filter(|(entry, _)| entry.claimed) {
+        let key = claim_key(project_id, entry.change);
+        // A claim the cache does not change lapses: the change is then written again by a read
+        // that meets it.
+        let _ = claims
+            .set_if_changed(&key, WRITTEN.to_string(), CLOUD_CHANGE_CLAIM)
             .await;
     }
 }
@@ -753,18 +798,30 @@ pub async fn record(
         return outcome;
     }
     let mut pending: Vec<Pending<'_>> = Vec::new();
+    // The claims this read holds: a change may be in it twice.
+    let mut held: HashSet<String> = HashSet::new();
     for change in changes {
-        match claim(sink, project_id, change).await {
-            Some(false) => outcome.already_recorded += 1,
-            Some(true) => pending.push(Pending {
-                change,
-                claimed: true,
-            }),
-            None => pending.push(Pending {
-                change,
-                claimed: false,
-            }),
+        let key = claim_key(project_id, change);
+        if held.contains(&key) {
+            outcome.already_recorded += 1;
+            continue;
         }
+        let claimed = match claim(sink, &key, change).await {
+            Claim::Held => {
+                held.insert(key);
+                true
+            }
+            Claim::Unknown => false,
+            Claim::Written => {
+                outcome.already_recorded += 1;
+                continue;
+            }
+            Claim::BeingWritten => {
+                outcome.being_written.push(change.event_id.clone());
+                continue;
+            }
+        };
+        pending.push(Pending { change, claimed });
     }
     let give_back = |outcome: &mut RecordOutcome, rest: &[Pending<'_>]| {
         outcome
@@ -803,6 +860,7 @@ pub async fn record(
             break;
         }
         outcome.recorded += batch.len();
+        say_written(sink, project_id, batch).await;
     }
     outcome
 }
@@ -1224,21 +1282,15 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn record_changes_unconfigured_and_unreachable_clickhouse_releases_and_returns_unwritten(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let pid = Uuid::new_v4();
-        let now = Utc::now();
-        let change = CloudChange {
+    /// A change that somebody made at `time`, called `event_id`.
+    fn change_at(time: DateTime<Utc>, event_id: &str) -> CloudChange {
+        CloudChange {
             kind: ChangeKind::Change,
             provider: "aws".into(),
             account_id: "111111111111".into(),
             region: "us-east-1".into(),
-            time: now,
-            event_id: "evt-fail-ch-1".into(),
+            time,
+            event_id: event_id.into(),
             operation: "ec2:AuthorizeSecurityGroupIngress".into(),
             actor: "alice".into(),
             actor_identity: None,
@@ -1250,7 +1302,74 @@ mod tests {
             failed: false,
             title: Some("Updated security group".into()),
             description: None,
+        }
+    }
+
+    /// A read that stopped before it wrote a change leaves it to one that comes later, and a read
+    /// that meets another at it hands the change back (#18860).
+    #[tokio::test]
+    async fn a_change_counts_as_recorded_once_it_is_written() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
         };
+        let Some((_ch, clickhouse)) =
+            ou_db_ch::testing::fresh_clickhouse_tables(&["ChangeEventV1"]).await?
+        else {
+            return Ok(());
+        };
+        let (project, now) = (Uuid::new_v4(), Utc::now());
+        let change = change_at(now, "evt-1");
+        let key = claim_key(project, &change);
+        let changes = [change.clone(), change];
+        let cache = ou_cache::LocalCacheBackend::new(32);
+        let sink = ChangeSink {
+            pool: &pool,
+            claims: Some(&cache),
+            cache: Some(&cache),
+            clickhouse: Some(&clickhouse),
+        };
+        let is_claimed = async {
+            while !matches!(cache.get(&key).await, Ok(Some(_))) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            outcome = record(&sink, project, "aws", &changes[..1], now) => {
+                return Err(format!("it was not stopped: {outcome:?}").into());
+            }
+            () = is_claimed => {}
+        }
+
+        let meanwhile = record(&sink, project, "aws", &changes[..1], now).await;
+        assert_eq!(meanwhile.being_written, ["evt-1"]);
+        assert_eq!((meanwhile.recorded, meanwhile.already_recorded), (0, 0));
+
+        // The claim lapses ten minutes after it was made.
+        cache.delete(&key).await?;
+        for (recorded, already_recorded) in [(1, 1), (0, 2)] {
+            let outcome = record(&sink, project, "aws", &changes, now).await;
+            assert_eq!(outcome.recorded, recorded, "{outcome:?}");
+            assert_eq!(outcome.already_recorded, already_recorded, "{outcome:?}");
+            assert!(outcome.unwritten.is_empty(), "{outcome:?}");
+            assert!(outcome.being_written.is_empty(), "{outcome:?}");
+        }
+        let written: Vec<Value> = clickhouse
+            .query_json_rows("SELECT title FROM ChangeEventV1")
+            .await?;
+        assert_eq!(written.len(), 1, "{written:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn record_changes_unconfigured_and_unreachable_clickhouse_releases_and_returns_unwritten(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let now = Utc::now();
+        let change = change_at(now, "evt-fail-ch-1");
         let cache = ou_cache::LocalCacheBackend::new(32);
 
         // 1. Empty slice -> default outcome

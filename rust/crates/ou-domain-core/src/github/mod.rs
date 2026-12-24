@@ -1,9 +1,10 @@
 //! GitHub App OAuth flow, `LiveGitHubClient`, GitHub webhooks, and code-host webhooks,
-//! split into `oauth_state`, `oauth_routes`, `github_webhooks`, `code_host_webhooks`,
-//! and `live_client`.
+//! split into `oauth_state`, `oauth_routes`, `github_webhooks`, `installation_repositories`,
+//! `code_host_webhooks`, and `live_client`.
 
 mod code_host_webhooks;
 mod github_webhooks;
+pub(crate) mod installation_repositories;
 mod live_client;
 mod oauth_routes;
 mod oauth_state;
