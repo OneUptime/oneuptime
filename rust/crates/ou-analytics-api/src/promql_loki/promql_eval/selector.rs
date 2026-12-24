@@ -6,9 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ou_db_ch::{is_mutable_metric_name, QuerySettings, Statement};
-use serde_json::Value;
+use futures::future::try_join_all;
+use ou_db_ch::{
+    is_mutable_metric_name, ClickHouseError, QuerySettings, Statement, TimeoutOverflowMode,
+};
 
+use super::limits::SampleCount;
 use super::PromEvalError;
 use crate::promql_loki::label_matchers::SelectorTest;
 use crate::promql_loki::metric_catalog::{
@@ -19,16 +22,15 @@ use crate::promql_loki::metric_names::{
     LabelMap, MetricRequest, StoredMetric,
 };
 use crate::promql_loki::metric_rows::SeriesGatherer;
-use crate::promql_loki::metric_sql::{MetricSource, ReadWindow, Reading};
-use crate::promql_loki::VectorSelector;
+use crate::promql_loki::metric_sql::{
+    MetricSource, ReadWindow, Reading, MAX_READING_SECONDS, READING_TOOK_TOO_LONG,
+};
+use crate::promql_loki::{VectorSelector, PROMQL_MAX_FETCH_ROWS};
 
-pub(in crate::promql_loki) type AggGroupMap = BTreeMap<String, (LabelMap, BTreeMap<i64, Vec<f64>>)>;
-pub(in crate::promql_loki) type HistogramGroupMap =
-    BTreeMap<String, (LabelMap, BTreeMap<i64, Vec<(f64, f64)>>)>;
 pub(in crate::promql_loki) type LogStreamMap = BTreeMap<String, (LabelMap, Vec<[String; 2]>)>;
 
 /// A single evaluated time-series sample point.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct SamplePoint {
     /// Timestamp in Unix epoch milliseconds.
     pub ts_ms: i64,
@@ -45,14 +47,14 @@ pub struct EvalSeries {
     pub samples: Vec<SamplePoint>,
 }
 
-/// Internal raw fetched series carrying OTel `aggregationTemporality == "Delta"` metadata
-/// and OTLP `FLAG_NO_RECORDED_VALUE` staleness marker timestamps (`#11647`).
+/// A series as it was read, oldest sample first.
 #[derive(Debug, Clone)]
 pub(in crate::promql_loki) struct RawSeries {
     pub(in crate::promql_loki) labels: LabelMap,
     pub(in crate::promql_loki) samples: Vec<SamplePoint>,
+    /// When it ended, as its sender said (OTLP's `FLAG_NO_RECORDED_VALUE`, #11647): it has no
+    /// value from then to its next sample.
     pub(in crate::promql_loki) stale_timestamps_ms: Vec<i64>,
-    pub(in crate::promql_loki) is_delta: bool,
 }
 
 pub(in crate::promql_loki) fn labels_signature(labels: &BTreeMap<String, String>) -> String {
@@ -103,18 +105,6 @@ fn new_requests(requests: &[MetricRequest], more: Vec<MetricRequest>) -> Vec<Met
 }
 
 impl MetricSource<'_> {
-    /// The rows a statement answers.
-    pub(in crate::promql_loki) async fn rows_of(
-        &self,
-        statement: &Statement,
-        settings: &QuerySettings,
-    ) -> Result<Vec<Value>, PromEvalError> {
-        let client = self.store.client;
-        Ok(client
-            .query_statement_json_values(statement, settings)
-            .await?)
-    }
-
     /// Reads the series `selector` picks in `window`: refused if one of its patterns is none, or
     /// if they have more points than one query may read.
     pub(in crate::promql_loki) async fn select(
@@ -172,40 +162,89 @@ impl MetricSource<'_> {
             .into_iter()
             .cloned()
             .partition(|name| is_mutable_metric_name(name));
-        let settings = QuerySettings::interactive();
-        let rows = |names: Vec<String>, statement: Statement| {
-            let settings = &settings;
-            async move {
-                if names.is_empty() {
-                    return Ok(Vec::new());
-                }
-                self.rows_of(&statement, settings).await
-            }
-        };
-        let points = self.points_statement(&kept, test, window, reading);
-        let latest = self.latest_points_statement(&rewritten, test, window, reading);
-        let (points, latest) = tokio::try_join!(rows(kept, points), rows(rewritten, latest))?;
-
-        let max_rows = reading.max_rows();
-        let is_complete = points.len().max(latest.len()) <= max_rows;
-        if reading == Reading::Points && points.len() + latest.len() > max_rows {
-            return Err(PromEvalError::Execution(
-                "The query reads more than 1,000,000 metric points. Add label matchers, shorten \
-                 the time range, or use a larger step."
-                    .to_string(),
-            ));
+        let mut statements = Vec::with_capacity(2);
+        if !kept.is_empty() {
+            statements.push(self.points_statement(&kept, test, window, reading));
         }
-        let mut gatherer = SeriesGatherer::new(test, requests);
-        let mut recorded: Option<&Value> = None;
-        for row in points.iter().chain(&latest) {
-            let is_of_a_series = gatherer.add(row, window.end_ms);
-            // The points of a series follow one another, and all have its attributes.
-            let attributes = row.get("attributes").filter(|_| is_of_a_series);
-            if let (Some(origins), Some(attributes)) = (self.origins, attributes) {
-                if recorded != Some(attributes) {
-                    origins.record(attributes);
-                    recorded = Some(attributes);
+        if !rewritten.is_empty() {
+            statements.push(self.latest_points_statement(&rewritten, test, window, reading));
+        }
+        if let Reading::Points(samples) = reading {
+            let gatherer = SeriesGatherer::new(test, requests, window, self.origins);
+            return self.read_points(&statements, gatherer, samples).await;
+        }
+        // The rows of a list say no times.
+        let any_time = ReadWindow {
+            start_ms: i64::MIN,
+            ..window
+        };
+        let gatherer = SeriesGatherer::new(test, requests, any_time, None);
+        self.read_labels(&statements, gatherer, reading.max_rows())
+            .await
+    }
+
+    /// The series of the points that `statements` read, refused if there are more points than one
+    /// selector may read. They are worked into their series as they come: their rows would take
+    /// many times the room.
+    async fn read_points(
+        &self,
+        statements: &[Statement],
+        mut gatherer: SeriesGatherer<'_>,
+        samples: &SampleCount,
+    ) -> Result<Selected, PromEvalError> {
+        let settings = QuerySettings {
+            max_execution_time_secs: Some(MAX_READING_SECONDS),
+            timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+            bound_scan_memory: true,
+            optimize_move_to_prewhere: Some(true),
+            ..QuerySettings::default()
+        };
+        let failed = |error| match error {
+            ClickHouseError::Timeout(_) => {
+                PromEvalError::Timeout(READING_TOOK_TOO_LONG.to_string())
+            }
+            error => error.into(),
+        };
+        let client = self.store.client;
+        let mut points = 0;
+        for statement in statements {
+            let rows = client.stream_statement_json_rows(statement, &settings);
+            let mut rows = rows.await.map_err(failed)?;
+            while let Some(row) = rows.next_row().await.map_err(failed)? {
+                points += gatherer.add(&row, samples)?;
+                if points > PROMQL_MAX_FETCH_ROWS {
+                    return Err(PromEvalError::Execution(
+                        "The query reads more than 1,000,000 metric points. Add label matchers, \
+                         shorten the time range, or use a larger step."
+                            .to_string(),
+                    ));
                 }
+            }
+        }
+        Ok(Selected {
+            series: gatherer.finish(),
+            is_complete: true,
+        })
+    }
+
+    /// The series whose label sets `statements` read, as far as `max_rows` of each tell.
+    async fn read_labels(
+        &self,
+        statements: &[Statement],
+        mut gatherer: SeriesGatherer<'_>,
+        max_rows: usize,
+    ) -> Result<Selected, PromEvalError> {
+        let settings = QuerySettings::interactive();
+        let client = self.store.client;
+        let reads = statements
+            .iter()
+            .map(|statement| client.query_statement_json_values(statement, &settings));
+        let mut is_complete = true;
+        for rows in try_join_all(reads).await? {
+            is_complete &= rows.len() <= max_rows;
+            for row in &rows {
+                // A list holds no samples.
+                gatherer.add(row, &SampleCount::default())?;
             }
         }
         Ok(Selected {

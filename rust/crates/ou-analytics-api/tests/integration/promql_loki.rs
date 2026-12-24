@@ -111,18 +111,24 @@ fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std
         make_bucket("1.0", 90.0),
         make_bucket("+Inf", 100.0),
     ];
-    let p95 = compute_histogram_quantile(0.95, buckets.clone());
+    let at = |phi: f64| {
+        [SamplePoint {
+            ts_ms: 1_700_000_000_000,
+            value: phi,
+        }]
+    };
+    let p95 = compute_histogram_quantile(&at(0.95), buckets.clone());
     assert_eq!(p95.len(), 1);
     assert!((p95[0].samples[0].value - 1.0).abs() < 1e-6);
 
-    let p50 = compute_histogram_quantile(0.50, buckets.clone());
+    let p50 = compute_histogram_quantile(&at(0.50), buckets.clone());
     assert!((p50[0].samples[0].value - 0.5).abs() < 1e-6);
 
-    let p_neg = compute_histogram_quantile(-0.1, buckets.clone());
+    let p_neg = compute_histogram_quantile(&at(-0.1), buckets.clone());
     assert!(
         p_neg[0].samples[0].value.is_infinite() && p_neg[0].samples[0].value.is_sign_negative()
     );
-    let p_over = compute_histogram_quantile(1.5, buckets);
+    let p_over = compute_histogram_quantile(&at(1.5), buckets);
     assert!(
         p_over[0].samples[0].value.is_infinite() && p_over[0].samples[0].value.is_sign_positive()
     );
@@ -415,7 +421,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         "query=TIMEOUT_METRIC",
     )
     .await?;
-    assert_eq!(st_prom_to, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(st_prom_to, StatusCode::SERVICE_UNAVAILABLE);
     let (st_bad_range, _) = send_json(
         &router,
         Method::POST,
@@ -832,7 +838,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         Some(json!({"query": "up", "start": "1777629600", "end": "1777629660", "step": "60s"})),
     )
     .await?;
-    assert_eq!(st_pr_to, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(st_pr_to, StatusCode::SERVICE_UNAVAILABLE);
 
     mock.set_responder(|_| (500, "boom".to_string()));
     let (st_lm_500, _) = send_json(
@@ -1336,17 +1342,21 @@ fn histogram_quantiles_at_their_edges() {
             value: count,
         }],
     };
+    let quantile = |phi: f64, buckets: Vec<EvalSeries>| {
+        let phi = SamplePoint {
+            ts_ms: 1,
+            value: phi,
+        };
+        compute_histogram_quantile(&[phi], buckets)
+    };
     // A bound that is no number is no bucket, and one bucket no histogram.
-    assert!(compute_histogram_quantile(0.5, vec![bucket("abc", 1.0), bucket("1", 1.0)]).is_empty());
+    assert!(quantile(0.5, vec![bucket("abc", 1.0), bucket("1", 1.0)]).is_empty());
     // No buckets filled: no quantile.
-    assert!(
-        compute_histogram_quantile(0.5, vec![bucket("1", 0.0), bucket("+Inf", 0.0)]).is_empty()
-    );
+    assert!(quantile(0.5, vec![bucket("1", 0.0), bucket("+Inf", 0.0)]).is_empty());
     let first = |phi: f64, buckets: Vec<EvalSeries>| {
-        compute_histogram_quantile(phi, buckets)
-            .first()
-            .and_then(|s| s.samples.first())
-            .map(|p| p.value)
+        let quantiles = quantile(phi, buckets);
+        let samples = quantiles.first().and_then(|s| s.samples.first());
+        samples.map(|p| p.value)
     };
     assert!(first(f64::NAN, vec![bucket("1", 1.0), bucket("+Inf", 2.0)]).is_some_and(f64::is_nan));
     // The lowest quantile of an empty first bucket is its lower bound.
@@ -1865,14 +1875,16 @@ async fn promql_and_logql_issue_14437_parity_features() -> Result<(), Box<dyn st
         "expected p50 in [0.1, 0.5], got {hq_val}"
     );
 
-    // Delta counter increase() sums both 30.0 deltas = 60.0!
+    // What was counted since the point before is added up: 30, then 60. That increase of 30 in
+    // half a minute is carried on towards the start of the window, by half the time between two
+    // points, as Prometheus does.
     let (st_delta, body_delta) = get_json(
         &router,
         &format!("/prometheus/api/v1/query?query=increase(delta_requests%5B5m%5D)&time={ts_sec}"),
     )
     .await?;
     assert_eq!(st_delta, StatusCode::OK, "{body_delta}");
-    assert_eq!(body_delta["data"]["result"][0]["value"][1], "60");
+    assert_eq!(body_delta["data"]["result"][0]["value"][1], "45");
 
     // Left-hand scalar arithmetic (`100 * up`), `bool` comparison (`up == bool 2`), `topk(1, up)`
     let (st_lhs, body_lhs) = get_json(
