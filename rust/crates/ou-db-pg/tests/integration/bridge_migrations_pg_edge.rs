@@ -760,6 +760,12 @@ impl PrivateUserInvitations for DummyInvitations {
     }
 
     async fn send(&self, _invitation: PrivateUserInvitation) {}
+
+    async fn tell_previous_address(
+        &self,
+        _change: ou_db_pg::private_user_invitations::PrivateUserAddressChange,
+    ) {
+    }
 }
 
 #[tokio::test]
