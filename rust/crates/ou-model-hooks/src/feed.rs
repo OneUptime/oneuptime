@@ -449,6 +449,14 @@ pub(crate) fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     row.get(column).and_then(Value::as_str)
 }
 
+/// The color a state or a severity has, as a hex color.
+pub(crate) fn color_of(row: &PgRow) -> Option<&str> {
+    let color = row.get("color")?;
+    color
+        .as_str()
+        .or_else(|| color.get("value").and_then(Value::as_str))
+}
+
 /// `TeamService.findOneById(...).name`, read as OneUptime: the team's name, `None` for no such
 /// team or a team with no name. A read that fails fails the caller, as Node's does.
 pub async fn team_name(service: &PgService, team_id: &str) -> Result<Option<String>, DbError> {
