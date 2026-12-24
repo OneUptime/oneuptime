@@ -68,10 +68,8 @@ use crate::probe_secrets::{
 use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::MonitorIdentity;
 use crate::records::{
-    criteria_of_steps, email_message_fingerprint, extract_email_thread_fingerprints,
-    is_auto_reply_email, AutoResolveTemplates, DependencySuppression, MonitorRecordResources,
+    criteria_of_steps, AutoResolveTemplates, DependencySuppression, MonitorRecordResources,
     MonitorRecords, Opening, RecordEvidence, RecordKind, RecordsError, Resolution, Resolving,
-    MAX_OPENED_FROM_EMAILS_PER_HOUR,
 };
 use crate::retry_hints::has_recovery_condition;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
@@ -791,6 +789,8 @@ pub struct PgMonitorEvaluator {
     /// Per-project generation-keyed cache of resources inside ongoing scheduled maintenance
     /// windows (`MonitorMaintenanceSuppression`, `#11746`).
     maintenance_suppression: MaintenanceSuppressionCache,
+    /// Remembers which incidents and alerts the replies to emails were added to.
+    email_replies: Option<Arc<dyn CacheBackend>>,
 }
 
 /// What reads the monitors' secrets for [`PgMonitorEvaluator`]: the keys they are encrypted
@@ -852,6 +852,7 @@ impl PgMonitorEvaluator {
             last_log_fence: None,
             valkey_client: None,
             maintenance_suppression: MaintenanceSuppressionCache::new(),
+            email_replies: None,
         }
     }
 
@@ -910,12 +911,13 @@ impl PgMonitorEvaluator {
 
     /// Attaches a shared [`CacheBackend`] for compact probe verdicts
     /// ([`CacheProbeVerdictStore`]), heartbeat fencing ([`MonitorHeartbeatState`]),
-    /// and stale probe result ordering ([`ProbeResultOrderTracker`]).
+    /// stale probe result ordering ([`ProbeResultOrderTracker`]), and the replies to emails.
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.verdict_store = Some(Arc::new(CacheProbeVerdictStore::new(Arc::clone(&cache))));
         self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(Arc::clone(&cache)));
         self.maintenance_suppression = MaintenanceSuppressionCache::with_cache(Arc::clone(&cache));
-        self.probe_result_order = ProbeResultOrderTracker::with_cache(cache);
+        self.probe_result_order = ProbeResultOrderTracker::with_cache(Arc::clone(&cache));
+        self.email_replies = Some(cache);
         self
     }
 
@@ -1446,6 +1448,7 @@ impl PgMonitorEvaluator {
     }
 }
 
+mod every_email;
 mod held;
 mod helpers;
 mod opening;

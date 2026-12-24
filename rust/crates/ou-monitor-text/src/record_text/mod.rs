@@ -16,6 +16,7 @@ pub use storage_map::*;
 use crate::json::{js_number_text, parse_int};
 use ou_markdown::escape::{break_diagram_words, neutralize_chat_control_sequences, WORD_JOINER};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::ser::{Serialize, Serializer};
 use serde_json::Value;
 use std::fmt;
 
@@ -154,6 +155,21 @@ impl<'de> Deserialize<'de> for Json {
     }
 }
 
+impl Serialize for Json {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Json::Null => serializer.serialize_unit(),
+            Json::Bool(flag) => serializer.serialize_bool(*flag),
+            Json::Number(number) => serializer.serialize_f64(*number),
+            Json::String(text) => serializer.serialize_str(text),
+            Json::Array(items) => serializer.collect_seq(items),
+            Json::Object(entries) => {
+                serializer.collect_map(entries.iter().map(|(key, value)| (key, value)))
+            }
+        }
+    }
+}
+
 impl Json {
     /// `JSON.parse(text)`, keeping an object's keys in JavaScript's order;
     /// `None` where `JSON.parse` throws.
@@ -255,7 +271,7 @@ pub(super) fn pretty(value: &Json, depth: usize) -> String {
 
 /// `writeValueAsText`: an object or an array as indented JSON, anything else
 /// as `String(value)`.
-pub(super) fn write_text(value: &Json) -> String {
+pub fn write_text(value: &Json) -> String {
     match value {
         Json::Null => "null".to_string(),
         Json::Bool(flag) => flag.to_string(),

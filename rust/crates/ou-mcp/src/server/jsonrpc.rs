@@ -6,7 +6,6 @@ use crate::catalog::{
     McpToolFailure, ToolCallRefusal, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME,
     NOT_OFFERED_YET_SUGGESTION,
 };
-use crate::qs::{self};
 use crate::sdk_schema;
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
@@ -14,7 +13,9 @@ use axum::http::{header, Extensions, HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use ou_config::js_json::JsValue;
 use ou_runtime::app_metrics::automation;
+use ou_security::qs;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Instant;
@@ -34,15 +35,12 @@ use super::*;
 /// (`toolsets[0]`, `toolsets[name]`) are not read, as no client writes them.
 pub(super) fn toolsets_query_values(query: Option<&str>) -> Vec<String> {
     // `parseToolsetsQuery(req.query.toolsets)`: a string, or the strings in an array.
-    match qs::parse_query(query.unwrap_or_default())
-        .get_mut("toolsets")
-        .map(Value::take)
-    {
-        Some(Value::String(toolsets)) => vec![toolsets],
-        Some(Value::Array(entries)) => entries
+    match qs::parse_query(query.unwrap_or_default()).take("toolsets") {
+        Some(JsValue::String(toolsets)) => vec![toolsets],
+        Some(JsValue::Array(entries)) => entries
             .into_iter()
             .filter_map(|entry| match entry {
-                Value::String(toolsets) => Some(toolsets),
+                JsValue::String(toolsets) => Some(toolsets),
                 _ => None,
             })
             .collect(),

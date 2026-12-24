@@ -34,6 +34,8 @@ pub mod criteria_bands;
 pub mod criteria_filter_values;
 pub use criteria::types as criteria_types;
 pub mod edge;
+pub mod email_addresses;
+mod email_threads;
 pub mod evaluation_summary;
 pub mod evaluator;
 pub mod evidence_redaction;

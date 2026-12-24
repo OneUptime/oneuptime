@@ -2,6 +2,7 @@
 //! Stack-Trace Symbolicator matching `@jridgewell/trace-mapping`.
 
 use super::{MAX_FRAMES_TO_RESOLVE, MAX_SNIPPET_LINE_LENGTH, SNIPPET_CONTEXT_LINES};
+use ou_config::js_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -149,7 +150,7 @@ struct RawSectionOffset {
 /// Validates that `content` is a conformant Source Map v3 JSON document.
 pub fn validate_source_map_content(content: &str) -> Result<(), String> {
     let val: Value =
-        serde_json::from_str(content).map_err(|_| "Source map is not valid JSON.".to_string())?;
+        js_json::from_str(content).map_err(|_| "Source map is not valid JSON.".to_string())?;
     let Some(obj) = val.as_object() else {
         return Err("Source map must be a JSON object.".to_string());
     };
@@ -177,7 +178,7 @@ impl SourceMapIndex {
     /// whole, where trace-mapping reads on and resolves what it can.
     pub fn parse(content: &str) -> Result<Self, String> {
         validate_source_map_content(content)?;
-        let raw: RawSourceMapV3 = serde_json::from_str(content)
+        let raw: RawSourceMapV3 = js_json::from_str(content)
             .map_err(|e| format!("failed to deserialize source map v3: {e}"))?;
         let mut index = Self {
             sources: Vec::new(),

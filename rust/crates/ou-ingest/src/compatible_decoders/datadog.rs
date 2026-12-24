@@ -8,6 +8,7 @@ use crate::msgpack::{
 use crate::otlp_bridge::{datetime_to_unix_nano, kv_double, kv_str};
 use crate::wire::{ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
+use ou_config::js_json;
 use ou_telemetry::otlp_codec::{
     InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData,
     OtlpMetricsRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest, QuantileValue,
@@ -547,7 +548,7 @@ pub fn decode_datadog_traces_payload(
             && !ct.contains("msgpack")
             && matches!(body.first(), Some(b'{' | b'[')))
     {
-        if let Ok(val) = serde_json::from_slice::<Value>(body) {
+        if let Ok(val) = js_json::from_slice::<Value>(body) {
             return decode_datadog_traces_json(&val, now);
         }
     }
@@ -570,7 +571,7 @@ pub fn decode_datadog_traces_payload(
     }
 
     // Fallback JSON try
-    if let Ok(val) = serde_json::from_slice::<Value>(body) {
+    if let Ok(val) = js_json::from_slice::<Value>(body) {
         return decode_datadog_traces_json(&val, now);
     }
 

@@ -24,6 +24,7 @@ use chrono::Utc;
 use hmac::{Hmac, Mac as HmacMac};
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as Md5Digest, Md5};
+use ou_config::js_json;
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client_direct, AddressTier,
     SsrfError, SsrfPolicy,
@@ -391,8 +392,8 @@ pub struct HttpMonitorOutcome {
     pub response_code: Option<u16>,
     /// Final HTTP response headers (lowercased keys).
     pub response_headers: BTreeMap<String, String>,
-    /// Final HTTP response body (parsed JSON value if JSON, else UTF-8 string).
-    pub response_body: Option<Value>,
+    /// Final HTTP response body: its text, an API's JSON as [`reported_body`] writes it.
+    pub response_body: Option<String>,
     /// Per-phase HTTP timings.
     pub http_timings: Option<HttpPhaseTimings>,
     /// Failure description (empty when online).
@@ -413,6 +414,11 @@ impl HttpMonitorOutcome {
     /// be used as configured, is reported as it is.
     pub(crate) fn verifies_probe_is_online(&self) -> bool {
         !self.is_online && !self.is_timeout && self.refusal != Some(Refusal::InvalidTarget)
+    }
+
+    /// The answer's body read as JSON, `None` when it is none.
+    pub(crate) fn json(&self) -> Option<Value> {
+        serde_json::from_str(self.response_body.as_deref()?).ok()
     }
 }
 
@@ -1352,14 +1358,8 @@ async fn run_single_http_attempt(
 
         let header_map = collect_response_headers(&resp_headers, totp);
 
-        let response_body = if raw_body.is_empty() {
-            None
-        } else {
-            let text = String::from_utf8_lossy(&raw_body);
-            let parsed = serde_json::from_str::<Value>(&text)
-                .unwrap_or_else(|_| Value::String(text.into_owned()));
-            Some(totp.redact_value(&parsed))
-        };
+        let response_body =
+            reported_body(&raw_body, config.is_api_monitor).map(|body| totp.redact_str(&body));
 
         // Report only genuinely measured phase timings (never fabricate TCP/TLS fractions).
         let timings = HttpPhaseTimings {
@@ -1384,6 +1384,18 @@ async fn run_single_http_attempt(
             total_attempts: 1,
             refusal: None,
         });
+    }
+}
+
+/// An answer's body as the check reports it: its text, and an API's JSON as `JSON.stringify`
+/// writes it, the fields in the order of the answer (`WebsiteMonitor.ts`, `ApiMonitor.ts`).
+fn reported_body(raw: &[u8], is_api: bool) -> Option<String> {
+    let text = String::from_utf8_lossy(raw);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let json = is_api.then(|| js_json::parse(text)).flatten();
+    match json {
+        Some(json) => Some(js_json::stringify(&json)),
+        None => (!text.is_empty()).then(|| text.to_string()),
     }
 }
 

@@ -109,6 +109,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 crc32fast = "1"
 data-encoding = "2"
+encoding_rs = "0.8"
 fancy-regex = "0.21"
 flate2 = "1"
 fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }

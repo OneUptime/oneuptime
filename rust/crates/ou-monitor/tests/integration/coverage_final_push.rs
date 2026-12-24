@@ -75,6 +75,7 @@ use ou_monitor::receiving_coverage::{
     get_receiving_ms, get_receiving_window_start, normalize_gaps, overlaps_gaps, ReceivingCoverage,
     ReceivingGap, ReceivingGapReason,
 };
+use ou_monitor::record_text::{deep_find, Json};
 use ou_monitor::records::{
     AutoResolveTemplates, MonitorRecords, RecordEvidence, RecordKind, Resolving,
 };
@@ -529,7 +530,10 @@ async fn async_js_expression_heartbeat_agreement_and_received_at_in_memory_tails
         "responseBody": "{\"text\":\"line1\\nline2\\r\\u0000\\u2028\\u2029\\\\end\",\"num\":42,\"arr\":[1],\"empty\":null}"
     });
     let smap = build_expression_storage_map("API", &check);
-    assert_eq!(smap["responseStatusCode"].as_f64(), Some(200.0));
+    assert_eq!(
+        deep_find(&smap, "responseStatusCode"),
+        Some(Json::Number(200.0))
+    );
     let refs =
         extract_expression_references("{{responseStatusCode}} === 200 && {{responseBody.text}}");
     assert_eq!(refs.len(), 2);
@@ -953,7 +957,10 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         "Custom",
         &json!({ "responseCode": 201, "responseBody": "{\"k\":1}" }),
     );
-    assert_eq!(custom_map["responseStatusCode"].as_f64(), Some(201.0));
+    assert_eq!(
+        deep_find(&custom_map, "responseStatusCode"),
+        Some(Json::Number(201.0))
+    );
     let esc_check = json!({
         "responseCode": 200,
         "responseBody": "{\"text\":\"a\\nb\\rc\\u0000\\u2028\\u2029\\\\'\\\"\",\"num\":7,\"arr\":[1],\"empty\":null}"

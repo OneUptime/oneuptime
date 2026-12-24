@@ -81,7 +81,7 @@ async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
     let web_res = execute_http_monitor(&web_cfg).await;
     assert!(web_res.is_online);
     assert_eq!(web_res.response_code, Some(200));
-    assert_eq!(web_res.response_body, Some(json!({ "healthy": true })));
+    assert_eq!(web_res.json(), Some(json!({ "healthy": true })));
     assert!(web_res.http_timings.is_some());
 
     // Website HEAD -> GET fallback on 405
@@ -93,7 +93,7 @@ async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
     let head_res = execute_http_monitor(&head_cfg).await;
     assert!(head_res.is_online);
     assert_eq!(head_res.response_code, Some(200));
-    assert_eq!(head_res.response_body, Some(json!("fell-back-to-get")));
+    assert_eq!(head_res.response_body.as_deref(), Some("fell-back-to-get"));
 
     // API POST with JSON body + TOTP header expansion AND redaction from echoed response
     let mut hdrs = BTreeMap::new();
@@ -120,7 +120,7 @@ async fn website_and_api_monitors_redirects_totp_redaction_and_ssrf(
     let api_res = execute_http_monitor(&api_cfg).await;
     assert!(api_res.is_online);
     assert_eq!(api_res.response_code, Some(200));
-    let echoed = api_res.response_body.ok_or("missing body")?;
+    let echoed = api_res.json().ok_or("missing body")?;
     // Echoed TOTP code MUST be redacted to ******
     assert_eq!(echoed["otp"], json!("******"));
 
@@ -436,7 +436,7 @@ async fn invalid_custom_headers_are_dropped_and_an_explicit_content_type_wins(
     );
     let res = execute_http_monitor(&cfg).await;
     assert!(res.is_online, "{}", res.failure_cause);
-    let seen = res.response_body.ok_or("missing body")?;
+    let seen = res.json().ok_or("missing body")?;
     assert_eq!(seen["content-type"], json!("application/vnd.api+json"));
     assert_eq!(seen["x-good"], json!("1"));
     assert!(seen.get("x-bad-value").is_none());
@@ -511,7 +511,7 @@ async fn a_redirect_to_another_origin_is_sent_none_of_the_monitors_headers_or_bo
     ))
     .await;
     assert!(here.is_online, "{}", here.failure_cause);
-    let sent = here.response_body.ok_or("missing body")?;
+    let sent = here.json().ok_or("missing body")?;
     for (name, value) in given {
         assert_eq!(sent[name], json!(value), "{name}: {sent}");
     }
@@ -524,7 +524,7 @@ async fn a_redirect_to_another_origin_is_sent_none_of_the_monitors_headers_or_bo
     ))
     .await;
     assert!(away.is_online, "{}", away.failure_cause);
-    let sent = away.response_body.ok_or("missing body")?;
+    let sent = away.json().ok_or("missing body")?;
     for (name, _) in given {
         assert!(sent.get(name).is_none(), "{name}: {sent}");
     }
@@ -589,7 +589,7 @@ async fn get_requests_carry_the_configured_body_matching_node(
     );
     let res = execute_http_monitor(&cfg).await;
     assert!(res.is_online, "{}", res.failure_cause);
-    assert_eq!(res.response_body, Some(json!("7 body bytes")));
+    assert_eq!(res.response_body.as_deref(), Some("7 body bytes"));
     Ok(())
 }
 
@@ -604,7 +604,7 @@ async fn a_307_redirect_keeps_the_method_and_body() -> Result<(), crate::test_su
     );
     let res = execute_http_monitor(&cfg).await;
     assert!(res.is_online, "{}", res.failure_cause);
-    assert_eq!(res.response_body, Some(json!("payload")));
+    assert_eq!(res.response_body.as_deref(), Some("payload"));
     Ok(())
 }
 
@@ -713,10 +713,7 @@ async fn http_checks_ask_the_proxy_for_the_address_they_approved(
 
     assert!(res.is_online, "{}", res.failure_cause);
     assert_eq!(res.response_code, Some(203));
-    assert_eq!(
-        res.response_body,
-        Some(Value::String("proxied".to_string()))
-    );
+    assert_eq!(res.response_body.as_deref(), Some("proxied"));
     let requests = proxy.requests();
     let head = requests
         .first()
@@ -782,7 +779,7 @@ async fn https_checks_tunnel_through_the_proxy_to_the_address_they_approved(
 
     // The TLS inside the tunnel is to the name, its certificate checked for it.
     assert!(res.is_online, "{}", res.failure_cause);
-    assert_eq!(res.response_body, Some(json!({ "ok": true })));
+    assert_eq!(res.json(), Some(json!({ "ok": true })));
     let connects: Vec<String> = proxy
         .requests()
         .iter()
@@ -840,7 +837,7 @@ async fn checks_of_hosts_no_proxy_names_go_directly() -> Result<(), crate::test_
     let res = execute_http_monitor(&cfg).await;
 
     assert!(res.is_online, "{}", res.failure_cause);
-    assert_eq!(res.response_body, Some(json!({ "healthy": true })));
+    assert_eq!(res.json(), Some(json!({ "healthy": true })));
     assert!(proxy.requests().is_empty());
     Ok(())
 }
@@ -1330,7 +1327,7 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
     );
     let r1 = execute_http_monitor(&json5_cfg).await;
     assert!(r1.is_online, "{}", r1.failure_cause);
-    let b1 = r1.response_body.ok_or("missing body")?;
+    let b1 = r1.json().ok_or("missing body")?;
     assert_eq!(b1["contentType"], DEFAULT_JSON_CONTENT_TYPE);
     assert_eq!(b1["accept"], "application/json");
     assert!(b1["userAgent"]
@@ -1364,7 +1361,7 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
     );
     let r2 = execute_http_monitor(&form_cfg).await;
     assert!(r2.is_online, "{}", r2.failure_cause);
-    let b2 = r2.response_body.ok_or("missing body")?;
+    let b2 = r2.json().ok_or("missing body")?;
     assert_eq!(b2["contentType"], "application/x-www-form-urlencoded");
     assert_eq!(b2["body"], "grant_type=client_credentials&scope=read+write");
 
@@ -1378,7 +1375,7 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
     );
     let r3 = execute_http_monitor(&text_cfg).await;
     assert!(r3.is_online, "{}", r3.failure_cause);
-    let b3 = r3.response_body.ok_or("missing body")?;
+    let b3 = r3.json().ok_or("missing body")?;
     assert_eq!(b3["contentType"], DEFAULT_TEXT_CONTENT_TYPE);
     assert_eq!(b3["body"], "<xml>ok</xml>");
 
@@ -1420,7 +1417,7 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
     );
     let r6 = execute_http_monitor(&put_redir).await;
     assert!(r6.is_online, "{}", r6.failure_cause);
-    let b6 = r6.response_body.ok_or("missing body")?;
+    let b6 = r6.json().ok_or("missing body")?;
     assert_eq!(b6["method"], "PUT");
     assert_eq!(b6["body"], r#"{"k":1}"#);
 
@@ -1435,7 +1432,7 @@ async fn api_body_formats_headers_redirects_and_head_fallback_match_node(
     let r7 = execute_http_monitor(&head_cfg).await;
     assert!(r7.is_online, "{}", r7.failure_cause);
     assert_eq!(r7.response_code, Some(200));
-    assert_eq!(r7.response_body, Some(json!({ "fellBack": true })));
+    assert_eq!(r7.json(), Some(json!({ "fellBack": true })));
 
     Ok(())
 }
@@ -1460,7 +1457,7 @@ async fn allow_self_signed_and_mtls_options_are_honored_per_hop(
     let r_allowed = execute_http_monitor(&allowed).await;
     assert!(r_allowed.is_online, "{}", r_allowed.failure_cause);
     assert_eq!(r_allowed.response_code, Some(200));
-    assert_eq!(r_allowed.response_body, Some(json!({ "secure": true })));
+    assert_eq!(r_allowed.json(), Some(json!({ "secure": true })));
 
     // 3. Redirect to a DIFFERENT hostname does NOT inherit allowSelfSignedCertificates.
     let target_url = url.clone();

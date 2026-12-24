@@ -62,7 +62,7 @@ pub(super) use chrono::{
 pub(super) use hmac::{Hmac, Mac};
 pub(super) use http_body_util::BodyExt;
 pub(super) use ou_blob::{BlobError, BlobStore};
-pub(super) use ou_config::{ConfigWarning, EnvSource};
+pub(super) use ou_config::{js_json, ConfigWarning, EnvSource};
 pub(super) use ou_db_ch::IngestBuffer;
 pub(super) use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 pub(super) use ou_runtime::ingest_metrics::{
@@ -449,12 +449,11 @@ impl SessionReplayEnvelopeParser {
             };
 
             let nl_idx = offset + rel_nl;
-            let raw_val: Value = serde_json::from_slice(&body[offset..nl_idx]).map_err(|_| {
-                SessionReplayParseErr {
+            let raw_val: Value =
+                js_json::from_slice(&body[offset..nl_idx]).map_err(|_| SessionReplayParseErr {
                     error: SessionReplayEnvelopeError::MalformedEnvelope,
                     message: "Frame envelope is not valid JSON.".to_string(),
-                }
-            })?;
+                })?;
             let Some(obj) = raw_val.as_object() else {
                 return Err(SessionReplayParseErr {
                     error: SessionReplayEnvelopeError::MalformedEnvelope,

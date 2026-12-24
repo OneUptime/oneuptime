@@ -37,7 +37,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use ou_config::js;
+use ou_config::{js, js_json};
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::auth::BudgetSignal;
@@ -701,7 +701,7 @@ fn loki_label_severity(labels: &BTreeMap<String, String>) -> i32 {
 fn loki_line_severity(line: &str) -> i32 {
     let trimmed = js::trim_start(line);
     if trimmed.starts_with('{') && js::utf16_len(trimmed) <= LOKI_MAX_LEVEL_JSON_LENGTH {
-        if let Ok(Value::Object(fields)) = serde_json::from_str(trimmed) {
+        if let Ok(Value::Object(fields)) = js_json::from_str(trimmed) {
             let stated = ["level", "severity", "lvl", "log.level"]
                 .iter()
                 .filter_map(|key| fields.get(*key).and_then(Value::as_str))
@@ -818,7 +818,7 @@ fn build_loki_resource_logs(
 /// `streams[].entries` (`{ts, line}`).
 fn decode_loki_json_to_otlp(bytes: &[u8], now: DateTime<Utc>) -> Result<OtlpLogsRequest, String> {
     let val: Value =
-        serde_json::from_slice(bytes).map_err(|_| "The body is not valid JSON.".to_string())?;
+        js_json::from_slice(bytes).map_err(|_| "The body is not valid JSON.".to_string())?;
     let streams = val
         .get("streams")
         .and_then(Value::as_array)

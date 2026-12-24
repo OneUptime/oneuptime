@@ -18,6 +18,7 @@
 
 use crate::criteria::{check_on, filter_type, heartbeat_minutes};
 use crate::criteria_types::extra_check_on;
+use crate::record_text::REQUEST_BODY_TEXT;
 use crate::records::criteria_of_steps;
 use chrono::{DateTime, Utc};
 use fred::interfaces::KeysInterface;
@@ -628,7 +629,11 @@ impl MonitorHeartbeatState {
             .get("requestMethod")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let body = request.get("requestBody").cloned().unwrap_or(Value::Null);
+        let body = request
+            .get(REQUEST_BODY_TEXT)
+            .or_else(|| request.get("requestBody"))
+            .cloned()
+            .unwrap_or(Value::Null);
         let headers = if judges_headers {
             request
                 .get("requestHeaders")

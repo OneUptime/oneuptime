@@ -43,6 +43,30 @@ fn sample_ctx() -> RowMaterializeContext {
     }
 }
 
+/// Half of an emoji, which is what a text cut in the middle of one ends with, is JSON to
+/// JavaScript (#17019), in whatever signal it is sent.
+#[test]
+fn a_text_cut_in_an_emoji_is_read_as_javascript_reads_it() -> TestResult {
+    let resource =
+        r#"{"resource":{"attributes":[{"key":"note","value":{"stringValue":"cut \ud83d"}}]}}"#;
+    let body = |signal: &str| format!(r#"{{"{signal}":[{resource}]}}"#);
+    let note = |resource: Option<&OtlpResource>| {
+        resource
+            .and_then(|resource| resource.attributes.first())
+            .map(|note| note.value.clone())
+    };
+    let read = Some(AnyValue::String("cut \u{fffd}".to_string()));
+    let logs = decode_logs_json(body("resourceLogs").as_bytes())?;
+    assert_eq!(note(logs.resource_logs[0].resource.as_ref()), read);
+    let metrics = decode_metrics_json(body("resourceMetrics").as_bytes())?;
+    assert_eq!(note(metrics.resource_metrics[0].resource.as_ref()), read);
+    let traces = decode_traces_json(body("resourceSpans").as_bytes())?;
+    assert_eq!(note(traces.resource_spans[0].resource.as_ref()), read);
+    let profiles = decode_profiles_json(body("resourceProfiles").as_bytes())?;
+    assert_eq!(note(profiles.resource_profiles[0].resource.as_ref()), read);
+    Ok(())
+}
+
 #[test]
 fn proto_writer_reader_primitives_and_errors() -> TestResult {
     let mut w = ProtoWriter::new();

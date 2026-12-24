@@ -1392,9 +1392,10 @@ async fn a_request_that_comes_while_valkey_is_away_is_queued_on_its_own() -> Tes
     .await?;
     let queued: Vec<(&Value, &Value)> = queued
         .iter()
-        .map(|(job,)| (&job["jobName"], &job["data"]["requestBody"]["seq"]))
+        .map(|(job,)| (&job["jobName"], &job["data"]["requestBodyText"]))
         .collect();
     let own_job = json!(jobs::INCOMING_REQUEST_INGEST);
-    assert_eq!(queued, [(&own_job, &json!(1)), (&own_job, &json!(2))]);
+    let (first, second) = (json!(r#"{"seq":1}"#), json!(r#"{"seq":2}"#));
+    assert_eq!(queued, [(&own_job, &first), (&own_job, &second)]);
     Ok(())
 }

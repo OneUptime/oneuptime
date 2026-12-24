@@ -320,7 +320,7 @@ impl SessionReplayChunkStorage {
         };
 
         let form_key = format!("{project_id}:{}", env.session_id);
-        let scrubbed_payload_text: String = match serde_json::from_slice::<Value>(&raw_bytes) {
+        let scrubbed_payload_text: String = match js_json::from_slice::<Value>(&raw_bytes) {
             Ok(Value::Array(mut events)) => {
                 {
                     let mut guard = self.memo.lock();
@@ -1512,24 +1512,22 @@ mod tests {
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
         gz.write_all(&raw_json)?;
         let gz_bytes = gz.finish()?;
+        //    So is a page with a text that was cut in an emoji, as JavaScript writes it.
+        let cut = String::from_utf8(raw_json)?.replacen("xx", r"\ud83d", 1);
         let storage_all = SessionReplayChunkStorage::new(blob.clone(), buffer.clone(), true);
-        let rec_gz = storage_all
-            .store_frame_with_policy(
-                "p1",
-                &policy,
-                "secret",
-                "",
-                &make_frame("sess-gz", "tab-1", "gzip", gz_bytes),
-            )
-            .await?;
-        let key_gz = rec_gz
-            .blob_key
-            .as_deref()
-            .ok_or("expected gzip blob offload")?;
-        let stored_gz = String::from_utf8(blob.get(key_gz).await?.to_vec())?;
-        assert!(!stored_gz.contains("SuperSecretPassw0rd!"));
-        assert!(!stored_gz.contains("TypedPasswordSecret99!"));
-        assert!(stored_gz.contains("****"));
+        for frame in [
+            make_frame("sess-gz", "tab-1", "gzip", gz_bytes),
+            make_frame("sess-cut", "tab-1", "identity", cut.into_bytes()),
+        ] {
+            let stored = storage_all
+                .store_frame_with_policy("p1", &policy, "secret", "", &frame)
+                .await?;
+            let key = stored.blob_key.as_deref().ok_or("expected blob offload")?;
+            let stored = String::from_utf8(blob.get(key).await?.to_vec())?;
+            assert!(!stored.contains("SuperSecretPassw0rd!"));
+            assert!(!stored.contains("TypedPasswordSecret99!"));
+            assert!(stored.contains("****"));
+        }
 
         // 3. Unsafe sessionId/tabId segments (`..`, `/`, `\`) are sanitized cleanly so
         //    they cannot inject sub-keys or trigger `InvalidKey` 503 errors.

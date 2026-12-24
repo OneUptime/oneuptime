@@ -37,7 +37,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::CacheBackend;
-use ou_config::{ConfigWarning, EnvSource};
+use ou_config::{js_json, ConfigWarning, EnvSource};
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
@@ -880,7 +880,7 @@ impl ProbeIngestState {
                 Err(err) => return Err(json_error(StatusCode::BAD_REQUEST, err.to_string())),
             };
 
-        let json_body: Value = serde_json::from_slice(&decoded)
+        let json_body: Value = js_json::from_slice(&decoded)
             .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Probe body must be valid JSON."))?;
 
         if let Some(probe) = header_probe {
@@ -957,7 +957,7 @@ impl ProbeIngestState {
             }
             .into_response());
         }
-        let parsed: Value = serde_json::from_slice(&decoded).map_err(|_| {
+        let parsed: Value = js_json::from_slice(&decoded).map_err(|_| {
             json_error(
                 StatusCode::BAD_REQUEST,
                 "Collection body must be valid JSON.",
@@ -1342,6 +1342,18 @@ async fn enqueue_or_503(state: &ProbeIngestState, queue: &str, payload: Value) -
 async fn enqueue_job_or_503(state: &ProbeIngestState, job: EnqueueJob) -> Response {
     match state.job_enqueuer.enqueue(&job).await {
         Ok(_) => (StatusCode::OK, Json(json!({}))).into_response(),
+        Err(_) => queue_unavailable_503(),
+    }
+}
+
+/// Queues a batch's jobs together and says how many it held.
+async fn enqueue_batch_or_503(state: &ProbeIngestState, jobs: &[EnqueueJob]) -> Response {
+    match state.job_enqueuer.enqueue_many(jobs).await {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "result": "processing", "accepted": jobs.len() })),
+        )
+            .into_response(),
         Err(_) => queue_unavailable_503(),
     }
 }

@@ -15,7 +15,7 @@ pub(super) async fn probe_register(
         return json_error(StatusCode::BAD_REQUEST, REGISTRATION_DISABLED_MESSAGE);
     };
 
-    let data: Value = match serde_json::from_slice(&body) {
+    let data: Value = match js_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "Registration body must be JSON."),
     };
@@ -313,20 +313,20 @@ pub(super) async fn probe_response_ingest_batch(
         ));
     }
     let ingestion_timestamp = Utc::now().to_rfc3339();
-    for item in items {
-        let job = ingest_job(
-            ingest_jobs::PROBE_INGEST,
-            json!({
-                "probeId": probe.id,
-                "probeMonitorResponse": item,
-                "ingestionTimestamp": ingestion_timestamp,
-            }),
-        );
-        if state.job_enqueuer.enqueue(&job).await.is_err() {
-            return Err(queue_unavailable_503());
-        }
-    }
-    Ok((StatusCode::OK, Json(json!({ "ingested": items.len() }))).into_response())
+    let jobs: Vec<EnqueueJob> = items
+        .iter()
+        .map(|item| {
+            ingest_job(
+                ingest_jobs::PROBE_INGEST,
+                json!({
+                    "probeId": probe.id,
+                    "probeMonitorResponse": item,
+                    "ingestionTimestamp": ingestion_timestamp,
+                }),
+            )
+        })
+        .collect();
+    Ok(enqueue_batch_or_503(&state, &jobs).await)
 }
 
 pub(super) async fn probe_snmp_trap(
@@ -369,16 +369,16 @@ pub(super) async fn probe_snmp_trap_batch(
             format!("Batch may contain at most {MAX_PROBE_BATCH_ITEMS} SNMP traps."),
         ));
     }
-    for item in items {
-        let job = EnqueueJob::new(
-            "probe-snmp-trap",
-            json!({ "probeId": probe.id, "snmpTrap": item }),
-        );
-        if state.job_enqueuer.enqueue(&job).await.is_err() {
-            return Err(queue_unavailable_503());
-        }
-    }
-    Ok((StatusCode::OK, Json(json!({ "ingested": items.len() }))).into_response())
+    let jobs: Vec<EnqueueJob> = items
+        .iter()
+        .map(|item| {
+            EnqueueJob::new(
+                "probe-snmp-trap",
+                json!({ "probeId": probe.id, "snmpTrap": item }),
+            )
+        })
+        .collect();
+    Ok(enqueue_batch_or_503(&state, &jobs).await)
 }
 
 pub(super) async fn probe_monitor_test_ingest(

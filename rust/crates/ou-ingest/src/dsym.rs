@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use ou_config::js_json;
 /// A binary's symbols as ingest reads them back, kept beside the rest of Node's `AppleSymbols`
 /// since symbolication moved to ingest's own crate (`ou_telemetry::apple_symbols`).
 pub use ou_telemetry::apple_symbols::{
@@ -955,7 +956,7 @@ pub fn read_json_upload(content_type: &str, body: &[u8]) -> Result<DsymUpload, D
     if !is_json_content_type(content_type) || body.is_empty() {
         return Ok(DsymUpload::Json(Value::Null));
     }
-    match serde_json::from_slice::<Value>(body) {
+    match js_json::from_slice::<Value>(body) {
         Ok(json @ (Value::Object(_) | Value::Array(_))) => Ok(DsymUpload::Json(json)),
         _ => Err(DsymRefusal::bad_data(INVALID_JSON_MESSAGE)),
     }

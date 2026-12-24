@@ -223,13 +223,12 @@ pub use investigation::{
 pub use investigation_recording::{
     compress_recording, get_for_run as get_investigation_recording, inflate_recording,
     is_run_recorded, is_valid_recording, save_for_run as save_investigation_recording,
-    to_storable_json, InvestigationRecordedToolCall, InvestigationRecordedToolDefinition,
-    InvestigationRecorder, InvestigationRecording, InvestigationRecordingInputs,
-    InvestigationRecordingRunLimits, RecordedToolOutcome,
-    INVESTIGATION_RECORDING_MAX_ARGUMENT_CHARACTERS, INVESTIGATION_RECORDING_MAX_RESULT_CHARACTERS,
-    INVESTIGATION_RECORDING_MAX_TOOL_CALLS, INVESTIGATION_RECORDING_MAX_TOTAL_CHARACTERS,
-    INVESTIGATION_RECORDING_RETENTION_IN_DAYS, INVESTIGATION_RECORDING_VERSION,
-    MAX_INFLATED_RECORDING_BYTES, RECORDING_BROTLI_QUALITY,
+    InvestigationRecordedToolCall, InvestigationRecordedToolDefinition, InvestigationRecorder,
+    InvestigationRecording, InvestigationRecordingInputs, InvestigationRecordingRunLimits,
+    RecordedToolOutcome, INVESTIGATION_RECORDING_MAX_ARGUMENT_CHARACTERS,
+    INVESTIGATION_RECORDING_MAX_RESULT_CHARACTERS, INVESTIGATION_RECORDING_MAX_TOOL_CALLS,
+    INVESTIGATION_RECORDING_MAX_TOTAL_CHARACTERS, INVESTIGATION_RECORDING_RETENTION_IN_DAYS,
+    INVESTIGATION_RECORDING_VERSION, MAX_INFLATED_RECORDING_BYTES, RECORDING_BROTLI_QUALITY,
 };
 pub use investigation_start::{
     catch_up_after_daily_limit, end_rule_waits, follow_changed_record,

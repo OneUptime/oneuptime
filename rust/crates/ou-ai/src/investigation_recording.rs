@@ -10,10 +10,10 @@
 //! swept by `ou-workers` retention on every install, billed or not), and held to the caps below.
 //! Sampling is off (`0`) until the operator sets `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`.
 
-use std::collections::HashSet;
 use std::io::{Read, Write};
 
 use brotli::enc::backward_references::BrotliEncoderMode;
+use ou_wire::storable_json;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -310,59 +310,12 @@ fn copy_arguments(value: Value) -> Option<Map<String, Value>> {
     Some(map)
 }
 
-/// Replaces every NUL (`\u{0000}`) in strings and object keys with `U+FFFD` so the JSON holds
-/// only characters PostgreSQL accepts (`PostgresStorableValue.toStorableJson`).
-///
-/// A replaced key never displaces an original key already present on the same object, and when
-/// two keys map to the same replacement key the first is kept.
-pub fn to_storable_json(value: Value) -> Value {
-    match value {
-        Value::String(text) => {
-            if text.contains('\0') {
-                Value::String(text.replace('\0', "\u{FFFD}"))
-            } else {
-                Value::String(text)
-            }
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(to_storable_json).collect()),
-        Value::Object(map) => {
-            let needs_new_keys = map.keys().any(|key| key.contains('\0'));
-            if !needs_new_keys {
-                let updated = map
-                    .into_iter()
-                    .map(|(k, v)| (k, to_storable_json(v)))
-                    .collect();
-                return Value::Object(updated);
-            }
-            let original_keys: HashSet<String> = map.keys().cloned().collect();
-            let mut copy = Map::new();
-            for (key, val) in map {
-                let storable_key = if key.contains('\0') {
-                    key.replace('\0', "\u{FFFD}")
-                } else {
-                    key.clone()
-                };
-                if storable_key != key && original_keys.contains(&storable_key) {
-                    continue;
-                }
-                if copy.contains_key(&storable_key) {
-                    continue;
-                }
-                copy.insert(storable_key, to_storable_json(val));
-            }
-            Value::Object(copy)
-        }
-        other => other,
-    }
-}
-
 /// Compresses `recording` as PostgreSQL-storable JSON compressed with Brotli quality 5 in text
 /// mode (`InvestigationRecordingCompression.compress`).
 pub fn compress_recording(recording: &InvestigationRecording) -> Result<Vec<u8>, String> {
     let value = serde_json::to_value(recording)
         .map_err(|error| format!("failed to serialize recording: {error}"))?;
-    let storable = to_storable_json(value);
-    let json = serde_json::to_vec(&storable)
+    let json = serde_json::to_vec(&*storable_json(&value))
         .map_err(|error| format!("failed to encode recording JSON: {error}"))?;
     let params = brotli::enc::BrotliEncoderParams {
         mode: BrotliEncoderMode::BROTLI_MODE_TEXT,
@@ -739,25 +692,6 @@ mod tests {
         assert_eq!(built.tool_calls[11].text, None);
         assert_eq!(built.tool_calls[12].text.as_deref().map(str::len), Some(10));
         assert_eq!(built.tool_calls[13].text, None);
-    }
-
-    #[test]
-    fn to_storable_json_replaces_nul_in_keys_and_values_without_clobbering_existing_keys() {
-        let input = json!({
-            "query\0": "line one\0line two",
-            "keep\u{FFFD}": "original",
-            "keep\0": "colliding",
-            "nested": [{ "a\0b": "c\0d" }],
-        });
-        let sanitized = to_storable_json(input);
-        assert_eq!(
-            sanitized,
-            json!({
-                "query\u{FFFD}": "line one\u{FFFD}line two",
-                "keep\u{FFFD}": "original",
-                "nested": [{ "a\u{FFFD}b": "c\u{FFFD}d" }],
-            })
-        );
     }
 
     #[test]

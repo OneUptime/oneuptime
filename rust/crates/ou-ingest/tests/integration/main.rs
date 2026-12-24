@@ -17,6 +17,7 @@ mod ingest_request_metrics;
 mod ingestion_budgets;
 mod ios_symbolication;
 mod job_backlog;
+mod json_bodies;
 mod key_rate_limit;
 mod keys_on_postgres;
 mod monitor_edge;

@@ -76,7 +76,7 @@ pub(super) use axum::{Json, Router};
 pub(super) use base64::engine::general_purpose::STANDARD as BASE64_STD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
-pub(super) use ou_config::EnvSource;
+pub(super) use ou_config::{js_json, EnvSource};
 pub(super) use ou_db_ch::change_events::{
     build_change_event_db_row, extract_change_event_entries, parse_change_event_entry,
     resolve_change_event_service_name, ChangeEventEntityRef,

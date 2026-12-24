@@ -61,7 +61,6 @@ use ou_monitor::probe_extras::ProbePendingWorkHints;
 use ou_monitor::probe_secrets::monitor_access;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
-use ou_monitor::record_text::Json;
 use ou_monitor::records::{AutoResolveTemplates, MonitorRecords, RecordKind, Resolving};
 use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
@@ -121,8 +120,7 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
             "requestQuery": { "q": "2" }
         }),
     );
-    let sj: Json = serde_json::from_value(smap)?;
-    let _ = describe_met_expression("{{requestBody.k}} == 'v'", &sj, true);
+    let _ = describe_met_expression("{{requestBody.k}} == 'v'", &smap, true);
     let _ = build_expression_storage_map(
         "Incoming Email",
         &json!({ "emailSubject": "Hi", "emailBody": "Body" }),

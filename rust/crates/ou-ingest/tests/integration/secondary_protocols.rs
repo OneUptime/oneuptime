@@ -672,7 +672,7 @@ async fn cloud_streams_firehose_pubsub_azure_and_vercel() -> TestResult {
     // Firehose CloudWatch Logs gzipped DATA_MESSAGE
     let mut cw_gz = GzEncoder::new(Vec::new(), Compression::fast());
     cw_gz.write_all(
-        br#"{"messageType":"DATA_MESSAGE","logGroup":"/aws/lambda/pay","logEvents":[{"message":"payment ok"}]}"#,
+        br#"{"messageType":"DATA_MESSAGE","logGroup":"/aws/lambda/pay","logEvents":[{"message":"payment \ud83d"}]}"#,
     )?;
     let cw_b64 = BASE64_STD.encode(cw_gz.finish()?);
     let fh_logs_body = json!({
@@ -724,7 +724,7 @@ async fn cloud_streams_firehose_pubsub_azure_and_vercel() -> TestResult {
     );
 
     // 2. GCP Pub/Sub logs: valid 204, dedup 204, wrong SA 401, > 1 MiB 413
-    let gcp_entry = BASE64_STD.encode(r#"{"severity":"ERROR","textPayload":"gke pod crash"}"#);
+    let gcp_entry = BASE64_STD.encode(r#"{"severity":"ERROR","textPayload":"gke pod \ud83d"}"#);
     let pubsub_body = json!({
         "message": {
             "data": gcp_entry,
@@ -761,7 +761,13 @@ async fn cloud_streams_firehose_pubsub_azure_and_vercel() -> TestResult {
         .0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 2);
+    // Both held a text that was cut in an emoji, as JavaScript writes it.
+    let bodies: Vec<Value> = buffer
+        .rows_for_table("LogItemV3")
+        .iter()
+        .map(|row| row["body"].clone())
+        .collect();
+    assert_eq!(bodies, ["payment \u{fffd}", "gke pod \u{fffd}"]);
 
     assert_eq!(
         send(
@@ -3508,6 +3514,14 @@ impl ou_ingest::auth::JobEnqueuer for DownQueue {
         &self,
         _job: &ou_jobs::EnqueueJob,
     ) -> Result<Option<i64>, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn enqueue_many(
+        &self,
+        _jobs: &[ou_jobs::EnqueueJob],
+    ) -> Result<(), ou_ingest::auth::JobEnqueueError> {
         Err(ou_ingest::auth::JobEnqueueError::Unavailable(
             "down".to_string(),
         ))

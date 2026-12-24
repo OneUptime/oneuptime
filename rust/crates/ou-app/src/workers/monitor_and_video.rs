@@ -12,8 +12,7 @@ use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::state::DomainError;
 use ou_jobs::EnqueueJob;
 use ou_monitor::evaluator::PgMonitorEvaluator;
-use ou_monitor::ingest_jobs::IngestJob;
-use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
+use ou_monitor::ingest_jobs::{IngestError, IngestJob};
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
@@ -96,8 +95,6 @@ pub(super) struct MonitorRawIngestConsumers {
     pub(super) pool: PgPool,
     pub(super) clickhouse: ClickHouseClient,
     pub(super) evaluator: PgMonitorEvaluator,
-    pub(super) monitor_keys: MonitorKeys,
-    pub(super) key_secrets: KeySecrets,
     pub(super) server_monitor_job: Arc<ServerMonitorIngestJob>,
     pub(super) incoming_email_job: Arc<IncomingEmailIngestJob>,
 }
@@ -113,8 +110,6 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         pool,
         clickhouse,
         evaluator,
-        monitor_keys,
-        key_secrets,
         server_monitor_job,
         incoming_email_job,
     } = consumers;
@@ -133,11 +128,7 @@ pub(super) fn register_monitor_raw_ingest_consumers(
     );
 
     let raw_email_handler: Arc<dyn WorkerJobHandler> = Arc::new(RawIncomingEmailConsumer {
-        pool: pool.clone(),
-        evaluator: evaluator.clone(),
-        monitor_keys,
-        key_secrets,
-        fallback_job: incoming_email_job,
+        inner: incoming_email_job,
     });
     dict.register_handler("incoming-email", timeout_ms, raw_email_handler);
     runtime.also_work_raw_queue("incoming-email", QueueName::MonitorIngest, "incoming-email");
@@ -207,150 +198,34 @@ impl WorkerJobHandler for RawServerMonitorIngestConsumer {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
         let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
         match self.inner.apply(data).await {
-            Ok(_) | Err(ou_monitor::ingest_jobs::IngestError::Dropped(_)) => Ok(()),
-            Err(ou_monitor::ingest_jobs::IngestError::Retry(err)) => Err(HandlerError::Failed(err)),
+            Ok(_) | Err(IngestError::Dropped(_)) => Ok(()),
+            Err(IngestError::Retry(err)) => Err(HandlerError::Failed(err)),
         }
     }
 }
 
+/// Works the emails that an earlier build of this server queued, which say to which address each
+/// went (`localPart`).
+#[derive(Debug)]
 struct RawIncomingEmailConsumer {
-    pool: PgPool,
-    evaluator: PgMonitorEvaluator,
-    monitor_keys: MonitorKeys,
-    key_secrets: KeySecrets,
-    fallback_job: Arc<IncomingEmailIngestJob>,
-}
-
-impl std::fmt::Debug for RawIncomingEmailConsumer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RawIncomingEmailConsumer")
-            .finish_non_exhaustive()
-    }
+    inner: Arc<IncomingEmailIngestJob>,
 }
 
 #[async_trait]
 impl WorkerJobHandler for RawIncomingEmailConsumer {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
-        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-        // If `secretKey` is already present, delegate directly to IncomingEmailIngestJob.
-        if data
-            .get("secretKey")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            return match self.fallback_job.apply(data).await {
-                Ok(_) | Err(ou_monitor::ingest_jobs::IngestError::Dropped(_)) => Ok(()),
-                Err(ou_monitor::ingest_jobs::IngestError::Retry(err)) => {
-                    Err(HandlerError::Failed(err))
-                }
+        let mut data = ctx.payload.get("data").unwrap_or(&ctx.payload).clone();
+        let local_part = data.get("localPart").and_then(Value::as_str);
+        if let Some(name) = local_part.map(|name| name.trim().to_lowercase()) {
+            let (field, value) = match name.strip_prefix("monitor-") {
+                Some(key) => ("secretKey", key),
+                None => ("customLocalPart", name.as_str()),
             };
+            data[field] = json!(value);
         }
-
-        let Some(local_part) = data
-            .get("localPart")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(());
-        };
-        let now = Utc::now();
-
-        // 1. Custom local-part incoming email monitor (`LOWER("incomingEmailCustomLocalPart")`).
-        let custom_monitor: Option<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "_id", "projectId"
-               FROM "Monitor"
-               WHERE LOWER("incomingEmailCustomLocalPart") = $1
-                 AND "monitorType" = 'Incoming Email'
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(&local_part)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        let resolved: Option<(Uuid, Uuid, Option<String>)> = if let Some((mid, pid)) =
-            custom_monitor
-        {
-            Some((mid, pid, None))
-        } else if let Some(secret_key) = local_part.strip_prefix("monitor-") {
-            if let Some(found) = self
-                .monitor_keys
-                .find_monitor(
-                    MonitorKeyColumn::IncomingEmail,
-                    secret_key,
-                    "Incoming Email",
-                )
-                .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?
-            {
-                // Match Node: ignore `monitor-<key>` once the monitor switches to a custom local part.
-                let has_custom: bool = sqlx::query_scalar(
-                    r#"SELECT NULLIF(TRIM(COALESCE("incomingEmailCustomLocalPart", '')), '') IS NOT NULL
-                       FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(found.monitor_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?
-                .unwrap_or(false);
-                if has_custom {
-                    None
-                } else {
-                    Some((
-                        found.monitor_id,
-                        found.project_id,
-                        Some(secret_key.to_string()),
-                    ))
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        let Some((monitor_id, project_id, presented_secret)) = resolved else {
-            return Ok(());
-        };
-
-        let received_at = data
-            .get("receivedAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map_or(now, |dt| dt.with_timezone(&Utc));
-
-        let mut payload = json!({
-            "monitorId": monitor_id.to_string(),
-            "projectId": project_id.to_string(),
-            "emailFrom": data.get("emailFrom").and_then(Value::as_str).unwrap_or_default(),
-            "emailTo": data.get("emailTo").and_then(Value::as_str).unwrap_or_default(),
-            "emailSubject": data.get("emailSubject").and_then(Value::as_str).unwrap_or_default(),
-            "emailBody": data.get("emailBody").and_then(Value::as_str).unwrap_or_default(),
-            "emailReceivedAt": received_at.to_rfc3339(),
-            "checkedAt": now.to_rfc3339(),
-            "onlyCheckForIncomingEmailReceivedAt": false,
-        });
-        if let Some(obj) = payload.as_object_mut() {
-            for field in ["emailHeaders", "attachments", "emailBodyHtml"] {
-                if let Some(value) = data.get(field).filter(|v| !v.is_null()) {
-                    obj.insert(field.to_string(), value.clone());
-                }
-            }
+        if let Err(IngestError::Retry(error)) = self.inner.apply(&data).await {
+            return Err(HandlerError::Failed(error));
         }
-        let presented = presented_secret.as_deref().map(|key| PresentedKey {
-            column: MonitorKeyColumn::IncomingEmail,
-            key,
-            secrets: &self.key_secrets,
-        });
-        self.evaluator
-            .evaluate_incoming_email(&payload, presented, now)
-            .await
-            .map_err(|err| {
-                tracing::warn!(%monitor_id, error = %err, "raw incoming-email evaluation failed");
-                HandlerError::Failed(format!("raw incoming-email evaluation failed: {err}"))
-            })?;
         Ok(())
     }
 }
@@ -778,6 +653,7 @@ mod tests {
     use ou_config::AppConfig;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_monitor::evaluator::CoreStatusWriter;
+    use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
     use ou_monitor::records::MonitorRecords;
     use ou_workers::catalog::{JobDomain, JobKind};
     use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -827,8 +703,7 @@ mod tests {
             Arc::new(InMemoryAuthResolver::new("s")),
             ds.app_cache(),
         );
-        let key_secrets = KeySecrets::new("test-secret", None);
-        let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
+        let monitor_keys = MonitorKeys::new(pool.clone(), KeySecrets::new("test-secret", None));
         let evaluator = PgMonitorEvaluator::new(
             pool.clone(),
             Arc::new(CoreStatusWriter::new(core)),
@@ -873,7 +748,7 @@ mod tests {
         };
         srv_consumer.run(live_ctx.clone()).await?;
 
-        // 3. RawIncomingEmailConsumer: empty localPart, secretKey fallback, monitor-<key> ignored when custom set, custom localPart match
+        // 3. RawIncomingEmailConsumer: a monitor with a custom address and one without
         let project_id = Uuid::new_v4();
         let ms_id = Uuid::new_v4();
         let mon_id = Uuid::new_v4();
@@ -883,93 +758,81 @@ mod tests {
             .bind(project_id).execute(&pool).await?;
         sqlx::query(r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState") VALUES ($1, 1, $2, 'Up', 'mc-up', '#22c55e', 1, true)"#)
             .bind(ms_id).bind(project_id).execute(&pool).await?;
-        sqlx::query(
-            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "incomingEmailSecretKey", "incomingEmailCustomLocalPart")
-               VALUES ($1, 1, $2, 'Email Mon', 'email-mon', 'Incoming Email', $3, 'sec-email-1', 'alerts-inbox')"#,
-        )
-        .bind(mon_id).bind(project_id).bind(ms_id).execute(&pool).await?;
+        let key_only_id = Uuid::new_v4();
+        let (named_key, only_key) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, key, name) in [
+            (mon_id, named_key, Some("alerts-inbox")),
+            (key_only_id, only_key, None),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "incomingEmailSecretKey", "incomingEmailCustomLocalPart")
+                   VALUES ($1, 1, $2, 'Email Mon', $1::text, 'Incoming Email', $3, $4, $5)"#,
+            )
+            .bind(id).bind(project_id).bind(ms_id).bind(key.to_string()).bind(name)
+            .execute(&pool).await?;
+        }
 
         let email_consumer = RawIncomingEmailConsumer {
-            pool: pool.clone(),
-            evaluator: evaluator.clone(),
-            monitor_keys: monitor_keys.clone(),
-            key_secrets,
-            fallback_job: Arc::new(IncomingEmailIngestJob::new(evaluator.clone(), monitor_keys)),
+            inner: Arc::new(
+                IncomingEmailIngestJob::new(evaluator.clone(), monitor_keys)
+                    .with_inbound_domain(Some("in.example.com".to_string())),
+            ),
         };
-        assert!(format!("{email_consumer:?}").contains("RawIncomingEmailConsumer"));
-        // Empty localPart -> Ok
-        email_consumer.run(live_ctx.clone()).await?;
-        // secretKey fallback (unknown key -> Dropped -> Ok)
-        email_consumer
-            .run(WorkerJobContext::new(
-                "incoming-email",
-                QueueName::MonitorIngest,
-                json!({ "secretKey": "unknown-key" }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
+        // Each job of the queue with the subject of the email that its monitor then holds, and
+        // none for a job that reaches no monitor.
+        for (monitor, job, subject) in [
+            (mon_id, json!({}), None),
+            (mon_id, json!({ "secretKey": "unknown-key" }), None),
+            (mon_id, json!({ "localPart": "unknown-box" }), None),
+            // The generated address no longer works once the monitor has a name of its own.
+            (
+                mon_id,
+                json!({ "localPart": format!("monitor-{named_key}") }),
+                None,
+            ),
+            (
+                mon_id,
+                json!({ "localPart": "ALERTS-INBOX", "emailSubject": "Ping" }),
+                Some("Ping"),
+            ),
+            (
+                key_only_id,
+                json!({ "localPart": format!("monitor-{only_key}"), "emailSubject": "Key ping" }),
+                Some("Key ping"),
+            ),
+        ] {
+            let mut data = json!({
+                "emailFrom": "bot@example.com",
+                "emailTo": format!("monitor-{only_key}@in.example.com"),
+                "emailBody": "ok",
+                "receivedAt": Utc::now().to_rfc3339(),
+            });
+            if let (Some(data), Some(job)) = (data.as_object_mut(), job.as_object()) {
+                data.extend(job.clone());
+            }
+            email_consumer
+                .run(WorkerJobContext::new(
+                    "incoming-email",
+                    QueueName::MonitorIngest,
+                    data,
+                    JobDeadline::with_timeout(Duration::from_secs(10)),
+                ))
+                .await?;
+            let held: Option<Value> = sqlx::query_scalar(
+                r#"SELECT "incomingEmailMonitorRequest" FROM "Monitor" WHERE "_id" = $1"#,
+            )
+            .bind(monitor)
+            .fetch_one(&pool)
             .await?;
-        // Unknown non-monitor localPart -> Ok
-        email_consumer
-            .run(WorkerJobContext::new(
-                "incoming-email",
-                QueueName::MonitorIngest,
-                json!({ "localPart": "unknown-box" }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
-            .await?;
-        // monitor-<key> ignored when custom localPart is configured!
-        email_consumer
-            .run(WorkerJobContext::new(
-                "incoming-email",
-                QueueName::MonitorIngest,
-                json!({ "localPart": "monitor-sec-email-1" }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
-            .await?;
-        // Custom localPart matches monitor and evaluates!
-        email_consumer
-            .run(WorkerJobContext::new(
-                "incoming-email",
-                QueueName::MonitorIngest,
-                json!({
-                    "localPart": "ALERTS-INBOX",
-                    "emailFrom": "bot@example.com",
-                    "emailTo": "alerts-inbox@in.example.com",
-                    "emailSubject": "Ping",
-                    "emailBody": "ok",
-                    "emailHeaders": { "x-test": "1" },
-                    "receivedAt": Utc::now().to_rfc3339()
-                }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
-            .await?;
-
-        // Second incoming email monitor WITHOUT custom localPart matches `monitor-<secretKey>` via PresentedKey!
-        let mon_key_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "incomingEmailSecretKey")
-               VALUES ($1, 1, $2, 'Key Email Mon', 'key-email-mon', 'Incoming Email', $3, 'sec-email-2')"#,
-        )
-        .bind(mon_key_id)
-        .bind(project_id)
-        .bind(ms_id)
-        .execute(&pool)
-        .await?;
-        email_consumer
-            .run(WorkerJobContext::new(
-                "incoming-email",
-                QueueName::MonitorIngest,
-                json!({
-                    "localPart": "monitor-sec-email-2",
-                    "emailFrom": "bot@example.com",
-                    "emailTo": "monitor-sec-email-2@in.example.com",
-                    "emailSubject": "Key Ping",
-                    "emailBody": "ok",
-                    "receivedAt": Utc::now().to_rfc3339()
-                }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
-            .await?;
+            let held_subject = held
+                .as_ref()
+                .and_then(|email| email["emailSubject"].as_str());
+            assert_eq!(held_subject, subject, "{job}");
+            assert!(
+                !format!("{held:?}").contains(&only_key.to_string()),
+                "{held:?}"
+            );
+        }
 
         // 4. ProbeMonitorTestConsumer: missing IDs + real MonitorTest row update
         sqlx::query(r#"INSERT INTO "Probe" ("_id", "version", "projectId", "name", "slug", "key", "probeVersion") VALUES ($1, 1, $2, 'P1', 'p1', 'pk-1', '1.0.0')"#)

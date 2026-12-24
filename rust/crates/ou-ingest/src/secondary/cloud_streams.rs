@@ -502,7 +502,7 @@ async fn decode_firehose_envelope(
         }
     };
 
-    serde_json::from_slice(&decoded_wire).map_err(|_| {
+    js_json::from_slice(&decoded_wire).map_err(|_| {
         state
             .key_store
             .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Malformed);
@@ -710,7 +710,7 @@ async fn decode_firehose_records(
         if !recognized && !is_metrics {
             let text = String::from_utf8_lossy(&rec_bytes);
             for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                if let Ok(val) = serde_json::from_str::<Value>(line) {
+                if let Ok(val) = js_json::from_str::<Value>(line) {
                     let (_, _, rec) = fluent_record_to_otlp_log(val, now_ns);
                     log_records.push(rec);
                 } else {
@@ -976,7 +976,7 @@ pub(super) async fn gcp_pubsub_ingest(
         }
     };
 
-    let envelope: PubSubEnvelope = match serde_json::from_slice(&body) {
+    let envelope: PubSubEnvelope = match js_json::from_slice(&body) {
         Ok(e) => e,
         Err(_) => {
             state.key_store.note_cloud_stream_refusal(
@@ -1310,7 +1310,7 @@ fn build_gcp_pubsub_log_record(
     let mut gcp_region = String::new();
     let mut gcp_log_id = String::new();
 
-    let otlp_rec = match serde_json::from_slice::<Value>(decoded_data) {
+    let otlp_rec = match js_json::from_slice::<Value>(decoded_data) {
         Ok(Value::Object(obj)) => {
             let raw_sev = obj
                 .get("severity")
@@ -1512,7 +1512,7 @@ impl AzureEventHubsProcessor {
         let mut metrics = Vec::new();
 
         for raw in raw_events {
-            let Ok(parsed) = serde_json::from_slice::<Value>(raw) else {
+            let Ok(parsed) = js_json::from_slice::<Value>(raw) else {
                 continue;
             };
             let items: Vec<Value> =
@@ -1707,7 +1707,7 @@ pub(super) async fn vercel_log_drain_ingest(
     let text = String::from_utf8_lossy(&decoded);
     let trimmed = text.trim();
     let entries: Vec<Value> = if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<Value>>(trimmed).map_err(|_| {
+        js_json::from_str::<Vec<Value>>(trimmed).map_err(|_| {
             json_refusal(
                 StatusCode::BAD_REQUEST,
                 "Malformed Vercel JSON array payload.",
@@ -1716,7 +1716,7 @@ pub(super) async fn vercel_log_drain_ingest(
     } else {
         let mut out = Vec::new();
         for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let v: Value = serde_json::from_str(line).map_err(|_| {
+            let v: Value = js_json::from_str(line).map_err(|_| {
                 json_refusal(
                     StatusCode::BAD_REQUEST,
                     "Malformed Vercel NDJSON log entry.",

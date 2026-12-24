@@ -217,8 +217,6 @@ struct MonitorStack {
     server_monitor_executor: Arc<CheckServerOnlineStatusExecutor>,
     incoming_email_online_executor: Arc<IncomingEmailOnlineStatusExecutor>,
     network_device_stale_executor: Arc<NetworkDeviceStalePollsExecutor>,
-    key_secrets: KeySecrets,
-    monitor_keys: MonitorKeys,
     probe_check_job: Arc<dyn IngestJob>,
     incoming_request_job: Arc<dyn IngestJob>,
     incoming_request_pending_job: Arc<dyn IngestJob>,
@@ -346,14 +344,14 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
     ));
     let server_monitor_job: Arc<dyn IngestJob> =
         Arc::clone(&server_monitor_job_concrete) as Arc<dyn IngestJob>;
-    let incoming_email_job_concrete = Arc::new(IncomingEmailIngestJob::new(
-        evaluator.clone(),
-        monitor_keys.clone(),
-    ));
+    let incoming_email_job_concrete = Arc::new(
+        IncomingEmailIngestJob::new(evaluator.clone(), monitor_keys)
+            .with_inbound_domain(env.get_non_empty("INBOUND_EMAIL_DOMAIN")),
+    );
     let incoming_email_job: Arc<dyn IngestJob> =
         Arc::clone(&incoming_email_job_concrete) as Arc<dyn IngestJob>;
     let check_heartbeat = CheckHeartbeat::new(pool.clone(), evaluator.clone(), cache, lock)
-        .with_known_keys(known_keys, key_secrets.clone())
+        .with_known_keys(known_keys, key_secrets)
         .with_received_at_store(ir_stores.received_at)
         .with_sweep_queue(monitor_ingest_sink)
         .with_inline_only(sweep_inline_only);
@@ -365,8 +363,6 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         server_monitor_executor,
         incoming_email_online_executor,
         network_device_stale_executor,
-        key_secrets,
-        monitor_keys,
         probe_check_job,
         incoming_request_job,
         incoming_request_pending_job,
@@ -833,8 +829,6 @@ pub(crate) async fn start_with(
             pool: pool.clone(),
             clickhouse: composition.datastores.clickhouse.clone(),
             evaluator: monitors.evaluator,
-            monitor_keys: monitors.monitor_keys,
-            key_secrets: monitors.key_secrets,
             server_monitor_job: monitors.server_monitor_job_concrete,
             incoming_email_job: monitors.incoming_email_job_concrete,
         },

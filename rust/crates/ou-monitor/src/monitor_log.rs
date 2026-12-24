@@ -4,6 +4,7 @@
 
 use crate::evaluation_summary::MonitorEvaluationSummary;
 use crate::evidence_redaction::{strip_agent_credentials, to_stored_check};
+use crate::incoming_request::to_storable_json;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
@@ -516,7 +517,7 @@ pub async fn persist_incoming_email_request(
     keep_response_content: bool,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
-    let stored = redact_check_for_log(request, keep_response_content);
+    let stored = to_storable_json(&redact_check_for_log(request, keep_response_content));
     sqlx::query(
         r#"UPDATE "Monitor"
            SET "incomingEmailMonitorRequest" = $2,

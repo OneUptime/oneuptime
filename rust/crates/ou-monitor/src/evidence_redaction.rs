@@ -16,6 +16,7 @@
 use crate::anomaly::payload::remove_baselines;
 use crate::incoming_request::to_storable_json;
 use crate::json::js_number_text;
+use crate::record_text::REQUEST_BODY_TEXT;
 use crate::subscription_confirmation::{apply_fields_to_keep, get_fields_to_keep};
 use ou_log_redaction::{is_sensitive_log_key, normalize_log_key, redact_log_string, REDACTED};
 use percent_encoding::percent_decode_str;
@@ -743,6 +744,9 @@ pub fn to_stored_check(
         return persisted;
     };
     remove_baselines(&mut obj);
+
+    // The body is stored once, where its secrets are masked.
+    obj.remove(REQUEST_BODY_TEXT);
 
     let is_incoming_email = monitor_type == Some("Incoming Email");
     let governs_content =

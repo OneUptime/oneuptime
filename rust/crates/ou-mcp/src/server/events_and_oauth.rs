@@ -14,7 +14,6 @@ use crate::oauth::{
     AuthorizeParams, BearerChallenge, ClientMetadata, McpRateLimitBucket, OAuthParameters,
     RevocationParams, TokenEndpointParams,
 };
-use crate::qs::{self};
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -23,7 +22,8 @@ use axum::Json;
 use chrono::Utc;
 use futures::stream;
 use ou_db_pg::holds_project_wide;
-use ou_security::is_json_body_content_type;
+use ou_security::request_body::charset_of;
+use ou_security::{is_json_body_content_type, qs};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::convert::Infallible;
@@ -299,8 +299,7 @@ pub(super) async fn mcp_events_sse_handler(
         Err(resp) => return resp,
     };
 
-    let parsed_query = qs::parse_query(raw_query.as_deref().unwrap_or(""));
-    let query_map = parsed_query.as_object().cloned().unwrap_or_default();
+    let query_map = Map::from(qs::parse_query(raw_query.as_deref().unwrap_or("")));
 
     if let Some(resp) = reject_if_cross_tenant_project(query_map.get("projectId"), &auth.project_id)
     {
@@ -560,8 +559,7 @@ pub(super) async fn mcp_webhook_list(
         Err(resp) => return resp,
     };
 
-    let parsed_query = qs::parse_query(raw_query.as_deref().unwrap_or(""));
-    let query_map = parsed_query.as_object().cloned().unwrap_or_default();
+    let query_map = Map::from(qs::parse_query(raw_query.as_deref().unwrap_or("")));
     if let Some(resp) = reject_if_cross_tenant_project(query_map.get("projectId"), &auth.project_id)
     {
         return resp;
@@ -725,7 +723,7 @@ pub(super) async fn oauth_authorize_get(
     {
         return authorize_rate_limit_refusal(refusal);
     }
-    let query = qs::parse_query(query.as_deref().unwrap_or_default());
+    let query = Value::Object(qs::parse_query(query.as_deref().unwrap_or_default()).into());
     start_authorization(&state, &OAuthParameters::from_value(query)).await
 }
 
@@ -957,27 +955,13 @@ pub(super) async fn read_oauth_body(headers: &HeaderMap, body: Body) -> Result<V
         return Ok(Value::Object(Map::new()));
     }
     if is_form {
-        return Ok(qs::parse_form(&String::from_utf8_lossy(&decoded))?);
+        let form = qs::parse_form(&String::from_utf8_lossy(&decoded))?;
+        return Ok(Value::Object(form.into()));
     }
     if !utf8 {
         return Err(BodyRefusal::CharsetUnsupported);
     }
     parse_json_body(&decoded)
-}
-
-/// The `charset` a `Content-Type` names, lowercased (body-parser's `getCharset`).
-pub(super) fn charset_of(content_type: &str) -> Option<String> {
-    content_type.split(';').skip(1).find_map(|parameter| {
-        let (name, value) = parameter.split_once('=')?;
-        name.trim().eq_ignore_ascii_case("charset").then(|| {
-            let value = value.trim();
-            let unquoted = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(value);
-            unquoted.to_ascii_lowercase()
-        })
-    })
 }
 
 #[cfg(test)]

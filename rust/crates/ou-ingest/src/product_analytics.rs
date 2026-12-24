@@ -28,7 +28,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use ou_config::js;
+use ou_config::{js, js_json};
 use ou_monitor::json::js_number_text;
 use ou_telemetry::auth::resolve_telemetry_client_origin;
 use serde_json::{json, Value};
@@ -647,7 +647,7 @@ async fn file_batch(
     }
     let (app_identifier, _) = read_replay_headers(headers)
         .map_err(|(reason, message)| Refusal::saying(StatusCode::BAD_REQUEST, reason, message))?;
-    let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    let body: Value = js_json::from_slice(body).unwrap_or_default();
     let Some(valkey) = state.valkey.as_deref() else {
         return Err(Refusal::unavailable("rate-counter-unavailable"));
     };

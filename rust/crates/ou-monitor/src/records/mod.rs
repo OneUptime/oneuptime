@@ -25,7 +25,6 @@ use crate::record_text::{
     title_storage_map, Json, MonitorIdentity, MAX_RECORD_TITLE_LENGTH,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use data_encoding::HEXLOWER;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::milestones::ActivationMilestone;
@@ -43,7 +42,6 @@ use ou_workers::monitor_resources::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -53,10 +51,6 @@ use uuid::Uuid;
 
 /// How many open records Node reads of a monitor (`LIMIT_PER_PROJECT`).
 const OPEN_RECORDS_READ: i64 = 10_000;
-
-/// Maximum incidents (and separately alerts) one Incoming Email monitor may
-/// open from individual emails per hour (`IncomingEmailOpenForEveryEmail.MAX_OPENED_FROM_EMAILS_PER_HOUR`).
-pub const MAX_OPENED_FROM_EMAILS_PER_HOUR: i64 = 60;
 
 /// Stored monitor evidence attached to a newly opened incident or alert
 /// (`createdStateLog`, `monitorSummary`, `evaluationDetails`, `telemetryQuery`).
@@ -148,7 +142,7 @@ impl RecordKind {
         }
     }
 
-    const fn noun(self) -> &'static str {
+    pub(crate) const fn noun(self) -> &'static str {
         match self {
             Self::Incident => "incident",
             Self::Alert => "alert",
@@ -866,19 +860,18 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
 }
 
 mod cloud_parents;
+mod emails;
 mod formatting;
 mod series_pass;
 mod series_rollup;
 mod store;
 
 use cloud_parents::SeriesOfParents;
+pub(crate) use emails::{EmailRecord, EmailRecords};
 use formatting::*;
-pub use formatting::{
-    email_message_fingerprint, extract_email_thread_fingerprints, is_auto_reply_email,
-};
 pub(crate) use series_pass::{OwnRecords, RecordToOpen, SeriesToOpen};
 pub(crate) use store::read_project_states;
-pub use store::{EmailReplyNote, MonitorRecords};
+pub use store::MonitorRecords;
 
 #[cfg(test)]
 mod tests {
@@ -920,37 +913,6 @@ mod tests {
             "parent monitors \"Database\" is Offline, \"Cache\" is Offline"
         );
         assert!(!DependencySuppression::default().is_suppressed());
-    }
-
-    #[test]
-    fn incoming_email_fingerprints_threading_and_auto_reply_detection() {
-        let headers = json!({
-            "Message-ID": " <MSG-123@Example.COM> ",
-            "In-Reply-To": "<root-1@example.com>",
-            "References": "<root-1@example.com> <mid-2@example.com>",
-        });
-        let (self_fp, ancestors) = extract_email_thread_fingerprints(Some(&headers));
-        assert_eq!(self_fp, email_message_fingerprint("msg-123@example.com"));
-        assert!(self_fp.as_deref().is_some_and(|s| s.starts_with("email:")));
-        assert_eq!(ancestors.len(), 2);
-        assert_eq!(
-            ancestors.first(),
-            email_message_fingerprint("root-1@example.com").as_ref()
-        );
-        assert!(!is_auto_reply_email(Some(&headers)));
-
-        assert!(is_auto_reply_email(Some(&json!({
-            "Auto-Submitted": "auto-replied"
-        }))));
-        assert!(!is_auto_reply_email(Some(&json!({
-            "Auto-Submitted": "no"
-        }))));
-        assert!(is_auto_reply_email(Some(&json!({
-            "Precedence": "bulk"
-        }))));
-        assert!(is_auto_reply_email(Some(&json!({
-            "Return-Path": "<>"
-        }))));
     }
 
     #[test]
