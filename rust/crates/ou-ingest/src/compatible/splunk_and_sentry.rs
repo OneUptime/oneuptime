@@ -606,16 +606,12 @@ pub(super) async fn resolve_sentry_materialize_context(
         (None, None) => None,
     };
 
-    let mut res_map = BTreeMap::new();
-    if let Some(ref res) = effective_res {
-        for kv in &res.attributes {
-            res_map.insert(kv.key.clone(), kv.value.to_attr_string());
-        }
-    }
-    let explicit_service_name = res_map
-        .get("service.name")
-        .cloned()
-        .filter(|s| !s.trim().is_empty());
+    let texts = attribute_texts(
+        effective_res
+            .as_ref()
+            .map_or(&[][..], |res| &res.attributes),
+    );
+    let explicit_service_name = texts.get("service.name").cloned();
     let service_name = explicit_service_name
         .clone()
         .unwrap_or_else(|| UNKNOWN_SERVICE_NAME.to_string());
@@ -647,7 +643,7 @@ pub(super) async fn resolve_sentry_materialize_context(
         }
     }
 
-    let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &res_map);
+    let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &texts);
     let mut resource_stamps = BTreeMap::new();
     resource_stamps.insert(
         "oneuptime.service.id".to_string(),
