@@ -11,6 +11,7 @@ use crate::draft_prompts::{
     alert_note_messages, episode_postmortem_messages, incident_note_messages,
     incident_postmortem_messages, maintenance_note_messages, NoteAudience,
 };
+use crate::postmortem_note_action_items::action_item_code_task_markdown;
 use crate::state::{
     AiDraftProvider, CallSummaryOutput, DomainError, DraftKind, DraftRequest, StartCodeTaskRequest,
 };
@@ -1666,18 +1667,19 @@ impl AiDraftProvider for LiveAiDraftProvider {
 
         let feed_id = Uuid::new_v4();
         // Best-effort IncidentFeed entry matching Node `PostmortemActionItemCodeTasks.ts:327-345`.
-        let feed_markdown = action_item_code_task_feed_markdown(&item_title, kind, &repo_name);
+        let is_test = kind.eq_ignore_ascii_case("Test");
+        let feed_markdown = action_item_code_task_markdown(&item_title, is_test, &repo_name);
         if let Err(err) = sqlx::query(
             r#"INSERT INTO "IncidentFeed" (
                    "_id", "projectId", "incidentId", "incidentFeedEventType",
                    "feedInfoInMarkdown", "displayColor", "userId", "postedAt",
                    "version", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, 'Postmortem Note', $4, '#6b7280', $5, now(), 1, now(), now())"#,
+               ) VALUES ($1, $2, $3, 'PostmortemNote', $4, '#6b7280', $5, now(), 1, now(), now())"#,
         )
         .bind(feed_id)
         .bind(project_uuid)
         .bind(incident_uuid)
-        .bind(&feed_markdown)
+        .bind(feed_markdown.as_str())
         .bind(caller_user_uuid)
         .execute(&self.pool)
         .await
@@ -1791,23 +1793,6 @@ fn build_action_item_code_task_request(
         ));
     }
     cut_prompt_text(&lines.join("\n"), 10_000)
-}
-
-fn action_item_code_task_feed_markdown(title: &str, kind: &str, repository_name: &str) -> String {
-    let what = if kind.eq_ignore_ascii_case("Test") {
-        "a test"
-    } else {
-        "a pull request"
-    };
-    let clean_title = title.trim();
-    let clean_repo = repository_name.trim();
-    if clean_repo.is_empty() {
-        format!("Asked OneUptime AI to write {what} for postmortem action item **{clean_title}**.")
-    } else {
-        format!(
-            "Asked OneUptime AI to write {what} in **{clean_repo}** for postmortem action item **{clean_title}**."
-        )
-    }
 }
 
 impl LiveAiDraftProvider {
