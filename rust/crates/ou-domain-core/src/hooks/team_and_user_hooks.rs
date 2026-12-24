@@ -1,6 +1,7 @@
 //! TeamHooks, TeamPermissionHooks, and MonitorTemplateHooks.
 
 use super::*;
+use ou_model_hooks::monitor_steps;
 use ou_model_hooks::saved_monitor_steps::{
     complete_steps_of_new_template, complete_steps_of_templates,
 };
@@ -772,9 +773,9 @@ impl ModelHooks for TeamPermissionHooks {
     }
 }
 
-/// `MonitorTemplate` hooks validating per-step `doNotSyncFields` against the template's
-/// `monitorType` on create and update (`MonitorTemplateService.validateSyncFields`), and
-/// completing its steps as a monitor's are.
+/// `MonitorTemplate` hooks: a template's steps are judged and completed as a monitor's are, since
+/// every monitor made or synced from it takes them, and so are the fields it does not sync
+/// (`MonitorTemplateService.onBeforeCreate`, `onBeforeUpdate`).
 #[derive(Debug, Clone, Default)]
 pub struct MonitorTemplateHooks;
 
@@ -789,6 +790,7 @@ impl ModelHooks for MonitorTemplateHooks {
         let monitor_steps = create_by.data.get("monitorSteps");
         validate_monitor_steps_sync_fields(monitor_steps, monitor_type)
             .map_err(|err| DbError::BadData(err.to_string()))?;
+        monitor_steps::check_create(ctx.service, &mut create_by).await?;
         complete_steps_of_new_template(ctx.service, &mut create_by).await?;
         Ok(OnCreate::new(create_by))
     }
@@ -804,14 +806,11 @@ impl ModelHooks for MonitorTemplateHooks {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let select: Map<String, Value> = [
-            ("_id".to_string(), Value::Bool(true)),
-            ("monitorSteps".to_string(), Value::Bool(true)),
-            ("monitorType".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]
-        .into_iter()
-        .collect();
+        monitor_steps::read_written_steps(&mut update_by.data)?;
+        let select: Map<String, Value> = monitor_steps::JUDGED_COLUMNS
+            .iter()
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
         let templates = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
@@ -830,6 +829,7 @@ impl ModelHooks for MonitorTemplateHooks {
             validate_monitor_steps_sync_fields(effective_steps, effective_type)
                 .map_err(|err| DbError::BadData(err.to_string()))?;
         }
+        monitor_steps::check_update(ctx.service, &update_by, &templates).await?;
         complete_steps_of_templates(ctx.service, &mut update_by, &templates).await?;
         Ok(OnUpdate::new(update_by))
     }
