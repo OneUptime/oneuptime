@@ -19,7 +19,7 @@
 //! gateway.
 
 use crate::call_keypad::record_acknowledgement;
-use crate::escalation::{pass_on_result_sentence, PassOnRefusal};
+use crate::escalation::{PassOnReader, PassOnWords};
 use crate::page_links::decode_signed_claims;
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Utc};
@@ -354,28 +354,26 @@ async fn escalate(
             "This page did not come from an on-call policy, so there is no next level to escalate it to.",
         ));
     };
+    let user_id = notification.user_id.to_string();
+    let timezone = state.oncall_store.timezone_of(&user_id).await?;
     let outcome = state
         .escalation_engine
-        .pass_on_execution(&run.to_string(), &notification.user_id.to_string(), None)
+        .pass_on_execution(&run.to_string(), &user_id, None)
         .await?;
-    Ok(match outcome.result.filter(|_| outcome.passed_on) {
-        Some(result) => CustomChannelActionAnswer::new(
-            action,
-            CustomChannelActionResult::Escalated,
-            pass_on_result_sentence(&result),
-        ),
-        None => CustomChannelActionAnswer::new(
-            action,
-            CustomChannelActionResult::NotEscalated,
-            outcome.sentence.unwrap_or_else(|| {
-                outcome
-                    .refusal
-                    .unwrap_or(PassOnRefusal::NotPaged)
-                    .sentence()
-                    .to_string()
-            }),
-        ),
-    })
+    let words = PassOnWords::on_screen(PassOnReader {
+        timezone: timezone.as_deref(),
+        now: state.clock.now(),
+    });
+    let result = if outcome.passed_on {
+        CustomChannelActionResult::Escalated
+    } else {
+        CustomChannelActionResult::NotEscalated
+    };
+    Ok(CustomChannelActionAnswer::new(
+        action,
+        result,
+        words.answer(&outcome, None),
+    ))
 }
 
 /// How a record kind is resolved: the table of its states, the column a record names its

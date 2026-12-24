@@ -15,7 +15,7 @@ use ou_domain_incidents::call_keypad::{
     CallVoice, KeypadTokenRefusal, KEYPAD_TOKEN_EXPIRES_IN_SECONDS,
 };
 use ou_domain_incidents::escalation::{
-    PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo,
+    PassOnOutcomeKind, PassOnReader, PassOnRefusal, PassOnResult, PassOnRuleInfo,
 };
 use ou_domain_incidents::page_links::{decode_signed_claims, sign_page_link_token};
 use ou_domain_incidents::twilio::{TwilioCallbackHealth, TwilioCallbackKey};
@@ -25,6 +25,14 @@ use serde_json::{json, Map, Value};
 const ITEM: &str = "0e5c8f2a-1b3c-4d5e-8f90-123456789abc";
 const OTHER_ITEM: &str = "11111111-1b3c-4d5e-8f90-123456789abc";
 const KEY: &str = "keypad-test-signing-key";
+
+/// Whoever hears an answer, on the first of June 2026.
+fn on_the_phone() -> Result<PassOnReader<'static>, AnyError> {
+    Ok(PassOnReader {
+        timezone: None,
+        now: at(2026, 6, 1, 5, 0)?,
+    })
+}
 
 fn list<'a>(golden: &'a Value, name: &str) -> Result<&'a Vec<Value>, AnyError> {
     golden[name]
@@ -147,7 +155,7 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
         };
         let answers = answers_in(case["voice"].as_str());
         assert_eq!(
-            call_answer_escalated(&answers, text(case, "noun")?, &result),
+            call_answer_escalated(&answers, text(case, "noun")?, &result, on_the_phone()?),
             text(case, "sentence")?,
             "{case}"
         );
@@ -162,7 +170,8 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
         call_answer_escalated(
             &answers_in(Some("Polly.Vicki-Neural")),
             "incident",
-            &still_paged
+            &still_paged,
+            on_the_phone()?
         ),
         "Sie haben diesen Vorfall eskaliert. Jemand wird weiterhin alarmiert. Auf Wiederhören."
     );
@@ -170,7 +179,8 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
         call_answer_escalated(
             &answers_in(Some("Polly.Kazuha-Neural")),
             "incident",
-            &still_paged
+            &still_paged,
+            on_the_phone()?
         ),
         "このインシデントをエスカレーションしました。 誰か は引き続き呼び出されています。 失礼いたします。"
     );
@@ -178,7 +188,7 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
         let refusal: PassOnRefusal = serde_json::from_value(case["refusal"].clone())?;
         let answers = answers_in(case["voice"].as_str());
         assert_eq!(
-            call_answer_not_escalated(&answers, refusal, text(case, "noun")?),
+            call_answer_not_escalated(&answers, refusal, None, text(case, "noun")?),
             text(case, "sentence")?,
             "{case}"
         );
@@ -211,14 +221,15 @@ fn pass_on_call_speaks_level_responder_names_and_next_step_time() -> TestResult 
         ..PassOnResult::default()
     };
     assert_eq!(
-        call_answer_escalated(&answers_in(None), "incident", &next_one),
+        call_answer_escalated(&answers_in(None), "incident", &next_one, on_the_phone()?),
         "You escalated this incident. The policy is now paging Platform leads (Level 2 of 3): Sam Lee. Good bye."
     );
     assert_eq!(
         call_answer_escalated(
             &answers_in(Some("Polly.Vicki-Neural")),
             "incident",
-            &next_one
+            &next_one,
+            on_the_phone()?
         ),
         "Sie haben diesen Vorfall eskaliert. Die Richtlinie alarmiert jetzt Platform leads (Stufe 2 von 3): Sam Lee. Auf Wiederhören."
     );
@@ -234,7 +245,7 @@ fn pass_on_call_speaks_level_responder_names_and_next_step_time() -> TestResult 
         ..PassOnResult::default()
     };
     assert_eq!(
-        call_answer_escalated(&answers_in(None), "alert", &next_three),
+        call_answer_escalated(&answers_in(None), "alert", &next_three, on_the_phone()?),
         "You escalated this alert. The policy is now paging Level 2 of 3: Ana, Bob and Carl. Good bye."
     );
 
@@ -254,7 +265,7 @@ fn pass_on_call_speaks_level_responder_names_and_next_step_time() -> TestResult 
         ..PassOnResult::default()
     };
     assert_eq!(
-        call_answer_escalated(&answers_in(None), "incident", &others),
+        call_answer_escalated(&answers_in(None), "incident", &others, on_the_phone()?),
         "You escalated this incident. Bob Smith is still being paged. If nobody acknowledges by 5:28 AM UTC, the policy pages Level 3 of 3 next. Good bye."
     );
     Ok(())
