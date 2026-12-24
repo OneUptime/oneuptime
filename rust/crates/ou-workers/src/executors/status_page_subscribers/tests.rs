@@ -31,6 +31,7 @@ use tokio::sync::Mutex as TokioMutex;
 
 mod postmortems;
 mod subscribed;
+mod webhook_addresses;
 
 #[test]
 fn custom_email_template_escapes_plain_values_and_keeps_safe_html() {
