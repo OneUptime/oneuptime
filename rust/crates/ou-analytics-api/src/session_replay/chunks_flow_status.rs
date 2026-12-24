@@ -732,10 +732,15 @@ fn assemble_user_flow_journeys(
             (Some(s), Some(e)) if e >= s => e - s,
             _ => 0,
         };
-        let duration_ms = json_i64(obj, "flowDurationMs").max(span_ms);
+        let is_finalized = json_bool(obj, "flowIsFinalized");
+        let header_duration_ms = json_i64(obj, "flowDurationMs");
+        let duration_ms = if is_finalized {
+            header_duration_ms
+        } else {
+            header_duration_ms.max(span_ms)
+        };
         let error_count = json_i64(obj, "flowErrorCount").max(chunk_err_sum);
         let frustration_count = json_i64(obj, "flowFrustrationCount").max(chunk_frust_sum);
-        let is_finalized = json_bool(obj, "flowIsFinalized");
         let chunk_count = json_i64(obj, "flowChunkCount");
         let sealed_reason = json_str(obj, "flowSealedReason");
         let has_recording = (!is_finalized || chunk_count > 0 || has_chunk_rows)

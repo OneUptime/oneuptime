@@ -2,6 +2,7 @@
 
 use super::*;
 use ou_config::EnvSource;
+use ou_telemetry::replay_footage::ReplayChunk;
 use std::borrow::Cow;
 
 // ============================================================================
@@ -93,6 +94,21 @@ pub(super) struct ProvisionalHeaderInput<'a> {
     pub(super) created_at_str: &'a str,
     pub(super) retention_str: &'a str,
     pub(super) version: u64,
+}
+
+/// Whether the chunk shows something of the visit.
+fn has_footage(env: &SessionReplayChunkEnvelope) -> bool {
+    let length_ms = env
+        .chunk_end_offset_ms
+        .saturating_sub(env.chunk_start_offset_ms);
+    ReplayChunk {
+        event_count: i64::from(env.event_count),
+        recorder_kind: &env.recorder_kind,
+        is_final: env.is_final,
+        has_full_snapshot: env.has_full_snapshot,
+        length_ms: i64::try_from(length_ms).unwrap_or(i64::MAX),
+    }
+    .has_footage()
 }
 
 /// Charge parameters for [`SessionReplayChunkStorage::consume_chunk_limits`].
@@ -663,12 +679,17 @@ impl SessionReplayChunkStorage {
                 }
             }
             c.chunk_end_offset_ms = c.chunk_end_offset_ms.max(env.chunk_end_offset_ms);
+            if has_footage(env) {
+                c.footage_end_offset_ms = c.footage_end_offset_ms.max(env.chunk_end_offset_ms);
+            }
             for route in chunk_routes {
                 if c.routes.len() < PROVISIONAL_HEADER_MAX_ROUTES && !c.routes.contains(route) {
                     c.routes.push(route.clone());
                 }
             }
-            c.page_count = (c.routes.len() as i32).max(c.page_count).max(1);
+            // Not their sum: a chunk can arrive twice, and Product Analytics keeps the highest
+            // number any header of the session ever had.
+            c.page_count = c.page_count.max(env.signals.route_count);
             for tid in &env.trace_ids {
                 if c.trace_ids.len() < PROVISIONAL_HEADER_MAX_TRACE_IDS
                     && !c.trace_ids.contains(tid)
@@ -768,8 +789,11 @@ impl SessionReplayChunkStorage {
         };
 
         let start_dt = carry.session_start.unwrap_or(session_start_dt);
-        let duration_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
-        let end_dt = later(start_dt, ChronoDuration::try_milliseconds(duration_ms));
+        let recorded_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
+        let end_dt = later(start_dt, ChronoDuration::try_milliseconds(recorded_ms));
+        // Up to the footage, which is the least the finished header will say: a chunk that only
+        // closes the recording can come long after the visitor left.
+        let duration_ms = i64::try_from(carry.footage_end_offset_ms).unwrap_or(0);
         let mut attributes = Map::new();
         if !carry.capabilities.is_empty() {
             if let Ok(caps_json) = serde_json::to_string(&carry.capabilities) {

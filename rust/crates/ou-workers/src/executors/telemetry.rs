@@ -135,7 +135,8 @@ impl DomainJobExecutor for TelemetryExecutor {
             "Rum:FinalizeEndedSessions" => self.finish_sessions(FinalizeMode::Ended, ctx).await?,
             "Rum:FinalizeSessions" => self.finish_sessions(FinalizeMode::IdleTimeout, ctx).await?,
             "Rum:SweepNeverFinalizedSessions" => {
-                self.finish_sessions(FinalizeMode::OrphanSweep, ctx).await?
+                let swept = self.finish_sessions(FinalizeMode::OrphanSweep, ctx).await?;
+                swept + self.finish_sessions(FinalizeMode::CountAgain, ctx).await?
             }
             "Rum:MaterializePinnedSessions" => {
                 materialize_pinned_sessions(&self.deps, &ctx.deadline, &ctx.report).await?
