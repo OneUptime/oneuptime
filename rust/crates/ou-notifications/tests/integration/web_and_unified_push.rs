@@ -504,7 +504,7 @@ async fn web_push_is_refused_before_sending_what_cannot_be_sent() -> TestResult 
         false,
     )
     .await;
-    assert!(matches!(unreachable, Err(MessagingError::Transport(_))));
+    assert!(matches!(unreachable, Err(MessagingError::NotReached(_))));
     Ok(())
 }
 
@@ -593,7 +593,7 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
             "normal",
         )
         .await,
-        Err(MessagingError::Transport(_))
+        Err(MessagingError::NotReached(_))
     ));
     let mut broken = subscription_at(gone.base.clone());
     broken.auth = "short".to_owned();

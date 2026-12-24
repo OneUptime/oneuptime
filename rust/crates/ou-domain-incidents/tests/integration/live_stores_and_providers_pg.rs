@@ -2182,7 +2182,8 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     assert_eq!(rep_again.rules_dispatched, 0);
     assert_eq!(transports.sent.lock().len(), 1);
 
-    // 4. Stuck 'Sending' timeline >15m settles with STUCK_NOTIFICATION_STATUS_MESSAGE and version 2.
+    // 4. A timeline still 'Sending' after the day in which it is sent again settles with
+    //    STUCK_NOTIFICATION_STATUS_MESSAGE and version 2.
     let stuck_tl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "UserOnCallLogTimeline" (
@@ -2197,7 +2198,7 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     .bind(uocl_id)
     .bind(exec_id)
     .bind(exec_tl_id)
-    .bind(Utc::now() - chrono::Duration::minutes(20))
+    .bind(Utc::now() - chrono::Duration::minutes(25 * 60 + 30))
     .execute(&pool)
     .await?;
 

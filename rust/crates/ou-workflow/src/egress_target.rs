@@ -33,7 +33,8 @@ pub(crate) async fn allowed_server_addresses(
     dns_lookup: &dyn DnsLookup,
 ) -> Result<Vec<IpAddr>, String> {
     let resolver = StepLookup { dns_lookup, port };
-    addresses_allowed_by(policy, host, label, &resolver).await
+    let allowed = addresses_allowed_by(policy, host, label, &resolver).await;
+    allowed.map_err(String::from)
 }
 
 #[cfg(test)]

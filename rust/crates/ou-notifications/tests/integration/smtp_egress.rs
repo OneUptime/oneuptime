@@ -75,7 +75,8 @@ async fn smtp_hosts_are_checked_as_nodes_egress_guard_checks_them() -> TestResul
         };
         let ours = allowed_addresses(host, SMTP_SERVER_LABEL, policy, &FixtureResolver)
             .await
-            .map(|found| found.iter().map(IpAddr::to_string).collect::<Vec<_>>());
+            .map(|found| found.iter().map(IpAddr::to_string).collect::<Vec<_>>())
+            .map_err(String::from);
         let node = match check[3].as_array() {
             Some(found) => Ok(found
                 .iter()
@@ -105,7 +106,9 @@ async fn the_systems_resolver_finds_a_host_or_says_why_not() -> TestResult {
         &SystemResolver,
     )
     .await;
-    let message = refused.err().ok_or("localhost was allowed")?;
+    let refused = refused.err().ok_or("localhost was allowed")?;
+    assert!(!refused.may_pass);
+    let message = refused.words;
     assert!(
         message.starts_with("SMTP server host localhost resolves to "),
         "{message}"
@@ -120,7 +123,10 @@ async fn the_systems_resolver_finds_a_host_or_says_why_not() -> TestResult {
         &SystemResolver,
     )
     .await;
-    let message = detailed.err().ok_or("an unknown host was allowed")?;
+    let refused = detailed.err().ok_or("an unknown host was allowed")?;
+    // It may be known another time.
+    assert!(refused.may_pass);
+    let message = refused.words;
     assert!(
         message.starts_with("Could not resolve smtp server host no-such-host.invalid: "),
         "{message}"
@@ -133,7 +139,7 @@ async fn the_systems_resolver_finds_a_host_or_says_why_not() -> TestResult {
     )
     .await;
     assert_eq!(
-        plain,
+        plain.map_err(String::from),
         Err("SMTP server host no-such-host.invalid could not be reached.".to_string())
     );
     assert!(format!("{SystemResolver:?} {:?}", EgressPolicy::new(true)).contains("SystemResolver"));

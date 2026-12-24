@@ -21,7 +21,10 @@ async fn complete_pending_log(
 
 /// Whether the page's person is a member of its project: a read that failed says nothing about
 /// it (`#14414` Finding 4c).
-async fn is_project_member(pool: &PgPool, ctx: &PendingLogCtx) -> Result<bool, sqlx::Error> {
+pub(super) async fn is_project_member(
+    pool: &PgPool,
+    ctx: &PendingLogCtx,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM "TeamMember"
@@ -33,6 +36,29 @@ async fn is_project_member(pool: &PgPool, ctx: &PendingLogCtx) -> Result<bool, s
     .bind(ctx.user_id)
     .fetch_one(pool)
     .await
+}
+
+/// Why a page is over whose record of `kind` is in `lifecycle`: "incident is already resolved",
+/// "this page is already acknowledged". None while the record calls for it.
+pub(super) fn why_over(
+    ctx: &PendingLogCtx,
+    kind: PendingRecordKind,
+    lifecycle: RecordLifecycleState,
+) -> Option<String> {
+    let noun = kind.noun();
+    let goes_on_until_answered = ctx.ends_only_by_answer();
+    let is_run_acknowledged = ctx.run_acknowledged_at.is_some();
+    match lifecycle {
+        RecordLifecycleState::Deleted => Some(format!("{noun} is deleted")),
+        RecordLifecycleState::Resolved => Some(format!("{noun} is already resolved")),
+        RecordLifecycleState::Acknowledged if !goes_on_until_answered || is_run_acknowledged => {
+            Some(format!("{noun} is already acknowledged"))
+        }
+        RecordLifecycleState::Open if goes_on_until_answered && is_run_acknowledged => {
+            Some("this page is already acknowledged".to_owned())
+        }
+        RecordLifecycleState::Acknowledged | RecordLifecycleState::Open => None,
+    }
 }
 
 /// The page's record, while it still calls for the page; the page ends here when it does not.
@@ -48,25 +74,10 @@ async fn resolve_active_record(
     };
     let lifecycle =
         record_lifecycle_state(deps.pool, ctx.project_id, record_kind, record_id).await?;
-    let noun = record_kind.noun();
-    let is_run_acknowledged = ctx.run_acknowledged_at.is_some();
-    let ending = match lifecycle {
-        RecordLifecycleState::Deleted => {
-            format!("Execution completed because {noun} is deleted.")
-        }
-        RecordLifecycleState::Resolved => {
-            format!("Execution completed because {noun} is already resolved.")
-        }
-        RecordLifecycleState::Acknowledged if !ctx.ends_only_by_answer() || is_run_acknowledged => {
-            format!("Execution completed because {noun} is already acknowledged.")
-        }
-        RecordLifecycleState::Open if ctx.ends_only_by_answer() && is_run_acknowledged => {
-            "Execution completed because this page is already acknowledged.".to_string()
-        }
-        RecordLifecycleState::Acknowledged | RecordLifecycleState::Open => {
-            return Ok(Some((record_kind, record_id)));
-        }
+    let Some(reason) = why_over(ctx, record_kind, lifecycle) else {
+        return Ok(Some((record_kind, record_id)));
     };
+    let ending = format!("Execution completed because {reason}.");
     complete_pending_log(deps, ctx, &ending, report).await?;
     Ok(None)
 }

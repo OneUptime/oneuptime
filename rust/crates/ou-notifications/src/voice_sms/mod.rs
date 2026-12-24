@@ -3,6 +3,7 @@
 //! (`version: 1`, `3` attempts `[1s, 4s]`), Alternative Telephony Provider
 //! Dispatcher (all 10 alternative providers), and PhoneNumber lifecycle service.
 
+use crate::webhook_target::RefusedTarget;
 use aws_lc_rs::hmac;
 use base64::Engine as _;
 use ou_delivery_ledger::reason::ReasonSource;
@@ -71,7 +72,10 @@ pub enum TelephonyError {
         /// is read from it.
         message: String,
     },
-    /// Transport / network error.
+    /// The provider was not reached: nothing went out.
+    #[error("{0}")]
+    NotReached(String),
+    /// A request went out and got no answer, or not a whole one: the provider may have taken it.
     #[error("{0}")]
     Transport(String),
 }
@@ -120,12 +124,22 @@ pub fn telephony_failure_reason(error: &TelephonyError) -> Option<String> {
 /// Why `provider` gave no answer. A request that could not be built — a URL or header value
 /// that cannot be sent — is the configuration's fault; any other failure is the transport's.
 pub(super) fn request_error(provider: &str, error: reqwest::Error) -> TelephonyError {
-    let is_unsendable = error.is_builder();
-    let why = unanswered(provider, error);
-    if is_unsendable {
-        TelephonyError::Validation(why)
+    let said: fn(String) -> TelephonyError = if error.is_builder() {
+        TelephonyError::Validation
+    } else if error.is_connect() {
+        TelephonyError::NotReached
     } else {
-        TelephonyError::Transport(why)
+        TelephonyError::Transport
+    };
+    said(unanswered(provider, error))
+}
+
+/// The error of a message whose provider's server is not asked, in these `words`.
+pub(super) fn target_error(refusal: &RefusedTarget, words: String) -> TelephonyError {
+    if refusal.may_pass {
+        TelephonyError::NotReached(words)
+    } else {
+        TelephonyError::Validation(words)
     }
 }
 
