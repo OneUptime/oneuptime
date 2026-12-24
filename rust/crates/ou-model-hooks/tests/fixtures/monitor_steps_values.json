@@ -1677,6 +1677,505 @@
       null
     ]
   ],
+  "addresses": [
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "db.example.com"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "db.example.com"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": " db.example.com "
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "db.example.com"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "db.example.com."
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "db.example.com."
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "_ldap._tcp.example.com"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "_ldap._tcp.example.com"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "db.example.com:5432"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "db.example.com:5432"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "probe@db.example.com"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "probe@db.example.com"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "probe:pass@db.example.com:22"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "probe:pass@db.example.com:22"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "192.0.2.7"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "192.0.2.7"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "2001:db8::7"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "2001:db8::7"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "[2001:db8::7]"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "[2001:db8::7]"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "[2001:db8::7]:22"
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": "[2001:db8::7]:22"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": ""
+      },
+      "saved": {
+        "_type": "Hostname",
+        "value": ""
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": " "
+      },
+      "saved": null,
+      "refusal": "Hostname  is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "my server"
+      },
+      "saved": null,
+      "refusal": "Hostname my server is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "https://example.com/"
+      },
+      "saved": null,
+      "refusal": "Hostname https://example.com/ is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "db.example.com:port"
+      },
+      "saved": null,
+      "refusal": "Hostname db.example.com:port is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "db.example.com/path"
+      },
+      "saved": null,
+      "refusal": "Hostname db.example.com/path is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "-db"
+      },
+      "saved": null,
+      "refusal": "Hostname -db is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "2001:db8:::7"
+      },
+      "saved": null,
+      "refusal": "Hostname 2001:db8:::7 is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "saved": null,
+      "refusal": "Hostname aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Hostname",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b"
+      },
+      "saved": null,
+      "refusal": "Hostname aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "192.0.2.7"
+      },
+      "saved": {
+        "value": "192.0.2.7",
+        "_type": "IP"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": " 192.0.2.7 "
+      },
+      "saved": {
+        "value": "192.0.2.7",
+        "_type": "IP"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "2001:db8::7"
+      },
+      "saved": {
+        "value": "2001:db8::7",
+        "_type": "IP"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "::ffff:192.0.2.7"
+      },
+      "saved": {
+        "value": "::ffff:192.0.2.7",
+        "_type": "IP"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "fe80::1%eth0"
+      },
+      "saved": {
+        "value": "fe80::1%eth0",
+        "_type": "IP"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "10.0.0.300"
+      },
+      "saved": null,
+      "refusal": "IP is not a valid address"
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "10.0.0"
+      },
+      "saved": null,
+      "refusal": "IP is not a valid address"
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "10.0.0.07"
+      },
+      "saved": null,
+      "refusal": "IP is not a valid address"
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "10.0.0.7:22"
+      },
+      "saved": null,
+      "refusal": "IP is not a valid address"
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "[2001:db8::7]"
+      },
+      "saved": null,
+      "refusal": "IP is not a valid address"
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": "db.example.com"
+      },
+      "saved": null,
+      "refusal": "IP is not a valid address"
+    },
+    {
+      "written": {
+        "_type": "IP",
+        "value": ""
+      },
+      "saved": null,
+      "refusal": "IP is not a valid address"
+    },
+    {
+      "written": {
+        "_type": "URL",
+        "value": "example.com"
+      },
+      "saved": {
+        "_type": "URL",
+        "value": "https://example.com/"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "URL",
+        "value": "example.com:8443/health?deep=1"
+      },
+      "saved": {
+        "_type": "URL",
+        "value": "https://example.com:8443/health?deep=1"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "URL",
+        "value": "192.0.2.7"
+      },
+      "saved": {
+        "_type": "URL",
+        "value": "https://192.0.2.7/"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "URL",
+        "value": "[2001:db8::7]/health"
+      },
+      "saved": {
+        "_type": "URL",
+        "value": "https://[2001:db8::7]/health"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "URL",
+        "value": "{{monitorSecrets.BaseUrl}}/health"
+      },
+      "saved": {
+        "_type": "URL",
+        "value": "{{monitorSecrets.BaseUrl}}/health"
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "URL",
+        "value": "my server"
+      },
+      "saved": {
+        "_type": "URL",
+        "value": "my server"
+      },
+      "refusal": null
+    }
+  ],
+  "ports": [
+    {
+      "written": {
+        "_type": "Port",
+        "value": 1
+      },
+      "saved": {
+        "_type": "Port",
+        "value": 1
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": 443
+      },
+      "saved": {
+        "_type": "Port",
+        "value": 443
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": 65535
+      },
+      "saved": {
+        "_type": "Port",
+        "value": 65535
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": "443"
+      },
+      "saved": {
+        "_type": "Port",
+        "value": 443
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": " 443 "
+      },
+      "saved": {
+        "_type": "Port",
+        "value": 443
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": "443/tcp"
+      },
+      "saved": {
+        "_type": "Port",
+        "value": 443
+      },
+      "refusal": null
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": 65536
+      },
+      "saved": null,
+      "refusal": "Port is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": 70000
+      },
+      "saved": null,
+      "refusal": "Port is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": -1
+      },
+      "saved": null,
+      "refusal": "positiveNumber cannot be less than 0"
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": "70000"
+      },
+      "saved": null,
+      "refusal": "Port is not in valid format."
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": "ssh"
+      },
+      "saved": null,
+      "refusal": "Invalid number: \"ssh\"."
+    },
+    {
+      "written": {
+        "_type": "Port",
+        "value": ""
+      },
+      "saved": null,
+      "refusal": "Invalid number: \"\"."
+    }
+  ],
   "step": {
     "id": "step",
     "requestType": "GET"

@@ -1,7 +1,6 @@
 import DatabaseProperty from "../Database/DatabaseProperty";
 import BadDataException from "../Exception/BadDataException";
 import { JSONObject, ObjectType } from "../JSON";
-import Typeof from "../Typeof";
 import IPType from "./IPType";
 
 export default class IP extends DatabaseProperty {
@@ -231,16 +230,26 @@ export default class IP extends DatabaseProperty {
     return false;
   }
 
+  /*
+   * Lenient for the reason URL.fromJSON is: this is how an address crosses the
+   * wire into the browser. One that is none keeps its text, and is neither
+   * IPv4 nor IPv6, so that a monitor saved with it can still be opened, and
+   * corrected.
+   */
   public static override fromJSON(json: JSONObject): IP {
     if (json && json["_type"] !== ObjectType.IP) {
       throw new BadDataException("Invalid JSON for IP");
     }
 
-    if (json && json["value"] && typeof json["value"] !== Typeof.String) {
-      throw new BadDataException("Invalid JSON for IP");
-    }
+    const value: string = String(json["value"] || "");
 
-    return new IP(json["value"] as string);
+    try {
+      return new IP(value);
+    } catch {
+      const ip: IP = new IP("::");
+      ip._ip = value;
+      return ip;
+    }
   }
 
   public override toJSON(): JSONObject {

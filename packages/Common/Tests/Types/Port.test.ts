@@ -1,4 +1,5 @@
 import BadDataException from "../../Types/Exception/BadDataException";
+import { JSONObject, ObjectType } from "../../Types/JSON";
 import Port from "../../Types/Port";
 import PositiveNumber from "../../Types/PositiveNumber";
 
@@ -35,6 +36,43 @@ describe("Testing class port", () => {
   test("If the supplied port is string type, is should convert it to number before creating port", () => {
     const value: Port = new Port("6000");
     expect(typeof value.port.positiveNumber).toBe("number");
+  });
+
+  /*
+   * An answer that holds a port that is none is still read, so that the
+   * monitor it is of can be opened and corrected (#18166).
+   */
+  describe("fromJSON", () => {
+    test.each([70000, "70000", -1, "ssh", ""])(
+      "keeps %p, which is none, as it is written",
+      (value: string | number) => {
+        const json: JSONObject = { _type: ObjectType.Port, value: value };
+        const port: Port = Port.fromJSON(json);
+
+        expect(port.toString()).toBe(value.toString());
+        expect(port.toNumber()).toBeNaN();
+        expect(port.toJSON()).toEqual(json);
+
+        port.port = new PositiveNumber(443);
+        expect(port.toJSON()).toEqual({ _type: ObjectType.Port, value: 443 });
+        expect(port.toString()).toBe("443");
+      },
+    );
+
+    test.each([443, "443"])(
+      "reads the bare %p as the port it is",
+      (value: string | number) => {
+        const port: Port = Port.fromJSON(value as unknown as JSONObject);
+
+        expect(port.toJSON()).toEqual({ _type: ObjectType.Port, value: 443 });
+      },
+    );
+
+    test("refuses what is of another type", () => {
+      expect(() => {
+        return Port.fromJSON({ _type: ObjectType.IP, value: "10.0.0.7" });
+      }).toThrow("Invalid JSON");
+    });
   });
 
   /*

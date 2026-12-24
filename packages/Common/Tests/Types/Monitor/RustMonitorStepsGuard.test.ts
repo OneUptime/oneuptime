@@ -1,4 +1,8 @@
+import Hostname from "../../../Types/API/Hostname";
+import URL from "../../../Types/API/URL";
+import DatabaseProperty from "../../../Types/Database/DatabaseProperty";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
+import IP from "../../../Types/IP/IP";
 import {
   CheckOn,
   EvaluateOverTimeType,
@@ -9,11 +13,17 @@ import {
 import CriteriaFilterValues from "../../../Types/Monitor/CriteriaFilterValues";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
+import Port from "../../../Types/Port";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
 import RollingTimeUtil from "../../../Types/RollingTime/RollingTimeUtil";
 import MonitorStepsValuesUtil from "../../../Utils/Monitor/MonitorStepsValuesUtil";
 import SyntheticMonitorStepsUtil from "../../../Utils/Monitor/SyntheticMonitorStepsUtil";
-import { JSONArray, JSONObject, JSONValue } from "../../../Types/JSON";
+import {
+  JSONArray,
+  JSONObject,
+  JSONValue,
+  ObjectType,
+} from "../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -568,6 +578,123 @@ const savedBody: (written: JSONValue) => JSONValue = (
   return steps.data?.monitorStepsInstanceArray[0]?.data?.requestBody ?? null;
 };
 
+/*
+ * Where a step goes, and what the type a monitor's form reads it with makes
+ * of it (#18166). A step that was saved is read back without being judged
+ * again, so these are made with the types themselves.
+ */
+const ADDRESSES: Array<[ObjectType, string]> = [
+  ...[
+    "db.example.com",
+    " db.example.com ",
+    "db.example.com.",
+    "_ldap._tcp.example.com",
+    "db.example.com:5432",
+    "probe@db.example.com",
+    "probe:pass@db.example.com:22",
+    "192.0.2.7",
+    "2001:db8::7",
+    "[2001:db8::7]",
+    "[2001:db8::7]:22",
+    "",
+    " ",
+    "my server",
+    "https://example.com/",
+    "db.example.com:port",
+    "db.example.com/path",
+    "-db",
+    "2001:db8:::7",
+    "a".repeat(64),
+    `${"a".repeat(90)} b`,
+  ].map((value: string): [ObjectType, string] => {
+    return [ObjectType.Hostname, value];
+  }),
+  ...[
+    "192.0.2.7",
+    " 192.0.2.7 ",
+    "2001:db8::7",
+    "::ffff:192.0.2.7",
+    "fe80::1%eth0",
+    "10.0.0.300",
+    "10.0.0",
+    "10.0.0.07",
+    "10.0.0.7:22",
+    "[2001:db8::7]",
+    "db.example.com",
+    "",
+  ].map((value: string): [ObjectType, string] => {
+    return [ObjectType.IP, value];
+  }),
+  // A URL with a scheme is saved as it is written, whatever it holds.
+  ...[
+    "example.com",
+    "example.com:8443/health?deep=1",
+    "192.0.2.7",
+    "[2001:db8::7]/health",
+    "{{monitorSecrets.BaseUrl}}/health",
+    "my server",
+  ].map((value: string): [ObjectType, string] => {
+    return [ObjectType.URL, value];
+  }),
+];
+
+const PORTS: Array<string | number> = [
+  1,
+  443,
+  65535,
+  "443",
+  " 443 ",
+  "443/tcp",
+  65536,
+  70000,
+  -1,
+  "70000",
+  "ssh",
+  "",
+];
+
+const readAddress: (type: ObjectType, value: string) => DatabaseProperty = (
+  type: ObjectType,
+  value: string,
+): DatabaseProperty => {
+  if (type === ObjectType.URL) {
+    return URL.fromStringLenient(value);
+  }
+
+  return type === ObjectType.IP ? new IP(value.trim()) : new Hostname(value);
+};
+
+// What is saved of an address or a port, or why it is refused.
+const savedOrRefused: (
+  written: JSONObject,
+  read: () => DatabaseProperty,
+) => JSONObject = (
+  written: JSONObject,
+  read: () => DatabaseProperty,
+): JSONObject => {
+  try {
+    return { written: written, saved: read().toJSON(), refusal: null };
+  } catch (err: unknown) {
+    return { written: written, saved: null, refusal: (err as Error).message };
+  }
+};
+
+const addressCases: () => Array<JSONObject> = (): Array<JSONObject> => {
+  return ADDRESSES.map(([type, value]: [ObjectType, string]): JSONObject => {
+    return savedOrRefused({ _type: type, value: value }, () => {
+      return readAddress(type, value);
+    });
+  });
+};
+
+const portCases: () => Array<JSONObject> = (): Array<JSONObject> => {
+  return PORTS.map((value: string | number): JSONObject => {
+    return savedOrRefused({ _type: ObjectType.Port, value: value }, () => {
+      return new Port(value);
+    });
+  });
+};
+
 const expectedFile: () => string = (): string => {
   const expected: JSONObject = {
     read: readings(),
@@ -577,6 +704,8 @@ const expectedFile: () => string = (): string => {
     bodies: BODIES.map((written: JSONValue): JSONArray => {
       return [written, savedBody(written)] as JSONArray;
     }),
+    addresses: addressCases(),
+    ports: portCases(),
     step: STEP,
     criteria: CRITERIA,
     cases: CASES.map((written: Case): JSONObject => {
@@ -611,6 +740,28 @@ describe("RustMonitorStepsGuard", () => {
 
     // Written again with UPDATE_RUST_MONITOR_STEPS=1 npx jest RustMonitorStepsGuard.
     expect(fs.readFileSync(FIXTURE_FILE, "utf8")).toBe(expected);
+  });
+
+  test("a monitor saved with an address or a port that is none is still opened", () => {
+    const places: Array<[string, Array<JSONObject>]> = [
+      ["monitorDestination", addressCases()],
+      ["monitorDestinationPort", portCases()],
+    ];
+
+    for (const [key, cases] of places) {
+      for (const { written, refusal } of cases) {
+        if (!refusal) {
+          continue;
+        }
+
+        const step: JSONObject = MonitorSteps.fromJSON(
+          stepsWith({ [key]: written } as JSONObject, {}),
+        ).data!.monitorStepsInstanceArray[0]!.toJSON();
+
+        // As it was written, to be shown, and sent back as it is.
+        expect((step["value"] as JSONObject)[key]).toEqual(written);
+      }
+    }
   });
 
   test("every value written as OneUptime writes it is read as itself", () => {
