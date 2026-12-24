@@ -452,7 +452,8 @@ async fn is_telemetry_allowed(stores: &ReadStores<'_>, project_id: Uuid) -> Resu
 
 /// The connection's telemetry service: the one it has, or a new one named after the connection,
 /// never a service the project already has, so a connection never writes into, or restricts, an
-/// app's own service (`ensureTelemetryService`). Says whether it was made now.
+/// app's own service (`ensureTelemetryService`). Named as telemetry finds it, also when a person
+/// calls it otherwise. Says whether it was made now.
 async fn ensure_telemetry_service(
     stores: &ReadStores<'_>,
     connection: &Connection,
@@ -460,7 +461,7 @@ async fn ensure_telemetry_service(
 ) -> Result<(Uuid, String, bool), String> {
     if let Some(service_id) = connection.service_id {
         let name: Option<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            r#"SELECT COALESCE("telemetryServiceName", "name") FROM "Service" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(service_id)
         .fetch_optional(stores.pool)
@@ -543,7 +544,8 @@ async fn pick_telemetry_service_name(
         };
         let taken: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "Service"
-                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND LOWER(BTRIM("name")) = LOWER(BTRIM($2))
+                WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                  AND LOWER(BTRIM($2)) IN (LOWER(BTRIM("name")), LOWER(BTRIM("telemetryServiceName")))
                 ORDER BY "createdAt" ASC LIMIT 1"#,
         )
         .bind(project_id)

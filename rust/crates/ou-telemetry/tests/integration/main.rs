@@ -65,6 +65,7 @@ mod scrub_rules_of_keys;
 mod scrub_rules_on_postgres;
 mod security_vault;
 mod service_facts;
+mod service_names_taken;
 mod service_resolution;
 mod shared_texts;
 mod small_records;

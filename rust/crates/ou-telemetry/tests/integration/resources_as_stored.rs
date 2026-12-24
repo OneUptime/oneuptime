@@ -41,7 +41,7 @@ struct Case {
     resource: Value,
     /// Its attributes, as each row stores them.
     stored: BTreeMap<String, String>,
-    /// The name its service is looked for by.
+    /// The name its service was looked for by: Node cut the white space round it as it did so.
     service: Option<String>,
     /// The kind and the name of each other resource that is looked for.
     looked: BTreeSet<(String, String)>,
@@ -138,7 +138,11 @@ async fn a_resource_is_stored_and_looked_for_as_node_did() -> TestResult {
                 continue;
             }
             let services: Vec<String> = store.services.lock().clone();
-            let expected: Vec<String> = case.service.iter().cloned().collect();
+            // One of white space alone names none.
+            let expected: Vec<&str> = (case.service.iter())
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+                .collect();
             if services != expected {
                 wrong.push(format!(
                     "{}: its service is looked for as {services:?}, not {expected:?}",

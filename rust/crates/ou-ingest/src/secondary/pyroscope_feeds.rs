@@ -547,7 +547,7 @@ pub(super) async fn change_events_ingest(
     let mut skipped = 0usize;
     // Each service a batch names is found (or created) once, as Node's
     // `telemetryServiceFromName`: the event is filed under it, kept as long as its metrics.
-    let mut services: HashMap<String, (ChangeEventEntityRef, i64)> = HashMap::new();
+    let mut services: HashMap<String, (Option<ChangeEventEntityRef>, i64)> = HashMap::new();
 
     for ev in candidates {
         let Some(parsed) = parse_change_event_entry(ev) else {
@@ -563,7 +563,7 @@ pub(super) async fn change_events_ingest(
             // A serviceless event is a project-wide marker, with the flat default retention.
             (None, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS)
         } else {
-            let filed = match services.get(&service_name) {
+            match services.get(&service_name) {
                 Some(filed) => filed.clone(),
                 None => {
                     let filed =
@@ -571,8 +571,7 @@ pub(super) async fn change_events_ingest(
                     services.insert(service_name.clone(), filed.clone());
                     filed
                 }
-            };
-            (Some(filed.0), filed.1)
+            }
         };
         let mut sys_attrs = BTreeMap::new();
         sys_attrs.insert("oneuptime.change.source".to_string(), "api".to_string());
@@ -605,26 +604,33 @@ pub(super) async fn change_events_ingest(
 
 /// The service `service_name` names in `project_id`, found or created as the OTLP ingest
 /// files telemetry, and how many days its change events are kept: its metrics' retention
-/// (`resolveTelemetryRetentionInDays` with the `metrics` pillar). An ingest wired without the
-/// OTLP service cannot file the event under a service, and refuses it rather than store it
-/// on none.
+/// (`resolveTelemetryRetentionInDays` with the `metrics` pillar). For a service that can be
+/// neither found nor created, what an event without a service is filed with. An ingest wired
+/// without the OTLP service cannot file the event under a service, and refuses it rather than
+/// store it on none.
 pub(super) async fn change_event_service(
     state: &TelemetryState,
     project_id: &str,
     service_name: &str,
-) -> Result<(ChangeEventEntityRef, i64), Response> {
+) -> Result<(Option<ChangeEventEntityRef>, i64), Response> {
     let Some(otlp) = state.otlp_service.as_deref() else {
         tracing::error!("change events name a service, but this ingest has no service resolver");
         return Err(unexplained_refusal_response(None));
     };
-    let resolution = otlp
+    let resolved = otlp
         .service_resolver
         .resolve_service(project_id, service_name)
-        .await
-        .map_err(|error| {
+        .await;
+    let resolution = match resolved {
+        Ok(resolution) => resolution,
+        Err(ServiceResolutionError::NotFound(_)) => {
+            return Ok((None, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS))
+        }
+        Err(error) => {
             tracing::error!(%error, "could not file a change event under its service");
-            unexplained_refusal_response(None)
-        })?;
+            return Err(unexplained_refusal_response(None));
+        }
+    };
     let config = otlp
         .pipeline_config
         .get_project_config(project_id, BudgetSignal::Metrics)
@@ -638,13 +644,11 @@ pub(super) async fn change_event_service(
         (config.retention_days > 0).then_some(config.retention_days),
         config.max_retention_days,
     );
-    Ok((
-        ChangeEventEntityRef {
-            primary_entity_id: resolution.service_id,
-            primary_entity_type: SERVICE_ENTITY_TYPE.to_string(),
-        },
-        retention_days,
-    ))
+    let service = ChangeEventEntityRef {
+        primary_entity_id: resolution.service_id,
+        primary_entity_type: SERVICE_ENTITY_TYPE.to_string(),
+    };
+    Ok((Some(service), retention_days))
 }
 
 pub(super) async fn openlineage_ingest(
@@ -1467,8 +1471,11 @@ mod tests {
         async fn find_service(
             &self,
             _project_id: &str,
-            _service_name: &str,
+            service_name: &str,
         ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+            if service_name == "refused" {
+                return Err(ServiceResolutionError::NotFound(service_name.to_string()));
+            }
             Ok(Some(ServiceResolution {
                 service_id: "00000000-0000-0000-0000-0000000000bb".to_string(),
                 retain_telemetry_data_for_days: Some(21),
@@ -1545,8 +1552,15 @@ mod tests {
         let (entity, days) = change_event_service(&state, &policy.project_id, "api")
             .await
             .map_err(|_| "change_event_service failed")?;
+        let entity = entity.ok_or("filed under no service")?;
         assert_eq!(entity.primary_entity_type, "OpenTelemetry");
         assert!(days > 0);
+        // An event whose service cannot be created is a project-wide marker.
+        let (entity, days) = change_event_service(&state, &policy.project_id, "refused")
+            .await
+            .map_err(|_| "an event of no service")?;
+        assert!(entity.is_none());
+        assert_eq!(days, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS);
 
         let metric_row =
             json!({"_id": "m1", "projectId": policy.project_id, "name": "oneuptime.data.check"});

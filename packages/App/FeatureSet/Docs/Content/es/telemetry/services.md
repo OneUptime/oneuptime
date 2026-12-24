@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **El nombre es la identidad del servicio.** Se compara sin distinguir mayúsculas y minúsculas, así que `Checkout-API` y `checkout-api` son un solo servicio. Un `service.name` nuevo inicia un servicio nuevo.
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **Los contenedores se nombran solos.** La telemetría de los agentes de Docker y Podman nombra un servicio según su contenedor cuando no tiene `service.name`.
 - **Una clave de ingesta puede fijar el servicio.** Los datos de OpenTelemetry enviados con una clave que tiene un **Nombre de servicio fijado** se archivan con ese nombre, diga lo que diga su `service.name`. Consulte [Claves de ingesta](/docs/telemetry/ingestion-keys#proteger-una-clave-de-navegador).
 - **Los navegadores y los teléfonos no son servicios.** La telemetría de un navegador o de una aplicación móvil, y todo lo que se envía con una clave de Navegador o de Móvil, pertenece a una [aplicación RUM](/docs/rum/applications).
