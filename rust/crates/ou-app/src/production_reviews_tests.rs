@@ -13,6 +13,7 @@ use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_runtime::StartupGate;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -111,6 +112,7 @@ async fn production_reviews_github_app_wiring_warnings_and_dead_pool_errors() ->
         llm: Arc::new(StubLlm),
         profiles: Arc::new(StubProfiles),
         server_products: ServerProducts::new(dead_service, "", false),
+        gate: StartupGate::new("OneUptime", "postgres"),
         dashboard_url: "http://localhost/dashboard".to_string(),
         product_name: "OneUptime".to_string(),
     };

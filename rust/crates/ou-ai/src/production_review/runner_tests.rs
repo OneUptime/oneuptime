@@ -22,7 +22,9 @@ use super::super::host::{
     LineSuggestion, LineSuggestionFormat, ProductionReviewHost, ReviewHostError,
     ReviewHostErrorKind,
 };
-use super::super::queue::{ProductionReviewQueue, ReviewRun};
+use super::super::queue::{
+    ProductionReviewQueue, ProductionReviewRequest, ReviewRun, ReviewedHost,
+};
 use super::super::report::{
     ProductionReviewAiNoteCode, ProductionReviewDataImpactJson, ProductionReviewExceptionJson,
     ProductionReviewIncidentsJson, ProductionReviewPointJson, ProductionReviewPosting,
@@ -620,16 +622,19 @@ async fn covers_runner_data_ai_read_posting_limits_and_postgres_skips() -> TestR
     .await?;
 
     let r1 = runner_base
-        .review(&ReviewRun {
-            id: run_no_ctx_id,
-            project_id,
-            status: Some("Running".to_string()),
-            attempt_count: 0,
-            code_repository_id: Some(repo_id),
-            task_context: None,
-            task_outcome: None,
-            created_at: Some(Utc::now()),
-        })
+        .review(
+            &ReviewRun {
+                id: run_no_ctx_id,
+                project_id,
+                status: Some("Running".to_string()),
+                attempt_count: 0,
+                code_repository_id: Some(repo_id),
+                task_context: None,
+                task_outcome: None,
+                created_at: Some(Utc::now()),
+            },
+            &AtomicBool::new(false),
+        )
         .await
         .map_err(|e| e.to_string())?;
     assert!(r1.report.is_none());
@@ -655,7 +660,7 @@ async fn covers_runner_data_ai_read_posting_limits_and_postgres_skips() -> TestR
             })),
             task_outcome: None,
             created_at: Some(Utc::now()),
-        })
+        }, &AtomicBool::new(false))
         .await
         .map_err(|e| e.to_string())?;
     assert!(r2.skipped_because.is_some());
@@ -1122,5 +1127,153 @@ async fn covers_runner_data_ai_read_posting_limits_and_postgres_skips() -> TestR
     );
     assert_eq!(built.no_services_reason.as_deref(), Some("NoServiceMapped"));
 
+    Ok(())
+}
+
+/// A runner with a review of a GitHub pull request claimed from its queue.
+struct Claimed {
+    _db: ou_testkit::TestPgDatabase,
+    pool: sqlx::PgPool,
+    runner: ProductionReviewRunner,
+    run: ReviewRun,
+}
+
+impl Claimed {
+    async fn new() -> Result<Option<Self>, Box<dyn std::error::Error>> {
+        let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        let project_id = Uuid::new_v4();
+        let code_repository_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("acme-{project_id}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+                   "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName")
+               VALUES ($1, 1, $2, 'api', $3, 'GitHub', 'acme', 'api', 'main')"#,
+        )
+        .bind(code_repository_id)
+        .bind(project_id)
+        .bind(format!("api-{code_repository_id}"))
+        .execute(&pool)
+        .await?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let llm = Arc::new(StubLlm {
+            enabled: true,
+            response_text: String::new(),
+            calls: AtomicUsize::new(0),
+        });
+        let runner = make_runner(pool.clone(), service, llm);
+        runner
+            .queue
+            .request(&ProductionReviewRequest {
+                project_id,
+                code_repository_id,
+                pull_request_number: 7,
+                pull_request_title: "Speed up the checkout".to_string(),
+                head_sha: "a".repeat(40),
+                is_from_fork: false,
+                trigger: ProductionReviewTrigger::OneUptime,
+                is_author_trusted: true,
+                requested_by_login: None,
+                requested_by_user_id: None,
+                is_immediate: true,
+                host: ReviewedHost::GitHub {
+                    installation_id: "42".to_string(),
+                    organization_name: "acme".to_string(),
+                    repository_name: "api".to_string(),
+                },
+            })
+            .await?;
+        let run = runner.queue.claim_due(Utc::now()).await?;
+        Ok(Some(Self {
+            _db: db,
+            pool,
+            runner,
+            run: run.ok_or("no review is due")?,
+        }))
+    }
+
+    /// Whether it is taken for the review of a server that is gone.
+    async fn is_silent(&self) -> Result<bool, sqlx::Error> {
+        let since = Utc::now() - ChronoDuration::minutes(HEARTBEAT_TIMEOUT_MINUTES);
+        Ok(!self.runner.queue.silent(since).await?.is_empty())
+    }
+
+    /// Nothing was heard of it for longer than that.
+    async fn falls_silent(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(r#"UPDATE "AIRun" SET "lastHeartbeatAt" = $2 WHERE "_id" = $1"#)
+            .bind(self.run.id)
+            .bind(Utc::now() - ChronoDuration::minutes(HEARTBEAT_TIMEOUT_MINUTES + 1))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_review_is_heard_of_for_as_long_as_it_is_worked_on() -> TestResult {
+    let Some(claimed) = Claimed::new().await? else {
+        return Ok(());
+    };
+    let heartbeat = claimed
+        .runner
+        .queue
+        .keep_alive(&claimed.run, Duration::from_millis(10));
+    claimed.falls_silent().await?;
+    let heard_of = async {
+        while claimed.is_silent().await? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<(), sqlx::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(30), heard_of).await??;
+
+    // Its last word may be on its way still.
+    drop(heartbeat);
+    let silent = async {
+        loop {
+            claimed.falls_silent().await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if claimed.is_silent().await? {
+                return Ok::<(), sqlx::Error>(());
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), silent).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_that_is_not_through_in_its_time_is_tried_again_a_little_later() -> TestResult {
+    let Some(claimed) = Claimed::new().await? else {
+        return Ok(());
+    };
+    let Claimed {
+        pool, runner, run, ..
+    } = &claimed;
+    // It waits for the first thing it reads.
+    let mut held = pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "CodeRepository" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *held)
+        .await?;
+    runner.run_claimed(run, Duration::from_millis(50)).await;
+    held.rollback().await?;
+
+    let now = runner.queue.read(run.id).await?.ok_or("no review")?;
+    assert_eq!(now.status.as_deref(), Some("Queued"));
+    let failed_attempts = now.review().map(|review| review.failed_attempts());
+    assert_eq!(failed_attempts, Some(1));
+    let at = |minutes| Utc::now() + ChronoDuration::minutes(minutes);
+    assert!(runner.queue.claim_due(at(1)).await?.is_none());
+    assert!(runner.queue.claim_due(at(3)).await?.is_some());
     Ok(())
 }
