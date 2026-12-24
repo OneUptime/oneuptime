@@ -12,9 +12,10 @@
 //! port answers the same variables as JSON, as its other routes answer.
 
 use crate::account_links::{has_expired, is_hyphenated_uuid, js_trim};
-use crate::account_mail::{AccountMail, AccountMailKind, PRODUCT_NAME};
+use crate::account_mail::{ExtendedAccountMail, ExtendedAccountMailKind, PRODUCT_NAME};
 use crate::crypto_tokens::{DecodeOptions, JsonWebToken, PasswordHash, TokenSigningKey};
 use crate::oidc::is_valid_email;
+use crate::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
 use crate::router::{confirm_proved_address, refresh_all_permissions, IdentityAppState};
 use crate::saml::{
     filter_project_teams, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
@@ -135,16 +136,45 @@ async fn take_email_slot(state: &IdentityAppState, throttle_key: &str) -> Result
     state.challenges.set_nx(&key, String::new(), lifetime).await
 }
 
+/// Sends `to` the `link` that lets a project's single sign-on sign it in. The email says which
+/// project asks, and when and from where `origin` signed in: whoever administers a project can
+/// name any address there, so its reader may never have tried to sign in at all.
+async fn send_link(
+    state: &IdentityAppState,
+    mail_kind: ExtendedAccountMailKind,
+    to: &str,
+    link: String,
+    project_id: &str,
+    origin: RequestOriginEmailVars,
+) -> Result<(), AuthError> {
+    let mail = ExtendedAccountMail {
+        kind: mail_kind,
+        to: to.to_string(),
+        subject: confirmation_subject(),
+        link: Some(link),
+        home_url: None,
+        resource_name: Some(project_name(state, project_id).await?),
+        project_id: None,
+        origin: Some(origin),
+        status_page_delivery: None,
+        sso_projects: Vec::new(),
+        has_more_sso_projects: false,
+    };
+    state.mailer.send_extended(mail).await;
+    Ok(())
+}
+
 /// Emails `user` a link to confirm that the project's provider may sign it in
-/// (`requestConfirmation`). Never fails: a failure is logged, as Node's is.
+/// (`requestConfirmation`), as `origin` just asked. Never fails: a failure is logged, as Node's is.
 pub async fn request_confirmation(
     state: &IdentityAppState,
     user: &UserRecord,
     kind: &str,
     project_id: &str,
     provider_id: &str,
+    origin: &RequestOrigin,
 ) {
-    let sent = send_confirmation(state, user, kind, project_id, provider_id).await;
+    let sent = send_confirmation(state, user, kind, project_id, provider_id, origin).await;
     if let Err(err) = sent {
         tracing::error!(error = %err, user_id = %user.id, project_id, "A project SSO confirmation email was not sent.");
     }
@@ -156,6 +186,7 @@ async fn send_confirmation(
     kind: &str,
     project_id: &str,
     provider_id: &str,
+    origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
     if !take_email_slot(state, &format!("{}:{project_id}", user.id)).await? {
         return Ok(());
@@ -175,21 +206,14 @@ async fn send_confirmation(
     let route = confirmation_route(kind, project_id, provider_id);
     let server = state.config.server_address();
     let link = format!("{server}{route}?token={token}&signature={signature}");
-    state
-        .mailer
-        .send(AccountMail {
-            kind: AccountMailKind::ConfirmProjectSsoSignIn,
-            to: user.email.clone(),
-            subject: confirmation_subject(),
-            link: Some(link),
-        })
-        .await;
-    Ok(())
+    let mail_kind = ExtendedAccountMailKind::ConfirmProjectSsoSignIn;
+    let origin = RequestOriginEmailVars::written_for(user.email_reader(), Some(origin), Utc::now());
+    send_link(state, mail_kind, &user.email, link, project_id, origin).await
 }
 
 /// Emails an address with no account a link to confirm that the project's
-/// provider may set one up and sign it in (`requestConfirmationForNewAccount`).
-/// Never fails: a failure is logged, as Node's is.
+/// provider may set one up and sign it in (`requestConfirmationForNewAccount`),
+/// as `origin` just asked. Never fails: a failure is logged, as Node's is.
 pub async fn request_confirmation_for_new_account(
     state: &IdentityAppState,
     email: &str,
@@ -197,8 +221,10 @@ pub async fn request_confirmation_for_new_account(
     kind: &str,
     project_id: &str,
     provider_id: &str,
+    origin: &RequestOrigin,
 ) {
-    let sent = send_new_account_confirmation(state, email, name, kind, project_id, provider_id);
+    let send = send_new_account_confirmation;
+    let sent = send(state, email, name, kind, project_id, provider_id, origin);
     if let Err(err) = sent.await {
         tracing::error!(error = %err, project_id, "A project SSO confirmation email was not sent.");
     }
@@ -211,6 +237,7 @@ async fn send_new_account_confirmation(
     kind: &str,
     project_id: &str,
     provider_id: &str,
+    origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
     let throttle_key = format!("new:{}:{project_id}", email.to_lowercase());
     if !take_email_slot(state, &throttle_key).await? {
@@ -229,16 +256,11 @@ async fn send_new_account_confirmation(
     let route = confirmation_route(kind, project_id, provider_id);
     let server = state.config.server_address();
     let link = format!("{server}{route}?{PROJECT_SSO_NEW_ACCOUNT_PARAMETER}={account}");
-    state
-        .mailer
-        .send(AccountMail {
-            kind: AccountMailKind::ConfirmProjectSsoSignIn,
-            to: email.to_string(),
-            subject: confirmation_subject(),
-            link: Some(link),
-        })
-        .await;
-    Ok(())
+    let mail_kind = ExtendedAccountMailKind::ConfirmProjectSsoNewAccount;
+    // Nobody has an account here: the time is written in UTC.
+    let origin =
+        RequestOriginEmailVars::written_for(EmailReader::default(), Some(origin), Utc::now());
+    send_link(state, mail_kind, email, link, project_id, origin).await
 }
 
 /// What a new account's link claims (`readNewAccountToken`).
@@ -496,6 +518,7 @@ async fn create_account(
         name: claims.name.clone().unwrap_or_default(),
         timezone: None,
         clock_format: None,
+        language: None,
         profile_pic_id: None,
         password_hash: hash,
         password_salt: Some(salt),
