@@ -1,20 +1,35 @@
-//! A monitor whose probes disagree half and half (#17159): as on Node, the probe that was added
-//! to it last decides which half is believed, whichever reports last.
+//! A monitor whose probes disagree. Half and half (#17159): as on Node, the probe that was added
+//! to it last decides which half is believed, whichever reports last. A probe that no longer
+//! checks the monitor disagrees with nobody.
 
 use crate::complete_monitoring::{
     attach_probe, build_evaluator_and_store, seed_monitor, seed_probe_row, seed_project_fixture,
     single_criteria_steps,
 };
+use crate::wave3_monitor_turn2::RecordingLogWriter;
 use chrono::{Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::MonitorStore;
 use serde_json::json;
+use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+async fn open_incidents(pool: &PgPool, monitor: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT i."_id" FROM "Incident" i
+           JOIN "IncidentMonitor" m ON m."incidentId" = i."_id"
+           JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
+           WHERE m."monitorId" = $1 AND NOT s."isResolvedState""#,
+    )
+    .bind(monitor)
+    .fetch_all(pool)
+    .await
+}
 
 #[tokio::test]
 async fn the_probe_added_last_decides_when_the_probes_are_split() -> TestResult {
@@ -77,15 +92,7 @@ async fn the_probe_added_last_decides_when_the_probes_are_split() -> TestResult 
             }
             let status = store.get_monitor(&monitor.to_string()).await?;
             let status = status.ok_or("the monitor")?.current_monitor_status_id;
-            let open: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT i."_id" FROM "Incident" i
-                   JOIN "IncidentMonitor" m ON m."incidentId" = i."_id"
-                   JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-                   WHERE m."monitorId" = $1 AND NOT s."isResolvedState""#,
-            )
-            .bind(monitor)
-            .fetch_all(&pool)
-            .await?;
+            let open = open_incidents(&pool, monitor).await?;
             let wanted = if is_up {
                 seeded.online_status_id
             } else {
@@ -96,6 +103,110 @@ async fn the_probe_added_last_decides_when_the_probes_are_split() -> TestResult 
                 (wanted.to_string(), usize::from(!is_up)),
                 "{agreement} of {sees_it_up:?}, round {round}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A probe without a browser, or one that cannot ping, is still turned on and connected, but has
+/// no result any more. What it found before that, or that it found nothing yet, used to stand
+/// against the other probe for ever: a shop that failed there opened nothing.
+#[tokio::test]
+async fn a_probe_that_cannot_check_a_monitor_any_more_takes_no_part() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let log = RecordingLogWriter::default();
+    let evaluator = evaluator.with_monitor_log_writer(Arc::new(log.clone()));
+    let fails = json!([{ "checkOn": "Error", "filterType": "Is Not Empty" }]);
+    let steps = single_criteria_steps("step", "down", &seeded, fails, None);
+    let mut probes = Vec::new();
+    for name in ["Berlin", "Paris"] {
+        let project = seeded.project_id;
+        probes.push(seed_probe_row(&pool, project, name, "connected", false).await?);
+    }
+    let [berlin, paris] = probes[..] else {
+        return Err("two probes".into());
+    };
+    let (up, down) = (seeded.online_status_id, seeded.offline_status_id);
+    let empty_cart = Some("The cart is empty");
+    let started = Utc::now();
+
+    // It takes no check, or takes each and has no result for it.
+    for takes_checks in [false, true] {
+        let kind = "Synthetic Monitor";
+        let steps = steps.clone();
+        let monitor = seed_monitor(&pool, &store, &seeded, kind, steps, None, true).await?;
+        for probe in probes.iter().copied() {
+            attach_probe(&pool, seeded.project_id, monitor, probe, true).await?;
+        }
+        sqlx::query(r#"UPDATE "MonitorProbe" SET "createdAt" = $1"#)
+            .bind(started)
+            .execute(&pool)
+            .await?;
+        // At which minute Berlin checks and what its script says, whether Paris has a result
+        // just before that, and then the status, the open incidents and whether the log says
+        // that Paris is left out.
+        for (minute, error, paris_has_a_result, status, open, is_left_out) in [
+            // Paris has had the monitor for some minutes only.
+            (1, empty_cart, false, up, 0, false),
+            (14, empty_cart, false, up, 0, false),
+            (16, empty_cart, false, down, 1, true),
+            // Once it has a browser the two have to agree.
+            (17, empty_cart, true, down, 1, false),
+            (18, None, true, up, 0, false),
+            (19, empty_cart, false, up, 0, false),
+            // Its next result was due by minute 19.
+            (33, empty_cart, false, up, 0, false),
+            (35, empty_cart, false, down, 1, true),
+            (36, None, false, up, 0, true),
+            // The monitor was paused, so everybody is late: whoever is back first decides
+            // nothing alone.
+            (90, empty_cart, false, up, 0, false),
+            (91, empty_cart, false, down, 1, true),
+        ] {
+            let now = started + Duration::minutes(minute);
+            let check = |probe: Uuid, error: Option<&str>| {
+                json!({
+                    "monitorId": monitor, "probeId": probe, "monitorStepId": "step",
+                    "syntheticMonitorResponse": [{
+                        "browserType": "Chromium", "screenSizeType": "Desktop",
+                        "scriptError": error, "executionTimeInMS": 900,
+                    }],
+                })
+            };
+            if paris_has_a_result {
+                evaluator
+                    .evaluate_probe_response(&check(paris, None), now)
+                    .await?;
+            } else if takes_checks {
+                sqlx::query(
+                    r#"UPDATE "MonitorProbe" SET "lastPingAt" = $2, "nextPingAt" = $3
+                       WHERE "probeId" = $1"#,
+                )
+                .bind(paris)
+                .bind(now)
+                .bind(now + Duration::minutes(1))
+                .execute(&pool)
+                .await?;
+            }
+            evaluator
+                .evaluate_probe_response(&check(berlin, error), now)
+                .await?;
+
+            let at = format!("minute {minute}, takes checks: {takes_checks}");
+            let read = store.get_monitor(&monitor.to_string()).await?;
+            let read = read.ok_or("the monitor")?.current_monitor_status_id;
+            assert_eq!(read, status.to_string(), "{at}");
+            assert_eq!(open_incidents(&pool, monitor).await?.len(), open, "{at}");
+            let entry = log.rows.lock().last().map(|row| row["logBody"].clone());
+            let entry = entry.ok_or("an entry in the log")?;
+            let says = entry.as_str().ok_or("its text")?;
+            let names_paris = says.contains(r#"\"Paris\" takes no part"#);
+            assert_eq!(names_paris, is_left_out, "{at}: {says}");
         }
     }
     Ok(())
