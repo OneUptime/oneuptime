@@ -3,6 +3,7 @@
 //! the one the last check decides, and each status event ends where the next one starts.
 
 use super::monitor_holds_pg::World;
+use super::state_moves_pg::{fail_next, has_failed};
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
@@ -220,6 +221,47 @@ impl<'a> Checked<'a> {
         .await?)
     }
 
+    /// Has the incident of an outage page a policy.
+    async fn page(&self) -> TestResult {
+        let policy: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "OnCallDutyPolicy" ("version", "projectId", "name", "slug")
+               VALUES (1, $1, 'Shop', gen_random_uuid()::text) RETURNING "_id""#,
+        )
+        .bind(self.world.project)
+        .fetch_one(&self.world.pool)
+        .await?;
+        let first_criteria = "{value,monitorStepsInstanceArray,0,value,monitorCriteria,value,\
+                              monitorCriteriaInstanceArray,0,value,incidents,0,onCallPolicyIds}";
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "monitorSteps" =
+                 jsonb_set("monitorSteps"::jsonb, $2::text[], jsonb_build_array($3::text))
+               WHERE "_id" = $1"#,
+        )
+        .bind(self.id)
+        .bind(first_criteria)
+        .bind(policy.to_string())
+        .execute(&self.world.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The monitor's incidents, the first opened first: whether each is resolved, and how many
+    /// runs of a policy it started.
+    async fn incidents(&self) -> TestResult<Vec<(Uuid, bool, i64)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT i."_id", s."isResolvedState",
+                      (SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" run
+                       WHERE run."triggeredByIncidentId" = i."_id")
+               FROM "Incident" i
+               JOIN "IncidentMonitor" m ON m."incidentId" = i."_id"
+               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
+               WHERE m."monitorId" = $1 ORDER BY i."createdAt""#,
+        )
+        .bind(self.id)
+        .fetch_all(&self.world.pool)
+        .await?)
+    }
+
     /// The monitor's status events in the order they were written, the last of which has not
     /// ended and is in the status the monitor has.
     async fn events(&self) -> TestResult<Vec<Event>> {
@@ -402,6 +444,56 @@ async fn a_monitor_left_degraded_recovers_with_its_next_good_check() -> TestResu
             let events = monitor.events().await?;
             assert_eq!(events.len(), 7, "{of}: {events:?}");
             assert_eq!(events[6].1, world.operational, "{of}");
+        }
+    }
+    Ok(())
+}
+
+/// An incident that PostgreSQL did not let a good check resolve, and one that an earlier version
+/// left open while its timeline says "Resolved" (#17760). The next good check resolves it, and the
+/// next outage opens an incident of its own, which pages.
+#[tokio::test]
+async fn an_incident_that_stayed_open_is_resolved_by_the_next_check() -> TestResult {
+    let world = ou_testkit::or_skip!(World::start().await?);
+    for kind in KINDS {
+        for was_left_so in [false, true] {
+            let of = format!("{kind:?}, by an earlier version: {was_left_so}");
+            let monitor = Checked::new(&world, kind, false).await?;
+            monitor.page().await?;
+            monitor.check(Found::Down).await?;
+            let opened = monitor.incidents().await?;
+            let [(first, false, 1)] = opened[..] else {
+                return Err(format!("{of}: {opened:?}").into());
+            };
+            if was_left_so {
+                sqlx::query(
+                    r#"INSERT INTO "IncidentStateTimeline"
+                         ("version", "projectId", "incidentId", "incidentStateId", "startsAt")
+                       SELECT 1, "projectId", $1, "_id", now() FROM "IncidentState"
+                       WHERE "projectId" = $2 AND "isResolvedState""#,
+                )
+                .bind(first)
+                .bind(world.project)
+                .execute(&world.pool)
+                .await?;
+            } else {
+                let its_state =
+                    r#"OLD."currentIncidentStateId" IS DISTINCT FROM NEW."currentIncidentStateId""#;
+                fail_next(&world.pool, "Incident", "UPDATE", its_state).await?;
+                let failed = monitor.check(Found::Good).await;
+                assert!(failed.is_err() && has_failed(&world.pool).await?, "{of}");
+            }
+            assert_eq!(monitor.incidents().await?, opened, "{of}");
+
+            let resolved = monitor.check(Found::Good).await?;
+            assert_eq!(resolved.incidents_resolved, [first], "{of}");
+            assert_eq!(monitor.incidents().await?, [(first, true, 1)], "{of}");
+            monitor.check(Found::Down).await?;
+            let incidents = monitor.incidents().await?;
+            assert!(
+                matches!(incidents[..], [(_, true, 1), (_, false, 1)]),
+                "{of}: {incidents:?}"
+            );
         }
     }
     Ok(())

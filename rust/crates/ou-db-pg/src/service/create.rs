@@ -1,5 +1,6 @@
 //! Record creation pipeline, create permission checks, and private-parent guards.
 
+use super::updates_with_create::UpdateWithCreate;
 use super::*;
 use crate::creator_owner::is_owned_by_creator_first;
 use crate::file_references;
@@ -29,6 +30,8 @@ struct AfterCreateInsert<'a> {
     hooks: Option<&'a dyn ModelHooks>,
     on_create: &'a mut OnCreate,
     persisted: PgRow,
+    /// The updates written with it, and how many rows each of their statements wrote.
+    updates: (Vec<UpdateWithCreate<'a>>, Vec<u64>),
     record_id_uuid: Uuid,
     is_owned_by_creator_first: bool,
     props: &'a InteractionProps,
@@ -441,6 +444,8 @@ impl PgService {
         }
 
         let compiled = compile_insert(table, &stored_row)?;
+        let updates = std::mem::take(&mut on_create.updates);
+        let mut updates = boxed(|| self.begin_updates_with_create(updates)).await?;
         // Marked for the read replica's routing as it starts, and once it is done, in the
         // caller's project and the record's (Node's `markWriteForReadReplica`).
         let record_tenants: Vec<String> = Self::tenant_of_row(table, &stored_row)
@@ -458,11 +463,22 @@ impl PgService {
                 compiled,
                 row: stored_row,
                 m2m_writes,
+                updates: updates
+                    .iter()
+                    .flat_map(|update| update.statements.iter().cloned())
+                    .collect(),
                 job: on_create.job.take(),
                 limits: std::mem::take(&mut on_create.create_by.limits),
             })
             .await;
-        let persisted = match (inserted, hooks) {
+        if let (Err(error), false) = (&inserted, updates.is_empty()) {
+            let updates = std::mem::take(&mut updates);
+            Self::tell_updates_failed(updates, error, *statement).await;
+        }
+        let InsertExecResult {
+            row: persisted,
+            updated,
+        } = match (inserted, hooks) {
             // Another create made the record first: the create answers with that one.
             (
                 Err(taken @ (DbError::NameTaken { .. } | DbError::ValueTaken { .. })),
@@ -492,6 +508,7 @@ impl PgService {
             hooks,
             on_create,
             persisted,
+            updates: (updates, updated),
             record_id_uuid: record_id,
             is_owned_by_creator_first,
             props: &props,
@@ -593,6 +610,7 @@ impl PgService {
             hooks,
             on_create,
             mut persisted,
+            updates: (updates, updated),
             record_id_uuid,
             is_owned_by_creator_first,
             props,
@@ -636,6 +654,7 @@ impl PgService {
             )
         })
         .await;
+        boxed(|| self.finish_updates_with_create(updates, updated)).await;
         if let Some(hooks) = hooks {
             match hooks.on_create_success(ctx, on_create, persisted).await {
                 Ok(record) => persisted = record,

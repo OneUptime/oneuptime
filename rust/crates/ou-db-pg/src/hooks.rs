@@ -331,6 +331,11 @@ pub struct OnCreate {
     /// `on_create_success` returns: true unless that hook says otherwise (a Node service's
     /// `onTriggerWorkflow` that leaves a record out).
     pub starts_workflows: bool,
+    /// Updates to write in the transaction that writes the record, which `on_create_permitted`
+    /// sets: the record and all of them are written, or nothing is. The checks and hooks of each
+    /// run as [`PgService::update_by`] runs them, those after its write before the record's own
+    /// `on_create_success`.
+    pub updates: Vec<(&'static PgTableDescriptor, UpdateBy)>,
     /// A job to queue in the transaction that writes the record, which `on_create_permitted`
     /// sets: the one that goes on with the create should its server stop.
     pub job: Option<JobWithRecord>,
@@ -352,6 +357,7 @@ impl OnCreate {
             create_by,
             carry_forward,
             starts_workflows: true,
+            updates: Vec::new(),
             job: None,
             resumed: None,
         }

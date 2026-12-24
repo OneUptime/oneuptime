@@ -113,7 +113,13 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     // Not in Node's catalog.
     let jobs_of_its_own: Vec<&JobSpec> = registry.extra_jobs().to_vec();
     let names: Vec<&str> = jobs_of_its_own.iter().map(|job| job.name).collect();
-    assert_eq!(names, ["Monitor:GiveBackMonitorsNothingPauses"]);
+    assert_eq!(
+        names,
+        [
+            "Monitor:GiveBackMonitorsNothingPauses",
+            "Incident:KeepCurrentStateConsistent"
+        ]
+    );
     expected.extend(names);
     expected.sort();
     assert_eq!(overrides, expected);

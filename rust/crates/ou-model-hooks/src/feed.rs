@@ -16,6 +16,7 @@
 
 use crate::{js, DashboardUrl};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_schema_ir::PgTableDescriptor;
@@ -132,7 +133,8 @@ pub async fn create_feed_item_once(
     feed: FeedTable,
     item: FeedItem,
 ) -> Option<PgRow> {
-    let is_written = has_feed_item(service, feed, &item.record_id, &item.event_type, |said| {
+    let (record_id, event_type) = (&item.record_id, &item.event_type);
+    let is_written = has_feed_item(service, feed, record_id, event_type, None, |said| {
         said == item.feed_info_in_markdown
     });
     if matches!(is_written.await, Ok(true)) {
@@ -141,18 +143,24 @@ pub async fn create_feed_item_once(
     create_feed_item(service, feed, item).await
 }
 
-/// Whether the record's feed holds an item of `event_type` whose words `is_the_one` knows.
+/// Whether the record's feed holds an item of `event_type` whose words `is_the_one` knows: one
+/// written since `since`, where that is given.
 pub async fn has_feed_item(
     service: &PgService,
     feed: FeedTable,
     record_id: &str,
     event_type: &str,
+    since: Option<DateTime<Utc>>,
     is_the_one: impl Fn(&str) -> bool,
 ) -> Result<bool, DbError> {
-    let query = Map::from_iter([
+    let mut query = Map::from_iter([
         (feed.record_column.to_string(), json!(record_id)),
         (feed.event_type_column.to_string(), json!(event_type)),
     ]);
+    if let Some(since) = since {
+        let since = json!({"_type": "GreaterThanOrEqual", "value": since.to_rfc3339()});
+        query.insert("createdAt".to_string(), since);
+    }
     let written = service
         .find_by(
             table(feed.table)?,

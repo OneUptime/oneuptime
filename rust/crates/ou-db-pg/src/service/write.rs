@@ -32,7 +32,8 @@ use crate::unique_constraints::is_numbers_taken_name;
 use chrono::{SecondsFormat, Utc};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 struct UpdateRowEvents<'a> {
@@ -44,6 +45,95 @@ struct UpdateRowEvents<'a> {
     track_realtime: bool,
     readers_before: Option<RealtimeWriteDecision>,
     audit_log_include_columns: Vec<String>,
+}
+
+/// An update that its checks and its hooks before the write let through.
+pub(super) struct CheckedUpdate<'b> {
+    /// The update as the hooks left it, and what they carry forward.
+    pub(super) on_update: &'b mut OnUpdate,
+    /// The rows it writes.
+    pub(super) branches: Vec<ScopedQueryBranch>,
+    /// What it does to the lists it changes by their entries.
+    pub(super) entry_writes: EntryWrites,
+}
+
+/// An update that is ready to write its rows: what is written to them, what they were before, and
+/// who is told.
+pub(super) struct UpdateToWrite<'u> {
+    table: &'static PgTableDescriptor,
+    update_by: Cow<'u, UpdateBy>,
+    /// What is written, readable, with who changed it and when.
+    patch: PgRow,
+    /// The same as it is stored.
+    stored_patch: PgRow,
+    /// What the caller and the hooks wrote of it, without OneUptime's stamps.
+    written_scalars: PgRow,
+    m2m_replacements: Vec<M2mWrite>,
+    m2m_prop_names: Vec<String>,
+    switch_stamps: Vec<SwitchAttributionStamp>,
+    valid_row_sql_cols: Vec<String>,
+    is_change_of_a_caller: bool,
+    switches_rule_on: bool,
+    /// The rows still to write.
+    pub(super) rows: Vec<PreparedRowUpdate>,
+    /// The projects of its rows.
+    record_tenants: Vec<String>,
+    before_published: HashMap<Uuid, HashSet<String>>,
+    readers_before: Option<RealtimeWriteDecision>,
+    track_workflow: bool,
+    track_realtime: bool,
+    track_audit: bool,
+    /// The rows it wrote, and what that changed of each.
+    updated_ids: Vec<Uuid>,
+    row_change_reports: Vec<(Uuid, Option<RowUpdateChange>)>,
+}
+
+impl UpdateToWrite<'_> {
+    fn spec(&self) -> UpdateWriteSpec<'_> {
+        UpdateWriteSpec {
+            written_scalars: &self.written_scalars,
+            m2m_replacements: &self.m2m_replacements,
+            m2m_prop_names: &self.m2m_prop_names,
+            list_changes: self.update_by.list_changes.as_ref(),
+            valid_row_sql_cols: &self.valid_row_sql_cols,
+            switch_stamps: &self.switch_stamps,
+            props: &self.update_by.props,
+        }
+    }
+
+    /// The write of `row`, one of its rows. Node's `keepSwitchAttributionOfUnturnedRow` and
+    /// `getRowWrite` (`lastModified`, #10290):
+    /// - If a row's switch is already in the target state, drop the stamped switch attribution
+    ///   columns so existing `archivedAt` / `archivedByUserId` timestamps stay.
+    /// - If the write leaves the row unchanged, drop who last changed it, and when, too.
+    pub(super) fn request(&self, row: &PreparedRowUpdate) -> Result<UpdateExecRequest, DbError> {
+        let update_by = &self.update_by;
+        let mut patch = self.stored_patch.clone();
+        trim_unchanged_row_patch(
+            &mut patch,
+            row.before.as_ref(),
+            &self.switch_stamps,
+            &self.written_scalars,
+            &update_by.row_write_sql,
+            self.is_change_of_a_caller && !row.pre_write_changed,
+        );
+        let compiled = compile_update_with_row_sql(
+            self.table,
+            &row.branches,
+            &patch,
+            &update_by.row_write_sql,
+            &update_by.props,
+        )?;
+        Ok(UpdateExecRequest {
+            table: self.table,
+            compiled,
+            branches: row.branches.clone(),
+            patch,
+            m2m_replacements: self.m2m_replacements.clone(),
+            list_changes: update_by.list_changes.clone(),
+            props: update_by.props.clone(),
+        })
+    }
 }
 
 impl PgService {
@@ -113,10 +203,41 @@ impl PgService {
         &self,
         ctx: HookContext<'_>,
         hooks: Option<&dyn ModelHooks>,
-        mut update_by: UpdateBy,
+        update_by: UpdateBy,
         handed_back: &mut Option<OnUpdate>,
         statement: &mut FailedStatement,
     ) -> Result<u64, DbError> {
+        let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
+        let checked = boxed(|| self.check_update(ctx, hooks, update_by, handed_back)).await?;
+        let Some(CheckedUpdate {
+            on_update,
+            branches,
+            entry_writes,
+        }) = checked
+        else {
+            return Ok(0);
+        };
+        let row_write = entry_writes.by_entry(&on_update.update_by);
+        let updated_ids =
+            boxed(|| self.write_update(ctx.table, &branches, row_write, statement)).await?;
+
+        if let Some(hooks) = hooks {
+            hooks
+                .on_update_success(ctx, on_update, &updated_ids)
+                .await?;
+        }
+        Ok(updated_ids.len() as u64)
+    }
+
+    /// What comes before the write of an update: its checks, and its hooks as far as they run
+    /// before it. `None` when there is no row that its caller may write.
+    pub(super) async fn check_update<'b>(
+        &self,
+        ctx: HookContext<'_>,
+        hooks: Option<&dyn ModelHooks>,
+        mut update_by: UpdateBy,
+        handed_back: &'b mut Option<OnUpdate>,
+    ) -> Result<Option<CheckedUpdate<'b>>, DbError> {
         let table = ctx.table;
         let taken_out = take_out_what_oneuptime_says(table, &mut update_by.data, &update_by.props);
         // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
@@ -125,7 +246,6 @@ impl PgService {
         read_typed_values(table, &mut update_by.data)?;
         RbacEngine::assert_credential_can_write(&update_by.props, DatabaseRequestType::Update)?;
         boxed(|| self.assert_product_is_on_for_write(table, &update_by.props)).await?;
-        let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
         let privacy = privacy_narrowing(table, &update_by.props, ServiceRequest::Update);
         update_by.narrowed_by.extend(privacy);
         enforce_tenant_relation_matches_scalar(table, &mut update_by.data, &update_by.props)?;
@@ -194,7 +314,7 @@ impl PgService {
                 let ids = boxed(|| self.read_ids(table, &branches, &update_by.props, page, false))
                     .await?;
                 if ids.is_empty() {
-                    return Ok(0);
+                    return Ok(None);
                 }
                 if pin_query_to_rows(table, &mut update_by.query, &ids, &update_by.props) {
                     update_by.skip = 0;
@@ -307,16 +427,11 @@ impl PgService {
             let data = &mut on_update.update_by.data;
             boxed(|| self.number_taken_name(table, data, &props, Some(row_id))).await?;
         }
-        let row_write = entry_writes.by_entry(&on_update.update_by);
-        let updated_ids =
-            boxed(|| self.write_update(table, &branches, &row_write, statement)).await?;
-
-        if let Some(hooks) = hooks {
-            hooks
-                .on_update_success(ctx, on_update, &updated_ids)
-                .await?;
-        }
-        Ok(updated_ids.len() as u64)
+        Ok(Some(CheckedUpdate {
+            on_update,
+            branches,
+            entry_writes,
+        }))
     }
 
     /// Writes `update_by` to the rows `branches` reach, each by its id, and tells the audit
@@ -325,9 +440,45 @@ impl PgService {
         &self,
         table: &'static PgTableDescriptor,
         branches: &[ScopedQueryBranch],
-        update_by: &UpdateBy,
+        update_by: Cow<'_, UpdateBy>,
         statement: &mut FailedStatement,
     ) -> Result<Vec<Uuid>, DbError> {
+        let mut update = boxed(|| self.prepare_update(table, branches, update_by)).await?;
+        for row in std::mem::take(&mut update.rows) {
+            let request = update.request(&row)?;
+            *statement = FailedStatement::write(true);
+            let affected = match self.executor.update(&request).await {
+                Ok(affected) => affected,
+                Err(error) => {
+                    // The rows written before this one stay written.
+                    if !update.updated_ids.is_empty() {
+                        self.tell_of_written_rows(
+                            table,
+                            &update.record_tenants,
+                            columns_written(&update.update_by),
+                        )
+                        .await;
+                    }
+                    return Err(error);
+                }
+            };
+            *statement = FailedStatement::AROUND_WRITE;
+            if affected > 0 {
+                self.note_row_written(&mut update, row, &request.patch)
+                    .await;
+            }
+        }
+        Ok(boxed(|| self.tell_of_update(update)).await)
+    }
+
+    /// Reads what an update has to know of the rows `branches` reach before it writes them, and
+    /// refuses what may not be written to them.
+    pub(super) async fn prepare_update<'u>(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: &[ScopedQueryBranch],
+        update_by: Cow<'u, UpdateBy>,
+    ) -> Result<UpdateToWrite<'u>, DbError> {
         let props = &update_by.props;
         let mut patch = update_by.data.clone();
         let (m2m_replacements, m2m_prop_names) = extract_m2m_writes_with_names(table, &mut patch)?;
@@ -447,7 +598,7 @@ impl PgService {
                 &patch,
                 props,
                 &prepared_rows,
-                update_by,
+                &update_by,
                 &valid_row_sql_cols,
             )
             .await
@@ -455,98 +606,86 @@ impl PgService {
             None
         };
 
-        let mut updated_ids = Vec::with_capacity(prepared_rows.len());
-        let mut row_change_reports: Vec<(Uuid, Option<RowUpdateChange>)> =
-            Vec::with_capacity(prepared_rows.len());
-        for prepared in prepared_rows {
-            let PreparedRowUpdate {
-                id,
-                branches,
-                before,
-                pre_write_changed,
-            } = prepared;
-            // Node's `keepSwitchAttributionOfUnturnedRow` and `getRowWrite` (`lastModified`, #10290):
-            // - If a row's switch is already in the target state, drop the stamped switch
-            //   attribution columns so existing `archivedAt` / `archivedByUserId` timestamps stay.
-            // - If the write leaves the row unchanged, drop who last changed it, and when, too.
-            let mut row_stored_patch = stored_patch.clone();
-            trim_unchanged_row_patch(
-                &mut row_stored_patch,
-                before.as_ref(),
-                &switch_stamps,
-                &written_scalars,
-                &update_by.row_write_sql,
-                is_change_of_a_caller && !pre_write_changed,
-            );
-            let compiled = compile_update_with_row_sql(
-                table,
-                &branches,
-                &row_stored_patch,
-                &update_by.row_write_sql,
-                props,
-            )?;
-            *statement = FailedStatement::write(true);
-            let written = self
-                .executor
-                .update(&UpdateExecRequest {
-                    table,
-                    compiled,
-                    branches,
-                    patch: row_stored_patch.clone(),
-                    m2m_replacements: m2m_replacements.clone(),
-                    list_changes: update_by.list_changes.clone(),
-                    props: props.clone(),
+        Ok(UpdateToWrite {
+            table,
+            patch,
+            stored_patch,
+            written_scalars,
+            m2m_replacements,
+            m2m_prop_names,
+            switch_stamps,
+            valid_row_sql_cols,
+            is_change_of_a_caller,
+            switches_rule_on,
+            record_tenants,
+            before_published,
+            readers_before,
+            track_workflow,
+            track_realtime,
+            track_audit,
+            updated_ids: Vec::with_capacity(prepared_rows.len()),
+            row_change_reports: Vec::with_capacity(prepared_rows.len()),
+            rows: prepared_rows,
+            update_by,
+        })
+    }
+
+    /// Notes that `row` was written with `stored_patch`, and what that changed of it.
+    pub(super) async fn note_row_written(
+        &self,
+        update: &mut UpdateToWrite<'_>,
+        row: PreparedRowUpdate,
+        stored_patch: &PgRow,
+    ) {
+        let track_changes = update.track_workflow || update.track_realtime || update.track_audit;
+        let spec = update.spec();
+        let report = match row.before.as_ref().filter(|_| track_changes) {
+            Some(before) => {
+                boxed(|| {
+                    self.compute_row_update_changes(events_and_diff::RowUpdateDiffRequest {
+                        table: update.table,
+                        id: row.id,
+                        before,
+                        spec: &spec,
+                        stored_patch,
+                        heard_only_where_watched: update.update_by.heard_only_where_watched,
+                        need_workflow_payload: update.track_workflow,
+                        need_audited_change: update.track_audit,
+                    })
                 })
-                .await;
-            let affected = match written {
-                Ok(affected) => affected,
-                Err(error) => {
-                    // The rows written before this one stay written.
-                    if !updated_ids.is_empty() {
-                        self.tell_of_written_rows(
-                            table,
-                            &record_tenants,
-                            columns_written(update_by),
-                        )
-                        .await;
-                    }
-                    return Err(error);
-                }
-            };
-            *statement = FailedStatement::AROUND_WRITE;
-            if affected > 0 {
-                updated_ids.push(id);
-                let report = if track_changes {
-                    if let Some(before) = before {
-                        boxed(|| {
-                            self.compute_row_update_changes(events_and_diff::RowUpdateDiffRequest {
-                                table,
-                                id,
-                                before: &before,
-                                spec: &write_spec,
-                                stored_patch: &row_stored_patch,
-                                heard_only_where_watched: update_by.heard_only_where_watched,
-                                need_workflow_payload: track_workflow,
-                                need_audited_change: track_audit,
-                            })
-                        })
-                        .await
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                row_change_reports.push((id, report));
+                .await
             }
-        }
+            None => None,
+        };
+        update.updated_ids.push(row.id);
+        update.row_change_reports.push((row.id, report));
+    }
+
+    /// Tells whoever hears of a table's rows of those an update wrote. Returns their ids.
+    pub(super) async fn tell_of_update(&self, update: UpdateToWrite<'_>) -> Vec<Uuid> {
+        let UpdateToWrite {
+            table,
+            update_by,
+            patch,
+            written_scalars,
+            switches_rule_on,
+            record_tenants,
+            before_published,
+            readers_before,
+            track_workflow,
+            track_realtime,
+            updated_ids,
+            row_change_reports,
+            ..
+        } = update;
+        let props = &update_by.props;
         self.config
             .replica_router
             .mark_write(props, table.table_name, &record_tenants)
             .await;
 
         if !updated_ids.is_empty() {
-            self.tell_of_written_rows(table, &record_tenants, columns_written(update_by))
+            self.tell_of_written_rows(table, &record_tenants, columns_written(&update_by))
                 .await;
             boxed(|| {
                 self.after_update_media(table, &updated_ids, &written_scalars, before_published)
@@ -569,10 +708,10 @@ impl PgService {
             track_workflow,
             track_realtime,
             readers_before,
-            audit_log_include_columns: audit_log_include_columns(table, update_by),
+            audit_log_include_columns: audit_log_include_columns(table, &update_by),
         })
         .await;
-        Ok(updated_ids)
+        updated_ids
     }
 
     async fn prepare_update_rows(

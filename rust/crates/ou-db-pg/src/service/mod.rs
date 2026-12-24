@@ -59,6 +59,7 @@ mod slug_and_errors;
 #[cfg(test)]
 mod tests;
 mod uniqueness;
+mod updates_with_create;
 mod write;
 
 pub use aggregate::{AggregateBy, NamedSql};
@@ -73,8 +74,8 @@ pub use emitters::{RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWor
 pub use executor::{
     bind_sqlx_params, compile_list_lock, compile_list_write, CountByGroupExecRequest,
     CountByGroupResult, CountByGroupRow, CountExecRequest, DeleteExecRequest, FindExecRequest,
-    InsertExecRequest, ListPlace, LockListExecRequest, LockedList, M2mWrite, PgExecutor,
-    SqlxPgExecutor, UpdateExecRequest,
+    InsertExecRequest, InsertExecResult, ListPlace, LockListExecRequest, LockedList, M2mWrite,
+    PgExecutor, SqlxPgExecutor, UpdateExecRequest,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use in_memory::InMemoryPgExecutor;

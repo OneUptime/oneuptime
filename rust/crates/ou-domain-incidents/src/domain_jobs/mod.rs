@@ -16,9 +16,11 @@
 //!   `ScheduledMaintenanceOwner:SendUnresolvedReminderNotification`
 //!   ([`crate::owner_reminders`]).
 //!
-//! And runs one of its own: monitors that nothing pauses any more are checked again
-//! ([`give_back_monitors_nothing_pauses`]).
+//! And runs two of its own: monitors that nothing pauses any more are checked again
+//! ([`give_back_monitors_nothing_pauses`]), and a record that is in another state than its timeline
+//! says is put right ([`put_states_right`]).
 
+use crate::hooks::put_states_right;
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;
 use crate::monitor_pause::give_back_monitors_nothing_pauses;
 use crate::owner_reminders::send_unresolved_reminders;
@@ -72,27 +74,45 @@ pub const OVERRIDDEN_JOBS: [&str; 11] = [
 ];
 
 const GIVE_BACK_MONITORS_JOB: &str = "Monitor:GiveBackMonitorsNothingPauses";
+/// Of alerts, episodes and maintenance events, too.
+const PUT_STATES_RIGHT_JOB: &str = "Incident:KeepCurrentStateConsistent";
 
 /// The jobs of this crate that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
-    name: GIVE_BACK_MONITORS_JOB,
-    domain: JobDomain::Monitor,
-    kind: JobKind::ScheduledCron {
-        schedule: "*/5 * * * *",
-        dev_schedule: None,
-        run_on_startup: true,
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 2] = [
+    JobSpec {
+        name: GIVE_BACK_MONITORS_JOB,
+        domain: JobDomain::Monitor,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/5 * * * *",
+            dev_schedule: None,
+            run_on_startup: true,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300_000,
+        allow_overlap: false,
+        is_enterprise: false,
     },
-    queue: QueueName::Worker,
-    timeout_ms: 300_000,
-    allow_overlap: false,
-    is_enterprise: false,
-}];
+    JobSpec {
+        name: PUT_STATES_RIGHT_JOB,
+        domain: JobDomain::Incident,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 8 * * *",
+            dev_schedule: None,
+            run_on_startup: true,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 1_800_000,
+        allow_overlap: false,
+        is_enterprise: false,
+    },
+];
 
 /// Registers all domain worker job overrides onto `registry`, and the jobs Node did not have.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let executor: Arc<dyn DomainJobExecutor> =
         Arc::new(IncidentsDomainJobsExecutor { deps: deps.clone() });
-    for job in OVERRIDDEN_JOBS.into_iter().chain([GIVE_BACK_MONITORS_JOB]) {
+    let own = JOBS_NODE_DID_NOT_HAVE.iter().map(|job| job.name);
+    for job in OVERRIDDEN_JOBS.into_iter().chain(own) {
         registry.register_job(job, Arc::clone(&executor));
     }
     registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
@@ -154,6 +174,9 @@ impl DomainJobExecutor for IncidentsDomainJobsExecutor {
                 give_back_monitors_nothing_pauses(&deps.service, &deps.pool, &ctx.deadline)
                     .await
                     .map_err(failed)?
+            }
+            PUT_STATES_RIGHT_JOB => {
+                put_states_right(&self.deps.service, &self.deps.pool, &ctx.deadline).await?
             }
             other => {
                 return Err(HandlerError::Failed(format!(

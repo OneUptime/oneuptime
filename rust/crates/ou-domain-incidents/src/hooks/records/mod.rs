@@ -12,6 +12,7 @@ mod declared_from_alerts;
 mod episodes;
 mod helpers;
 mod record_hooks;
+mod state_moves;
 mod status_page_scope;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use declared_from_alerts::apply_carried_incident_alerts;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
+use state_moves::*;
 use status_page_scope::*;
 use timelines::*;
 
@@ -395,6 +397,19 @@ impl Names {
             owner_user_table: self.owner_user_table,
             owner_team_table: self.owner_team_table,
             record_column: self.record_column,
+        }
+    }
+
+    const fn delete_spec(&self) -> TimelineDeleteSpec {
+        TimelineDeleteSpec {
+            timeline_table: self.timeline_table,
+            record_column: self.record_column,
+            state_column: self.timeline_state_keys[0],
+            parent_table: self.table,
+            parent_state_column: self.state_keys[0],
+            state_table: Some(self.state_table),
+            kind: self.kind,
+            updates_resolved_at: false,
         }
     }
 }
