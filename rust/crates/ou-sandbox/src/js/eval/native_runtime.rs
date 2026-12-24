@@ -182,22 +182,21 @@ impl Evaluator {
                         .iterated_async(src, false, depth + 1)
                         .await?
                         .unwrap_or_default();
-                    let mut mapped = Vec::with_capacity(items.len());
-                    for (idx, item) in items.into_iter().enumerate() {
-                        if let Some(cb) = &map_fn {
-                            mapped.push(
-                                self.call_value(
-                                    cb,
-                                    JsValue::Undefined,
-                                    vec![item, JsValue::Number(idx as f64)],
-                                    depth + 1,
-                                    Callee::Callback(cb),
-                                )
-                                .await?,
-                            );
-                        } else {
-                            mapped.push(item);
-                        }
+                    let Some(cb) = &map_fn else {
+                        return self.typed_array_from_values(*kind, &items);
+                    };
+                    let mut mapped = Tracked::new(Vec::new());
+                    for (idx, item) in items.iter().enumerate() {
+                        let item = self
+                            .call_value(
+                                cb,
+                                JsValue::Undefined,
+                                vec![item.clone(), JsValue::Number(idx as f64)],
+                                depth + 1,
+                                Callee::Callback(cb),
+                            )
+                            .await?;
+                        mapped.edit(|mapped| mapped.push(item));
                     }
                     self.typed_array_from_values(*kind, &mapped)
                 }
@@ -257,8 +256,10 @@ impl Evaluator {
                             Some(other) => self
                                 .iterated_async(other.clone(), false, depth + 1)
                                 .await?
-                                .unwrap_or_default(),
+                                .unwrap_or_default()
+                                .into_inner(),
                         };
+                        let _held = Charged::new(call_args.footprint());
                         let recv =
                             if matches!(orig_receiver, JsValue::Native(NativeHandle::Prototype(_)))
                                 || !matches!(this_arg, JsValue::Undefined)
@@ -310,8 +311,10 @@ impl Evaluator {
                             Some(other) => self
                                 .iterated_async(other.clone(), false, depth + 1)
                                 .await?
-                                .unwrap_or_default(),
+                                .unwrap_or_default()
+                                .into_inner(),
                         };
+                        let _held = Charged::new(call_args.footprint());
                         Box::pin(self.call_native_method(
                             orig_receiver,
                             meth_name,

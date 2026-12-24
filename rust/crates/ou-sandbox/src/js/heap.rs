@@ -547,6 +547,29 @@ impl Footprint for Vec<JsValue> {
     }
 }
 
+/// The entries of an object, copied so that it may change while they are gone through.
+impl Footprint for Vec<(String, JsValue)> {
+    fn footprint(&self) -> usize {
+        let list = allocated(
+            self.capacity()
+                .saturating_mul(size_of::<(String, JsValue)>()),
+        );
+        self.iter().fold(list, |total, (name, _)| {
+            total.saturating_add(allocated(name.capacity()))
+        })
+    }
+}
+
+/// The names of an object, copied for the same reason.
+impl Footprint for Vec<String> {
+    fn footprint(&self) -> usize {
+        let list = allocated(self.capacity().saturating_mul(size_of::<String>()));
+        self.iter().fold(list, |total, name| {
+            total.saturating_add(allocated(name.capacity()))
+        })
+    }
+}
+
 impl Footprint for EntryTable<JsValue> {
     fn footprint(&self) -> usize {
         NOTED_BYTES.saturating_add(self.bytes())
@@ -1126,6 +1149,12 @@ impl<T: Footprint> Tracked<T> {
     }
 }
 
+impl<T: Footprint + Default> Default for Tracked<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
 impl<T: Footprint> Drop for Tracked<T> {
     fn drop(&mut self) {
         release(self.charged);
@@ -1306,6 +1335,22 @@ impl SharedCell<JsArrayData> {
     /// Whether the array is empty.
     pub fn is_empty(&self) -> bool {
         self.0.lock().items.is_empty()
+    }
+
+    /// What is at `place`: `undefined` past the end.
+    pub fn item(&self, place: usize) -> JsValue {
+        let item = self.0.lock().items.get(place).cloned();
+        item.unwrap_or(JsValue::Undefined)
+    }
+
+    /// Its items with their places, as many as there are now. Each is read as its turn comes: the
+    /// script may change the list meanwhile, and one that is gone by then is left out.
+    pub fn walk(&self) -> impl DoubleEndedIterator<Item = (usize, JsValue)> {
+        let list = self.clone();
+        (0..self.len()).filter_map(move |place| {
+            let item = list.0.lock().items.get(place).cloned()?;
+            Some((place, item))
+        })
     }
 
     /// Clones all elements into a fresh vector (does not hold the mutex while iterating).
