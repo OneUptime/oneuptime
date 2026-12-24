@@ -250,7 +250,7 @@ Facts make a group, never OneUptime AI. Issues of one check, on stores of one cl
 | Who created them | The identity the cloud's change log says created them, for stores whose tags name nothing that made them |
 | A name pattern | A part of their names few other stores have, such as `static-site-*` |
 
-A group holds at least two issues, an issue is in one group at most, and an issue stays in its group while its store shares the group's fact. While **Work on new issues** is on under **Data Security → AI**, OneUptime AI names each group from its facts, such as "the static-site module turns off access logs", and a name that says anything its facts do not is not kept. Otherwise a group is named by its fact.
+A group holds at least two issues, an issue is in one group at most, and an issue stays in its group while its store shares the group's fact. A part of their names that many of your stores on the same cloud have, such as your company's name, makes no group. While **Work on new issues** is on under **Data Security → AI**, OneUptime AI names each group from its facts, such as "the static-site module turns off access logs", and a name that says anything its facts do not is not kept. Otherwise a group is named by its fact.
 
 **Fix the Cause** on a group says what it changes, what it leaves out and why, before anything changes:
 
