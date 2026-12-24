@@ -23,6 +23,7 @@ use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, record_or_defer_owner_email, EmailRollupDecision,
 };
 use ou_notifications::voice_sms::TwimlStep;
+use ou_notifications::workspace_bot_posts::MattermostDirectMessage;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -76,13 +77,16 @@ pub struct SendUserNotificationRequest {
     pub about: NotificationAbout,
 }
 
-/// Interactive Slack / Microsoft Teams direct message payload (e.g. playbook step approval buttons).
+/// A direct message with buttons, as each workspace takes it (e.g. a playbook step's approval).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceDirectMessageBlocks {
     /// Slack Block Kit JSON blocks.
     pub slack_blocks: Vec<Value>,
     /// Microsoft Teams Adaptive Card JSON.
     pub teams_card: Value,
+    /// The message in Mattermost. Without it, Mattermost is sent the text alone, which is not
+    /// kept.
+    pub mattermost: Option<MattermostDirectMessage>,
     /// Fallback / notification preview text.
     pub notification_text: String,
     /// Optional `WorkspaceLiveMessage.messageKey` to persist the sent DM for in-place refresh.
@@ -98,7 +102,7 @@ pub struct UserNotificationDeliveryOptions {
     pub at_once: bool,
     /// File attachments on every sent email.
     pub attachments: Vec<EmailFileAttachment>,
-    /// Optional interactive Slack & Microsoft Teams direct-message card payload.
+    /// The direct message with buttons sent in place of the text alone.
     pub workspace_dm_blocks: Option<WorkspaceDirectMessageBlocks>,
 }
 
@@ -611,6 +615,7 @@ impl UserNotificationService {
         let accounts = [
             ("Slack", &methods.slack_users),
             ("MicrosoftTeams", &methods.teams_users),
+            ("Mattermost", &methods.mattermost_users),
         ];
         for (workspace, users) in accounts {
             for user in users {
@@ -627,13 +632,6 @@ impl UserNotificationService {
                     .await;
                 Self::record_summary_outcome(summary, &out);
             }
-        }
-        for user in &methods.mattermost_users {
-            let out = self
-                .dispatcher
-                .send_workspace_dm("Mattermost", user, &req.push_title, &md, about)
-                .await;
-            Self::record_summary_outcome(summary, &out);
         }
     }
 
