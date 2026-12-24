@@ -410,29 +410,154 @@ impl NetworkDeviceHooks {
     }
 }
 
-pub(super) struct NetworkDeviceUpdateCarry {
-    pub(super) project_id: Uuid,
-    pub(super) old_site_id: Option<Uuid>,
-    pub(super) new_site_id: Option<Uuid>,
-    /// Whether the write changes what the site rules look at, and none of where the device is.
-    pub(super) reapplies_site_rules: bool,
-    /// Whether it changes what the manufacturer is worked out of.
-    pub(super) changes_manufacturer: bool,
-    /// Whether it changes what alert policies cover a device by.
-    pub(super) changes_policies: bool,
+/// A device as it was before an update that its follow-ups need to compare it with.
+struct DeviceBefore {
+    id: Uuid,
+    project_id: Uuid,
+    site_id: Option<Uuid>,
+    is_monitor_backed: bool,
+    /// Whether the write changes what the site rules look at, and says nothing of its site.
+    reapplies_site_rules: bool,
+}
+
+struct NetworkDeviceUpdateCarry {
+    devices: Vec<DeviceBefore>,
+}
+
+/// Whether the `monitoringMethod` that `row` holds, or writes, is a monitor's.
+fn has_monitor_method(row: &PgRow) -> bool {
+    is_monitor_backed(row.get("monitoringMethod").and_then(Value::as_str))
+}
+
+/// Whether an update writes one of `columns`, a list that it adds to or takes from included.
+fn writes(update_by: &UpdateBy, columns: &[&str]) -> bool {
+    let lists = update_by.list_changes.as_ref();
+    columns.iter().any(|column| {
+        update_by.data.contains_key(*column)
+            || lists.is_some_and(|lists| lists.contains_key(*column))
+    })
+}
+
+/// What a device's site is rolled up from besides the status of the device, so that no change of
+/// status tells of a write of it (`ROLLUP_INPUT_KEYS`).
+const ROLLUP_INPUT_COLUMNS: [&str; 3] =
+    ["isArchived", "monitoringMethod", "pollingIntervalInMinutes"];
+
+/// The columns that say how a probe polls a device: one that changes is tried at once.
+const POLL_CONFIG_COLUMNS: [&str; 17] = [
+    "hostname",
+    "probeId",
+    "snmpVersion",
+    "snmpCommunityString",
+    "snmpPort",
+    "snmpV3SecurityLevel",
+    "snmpV3Username",
+    "snmpV3AuthProtocol",
+    "snmpV3AuthKey",
+    "snmpV3PrivProtocol",
+    "snmpV3PrivKey",
+    "snmpCredentialProfileId",
+    "snmpOids",
+    "snmpTables",
+    "oidTemplateId",
+    "isPollingEnabled",
+    "pollingIntervalInMinutes",
+];
+
+/// What turning on the polling of a device that takes its status from a monitor is told.
+const MONITOR_BACKED_IS_NOT_POLLED_MESSAGE: &str = "This device is monitor-backed, so there is nothing to poll: the status of its bound monitor is its status. Switch its monitoring method to Probe first.";
+
+/// What the probe found last says nothing of a device that its monitor speaks for from now on
+/// (`pollResidueReset`).
+const FORGET_POLLS_SQL: &str = r#"
+    UPDATE "NetworkDevice"
+    SET "lastSeenAt" = NULL, "lastPolledAt" = NULL, "isReachable" = NULL,
+        "isSnmpReachable" = NULL, "lastSnmpSeenAt" = NULL,
+        "interfacesUp" = NULL, "interfacesDown" = NULL,
+        "updatedAt" = now(), "version" = "version" + 1
+    WHERE "_id" = ANY($1)"#;
+
+/// What its monitor said says nothing of a device that its probe polls from now on: it is
+/// Pending until its first poll, which is due at once.
+const FORGET_MONITOR_SQL: &str = r#"
+    UPDATE "NetworkDevice"
+    SET "currentMonitorStatusId" = NULL, "isReachable" = NULL,
+        "isSnmpReachable" = NULL, "lastSnmpSeenAt" = NULL,
+        "isPollingEnabled" = $2, "nextPollAt" = now(),
+        "updatedAt" = now(), "version" = "version" + 1
+    WHERE "_id" = ANY($1)"#;
+
+/// Has those of `devices` that take their status from a monitor show what that monitor has now.
+/// Never fails: the devices are saved.
+async fn take_status_of_monitors(pool: &PgPool, devices: &[Uuid]) {
+    let of_devices = MonitorBacked::Devices(devices);
+    if let Err(err) = restamp_monitor_backed_devices(pool, of_devices).await {
+        tracing::error!(
+            "Network devices {devices:?} did not take the status of their monitors: {err}"
+        );
+    }
+}
+
+/// Has the devices that a write of their method or their monitor reached start over: one that
+/// moved between its probe and a monitor forgets what the other said of it, and one that takes
+/// its status from a monitor has that monitor's now. Never fails: the devices are saved.
+async fn follow_method(pool: &PgPool, data: &PgRow, before: &[DeviceBefore], updated: &[Uuid]) {
+    if data.contains_key("monitoringMethod") {
+        let is_to_monitor = has_monitor_method(data);
+        let moved: Vec<Uuid> = before
+            .iter()
+            .filter(|device| device.is_monitor_backed != is_to_monitor)
+            .map(|device| device.id)
+            .collect();
+        if !moved.is_empty() {
+            let forgotten = if is_to_monitor {
+                sqlx::query(FORGET_POLLS_SQL).bind(&moved)
+            } else {
+                let is_polled = data.get("isPollingEnabled") != Some(&Value::Bool(false));
+                sqlx::query(FORGET_MONITOR_SQL).bind(&moved).bind(is_polled)
+            };
+            if let Err(err) = forgotten.execute(pool).await {
+                tracing::error!(
+                    "Network devices {moved:?} still show what was found before their monitoring method changed: {err}"
+                );
+            }
+        }
+    }
+    take_status_of_monitors(pool, updated).await;
+}
+
+/// The sites, each with its project, that an update of these devices has rolled up again: those
+/// that a device left and joined, and those of the devices whose rollup inputs it wrote. The
+/// settings page sends the method on every save, so a method alone counts for the devices it
+/// moved between their probe and a monitor only (`devicesWithRollupInputsWritten`).
+fn sites_to_roll_up(update_by: &UpdateBy, before: &[DeviceBefore]) -> Vec<(Uuid, Option<Uuid>)> {
+    if writes(update_by, &["siteId"]) {
+        let joined = json_uuid_field(&update_by.data, "siteId");
+        return before
+            .iter()
+            .flat_map(|device| [device.site_id, joined].map(|site| (device.project_id, site)))
+            .collect();
+    }
+    let reaches_all = writes(update_by, &["isArchived", "pollingIntervalInMinutes"]);
+    let writes_method = writes(update_by, &["monitoringMethod"]);
+    let is_to_monitor = has_monitor_method(&update_by.data);
+    before
+        .iter()
+        .filter(|device| {
+            reaches_all || (writes_method && is_to_monitor != device.is_monitor_backed)
+        })
+        .map(|device| (device.project_id, device.site_id))
+        .collect()
 }
 
 /// What alert policies cover a device by (`isAlertPolicyRelevantWrite`).
-pub(super) const ALERT_POLICY_COLUMNS: [&str; 9] = [
+const ALERT_POLICY_COLUMNS: [&str; 6] = [
     "siteId",
-    "site",
     "networkDeviceRoleId",
-    "networkDeviceRole",
     "labels",
     "isArchived",
     "monitoringMethod",
     "probeId",
-    "probe",
 ];
 
 /// The devices one write reconciles with the policies at once; more are left to the sweep
@@ -522,12 +647,7 @@ impl ModelHooks for NetworkDeviceHooks {
             .data
             .insert("manufacturer".to_string(), json!(manufacturer));
 
-        let is_monitor_backed = create_by
-            .data
-            .get("monitoringMethod")
-            .and_then(Value::as_str)
-            .is_some_and(|m| m.eq_ignore_ascii_case("Monitor"));
-        if is_monitor_backed {
+        if has_monitor_method(&create_by.data) {
             create_by
                 .data
                 .insert("isPollingEnabled".to_string(), Value::Bool(false));
@@ -569,7 +689,7 @@ impl ModelHooks for NetworkDeviceHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created_row: PgRow,
     ) -> Result<PgRow, DbError> {
         let Some(pool) = ctx.service.primary_pool() else {
@@ -579,9 +699,12 @@ impl ModelHooks for NetworkDeviceHooks {
             // Its site first: the alert policies of the site are the device's.
             let device_id = json_uuid_field(&created_row, "_id");
             if let Some(site_id) = json_uuid_field(&created_row, "siteId") {
-                request_network_site_rollup(pool, project_id, site_id).await;
+                request_site_rollups(pool, project_id, &[site_id]).await;
             } else if let Some(device_id) = device_id {
                 assign_site_by_rules(ctx.service, pool, device_id).await;
+            }
+            if has_monitor_method(&on_create.create_by.data) {
+                take_status_of_monitors(pool, device_id.as_slice()).await;
             }
             PolicyEngine::new(ctx.service, pool, &self.plans)
                 .sync_devices(project_id, device_id.as_slice())
@@ -607,108 +730,73 @@ impl ModelHooks for NetworkDeviceHooks {
         }
         enforce_device_oid_limits(&update_by.data)?;
 
-        let Some(pool) = ctx.service.primary_pool() else {
-            return Ok(OnUpdate::new(update_by));
-        };
-        let Some(device_id) = query_single_uuid(&update_by.query) else {
-            return Ok(OnUpdate::new(update_by));
-        };
-        let cur = sqlx::query(
-            r#"SELECT "projectId", "siteId", COALESCE("monitoringMethod", 'Probe') AS "monitoringMethod",
-                      "hostname", "name", "sysName", "dnsName"
-               FROM "NetworkDevice"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(device_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        let Some(cur_row) = cur else {
-            return Ok(OnUpdate::new(update_by));
-        };
-
-        let project_id: Uuid = cur_row
-            .try_get("projectId")
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        let old_site_id: Option<Uuid> = cur_row.try_get("siteId").ok().flatten();
-        let current_method: String = cur_row
-            .try_get("monitoringMethod")
-            .unwrap_or_else(|_| "Probe".to_string());
-        let effective_method = update_by
-            .data
-            .get("monitoringMethod")
-            .and_then(Value::as_str)
-            .unwrap_or(&current_method);
-
-        if effective_method.eq_ignore_ascii_case("Monitor")
-            && update_by.data.get("isPollingEnabled") == Some(&Value::Bool(true))
-        {
-            return Err(DbError::BadData(
-                "Monitor-backed network devices cannot enable direct probe polling.".to_string(),
-            ));
+        let becomes_monitor_backed = has_monitor_method(&update_by.data);
+        let becomes_polled = !becomes_monitor_backed && writes(&update_by, &["monitoringMethod"]);
+        let turns_polling_on = !becomes_monitor_backed
+            && update_by.data.get("isPollingEnabled") == Some(&Value::Bool(true));
+        if becomes_monitor_backed {
+            // Nobody polls it any more, whatever else the write says.
+            update_by
+                .server_set_columns
+                .insert("isPollingEnabled".to_string(), Value::Bool(false));
         }
-
-        const POLL_CONFIG_FIELDS: &[&str] = &[
-            "hostname",
-            "probeId",
-            "snmpVersion",
-            "snmpCommunityString",
-            "snmpPort",
-            "snmpV3SecurityLevel",
-            "snmpV3Username",
-            "snmpV3AuthProtocol",
-            "snmpV3AuthKey",
-            "snmpV3PrivProtocol",
-            "snmpV3PrivKey",
-            "snmpCredentialProfileId",
-            "snmpOids",
-            "snmpTables",
-            "oidTemplateId",
-            "isPollingEnabled",
-            "pollingIntervalInMinutes",
-        ];
-        if POLL_CONFIG_FIELDS
-            .iter()
-            .any(|k| update_by.data.contains_key(*k))
-        {
+        if writes(&update_by, &POLL_CONFIG_COLUMNS) {
             update_by
                 .server_set_columns
                 .insert("nextPollAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
 
-        let moves = update_by.data.contains_key("siteId");
-        let new_site_id = if moves {
-            json_uuid_field(&update_by.data, "siteId")
-        } else {
-            old_site_id
+        let moves = writes(&update_by, &["siteId"]);
+        let is_compared = moves
+            || turns_polling_on
+            || writes(&update_by, &SITE_RULE_COLUMNS)
+            || writes(&update_by, &ALERT_POLICY_COLUMNS)
+            || writes(&update_by, &ROLLUP_INPUT_COLUMNS);
+        if !is_compared {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let select = ["_id", "projectId", "siteId", "monitoringMethod"]
+            .iter()
+            .chain(&SITE_RULE_COLUMNS)
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let identity = |value: Option<&Value>| {
+            let text = value.and_then(Value::as_str).unwrap_or_default();
+            text.trim().to_lowercase()
         };
-        let identity = |value: Option<&str>| value.unwrap_or_default().trim().to_lowercase();
-        let reapplies_site_rules = !moves
-            && SITE_RULE_COLUMNS.iter().any(|column| {
-                update_by.data.get(*column).is_some_and(|value| {
-                    let stored: Option<&str> = cur_row.try_get(*column).ok().flatten();
-                    old_site_id.is_none() || identity(value.as_str()) != identity(stored)
+        let devices: Vec<DeviceBefore> = rows
+            .iter()
+            .filter_map(|row| {
+                let site_id = json_uuid_field(row, "siteId");
+                let is_named_anew = |column: &&str| {
+                    update_by.data.get(*column).is_some_and(|written| {
+                        site_id.is_none() || identity(Some(written)) != identity(row.get(*column))
+                    })
+                };
+                Some(DeviceBefore {
+                    id: json_uuid_field(row, "_id")?,
+                    project_id: json_uuid_field(row, "projectId")?,
+                    site_id,
+                    is_monitor_backed: has_monitor_method(row),
+                    reapplies_site_rules: !moves && SITE_RULE_COLUMNS.iter().any(is_named_anew),
                 })
-            });
-        let writes = |columns: &[&str]| {
-            columns
-                .iter()
-                .any(|column| update_by.data.contains_key(*column))
-        };
-        let changes_manufacturer = writes(&MANUFACTURER_INPUTS);
-        let changes_policies = writes(&ALERT_POLICY_COLUMNS);
-
+            })
+            .collect();
+        if turns_polling_on
+            && !becomes_polled
+            && devices.iter().any(|device| device.is_monitor_backed)
+        {
+            return Err(DbError::BadData(
+                MONITOR_BACKED_IS_NOT_POLLED_MESSAGE.to_string(),
+            ));
+        }
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(NetworkDeviceUpdateCarry {
-                project_id,
-                old_site_id,
-                new_site_id,
-                reapplies_site_rules,
-                changes_manufacturer,
-                changes_policies,
-            }),
+            CarryForward::new(NetworkDeviceUpdateCarry { devices }),
         ))
     }
 
@@ -718,34 +806,48 @@ impl ModelHooks for NetworkDeviceHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(carry) = on_update.carry_forward.take::<NetworkDeviceUpdateCarry>() else {
-            return Ok(());
-        };
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
-        if carry.reapplies_site_rules {
-            for device_id in updated_ids {
-                assign_site_by_rules(ctx.service, pool, *device_id).await;
-            }
+        if updated_ids.is_empty() {
+            return Ok(());
         }
-        if carry.changes_manufacturer {
+        let carry = on_update.carry_forward.take::<NetworkDeviceUpdateCarry>();
+        let mut before = carry.map(|carry| carry.devices).unwrap_or_default();
+        let updated: HashSet<&Uuid> = updated_ids.iter().collect();
+        before.retain(|device| updated.contains(&device.id));
+        let update_by = &on_update.update_by;
+
+        // Its status before its site, which is rolled up from it.
+        if writes(update_by, &["monitoringMethod", "monitorId"]) {
+            follow_method(pool, &update_by.data, &before, updated_ids).await;
+        }
+        let sites = sites_to_roll_up(update_by, &before);
+        roll_up_sites(pool, sites).await;
+        for device in before.iter().filter(|device| device.reapplies_site_rules) {
+            assign_site_by_rules(ctx.service, pool, device.id).await;
+        }
+        if writes(update_by, &MANUFACTURER_INPUTS) {
             if let Err(err) = refresh_manufacturer(pool, updated_ids).await {
                 tracing::error!(
                     "The updated network devices' makers were not worked out again: {err}"
                 );
             }
         }
-        if carry.changes_policies && updated_ids.len() <= MAX_INLINE_RECONCILE_DEVICES {
-            PolicyEngine::new(ctx.service, pool, &self.plans)
-                .sync_devices(carry.project_id, updated_ids)
-                .await;
-        }
-        if let Some(old_s) = carry.old_site_id {
-            request_network_site_rollup(pool, carry.project_id, old_s).await;
-        }
-        if let Some(new_s) = carry.new_site_id.filter(|s| Some(*s) != carry.old_site_id) {
-            request_network_site_rollup(pool, carry.project_id, new_s).await;
+        if writes(update_by, &ALERT_POLICY_COLUMNS)
+            && updated_ids.len() <= MAX_INLINE_RECONCILE_DEVICES
+        {
+            let mut devices_of: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+            for device in &before {
+                devices_of
+                    .entry(device.project_id)
+                    .or_default()
+                    .push(device.id);
+            }
+            let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
+            for (project_id, devices) in devices_of {
+                engine.sync_devices(project_id, &devices).await;
+            }
         }
         Ok(())
     }

@@ -4394,6 +4394,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-jobs",
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-monitor-text",

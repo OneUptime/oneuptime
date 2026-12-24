@@ -98,6 +98,7 @@ use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessagingRelay,
 use ou_db_pg::{
     DbError, HookContext, HookRegistryError, InteractionProps, OnCreate, PgHookRegistry, PgRow,
 };
+pub(crate) use ou_model_hooks::network_device_status::request_site_rollups as request_network_site_rollups;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{js, record_follow_up, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
@@ -125,12 +126,6 @@ const CACHE_GENERATIONS_PUBSUB_CHANNEL: &str = "oneuptime:cache-generations:bump
 
 /// Default 24-hour TTL for per-project cache generation tokens (`GENERATION_TTL_SECONDS`).
 const CACHE_GENERATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// Burst bucket window (seconds) for deduplicating `NetworkSite:RecomputeDueRollups` jobs.
-const NETWORK_SITE_ROLLUP_BURST_SECONDS: i64 = 15;
-
-/// Worker job name for rolling up network sites (`NetworkSiteRollupDue`).
-const NETWORK_SITE_ROLLUP_JOB: &str = "NetworkSite:RecomputeDueRollups";
 
 /// Optional live collaborative postmortem Markdown reader supplied by the app layer
 /// (reading live Yjs state + pending edits from `ou-realtime` before falling back to
@@ -701,67 +696,6 @@ pub(crate) async fn invalidate_on_duty_policies_projects<I, S>(
     S: AsRef<str>,
 {
     bump_project_cache_generations(cache, ON_DUTY_POLICIES_CACHE_NAMESPACE, project_ids).await;
-}
-
-/// Marks `site_ids` and their ancestor network sites due for immediate health rollup and
-/// enqueues `NetworkSite:RecomputeDueRollups` on `ou_jobs` (mirrors Node's
-/// `NetworkSiteService.requestRollupsForSitesAndAncestors` and
-/// `ScheduledMaintenanceStateTimelineService.recomputeNetworkSiteRollups`, `A4-T2-10`).
-pub(crate) async fn request_network_site_rollups(
-    pool: &PgPool,
-    project_id: Uuid,
-    site_ids: &[Uuid],
-) {
-    if site_ids.is_empty() {
-        return;
-    }
-    let marked = sqlx::query(
-        r#"WITH RECURSIVE chain AS (
-               SELECT s."_id", s."parentSiteId", 0 AS "level" FROM "NetworkSite" s
-               WHERE s."_id" = ANY($2) AND s."projectId" = $1 AND s."deletedAt" IS NULL
-             UNION
-               SELECT p."_id", p."parentSiteId", c."level" + 1 FROM "NetworkSite" p
-               JOIN chain c ON p."_id" = c."parentSiteId"
-               WHERE p."projectId" = $1 AND p."deletedAt" IS NULL AND c."level" < 64
-           )
-           UPDATE "NetworkSite" SET "nextRollupDueAt" = NOW()
-           WHERE "_id" IN (SELECT "_id" FROM chain)
-             AND ("nextRollupDueAt" IS NULL OR "nextRollupDueAt" > NOW())"#,
-    )
-    .bind(project_id)
-    .bind(site_ids)
-    .execute(pool)
-    .await;
-    if let Err(err) = marked {
-        tracing::error!(
-            project_id = %project_id,
-            error = %err,
-            "Failed marking NetworkSite rows due for rollup after ScheduledMaintenance change"
-        );
-        return;
-    }
-    let bucket = Utc::now().timestamp() / NETWORK_SITE_ROLLUP_BURST_SECONDS;
-    let payload = json!({
-        "jobName": NETWORK_SITE_ROLLUP_JOB,
-        "data": { "projectId": project_id.to_string() },
-    });
-    let idempotency_key = format!("network-site-rollup:{project_id}:{bucket}");
-    if let Err(err) = sqlx::query(
-        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
-           VALUES ('Worker', $1, 'queued', $2, NOW())
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(payload)
-    .bind(&idempotency_key)
-    .execute(pool)
-    .await
-    {
-        tracing::debug!(
-            project_id = %project_id,
-            error = %err,
-            "Could not enqueue NetworkSite:RecomputeDueRollups job; stale-rollup sweep will handle it"
-        );
-    }
 }
 
 /// Loads all `NetworkSite` IDs attached to `event_id` and requests rollups for them + ancestors.

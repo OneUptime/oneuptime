@@ -1,4 +1,5 @@
 use super::*;
+use ou_model_hooks::network_device_status::follow_monitor_status;
 
 /// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
 /// 1. Preserves `doNotSyncFields` declared on template steps (or strips the policy key).
@@ -439,6 +440,9 @@ pub async fn refresh_monitor_current_status(
         store
             .set_current_monitor_status(monitor_id, &open[0].monitor_status_id)
             .await?;
+        if let (Some(pool), Ok(monitor)) = (store.pg_pool(), Uuid::parse_str(monitor_id)) {
+            follow_monitor_status(pool, &[monitor]).await;
+        }
     }
     Ok(())
 }
