@@ -1,6 +1,7 @@
 //! Update, delete, list-move, and user/switch attribution write pipelines.
 
 use super::audit_changes::{audit_log_include_columns, AuditedChange};
+use super::list_entries::EntryWrites;
 use super::*;
 use crate::file_references;
 use crate::heap_future::boxed;
@@ -130,12 +131,14 @@ impl PgService {
             DatabaseRequestType::Update,
             &mut Vec::new(),
         );
-        if let Some(changes) = &update_by.list_changes {
-            let lists = changes.keys().map(String::as_str);
-            self.config
-                .rbac
-                .check_list_changes(table, lists, &update_by.props)?;
-        }
+        // Lists changed by their entries are whole for every check and hook from here on; only
+        // the row's write is by entry.
+        let entry_writes = match update_by.list_changes.take() {
+            Some(changes) => {
+                boxed(|| self.send_lists_whole(table, &mut update_by, changes)).await?
+            }
+            None => EntryWrites::default(),
+        };
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
@@ -291,8 +294,9 @@ impl PgService {
             let data = &mut on_update.update_by.data;
             boxed(|| self.number_taken_name(table, data, &props, Some(row_id))).await?;
         }
+        let row_write = entry_writes.by_entry(&on_update.update_by);
         let updated_ids =
-            boxed(|| self.write_update(table, &branches, &on_update.update_by, statement)).await?;
+            boxed(|| self.write_update(table, &branches, &row_write, statement)).await?;
 
         if let Some(hooks) = hooks {
             hooks
@@ -312,15 +316,6 @@ impl PgService {
         statement: &mut FailedStatement,
     ) -> Result<Vec<Uuid>, DbError> {
         let props = &update_by.props;
-        // Check conflict between data and list_changes if hooks added keys
-        if let Some(ref changes) = update_by.list_changes {
-            for col in changes.keys() {
-                if update_by.data.contains_key(col) {
-                    return Err(DbError::BadData(sent_whole_and_by_entry_message(col)));
-                }
-            }
-        }
-
         let mut patch = update_by.data.clone();
         let (m2m_replacements, m2m_prop_names) = extract_m2m_writes_with_names(table, &mut patch)?;
         // Snapshot caller/hook-written scalar columns BEFORE attribution stamps and encryption

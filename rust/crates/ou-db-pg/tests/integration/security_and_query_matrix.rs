@@ -1944,7 +1944,7 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
         Err(DbError::BadData(_))
     ));
 
-    // Hook injecting conflicting key with list_changes -> 400 BadData
+    // A list a hook writes over the one the entries leave is the one saved
     let lc = parse_list_changes(
         incident,
         json!({"addToList": {"labels": [L2]}})
@@ -1952,12 +1952,18 @@ async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
             .ok_or("o")?,
         None,
     )?;
-    assert!(matches!(
+    assert_eq!(
         service
             .update_one_by_id(incident, custom_id, Map::new(), lc, &root)
-            .await,
-        Err(DbError::BadData(_))
-    ));
+            .await?,
+        1
+    );
+    let select = json!({"labels": true});
+    let saved = service
+        .find_one_by_id(incident, custom_id, select.as_object(), &root)
+        .await?
+        .ok_or("the incident")?;
+    assert_eq!(saved["labels"], json!([{"_id": L1}]));
 
     // A hashed column is hashed with its own salt column (StatusPage.masterPassword ->
     // masterPasswordSalt, Node's hashSaltColumn), never bare; an empty string is skipped

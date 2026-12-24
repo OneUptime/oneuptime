@@ -9,9 +9,9 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    AccessChangeRelay, DbError, DeleteBy, InteractionProps, PermissionRefreshRelay, PgHookRegistry,
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
-    UserTenantAccessPermission,
+    AccessChangeRelay, DbError, DeleteBy, InteractionProps, ListChange, ListChanges,
+    PermissionRefreshRelay, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::hooks::{
     register_model_hooks_with_billing_and_limits, ProjectBillingConfig,
@@ -235,6 +235,81 @@ async fn project_and_incoming_secret_guard_evict_policy_cache_and_enforce_spaced
         "disabling Project.requireIncomingRequestSecret must evict incoming-request-secret-policy-v3"
     );
 
+    Ok(())
+}
+
+/// The only secret of a project that asks one of every incoming request keeps a monitor, however
+/// its monitors are taken off: by a whole list, or by their entries (`removeFromList`, #17647).
+#[tokio::test]
+async fn the_only_incoming_request_secret_keeps_its_last_monitor() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let svc = production_composed_service(&pool, Arc::new(LocalCacheBackend::new(1_000)))?;
+    let (project_id, owner_id) = seed_project_and_owner(&pool).await?;
+    let owner = project_owner(&owner_id.to_string(), &project_id.to_string());
+    let secrets = find_table("IncomingRequestSecret").ok_or("missing IncomingRequestSecret")?;
+    let (status, first, second) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r##"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority")
+           VALUES ($1, 1, $2, 'Operational', 'operational', '#00ff00', 1)"##,
+    )
+    .bind(status)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for monitor in [first, second] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, $1::text, $1::text, 'IncomingRequest', $3)"#,
+        )
+        .bind(monitor)
+        .bind(project_id)
+        .bind(status)
+        .execute(&pool)
+        .await?;
+    }
+    let secret = create_row(
+        &svc,
+        "IncomingRequestSecret",
+        json!({
+            "projectId": project_id.to_string(),
+            "name": "Two monitors",
+            "secretValue": "strong-secret-value-for-guard-test-2",
+            "monitorAccess": "Specific Monitors",
+            "monitors": [first, second],
+        }),
+        &owner,
+    )
+    .await?;
+    let secret_id = Uuid::parse_str(&id_of(&secret)?)?;
+    sqlx::query(r#"UPDATE "Project" SET "requireIncomingRequestSecret" = true WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+    let take_off = |remove: Vec<Uuid>| {
+        let change = ListChange {
+            add: Vec::new(),
+            remove,
+        };
+        let changes = ListChanges::from([("monitors".to_string(), change)]);
+        svc.update_one_by_id(secrets, secret_id, Map::new(), Some(changes), &owner)
+    };
+    let refused = Err(DbError::BadData(
+        LAST_COVERING_INCOMING_REQUEST_SECRET_MESSAGE.to_string(),
+    ));
+    assert_eq!(take_off(vec![first, second]).await, refused);
+    assert_eq!(take_off(vec![first]).await, Ok(1));
+    assert_eq!(take_off(vec![second]).await, refused);
+    let none = obj(json!({ "monitors": [] }))?;
+    let whole = svc.update_one_by_id(secrets, secret_id, none, None, &owner);
+    assert_eq!(whole.await, refused);
+    let left: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "monitorId" FROM "IncomingRequestSecretMonitor" WHERE "incomingRequestSecretId" = $1"#,
+    )
+    .bind(secret_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(left, [second]);
     Ok(())
 }
 
