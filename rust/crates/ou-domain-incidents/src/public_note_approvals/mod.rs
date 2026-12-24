@@ -38,7 +38,9 @@ use ou_model_hooks::record_entries::RecordFeeds;
 use ou_notifications::public_note_approval::PublicNoteKind;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_schema_ir::PgTableDescriptor;
+use ou_workers::executors::workspace_summaries::workspace_bot_posts_of;
 use ou_workers::user_notifications::UserNotificationService;
+use ou_workers::ExecutorDeps;
 use parking_lot::{Mutex, RwLock};
 use sqlx::PgPool;
 use std::collections::hash_map::Entry;
@@ -183,6 +185,20 @@ impl PublicNoteAsks {
             token_signing_key: RwLock::new(None),
             passes: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// The approvals as a job knows them, through the worker's stores.
+    pub fn from_executor_deps(deps: &ExecutorDeps) -> Self {
+        let posts = deps
+            .workspace_bot_posts
+            .clone()
+            .unwrap_or_else(|| workspace_bot_posts_of(deps));
+        Self::new(
+            deps.pool.clone(),
+            UserNotificationService::from_executor_deps(deps),
+            &PolicyChannels::from_executor_deps(deps),
+            posts,
+        )
     }
 
     /// Signs what the buttons of its chat messages carry with `key` from here on.

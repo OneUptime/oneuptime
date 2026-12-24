@@ -29,10 +29,15 @@ use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_db_pg::PgService;
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::chat_members::{ChatMember, ChatRefusal, TRY_AGAIN_MESSAGE};
+use ou_notifications::chat_record_moves::RecordMoved;
+use ou_notifications::connect_requests::WorkspacePendingAction;
 use ou_notifications::installation_brand;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
+use ou_notifications::slack_reaction_notes::SlackReactionNotes;
 use ou_notifications::voice_sms::provider_error_text;
 use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
 use ou_notifications::workspace_app_outcomes;
@@ -295,6 +300,35 @@ async fn project_connection(
 fn slack_client_for_state(state: &PlatformDomainState) -> SlackClient {
     let origin = state.slack_connect.api_origin.as_str();
     SlackClient::new(origin, origin.starts_with("https://slack.com/"))
+}
+
+/// Saves the message that somebody pinned in Slack, or reacted to, before their account was
+/// connected, as the member it is connected to now.
+pub(crate) async fn save_pending_note(
+    state: &PlatformDomainState,
+    pool: &PgPool,
+    service: &PgService,
+    member: &ChatMember,
+    action: &WorkspacePendingAction,
+) -> Result<RecordMoved, ChatRefusal> {
+    let connection = project_connection(state, pool, member.project_id).await;
+    let connection = connection.map_err(|error| {
+        tracing::warn!(%error, "Could not read a project's Slack connection to save a note.");
+        ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
+    })?;
+    let bot_token = connection.map(|connection| connection.auth_token);
+    let brand = installation_brand();
+    let notes = SlackReactionNotes {
+        pool,
+        service,
+        slack: &slack_client_for_state(state),
+        bot_token: &bot_token.unwrap_or_default(),
+        base_url: &platform_origin(state),
+        product_name: brand.name(),
+        approvals: state.public_note_approvals.as_deref(),
+        claims: Some(state.oauth_state_cache.as_ref()),
+    };
+    notes.finish(member, action).await
 }
 
 /// Whether a project connected to `existing` may move to `installation`

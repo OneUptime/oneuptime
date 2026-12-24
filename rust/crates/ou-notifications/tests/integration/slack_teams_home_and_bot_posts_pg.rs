@@ -866,7 +866,7 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     assert_eq!(r.status, StatusCode::OK);
     answered(&slack_calls, "/chat.postEphemeral", CHAT_AI_NOT_AVAILABLE).await;
 
-    // reaction_added (pushpin -> internal note, mega -> public note, viewer -> ephemeral refusal)
+    // reaction_added (pushpin -> internal note, mega -> public note), each confirmed in the thread
     for (uid, emoji, ts) in [
         (SLACK_RESPONDER, "pushpin", "1700000001.000100"),
         (SLACK_RESPONDER, "mega", "1700000001.000100"),
@@ -891,6 +891,12 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         )
         .await?;
         assert_eq!(r.status, StatusCode::OK);
+    }
+    for saved in [
+        "Saved as a *private note* on",
+        "Saved as a *public note* on",
+    ] {
+        answered(&slack_calls, "/chat.postMessage", saved).await;
     }
     let internal_notes: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
@@ -2588,7 +2594,7 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
         .await?;
     assert_eq!(listed_p2.len(), 1);
     let single = slack
-        .conversations_history_single("xoxb-1", "CNEW01", "1700000005.000000")
+        .message_at("xoxb-1", "CNEW01", "1700000005.000000")
         .await?;
     assert_eq!(
         single
