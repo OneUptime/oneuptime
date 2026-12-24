@@ -79,6 +79,16 @@ impl InCall {
         }
     }
 
+    /// The call of a caller, whose INVITE had the number `cseq` and asked for `sound`: the
+    /// caller's answer comes with the confirmation.
+    pub(crate) fn asked(sound: Sound, cseq: u64) -> Self {
+        Self {
+            sound,
+            cseq,
+            open_offer: OpenOffer::InTheAnswerTo(cseq),
+        }
+    }
+
     pub(crate) fn sound(&self) -> &Sound {
         &self.sound
     }
@@ -142,10 +152,12 @@ impl InCall {
             return;
         }
         if let Err((_, why)) = self.agree(&ack.body).await {
-            tracing::warn!(
-                "Call {}: its sound stays as it was: {why}",
-                ack.header("call-id").unwrap_or_default()
-            );
+            let call = ack.header("call-id").unwrap_or_default();
+            if self.sound.is_agreed() {
+                tracing::warn!("Call {call}: its sound stays as it was: {why}");
+            } else {
+                tracing::warn!("Inbound call {call} is ended, as it has no sound: {why}");
+            }
         }
     }
 }

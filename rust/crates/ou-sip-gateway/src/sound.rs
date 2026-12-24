@@ -15,6 +15,20 @@ use crate::srtp::{scrub_sdp_crypto_keys, SipSrtpMode, SrtpContext};
 use crate::transport::SipEndpointConfig;
 use crate::GatewayError;
 
+/// Reads what the other end says of its sound. The gateway speaks G.711 alone.
+fn read(description: &str) -> Result<ParsedSdpAnswer, (u16, String)> {
+    let theirs = parse_sdp_answer(description).map_err(|error| (500, error.to_string()))?;
+    match &theirs.without_g711 {
+        Some(formats) => Err((
+            488,
+            format!(
+                "The gateway speaks G.711 alone (PCMU or PCMA), and the telephone system offers other sound formats: {formats}."
+            ),
+        )),
+        None => Ok(theirs),
+    }
+}
+
 /// The keys two ends encrypt their sound with.
 #[derive(Debug, Clone)]
 struct Keys {
@@ -158,6 +172,11 @@ impl Sound {
         self.rtp.belongs_to(call_id, system);
     }
 
+    /// Whether the two ends have agreed on it.
+    pub(crate) fn is_agreed(&self) -> bool {
+        self.agreed.is_some()
+    }
+
     /// The description the other end was sent last (SDP).
     pub(crate) fn offer(&self) -> &str {
         &self.offer
@@ -185,7 +204,7 @@ impl Sound {
     /// Takes the other end's answer to the offer: the sound goes where it says from now on. When
     /// the two have none in common, it is the SIP status of that and why.
     pub(crate) async fn agree(&mut self, answer: &str) -> Result<(), (u16, String)> {
-        let theirs = parse_sdp_answer(answer).map_err(|error| (500, error.to_string()))?;
+        let theirs = read(answer)?;
         let not_acceptable = |error: GatewayError| (488, scrub_sdp_crypto_keys(&error.to_string()));
         let keys =
             keys_of_answer(self.srtp_mode, &self.offered_keys, &theirs).map_err(not_acceptable)?;
@@ -195,7 +214,7 @@ impl Sound {
     /// Answers the other end's offer: the sound goes where it says from now on. When the two have
     /// none in common it is why, and the sound stays as it was.
     pub(crate) async fn answer_to(&mut self, offer: &str) -> Result<String, String> {
-        let theirs = parse_sdp_answer(offer).map_err(|error| error.to_string())?;
+        let theirs = read(offer).map_err(|(_, why)| why)?;
         let keys = match theirs.crypto_attributes.first() {
             Some(key) if self.srtp_mode != SipSrtpMode::Off => Some(Keys {
                 ours: self.key_beside(key, &theirs),
@@ -299,6 +318,7 @@ mod tests {
             media_protocol: "RTP/SAVP".to_owned(),
             is_srtp: true,
             direction: crate::sdp::SdpDirection::SendRecv,
+            without_g711: None,
             crypto_attributes: vec![SdpCryptoAttribute {
                 tag: 99,
                 suite: first_offer.suite,

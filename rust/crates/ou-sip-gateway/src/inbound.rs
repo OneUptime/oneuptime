@@ -713,6 +713,8 @@ impl SipRequest {
 }
 
 type Status = (u16, &'static str);
+/// What a call that is not taken is answered, and why.
+type Refusal = (Status, String);
 const OK: Status = (200, "OK");
 /// The same call came by two ways (RFC 3261, 8.2.2.2).
 const LOOP_DETECTED: Status = (482, "Loop Detected");
@@ -807,15 +809,22 @@ impl InboundInner {
         };
         let request = SipRequest::of(&msg, &method, sender);
         if !is_allowed {
+            if method == "INVITE" {
+                tracing::warn!(
+                    "Inbound call {} is refused with 403 Forbidden: {peer_ip} is not among SIP_INBOUND_ALLOWED_IPS",
+                    request.call_id
+                );
+            }
             let forbidden = request.answer((403, "Forbidden"), &request.tagged_to(), &[], None);
             request.sender.send(&forbidden).await;
             return;
         }
         if method == "ACK" {
-            self.is_heard(&msg, "INVITE");
+            // What it says of the sound counts before the call goes on.
             if let Some(dialog) = self.dialog_of(&request) {
                 dialog.in_call.lock().await.confirmed(&msg).await;
             }
+            self.is_heard(&msg, "INVITE");
             return;
         }
         if let Some(answer) = self.given.to(&request.id) {
@@ -853,11 +862,11 @@ impl InboundInner {
                         self.take_call(&msg, &request, &peer_ip, transport, local_sip_port)
                             .await
                     }
-                    Err(Some(status)) => Err(status),
+                    Err(Some(refusal)) => Err(refusal),
                     Err(None) => return,
                 };
-                if let Err(status) = taken {
-                    self.refuse_call(&request, status).await;
+                if let Err(refusal) = taken {
+                    self.refuse_call(&request, refusal).await;
                 }
             }
             _ => {
@@ -881,7 +890,8 @@ impl InboundInner {
         let Some(dialog) = self.dialog_of(request) else {
             let status = Reply::NO_CALL.status;
             if msg.method.as_deref() == Some("INVITE") {
-                self.refuse_call(request, status).await;
+                let why = "the gateway does not have the call it is a part of".to_string();
+                self.refuse_call(request, (status, why)).await;
             } else {
                 self.give(request, status, &request.to, &[]).await;
             }
@@ -931,7 +941,12 @@ impl InboundInner {
 
     /// Refuses a call, until the telephone system confirms that it has heard it (RFC 3261,
     /// 17.2.1).
-    async fn refuse_call(&self, request: &SipRequest, status: Status) {
+    async fn refuse_call(&self, request: &SipRequest, (status, why): Refusal) {
+        let (code, reason) = status;
+        tracing::warn!(
+            "Inbound call {} is refused with {code} {reason}: {why}",
+            request.call_id
+        );
         let refusal = request.answer(status, &request.tagged_to(), &[], None);
         self.given.keep(&request.id, &refusal);
         self.send_until_heard(&request.sender, &refusal, request.invite(), pending())
@@ -980,7 +995,7 @@ impl InboundInner {
     /// Reserves the Call-ID of an INVITE, before anything is waited for, so that one that comes
     /// twice does not become two calls. When there is such a call, it is what the INVITE is
     /// answered, which is nothing when it is the one that is being answered.
-    fn reserve(&self, invite: &SipRequest) -> Result<InviteReservation<'_>, Option<Status>> {
+    fn reserve(&self, invite: &SipRequest) -> Result<InviteReservation<'_>, Option<Refusal>> {
         let (id, call_id) = (&invite.id, &invite.call_id);
         let dialogs = lock(&self.dialogs);
         let mut in_progress = lock(&self.in_progress_invites);
@@ -988,7 +1003,8 @@ impl InboundInner {
             return Err(None);
         }
         if in_progress.contains_key(call_id) || dialogs.contains_key(call_id) {
-            return Err(Some(LOOP_DETECTED));
+            let why = "the same call came by another way".to_string();
+            return Err(Some((LOOP_DETECTED, why)));
         }
         in_progress.insert(call_id.clone(), id.clone());
         Ok(InviteReservation {
@@ -998,7 +1014,7 @@ impl InboundInner {
     }
 
     /// Answers an INVITE, and runs the called number's policy on the call.
-    /// When it is not taken, it is the status that says why.
+    /// When it is not taken, it is why.
     async fn take_call(
         self: &Arc<Self>,
         msg: &SipMessage,
@@ -1006,9 +1022,10 @@ impl InboundInner {
         peer_ip: &str,
         transport: &'static str,
         local_sip_port: u16,
-    ) -> Result<(), Status> {
+    ) -> Result<(), Refusal> {
         let (from, to, call_id) = (&request.from, &request.to, &request.call_id);
-        let call = self.calls.begin().ok_or(SERVICE_UNAVAILABLE)?;
+        let is_stopping = || (SERVICE_UNAVAILABLE, "the gateway stops".to_string());
+        let call = self.calls.begin().ok_or_else(is_stopping)?;
 
         // 1. 100 Trying.
         let trying = request.answer((100, "Trying"), to, &[], None);
@@ -1031,8 +1048,8 @@ impl InboundInner {
             .open(bind_ip, self.config.rtp_port_min, self.config.rtp_port_max)
             .await
             .map_err(|error| {
-                tracing::warn!("Inbound call {call_id}: no RTP port could be opened: {error}");
-                SERVICE_UNAVAILABLE
+                let why = format!("no RTP port could be opened: {error}");
+                (SERVICE_UNAVAILABLE, why)
             })?;
         // SDES-SRTP for the caller's leg, as SIP_SRTP_MODE says.
         let srtp_mode = self
@@ -1045,10 +1062,17 @@ impl InboundInner {
                 .and_then(|sip| sip.srtp_mode))
             .unwrap_or_default();
         let mut sound = Sound::on(Arc::clone(&rtp), local_rtp_port, &local_ip, srtp_mode);
-        let sdp_answer = sound.answer_to(&msg.body).await.map_err(|why| {
-            tracing::warn!("Inbound call {call_id} is refused: {why}");
-            NOT_ACCEPTABLE_HERE
-        })?;
+        let (_, invite, _) = request.invite();
+        // A telephone system may leave the first word on the sound to whoever takes the call, and
+        // answers it when it confirms that (RFC 3261, 13.2.1).
+        let (description, in_call) = if ou_config::js::trim(&msg.body).is_empty() {
+            let offer = sound.offer_anew().to_string();
+            (offer, InCall::asked(sound, invite))
+        } else {
+            let answer = sound.answer_to(&msg.body).await;
+            let answer = answer.map_err(|why| (NOT_ACCEPTABLE_HERE, why))?;
+            (answer, InCall::taken(sound, invite))
+        };
 
         let caller_user = Some(extract_sip_user(from))
             .filter(|user| !user.is_empty())
@@ -1060,7 +1084,6 @@ impl InboundInner {
             .unwrap_or_else(|| "unknown".to_string());
         let way = Way::of_invite(msg, format!("sip:{caller_user}@{peer_ip}"));
         let contact = own_contact(&called_user, &local_ip, local_sip_port, transport);
-        let (_, invite, _) = request.invite();
         let hung_up = CancellationToken::new();
         let dialog = Arc::new(ActiveInboundDialog {
             call_id: call_id.clone(),
@@ -1073,7 +1096,7 @@ impl InboundInner {
             contact: contact.clone(),
             sender: request.sender.clone(),
             rtp,
-            in_call: tokio::sync::Mutex::new(InCall::taken(sound, invite)),
+            in_call: tokio::sync::Mutex::new(in_call),
             abort: hung_up.child_token(),
             hung_up,
             told: OnceCell::new(),
@@ -1088,7 +1111,7 @@ impl InboundInner {
             ("Contact", contact.as_str()),
             ("Content-Type", "application/sdp"),
         ];
-        let answer = request.answer(OK, &to_with_tag, &ok_headers, Some(&sdp_answer));
+        let answer = request.answer(OK, &to_with_tag, &ok_headers, Some(&description));
         // An INVITE that comes again needs nothing: the 200 OK is sent until it is confirmed.
         self.given.keep(&request.id, &[]);
 
@@ -1096,7 +1119,10 @@ impl InboundInner {
         let (inner, invite) = (Arc::clone(self), request.invite());
         tokio::spawn(async move {
             let _call = call;
-            if inner.is_confirmed(&dialog, &answer, invite).await {
+            let is_confirmed = inner.is_confirmed(&dialog, &answer, invite).await;
+            // A caller who hung up has none either, and OneUptime hears of the call.
+            let has_sound = dialog.in_call.lock().await.sound().is_agreed();
+            if is_confirmed && (has_sound || dialog.has_ended()) {
                 inner
                     .run_inbound_call_policy(&dialog, &caller_user, &called_user)
                     .await;
