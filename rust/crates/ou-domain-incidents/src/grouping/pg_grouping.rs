@@ -73,9 +73,9 @@ pub async fn group_record_in_postgres_with_options(
     .await
 }
 
-/// The key a new episode of the group is stored with, and the keys an open one may be stored with:
-/// the canonical one first, those of earlier versions last.
-fn grouping_keys_of(
+/// The key a new episode (or incident) of the group is stored with, and the keys an open one may be
+/// stored with: the canonical one first, those of earlier versions last.
+pub(crate) fn grouping_keys_of(
     raw_key: &str,
     former_raw_keys: &[String],
     encryption_secret: &str,

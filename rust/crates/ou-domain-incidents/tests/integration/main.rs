@@ -2,6 +2,7 @@
 
 mod ai_drafts_pg;
 mod ai_outcomes_pg;
+mod alert_incident_rules_pg;
 mod alert_owner_rules_pg;
 mod audit4_regressions_pg;
 mod audit5_regressions_pg;
