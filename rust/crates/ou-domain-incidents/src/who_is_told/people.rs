@@ -394,33 +394,34 @@ struct FallbackPick {
     method_id: String,
 }
 
-/// The first of a person's methods of one kind in the project, by when it was added.
-async fn first_method(
+/// A person's methods of one kind in the project, in the order they were added.
+async fn methods_of(
     pool: &PgPool,
     table: &str,
     project: Uuid,
     user: Uuid,
     condition: &str,
-) -> Result<Option<String>, DomainError> {
+) -> Result<Vec<String>, DomainError> {
     sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id"::text FROM "{table}"
            WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL {condition}
-           ORDER BY "createdAt" ASC, "_id" ASC LIMIT 1"#
+           ORDER BY "createdAt" ASC, "_id" ASC"#
     )))
     .bind(project)
     .bind(user)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
     .map_err(failed("a person's notification methods"))
 }
 
 /// What the fallback picks of a person's methods for a kind of page, read and not sent
-/// (`getFallbackRules`, `chooseFallbackChannels`): every free verified method - push while the
-/// server has it on, email, and Slack, Microsoft Teams and Mattermost while the project's
-/// connection to them works, and each custom channel that pages everyone - or else one paid one
-/// on a channel the project has on, a verified number first, an administrator's number while
-/// this server pages those, or else a webhook. It asks nothing of the person's membership or of
-/// the project's fallback switch: its caller does.
+/// (`getFallbackRules`), as `choose_fallback_methods` picks them for a page: every free verified
+/// method - each push device while the server has push on, each email address, each Slack,
+/// Microsoft Teams and Mattermost account while the project's connection to it works, and each
+/// custom channel that pages everyone - or else one paid one on a channel the project has on, a
+/// verified number first, an administrator's number while this server pages those, or else a
+/// webhook; of several numbers or webhooks the one added last. It asks nothing of the person's
+/// membership or of the project's fallback switch: its caller does.
 ///
 /// A custom channel is read as this server's pages read it (`LiveNotificationDispatcher`): the
 /// ones paging everyone, only while custom channels are active (Node's
@@ -434,28 +435,30 @@ async fn read_fallback_picks(
 ) -> Result<Vec<FallbackPick>, DomainError> {
     let verified = r#"AND "isVerified" = true"#;
     let mut chosen: Vec<FallbackPick> = Vec::new();
-    let mut pick = |channel: Channel, method_id: Option<String>| {
-        if let Some(method_id) = method_id {
-            chosen.push(FallbackPick { channel, method_id });
-        }
+    let mut pick = |channel: Channel, method_ids: Vec<String>| {
+        chosen.extend(
+            method_ids
+                .into_iter()
+                .map(|method_id| FallbackPick { channel, method_id }),
+        );
     };
     if !is_push_turned_off(pool).await {
         pick(
             Channel::Push,
-            first_method(pool, "UserPush", project, user, verified).await?,
+            methods_of(pool, "UserPush", project, user, verified).await?,
         );
     }
     pick(
         Channel::Email,
-        first_method(pool, "UserEmail", project, user, verified).await?,
+        methods_of(pool, "UserEmail", project, user, verified).await?,
     );
-    let slack = first_method(pool, "UserSlack", project, user, verified).await?;
-    let teams = first_method(pool, "UserMicrosoftTeams", project, user, verified).await?;
-    let mattermost = first_method(pool, "UserMattermost", project, user, verified).await?;
+    let slack = methods_of(pool, "UserSlack", project, user, verified).await?;
+    let teams = methods_of(pool, "UserMicrosoftTeams", project, user, verified).await?;
+    let mattermost = methods_of(pool, "UserMattermost", project, user, verified).await?;
     // A workspace whose connection is not working reaches nobody (#12939, #13055); one that
     // cannot be read leaves the methods as they are.
-    let not_working: HashSet<String> = if slack.is_some() || teams.is_some() || mattermost.is_some()
-    {
+    let has_account = !(slack.is_empty() && teams.is_empty() && mattermost.is_empty());
+    let not_working: HashSet<String> = if has_account {
         sqlx::query_scalar::<_, String>(
             r#"SELECT "workspaceType" FROM "WorkspaceProjectAuthToken"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "brokenSince" IS NOT NULL
@@ -497,9 +500,7 @@ async fn read_fallback_picks(
         tracing::error!("Who is told could not read the custom channels: {error}");
         Vec::new()
     });
-    for channel in paging_everyone {
-        pick(Channel::CustomChannel, Some(channel));
-    }
+    pick(Channel::CustomChannel, paging_everyone);
     if !chosen.is_empty() {
         return Ok(chosen);
     }
@@ -530,12 +531,12 @@ async fn read_fallback_picks(
         if !is_on {
             continue;
         }
-        let mut found = first_method(pool, table, project, user, verified).await?;
-        if found.is_none() && allow_unverified {
-            found =
-                first_method(pool, table, project, user, r#"AND "isAddedByAdmin" = true"#).await?;
+        let mut found = methods_of(pool, table, project, user, verified).await?;
+        if found.is_empty() && allow_unverified {
+            let by_admin = r#"AND "isAddedByAdmin" = true"#;
+            found = methods_of(pool, table, project, user, by_admin).await?;
         }
-        if let Some(method_id) = found {
+        if let Some(method_id) = found.pop() {
             return Ok(vec![FallbackPick { channel, method_id }]);
         }
     }
@@ -546,12 +547,14 @@ async fn read_fallback_picks(
         if !is_on {
             continue;
         }
-        if let Some(method_id) = first_method(pool, table, project, user, verified).await? {
+        let mut found = methods_of(pool, table, project, user, verified).await?;
+        if let Some(method_id) = found.pop() {
             return Ok(vec![FallbackPick { channel, method_id }]);
         }
     }
     // A webhook has no verification at all.
-    if let Some(method_id) = first_method(pool, "UserWebhook", project, user, "").await? {
+    let mut webhooks = methods_of(pool, "UserWebhook", project, user, "").await?;
+    if let Some(method_id) = webhooks.pop() {
         return Ok(vec![FallbackPick {
             channel: Channel::Webhook,
             method_id,
