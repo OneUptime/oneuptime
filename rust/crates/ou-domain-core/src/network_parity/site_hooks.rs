@@ -375,6 +375,13 @@ impl ModelHooks for NetworkSiteHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Where the site stands in the tree follows from its parents, whoever asks for another
+        // place: the sites below it are found by it.
+        if writes(&update_by, &["materializedPath", "depth"]) {
+            return Err(refused(
+                "materializedPath and depth are managed by the Network Site hierarchy and cannot be updated directly.",
+            ));
+        }
         let is_moved = writes(&update_by, &["parentSiteId"]);
         let is_typed_anew = writes(&update_by, &["networkSiteTypeId"]);
         let is_ruled_anew = writes(&update_by, &ROLLUP_RULE_COLUMNS);
