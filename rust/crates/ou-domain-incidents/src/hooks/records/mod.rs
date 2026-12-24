@@ -1038,10 +1038,14 @@ pub(super) fn is_told_alone(written: &PgRow) -> bool {
     written.contains_key("postmortemNote") || written.contains_key("enableReminders")
 }
 
-/// Whether an edit writes what a record's channels' topic says
-/// (`WorkspaceChannelTopic.refreshAfterUpdate`).
-pub(super) fn changes_topic(written: &PgRow) -> bool {
-    [
+/// Has the topic of a record's channels follow an edit that writes what it says: its title or its
+/// severity (`WorkspaceChannelTopic.refreshAfterUpdate`).
+pub(super) async fn topic_follows_edit(
+    feeds: &RecordFeeds,
+    record: &WorkspaceRecord,
+    written: &PgRow,
+) {
+    let is_in_topic = [
         "title",
         "incidentSeverityId",
         "incidentSeverity",
@@ -1049,7 +1053,13 @@ pub(super) fn changes_topic(written: &PgRow) -> bool {
         "alertSeverity",
     ]
     .iter()
-    .any(|column| written.contains_key(*column))
+    .any(|column| written.contains_key(*column));
+    if is_in_topic {
+        feeds
+            .workspace_messaging
+            .refresh_channel_topic(record)
+            .await;
+    }
 }
 
 /// Cancels all active `OnCallDutyPolicyExecutionLog` runs and their active `UserOnCallLog` rows

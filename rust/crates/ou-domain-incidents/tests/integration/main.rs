@@ -15,6 +15,7 @@ mod busy_push_service_pg;
 mod call_transcript_providers;
 mod call_transcripts_pg;
 mod calls_to_schedules_pg;
+mod channel_topics_pg;
 mod chat_not_connected_pg;
 mod chat_pages_pg;
 mod concurrency_locks_pg;
