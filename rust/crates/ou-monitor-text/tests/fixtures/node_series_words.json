@@ -1,0 +1,1687 @@
+{
+ "commands": [
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.container.name": "app",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "node": "**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -c app -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -c app -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk"
+   },
+   "node": "**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events -n prod --sort-by=.lastTimestamp --field-selector involvedObject.name=checkout-7d9f-2xk\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "k8s.pod.name": "web-0"
+   },
+   "node": "**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod web-0\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs web-0 --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs web-0 --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod web-0 --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events --sort-by=.lastTimestamp --field-selector involvedObject.name=web-0\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "k8s.pod.name": "",
+    "resource.k8s.pod.name": "web-1",
+    "k8s.namespace.name": " spaced "
+   },
+   "node": "**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod web-1 -n spaced\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs web-1 -n spaced --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs web-1 -n spaced --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod web-1 -n spaced --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events -n spaced --sort-by=.lastTimestamp --field-selector involvedObject.name=web-1\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.deployment.name": "checkout",
+    "resource.k8s.namespace.name": "prod"
+   },
+   "node": "**Start here**\n- Rollout status of the owning Deployment:\n  ```\n  kubectl rollout status deployment/checkout -n prod\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "k8s.statefulset.name": "postgres",
+    "k8s.namespace.name": "data"
+   },
+   "node": "**Start here**\n- Rollout status of the owning StatefulSet:\n  ```\n  kubectl rollout status statefulset/postgres -n data\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "k8s.daemonset.name": "agent"
+   },
+   "node": "**Start here**\n- Per-node scheduling state of the DaemonSet:\n  ```\n  kubectl describe daemonset agent\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "k8s.job.name": "nightly-28",
+    "k8s.namespace.name": "jobs"
+   },
+   "node": "**Start here**\n- Job completion state and failure reason:\n  ```\n  kubectl describe job nightly-28 -n jobs\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "k8s.hpa.name": "checkout",
+    "k8s.namespace.name": "prod"
+   },
+   "node": "**Start here**\n- Autoscaler target metric and current/desired replicas:\n  ```\n  kubectl describe hpa checkout -n prod\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "k8s.persistentvolumeclaim.name": "data-postgres-0",
+    "k8s.namespace.name": "data"
+   },
+   "node": "**Start here**\n- The claim's capacity, storage class, the pods that mount it and recent events:\n  ```\n  kubectl describe pvc data-postgres-0 -n data\n  ```\n- Whether the claim's storage class lets it grow (ALLOWVOLUMEEXPANSION):\n  ```\n  kubectl get storageclass\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "node": "**Start here**\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```\n- The kubelet's reading of the node's disks, memory and CPU, and of each pod's ephemeral storage on it:\n  ```\n  kubectl get --raw /api/v1/nodes/ip-10-0-3-14/proxy/stats/summary\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.cluster.name": "eu"
+   },
+   "node": "**Start here**\n- Live CPU and memory use of each pod in the namespace, the busiest first:\n  ```\n  kubectl top pods -n prod --sort-by=cpu\n  ```\n- The CPU and memory each pod in the namespace requests:\n  ```\n  kubectl get pods -n prod -o custom-columns='NAME:.metadata.name,CPU_REQUESTS:.spec.containers[*].resources.requests.cpu,MEMORY_REQUESTS:.spec.containers[*].resources.requests.memory,NODE:.spec.nodeName'\n  ```\n- The namespace's workloads and how many replicas each runs:\n  ```\n  kubectl get deployments,statefulsets,daemonsets -n prod\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.cluster.name": "eu"
+   },
+   "node": "**Start here**\n- The cluster's nodes with their machine type and zone, the newest last:\n  ```\n  kubectl get nodes -L node.kubernetes.io/instance-type -L topology.kubernetes.io/zone --sort-by=.metadata.creationTimestamp\n  ```\n- Live CPU and memory use of each node:\n  ```\n  kubectl top nodes\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.pod.name": "web; rm -rf /",
+    "resource.k8s.namespace.name": "it's"
+   },
+   "node": "**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod 'web; rm -rf /' -n 'it'\\''s'\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs 'web; rm -rf /' -n 'it'\\''s' --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs 'web; rm -rf /' -n 'it'\\''s' --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod 'web; rm -rf /' -n 'it'\\''s' --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events -n 'it'\\''s' --sort-by=.lastTimestamp --field-selector involvedObject.name='web; rm -rf /'\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.pod.name": "a\r\n```\n<!channel> <https://example.com|x>",
+    "resource.k8s.namespace.name": "p`r``o```d"
+   },
+   "node": "**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod 'a ``` <⁠!channel> <⁠https://example.com|x>' -n 'p`r``o```d'\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs 'a ``` <⁠!channel> <⁠https://example.com|x>' -n 'p`r``o```d' --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs 'a ``` <⁠!channel> <⁠https://example.com|x>' -n 'p`r``o```d' --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod 'a ``` <⁠!channel> <⁠https://example.com|x>' -n 'p`r``o```d' --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events -n 'p`r``o```d' --sort-by=.lastTimestamp --field-selector involvedObject.name='a ``` <⁠!channel> <⁠https://example.com|x>'\n  ```"
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.pod.name": "",
+    "team": "shop"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Kubernetes",
+   "labels": {},
+   "node": ""
+  },
+  {
+   "monitorType": "Docker",
+   "labels": {
+    "resource.container.name": "nginx"
+   },
+   "node": "**Start here**\n- Recent container logs:\n  ```\n  docker logs --tail 200 nginx\n  ```\n- Live CPU / memory / IO for this container:\n  ```\n  docker stats --no-stream nginx\n  ```\n- Exit code, restart count and OOM-kill flag:\n  ```\n  docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' nginx\n  ```\n- Processes running inside the container:\n  ```\n  docker top nginx\n  ```"
+  },
+  {
+   "monitorType": "Docker",
+   "labels": {
+    "k8s.container.name": "app"
+   },
+   "node": "**Start here**\n- Recent container logs:\n  ```\n  docker logs --tail 200 app\n  ```\n- Live CPU / memory / IO for this container:\n  ```\n  docker stats --no-stream app\n  ```\n- Exit code, restart count and OOM-kill flag:\n  ```\n  docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' app\n  ```\n- Processes running inside the container:\n  ```\n  docker top app\n  ```"
+  },
+  {
+   "monitorType": "Docker",
+   "labels": {
+    "container.id": "4f1c"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Podman",
+   "labels": {
+    "resource.container.name": "nginx"
+   },
+   "node": "**Start here**\n- Recent container logs:\n  ```\n  podman logs --tail 200 nginx\n  ```\n- Live CPU / memory / IO for this container:\n  ```\n  podman stats --no-stream nginx\n  ```\n- Exit code, restart count and OOM-kill flag:\n  ```\n  podman inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' nginx\n  ```\n- Processes running inside the container:\n  ```\n  podman top nginx\n  ```"
+  },
+  {
+   "monitorType": "Podman",
+   "labels": {
+    "k8s.container.name": "app"
+   },
+   "node": "**Start here**\n- Recent container logs:\n  ```\n  podman logs --tail 200 app\n  ```\n- Live CPU / memory / IO for this container:\n  ```\n  podman stats --no-stream app\n  ```\n- Exit code, restart count and OOM-kill flag:\n  ```\n  podman inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' app\n  ```\n- Processes running inside the container:\n  ```\n  podman top app\n  ```"
+  },
+  {
+   "monitorType": "Podman",
+   "labels": {
+    "container.id": "4f1c"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Docker Swarm",
+   "labels": {
+    "docker.swarm.service.name": "shop_web"
+   },
+   "node": "**Start here**\n- Task placement and failure reasons for the Swarm service:\n  ```\n  docker service ps shop_web --no-trunc\n  ```\n- Aggregated logs across every task of the service:\n  ```\n  docker service logs --tail 200 shop_web\n  ```"
+  },
+  {
+   "monitorType": "Docker Swarm",
+   "labels": {
+    "resource.docker.swarm.node.name": "worker-2"
+   },
+   "node": "**Start here**\n- The node's state, availability and Swarm's message about it:\n  ```\n  docker node inspect worker-2 --pretty\n  ```\n- The tasks Swarm placed on the node:\n  ```\n  docker node ps worker-2 --no-trunc\n  ```"
+  },
+  {
+   "monitorType": "Docker Swarm",
+   "labels": {
+    "resource.container.name": "shop_web.1.x7",
+    "docker.swarm.service.name": "shop_web",
+    "docker.swarm.node.name": "worker-2"
+   },
+   "node": "**Start here**\n- Recent container logs:\n  ```\n  docker logs --tail 200 shop_web.1.x7\n  ```\n- Live CPU / memory / IO for this container:\n  ```\n  docker stats --no-stream shop_web.1.x7\n  ```\n- Exit code, restart count and OOM-kill flag:\n  ```\n  docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' shop_web.1.x7\n  ```\n- Processes running inside the container:\n  ```\n  docker top shop_web.1.x7\n  ```\n- Task placement and failure reasons for the Swarm service:\n  ```\n  docker service ps shop_web --no-trunc\n  ```\n- Aggregated logs across every task of the service:\n  ```\n  docker service logs --tail 200 shop_web\n  ```"
+  },
+  {
+   "monitorType": "Server",
+   "labels": {
+    "diskPath": "/var/lib/docker"
+   },
+   "node": "**Start here**\n- Free space and inode use on the affected mount:\n  ```\n  df -h /var/lib/docker && df -i /var/lib/docker\n  ```\n- Largest directories on the mount:\n  ```\n  du -xh --max-depth=1 /var/lib/docker 2>/dev/null | sort -h | tail -20\n  ```\n- Processes still holding deleted files open on the mount:\n  ```\n  lsof +L1 /var/lib/docker 2>/dev/null | head -20\n  ```"
+  },
+  {
+   "monitorType": "Server",
+   "labels": {
+    "resource.host.name": "web-01"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "diskPath": "/var/lib/docker"
+   },
+   "node": "**Start here**\n- Free space and inode use on the affected mount:\n  ```\n  df -h /var/lib/docker && df -i /var/lib/docker\n  ```\n- Largest directories on the mount:\n  ```\n  du -xh --max-depth=1 /var/lib/docker 2>/dev/null | sort -h | tail -20\n  ```\n- Processes still holding deleted files open on the mount:\n  ```\n  lsof +L1 /var/lib/docker 2>/dev/null | head -20\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "resource.host.name": "web-01"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "mountpoint": "/mnt/my disk",
+    "device": "/dev/sda1"
+   },
+   "node": "**Start here**\n- Free space and inode use on the affected mount:\n  ```\n  df -h '/mnt/my disk' && df -i '/mnt/my disk'\n  ```\n- Largest directories on the mount:\n  ```\n  du -xh --max-depth=1 '/mnt/my disk' 2>/dev/null | sort -h | tail -20\n  ```\n- Processes still holding deleted files open on the mount:\n  ```\n  lsof +L1 '/mnt/my disk' 2>/dev/null | head -20\n  ```\n- Per-device IO utilization and queue depth:\n  ```\n  iostat -x 1 3 /dev/sda1\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "disk.path": "C:\\"
+   },
+   "node": "**Start here**\n- Free space and inode use on the affected mount:\n  ```\n  df -h 'C:\\' && df -i 'C:\\'\n  ```\n- Largest directories on the mount:\n  ```\n  du -xh --max-depth=1 'C:\\' 2>/dev/null | sort -h | tail -20\n  ```\n- Processes still holding deleted files open on the mount:\n  ```\n  lsof +L1 'C:\\' 2>/dev/null | head -20\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "system.device": "nvme0n1"
+   },
+   "node": "**Start here**\n- Per-device IO utilization and queue depth:\n  ```\n  iostat -x 1 3 nvme0n1\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "network.interface": "eth0"
+   },
+   "node": "**Start here**\n- Interface counters, errors and drops:\n  ```\n  ip -s link show eth0\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "interfaceName": "eth1"
+   },
+   "node": "**Start here**\n- Interface counters, errors and drops:\n  ```\n  ip -s link show eth1\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "systemd.unit.name": "nginx.service"
+   },
+   "node": "**Start here**\n- The unit's state, and why it stopped:\n  ```\n  systemctl status nginx.service --no-pager\n  ```\n- The unit's last 50 log lines:\n  ```\n  journalctl -u nginx.service -n 50 --no-pager\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "hw.id": "Fan \"1\"\t\u0001 \\ é 🌀"
+   },
+   "node": "**Start here**\n- Recent Redfish BMC health readings for this hardware component:\n  ```\n  oneuptime metric list --query '{\"attributes\":{\"hw.id\":\"Fan \\\"1\\\"\\t\\u0001 \\\\ é 🌀\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,name,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "mountpoint": "/",
+    "device": "sda",
+    "network.interface.name": "eth0",
+    "network.interface": "eth0",
+    "systemd.unit.name": "cron.service",
+    "hw.id": "psu-1"
+   },
+   "node": "**Start here**\n- Free space and inode use on the affected mount:\n  ```\n  df -h / && df -i /\n  ```\n- Largest directories on the mount:\n  ```\n  du -xh --max-depth=1 / 2>/dev/null | sort -h | tail -20\n  ```\n- Processes still holding deleted files open on the mount:\n  ```\n  lsof +L1 / 2>/dev/null | head -20\n  ```\n- Per-device IO utilization and queue depth:\n  ```\n  iostat -x 1 3 sda\n  ```\n- Interface counters, errors and drops:\n  ```\n  ip -s link show eth0\n  ```\n- The unit's state, and why it stopped:\n  ```\n  systemctl status cron.service --no-pager\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "android.os.api_level": "34",
+    "mountpoint": "/data"
+   },
+   "node": "**Start here**\n- Free space on the device's storage:\n  ```\n  adb shell df -h /data\n  ```\n- What fills it: apps, their data and caches:\n  ```\n  adb shell dumpsys diskstats\n  ```\n- Battery, charger and temperature, as Android sees them:\n  ```\n  adb shell dumpsys battery\n  ```\n- Thermal status, and what Android throttles:\n  ```\n  adb shell dumpsys thermalservice\n  ```\n- Why the device last rebooted:\n  ```\n  adb shell getprop sys.boot.reason\n  ```\n- The crashes and reboots Android kept, newest last:\n  ```\n  adb shell dumpsys dropbox\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "resource.os.name": " Android ",
+    "resource.host.name": "kiosk-1"
+   },
+   "node": "**Start here**\n- Battery, charger and temperature, as Android sees them:\n  ```\n  adb shell dumpsys battery\n  ```\n- Thermal status, and what Android throttles:\n  ```\n  adb shell dumpsys thermalservice\n  ```\n- Why the device last rebooted:\n  ```\n  adb shell getprop sys.boot.reason\n  ```\n- The crashes and reboots Android kept, newest last:\n  ```\n  adb shell dumpsys dropbox\n  ```\n- The security patch level the device's build includes:\n  ```\n  adb shell getprop ro.build.version.security_patch\n  ```"
+  },
+  {
+   "monitorType": "Host",
+   "labels": {
+    "resource.os.name": "linux",
+    "resource.host.name": "web-01"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "qemu/100"
+   },
+   "node": "**Start here**\n- Current VM status and resource use:\n  ```\n  qm status 100 --verbose\n  ```\n- The VM's configured limits:\n  ```\n  qm config 100\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "lxc/101"
+   },
+   "node": "**Start here**\n- Current LXC container status:\n  ```\n  pct status 101\n  ```\n- The container's configured limits:\n  ```\n  pct config 101\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "node/pve1"
+   },
+   "node": "**Start here**\n- Cluster membership and quorum:\n  ```\n  pvecm status\n  ```\n- Load, memory and uptime on the affected node:\n  ```\n  pvesh get /nodes/pve1/status\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "storage/pve1/local-lvm"
+   },
+   "node": "**Start here**\n- Capacity and health of the affected storage:\n  ```\n  pvesm status --storage local-lvm\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "cluster/production"
+   },
+   "node": "**Start here**\n- Status of every node, guest and storage in the cluster:\n  ```\n  pvesh get /cluster/resources\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "sdn/pve1/zone"
+   },
+   "node": "**Start here**\n- Status of every node, guest and storage in the cluster:\n  ```\n  pvesh get /cluster/resources\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "plain"
+   },
+   "node": "**Start here**\n- Status of every node, guest and storage in the cluster:\n  ```\n  pvesh get /cluster/resources\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "/"
+   },
+   "node": "**Start here**\n- Status of every node, guest and storage in the cluster:\n  ```\n  pvesh get /cluster/resources\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "id": "qemu/"
+   },
+   "node": "**Start here**\n- Status of every node, guest and storage in the cluster:\n  ```\n  pvesh get /cluster/resources\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "pve.type": "lxc",
+    "pve.id": "104",
+    "id": "qemu/9"
+   },
+   "node": "**Start here**\n- Current LXC container status:\n  ```\n  pct status 104\n  ```\n- The container's configured limits:\n  ```\n  pct config 104\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "pve.type": "node",
+    "id": "qemu/9"
+   },
+   "node": "**Start here**\n- Cluster membership and quorum:\n  ```\n  pvecm status\n  ```\n- Load, memory and uptime on the affected node:\n  ```\n  pvesh get /nodes/9/status\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "pve.id": "104",
+    "id": "qemu/9"
+   },
+   "node": "**Start here**\n- Current VM status and resource use:\n  ```\n  qm status 104 --verbose\n  ```\n- The VM's configured limits:\n  ```\n  qm config 104\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "pve.type": "storage"
+   },
+   "node": "**Start here**\n- Status of every node, guest and storage in the cluster:\n  ```\n  pvesh get /cluster/resources\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "vmid": "100"
+   },
+   "node": "**Start here**\n- Current VM status and resource use:\n  ```\n  qm status 100 --verbose\n  ```\n- The VM's configured limits:\n  ```\n  qm config 100\n  ```\n- Current LXC container status:\n  ```\n  pct status 100\n  ```\n- The container's configured limits:\n  ```\n  pct config 100\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "vmid": "100",
+    "node": "pve2"
+   },
+   "node": "**Start here**\n- Current VM status and resource use:\n  ```\n  qm status 100 --verbose\n  ```\n- The VM's configured limits:\n  ```\n  qm config 100\n  ```\n- Current LXC container status:\n  ```\n  pct status 100\n  ```\n- The container's configured limits:\n  ```\n  pct config 100\n  ```\n- Cluster membership and quorum:\n  ```\n  pvecm status\n  ```\n- Load, memory and uptime on the affected node:\n  ```\n  pvesh get /nodes/pve2/status\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "resource.proxmox.node.name": "pve1",
+    "storage": "local"
+   },
+   "node": "**Start here**\n- Cluster membership and quorum:\n  ```\n  pvecm status\n  ```\n- Load, memory and uptime on the affected node:\n  ```\n  pvesh get /nodes/pve1/status\n  ```\n- Capacity and health of the affected storage:\n  ```\n  pvesm status --storage local\n  ```"
+  },
+  {
+   "monitorType": "Proxmox",
+   "labels": {
+    "resource.proxmox.cluster.name": "prod"
+   },
+   "node": "**Start here**\n- Status of every node, guest and storage in the cluster:\n  ```\n  pvesh get /cluster/resources\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "service": "nova-compute",
+    "hostname": "compute-1"
+   },
+   "node": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne compute service list --host compute-1 --service nova-compute --long\n  ```\n- The instances Nova has on this host:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --host compute-1\n  ```\n- This host's hypervisor, and whether Nova can reach it:\n  ```\n  openstack --os-region-name RegionOne hypervisor list --matching compute-1 --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "service": "nova-compute"
+   },
+   "node": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack compute service list --service nova-compute --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "service": "nova-scheduler",
+    "hostname": "ctl-1"
+   },
+   "node": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne compute service list --host ctl-1 --service nova-scheduler --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "service": "cinder-volume",
+    "hostname": "ctl-1@lvm"
+   },
+   "node": "**Start here**\n- The service's state, and why it was disabled if it was:\n  ```\n  openstack --os-region-name RegionOne volume service list --host ctl-1@lvm --service cinder-volume --long\n  ```\n- How full the storage pools behind it are:\n  ```\n  openstack --os-region-name RegionOne volume backend pool list --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "Region One",
+    "service": "neutron-l3-agent",
+    "hostname": "net-1"
+   },
+   "node": "**Start here**\n- The agents on this host, and which of them are alive:\n  ```\n  openstack --os-region-name 'Region One' network agent list --host net-1 --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "service": "neutron-l3-agent"
+   },
+   "node": "**Start here**\n- The agents on this host, and which of them are alive:\n  ```\n  openstack network agent list --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "hostname": "compute-1.example.com"
+   },
+   "node": "**Start here**\n- What the hypervisor has, and what Nova has promised on it:\n  ```\n  openstack --os-region-name RegionOne hypervisor show compute-1.example.com\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "uuid": "6a0f1c2e"
+   },
+   "node": "**Start here**\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack --os-region-name RegionOne server show 6a0f1c2e\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack --os-region-name RegionOne server event list 6a0f1c2e --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "router_id": "r-1"
+   },
+   "node": "**Start here**\n- The router's status and its external gateway:\n  ```\n  openstack --os-region-name RegionOne router show r-1\n  ```\n- Which L3 agents hold the router, and which is active:\n  ```\n  openstack --os-region-name RegionOne network agent list --router r-1 --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "network_id": "n-1",
+    "network_name": "public"
+   },
+   "node": "**Start here**\n- How many addresses each of the network's subnets has left:\n  ```\n  openstack --os-region-name RegionOne ip availability show n-1\n  ```\n- The floating IPs taken from it, and the spare ones to release:\n  ```\n  openstack --os-region-name RegionOne floating ip list --network n-1 --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "volume_type": "",
+    "id": "v-1"
+   },
+   "node": "**Start here**\n- The volume's status, and what it is attached to:\n  ```\n  openstack volume show v-1\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "volume_type": "ssd",
+    "id": "",
+    "status": "error"
+   },
+   "node": "**Start here**\n- The volumes in this status, across every project:\n  ```\n  openstack volume list --all-projects --status error --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.volume_type": "ssd",
+    "id": "v-1"
+   },
+   "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack endpoint list\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "name": "ctl@lvm#pool",
+    "volume_backend_name": "lvm"
+   },
+   "node": "**Start here**\n- How full each storage pool is, and what its backend reports:\n  ```\n  openstack --os-region-name RegionOne volume backend pool list --long\n  ```\n- Whether the cinder-volume behind the pool is up:\n  ```\n  openstack --os-region-name RegionOne volume service list --service cinder-volume --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "tenant": "shop",
+    "tenant_id": "t-1"
+   },
+   "node": "**Start here**\n- What the project has used of each quota:\n  ```\n  openstack limits show --absolute --project t-1\n  ```\n- The project's quotas:\n  ```\n  openstack quota show t-1\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "status": "ERROR"
+   },
+   "node": "**Start here**\n- The instances in this status, across every project:\n  ```\n  openstack --os-region-name RegionOne server list --all-projects --status ERROR --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne",
+    "status": "in-use"
+   },
+   "node": "**Start here**\n- The volumes in this status, across every project:\n  ```\n  openstack --os-region-name RegionOne volume list --all-projects --status in-use --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "status": "ERROR",
+    "uuid": "6a0f1c2e",
+    "hostname": "c1",
+    "service": "nova-compute",
+    "network_id": "n-1"
+   },
+   "node": "**Start here**\n- The worker's state, and why it was disabled if it was:\n  ```\n  openstack compute service list --host c1 --service nova-compute --long\n  ```\n- The instances Nova has on this host:\n  ```\n  openstack server list --all-projects --host c1\n  ```\n- This host's hypervisor, and whether Nova can reach it:\n  ```\n  openstack hypervisor list --matching c1 --long\n  ```\n- The instance's status, host and any fault Nova recorded:\n  ```\n  openstack server show 6a0f1c2e\n  ```\n- What was done to the instance, and which step failed:\n  ```\n  openstack server event list 6a0f1c2e --long\n  ```\n- How many addresses each of the network's subnets has left:\n  ```\n  openstack ip availability show n-1\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "identity",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Whether Keystone gives this credential a token:\n  ```\n  openstack --os-region-name RegionOne token issue\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "compute",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Whether Nova's API answers, and the state of its workers:\n  ```\n  openstack --os-region-name RegionOne compute service list --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "network",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Whether Neutron's API answers, and which agents are alive:\n  ```\n  openstack --os-region-name RegionOne network agent list --long\n  ```\n- Each router's status:\n  ```\n  openstack --os-region-name RegionOne router list --long\n  ```\n- Each floating IP's status, and what it is attached to:\n  ```\n  openstack --os-region-name RegionOne floating ip list --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "volume",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Whether Cinder's API answers, and the state of its services:\n  ```\n  openstack --os-region-name RegionOne volume service list --long\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "image",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Whether Glance's API answers:\n  ```\n  openstack --os-region-name RegionOne image list --limit 1\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "placement",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list --service placement\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "object-store",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "openstack_service": "",
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```"
+  },
+  {
+   "monitorType": "OpenStack",
+   "labels": {
+    "resource.openstack.region.name": "RegionOne"
+   },
+   "node": "**Start here**\n- Where this region publishes its APIs:\n  ```\n  openstack --os-region-name RegionOne endpoint list\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.vm.name": "db 01",
+    "resource.vcenter.datacenter.name": "dc1",
+    "resource.vcenter.cluster.name": "gold"
+   },
+   "node": "**Start here**\n- Power state, host, resource pool, datastores and networks of the VM:\n  ```\n  govc vm.info -r 'db 01'\n  ```\n- The VM's virtual disks and NICs (for a per-object latency or drop):\n  ```\n  govc device.info -vm 'db 01'\n  ```\n- Effective vs. total CPU and memory of the cluster:\n  ```\n  govc cluster.usage gold\n  ```\n- The hosts in the cluster with their connection and power state:\n  ```\n  govc ls -l /dc1/host/gold\n  ```\n- Host, VM, cluster and datastore counts for the datacenter:\n  ```\n  govc datacenter.info dc1\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.vm_template.name": "debian-12"
+   },
+   "node": "**Start here**\n- Datastore placement and size of the VM template:\n  ```\n  govc vm.info -r debian-12\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.host.name": "esx-1.example.com"
+   },
+   "node": "**Start here**\n- Connection state, CPU/memory usage, uptime and VM count of the ESXi host:\n  ```\n  govc host.info esx-1.example.com\n  ```\n- Live per-VM CPU ready, memory and disk/network counters on the host (over SSH; c/m/d/n switch views):\n  ```\n  esxtop\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.datastore.name": "vsan"
+   },
+   "node": "**Start here**\n- Capacity, free space, type and the hosts mounting the datastore:\n  ```\n  govc datastore.info vsan\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.cluster.name": "gold"
+   },
+   "node": "**Start here**\n- Effective vs. total CPU and memory of the cluster:\n  ```\n  govc cluster.usage gold\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.cluster.name": "gold",
+    "resource.vcenter.datacenter.name": "dc 1"
+   },
+   "node": "**Start here**\n- Effective vs. total CPU and memory of the cluster:\n  ```\n  govc cluster.usage gold\n  ```\n- The hosts in the cluster with their connection and power state:\n  ```\n  govc ls -l /'dc 1'/host/gold\n  ```\n- Host, VM, cluster and datastore counts for the datacenter:\n  ```\n  govc datacenter.info 'dc 1'\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.resource_pool.inventory_path": "/dc1/host/gold/Resources/prod"
+   },
+   "node": "**Start here**\n- Reservation, limit, shares and current usage of the resource pool:\n  ```\n  govc pool.info /dc1/host/gold/Resources/prod\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.datacenter.name": "dc1"
+   },
+   "node": "**Start here**\n- Host, VM, cluster and datastore counts for the datacenter:\n  ```\n  govc datacenter.info dc1\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vmware.vcenter.name": "vc-1"
+   },
+   "node": "**Start here**\n- vCenter / ESXi version and whether the SDK endpoint answers:\n  ```\n  govc about\n  ```"
+  },
+  {
+   "monitorType": "VMware",
+   "labels": {
+    "resource.vcenter.resource_pool.name": "prod"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Ceph",
+   "labels": {
+    "resource.ceph.cluster.name": "store"
+   },
+   "node": "**Start here**\n- Cluster health detail, including the reason for any warning:\n  ```\n  ceph health detail\n  ```"
+  },
+  {
+   "monitorType": "Ceph",
+   "labels": {
+    "ceph_daemon": "osd.3"
+   },
+   "node": "**Start here**\n- Cluster health detail, including the reason for any warning:\n  ```\n  ceph health detail\n  ```\n- State and recent history of the affected daemon:\n  ```\n  ceph daemon osd.3 status\n  ```\n- Where the daemon sits in the CRUSH tree:\n  ```\n  ceph osd tree\n  ```"
+  },
+  {
+   "monitorType": "Ceph",
+   "labels": {
+    "pool_id": "3"
+   },
+   "node": "**Start here**\n- Cluster health detail, including the reason for any warning:\n  ```\n  ceph health detail\n  ```\n- Per-pool capacity and object counts:\n  ```\n  ceph df detail\n  ```"
+  },
+  {
+   "monitorType": "Ceph",
+   "labels": {
+    "pool": "rbd",
+    "ceph_daemon": "mon.a"
+   },
+   "node": "**Start here**\n- Cluster health detail, including the reason for any warning:\n  ```\n  ceph health detail\n  ```\n- State and recent history of the affected daemon:\n  ```\n  ceph daemon mon.a status\n  ```\n- Where the daemon sits in the CRUSH tree:\n  ```\n  ceph osd tree\n  ```\n- Per-pool capacity and object counts:\n  ```\n  ceph df detail\n  ```"
+  },
+  {
+   "monitorType": "Ceph",
+   "labels": {
+    "pool_id": ""
+   },
+   "node": "**Start here**\n- Cluster health detail, including the reason for any warning:\n  ```\n  ceph health detail\n  ```"
+  },
+  {
+   "monitorType": "Storage Array",
+   "labels": {
+    "component_name": "CT0.FAN1"
+   },
+   "node": "**Start here**\n- Alerts open on the FlashArray:\n  ```\n  purealert list --filter \"state='open'\"\n  ```\n- Status and details of the hardware component:\n  ```\n  purehw list CT0.FAN1\n  ```"
+  },
+  {
+   "monitorType": "Storage Array",
+   "labels": {
+    "host": "esx-1"
+   },
+   "node": "**Start here**\n- Alerts open on the FlashArray:\n  ```\n  purealert list --filter \"state='open'\"\n  ```\n- The volumes connected to the host:\n  ```\n  purehost list --connect esx-1\n  ```"
+  },
+  {
+   "monitorType": "Storage Array",
+   "labels": {
+    "local_pod": "pod1",
+    "component_name": "CH0",
+    "host": "esx-1"
+   },
+   "node": "**Start here**\n- Alerts open on the FlashArray:\n  ```\n  purealert list --filter \"state='open'\"\n  ```\n- Status and details of the hardware component:\n  ```\n  purehw list CH0\n  ```\n- The volumes connected to the host:\n  ```\n  purehost list --connect esx-1\n  ```\n- Status and lag of every pod replica link:\n  ```\n  purepod replica-link list\n  ```"
+  },
+  {
+   "monitorType": "Storage Array",
+   "labels": {
+    "name": "vol1"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "xcp_ng.scope": "host"
+   },
+   "node": "**Start here**\n- The host's state, whether it is enabled, and its software (run on the pool master):\n  ```\n  xe host-param-list uuid=2f1c-9\n  ```\n- The VMs running on the host:\n  ```\n  xe vm-list resident-on=2f1c-9 is-control-domain=false params=name-label,power-state\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "xcp_ng.scope": "vm"
+   },
+   "node": "**Start here**\n- The VM's power state and the host it runs on (run on the pool master):\n  ```\n  xe vm-list uuid=2f1c-9 params=name-label,power-state,resident-on\n  ```\n- Everything XAPI knows about the VM:\n  ```\n  xe vm-param-list uuid=2f1c-9\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "xcp_ng.scope": "sr"
+   },
+   "node": "**Start here**\n- The storage repository's size, use and type (run on the pool master):\n  ```\n  xe sr-param-list uuid=2f1c-9\n  ```\n- Whether every host has the storage repository plugged:\n  ```\n  xe pbd-list sr-uuid=2f1c-9 params=host-uuid,currently-attached\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "xcp_ng.scope": "xostor"
+   },
+   "node": "**Start here**\n- The storage repository's size, use and type (run on the pool master):\n  ```\n  xe sr-param-list uuid=2f1c-9\n  ```\n- Whether every host has the storage repository plugged:\n  ```\n  xe pbd-list sr-uuid=2f1c-9 params=host-uuid,currently-attached\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "xcp_ng.scope": "vdi"
+   },
+   "node": "**Start here**\n- The virtual disk's size, use and storage repository (run on the pool master):\n  ```\n  xe vdi-param-list uuid=2f1c-9\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "xcp_ng.scope": "pool"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "xcp_host_cpu"
+   ],
+   "node": "**Start here**\n- The host's state, whether it is enabled, and its software (run on the pool master):\n  ```\n  xe host-param-list uuid=2f1c-9\n  ```\n- The VMs running on the host:\n  ```\n  xe vm-list resident-on=2f1c-9 is-control-domain=false params=name-label,power-state\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "other",
+    "xcp_ng.vm.up",
+    "xcp_host_cpu"
+   ],
+   "node": "**Start here**\n- The VM's power state and the host it runs on (run on the pool master):\n  ```\n  xe vm-list uuid=2f1c-9 params=name-label,power-state,resident-on\n  ```\n- Everything XAPI knows about the VM:\n  ```\n  xe vm-param-list uuid=2f1c-9\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "xcp_sr_usage"
+   ],
+   "node": "**Start here**\n- The storage repository's size, use and type (run on the pool master):\n  ```\n  xe sr-param-list uuid=2f1c-9\n  ```\n- Whether every host has the storage repository plugged:\n  ```\n  xe pbd-list sr-uuid=2f1c-9 params=host-uuid,currently-attached\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "xcp_vdi_size"
+   ],
+   "node": "**Start here**\n- The virtual disk's size, use and storage repository (run on the pool master):\n  ```\n  xe vdi-param-list uuid=2f1c-9\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "xcp_xostor_free"
+   ],
+   "node": "**Start here**\n- The storage repository's size, use and type (run on the pool master):\n  ```\n  xe sr-param-list uuid=2f1c-9\n  ```\n- Whether every host has the storage repository plugged:\n  ```\n  xe pbd-list sr-uuid=2f1c-9 params=host-uuid,currently-attached\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "xcp_pool_ha",
+    "xcp_vm_cpu"
+   ],
+   "node": ""
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "xcp_ng.host.up"
+   ],
+   "node": "**Start here**\n- The host's state, whether it is enabled, and its software (run on the pool master):\n  ```\n  xe host-param-list uuid=2f1c-9\n  ```\n- The VMs running on the host:\n  ```\n  xe vm-list resident-on=2f1c-9 is-control-domain=false params=name-label,power-state\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "xcp_ng.pool.up"
+   ],
+   "node": ""
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [
+    "other"
+   ],
+   "node": ""
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "resource.xcp_ng.id": "2f1c-9"
+   },
+   "metrics": [],
+   "node": ""
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "host_name": "xcp 1"
+   },
+   "node": "**Start here**\n- The host's UUID, whether it is enabled and whether it is live (run on the pool master):\n  ```\n  xe host-list name-label='xcp 1' params=uuid,enabled,host-metrics-live\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "host_name": "xcp1"
+   },
+   "node": "**Start here**\n- The host's UUID, whether it is enabled and whether it is live (run on the pool master):\n  ```\n  xe host-list name-label=xcp1 params=uuid,enabled,host-metrics-live\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.id": "2f1c-9",
+    "host_name": "xcp1"
+   },
+   "metrics": [
+    "xcp_vm_cpu"
+   ],
+   "node": "**Start here**\n- The VM's power state and the host it runs on (run on the pool master):\n  ```\n  xe vm-list uuid=2f1c-9 params=name-label,power-state,resident-on\n  ```\n- Everything XAPI knows about the VM:\n  ```\n  xe vm-param-list uuid=2f1c-9\n  ```"
+  },
+  {
+   "monitorType": "XCP-ng",
+   "labels": {
+    "xcp_ng.scope": "vm"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Traces",
+   "labels": {
+    "resource.app.installation.id": "1b4e's"
+   },
+   "node": "**Start here**\n- The install's last spans: when it went quiet, on which screen, and its device:\n  ```\n  oneuptime span list --query '{\"attributes\":{\"resource.app.installation.id\":\"1b4e'\\''s\"}}' --sort '{\"startTime\":\"DESC\"}' --limit 5 --fields startTime,name,attributes\n  ```"
+  },
+  {
+   "monitorType": "Traces",
+   "labels": {
+    "resource.service.name": "checkout"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "node": "**Start here**\n- The device's last readings: how many minutes since it checked in at each read, its alias and its group:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.check_in.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- The device's battery at each read, in percent, as its device manager last heard it:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.level\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- Whether the device was on its charger at each read: 1 on power, 0 on its battery:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.charging\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- The device's storage at each read: how much of it was in use, and how many bytes were free:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.storage.used\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- An Android device's security patch at each read: how many days old it was, and its level:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.security_patch.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "metrics": [
+    "oneuptime.managed_device.battery.level"
+   ],
+   "node": "**Start here**\n- The device's battery at each read, in percent, as its device manager last heard it:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.level\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "metrics": [
+    "oneuptime.managed_device.battery.charging",
+    "oneuptime.managed_device.battery.level",
+    "x"
+   ],
+   "node": "**Start here**\n- The device's battery at each read, in percent, as its device manager last heard it:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.level\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- Whether the device was on its charger at each read: 1 on power, 0 on its battery:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.charging\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "metrics": [
+    "oneuptime.managed_device.check_in.age"
+   ],
+   "node": "**Start here**\n- The device's last readings: how many minutes since it checked in at each read, its alias and its group:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.check_in.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "metrics": [
+    "oneuptime.managed_device.storage.used"
+   ],
+   "node": "**Start here**\n- The device's storage at each read: how much of it was in use, and how many bytes were free:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.storage.used\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "metrics": [
+    "oneuptime.managed_device.security_patch.age"
+   ],
+   "node": "**Start here**\n- An Android device's security patch at each read: how many days old it was, and its level:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.security_patch.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "metrics": [
+    "x"
+   ],
+   "node": "**Start here**\n- The device's last readings: how many minutes since it checked in at each read, its alias and its group:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.check_in.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- The device's battery at each read, in percent, as its device manager last heard it:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.level\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- Whether the device was on its charger at each read: 1 on power, 0 on its battery:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.charging\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- The device's storage at each read: how much of it was in use, and how many bytes were free:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.storage.used\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- An Android device's security patch at each read: how many days old it was, and its level:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.security_patch.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.connection.name": "Store \"tablets\""
+   },
+   "node": "**Start here**\n- The connection's last error, and how long since one of its reads worked, at each of its last reads:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.connection.read.age\",\"attributes\":{\"oneuptime.managed_device.connection.name\":\"Store \\\"tablets\\\"\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW",
+    "oneuptime.managed_device.connection.name": "Stores"
+   },
+   "node": "**Start here**\n- The device's last readings: how many minutes since it checked in at each read, its alias and its group:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.check_in.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- The device's battery at each read, in percent, as its device manager last heard it:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.level\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- Whether the device was on its charger at each read: 1 on power, 0 on its battery:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.charging\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- The device's storage at each read: how much of it was in use, and how many bytes were free:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.storage.used\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```\n- An Android device's security patch at each read: how many days old it was, and its level:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.security_patch.age\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+  },
+  {
+   "monitorType": "Metrics",
+   "labels": {
+    "service.name": "checkout-api"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Logs",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "diskPath": "/data",
+    "resource.container.name": "nginx"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "IoT Device",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "diskPath": "/data",
+    "resource.container.name": "nginx"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Network Device",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "diskPath": "/data",
+    "resource.container.name": "nginx"
+   },
+   "node": ""
+  },
+  {
+   "monitorType": "Exceptions",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "diskPath": "/data",
+    "resource.container.name": "nginx"
+   },
+   "node": ""
+  }
+ ],
+ "records": [
+  {
+   "name": "a pod",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "Pod CPU high",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "Pod CPU high - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a monitor that is not grouped",
+   "monitorType": "Kubernetes",
+   "title": "Pod CPU high",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": "",
+    "summary": "",
+    "block": "",
+    "title": "Pod CPU high",
+    "description": "The pod is throttled."
+   }
+  },
+  {
+   "name": "a series whose labels are all empty",
+   "monitorType": "Ceph",
+   "labels": {
+    "mountpoint": "",
+    "device": ""
+   },
+   "title": "Pod CPU high",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": "",
+    "summary": "",
+    "block": "",
+    "title": "Pod CPU high",
+    "description": "The pod is throttled."
+   }
+  },
+  {
+   "name": "a title that names it",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "Pod checkout-7d9f-2xk in prod is throttled on ip-10-0-3-14",
+   "description": "Pod checkout-7d9f-2xk in prod on ip-10-0-3-14 is throttled.",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "Pod checkout-7d9f-2xk in prod is throttled on ip-10-0-3-14",
+    "description": "Pod checkout-7d9f-2xk in prod on ip-10-0-3-14 is throttled.\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a title that names one of its labels",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "Pod checkout-7d9f-2xk is throttled",
+   "description": "Pod checkout-7d9f-2xk is throttled",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "Pod checkout-7d9f-2xk is throttled - Namespace: prod | Node: ip-10-0-3-14",
+    "description": "Pod checkout-7d9f-2xk is throttled\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a template that placed all of it",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "Pod CPU high - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+   "description": "Throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "Pod CPU high - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "description": "Throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a template that placed the block",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "Pod CPU high",
+   "description": "Throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "Pod CPU high - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "description": "Throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a template that placed the commands",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "Pod CPU high",
+   "description": "Throttled.\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "Pod CPU high - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "description": "Throttled.\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "more labels than a title has room for",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14",
+    "resource.k8s.container.name": "app",
+    "resource.k8s.cluster.name": "prod-eu"
+   },
+   "title": "Pod CPU high",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Container: app | Pod: checkout-7d9f-2xk | Namespace: prod",
+    "summary": "Container: app | Pod: checkout-7d9f-2xk | Namespace: prod",
+    "block": "**Affected resource**\n- **Container:** `app`\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n- **Cluster:** `prod-eu`",
+    "title": "Pod CPU high - Container: app | Pod: checkout-7d9f-2xk | Namespace: prod",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Container:** `app`\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n- **Cluster:** `prod-eu`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -c app -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -c app -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a short value beside a threshold",
+   "monitorType": "Ceph",
+   "labels": {
+    "pool_id": "3"
+   },
+   "title": "Pool near full, over 3",
+   "description": "More than 3 GB.",
+   "node": {
+    "suffix": " - Pool: 3",
+    "summary": "Pool: 3",
+    "block": "**Affected resource**\n- **Pool:** `3`",
+    "title": "Pool near full, over 3 - Pool: 3",
+    "description": "More than 3 GB.\n\n**Affected resource**\n- **Pool:** `3`\n\n**Start here**\n- Cluster health detail, including the reason for any warning:\n  ```\n  ceph health detail\n  ```\n- Per-pool capacity and object counts:\n  ```\n  ceph df detail\n  ```"
+   }
+  },
+  {
+   "name": "a short value that was placed",
+   "monitorType": "Ceph",
+   "labels": {
+    "pool_id": "3"
+   },
+   "title": "Pool near full - Pool: 3",
+   "description": "Pool: 3 is near full.",
+   "node": {
+    "suffix": " - Pool: 3",
+    "summary": "Pool: 3",
+    "block": "**Affected resource**\n- **Pool:** `3`",
+    "title": "Pool near full - Pool: 3",
+    "description": "Pool: 3 is near full.\n\n**Start here**\n- Cluster health detail, including the reason for any warning:\n  ```\n  ceph health detail\n  ```\n- Per-pool capacity and object counts:\n  ```\n  ceph df detail\n  ```"
+   }
+  },
+  {
+   "name": "a value that is part of a word",
+   "monitorType": "Docker",
+   "labels": {
+    "resource.container.name": "webapp"
+   },
+   "title": "All webapps and mywebapp are unhealthy",
+   "description": "webapp1 webapp",
+   "node": {
+    "suffix": " - Container: webapp",
+    "summary": "Container: webapp",
+    "block": "**Affected resource**\n- **Container:** `webapp`",
+    "title": "All webapps and mywebapp are unhealthy - Container: webapp",
+    "description": "webapp1 webapp\n\n**Start here**\n- Recent container logs:\n  ```\n  docker logs --tail 200 webapp\n  ```\n- Live CPU / memory / IO for this container:\n  ```\n  docker stats --no-stream webapp\n  ```\n- Exit code, restart count and OOM-kill flag:\n  ```\n  docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' webapp\n  ```\n- Processes running inside the container:\n  ```\n  docker top webapp\n  ```"
+   }
+  },
+  {
+   "name": "a value inside a longer name",
+   "monitorType": "Docker",
+   "labels": {
+    "resource.container.name": "webapp"
+   },
+   "title": "my-webapp_2 is unhealthy",
+   "description": "Ünwebappé",
+   "node": {
+    "suffix": " - Container: webapp",
+    "summary": "Container: webapp",
+    "block": "**Affected resource**\n- **Container:** `webapp`",
+    "title": "my-webapp_2 is unhealthy",
+    "description": "Ünwebappé\n\n**Affected resource**\n- **Container:** `webapp`\n\n**Start here**\n- Recent container logs:\n  ```\n  docker logs --tail 200 webapp\n  ```\n- Live CPU / memory / IO for this container:\n  ```\n  docker stats --no-stream webapp\n  ```\n- Exit code, restart count and OOM-kill flag:\n  ```\n  docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' webapp\n  ```\n- Processes running inside the container:\n  ```\n  docker top webapp\n  ```"
+   }
+  },
+  {
+   "name": "a value that starts and ends elsewhere",
+   "monitorType": "Host",
+   "labels": {
+    "device": "sdaa"
+   },
+   "title": "sdaaa sdaasdaa",
+   "description": "",
+   "node": {
+    "suffix": " - Device: sdaa",
+    "summary": "Device: sdaa",
+    "block": "**Affected resource**\n- **Device:** `sdaa`",
+    "title": "sdaaa sdaasdaa - Device: sdaa",
+    "description": "**Affected resource**\n- **Device:** `sdaa`\n\n**Start here**\n- Per-device IO utilization and queue depth:\n  ```\n  iostat -x 1 3 sdaa\n  ```"
+   }
+  },
+  {
+   "name": "a long title",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx - Pod: checkout-7d9",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a title with no room",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a title too long",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🌀xxxxxxxxxx",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "summary": "Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14",
+    "block": "**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`",
+    "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Pod:** `checkout-7d9f-2xk`\n- **Namespace:** `prod`\n- **Node:** `ip-10-0-3-14`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod checkout-7d9f-2xk -n prod\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs checkout-7d9f-2xk -n prod --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod checkout-7d9f-2xk -n prod --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node ip-10-0-3-14\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=ip-10-0-3-14 -o wide\n  ```"
+   }
+  },
+  {
+   "name": "a title the name does not fit",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.pod.name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "resource.k8s.namespace.name": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "resource.k8s.node.name": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+   },
+   "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Pod: ...xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | Namespace: ...yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy | Node: ...zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    "summary": "Pod: ...xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | Namespace: ...yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy | Node: ...zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    "block": "**Affected resource**\n- **Pod:** `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`\n- **Namespace:** `yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy`\n- **Node:** `zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz`",
+    "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt - Pod: ...xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | Namespace: ...yyyyyyyyyyy",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Pod:** `xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`\n- **Namespace:** `yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy`\n- **Node:** `zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -n yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -n yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -n yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -n yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy --containers\n  ```\n- Node conditions, pressure signals and allocatable capacity:\n  ```\n  kubectl describe node zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n  ```\n- Everything scheduled on this node:\n  ```\n  kubectl get pods --all-namespaces --field-selector spec.nodeName=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz -o wide\n  ```"
+   }
+  },
+  {
+   "name": "an empty title and description",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.pod.name": "web-1"
+   },
+   "title": "",
+   "description": " \n",
+   "node": {
+    "suffix": " - Pod: web-1",
+    "summary": "Pod: web-1",
+    "block": "**Affected resource**\n- **Pod:** `web-1`",
+    "title": " - Pod: web-1",
+    "description": "**Affected resource**\n- **Pod:** `web-1`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod web-1\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs web-1 --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs web-1 --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod web-1 --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events --sort-by=.lastTimestamp --field-selector involvedObject.name=web-1\n  ```"
+   }
+  },
+  {
+   "name": "values that look like Markdown",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.namespace.name": "[shop](https://example.com)",
+    "resource.k8s.pod.name": "web_1*",
+    "we`ird.<!here>|key": "a``b` <!channel>\nc"
+   },
+   "title": "Pod CPU high",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Pod: web_1* | Namespace: [shop](https://example.com) | We`ird <!here>|key: a``b` <!channel>\nc",
+    "summary": "Pod: web_1* | Namespace: [shop](https://example.com) | We`ird <!here>|key: a``b` <!channel>\nc",
+    "block": "**Affected resource**\n- **Pod:** `web_1*`\n- **Namespace:** `[shop](https://example.com)`\n- **We\\`ird \\<⁠!here>|key:** ``` a``b` <⁠!channel> c ```",
+    "title": "Pod CPU high - Pod: web_1* | Namespace: [shop](https://example.com) | We`ird <!here>|key: a``b` <!channel>\nc",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Pod:** `web_1*`\n- **Namespace:** `[shop](https://example.com)`\n- **We\\`ird \\<⁠!here>|key:** ``` a``b` <⁠!channel> c ```\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod 'web_1*' -n '[shop](https://example.com)'\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs 'web_1*' -n '[shop](https://example.com)' --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs 'web_1*' -n '[shop](https://example.com)' --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod 'web_1*' -n '[shop](https://example.com)' --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events -n '[shop](https://example.com)' --sort-by=.lastTimestamp --field-selector involvedObject.name='web_1*'\n  ```"
+   }
+  },
+  {
+   "name": "values placed as text",
+   "monitorType": "Metrics",
+   "labels": {
+    "service.name": "checkout-api",
+    "code.function": "Cache<Key>.load"
+   },
+   "title": "Pod CPU high",
+   "description": "Cache<⁠Key>.load in checkout-api is slow.",
+   "node": {
+    "suffix": " - Service: checkout-api | Code Function: Cache<Key>.load",
+    "summary": "Service: checkout-api | Code Function: Cache<Key>.load",
+    "block": "**Affected resource**\n- **Service:** `checkout-api`\n- **Code Function:** `Cache<⁠Key>.load`",
+    "title": "Pod CPU high - Service: checkout-api | Code Function: Cache<Key>.load",
+    "description": "Cache<⁠Key>.load in checkout-api is slow."
+   }
+  },
+  {
+   "name": "a device beside its install",
+   "monitorType": "Traces",
+   "labels": {
+    "resource.app.installation.id": "1b4e28ba-2fa1"
+   },
+   "context": {
+    "resource.device.name": "Store 0412, lane 3",
+    "resource.device.model.name": "Pixel Tablet"
+   },
+   "title": "Device stopped reporting",
+   "description": "Nothing arrives.",
+   "node": {
+    "suffix": " - Device: Store 0412, lane 3 | Install: 1b4e28ba-2fa1 | Model: Pixel Tablet",
+    "summary": "Device: Store 0412, lane 3 | Install: 1b4e28ba-2fa1 | Model: Pixel Tablet",
+    "block": "**Affected resource**\n- **Device:** `Store 0412, lane 3`\n- **Install:** `1b4e28ba-2fa1`\n- **Model:** `Pixel Tablet`",
+    "title": "Device stopped reporting - Device: Store 0412, lane 3 | Install: 1b4e28ba-2fa1 | Model: Pixel Tablet",
+    "description": "Nothing arrives.\n\n**Affected resource**\n- **Device:** `Store 0412, lane 3`\n- **Install:** `1b4e28ba-2fa1`\n- **Model:** `Pixel Tablet`\n\n**Start here**\n- The install's last spans: when it went quiet, on which screen, and its device:\n  ```\n  oneuptime span list --query '{\"attributes\":{\"resource.app.installation.id\":\"1b4e28ba-2fa1\"}}' --sort '{\"startTime\":\"DESC\"}' --limit 5 --fields startTime,name,attributes\n  ```"
+   }
+  },
+  {
+   "name": "a device by its id beside its name",
+   "monitorType": "IoT Device",
+   "labels": {
+    "device.id": "d-0042"
+   },
+   "context": {
+    "device.name": "Store 0412",
+    "device.model.name": "Pixel"
+   },
+   "title": "Device is silent",
+   "description": "Nothing arrives.",
+   "node": {
+    "suffix": " - Device: Store 0412 | Device ID: d-0042 | Model: Pixel",
+    "summary": "Device: Store 0412 | Device ID: d-0042 | Model: Pixel",
+    "block": "**Affected resource**\n- **Device:** `Store 0412`\n- **Device ID:** `d-0042`\n- **Model:** `Pixel`",
+    "title": "Device is silent - Device: Store 0412 | Device ID: d-0042 | Model: Pixel",
+    "description": "Nothing arrives.\n\n**Affected resource**\n- **Device:** `Store 0412`\n- **Device ID:** `d-0042`\n- **Model:** `Pixel`"
+   }
+  },
+  {
+   "name": "what is known is what it is grouped by",
+   "monitorType": "Traces",
+   "labels": {
+    "resource.device.name": "Store 0412"
+   },
+   "context": {
+    "device.name": "Store 0412"
+   },
+   "title": "Device is silent",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Device: Store 0412",
+    "summary": "Device: Store 0412",
+    "block": "**Affected resource**\n- **Device:** `Store 0412`",
+    "title": "Device is silent - Device: Store 0412",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Device:** `Store 0412`"
+   }
+  },
+  {
+   "name": "a value of a hundred characters",
+   "monitorType": "Kubernetes",
+   "labels": {
+    "resource.k8s.pod.name": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234"
+   },
+   "title": "Pod CPU high",
+   "description": "The pod is throttled.",
+   "node": {
+    "suffix": " - Pod: ...ppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234",
+    "summary": "Pod: ...ppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234",
+    "block": "**Affected resource**\n- **Pod:** `pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234`",
+    "title": "Pod CPU high - Pod: ...ppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234",
+    "description": "The pod is throttled.\n\n**Affected resource**\n- **Pod:** `pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234`\n\n**Start here**\n- Pod status, events, restart reasons and resource limits:\n  ```\n  kubectl describe pod pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234\n  ```\n- Recent logs from the container:\n  ```\n  kubectl logs pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234 --tail=200\n  ```\n- Logs from the previous crashed instance, if any:\n  ```\n  kubectl logs pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234 --previous --tail=200\n  ```\n- Live CPU / memory use per container in this pod:\n  ```\n  kubectl top pod pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234 --containers\n  ```\n- Kubernetes events for this object:\n  ```\n  kubectl get events --sort-by=.lastTimestamp --field-selector involvedObject.name=pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp-tail-1234\n  ```"
+   }
+  },
+  {
+   "name": "a disk",
+   "monitorType": "Server",
+   "labels": {
+    "diskPath": "/var/lib/docker"
+   },
+   "title": "Disk filling on plain",
+   "description": "The disk is over 90%. Clean up old logs.",
+   "node": {
+    "suffix": " - Disk: /var/lib/docker",
+    "summary": "Disk: /var/lib/docker",
+    "block": "**Affected resource**\n- **Disk:** `/var/lib/docker`",
+    "title": "Disk filling on plain - Disk: /var/lib/docker",
+    "description": "The disk is over 90%. Clean up old logs.\n\n**Affected resource**\n- **Disk:** `/var/lib/docker`\n\n**Start here**\n- Free space and inode use on the affected mount:\n  ```\n  df -h /var/lib/docker && df -i /var/lib/docker\n  ```\n- Largest directories on the mount:\n  ```\n  du -xh --max-depth=1 /var/lib/docker 2>/dev/null | sort -h | tail -20\n  ```\n- Processes still holding deleted files open on the mount:\n  ```\n  lsof +L1 /var/lib/docker 2>/dev/null | head -20\n  ```"
+   }
+  },
+  {
+   "name": "a device by the reading its monitor reads",
+   "monitorType": "Metrics",
+   "labels": {
+    "oneuptime.managed_device.name": "ESP-ID-AAAAW"
+   },
+   "metrics": [
+    "oneuptime.managed_device.battery.level"
+   ],
+   "title": "Low battery",
+   "description": "",
+   "node": {
+    "suffix": " - Device: ESP-ID-AAAAW",
+    "summary": "Device: ESP-ID-AAAAW",
+    "block": "**Affected resource**\n- **Device:** `ESP-ID-AAAAW`",
+    "title": "Low battery - Device: ESP-ID-AAAAW",
+    "description": "**Affected resource**\n- **Device:** `ESP-ID-AAAAW`\n\n**Start here**\n- The device's battery at each read, in percent, as its device manager last heard it:\n  ```\n  oneuptime metric list --query '{\"name\":\"oneuptime.managed_device.battery.level\",\"attributes\":{\"oneuptime.managed_device.name\":\"ESP-ID-AAAAW\"}}' --sort '{\"time\":\"DESC\"}' --limit 5 --fields time,value,attributes\n  ```"
+   }
+  },
+  {
+   "name": "labels that are not text",
+   "monitorType": "Metrics",
+   "labels": {
+    "port": 8080,
+    "enabled": true,
+    "tags": [
+     "a",
+     1,
+     null,
+     "b"
+    ],
+    "nested": {
+     "a": 1
+    },
+    "nothing": null
+   },
+   "title": "Queue is long",
+   "description": "Look.",
+   "node": {
+    "suffix": " - Enabled: true | Port: 8080 | Tags: a, 1, b",
+    "summary": "Enabled: true | Port: 8080 | Tags: a, 1, b",
+    "block": "**Affected resource**\n- **Enabled:** `true`\n- **Port:** `8080`\n- **Tags:** `a, 1, b`",
+    "title": "Queue is long - Enabled: true | Port: 8080 | Tags: a, 1, b",
+    "description": "Look.\n\n**Affected resource**\n- **Enabled:** `true`\n- **Port:** `8080`\n- **Tags:** `a, 1, b`"
+   }
+  }
+ ],
+ "resolved": [
+  {
+   "labels": {
+    "diskPath": "/var/lib/docker"
+   },
+   "criteriaName": "Disk full",
+   "fingerprint": "3f1c",
+   "node": "Series \"Disk: /var/lib/docker\" no longer satisfies criteria \"Disk full\"."
+  },
+  {
+   "labels": {
+    "diskPath": "/var/lib/docker"
+   },
+   "fingerprint": "3f1c",
+   "node": "Series \"Disk: /var/lib/docker\" no longer satisfies the criteria that raised it."
+  },
+  {
+   "labels": {},
+   "criteriaName": "Disk full",
+   "fingerprint": "3f1c",
+   "node": "This series no longer satisfies criteria \"Disk full\"."
+  },
+  {
+   "labels": {
+    "a": "",
+    "b": ""
+   },
+   "fingerprint": "3f1c",
+   "node": "This series no longer satisfies the criteria that raised it."
+  },
+  {
+   "labels": {
+    "interfaceName": "Gi1/0/[1](x)_y*"
+   },
+   "criteriaName": "Port `down` <!here> \"now\"",
+   "fingerprint": "3f1c",
+   "node": "Series \"Interface: Gi1/0/\\[1\\](x)\\_y\\*\" no longer satisfies criteria \"Port \\`down\\` \\<⁠!here> \"now\"\"."
+  },
+  {
+   "labels": {
+    "resource.k8s.namespace.name": "prod",
+    "resource.k8s.pod.name": "checkout-7d9f-2xk",
+    "resource.k8s.node.name": "ip-10-0-3-14"
+   },
+   "criteriaName": "CPU *high*",
+   "fingerprint": "3f1c",
+   "node": "Series \"Pod: checkout-7d9f-2xk | Namespace: prod | Node: ip-10-0-3-14\" no longer satisfies criteria \"CPU \\*high\\*\"."
+  },
+  {
+   "criteriaName": "Device unreachable",
+   "fingerprint": "__all__",
+   "node": "The monitor no longer satisfies criteria \"Device unreachable\"."
+  },
+  {
+   "fingerprint": "__all__",
+   "node": "The monitor no longer satisfies the criteria that raised it."
+  }
+ ]
+}
