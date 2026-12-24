@@ -628,65 +628,92 @@ describe("a person with no rule for the severity, shown with what the fallback s
     ).toBe(GOES_TO_EVERY_METHOD);
   });
 
-  // Every rule of theirs goes through a channel that is off (#18293): the preview, the result and a real page's log say it alike.
-  test("rules through channels that are off: each of the three codes names the channels, in every language", () => {
-    const line: string =
-      "Every notification rule for Sev1 goes through a channel that is switched off (SMS, Call)";
-
-    for (const [code, sentence, logLine] of [
+  // Every rule of theirs goes through a channel that is off (#18293), or one names a method that cannot be used (#17996): the preview, the result and a real page's log say it alike.
+  test.each([
+    [
+      "goes through a channel that is off",
+      "goes through a channel that is switched off",
       [
         OnCallTestPageWarningCode.ChannelsOffFallsBack,
-        "Every on-call rule for this severity goes through a channel that is off ({{channels}}), so their other verified methods are used instead.",
-        `${line}; notified via fallback (Email).`,
-      ],
-      [
         OnCallTestPageWarningCode.ChannelsOffNoFallback,
-        "Every on-call rule for this severity goes through a channel that is off ({{channels}}), and this project does not fall back to verified methods, so nothing is sent.",
-        `${line}, and this project does not fall back on people's verified methods, so this page was not delivered.`,
-      ],
-      [
         OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo,
-        "Every on-call rule for this severity goes through a channel that is off ({{channels}}), and no other verified method can be used instead, so nothing is sent.",
-        `${line}, and Sam Rivera has no verified notification method on a channel that is on, so this page could not be delivered.`,
       ],
-    ] as Array<[OnCallTestPageWarningCode, string, string]>) {
-      for (const language of ["en", ...DASHBOARD_LANGUAGES]) {
-        const translator: Translator = dashboardTranslator(language);
-        const said: string = worded(language, sentence).replace(
-          "{{channels}}",
-          [worded(language, "SMS"), worded(language, "Phone call")].join(
-            getListSeparator(language),
-          ),
-        );
+    ],
+    [
+      "names a method that cannot be used",
+      "names a method that cannot be used",
+      [
+        OnCallTestPageWarningCode.UnusableMethodsFallsBack,
+        OnCallTestPageWarningCode.UnusableMethodsNoFallback,
+        OnCallTestPageWarningCode.UnusableMethodsNothingToFallBackTo,
+      ],
+    ],
+  ] as Array<[string, string, Array<OnCallTestPageWarningCode>]>)(
+    "every rule %s: each of the three codes names the channels, in every language",
+    (
+      why: string,
+      whyInLog: string,
+      codes: Array<OnCallTestPageWarningCode>,
+    ) => {
+      const rules: string = `Every on-call rule for this severity ${why} ({{channels}})`;
+      const line: string = `Every notification rule for Sev1 ${whyInLog} (SMS, Call)`;
 
+      for (const [code, sentence, logLine] of [
+        [
+          codes[0],
+          `${rules}, so their other verified methods are used instead.`,
+          `${line}; notified via fallback (Email).`,
+        ],
+        [
+          codes[1],
+          `${rules}, and this project does not fall back to verified methods, so nothing is sent.`,
+          `${line}, and this project does not fall back on people's verified methods, so this page was not delivered.`,
+        ],
+        [
+          codes[2],
+          `${rules}, and no other verified method can be used instead, so nothing is sent.`,
+          `${line}, and Sam Rivera has no verified notification method on a channel that is on, so this page could not be delivered.`,
+        ],
+      ] as Array<[OnCallTestPageWarningCode, string, string]>) {
+        for (const language of ["en", ...DASHBOARD_LANGUAGES]) {
+          const translator: Translator = dashboardTranslator(language);
+          const said: string = worded(language, sentence).replace(
+            "{{channels}}",
+            [worded(language, "SMS"), worded(language, "Phone call")].join(
+              getListSeparator(language),
+            ),
+          );
+
+          expect(
+            language === "en" || isWordedInDashboardLocale(sentence, language),
+          ).toBe(true);
+          expect(
+            withoutIsolateMarks(
+              getWarningSentence(translator, {
+                code: code,
+                channels: [OnCallPageChannel.SMS, OnCallPageChannel.Call],
+                message: "The server's English.",
+              }),
+            ),
+          ).toBe(said);
+          expect(
+            withoutIsolateMarks(
+              getOnCallLogStepWords(translator, { statusMessage: logLine }) ||
+                "",
+            ),
+          ).toBe(said);
+        }
+
+        // A server that names no channel: its own words.
         expect(
-          language === "en" || isWordedInDashboardLocale(sentence, language),
-        ).toBe(true);
-        expect(
-          withoutIsolateMarks(
-            getWarningSentence(translator, {
-              code: code,
-              channels: [OnCallPageChannel.SMS, OnCallPageChannel.Call],
-              message: "The server's English.",
-            }),
-          ),
-        ).toBe(said);
-        expect(
-          withoutIsolateMarks(
-            getOnCallLogStepWords(translator, { statusMessage: logLine }) || "",
-          ),
-        ).toBe(said);
+          getWarningSentence(dashboardTranslator("en"), {
+            code: code,
+            message: "The server's English.",
+          }),
+        ).toBe("The server's English.");
       }
-
-      // A server that names no channel: its own words.
-      expect(
-        getWarningSentence(dashboardTranslator("en"), {
-          code: code,
-          message: "The server's English.",
-        }),
-      ).toBe("The server's English.");
-    }
-  });
+    },
+  );
 
   test("a server from before #7262 lists nothing for them, and its sentence says every verified method, as before", async () => {
     const older: OnCallTestPagePreviewPerson = {
