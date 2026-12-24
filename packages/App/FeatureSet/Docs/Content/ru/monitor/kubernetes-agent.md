@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details Одного считывателя логов недостаточно для кластера (режим api)
-Разделите пространства имён между несколькими релизами, каждый из которых установлен со своими правилами пространств имён:
+Увеличьте число считывателей логов. Они делят поды между собой, поэтому логи каждого пода читает и отправляет только один из них:
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-Увеличение `logs.api.replicas` добавляет считыватели, но каждый из них читает все разрешённые пространства имён, поэтому всё равно нужно разделять пространства имён, чтобы избежать дубликатов.
+Один считыватель логов читает несколько тысяч контейнеров. Меняйте их число этой настройкой, а не через `kubectl scale`: каждый считыватель — отдельный Deployment, и все поды одного Deployment читают одно и то же.
 :::
 
 ## Дальнейшие шаги

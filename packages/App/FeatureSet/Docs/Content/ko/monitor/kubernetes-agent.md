@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details 로그 테일러 하나로는 클러스터에 부족함(api 모드)
-네임스페이스를 여러 릴리스로 나누고, 각 릴리스를 자체 네임스페이스 규칙으로 설치하세요.
+로그 테일러 수를 늘리세요. 테일러들이 파드를 나누어 맡으므로 각 파드의 로그는 그중 하나만 읽어서 보냅니다.
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-`logs.api.replicas` 를 늘리면 테일러가 늘어나지만, 각 테일러가 허용된 모든 네임스페이스를 읽으므로 중복을 피하려면 여전히 네임스페이스를 나눠야 합니다.
+로그 테일러 하나는 수천 개의 컨테이너를 읽습니다. 수는 `kubectl scale` 이 아니라 이 설정으로 변경하세요. 테일러마다 별도의 Deployment 이며, 한 Deployment 의 파드는 모두 같은 로그를 읽습니다.
 :::
 
 ## 다음 단계

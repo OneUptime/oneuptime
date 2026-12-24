@@ -490,16 +490,15 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 :::
 
 :::details 1 つのログテイラーではクラスターに足りない (api モード)
-名前空間を複数のリリースに分け、それぞれを独自の名前空間ルールでインストールします。
+ログテイラーの数を増やします。テイラーどうしでポッドを分担するため、各ポッドのログはそのうちの 1 つだけが読み取って送信します。
 
 ```bash
-helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
-  --set preset=gke-autopilot \
-  --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["app-a","app-b"],"scopes":["podLogs"]}]' \
-  ...
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART_VERSION_FLAG}} \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set logs.api.replicas=2
 ```
 
-`logs.api.replicas` を増やすとテイラーが増えますが、各テイラーは許可されたすべての名前空間を読むため、重複を避けるにはやはり名前空間を分ける必要があります。
+1 つのログテイラーは数千のコンテナを読み取ります。数は `kubectl scale` ではなく、この設定で変更してください。テイラーはそれぞれ独立した Deployment であり、1 つの Deployment のポッドはすべて同じものを読み取ります。
 :::
 
 ## 次のステップ

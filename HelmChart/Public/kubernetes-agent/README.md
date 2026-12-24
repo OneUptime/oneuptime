@@ -464,7 +464,7 @@ logs:
     limits:
       cpu: 1000m
       memory: 1Gi
-  # Only relevant in API mode — shard the tailer across replicas
+  # Only relevant in API mode: the log tailers share the pods among them
   api:
     replicas: 4
 
@@ -506,7 +506,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 - **Large clusters (1000+ pods):** raise `deployment.resources.limits.memory` first — the metrics collector batches every series in memory, and an OOM there leaves gaps in your dashboards. `2–8Gi` is typical for production.
 - **eBPF DaemonSet restarting or throttled:** raise `ebpf.resources.limits`. Confirm with `kubectl top pod -n oneuptime-agent` and check the OBI pod's restart count.
-- **API-mode log tailer falling behind:** shard first with `--set logs.api.replicas=2` (or more) — one replica handles a few thousand containers. Only raise per-pod limits if a single replica is still saturated after sharding.
+- **API-mode log tailer falling behind:** run more of them with `--set logs.api.replicas=2` (or more). They share the pods among them, so each line is still sent once; one tailer reads a few thousand containers. Only raise per-pod limits if one is still saturated with its share.
 - **Profiling on dense nodes:** raise `profiling.resources.limits`. Flame-graph stack unwinding is the heaviest workload the agent runs.
 - **Bundled kube-state-metrics on large clusters:** scale `kubeStateMetrics.resources` with object count — KSM holds the whole cluster state in memory.
 
@@ -809,7 +809,7 @@ Span attributes are OBI's defaults (`error.type`, `network.peer.address`, `db.qu
 | --- | --- | --- |
 | `logs.api.image.repository` | `oneuptime/agent` | Image for the log tailer Deployment. |
 | `logs.api.image.tag` | `""` (tracks chart `appVersion` — the OneUptime product version at release time) | Override to pin to a specific tag. |
-| `logs.api.replicas` | `1` | Number of log-tailer replicas. One replica handles a few thousand containers; shard by namespace for larger clusters. |
+| `logs.api.replicas` | `1` | How many log tailers share the pods among them. One handles a few thousand containers. Change the number with this setting, not with `kubectl scale`: each tailer is a Deployment of its own. |
 | `logs.api.batchMaxRecords` | `500` | Flush after this many log records. |
 | `logs.api.batchMaxMs` | `5000` | Flush after this many milliseconds. |
 | `logs.api.exportMaxRetries` | `5` | Max OTLP export retries before dropping a batch. |
