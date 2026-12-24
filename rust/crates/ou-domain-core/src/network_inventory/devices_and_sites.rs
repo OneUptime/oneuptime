@@ -1,5 +1,6 @@
 //! Network Devices and Network Sites routes.
 
+use super::device_refresh::refresh;
 use super::latency_matrix::network_device_latency_matrix;
 use super::overview::{
     network_device_overview, network_device_summary, network_site_device_counts,
@@ -84,120 +85,13 @@ pub(super) async fn network_device_refresh(
     )
     .await?;
 
+    let now = DateTime::<Utc>::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
     if let (Some(pool), Ok(pid), Ok(dev_uuid)) = (
         state.store.pg_pool(),
         Uuid::parse_str(&project_id),
         Uuid::parse_str(&did),
     ) {
-        let row = sqlx::query(
-            r#"SELECT nd."_id", nd."name",
-                      COALESCE(nd."monitoringMethod", 'Probe') AS "monitoringMethod",
-                      nd."probeId",
-                      COALESCE(nd."isPollingEnabled", TRUE) AS "isPollingEnabled",
-                      nd."refreshRequestedAt",
-                      nd."serialNumber",
-                      p."name" AS "probeName"
-               FROM "NetworkDevice" nd
-               LEFT JOIN "Probe" p ON p."_id" = nd."probeId" AND p."deletedAt" IS NULL
-               WHERE nd."_id" = $1 AND nd."projectId" = $2 AND nd."deletedAt" IS NULL"#,
-        )
-        .bind(dev_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading network device: {e}")))?
-        .ok_or_else(|| DomainError::NotFound("Network device not found.".to_string()))?;
-
-        let method: String = row
-            .try_get("monitoringMethod")
-            .unwrap_or_else(|_| "Probe".to_string());
-        if method.eq_ignore_ascii_case("Monitor") {
-            return Err(DomainError::BadData(
-                "This device is monitor-backed, so its status comes from its monitor rather than direct probe polling."
-                    .to_string(),
-            ));
-        }
-
-        let probe_id: Option<Uuid> = row.try_get("probeId").ok().flatten();
-        let is_polling_enabled: bool = row.try_get("isPollingEnabled").unwrap_or(true);
-        let probe_name: Option<String> = row.try_get("probeName").ok().flatten();
-        let serial: Option<String> = row
-            .try_get::<Option<String>, _>("serialNumber")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
-        let prev_refresh: Option<DateTime<Utc>> = row.try_get("refreshRequestedAt").ok().flatten();
-
-        let is_probe_reading = probe_id.is_some() && is_polling_enabled;
-        let controller_name: Option<String> = if serial.is_some() {
-            sqlx::query_scalar::<_, String>(
-                r#"SELECT "name" FROM "NetworkControllerConnection"
-                   WHERE "projectId" = $1 AND "isEnabled" = TRUE AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" ASC LIMIT 1"#,
-            )
-            .bind(pid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| {
-                DomainError::Internal(format!("Failed checking controller connection: {e}"))
-            })?
-        } else {
-            None
-        };
-        let is_controller_reading = controller_name.is_some();
-
-        if !is_probe_reading && !is_controller_reading {
-            let reason = if probe_id.is_none() {
-                "Assign a probe to this device before refreshing it."
-            } else {
-                "Direct polling is turned off for this device. Enable polling to refresh it."
-            };
-            return Err(DomainError::BadData(reason.to_string()));
-        }
-
-        let now = Utc::now();
-        let was_already_requested = prev_refresh
-            .is_some_and(|prev| (now - prev).num_seconds() < 60 && (now - prev).num_seconds() >= 0);
-
-        if !was_already_requested {
-            sqlx::query(
-                r#"UPDATE "NetworkDevice"
-                   SET "refreshRequestedAt" = $2,
-                       "nextPollAt" = to_timestamp(0),
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(dev_uuid)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed requesting device refresh: {e}")))?;
-        }
-
-        let mut out = Map::new();
-        out.insert(
-            "requestedAt".to_string(),
-            json!(prev_refresh
-                .filter(|_| was_already_requested)
-                .unwrap_or(now)
-                .to_rfc3339_opts(SecondsFormat::Millis, true)),
-        );
-        out.insert("isProbeReading".to_string(), json!(is_probe_reading));
-        if let Some(pn) = probe_name {
-            out.insert("probeName".to_string(), json!(pn));
-        }
-        out.insert(
-            "isControllerReading".to_string(),
-            json!(is_controller_reading),
-        );
-        if let Some(cn) = controller_name {
-            out.insert("controllerName".to_string(), json!(cn));
-        }
-        out.insert(
-            "wasAlreadyRequested".to_string(),
-            json!(was_already_requested),
-        );
-        return Ok(Json(Value::Object(out)));
+        return Ok(Json(refresh(pool, pid, dev_uuid, now).await?));
     }
 
     let device = state
@@ -205,11 +99,8 @@ pub(super) async fn network_device_refresh(
         .get_network_device(&project_id, &did)
         .await?
         .ok_or_else(|| DomainError::NotFound("Network device not found.".to_string()))?;
-    let requested_at = DateTime::<Utc>::from_timestamp_millis(state.now_ms())
-        .unwrap_or_else(Utc::now)
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
     Ok(Json(json!({
-        "requestedAt": requested_at,
+        "requestedAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
         "isProbeReading": true,
         "isControllerReading": false,
         "wasAlreadyRequested": false,
@@ -588,7 +479,8 @@ mod coverage_push_tests {
         )
         .await?;
         assert_eq!(r1["wasAlreadyRequested"], false);
-        assert_eq!(r1["isControllerReading"], true);
+        // The project has a connection, and none describes this device.
+        assert_eq!(r1["isControllerReading"], false);
         let Json(r2) = network_device_refresh(
             State(Arc::clone(&pg_state)),
             Path(dev_ready.to_string()),
