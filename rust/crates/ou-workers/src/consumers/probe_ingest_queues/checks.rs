@@ -19,10 +19,13 @@ use uuid::Uuid;
 /// The column of a project's id holds 500 characters, and Keystone's are 32 long.
 const MAX_PROJECT_ID: usize = 255;
 
-/// What a check is left without once it is off and has cleared up: nothing uses it any more.
-const FORGOTTEN: &str = r#""credentialSecret" = NULL, "isCredentialSet" = FALSE,
-    "credentialBinding" = NULL, "osProfilerKey" = NULL, "isOsProfilerKeySet" = FALSE,
-    "pinnedLifecycleProjectId" = NULL,"#;
+/// What a lifecycle check is left without once it is off and has cleared up: only its runs used it.
+const WITHOUT_KEY: &str = r#""osProfilerKey" = NULL, "isOsProfilerKeySet" = FALSE,"#;
+/// And without this where the API checks are off, or go on with the cloud's credential. What they
+/// report from then on is of that one: a report that is older is left out.
+const WITHOUT_CREDENTIAL: &str = r#""credentialSecret" = NULL, "isCredentialSet" = FALSE,
+    "credentialBinding" = NULL, "pinnedLifecycleProjectId" = NULL,
+    "settingsVersion" = "settingsVersion" + 1,"#;
 
 /// What is known of each region that the lifecycle check runs in, by its name.
 pub(super) type Records = BTreeMap<String, RegionRecord>;
@@ -105,6 +108,12 @@ struct Check {
     is_lifecycle_on: bool,
     /// It was switched off, and what it had made in the cloud is still to be deleted.
     is_sweep_pending: bool,
+    /// The API checks can log in with the credential that the cloud is collected with: they go to
+    /// its own address, through the probe that collects it.
+    has_clouds_credential: bool,
+    /// The lifecycle check is off and has cleared up, and its credential is still there: an
+    /// earlier version kept it while the API checks were on.
+    is_left_over: bool,
     interval: TimeDelta,
     /// What the API checks found the last time.
     last_api: Option<ApiResult>,
@@ -121,10 +130,27 @@ impl Check {
         is_billing_enabled: bool,
     ) -> Result<Option<Self>, sqlx::Error> {
         type Kept = Option<Value>;
-        type Row = (Uuid, Uuid, String, bool, bool, bool, i32, Kept, Kept);
+        type Row = (
+            Uuid,
+            Uuid,
+            String,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            i32,
+            Kept,
+            Kept,
+        );
         let row: Option<Row> = sqlx::query_as(
             r#"SELECT r."projectId", cloud."_id", cloud."name", r."isApiCheckEnabled",
                       r."isLifecycleCheckEnabled", r."isSweepPending",
+                      (COALESCE(r."authUrl", '') = '' AND cloud."collectionMethod" = 'Probe'
+                        AND cloud."authUrl" <> '' AND cloud."isCredentialSet"
+                        AND cloud."collectionProbeId" = probe."_id") IS TRUE,
+                      (NOT r."isLifecycleCheckEnabled" AND NOT r."isSweepPending"
+                        AND r."isCredentialSet" AND r."pinnedLifecycleProjectId" <> '') IS TRUE,
                       r."lifecycleCheckIntervalInMinutes", r."apiCheckResult",
                       r."lifecycleRecords"
                FROM "OpenStackCloudCheck" AS r
@@ -151,6 +177,8 @@ impl Check {
             is_api_on,
             is_lifecycle_on,
             is_sweep_pending,
+            has_clouds_credential,
+            is_left_over,
             interval,
             last_api,
             records,
@@ -167,6 +195,8 @@ impl Check {
             is_api_on,
             is_lifecycle_on,
             is_sweep_pending,
+            has_clouds_credential,
+            is_left_over,
             interval: TimeDelta::minutes(interval.into()),
             last_api: last_api.and_then(|kept| serde_json::from_value(kept).ok()),
             records: records.unwrap_or_default(),
@@ -203,8 +233,9 @@ impl Check {
         .await
     }
 
-    /// What changes in the columns of a check that is off, after `sweeps`: a credential is kept
-    /// for them alone.
+    /// What changes in the columns of a lifecycle check that is off, after `sweeps`: its key and
+    /// its credential were kept for them, and the credential is kept on for API checks that have
+    /// no other.
     fn once_swept(&self, sweeps: &[Run]) -> String {
         let is_clean = sweeps.iter().all(|run| {
             let janitor = run.janitor.as_ref();
@@ -213,9 +244,14 @@ impl Check {
         if !is_clean || !self.is_sweep_pending {
             return String::new();
         }
-        let is_on = self.is_api_on || self.is_lifecycle_on;
-        let forgotten = if is_on { "" } else { FORGOTTEN };
-        format!(r#"{forgotten} "isSweepPending" = FALSE,"#)
+        let mut changed = vec![r#""isSweepPending" = FALSE,"#];
+        if !self.is_lifecycle_on {
+            changed.push(WITHOUT_KEY);
+            if !self.is_api_on || self.has_clouds_credential {
+                changed.push(WITHOUT_CREDENTIAL);
+            }
+        }
+        changed.concat()
     }
 }
 
@@ -254,8 +290,13 @@ impl ProbeIngestQueueConsumer {
                     api.take_over(last);
                 }
                 readings.add_api(&api, &known_regions);
-                let set = r#""apiCheckResult" = $2, "lastApiCheckAt" = NOW()"#;
-                sqlx::query(update(set)).bind(id).bind(Json(api))
+                let left_over = if check.is_left_over && check.has_clouds_credential {
+                    [WITHOUT_KEY, WITHOUT_CREDENTIAL].concat()
+                } else {
+                    String::new()
+                };
+                let set = format!(r#"{left_over} "apiCheckResult" = $2, "lastApiCheckAt" = NOW()"#);
+                sqlx::query(update(&set)).bind(id).bind(Json(api))
             }
             Found::Lifecycle {
                 lifecycle: List(runs),

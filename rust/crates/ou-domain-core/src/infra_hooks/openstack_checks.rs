@@ -169,6 +169,15 @@ impl Connection {
         }
     }
 
+    /// The credential that the cloud is collected with goes only to where it is collected from,
+    /// and only through the probe that collects it. The worker that keeps what the checks found
+    /// asks the same of the database (`Check::locked` in ou-workers).
+    fn takes_credential_of(&self, cloud: &PgRow) -> bool {
+        self.is_clouds_own
+            && self.probe == id_in(cloud, "collectionProbeId")
+            && is_true(cloud, "isCredentialSet")
+    }
+
     /// `getOpenStackCheckBinding`, as the column keeps it.
     fn binding(&self) -> Value {
         json!({
@@ -235,10 +244,7 @@ impl<'a> CheckRun<'a> {
             }
         } else if kind == CheckKind::Lifecycle {
             return Err("Give the lifecycle check a credential of its own.");
-        } else if !connection.is_clouds_own
-            || connection.probe != id_in(cloud, "collectionProbeId")
-            || !is_true(cloud, "isCredentialSet")
-        {
+        } else if !connection.takes_credential_of(cloud) {
             return Err("Give these checks a credential: the one this cloud is collected with is gone, or goes through another probe.");
         }
         if kind == CheckKind::Lifecycle && words_in(check.get("lifecycleProjectName")).is_empty() {
@@ -613,14 +619,21 @@ fn prepare_write(
     }
 
     // With no check left that needs it, a secret is only something to lose. Asked for again if
-    // anyone turns one back on.
-    if !is_api_on && !is_lifecycle_on && !is_sweep_pending && is_secret_saved {
-        values.insert("credentialSecret".to_string(), Value::Null);
-        values.insert("osProfilerKey".to_string(), Value::Null);
-        server.push(("isCredentialSet", ServerValue::Bool(false)));
-        server.push(("isOsProfilerKeySet", ServerValue::Bool(false)));
-        server.push(("credentialBinding", ServerValue::Null));
-        server.push(("pinnedLifecycleProjectId", ServerValue::Null));
+    // anyone turns one back on. The key is the lifecycle check's alone. Its credential serves the
+    // API checks too, and is kept for them where they cannot go on with the cloud's.
+    if !is_lifecycle_on && !is_sweep_pending {
+        let is_none_on = !is_api_on && is_secret_saved;
+        if is_none_on || was_lifecycle_on {
+            values.insert("osProfilerKey".to_string(), Value::Null);
+            server.push(("isOsProfilerKeySet", ServerValue::Bool(false)));
+        }
+        let is_replaced = secret.is_none() && connection.takes_credential_of(cloud);
+        if is_none_on || was_lifecycle_on && is_replaced {
+            values.insert("credentialSecret".to_string(), Value::Null);
+            server.push(("isCredentialSet", ServerValue::Bool(false)));
+            server.push(("credentialBinding", ServerValue::Null));
+            server.push(("pinnedLifecycleProjectId", ServerValue::Null));
+        }
     }
     server.push(("checkError", ServerValue::Null));
     decision.is_settings_changed = SETTING_COLUMNS
@@ -970,6 +983,117 @@ mod tests {
             written(json!({ "apiCheckIntervalInMinutes": 2 }), &running, &moved).err(),
             Some(refuse("Enter the credential again: a saved credential is only sent to the Keystone it was entered for."))
         );
+        Ok(())
+    }
+
+    /// The API checks go on with the cloud's credential where they can, and keep the lifecycle
+    /// check's where they have no other. Its key is for its runs alone (#18754).
+    #[test]
+    fn a_lifecycle_check_that_never_ran_leaves_only_what_the_api_checks_need() -> Result<(), DbError>
+    {
+        let on = row(json!({
+            "credentialKind": "applicationCredential",
+            "applicationCredentialId": "id",
+            "isCredentialSet": true,
+            "isOsProfilerKeySet": true,
+            "isApiCheckEnabled": true,
+            "isLifecycleCheckEnabled": true,
+            "lifecycleProjectName": "canary",
+        }));
+        let turned_off = json!({ "isLifecycleCheckEnabled": false });
+        let another = json!({
+            "isLifecycleCheckEnabled": false,
+            "applicationCredentialId": "reader",
+            "credentialSecret": "secret",
+        });
+        let agents = row(json!({ "collectionMethod": "Agent" }));
+        let mut without = collected();
+        without.insert("isCredentialSet".to_string(), json!(false));
+        let elsewhere = json!({ "authUrl": "https://outside.example.com", "probeId": "P1" });
+        let ran = json!({ "lastLifecycleCheckAt": "2026-12-01T00:00:00.000Z" });
+        for (case, written_now, more, cloud, is_key_kept, is_credential_kept) in [
+            (
+                "as the cloud",
+                &turned_off,
+                json!({}),
+                collected(),
+                false,
+                false,
+            ),
+            (
+                "the cloud's probe",
+                &turned_off,
+                json!({ "probeId": "P1" }),
+                collected(),
+                false,
+                false,
+            ),
+            (
+                "another probe",
+                &turned_off,
+                json!({ "probeId": "P2" }),
+                collected(),
+                false,
+                true,
+            ),
+            (
+                "another address",
+                &turned_off,
+                elsewhere.clone(),
+                collected(),
+                false,
+                true,
+            ),
+            (
+                "an agent's cloud",
+                &turned_off,
+                elsewhere,
+                agents,
+                false,
+                true,
+            ),
+            (
+                "a cloud without one",
+                &turned_off,
+                json!({}),
+                without,
+                false,
+                true,
+            ),
+            (
+                "with another one entered",
+                &another,
+                json!({}),
+                collected(),
+                false,
+                true,
+            ),
+            (
+                "with something left",
+                &turned_off,
+                ran,
+                collected(),
+                true,
+                true,
+            ),
+        ] {
+            let mut saved = on.clone();
+            saved.extend(row(more));
+            let binding = Connection::of(&saved, &cloud).binding();
+            saved.insert("credentialBinding".to_string(), binding);
+            let (values, decision) = written(written_now.clone(), &saved, &cloud)?;
+            let forgotten = [
+                ("osProfilerKey", "isOsProfilerKeySet", is_key_kept),
+                ("credentialSecret", "isCredentialSet", is_credential_kept),
+            ];
+            for (secret, flag, is_kept) in forgotten {
+                let is_forgotten = values.get(secret) == Some(&Value::Null);
+                assert_eq!(is_forgotten, !is_kept, "{case}: {secret}");
+                let is_unset = server_value(&decision, flag) == Some(&ServerValue::Bool(false));
+                assert_eq!(is_unset, !is_kept, "{case}: {flag}");
+            }
+            assert_eq!(values.get("isApiCheckEnabled"), None, "{case}");
+        }
         Ok(())
     }
 

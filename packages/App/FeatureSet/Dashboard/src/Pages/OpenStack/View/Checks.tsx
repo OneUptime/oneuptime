@@ -54,6 +54,7 @@ const OpenStackCloudChecks: FunctionComponent<
           select: {
             _id: true,
             authUrl: true,
+            probeId: true,
             isCredentialSet: true,
             isApiCheckEnabled: true,
             apiCheckIntervalInMinutes: true,
@@ -62,6 +63,7 @@ const OpenStackCloudChecks: FunctionComponent<
             isLifecycleCheckEnabled: true,
             lifecycleCheckIntervalInMinutes: true,
             lifecycleProjectName: true,
+            pinnedLifecycleProjectId: true,
             lifecycleRecords: true,
             isSweepPending: true,
             isOsProfilerKeySet: true,

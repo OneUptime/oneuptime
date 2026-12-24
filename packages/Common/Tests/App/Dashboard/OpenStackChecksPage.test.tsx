@@ -33,6 +33,7 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import {
+  canOpenStackApiChecksUseCloudCredential,
   getOpenStackApiServiceRows,
   getOpenStackCertificateRows,
   getOpenStackCheckDurationText,
@@ -260,6 +261,12 @@ function agentCloud(): OpenStackCloud {
     collectionMethod: OpenStackCollectionMethod.Agent,
   });
 }
+
+// Where the checks of a cloud that no probe collects connect.
+const OWN_CONNECTION: Record<string, unknown> = {
+  authUrl: "https://keystone.example:5000/v3",
+  probeId: new ObjectID("72000000-0000-4000-8000-000000000001"),
+};
 
 function checkOn(extra: Record<string, unknown>): OpenStackCloudCheck {
   const check: OpenStackCloudCheck = Object.assign(
@@ -614,6 +621,67 @@ describe("with the checks on", () => {
     ).toHaveTextContent("clearing up");
     expect(screen.getByText("Turn On the Lifecycle Check")).toBeInTheDocument();
   });
+
+  /*
+   * The API checks go on with the cloud's credential where they can. Where they have no other, they
+   * keep the lifecycle check's, and its project cannot be deleted before another one is entered
+   * (#18754).
+   */
+  test("before it is turned off, it says whether the API checks keep its credential", async () => {
+    for (const [cloud, own, said] of [
+      [probeCollectedCloud(), {}, "then its credential and OSProfiler key"],
+      [agentCloud(), OWN_CONNECTION, "enter another one for them before"],
+    ] as const) {
+      stand.cloud = cloud;
+      stand.check = checkOn(own);
+      renderPage();
+
+      const buttons: Array<HTMLElement> =
+        await screen.findAllByText("Turn Off");
+
+      // The API checks' own stands above it.
+      fireEvent.click(buttons[1]!);
+      expect(await screen.findByText(new RegExp(said))).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  test("turned off, it says so until the API checks have a credential of their own", async () => {
+    const off: Record<string, unknown> = {
+      ...OWN_CONNECTION,
+      isLifecycleCheckEnabled: false,
+    };
+
+    stand.cloud = agentCloud();
+    stand.check = checkOn({
+      ...off,
+      isSweepPending: true,
+      pinnedLifecycleProjectId: "p-1",
+    });
+    renderPage();
+    expect(
+      await screen.findByTestId("openstack-lifecycle-sweeping"),
+    ).toHaveTextContent("Once nothing is left, enter another one for them");
+    expect(
+      screen.queryByTestId("openstack-lifecycle-credential-left"),
+    ).toBeNull();
+    cleanup();
+
+    stand.check = checkOn({ ...off, pinnedLifecycleProjectId: "p-1" });
+    renderPage();
+    expect(
+      await screen.findByTestId("openstack-lifecycle-credential-left"),
+    ).toHaveTextContent("Enter another one for them");
+    cleanup();
+
+    // The server forgets which project it was verified for as another one is saved.
+    stand.check = checkOn(off);
+    renderPage();
+    await screen.findByTestId("openstack-lifecycle-statement");
+    expect(
+      screen.queryByTestId("openstack-lifecycle-credential-left"),
+    ).toBeNull();
+  });
 });
 
 /*
@@ -700,6 +768,23 @@ describe("what the page works out", () => {
 
     noSecret.isCredentialSet = false;
     expect(isOpenStackApiCheckOneClick(noSecret)).toBe(false);
+  });
+
+  test("the API checks can use the cloud's credential only where the cloud is collected from", () => {
+    for (const [cloud, own, can] of [
+      [probeCollectedCloud(), {}, true],
+      [probeCollectedCloud(), { probeId: OWN_CONNECTION["probeId"] }, true],
+      [probeCollectedCloud(), { probeId: new ObjectID(CHECK_ID) }, false],
+      [probeCollectedCloud(), { authUrl: OWN_CONNECTION["authUrl"] }, false],
+      [agentCloud(), OWN_CONNECTION, false],
+    ] as const) {
+      expect(
+        canOpenStackApiChecksUseCloudCredential({
+          cloud: cloud,
+          check: checkOn(own),
+        }),
+      ).toBe(can);
+    }
   });
 
   test("a form only insists on a connection when nothing has one", () => {
