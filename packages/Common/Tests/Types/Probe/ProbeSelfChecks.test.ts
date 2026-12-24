@@ -340,6 +340,23 @@ describe("PingFallbackUtil.read", () => {
   });
 });
 
+describe("a silent host that answered before (#17751)", () => {
+  test("is read as one only when the result says so exactly", () => {
+    const silent: JSONObject = {
+      port: 80,
+      cause: PingFallbackCause.NoIcmpOnProbe,
+      reason: "",
+    };
+
+    expect(
+      PingFallbackUtil.read({ ...silent, hasAnsweredBefore: true }),
+    ).toEqual({ ...silent, hasAnsweredBefore: true });
+    expect(
+      PingFallbackUtil.read({ ...silent, hasAnsweredBefore: "true" }),
+    ).toEqual(silent);
+  });
+});
+
 describe("PingFallbackUtil.toKept, as OneUptime keeps a result (#13049)", () => {
   const SENT: JSONObject = {
     port: 80,

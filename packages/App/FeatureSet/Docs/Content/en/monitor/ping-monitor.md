@@ -26,7 +26,7 @@ flowchart TB
 When a check fails, the probe also traces the route to the host and looks up its name, and attaches what it found to the result as **Network Path at Time of Failure**, so you can see where the route broke.
 
 > [!NOTE]
-> Some hosting providers block ICMP on the machines a probe runs on. A probe that cannot send pings at all checks TCP port `80` on the host instead, so the monitor still says whether the host is reachable. Packet loss and jitter are not measured then.
+> Some hosting providers block ICMP on the machines a probe runs on. A probe that cannot send pings at all connects to TCP port `80` on the host instead. A host that accepts or refuses the connection is online, and one that stops answering there is offline. Packet loss and jitter are not measured then.
 
 A probe that has lost its own network connection reports no result, so it cannot mark your host offline.
 
@@ -140,7 +140,11 @@ To alert only when latency stays high, turn on **Evaluate this criteria over a p
 :::details The host is up, but the monitor says offline
 The host, or a firewall in front of it, does not answer ICMP echo requests from the probe. Many servers and cloud networks drop ping by default. Allow ICMP echo requests from the probes, or watch a service on the host with a [Port monitor](/docs/monitor/port-monitor) instead. **Network Path at Time of Failure**, on the failed check, shows how far the route got.
 
-If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
+If the check's result shows **Checked With**, the probe could not send pings and connected to TCP port `80` instead. A host that answered there before and is silent now reads offline. Run the monitor on a probe that can send pings.
+:::
+
+:::details No probe can check this monitor
+None of its probes can send pings, and the host does not answer on TCP port `80` either, so nothing says whether it is up. The monitor's status stays the last one recorded, and after 15 minutes its owners are told. The probe's page says under **Self-Checks** why it cannot ping. Run the monitor on a probe that can, or give this one its pings back: see [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details The check fails with "This probe could not resolve" the host

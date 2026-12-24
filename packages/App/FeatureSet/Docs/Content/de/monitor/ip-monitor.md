@@ -33,7 +33,7 @@ Welchen Sie verwenden:
 | [Ping](/docs/monitor/ping-monitor) | Einen Hostnamen oder eine IP-Adresse | Sie kennen den Host beim Namen; der Name wird bei jeder Prüfung aufgelöst, sodass der Monitor DNS-Änderungen folgt. |
 
 > [!NOTE]
-> Manche Hosting-Anbieter blockieren ICMP auf den Maschinen, auf denen eine Sonde läuft. Eine Sonde, die überhaupt keine Pings senden kann, prüft stattdessen den TCP-Port `80` der Adresse, sodass der Monitor trotzdem sagt, ob sie erreichbar ist. Paketverlust und Jitter werden dann nicht gemessen.
+> Manche Hosting-Anbieter blockieren ICMP auf den Maschinen, auf denen eine Sonde läuft. Eine Sonde, die überhaupt keine Pings senden kann, verbindet sich stattdessen mit dem TCP-Port `80` der Adresse. Eine Adresse, die die Verbindung annimmt oder ablehnt, ist online, und eine, die dort nicht mehr antwortet, ist offline. Paketverlust und Jitter werden dann nicht gemessen.
 
 Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebnis und kann Ihre Adresse daher nicht als offline markieren.
 
@@ -142,6 +142,10 @@ Wählen Sie das Fenster länger als das Überwachungsintervall, damit es mehrere
 
 :::details Die Adresse ist erreichbar, aber der Monitor meldet offline
 Die Adresse oder eine Firewall davor beantwortet keine ICMP-Echo-Anfragen der Sonde. Lassen Sie ICMP-Echo-Anfragen von den Sonden zu, oder beobachten Sie stattdessen einen Dienst an dieser Adresse mit einem [Port-Monitor](/docs/monitor/port-monitor). **Netzwerkpfad zum Zeitpunkt des Fehlers** zeigt bei der fehlgeschlagenen Prüfung, wie weit die Route gekommen ist.
+:::
+
+:::details Keine Sonde kann diesen Monitor prüfen
+Keine seiner Sonden kann Pings senden, und die Adresse antwortet auch auf TCP-Port `80` nicht, daher sagt nichts, ob sie erreichbar ist. Der Status des Monitors bleibt der zuletzt aufgezeichnete, und nach 15 Minuten werden seine Eigentümer benachrichtigt. Die Seite der Sonde sagt unter **Selbstprüfungen**, warum sie nicht pingen kann. Führen Sie den Monitor auf einer Sonde aus, die es kann, oder geben Sie dieser ihre Pings zurück: siehe [was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details Eine IPv6-Adresse schlägt immer fehl

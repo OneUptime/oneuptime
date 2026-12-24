@@ -26,7 +26,7 @@ flowchart TB
 Cuando una comprobación falla, la sonda también traza la ruta hasta el host y busca su nombre, y adjunta lo que encontró al resultado como **Ruta de red en el momento del fallo**, para que vea dónde se cortó la ruta.
 
 > [!NOTE]
-> Algunos proveedores de hosting bloquean ICMP en las máquinas donde se ejecuta una sonda. Una sonda que no puede enviar pings en absoluto comprueba en su lugar el puerto TCP `80` del host, para que el monitor siga diciendo si el host es accesible. La pérdida de paquetes y el jitter no se miden entonces.
+> Algunos proveedores de hosting bloquean ICMP en las máquinas donde se ejecuta una sonda. Una sonda que no puede enviar pings en absoluto se conecta en su lugar al puerto TCP `80` del host. Un host que acepta o rechaza la conexión está en línea, y uno que deja de responder ahí está sin conexión. La pérdida de paquetes y el jitter no se miden entonces.
 
 Una sonda que ha perdido su propia conexión de red no informa de ningún resultado, así que no puede marcar su host como sin conexión.
 
@@ -140,7 +140,11 @@ Para alertar solo cuando la latencia se mantiene alta, active **Evaluar estos cr
 :::details El host funciona, pero el monitor dice que está sin conexión
 El host, o un cortafuegos delante de él, no responde a las solicitudes de eco ICMP de la sonda. Muchos servidores y redes en la nube descartan el ping de forma predeterminada. Permita las solicitudes de eco ICMP desde las sondas, o vigile en su lugar un servicio del host con un [monitor de puerto](/docs/monitor/port-monitor). **Ruta de red en el momento del fallo**, en la comprobación fallida, muestra hasta dónde llegó la ruta.
 
-Si el resultado de la comprobación muestra **Comprobado con**, la sonda no pudo enviar pings y comprobó en su lugar el puerto TCP `80`, así que un host que responde a los pings pero no tiene nada en el puerto `80`, como un router, aparece como sin conexión. Ejecute el monitor en una sonda que pueda enviar pings.
+Si el resultado de la comprobación muestra **Comprobado con**, la sonda no pudo enviar pings y se conectó en su lugar al puerto TCP `80`. Un host que antes respondía ahí y ahora calla aparece como sin conexión. Ejecute el monitor en una sonda que pueda enviar pings.
+:::
+
+:::details Ninguna sonda puede comprobar este monitor
+Ninguna de sus sondas puede enviar pings, y el host tampoco responde en el puerto TCP `80`, así que nada dice si está en línea. El estado del monitor sigue siendo el último registrado, y a los 15 minutos se avisa a sus propietarios. La página de la sonda dice, en **Autocomprobaciones**, por qué no puede enviar pings. Ejecute el monitor en una sonda que pueda, o devuélvale a esta sus pings: vea [qué necesita una sonda para enviar pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details La comprobación falla con «This probe could not resolve» para el host
