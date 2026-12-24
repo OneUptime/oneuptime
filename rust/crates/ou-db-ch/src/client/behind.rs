@@ -18,13 +18,16 @@ use super::{ClickHouseClient, ClickHouseError};
 use crate::insert_refusals;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify};
 
 /// How often the server's log says that rows are left out.
 const LEFT_OUT_SAID_EVERY: Duration = Duration::from_secs(60);
+
+/// Rows that came within this time of each other count as received together.
+const TOGETHER: Duration = Duration::from_secs(1);
 
 /// How long ClickHouse has to answer that it is there.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
@@ -90,12 +93,55 @@ pub(super) struct RowsBehind {
     stopping: watch::Sender<Stopping>,
 }
 
+/// The rows of a table that wait.
+#[derive(Debug, Default)]
+struct Waiting {
+    rows: Vec<u8>,
+    /// When they came: where in `rows` those begin that came at a time.
+    came: VecDeque<(usize, Instant)>,
+}
+
+impl Waiting {
+    fn add(&mut self, rows: &[u8], now: Instant) {
+        let last = self.came.back();
+        if last.is_none_or(|(_, came)| now.duration_since(*came) >= TOGETHER) {
+            self.came.push_back((self.rows.len(), now));
+        }
+        self.rows.extend_from_slice(rows);
+    }
+
+    fn since(&self) -> Option<Instant> {
+        self.came.front().map(|(_, came)| *came)
+    }
+
+    /// Takes the first `length` bytes.
+    fn take(&mut self, length: usize) -> Vec<u8> {
+        let later = self.rows.split_off(length);
+        while self.came.get(1).is_some_and(|(begin, _)| *begin <= length) {
+            self.came.pop_front();
+        }
+        for (begin, _) in &mut self.came {
+            *begin = begin.saturating_sub(length);
+        }
+        if later.is_empty() {
+            self.came.clear();
+        }
+        std::mem::replace(&mut self.rows, later)
+    }
+}
+
+/// The rows of an insert that is on its way.
+struct OnItsWay {
+    rows: Bytes,
+    since: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Kept {
     /// The rows that wait, by table. A table is here while a task writes its rows.
-    tables: HashMap<String, Vec<u8>>,
+    tables: HashMap<String, Waiting>,
     /// The rows of the insert that is on its way, by table.
-    on_their_way: HashMap<String, Bytes>,
+    on_their_way: HashMap<String, OnItsWay>,
     /// The bytes of all rows kept, those that are being written among them.
     bytes: usize,
     /// The rows left out since the log last said so.
@@ -148,12 +194,13 @@ impl RowsBehind {
             return false;
         }
         kept.bytes = bytes;
-        let Some(waiting) = kept.tables.get_mut(table) else {
-            kept.tables.insert(table.to_string(), rows);
+        let is_new = !kept.tables.contains_key(table);
+        let waiting = kept.tables.entry(table.to_string()).or_default();
+        waiting.add(&rows, Instant::now());
+        if is_new {
             return true;
-        };
-        waiting.extend_from_slice(&rows);
-        let is_full = waiting.len() >= self.limits.one_insert;
+        }
+        let is_full = waiting.rows.len() >= self.limits.one_insert;
         drop(kept);
         if is_full {
             self.full.notify_waiters();
@@ -184,21 +231,34 @@ impl RowsBehind {
         let kept = self.kept.lock();
         kept.tables
             .get(table)
-            .is_some_and(|waiting| waiting.len() >= self.limits.one_insert)
+            .is_some_and(|waiting| waiting.rows.len() >= self.limits.one_insert)
     }
 
     /// The next rows of `table` to write. `None` when none wait: its task is then over.
     fn next(&self, table: &str) -> Option<Bytes> {
         let mut kept = self.kept.lock();
         let waiting = kept.tables.get_mut(table)?;
-        if waiting.is_empty() {
+        if waiting.rows.is_empty() {
             kept.tables.remove(table);
             return None;
         }
-        let later = waiting.split_off(end_of_insert(waiting, self.limits.one_insert));
-        let rows = Bytes::from(std::mem::replace(waiting, later));
-        kept.on_their_way.insert(table.to_string(), rows.clone());
+        let since = waiting.since();
+        let end = end_of_insert(&waiting.rows, self.limits.one_insert);
+        let rows = Bytes::from(waiting.take(end));
+        let on_its_way = OnItsWay {
+            rows: rows.clone(),
+            since,
+        };
+        kept.on_their_way.insert(table.to_string(), on_its_way);
         Some(rows)
+    }
+
+    /// Since when the oldest row of `table` waits.
+    fn since(&self, table: &str) -> Option<Instant> {
+        let kept = self.kept.lock();
+        let on_its_way = kept.on_their_way.get(table).and_then(|rows| rows.since);
+        let waiting = kept.tables.get(table).and_then(Waiting::since);
+        on_its_way.into_iter().chain(waiting).min()
     }
 
     /// Takes all rows kept. Those of an insert on its way are among them, as ClickHouse has not
@@ -213,10 +273,10 @@ impl RowsBehind {
         };
         let mut left: Vec<RowsLeft> = on_their_way
             .into_iter()
-            .map(|(table, rows)| RowsLeft { table, rows })
+            .map(|(table, OnItsWay { rows, .. })| RowsLeft { table, rows })
             .collect();
-        for (table, rows) in waiting {
-            let mut rows = Bytes::from(rows);
+        for (table, waiting) in waiting {
+            let mut rows = Bytes::from(waiting.rows);
             while !rows.is_empty() {
                 let one_insert = rows.split_to(end_of_insert(&rows, self.limits.one_insert));
                 left.push(RowsLeft {
@@ -272,7 +332,9 @@ impl RowsBehind {
             );
             {
                 let mut kept = self.kept.lock();
-                kept.on_their_way.insert(table.to_string(), left.clone());
+                if let Some(on_its_way) = kept.on_their_way.get_mut(table) {
+                    on_its_way.rows = left.clone();
+                }
             }
             rows = left;
             loop {
@@ -390,6 +452,13 @@ impl ClickHouseClient {
         self.behind
             .as_ref()
             .map_or(0, |behind| behind.kept.lock().bytes)
+    }
+
+    /// How long the oldest of the rows of `table` waits that [`Self::insert_behind`] took and
+    /// ClickHouse has not.
+    pub fn oldest_behind(&self, table: &str) -> Option<Duration> {
+        let since = self.behind.as_ref()?.since(table)?;
+        Some(since.elapsed())
     }
 
     /// Whether ClickHouse answers, and its tables can be written to.
@@ -554,6 +623,29 @@ mod tests {
 
     async fn finished(client: &ClickHouseClient) -> TestResult {
         Ok(tokio::time::timeout(Duration::from_secs(20), client.finish_behind()).await?)
+    }
+
+    /// #18654: the rows that wait are as old as the oldest of them, also once others were taken.
+    #[test]
+    fn rows_that_wait_say_since_when() {
+        let begun = Instant::now();
+        let at = |millis| begun + Duration::from_millis(millis);
+        let mut waiting = Waiting::default();
+        assert_eq!(waiting.since(), None);
+        waiting.add(b"1234\n", at(0));
+        waiting.add(b"5678\n", at(900));
+        waiting.add(b"9012\n", at(30_000));
+        waiting.add(b"3456\n", at(60_000));
+        assert_eq!(waiting.since(), Some(at(0)));
+        assert_eq!(waiting.take(5), b"1234\n");
+        // The second came with the first.
+        assert_eq!(waiting.since(), Some(at(0)));
+        assert_eq!(waiting.take(5), b"5678\n");
+        assert_eq!(waiting.since(), Some(at(30_000)));
+        assert_eq!(waiting.take(10), b"9012\n3456\n");
+        assert_eq!(waiting.since(), None);
+        waiting.add(b"7\n", at(90_000));
+        assert_eq!(waiting.since(), Some(at(90_000)));
     }
 
     /// #17211: a check's log row made the check wait for as long as ClickHouse hung.
@@ -792,9 +884,16 @@ mod tests {
         let finished = client.finish_behind();
         let finished = tokio::time::timeout(Duration::from_millis(100), finished).await;
         assert!(finished.is_err());
+        let waited = Duration::from_millis(100);
+        for table in ["MonitorLogV4", "MetricItemV2"] {
+            let oldest = client.oldest_behind(table);
+            assert!(oldest.is_some_and(|oldest| oldest >= waited), "{oldest:?}");
+        }
+        assert_eq!(client.oldest_behind("LogItemV3"), None);
 
         let left = client.take_behind();
         assert_eq!(client.bytes_behind(), 0);
+        assert_eq!(client.oldest_behind("MonitorLogV4"), None);
         let mut rows: Vec<_> = left
             .iter()
             .map(|left| (left.table.as_str(), &left.rows[..]))
