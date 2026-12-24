@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ou_telemetry::correlation::{
-    canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
-    key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
+    canonicalize_entity_value, entity_key, escape_identity_token, key_for_database_endpoint,
+    key_for_message_queue, key_for_openstack_resource, DatabaseCallEntityKeys, EntityType,
+    MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 use ou_telemetry::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_telemetry::resource_entities::extract_resource_entity_keys;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -158,7 +159,7 @@ fn canonical_entity_key_escaping_sorting_and_hash_length() {
 
 #[test]
 fn extract_resource_entity_keys_populates_all_six_scalar_columns() {
-    let res = attrs(&[
+    let in_a_pod = [
         ("service.name", "orders-api"),
         ("host.name", "node-01"),
         ("k8s.cluster.name", "prod-us-east"),
@@ -166,15 +167,19 @@ fn extract_resource_entity_keys_populates_all_six_scalar_columns() {
         ("k8s.pod.name", "orders-7d8f"),
         ("k8s.node.name", "ip-10-0-1-9"),
         ("container.id", "deadbeef1234"),
-    ]);
-    let (keys, scalars) = extract_resource_entity_keys("proj-1", &res);
-    assert_eq!(keys.len(), 7);
+    ];
+    let (keys, scalars) = extract_resource_entity_keys("proj-1", &attrs(&in_a_pod));
+    // The host's name is the pod's: it is no host (#17981).
+    assert_eq!(keys.len(), 6);
+    assert_eq!(scalars.host_entity_key, "");
     assert_eq!(scalars.service_entity_key.len(), 16);
-    assert_eq!(scalars.host_entity_key.len(), 16);
     assert_eq!(scalars.k8s_pod_entity_key.len(), 16);
     assert_eq!(scalars.k8s_node_entity_key.len(), 16);
     assert_eq!(scalars.k8s_cluster_entity_key.len(), 16);
     assert_eq!(scalars.container_entity_key.len(), 16);
+    let (keys, scalars) = extract_resource_entity_keys("proj-1", &attrs(&in_a_pod[..2]));
+    assert_eq!(keys.len(), 2);
+    assert_eq!(scalars.host_entity_key.len(), 16);
 
     // OpenStack cloud key extracted from resource attributes
     let res2 = attrs(&[("openstack.cloud.name", "dc-west")]);
@@ -807,14 +812,19 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
             ("proxmox.node.name", "pve-node-1")
         ])
     )));
+    // A guest is the same one on whichever node it runs (#17981).
     assert!(pve_keys.contains(&entity_key(
         "proj-1",
         EntityType::ProxmoxGuest,
-        &proxmox_attrs
+        &attrs(&[
+            ("proxmox.cluster.name", "pve-prod"),
+            ("proxmox.guest.vmid", "105")
+        ])
     )));
 
     let vmware_attrs = attrs(&[
         ("vmware.vcenter.name", "vc-1"),
+        ("vcenter.datacenter.name", "dc-1"),
         ("vcenter.cluster.name", "cl-1"),
         ("vcenter.host.name", "esx-1"),
         ("vcenter.vm.id", "vm-42"),
@@ -832,14 +842,32 @@ fn extract_resource_entity_keys_handles_ceph_proxmox_vmware_swarm_storage_xcpng_
         EntityType::VMwareVirtualMachine,
         &attrs(&[("vmware.vcenter.name", "vc-1"), ("vcenter.vm.id", "vm-42")])
     )));
+    // vCenter keeps two clusters of one name apart by their datacenters (#17981).
+    assert!(vm_keys.contains(&entity_key(
+        "proj-1",
+        EntityType::VMwareCluster,
+        &attrs(&[
+            ("vmware.vcenter.name", "vc-1"),
+            ("vcenter.datacenter.name", "dc-1"),
+            ("vcenter.cluster.name", "cl-1")
+        ])
+    )));
 
     let swarm_attrs = attrs(&[
         ("docker.swarm.cluster.name", "sw-1"),
         ("docker.swarm.node.id", "node-9"),
         ("docker.swarm.service.id", "svc-7"),
     ]);
+    // The nodes and services of a Swarm are items of its inventory, not of telemetry (#17981).
     let (swarm_keys, _) = extract_resource_entity_keys("proj-1", &swarm_attrs);
-    assert_eq!(swarm_keys.len(), 3);
+    assert_eq!(
+        swarm_keys,
+        vec![entity_key(
+            "proj-1",
+            EntityType::DockerSwarmCluster,
+            &attrs(&[("docker.swarm.cluster.name", "sw-1")])
+        )]
+    );
 
     let extra_attrs = attrs(&[
         ("storage.array.name", "netapp-01"),
