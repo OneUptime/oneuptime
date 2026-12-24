@@ -3,8 +3,8 @@ use super::{
     describe_subscriber_limit, enforce_subscriber_rate_limit, get_subscription,
     get_unsubscribe_link_details, holds_its_contact, is_valid_email, is_valid_phone,
     is_valid_slack_webhook, is_valid_teams_webhook, language_to_store, manage_subscription,
-    normalize_subscriber_language, notice_channel_name, page_template_email,
-    post_subscriber_webhook, read_resource_ids, reader_language_of, resolve_status_page_base_url,
+    normalize_subscriber_language, notice_channel_name, page_template_email, post_webhook,
+    read_resource_ids, reader_language_of, resolve_status_page_base_url,
     resolve_status_page_logo_url, status_page_language, subscribe, subscriber_chat_message,
     subscriber_language, subscriber_list_tab, subscriber_list_url, subscriber_sms_text,
     subscriber_webhook_payload, team_unsubscribe_notice_email, unsubscribe_with_link,
@@ -1118,20 +1118,18 @@ async fn live_subscriber_webhook_and_chat_delivery_cover_http_and_error_paths(
     });
     let hook_url = format!("http://{addr}/hook");
 
-    // Direct post_subscriber_webhook: error cases + loopback allowlisted success
+    // Direct post_webhook: error cases + loopback allowlisted success
     let default_policy = SsrfPolicy::default();
+    assert!(post_webhook(&default_policy, "not a url", &json!({}))
+        .await
+        .is_err());
     assert!(
-        post_subscriber_webhook(&default_policy, "not a url", &json!({}))
+        post_webhook(&default_policy, "ftp://example.com/x", &json!({}))
             .await
             .is_err()
     );
     assert!(
-        post_subscriber_webhook(&default_policy, "ftp://example.com/x", &json!({}))
-            .await
-            .is_err()
-    );
-    assert!(
-        post_subscriber_webhook(&default_policy, &hook_url, &json!({"ok": true}))
+        post_webhook(&default_policy, &hook_url, &json!({"ok": true}))
             .await
             .is_err()
     );
@@ -1141,7 +1139,7 @@ async fn live_subscriber_webhook_and_chat_delivery_cover_http_and_error_paths(
         allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".into())],
         ..SsrfPolicy::default()
     };
-    post_subscriber_webhook(&local_policy, &hook_url, &json!({"event": "subscribed"})).await?;
+    post_webhook(&local_policy, &hook_url, &json!({"event": "subscribed"})).await?;
     assert_eq!(hits.lock().len(), 1);
 
     // send_webhook_message across slack, microsoft-teams, and webhook (error & team-added paths)
@@ -2214,12 +2212,12 @@ async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubs
     }
 
     assert!(
-        post_subscriber_webhook(&SsrfPolicy::default(), "ftp://example.com", &json!({}))
+        post_webhook(&SsrfPolicy::default(), "ftp://example.com", &json!({}))
             .await
             .is_err()
     );
     assert!(
-        post_subscriber_webhook(&SsrfPolicy::default(), "http://127.0.0.1/x", &json!({}))
+        post_webhook(&SsrfPolicy::default(), "http://127.0.0.1/x", &json!({}))
             .await
             .is_err()
     );
@@ -2647,23 +2645,19 @@ async fn subscriber_mod_and_notifier_cover_helper_webhook_and_mail_failure_branc
         assert!(subscriber_chat_message(&msg).is_some());
     }
 
-    // post_subscriber_webhook error paths.
+    // post_webhook error paths.
     let strict = SsrfPolicy::default();
-    assert!(post_subscriber_webhook(&strict, "not a url", &json!({}))
+    assert!(post_webhook(&strict, "not a url", &json!({}))
+        .await
+        .is_err());
+    assert!(post_webhook(&strict, "ftp://example.com/hook", &json!({}))
+        .await
+        .is_err());
+    assert!(post_webhook(&strict, "http://127.0.0.1/hook", &json!({}))
         .await
         .is_err());
     assert!(
-        post_subscriber_webhook(&strict, "ftp://example.com/hook", &json!({}))
-            .await
-            .is_err()
-    );
-    assert!(
-        post_subscriber_webhook(&strict, "http://127.0.0.1/hook", &json!({}))
-            .await
-            .is_err()
-    );
-    assert!(
-        post_subscriber_webhook(&strict, "https://no-such-r2-t3.invalid/hook", &json!({}))
+        post_webhook(&strict, "https://no-such-r2-t3.invalid/hook", &json!({}))
             .await
             .is_err()
     );

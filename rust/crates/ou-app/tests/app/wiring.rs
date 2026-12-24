@@ -276,13 +276,15 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             "{part}"
         );
     }
-    // The connect flows keep their states where every replica reads them, and a
-    // subscriber's writes are told to the audit log, the workflows and open pages.
+    // The connect flows keep their states where every replica reads them, a
+    // subscriber's writes are told to the audit log, the workflows and open pages,
+    // and a form that is submitted starts its workflow.
     for part in [
         "oauth_states_in_valkey",
         "has_audit_emitter",
         "has_workflow_emitter",
         "has_realtime_emitter",
+        "starts_form_workflows",
     ] {
         assert_eq!(
             has("ou_domain_platform::build_api_router", part),

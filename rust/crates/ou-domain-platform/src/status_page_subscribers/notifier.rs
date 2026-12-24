@@ -371,7 +371,7 @@ impl LiveSubscriberNotifier {
                 } else {
                     SsrfPolicy::default()
                 };
-                post_subscriber_webhook(&policy, url, &payload).await
+                post_webhook(&policy, url, &payload).await
             }
         };
         if let Err(err) = outcome {
@@ -385,10 +385,9 @@ impl LiveSubscriberNotifier {
     }
 }
 
-/// Posts `payload` to a subscriber's webhook at `raw_url`, checked against `policy` before it
-/// is sent and sent to the addresses that check approved, following no redirect
-/// (`SafeWebhookRequest`).
-pub(super) async fn post_subscriber_webhook(
+/// Posts `payload` to a webhook at `raw_url`, checked against `policy` before it is sent and
+/// sent to the addresses that check approved, following no redirect (`SafeWebhookRequest`).
+pub(crate) async fn post_webhook(
     policy: &SsrfPolicy,
     raw_url: &str,
     payload: &Value,

@@ -639,6 +639,8 @@ pub struct PlatformDomainState {
     /// OneUptime AI's conversion of an imported dashboard's query; `None` on
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
+    /// What a form does by itself once somebody submitted it: its webhook and its workflow.
+    pub form_automations: crate::status_pages_forms::FormAutomations,
     /// The project's OneUptime AI, for the routes that ask it as the person waits (a check from
     /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
     /// where they refuse as not served.
@@ -788,6 +790,7 @@ impl PlatformDomainState {
             workspace_messaging: None,
             receiving_coverage,
             import_query_converter: None,
+            form_automations: Default::default(),
             project_llm: None,
             code_tasks: None,
             workspace_user_groups: None,
@@ -931,6 +934,10 @@ impl PlatformDomainState {
             ),
             ("has_audit_emitter", self.audit_emitter.is_some()),
             ("has_workflow_emitter", self.workflow_emitter.is_some()),
+            (
+                "starts_form_workflows",
+                self.form_automations.workflow_runs.is_some(),
+            ),
             ("has_realtime_emitter", self.realtime_emitter.is_some()),
         ]
     }
@@ -1120,6 +1127,12 @@ impl PlatformDomainState {
     /// Attaches OneUptime AI's conversion of an imported dashboard's query.
     pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
         self.import_query_converter = Some(converter);
+        self
+    }
+
+    /// Starts the workflow a form names on its On Submit page through `runs`.
+    pub fn with_form_workflow_runs(mut self, runs: Arc<ou_workflow::PgRunQueue>) -> Self {
+        self.form_automations.workflow_runs = Some(runs);
         self
     }
 
