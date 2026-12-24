@@ -2,6 +2,7 @@
 //! it did not.
 
 use super::changes::RecordChange;
+use super::created_handled::tell_that_no_one_was_paged;
 use super::quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
 use super::{
     schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
@@ -54,8 +55,9 @@ impl FollowUpPaging {
         }
     }
 
-    /// Tells the feed of a record of the runs it has now. An error when there is a policy without
-    /// one: the job runs again then, and starts those that are left.
+    /// Tells the feed of a record of the runs it has now, or that nobody is paged about one that
+    /// was created already handled. An error when that could not be written, or when there is a
+    /// policy without a run: the job runs again then, and does what is left.
     async fn tell_started(
         &self,
         kind: TriggeredRecordKind,
@@ -64,6 +66,9 @@ impl FollowUpPaging {
     ) -> Result<(), String> {
         let did = &scheduled.rules_did;
         tell_on_call_rules(&self.pool, &self.service, kind, record, did).await;
+        tell_that_no_one_was_paged(&self.pool, &self.service, kind, record, &scheduled)
+            .await
+            .map_err(|err| err.to_string())?;
         for run_id in scheduled.execution_log_ids {
             self.run_feed
                 .tell_run(run_id, OnCallRunFeedNews::Created)
