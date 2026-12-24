@@ -14,9 +14,9 @@ use ou_ai::investigation_recording::{
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
-    execute_queued_ai_run, AIAgentRunLimits, AIRunTimeLimitSource, LLMToolCall,
-    PgAiRunLimitsReader, QueuedRunServices, StopReason, AI_CONFIDENCE_CLASSIFICATION_FEATURE,
-    AI_INVESTIGATION_TLDR_FEATURE,
+    execute_queued_ai_run, AIAgentRunLimits, AIRunTimeLimitSource, ClickHouseQueryClient,
+    LLMToolCall, PgAiRunLimitsReader, QueuedRunServices, StopReason,
+    AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE,
 };
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
@@ -346,6 +346,71 @@ async fn pg_save_and_get_for_run_supports_brotli_nul_sanitization_legacy_jsonb_a
         .execute(&pool)
         .await?;
     assert_eq!(recording_count(&pool, run).await?, 0);
+    Ok(())
+}
+
+/// Telemetry that holds one line of a log.
+#[derive(Debug)]
+struct OneLogLine(&'static str);
+
+#[async_trait]
+impl ClickHouseQueryClient for OneLogLine {
+    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        if sql.contains("LogItemV3") {
+            return Ok(vec![
+                json!({ "severityText": "Information", "body": self.0 }),
+            ]);
+        }
+        Ok(Vec::new())
+    }
+}
+
+/// `#17237`: anybody can send the web request that leaves this line in an access log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_investigation_that_reads_two_files_back_to_back_comes_to_its_end() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let (incident, run) = seed_incident_run(&pool, project).await?;
+    let line = "GET /?q=data:a/b;base64,AAAAdata:a/b;base64,BBBB HTTP/1.1";
+    sqlx::query(r#"UPDATE "Incident" SET description = $2 WHERE "_id" = $1"#)
+        .bind(incident)
+        .bind(format!("Someone sends {line}"))
+        .execute(&pool)
+        .await?;
+    let services = QueuedRunServices {
+        pool: pool.clone(),
+        clickhouse: Some(Arc::new(OneLogLine(line))),
+        project_llm: ScriptedLlm::new(
+            &pool,
+            vec![
+                ScriptedStep::Tool("search_logs", json!({})),
+                ScriptedStep::Report,
+            ],
+        ),
+        run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
+        external_mcp: None,
+        model_service: None,
+        remediation: None,
+        recording_sample_percent: 100,
+    };
+    execute_queued_ai_run(&services, Some(run), None, Some(project)).await?;
+
+    let status: String = sqlx::query_scalar(r#"SELECT status FROM "AIRun" WHERE "_id" = $1"#)
+        .bind(run)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(status, "Completed");
+    let recording = get_for_run(&pool, project, run)
+        .await?
+        .ok_or("expected a recording")?;
+    let read = "GET /?q=[file omitted: a/b, 6 bytes][file omitted: a/b, 3 bytes] HTTP/1.1";
+    let context = &recording.inputs.context_text;
+    assert!(context.contains(read), "{context}");
+    let logs = recording.tool_calls.first().ok_or("expected the search")?;
+    assert!(
+        logs.text.as_deref().is_some_and(|text| text.contains(read)),
+        "{logs:?}"
+    );
     Ok(())
 }
 
