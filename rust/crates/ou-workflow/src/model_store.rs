@@ -16,13 +16,16 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_db_pg::{find_table, CreateBy, DeleteBy, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_db_pg::{
+    find_column, find_table, CreateBy, DatabaseRequestType, DbError, DeleteBy, InteractionProps,
+    PgRow, PgService, UpdateBy,
+};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::components::{BaseModelStore, CustomFieldMergeUpdate, StoredWorkflowFile};
+use crate::components::{BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate, StoredWorkflowFile};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::types::{IncidentSeveritySummary, WorkflowError};
@@ -169,6 +172,57 @@ impl PgBaseModelStore {
         }
         kept.truncate(limit);
         Ok(kept)
+    }
+
+    /// The ids of the rows of `table` in the run's project that `called` names and that are not
+    /// archived, whoever may read them: compared in the database, so that how many rows the
+    /// project has does not matter (`findWithSameTextAnyOf`, `listsAnyOf`).
+    async fn ids_called(
+        &self,
+        table: &PgTableDescriptor,
+        principal: &RunPrincipal,
+        called: &CalledAnyOf<'_>,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        let project = Uuid::parse_str(principal.project_id.trim()).map_err(stored)?;
+        let ids: Vec<Uuid> = called
+            .ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        // Every name here is the schema's own, never the caller's.
+        let columns = |names: &[&str]| -> Vec<&'static str> {
+            let columns = names.iter().filter_map(|name| find_column(table, name));
+            columns.map(|column| column.name).collect()
+        };
+        let texts = columns(called.texts)
+            .into_iter()
+            .map(|column| format!("LOWER(\"{column}\") = ANY($3::text[])"));
+        let lists = columns(called.lists).into_iter().map(|column| {
+            format!("regexp_split_to_array(LOWER(BTRIM(\"{column}\")), '\\s*,\\s*') && $3::text[]")
+        });
+        let is_called: Vec<String> = ["\"_id\" = ANY($2)".to_string()]
+            .into_iter()
+            .chain(texts)
+            .chain(lists)
+            .collect();
+        let is_live = match find_column(table, "isArchived") {
+            Some(_) => " AND \"isArchived\" = false",
+            None => "",
+        };
+        let sql = format!(
+            "SELECT \"_id\"::text FROM \"{table}\" WHERE \"projectId\" = $1 \
+             AND \"deletedAt\" IS NULL{is_live} AND ({is_called}) ORDER BY \"_id\" LIMIT {PAGE_MAX}",
+            table = table.table_name,
+            is_called = is_called.join(" OR "),
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(project)
+            .bind(ids)
+            .bind(called.names)
+            .fetch_all(&self.pool)
+            .await
+            .map(|ids: Vec<String>| ids.into_iter().map(Value::String).collect())
+            .map_err(stored)
     }
 
     /// The ids of up to `limit` rows a write matching `query` would change.
@@ -550,6 +604,48 @@ impl BaseModelStore for PgBaseModelStore {
         };
         let rows = self
             .reachable_rows(table, &props, query, &effective_select, limit)
+            .await?;
+        Ok(rows.into_iter().map(Value::Object).collect())
+    }
+
+    async fn find_called(
+        &self,
+        table_name: &str,
+        principal: &RunPrincipal,
+        called: &CalledAnyOf<'_>,
+    ) -> Result<Vec<Value>, WorkflowError> {
+        let table = table_of(table_name)?;
+        let (_, props) = Self::caller(principal)?;
+        let columns = called.texts.iter().chain(called.lists).copied();
+        let select: Map<String, Value> = ["_id"]
+            .into_iter()
+            .chain(columns)
+            .map(|column| (column.to_string(), Value::Bool(true)))
+            .collect();
+        // Asked before anything is looked for, so that a caller who may not read the table is
+        // told so whether or not something of it is called so.
+        let may_read = self.service.rbac().check_query_permissions(
+            table,
+            &Map::new(),
+            Some(&select),
+            None,
+            &props,
+            DatabaseRequestType::Read,
+            None,
+        );
+        match may_read {
+            Ok(_) => {}
+            Err(DbError::PaymentRequired(refusal)) => {
+                return Err(WorkflowError::NotAuthorized(refusal))
+            }
+            Err(error) => return Err(stored_db(error)),
+        }
+        let ids = self.ids_called(table, principal, called).await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = self
+            .reachable_rows(table, &props, &by_ids(ids), &select, PAGE_MAX)
             .await?;
         Ok(rows.into_iter().map(Value::Object).collect())
     }

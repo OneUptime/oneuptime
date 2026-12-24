@@ -37,6 +37,7 @@
 //! (`LogRowsKeptByDelete.ts`). Text that cannot be read as JSON fails with
 //! `serde_json`'s message.
 
+mod affected_resources;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -59,7 +60,7 @@ use crate::json_tolerant::parse_tolerant_json;
 use crate::principal::RunPrincipal;
 use crate::types::WorkflowError;
 
-pub(crate) use records::link_affected_resources_setting;
+pub(crate) use affected_resources::link_affected_resources_setting;
 use records::{create_many, create_one, delete, find, update};
 
 /// The most records a step reads or writes (`LIMIT_PER_PROJECT`).
