@@ -3213,7 +3213,7 @@ async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
                 project_id: PROJECT.to_string(),
                 action: "PacketCapture.Download".to_string(),
                 item_id: CAPTURE.to_string(),
-                actor_type: "APIKey".to_string(),
+                actor_type: "ApiKey".to_string(),
                 actor_id: Some("0a000000-0000-4000-8000-0000000000a2".to_string()),
                 recorded_at_ms: fx.now_ms(),
             },

@@ -481,6 +481,8 @@ fn is_initialize_body(body: &Value) -> bool {
 pub struct ApiKeyIdentity {
     /// Project UUID (`None` for Master API key).
     pub project_id: Option<String>,
+    /// The key's UUID (`None` for the Master API key): what a record it makes is told apart by.
+    pub key_id: Option<String>,
     /// Key display name for audit logs.
     pub key_name: String,
     /// What the key was given in its project, each row with its labels, its scope and whether it
@@ -627,6 +629,7 @@ impl McpCredential {
                 Some(id) => ToolExecutionContext {
                     project_id: id.project_id.clone(),
                     api_key: Some(raw_key.clone()),
+                    api_key_id: id.key_id.clone(),
                     mcp_client_name: Some(id.key_name.clone()),
                     permissions: id.permissions.clone(),
                     can_write: id.can_write,
@@ -656,13 +659,12 @@ impl McpCredential {
                 user_name: Some(p.user_name.clone()),
                 is_oauth: true,
                 delegation_token: Some(p.delegation_token.clone()),
+                mcp_oauth_grant_id: Some(p.grant_id.clone()),
                 mcp_client_id: Some(p.client_id.clone()),
                 mcp_client_name: Some(p.client_name.clone()),
                 permissions: p.permissions.clone(),
                 can_write: p.can_write,
-                is_master_admin: false,
-                api_key: None,
-                api_key_refusal: None,
+                ..ToolExecutionContext::default()
             },
         }
     }
@@ -1773,6 +1775,7 @@ mod tests {
             "secret-map-api-key",
             ApiKeyIdentity {
                 project_id: None,
+                key_id: None,
                 key_name: "k".into(),
                 permissions: Vec::new(),
                 can_write: false,

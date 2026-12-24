@@ -681,6 +681,7 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         "owner-a",
         ApiKeyIdentity {
             project_id: Some("proj-a".to_string()),
+            key_id: None,
             key_name: "Owner A".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
@@ -691,6 +692,7 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         "no-perm-a",
         ApiKeyIdentity {
             project_id: Some("proj-a".to_string()),
+            key_id: None,
             key_name: "Billing Only".to_string(),
             permissions: vec![UserPermission::allow("ReadBilling")],
             can_write: true,
@@ -729,6 +731,7 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
             key,
             ApiKeyIdentity {
                 project_id: Some("proj-a".to_string()),
+                key_id: None,
                 key_name: key.to_string(),
                 permissions,
                 can_write: true,
@@ -740,6 +743,7 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         "blocked-key",
         ApiKeyIdentity {
             project_id: Some("proj-blocked".to_string()),
+            key_id: None,
             key_name: "Blocked".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
@@ -750,6 +754,7 @@ async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenan
         "cutoff-key",
         ApiKeyIdentity {
             project_id: Some("proj-cutoff".to_string()),
+            key_id: None,
             key_name: "Cutoff".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
@@ -1100,6 +1105,7 @@ async fn sse_and_webhook_deliveries_redact_truncated_pem_private_keys() -> TestR
         "owner-pem",
         ApiKeyIdentity {
             project_id: Some(project_id.clone()),
+            key_id: None,
             key_name: "Owner PEM".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
@@ -1626,6 +1632,7 @@ async fn mcp_events_and_webhooks_routes_cover_auth_limits_and_store_errors() -> 
         "no-project-key",
         ApiKeyIdentity {
             project_id: None,
+            key_id: None,
             key_name: "NoProj".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
@@ -1636,6 +1643,7 @@ async fn mcp_events_and_webhooks_routes_cover_auth_limits_and_store_errors() -> 
         "valid-ok-key",
         ApiKeyIdentity {
             project_id: Some(proj_ok.clone()),
+            key_id: None,
             key_name: "ValidOk".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
@@ -1833,6 +1841,7 @@ async fn mcp_webhook_create_enforces_bounded_body_and_gzip_limits() -> TestResul
         "wh-limit-key",
         ApiKeyIdentity {
             project_id: Some("proj-wh-limit".to_string()),
+            key_id: None,
             key_name: "WH Limit Key".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,

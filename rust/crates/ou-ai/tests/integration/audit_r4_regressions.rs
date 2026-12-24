@@ -2267,7 +2267,7 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
         .create_conversation(
             project_id,
             user_id,
-            ("User", Some(user_id)),
+            &owner_props,
             "Workflow edit",
             "AutoRun",
             None,
@@ -2437,7 +2437,7 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
         .create_conversation(
             project_id,
             user_id,
-            ("User", Some(user_id)),
+            &owner_props,
             "Read then update",
             "AutoRun",
             None,
@@ -2574,7 +2574,7 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
         .create_conversation(
             project_id,
             user_id,
-            ("User", Some(user_id)),
+            &owner_props,
             "Code PR",
             "AutoRun",
             None,

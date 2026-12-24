@@ -125,6 +125,7 @@ async fn mcp_router(api: Arc<Api>, policy: WritePolicy) -> TestResult<(axum::Rou
         API_KEY,
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_owned()),
+            key_id: None,
             key_name: "Test Key".to_owned(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,

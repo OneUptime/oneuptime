@@ -293,7 +293,7 @@ async fn each_recommended_tier_is_created_as_one_added_by_hand_is() -> TestResul
     .bind(by_key)
     .fetch_all(&pool)
     .await?;
-    assert_eq!(actors, [Some("APIKey".to_string())]);
+    assert_eq!(actors, [Some("ApiKey".to_string())]);
     assert_eq!(served.tiers_of(by_key).await?, whole_policy());
 
     pool.close().await;

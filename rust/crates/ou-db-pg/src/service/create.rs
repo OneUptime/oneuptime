@@ -12,6 +12,7 @@ use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{compile_insert, extract_uuid, ScopedQueryBranch};
 use crate::rbac::{effective_column_permissions, RbacEngine};
+use crate::record_actor::stamp_creator;
 use crate::record_privacy::{narrows_writes, private_parent_write_reason, PrivateRecordColumn};
 use crate::relation_id;
 use crate::stored_boolean::{make_switches_booleans, refuse_values_no_switch_stores};
@@ -415,7 +416,7 @@ impl PgService {
         // they will own, of a kind with owner rows of its own, makes them its owner before
         // anything else happens to it, or is undone (`creator_owner`).
         let is_owned_by_creator_first = is_owned_by_creator_first(table, &props);
-        self.stamp_attribution(table, &mut on_create.create_by.data, &props, true);
+        stamp_creator(table, &mut on_create.create_by.data, &props);
         let _ = self.stamp_switch_attribution(table, &mut on_create.create_by.data, &props);
 
         // Extract M2M relation arrays before scalar INSERT, and encrypt & hash sensitive

@@ -1142,14 +1142,21 @@ mod tests {
         Ok(())
     }
 
-    /// An edition without an audit log reads no row for one.
+    /// An edition without an audit log reads no row for one. What a person changes is read once
+    /// all the same: a row their write leaves as it is keeps who last changed it.
     #[tokio::test]
     async fn without_an_audit_log_no_row_is_read_for_it() -> TestResult {
-        for (keeps_one, reads) in [(false, 0), (true, 2)] {
+        for (keeps_one, props, reads) in [
+            (false, InteractionProps::root(), 0),
+            (true, InteractionProps::root(), 2),
+            (false, editor(), 1),
+            (true, editor(), 2),
+        ] {
             let h = Harness::with_audit_log(keeps_one);
             h.seed("Monitor", monitor())?;
-            h.update("Monitor", MONITOR, json!({ "name": "API" }))
-                .await?;
+            let data = row_of(json!({ "name": "API" }))?;
+            let update_by = UpdateBy::by_id(MONITOR.parse()?, data, props);
+            h.service.update_by(table_of("Monitor")?, update_by).await?;
             assert_eq!(h.executor.reads.load(Ordering::SeqCst), reads);
         }
         Ok(())
