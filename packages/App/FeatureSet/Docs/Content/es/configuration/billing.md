@@ -65,6 +65,8 @@ Haga clic en **Guardar cambios**. Un plan de pago se factura desde el momento en
 
 Las claves de API solo funcionan a partir del plan Growth, y por debajo del plan Scale las conexiones SCIM solo quitan personas. Un plan que las detiene dice cuántas antes de que lo elija, y la página **Facturación** muestra **No incluido en este plan** mientras están detenidas. No se elimina nada: vuelven a funcionar con un plan que las incluya.
 
+Las anulaciones de retención que siguen definidas continúan aplicándose por debajo del plan Scale, y la telemetría se factura por los días que fijan. Puede [quitarlas](/docs/telemetry/data-retention#cuando-el-plan-o-la-licencia-ya-no-incluye-anulaciones) en todos los planes.
+
 > [!NOTE]
 > ¿Compró OneUptime a través de un revendedor o de un marketplace en la nube (AWS Marketplace, Microsoft Marketplace, Google Cloud Marketplace o Vercel Marketplace)? La página **Facturación** lo indica. Un revendedor cambia su plan por usted, y un marketplace cobra el plan y el uso del proyecto en su factura de la nube.
 
@@ -113,7 +115,7 @@ Cuando su banco todavía procesa un pago, OneUptime lo indica: algunos bancos ta
 | **Día** | El día en que se envió. |
 | **Servicio** | El servicio, o el host, el clúster u otro recurso, que la envió. |
 | **Datos ingeridos (en GB)** | Cuánto llegó. |
-| **Retención de datos (en días)** | Cuánto tiempo se conserva: la media, cuando una parte se conserva más tiempo que el resto. |
+| **Retención de datos (en días)** | Cuánto tiempo se conserva: la media, cuando una parte se conserva más tiempo que el resto. Cada entrada se factura por los días que se conserva. |
 | **Costo total** | Lo que costó, en dólares estadounidenses. |
 
 El uso de un día aparece cuando el día termina, a más tardar hacia las 08:00 UTC del día siguiente. Filtre por **Producto**, **Día** o **Servicio** para encontrar lo que creció.

@@ -86,7 +86,7 @@ Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Sw
 ### Quando o plano ou a licença não inclui mais as substituições
 
 - **Em uma instalação de hospedagem própria**, as substituições deixam de valer quando o teste Enterprise ou o período de carência termina sem uma licença. A telemetria nova é mantida pelo padrão do projeto, os cartões ficam somente leitura e nada do que você definiu é excluído: ative uma licença e elas voltam a valer. Veja [Edição Enterprise](/docs/self-hosted/enterprise#quando-uma-licença-expira-ou-está-ausente).
-- **No OneUptime Cloud**, uma substituição que um teste deixou definida continua valendo abaixo do plano Scale. A página dela a mostra sob o cartão de upgrade, com um botão **Remover substituição** que funciona em todos os planos. Definir uma substituição de novo exige o plano Scale.
+- **No OneUptime Cloud**, uma substituição que um teste ou um plano superior deixou definida continua valendo abaixo do plano Scale, e a telemetria é cobrada pelos dias que ela define. Você pode removê-la em todos os planos: clique em **Remover substituição** sob o cartão de upgrade. A do projeto fica em **Mais configurações** de **Retenção de dados**, e a de um serviço ou recurso, em **Mais configurações** na sua página **Configurações**. Pela API, defina `telemetryRetentionConfig` como `null` e, em um serviço ou recurso, também `retainTelemetryDataForDays`. Definir uma substituição de novo, mesmo com menos dias, exige o plano Scale.
 
 ## Outros dados com retenção própria
 
@@ -114,7 +114,7 @@ O tempo de atividade, as páginas de status e os SLOs são calculados a partir d
 
 ## Quanto custa a retenção
 
-- **No OneUptime Cloud**, a telemetria é cobrada por GB ingerido, e o preço por GB inclui 15 dias de retenção. Uma retenção mais longa custa proporcionalmente mais: 30 dias custam o dobro por GB que 15. Uma retenção mais curta custa proporcionalmente menos, mas uma retenção de menos de 7 dias é cobrada como 7 dias. **Configurações do projeto → Telemetria e APM → Uso** mostra, dia a dia, quanto cada serviço enviou e por quanto tempo isso é mantido.
+- **No OneUptime Cloud**, a telemetria é cobrada por GB ingerido, e o preço por GB inclui 15 dias de retenção. Uma retenção mais longa custa proporcionalmente mais: 30 dias custam o dobro por GB que 15. Uma retenção mais curta custa proporcionalmente menos, mas uma retenção de menos de 7 dias é cobrada como 7 dias. Cada entrada é cobrada pelos dias em que é mantida: um tipo de telemetria, uma gravidade de registro, um status de span ou um serviço que você mantém por mais tempo custa mais que o restante, e o que você mantém por menos tempo custa menos. Uma exceção não custa mais quando é mantida por mais tempo com o registro ou o span de onde veio. Uma substituição que um teste ou um plano superior deixou definida também conta, até que você [a remova](#quando-o-plano-ou-a-licença-não-inclui-mais-as-substituições). **Configurações do projeto → Telemetria e APM → Uso** mostra, dia a dia, quanto cada serviço enviou e por quanto tempo isso é mantido.
 - **Na hospedagem própria**, a telemetria fica no ClickHouse, e a retenção multiplica o disco dele. Veja [Dimensionamento](/docs/installation/sizing#a-retenção-e-como-ela-afeta-o-armazenamento).
 
 A telemetria de que você não precisa não custa nada se nunca for armazenada: os [Filtros de descarte e regras de mascaramento](/docs/telemetry/drop-filters-and-scrub-rules) a descartam quando ela chega.
