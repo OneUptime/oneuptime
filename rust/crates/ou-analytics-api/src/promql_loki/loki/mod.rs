@@ -14,7 +14,9 @@ pub use parser::{parse_logql, LogMetricFn, LogPipeline, LogQLExpr};
 pub use pipeline::{LineFilterOp, LogLineFilter, LogPipelineStage};
 pub use source::build_logql_where_sql;
 
-pub(super) use http::{loki_buildinfo, loki_query, loki_query_range, loki_text_error};
+pub(super) use http::{
+    loki_buildinfo, loki_eval_error_response, loki_query, loki_query_range, loki_text_error,
+};
 pub(super) use lists::{loki_label_values, loki_labels, loki_series};
 #[cfg(test)]
 pub(super) use pipeline::parse_logfmt_pairs;

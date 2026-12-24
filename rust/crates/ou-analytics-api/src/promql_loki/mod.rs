@@ -20,6 +20,7 @@ mod promql_eval_ops;
 mod promql_parser;
 mod quoted;
 
+pub(crate) use answer_cache::SharedAnswers;
 use answer_cache::*;
 pub use evaluator::{PromqlAnswer, PromqlEvaluator, PromqlExpression, PromqlProblem, PromqlTimes};
 pub use label_matchers::anchor_promql_regex;
@@ -40,7 +41,7 @@ pub use promql_parser::*;
 
 pub(super) use crate::caller::RequestCaller;
 pub(super) use crate::compatible_query_limit::{
-    CompatibleQueryApi, CompatibleQueryRefusal, COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
+    CompatibleQueryApi, CompatibleQueryRefusal, Counted, COMPATIBLE_QUERY_TOO_MANY_MESSAGE,
 };
 pub(super) use crate::scope::TelemetryServiceFilter;
 pub(super) use crate::telemetry_api::authorize_guarded_caller;

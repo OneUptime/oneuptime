@@ -9,9 +9,8 @@
 //!
 //! Each project and API is counted twice a minute, as Node counts it:
 //! - its queries, `COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE` (1,200 by default): the requests that
-//!   are worked out. Node answered some `query` and `query_range` requests from answers it kept
-//!   for a few seconds and did not count those; this server keeps no answers, so every request
-//!   is worked out and counted as a query;
+//!   are worked out. `query` and `query_range` keep their answers for a few seconds, and one that
+//!   is answered from what was kept costs next to nothing;
 //! - its requests, every one, ten times as many (12,000 by default).
 //!
 //! Every request is counted, a refused one included, so a client that keeps asking keeps its
@@ -71,10 +70,12 @@ impl CompatibleQueryApi {
     }
 }
 
-/// What a request was counted as when its project went over a limit, and for which API.
+/// What is counted of a project, and for which API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Counted {
+pub enum Counted {
+    /// Every request to the API.
     Request(CompatibleQueryApi),
+    /// A request that is worked out.
     Query(CompatibleQueryApi),
 }
 
@@ -152,12 +153,12 @@ impl CompatibleQueryRateLimit {
             .saturating_mul(COMPATIBLE_QUERY_REQUESTS_PER_QUERY)
     }
 
-    /// Counts one request of `project_id` to `api` as a request and a query, in one round trip,
-    /// and decides (`consume`): `Err` when the project went over a limit this minute. A project
-    /// id that is not a UUID is not counted; a counter that cannot be reached lets it through.
-    pub async fn consume(
+    /// Counts one more of `counted` for `project_id`, and decides: `Err` when the project went
+    /// over the limit this minute. A project id that is not a UUID is not counted; a counter that
+    /// cannot be reached lets it through.
+    pub async fn count(
         &self,
-        api: CompatibleQueryApi,
+        counted: Counted,
         project_id: &str,
     ) -> Result<(), CompatibleQueryRefusal> {
         let project = project_id.trim().to_ascii_lowercase();
@@ -168,35 +169,29 @@ impl CompatibleQueryRateLimit {
         }
         let now_ms = self.store.now_ms();
         let window_index = window_index_for(now_ms, COMPATIBLE_QUERY_WINDOW_SECONDS);
+        let (api, key, limit, what) = match counted {
+            Counted::Request(api) => (
+                api,
+                ":requests",
+                self.request_limit_per_minute(),
+                "requests",
+            ),
+            Counted::Query(api) => (api, "", self.limit_per_minute, "queries worked out"),
+        };
         let name = api.as_str();
-        let counters = [
-            FixedCounterSpec {
-                scope: Counted::Request(api),
-                key: format!("{KEY_PREFIX}{name}:requests:p:{project}:{window_index}"),
-                limit: self.request_limit_per_minute(),
-            },
-            FixedCounterSpec {
-                scope: Counted::Query(api),
-                key: format!("{KEY_PREFIX}{name}:p:{project}:{window_index}"),
-                limit: self.limit_per_minute,
-            },
-        ];
+        let counters = [FixedCounterSpec {
+            scope: counted,
+            key: format!("{KEY_PREFIX}{name}{key}:p:{project}:{window_index}"),
+            limit,
+        }];
         let ttl = COMPATIBLE_QUERY_WINDOW_SECONDS.saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
         match count_client_request(self.store.as_ref(), "", ttl, &counters, &[]).await {
             Ok(None) => Ok(()),
             Ok(Some(refusal)) => {
                 // The first refusal of a project's window, once.
                 if refusal.is_first_refusal_in_window {
-                    let over = match refusal.scope {
-                        Counted::Request(_) => {
-                            format!("{} requests", self.request_limit_per_minute())
-                        }
-                        Counted::Query(_) => {
-                            format!("{} queries worked out", self.limit_per_minute)
-                        }
-                    };
                     tracing::warn!(
-                        "CompatibleQueryRateLimit: refused {name} queries from project {project} for the rest of this minute: more than {over}"
+                        "CompatibleQueryRateLimit: refused {name} queries from project {project} for the rest of this minute: more than {limit} {what}"
                     );
                 }
                 Err(CompatibleQueryRefusal {
@@ -319,25 +314,18 @@ mod tests {
         );
         assert!(!warnings.is_empty());
 
+        let prometheus = Counted::Query(CompatibleQueryApi::Prometheus);
+        let loki = Counted::Request(CompatibleQueryApi::Loki);
         // Invalid UUID is not counted.
-        assert!(lim
-            .consume(CompatibleQueryApi::Prometheus, "not-a-uuid")
-            .await
-            .is_ok());
+        assert!(lim.count(prometheus, "not-a-uuid").await.is_ok());
 
         // Within limit -> OK; over limit -> Err with retry_after >= 1; repeat refusal stays Err.
         let pid = "11111111-1111-1111-1111-111111111111";
-        assert!(lim
-            .consume(CompatibleQueryApi::Prometheus, pid)
-            .await
-            .is_ok());
-        assert!(lim
-            .consume(CompatibleQueryApi::Prometheus, pid)
-            .await
-            .is_ok());
-        let refused = lim.consume(CompatibleQueryApi::Prometheus, pid).await;
+        assert!(lim.count(prometheus, pid).await.is_ok());
+        assert!(lim.count(prometheus, pid).await.is_ok());
+        let refused = lim.count(prometheus, pid).await;
         assert!(refused.is_err());
-        let refused_again = lim.consume(CompatibleQueryApi::Prometheus, pid).await;
+        let refused_again = lim.count(prometheus, pid).await;
         assert!(refused_again.is_err());
 
         // Unavailable store allows through and throttles warning logs to once per minute.
@@ -345,21 +333,12 @@ mod tests {
             now: AtomicU64::new(100_000),
         });
         let lim_fail = CompatibleQueryRateLimit::new(failing.clone(), 1);
-        assert!(lim_fail
-            .consume(CompatibleQueryApi::Loki, pid)
-            .await
-            .is_ok());
+        assert!(lim_fail.count(loki, pid).await.is_ok());
         // Within 60s window -> early return in log_counter_unavailable.
-        assert!(lim_fail
-            .consume(CompatibleQueryApi::Loki, pid)
-            .await
-            .is_ok());
+        assert!(lim_fail.count(loki, pid).await.is_ok());
         // Past 60s window -> logs again.
         failing.now.store(200_000, Ordering::Relaxed);
-        assert!(lim_fail
-            .consume(CompatibleQueryApi::Loki, pid)
-            .await
-            .is_ok());
+        assert!(lim_fail.count(loki, pid).await.is_ok());
         // Exercise remaining FailingStore trait methods cleanly
         assert!(failing.get_count("k").await.is_err());
         assert!(failing.decrement_by("k", 1, 10).await.is_err());

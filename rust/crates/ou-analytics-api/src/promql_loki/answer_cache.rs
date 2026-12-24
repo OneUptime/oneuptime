@@ -1,25 +1,18 @@
-//! Window-snapped answer cache for Prometheus- and Loki-compatible query APIs
-//! (port of Node's `CompatibleQueryAnswerCache.ts`, `#12266`).
+//! The answers of `query` and `query_range` of both APIs, kept for a few seconds
+//! (port of Node's `CompatibleQueryAnswerCache.ts`, `#12266`): those who have the same dashboard
+//! open share them.
 
-use crate::scope::{SnappedWindowBucket, SnappedWindowCache, TelemetryServiceFilter};
+use std::future::Future;
+
+use axum::body::Bytes;
 use chrono::{TimeZone, Utc};
 use serde_json::{json, Value};
 
-/// Which compatible query API owns a cached answer slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CompatibleAnswerApi {
-    Prometheus,
-    Loki,
-}
-
-impl CompatibleAnswerApi {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Prometheus => "prometheus",
-            Self::Loki => "loki",
-        }
-    }
-}
+use super::PromEvalError;
+use crate::compatible_query_limit::{CompatibleQueryApi, CompatibleQueryRefusal, Counted};
+use crate::scope::{SnappedWindowBucket, SnappedWindowCache, TelemetryServiceFilter};
+use crate::shared_reads::SharedReads;
+use crate::AnalyticsApiState;
 
 /// Which compatible query route owns a cached answer slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,16 +32,16 @@ impl CompatibleAnswerRoute {
 
 /// Cache slot parameters identifying a compatible query answer.
 #[derive(Debug, Clone)]
-pub(super) struct CompatibleAnswerSlot {
-    pub(super) cache_key: String,
-    pub(super) bucket: SnappedWindowBucket,
+struct CompatibleAnswerSlot {
+    cache_key: String,
+    bucket: SnappedWindowBucket,
     #[cfg(test)]
-    pub(super) is_snapped: bool,
+    is_snapped: bool,
 }
 
 /// Input describing what a compatible query answer depends on.
 pub(super) struct CompatibleAnswerKey<'a> {
-    pub(super) api: CompatibleAnswerApi,
+    pub(super) api: CompatibleQueryApi,
     pub(super) route: CompatibleAnswerRoute,
     pub(super) project_id: &'a str,
     pub(super) service_filter: &'a TelemetryServiceFilter,
@@ -60,7 +53,7 @@ pub(super) struct CompatibleAnswerKey<'a> {
 }
 
 /// Computes the snapped-or-exact cache slot matching Node's `CompatibleQueryAnswerCache.getSlot`.
-pub(super) fn compatible_answer_slot(req: &CompatibleAnswerKey<'_>) -> CompatibleAnswerSlot {
+fn compatible_answer_slot(req: &CompatibleAnswerKey<'_>) -> CompatibleAnswerSlot {
     let start_dt = Utc.timestamp_millis_opt(req.start_ms).single();
     let end_dt = Utc.timestamp_millis_opt(req.end_ms).single();
     let bucket = SnappedWindowBucket::for_window(start_dt, end_dt);
@@ -104,8 +97,68 @@ pub(super) fn compatible_answer_slot(req: &CompatibleAnswerKey<'_>) -> Compatibl
 /// take all the room there is.
 const MAX_KEPT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Why a query has no answer.
+#[derive(Debug, Clone)]
+pub(crate) enum Unanswered {
+    /// The project has had its queries of this minute.
+    TooMany(CompatibleQueryRefusal),
+    Failed(PromEvalError),
+}
+
+impl From<CompatibleQueryRefusal> for Unanswered {
+    fn from(refusal: CompatibleQueryRefusal) -> Self {
+        Self::TooMany(refusal)
+    }
+}
+
+impl From<PromEvalError> for Unanswered {
+    fn from(error: PromEvalError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// The queries being answered, each by the slot its answer is kept in.
+pub(crate) type SharedAnswers = SharedReads<Result<Bytes, Unanswered>>;
+
+/// Counts a request of a project, or a query that is worked out for it.
+pub(super) async fn count_for_project(
+    state: &AnalyticsApiState,
+    counted: Counted,
+    project_id: &str,
+) -> Result<(), CompatibleQueryRefusal> {
+    match state.compatible_query_limit() {
+        Some(limit) => limit.count(counted, project_id).await,
+        None => Ok(()),
+    }
+}
+
+/// The answer to a query: the one kept in its slot, else what `work` finds, which is then kept.
+/// Those who ask the same at one time share it. Only one that is worked out counts as a query.
+pub(super) async fn kept_answer<F>(
+    state: &AnalyticsApiState,
+    asked: &CompatibleAnswerKey<'_>,
+    work: impl FnOnce() -> F,
+) -> Result<Bytes, Unanswered>
+where
+    F: Future<Output = Result<String, PromEvalError>>,
+{
+    let slot = compatible_answer_slot(asked);
+    let shared = &state.shared_answers;
+    shared
+        .read(&slot.cache_key, || async {
+            if let Some(kept) = get_cached_answer(&state.cache, &slot).await {
+                return Ok(Bytes::from(kept));
+            }
+            count_for_project(state, Counted::Query(asked.api), asked.project_id).await?;
+            let answer = work().await?;
+            set_cached_answer(&state.cache, &slot, &answer).await;
+            Ok(Bytes::from(answer))
+        })
+        .await
+}
+
 /// The answer kept in a slot (`{"answer": "<json>"}`), as the JSON text it was answered in.
-pub(super) async fn get_cached_answer(
+async fn get_cached_answer(
     cache: &SnappedWindowCache,
     slot: &CompatibleAnswerSlot,
 ) -> Option<String> {
@@ -115,11 +168,7 @@ pub(super) async fn get_cached_answer(
 
 /// Keeps an answer that is JSON. It is kept as text, so that label keys such as `_type` are the
 /// same when it is read again.
-pub(super) async fn set_cached_answer(
-    cache: &SnappedWindowCache,
-    slot: &CompatibleAnswerSlot,
-    answer: &str,
-) {
+async fn set_cached_answer(cache: &SnappedWindowCache, slot: &CompatibleAnswerSlot, answer: &str) {
     if answer.len() > MAX_KEPT_BYTES {
         return;
     }
@@ -152,7 +201,7 @@ mod tests {
         };
 
         let slot1 = compatible_answer_slot(&CompatibleAnswerKey {
-            api: CompatibleAnswerApi::Prometheus,
+            api: CompatibleQueryApi::Prometheus,
             route: CompatibleAnswerRoute::QueryRange,
             project_id: "proj-1",
             service_filter: &filter_a,
@@ -163,7 +212,7 @@ mod tests {
             parameters: json!({ "query": "up", "stepMs": 60_000 }),
         });
         let slot2 = compatible_answer_slot(&CompatibleAnswerKey {
-            api: CompatibleAnswerApi::Prometheus,
+            api: CompatibleQueryApi::Prometheus,
             route: CompatibleAnswerRoute::QueryRange,
             project_id: "proj-1",
             service_filter: &filter_a_reordered,
@@ -177,7 +226,7 @@ mod tests {
         assert_eq!(slot1.cache_key, slot2.cache_key);
 
         let slot_other = compatible_answer_slot(&CompatibleAnswerKey {
-            api: CompatibleAnswerApi::Prometheus,
+            api: CompatibleQueryApi::Prometheus,
             route: CompatibleAnswerRoute::QueryRange,
             project_id: "proj-1",
             service_filter: &filter_other,
@@ -191,7 +240,7 @@ mod tests {
 
         // Historical windows stay exact and are not snapped.
         let hist_slot = compatible_answer_slot(&CompatibleAnswerKey {
-            api: CompatibleAnswerApi::Prometheus,
+            api: CompatibleQueryApi::Prometheus,
             route: CompatibleAnswerRoute::Query,
             project_id: "proj-1",
             service_filter: &filter_a,
