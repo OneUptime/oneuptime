@@ -277,10 +277,14 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
     let project_id = Uuid::new_v4();
     let payments_svc = Uuid::new_v4();
     let private_llm_svc = Uuid::new_v4();
+    let retired_svc = Uuid::new_v4();
+    let unseen_svc = Uuid::new_v4();
     let rum_app = Uuid::new_v4();
     let project_str = project_id.to_string();
     let payments_str = payments_svc.to_string();
     let private_llm_str = private_llm_svc.to_string();
+    let retired_str = retired_svc.to_string();
+    let unseen_str = unseen_svc.to_string();
     let rum_str = rum_app.to_string();
     let now = Utc::now();
 
@@ -295,6 +299,8 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
     for (svc_id, name, slug) in [
         (payments_svc, "payments-api", "payments-api"),
         (private_llm_svc, "private-llm", "private-llm"),
+        (retired_svc, "retired-worker", "retired-worker"),
+        (unseen_svc, "unseen-worker", "unseen-worker"),
     ] {
         sqlx::query(
             r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "lastSeenAt")
@@ -307,6 +313,13 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
         .execute(&pool)
         .await?;
     }
+
+    // Deleted within the hour the scan reads: their telemetry is still there.
+    sqlx::query(r#"UPDATE "Service" SET "deletedAt" = now() WHERE "_id" IN ($1, $2)"#)
+        .bind(retired_svc)
+        .bind(unseen_svc)
+        .execute(&pool)
+        .await?;
 
     sqlx::query(
         r#"INSERT INTO "RumApplication" ("_id", "version", "projectId", "name", "slug", "appIdentifier", "lastSeenAt")
@@ -328,20 +341,34 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
     .execute(&pool)
     .await?;
 
-    // Pre-existing Exceptions store with content scanning switched OFF: must be skipped!
+    // Pre-existing Exceptions store with content scanning switched OFF: must be skipped! And the
+    // Logs store of one of the deleted services, from before it was deleted.
     let disabled_exceptions_store = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider",
-               "serviceId", "sensitivity", "exposure", "isArchived", "isContentScanEnabled")
-           VALUES ($1, 1, $2, 'payments-api (Exceptions)', $3, 'Exceptions', 'telemetry',
-               $4, 'Internal', 'Internal', false, false)"#,
-    )
-    .bind(disabled_exceptions_store)
-    .bind(project_id)
-    .bind(format!("telemetry:{payments_str}:Exceptions"))
-    .bind(payments_svc)
-    .execute(&pool)
-    .await?;
+    for (store, service, name, kind, is_scanned) in [
+        (
+            disabled_exceptions_store,
+            payments_svc,
+            "payments-api",
+            "Exceptions",
+            false,
+        ),
+        (Uuid::new_v4(), retired_svc, "retired-worker", "Logs", true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider",
+                   "serviceId", "sensitivity", "exposure", "isArchived", "isContentScanEnabled")
+               VALUES ($1, 1, $2, $3, $4, $5, 'telemetry', $6, 'Internal', 'Internal', false, $7)"#,
+        )
+        .bind(store)
+        .bind(project_id)
+        .bind(format!("{name} ({kind})"))
+        .bind(format!("telemetry:{service}:{kind}"))
+        .bind(kind)
+        .bind(service)
+        .bind(is_scanned)
+        .execute(&pool)
+        .await?;
+    }
 
     // Seed real ClickHouse rows across Logs, Traces, AI Conversations, Exceptions, Metrics, RUM Sessions.
     store_ch_rows(
@@ -361,6 +388,20 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
                 "Health check ok",
                 json!({ "http.method": "GET" }),
                 now - Duration::minutes(5),
+            ),
+            log_row(
+                &project_str,
+                &retired_str,
+                "Queue drained, told ann@acme-corp.io",
+                json!({}),
+                now - Duration::minutes(4),
+            ),
+            log_row(
+                &project_str,
+                &unseen_str,
+                "Queue filled, told ben@acme-corp.io",
+                json!({}),
+                now - Duration::minutes(4),
             ),
         ],
     )
@@ -506,11 +547,11 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
     )
     .await?;
     assert!(
-        scan_summary.contains("5 telemetry stores scanned"),
-        "expected 5 stores (Logs, Traces, AI Conversations, Metrics, Session Replays), got: {scan_summary}"
+        scan_summary.contains("7 telemetry stores scanned"),
+        "expected 5 stores (Logs, Traces, AI Conversations, Metrics, Session Replays), the AI calls of the restricted service and the logs of the deleted one that has a store, got: {scan_summary}"
     );
 
-    // Verify stores created (and disabled Exceptions store had 0 scans, restricted AI service had no store).
+    // Verify stores created (and disabled Exceptions store had 0 scans).
     let stores: Vec<(Uuid, String, String, Option<Value>)> = sqlx::query_as(
         r#"SELECT "_id", "kind", "storeKey", "contentScanState"
            FROM "DataStore"
@@ -525,12 +566,47 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
     assert!(kinds.contains(&"AI Conversations"), "{kinds:?}");
     assert!(kinds.contains(&"Metrics"), "{kinds:?}");
     assert!(kinds.contains(&"Session Replays"), "{kinds:?}");
-    assert!(
-        !stores
-            .iter()
-            .any(|(_, _, key, _)| key.contains(&private_llm_str)),
-        "restricted AI service must not have a telemetry store: {stores:?}"
-    );
+
+    // The restricted service has one store, which says why nothing of it was read; the logs of
+    // the deleted service were read, and say that it is gone.
+    let known = ou_testkit::ScanWarnings::read()?;
+    for (service, kind, status, read_and_found, warning) in [
+        (
+            private_llm_svc,
+            "AI Conversations",
+            "Partly succeeded",
+            0,
+            "telemetryRestrictedConversations",
+        ),
+        (retired_svc, "Logs", "Succeeded", 1, "telemetryServiceGone"),
+    ] {
+        let scans: Vec<(String, String, i64, i64, Value)> = sqlx::query_as(
+            r#"SELECT ds."kind", scan."status", scan."rowsRead"::int8, scan."findingsFound"::int8,
+                      scan."warnings"
+               FROM "DataSecurityScan" scan
+               JOIN "DataStore" ds ON ds."_id" = scan."dataStoreId"
+               WHERE ds."serviceId" = $1"#,
+        )
+        .bind(service)
+        .fetch_all(&pool)
+        .await?;
+        let [(of_kind, says, rows_read, found, warnings)] = scans.as_slice() else {
+            return Err(format!("expected one scan of {kind}: {scans:?}").into());
+        };
+        assert_eq!((of_kind.as_str(), says.as_str()), (kind, status));
+        assert_eq!((*rows_read, *found), (read_and_found, read_and_found));
+        let warnings: Vec<String> = serde_json::from_value(warnings.clone())?;
+        let keys: Vec<Option<&str>> = warnings.iter().map(|said| known.key_of(said)).collect();
+        assert_eq!(keys, [Some(warning)], "{warnings:?}");
+    }
+
+    // A service that was deleted before its first scan gets no store, and the others are scanned.
+    let stores_of_unseen: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DataStore" WHERE "serviceId" = $1"#)
+            .bind(unseen_svc)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stores_of_unseen, 0);
 
     // Metric rotation cursor was persisted on Metrics store.
     let metrics_store = stores
@@ -564,7 +640,7 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
     .bind(project_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(completed_scans, 5);
+    assert_eq!(completed_scans, 6);
 
     // Findings recorded with populated sampleRecords and NO raw emails in maskedSamples.
     let findings = sqlx::query(

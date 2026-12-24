@@ -1427,6 +1427,13 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
     assert!(!res3.is_complete);
     assert!(res3.warnings.iter().any(|w| w.contains("time limit")));
 
+    // The Dashboard knows each of these sentences, and shows it in the language of its reader.
+    let known = ou_testkit::ScanWarnings::read()?;
+    for sampled in [&res1, &res2, &res3] {
+        let said = &sampled.warnings;
+        assert!(known.unknown(said).is_empty(), "{said:?}");
+    }
+
     // 2. reconciler: resolve_issues_of_archived_store + expired Accepted risk reopens +
     //    unexpired Accepted risk stays + Not an issue stays!
     let s1 = Uuid::new_v4();

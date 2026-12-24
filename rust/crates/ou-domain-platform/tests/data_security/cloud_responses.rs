@@ -1235,6 +1235,13 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
         .iter()
         .any(|w| w.contains("Could not list the tables")));
 
+    // The Dashboard knows each of these sentences, and shows it in the language of its reader.
+    let known = ou_testkit::ScanWarnings::read()?;
+    for sampled in [&res, &res_403] {
+        let said = &sampled.warnings;
+        assert!(known.unknown(said).is_empty(), "{said:?}");
+    }
+
     {
         let mut g = st.lock().map_err(|_| "lock")?;
         g.list_status = 401;

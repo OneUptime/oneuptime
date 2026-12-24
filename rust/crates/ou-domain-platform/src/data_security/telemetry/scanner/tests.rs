@@ -8,6 +8,8 @@ use crate::data_security::content_scan::model_files::test_helpers::{
 use chrono::Duration;
 use std::collections::HashMap;
 
+mod left_out;
+
 #[test]
 fn attribute_keys_fold_numeric_segments_into_brackets() {
     assert_eq!(
