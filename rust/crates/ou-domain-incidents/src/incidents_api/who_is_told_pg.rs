@@ -13,16 +13,21 @@ use super::who_is_told_serialize::{
     serialize_criteria, CardSerializationAcc, ReadableIdInputs, ReadableIdSets, SerializeCtx,
 };
 use super::*;
+use crate::maintenance_phase::EventPhase;
+use crate::rules::load_maintenance_states;
 use crate::who_is_told::context::ServerSettings;
 use crate::who_is_told::criteria::MonitorOfChain;
 use crate::who_is_told::model::RecordKind;
+use crate::who_is_told::owners::OwnersReached;
 use crate::who_is_told::reader::read_hidden_from_caller;
+use crate::who_is_told::record_rules::InheritSource;
 use crate::who_is_told::resolve::{
     resolve_monitor_card, ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard,
 };
 use ou_config::EnvSource;
+use ou_db_pg::workspace_messaging::WorkspaceEventType;
 use ou_model_hooks::service_references::monitor_depends_on_sql;
-use ou_notifications::rules::{does_condition_value_match, ConditionType, ConditionValue};
+use ou_notifications::ComingRecord;
 use sqlx::{PgPool, Row};
 
 const MAX_CARD_ROWS: i64 = 10_000;
@@ -67,6 +72,13 @@ pub(super) struct LoadedWorkspaceRule {
     pub(super) event_type: String,
     pub(super) workspace_type: String,
     pub(super) notification_rule: Value,
+}
+
+/// The states a new incident and a new alert of the project open in, by id.
+#[derive(Debug, Clone, Default)]
+pub(super) struct FirstStates {
+    incident: Option<String>,
+    alert: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +151,11 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
         (None, Some(mid)) => read_monitor_owners(pool, project_uuid, mid).await?,
         (None, None) => Vec::new(),
     };
+    let monitor_owner_ids = match (creator, monitor_uuid) {
+        (Some(creator), _) => vec![creator.to_string()],
+        (None, Some(mid)) => read_monitor_owner_ids(pool, mid).await?,
+        (None, None) => Vec::new(),
+    };
     let (user_names_by_id, team_names_by_id) =
         resolve_card_owner_names(pool, project_uuid, &card).await?;
 
@@ -147,6 +164,7 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
         None => Vec::new(),
     };
     let workspace_rules = read_workspace_rules(pool, project_uuid).await?;
+    let first_states = read_first_states(pool, project_uuid).await?;
     let workflows = read_enabled_workflows(pool, project_uuid).await?;
     let dependencies = match monitor_uuid {
         Some(mid) => read_monitor_dependencies(pool, project_uuid, mid).await?,
@@ -183,6 +201,8 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
                 channels: &card.chain.channels,
                 project_owners: &project_owners,
                 monitor_owners: &monitor_owners,
+                monitor_owner_ids: &monitor_owner_ids,
+                first_states: &first_states,
                 user_names: &user_names_by_id,
                 team_names: &team_names_by_id,
                 status_pages: &status_pages,
@@ -563,6 +583,40 @@ async fn read_monitor_owners(
     Ok(names.collect())
 }
 
+/// Whom the monitor's own lists of owners name, by id: the people, then the teams. The chat rules
+/// go by these, whoever of them is told.
+async fn read_monitor_owner_ids(
+    pool: &PgPool,
+    monitor_uuid: Uuid,
+) -> Result<Vec<String>, DomainError> {
+    let mut owners = OwnersReached::default()
+        .owners_of(pool, InheritSource::Monitors, &[monitor_uuid.to_string()])
+        .await?;
+    owners.user_ids.append(&mut owners.team_ids);
+    Ok(owners.user_ids)
+}
+
+/// The states new records of the project open in: what their create gives them.
+async fn read_first_states(pool: &PgPool, project_uuid: Uuid) -> Result<FirstStates, DomainError> {
+    let (incident, alert): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT (SELECT "_id"::text FROM "IncidentState"
+                   WHERE "projectId" = $1 AND "isCreatedState" = TRUE AND "deletedAt" IS NULL
+                   ORDER BY "_id" ASC LIMIT 1),
+                  (SELECT "_id"::text FROM "AlertState"
+                   WHERE "projectId" = $1 AND "isCreatedState" = TRUE AND "deletedAt" IS NULL
+                   ORDER BY "_id" ASC LIMIT 1)"#,
+    )
+    .bind(project_uuid)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        DomainError::Internal(format!(
+            "Could not read the states new records open in: {e}"
+        ))
+    })?;
+    Ok(FirstStates { incident, alert })
+}
+
 /// One person's name.
 async fn read_user_name(pool: &PgPool, user_id: &str) -> Result<Option<String>, DomainError> {
     let Ok(user) = Uuid::parse_str(user_id) else {
@@ -824,89 +878,6 @@ fn workspace_rule_channel_names(config: &Value) -> Vec<String> {
     out
 }
 
-fn parse_condition_type(raw: &str) -> Option<ConditionType> {
-    Some(match raw {
-        "Equal To" => ConditionType::EqualTo,
-        "Not Equal To" => ConditionType::NotEqualTo,
-        "Greater Than" => ConditionType::GreaterThan,
-        "Less Than" => ConditionType::LessThan,
-        "Greater Than Or Equal To" => ConditionType::GreaterThanOrEqualTo,
-        "Less Than Or Equal To" => ConditionType::LessThanOrEqualTo,
-        "Contains" => ConditionType::Contains,
-        "Contains Any" => ConditionType::ContainsAny,
-        "Not Contains" => ConditionType::NotContains,
-        "Starts With" => ConditionType::StartsWith,
-        "Ends With" => ConditionType::EndsWith,
-        "Is Empty" => ConditionType::IsEmpty,
-        "Is Not Empty" => ConditionType::IsNotEmpty,
-        "True" => ConditionType::True,
-        "False" => ConditionType::False,
-        "Contains All" => ConditionType::ContainsAll,
-        _ => return None,
-    })
-}
-
-fn parse_condition_value(raw: Option<&Value>) -> Option<ConditionValue> {
-    match raw {
-        Some(Value::String(s)) => Some(ConditionValue::Text(s.clone())),
-        Some(Value::Bool(b)) => Some(ConditionValue::Text(b.to_string())),
-        Some(Value::Number(n)) => Some(ConditionValue::Text(n.to_string())),
-        Some(Value::Array(arr)) => Some(ConditionValue::List(
-            arr.iter()
-                .filter_map(|v| {
-                    v.as_str()
-                        .or_else(|| v.get("value").and_then(Value::as_str))
-                        .or_else(|| v.get("_id").and_then(Value::as_str))
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .collect(),
-        )),
-        Some(Value::Object(obj)) => obj
-            .get("value")
-            .or_else(|| obj.get("_id"))
-            .and_then(Value::as_str)
-            .map(|s| ConditionValue::Text(s.trim().to_string())),
-        _ => None,
-    }
-}
-
-fn workspace_rule_matches(config: &Value, values: &HashMap<&'static str, ConditionValue>) -> bool {
-    let filters = config
-        .get("filters")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    if filters.is_empty() {
-        return true;
-    }
-    let require_all = config
-        .get("filterCondition")
-        .and_then(Value::as_str)
-        .is_none_or(|c| c.eq_ignore_ascii_case("All"));
-    let check_filter = |f: &Value| -> bool {
-        let Some(check_on) = f.get("checkOn").and_then(Value::as_str) else {
-            return false;
-        };
-        let Some(cond_type) = f
-            .get("conditionType")
-            .and_then(Value::as_str)
-            .and_then(parse_condition_type)
-        else {
-            return false;
-        };
-        let actual = values.get(check_on);
-        let expected = parse_condition_value(f.get("value"));
-        does_condition_value_match(actual, cond_type, expected.as_ref())
-    };
-    if require_all {
-        filters.iter().all(check_filter)
-    } else {
-        filters.iter().any(check_filter)
-    }
-}
-
 fn project_workspace_rule(
     rule: &LoadedWorkspaceRule,
     event_kind: &'static str,
@@ -942,78 +913,78 @@ fn project_workspace_rule(
     }))
 }
 
-pub(super) fn match_monitor_workspace_rules(
+/// The rules for `event_type` that will post about `coming`, as the card lists them. Their
+/// conditions are judged by what judges them when they post.
+fn rules_that_post(
     rules: &[LoadedWorkspaceRule],
-    monitor: &MonitorOfChain,
-    status_id: &str,
+    (event_type, event_kind): (WorkspaceEventType, &'static str),
+    coming: ComingRecord,
     readable: &ReadableIdSets,
 ) -> Vec<Value> {
-    let mut values: HashMap<&'static str, ConditionValue> = HashMap::new();
-    values.insert("Monitor Name", ConditionValue::Text(monitor.name.clone()));
-    values.insert(
-        "Monitor Type",
-        ConditionValue::Text(monitor.monitor_type.clone()),
-    );
-    values.insert(
-        "Monitor Status",
-        ConditionValue::Text(status_id.to_string()),
-    );
-    values.insert(
-        "Monitor Labels",
-        ConditionValue::List(monitor.label_ids.clone()),
-    );
-    values.insert("Monitors", ConditionValue::List(vec![monitor.id.clone()]));
+    let is_matched_by = coming.rule_matcher(event_type);
     rules
         .iter()
-        .filter(|r| {
-            r.event_type == "Monitor" && workspace_rule_matches(&r.notification_rule, &values)
+        .filter(|rule| {
+            rule.event_type == event_type.as_str() && is_matched_by(&rule.notification_rule)
         })
-        .filter_map(|r| project_workspace_rule(r, "MonitorStatus", readable))
+        .filter_map(|rule| project_workspace_rule(rule, event_kind, readable))
         .collect()
 }
 
+/// The rules that post the monitor's change to the status `status_id`.
+pub(super) fn match_monitor_workspace_rules(
+    rules: &[LoadedWorkspaceRule],
+    monitor: &MonitorOfChain,
+    owner_ids: &[String],
+    status_id: &str,
+    readable: &ReadableIdSets,
+) -> Vec<Value> {
+    let coming = ComingRecord {
+        title: monitor.name.clone(),
+        label_ids: monitor.label_ids.clone(),
+        monitor_id: monitor.id.clone(),
+        monitor_type: Some(monitor.monitor_type.clone()),
+        monitor_status_id: Some(status_id.to_string()),
+        owner_ids: owner_ids.to_vec(),
+        ..ComingRecord::default()
+    };
+    let of_monitors = (WorkspaceEventType::Monitor, "MonitorStatus");
+    rules_that_post(rules, of_monitors, coming, readable)
+}
+
+/// The rules that post the incident or alert `ev` as it opens.
 pub(super) fn match_event_workspace_rules(
     rules: &[LoadedWorkspaceRule],
     monitor: &MonitorOfChain,
+    first_states: &FirstStates,
     ev: &ResolvedCardEvent,
     readable: &ReadableIdSets,
 ) -> Vec<Value> {
-    let (event_type, event_kind, title_key, sev_key, labels_key) = match ev.event.kind {
+    let (of_its_kind, first_state) = match ev.event.kind {
         RecordKind::Incident => (
-            "Incident",
-            "Incident",
-            "Incident Title",
-            "Incident Severity",
-            "Incident Labels",
+            (WorkspaceEventType::Incident, "Incident"),
+            &first_states.incident,
         ),
-        RecordKind::Alert => (
-            "Alert",
-            "Alert",
-            "Alert Title",
-            "Alert Severity",
-            "Alert Labels",
-        ),
+        RecordKind::Alert => ((WorkspaceEventType::Alert, "Alert"), &first_states.alert),
     };
-    let mut values: HashMap<&'static str, ConditionValue> = HashMap::new();
-    values.insert(title_key, ConditionValue::Text(ev.title.clone()));
-    values.insert(sev_key, ConditionValue::Text(ev.severity_id.clone()));
-    values.insert(labels_key, ConditionValue::List(ev.label_ids.clone()));
-    values.insert("Monitors", ConditionValue::List(vec![monitor.id.clone()]));
-    values.insert(
-        "Monitor Labels",
-        ConditionValue::List(monitor.label_ids.clone()),
-    );
-    values.insert(
-        "Is Private",
-        ConditionValue::Text(ev.event.is_private.to_string()),
-    );
-    rules
-        .iter()
-        .filter(|r| {
-            r.event_type == event_type && workspace_rule_matches(&r.notification_rule, &values)
-        })
-        .filter_map(|r| project_workspace_rule(r, event_kind, readable))
-        .collect()
+    let owners = &ev.event.owner_ids;
+    let coming = ComingRecord {
+        title: ev.title.clone(),
+        description: ev.description.clone(),
+        state_id: first_state.clone(),
+        severity_id: Some(ev.severity_id.clone()),
+        label_ids: ev.label_ids.clone(),
+        monitor_id: monitor.id.clone(),
+        monitor_label_ids: monitor.label_ids.clone(),
+        owner_ids: owners
+            .user_ids
+            .iter()
+            .chain(&owners.team_ids)
+            .cloned()
+            .collect(),
+        ..ComingRecord::default()
+    };
+    rules_that_post(rules, of_its_kind, coming, readable)
 }
 
 async fn read_enabled_workflows(
@@ -1203,6 +1174,8 @@ async fn read_monitor_dependencies(
         .collect())
 }
 
+/// The maintenance events that cover the monitor and are not over: those in progress first, then
+/// by when they start. Which are which, the project's own list of states says.
 async fn read_maintenance_windows(
     pool: &PgPool,
     project_uuid: Uuid,
@@ -1213,31 +1186,36 @@ async fn read_maintenance_windows(
         Option<String>,
         Option<DateTime<Utc>>,
         Option<DateTime<Utc>>,
-        Option<bool>,
-        Option<bool>,
-        Option<bool>,
+        bool,
     );
+    let states = load_maintenance_states(pool, project_uuid).await?;
+    let states_in = |phase: EventPhase| -> Vec<Uuid> {
+        states
+            .iter()
+            .filter(|state| EventPhase::of(&states, state) == phase)
+            .map(|state| state.id)
+            .collect()
+    };
     let rows: Vec<MaintenanceRow> = sqlx::query_as(
         r#"SELECT sm."_id"::text,
                   sm."title",
                   sm."startsAt",
                   sm."endsAt",
-                  st."isOngoingState",
-                  st."isEndedState",
-                  st."isResolvedState"
+                  COALESCE(sm."currentScheduledMaintenanceStateId" = ANY($3), FALSE) AS "isOngoing"
            FROM "ScheduledMaintenance" sm
            INNER JOIN "ScheduledMaintenanceMonitor" smm
              ON smm."scheduledMaintenanceId" = sm."_id"
-           LEFT JOIN "ScheduledMaintenanceState" st
-             ON st."_id" = sm."currentScheduledMaintenanceStateId" AND st."deletedAt" IS NULL
            WHERE sm."projectId" = $1
              AND smm."monitorId" = $2
              AND sm."deletedAt" IS NULL
-           ORDER BY sm."startsAt" ASC NULLS LAST, sm."_id" ASC
-           LIMIT $3"#,
+             AND NOT COALESCE(sm."currentScheduledMaintenanceStateId" = ANY($4), FALSE)
+           ORDER BY "isOngoing" DESC, sm."startsAt" ASC NULLS LAST, sm."_id" ASC
+           LIMIT $5"#,
     )
     .bind(project_uuid)
     .bind(monitor_uuid)
+    .bind(states_in(EventPhase::InProgress))
+    .bind(states_in(EventPhase::Over))
     .bind(MAX_MAINTENANCE_WINDOWS)
     .fetch_all(pool)
     .await
@@ -1245,19 +1223,15 @@ async fn read_maintenance_windows(
 
     Ok(rows
         .into_iter()
-        .filter(|(_, _, _, _, _, ended, resolved)| {
-            !ended.unwrap_or(false) && !resolved.unwrap_or(false)
-        })
-        .map(|(id, title, starts_at, ends_at, ongoing, _, _)| {
-            let is_ongoing = ongoing.unwrap_or(false);
-            LoadedMaintenanceWindow {
+        .map(
+            |(id, title, starts_at, ends_at, is_ongoing)| LoadedMaintenanceWindow {
                 id,
                 title: title.unwrap_or_default(),
                 starts_at: starts_at.map(|t| t.to_rfc3339()),
                 ends_at: ends_at.map(|t| t.to_rfc3339()),
                 is_ongoing,
                 suppresses_alerts: is_ongoing,
-            }
-        })
+            },
+        )
         .collect())
 }
