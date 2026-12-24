@@ -35,10 +35,8 @@ use crate::backup_store::BackupFailure;
 use crate::postgres_tools::{file_sha256, restore_dump};
 use crate::restore_preview::{issues_text, major_of, unacknowledged_warnings, BackupRow};
 use chrono::Utc;
-use fred::interfaces::KeysInterface;
-use fred::types::scan::Scanner;
-use futures::TryStreamExt;
-use ou_cache::ValkeyCacheBackend;
+use futures::{stream, StreamExt, TryStreamExt};
+use ou_cache::CacheBackend;
 use ou_config::DatastoreConfig;
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
 use ou_jobs::PgJobQueue;
@@ -86,10 +84,10 @@ impl RestoreState {
     }
 }
 
-/// What a restore says when Valkey is not connected and the cached permissions stay.
-pub const CACHES_NOT_CLEARED_MESSAGE: &str = "Valkey was not connected, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete them from Valkey: each key that starts with project-permissions-, and each user-<user id> key. Restarting Valkey clears them only when it keeps nothing on disk: with VALKEY_APPEND_ONLY=yes, or the chart's valkey.master.persistence.enabled, it loads them again.";
+/// How many cached permission sets are deleted side by side.
+const CLEARED_AT_ONCE: usize = 32;
 
-/// Whether a key in Valkey is one of the permission sets a restore clears
+/// Whether a key of the server's cache is one of the permission sets a restore clears
 /// (`isRestoreClearedCacheKey`): a user's global set, `user-<id>` with nothing after the id, or
 /// their set in a project. The queues, the sessions, the locks and the other keys that start
 /// with `user-` stay.
@@ -101,42 +99,27 @@ pub fn is_restore_cleared_cache_key(key: &str) -> bool {
 
 /// Deletes the permissions OneUptime keeps for every signed-in user, for up to a day, built
 /// from the data before the restore (`clearCachesAfterRestore`): they are rebuilt from the
-/// restored data on the next request. Says how many went. OneUptime's keys have no
-/// `namespace`; a test's do.
+/// restored data on the next request. They are in Valkey, or in the server's own memory where
+/// there is none (#17587). Says how many went. OneUptime's keys have no `namespace`; a test's do.
 pub async fn clear_cached_permissions(
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: &dyn CacheBackend,
     namespace: &str,
 ) -> Result<String, String> {
-    let Some(valkey) = valkey else {
-        tracing::warn!("Backups: {CACHES_NOT_CLEARED_MESSAGE}");
-        return Ok(CACHES_NOT_CLEARED_MESSAGE.to_string());
-    };
-    let client = valkey.client();
     let mut cached: Vec<String> = Vec::new();
     for kind in ["user-", "project-permissions-"] {
-        let pages = client.scan(format!("{namespace}{kind}*"), Some(500), None);
-        let found: Vec<Vec<String>> = pages
-            .map_ok(|mut page| {
-                let keys = page.take_results().unwrap_or_default();
-                page.next();
-                keys.into_iter()
-                    .filter_map(fred::types::Key::into_string)
-                    .filter(|key| {
-                        key.strip_prefix(namespace)
-                            .is_some_and(is_restore_cleared_cache_key)
-                    })
-                    .collect()
-            })
-            .try_collect()
-            .await
-            .map_err(said)?;
-        cached.extend(found.into_iter().flatten());
+        let start = format!("{namespace}{kind}");
+        let found = cache.keys_starting_with(&start).await.map_err(said)?;
+        cached.extend(found.into_iter().filter(|key| {
+            key.strip_prefix(namespace)
+                .is_some_and(is_restore_cleared_cache_key)
+        }));
     }
-    let mut cleared = 0;
-    for keys in cached.chunks(500) {
-        let unlinked = client.unlink::<u64, _>(keys.to_vec()).await;
-        cleared += unlinked.map_err(said)?;
-    }
+    let cleared = cached.len();
+    stream::iter(cached.iter().map(|key| cache.delete(key)))
+        .buffer_unordered(CLEARED_AT_ONCE)
+        .try_collect::<()>()
+        .await
+        .map_err(said)?;
     Ok(format!(
         "Cleared {cleared} cached permission{}.",
         if cleared == 1 { "" } else { "s" }
@@ -629,7 +612,9 @@ impl BackupRunner<'_> {
                     if count == 1 { "" } else { "s" }
                 ),
             });
-            notes.push(clear_cached_permissions(self.store.valkey(), "").await?);
+            if let Some(cache) = self.store.cache() {
+                notes.push(clear_cached_permissions(cache, "").await?);
+            }
             notes.push(self.keep_backup_settings(own_setting, destination).await);
             restore.state.backup_settings_settled = true;
             restore.save_state().await;

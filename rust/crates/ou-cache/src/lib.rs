@@ -452,6 +452,12 @@ pub trait CacheBackend: Send + Sync {
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError>;
     /// Deletes `key`.
     async fn delete(&self, key: &str) -> Result<(), CacheError>;
+    /// The keys that start with `prefix`, for who clears a kind of value and does not know whose
+    /// there are. Every cache a server has answers; a test's own need not.
+    async fn keys_starting_with(&self, _prefix: &str) -> Result<Vec<String>, CacheError> {
+        let why = "this cache does not say which keys it holds";
+        Err(CacheError::Backend(why.to_string()))
+    }
     /// The Valkey this backend is, for a caller that keeps a value there in a type of
     /// Valkey's own (an integer, a set) as Node does: `None` for any other backend.
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {

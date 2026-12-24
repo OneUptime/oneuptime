@@ -20,7 +20,7 @@ use backups::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
-use fred::interfaces::KeysInterface;
+use ou_cache::testing::each_server_cache;
 use ou_db_pg::password_file::follow_password_file;
 use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
 use ou_ee::postgres_tools::{restore_dump, verify_dump, PostgresToolEnvironment};
@@ -991,59 +991,48 @@ async fn a_restore_whose_worker_stopped_is_undone_by_the_next_tick() -> TestResu
     Ok(())
 }
 
+/// Wherever the server keeps them: in Valkey, or in its own memory where there is none (#17587).
 #[tokio::test]
-async fn the_cached_permissions_go_and_everything_else_in_valkey_stays() -> TestResult {
-    let Some(url) = std::env::var("OU_TEST_VALKEY_URL").ok() else {
-        return Ok(());
-    };
-    let valkey = ou_cache::ValkeyCacheBackend::connect(&url).await?;
+async fn the_cached_permissions_go_and_everything_else_in_the_cache_stays() -> TestResult {
+    let kept_for = Duration::from_secs(60);
     let namespace = format!("ou-test-restore-{}:", Uuid::new_v4());
-    let user = Uuid::new_v4();
-    let write = |key: String| {
-        let client = valkey.client();
-        async move {
-            let expires = fred::types::Expiration::EX(60);
-            client
-                .set::<(), _, _>(key, "{}", Some(expires), None, false)
-                .await
+    for cache in each_server_cache().await? {
+        let user = Uuid::new_v4();
+        let cached = [
+            format!("{namespace}user-{user}"),
+            format!("{namespace}project-permissions-{user}:{}", Uuid::new_v4()),
+        ];
+        let kept = [
+            format!("{namespace}user-{user}-sessions"),
+            format!("{namespace}user-not-an-id"),
+            format!("{namespace}queue"),
+        ];
+        for key in cached.iter().chain(&kept) {
+            cache.set(key, "{}".to_string(), kept_for).await?;
         }
-    };
-    let cached = [
-        format!("{namespace}user-{user}"),
-        format!("{namespace}project-permissions-{user}:{}", Uuid::new_v4()),
-    ];
-    let kept = [
-        format!("{namespace}user-{user}-sessions"),
-        format!("{namespace}user-not-an-id"),
-        format!("{namespace}queue"),
-    ];
-    for key in cached.iter().chain(&kept) {
-        write(key.clone()).await?;
-    }
-    assert_eq!(
-        clear_cached_permissions(Some(&valkey), &namespace).await,
-        Ok("Cleared 2 cached permissions.".to_string())
-    );
-    for (keys, is_there) in [(&cached[..], 0), (&kept[..], 1)] {
-        for key in keys {
-            assert_eq!(
-                valkey.client().exists::<u64, _>(key).await?,
-                is_there,
-                "{key}"
-            );
+        assert_eq!(
+            clear_cached_permissions(cache.as_ref(), &namespace).await,
+            Ok("Cleared 2 cached permissions.".to_string())
+        );
+        for (keys, value) in [(&cached[..], None), (&kept[..], Some("{}"))] {
+            for key in keys {
+                assert_eq!(cache.get(key).await?.as_deref(), value, "{key}");
+            }
+        }
+        cache.set(&cached[0], "{}".to_string(), kept_for).await?;
+        assert_eq!(
+            clear_cached_permissions(cache.as_ref(), &namespace).await,
+            Ok("Cleared 1 cached permission.".to_string())
+        );
+        for key in &kept {
+            cache.delete(key).await?;
         }
     }
-    write(cached[0].clone()).await?;
-    assert_eq!(
-        clear_cached_permissions(Some(&valkey), &namespace).await,
-        Ok("Cleared 1 cached permission.".to_string())
-    );
-    valkey.client().unlink::<u64, _>(kept.to_vec()).await?;
     // A Valkey that refuses the scan: the restore says so.
     let url =
         fake_valkey::start(2, fake_valkey::Info::Answered, fake_valkey::Later::Silent).await?;
     let refusing = ou_cache::ValkeyCacheBackend::connect(&url).await?;
-    assert!(clear_cached_permissions(Some(&refusing), &namespace)
+    assert!(clear_cached_permissions(&refusing, &namespace)
         .await
         .is_err());
     Ok(())

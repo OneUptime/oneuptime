@@ -344,6 +344,15 @@ impl CacheBackend for LocalCacheBackend {
         self.cache.invalidate(key).await;
         Ok(())
     }
+
+    async fn keys_starting_with(&self, prefix: &str) -> Result<Vec<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(prefix) {
+            return kept.keys_starting_with(prefix).await;
+        }
+        let keys = self.cache.iter().map(|(key, _)| key);
+        let found = keys.filter(|key| key.starts_with(prefix));
+        Ok(found.map(Arc::unwrap_or_clone).collect())
+    }
 }
 
 /// What a counter holds after `updated`, where it was counted on.
