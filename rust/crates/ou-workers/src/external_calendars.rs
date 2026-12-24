@@ -289,7 +289,9 @@ fn no_answer(error: &HttpClientError) -> CalendarReadError {
         HttpClientError::Ssrf(SsrfError::ResolutionFailed(_) | SsrfError::Unreachable)
         | HttpClientError::Transport(_) => CalendarReadError::Unreachable,
         HttpClientError::Ssrf(_) => CalendarReadError::NotAllowed,
-        HttpClientError::ResponseTooLarge { .. } => CalendarReadError::TooLarge,
+        HttpClientError::ResponseTooLarge { .. } | HttpClientError::TooManyValues { .. } => {
+            CalendarReadError::TooLarge
+        }
     }
 }
 

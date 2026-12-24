@@ -104,6 +104,9 @@ impl StepRequest<'_> {
             PinnedRequestError::TooLarge { max_bytes, .. } => {
                 return StepFailure::Told(too_large(*max_bytes))
             }
+            PinnedRequestError::TooManyValues { .. } => {
+                return StepFailure::Told(error.to_string())
+            }
             PinnedRequestError::Unanswered { reason, .. } => reason,
             _ if elapsed >= self.time_limit => return self.out_of_time(),
             // axios's words for an answer whose body stopped before its end.

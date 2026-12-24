@@ -2,6 +2,7 @@
 
 use super::sql_sampler::push_warning;
 use super::*;
+use ou_config::TextRoom;
 use ou_http_kit::{read_answer, PinnedRequestError};
 
 // ============================================================================
@@ -791,7 +792,9 @@ pub(super) async fn search_get(
     let body = read_answer(resp, MAX_SEARCH_RESPONSE_BYTES)
         .await
         .map_err(|error| match error {
-            PinnedRequestError::TooLarge { .. } => SearchGetError::TooLarge,
+            PinnedRequestError::TooLarge { .. } | PinnedRequestError::TooManyValues { .. } => {
+                SearchGetError::TooLarge
+            }
             error => SearchGetError::Transport(error.to_string()),
         })?;
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
@@ -1249,6 +1252,17 @@ pub(super) async fn sample_search_store(
         if page_read.truncated_by_budget {
             is_complete = false;
         }
+        if page_read.is_out_of_room {
+            is_complete = false;
+            push_warning(
+                &mut warnings,
+                format!(
+                    "Read only {} documents of {}: the values of more of them would take over {MAX_VALUES_MB}\u{a0}MB of memory.",
+                    page_read.sources.len(),
+                    group.name
+                ),
+            );
+        }
         if let Some(err) = page_read.error {
             consecutive_failures += 1;
             is_complete = false;
@@ -1457,6 +1471,7 @@ struct SearchGroupPageRead {
     sources: Vec<JsonValue>,
     error: Option<String>,
     truncated_by_budget: bool,
+    is_out_of_room: bool,
 }
 
 struct SearchGroupReadRequest<'a> {
@@ -1484,6 +1499,8 @@ async fn fetch_search_group_documents(
     let mut page_size = SEARCH_PAGE_SIZE.min(wanted).max(1);
     let mut read_error: Option<String> = None;
     let mut truncated_by_budget = false;
+    let room = TextRoom::of_megabytes(MAX_VALUES_MB);
+    let mut is_out_of_room = false;
 
     while sources.len() < wanted {
         if Utc::now() >= options.deadline || *bytes_read >= options.limits.max_bytes_total {
@@ -1558,6 +1575,10 @@ async fn fetch_search_group_documents(
             }
             Ok((_, body)) => {
                 *bytes_read += body.len() as u64;
+                if room.take_value_of(&body).is_err() {
+                    is_out_of_room = true;
+                    break;
+                }
                 let parsed = serde_json::from_str::<Value>(&body).ok();
                 let hits = read_hit_sources(parsed.as_ref());
                 let hit_count = hits.len();
@@ -1573,5 +1594,6 @@ async fn fetch_search_group_documents(
         sources,
         error: read_error,
         truncated_by_budget,
+        is_out_of_room,
     }
 }

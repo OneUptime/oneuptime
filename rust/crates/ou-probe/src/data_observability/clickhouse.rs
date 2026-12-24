@@ -383,6 +383,9 @@ impl ClickHouseHttpClient {
                         "ClickHouse's answer while {operation} was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
                     ))
                 }
+                Err(error @ PinnedRequestError::TooManyValues { .. }) => {
+                    return Err(error.to_string())
+                }
                 Err(_) => String::new(),
             };
 

@@ -300,13 +300,18 @@ async fn mattermost_and_matrix_pin_dns_to_validated_ips_and_block_live_localhost
 
 #[tokio::test]
 async fn an_answer_of_a_chat_server_is_read_up_to_a_limit() -> Result<(), TestError> {
-    let app = Router::new().route(
-        "/{megabytes}",
-        get(|Path(megabytes): Path<usize>| async move {
-            let text = "x".repeat(megabytes * 1024 * 1024);
-            Json(json!({ "id": "post-1", "message": text }))
-        }),
-    );
+    let app = Router::new()
+        .route(
+            "/{megabytes}",
+            get(|Path(megabytes): Path<usize>| async move {
+                let text = "x".repeat(megabytes * 1024 * 1024);
+                Json(json!({ "id": "post-1", "message": text }))
+            }),
+        )
+        .route(
+            "/small-values",
+            get(|| async { format!("[{}0]", r#"{"a":1},"#.repeat(400_000)) }),
+        );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server_url = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(axum::serve(listener, app).into_future());
@@ -326,6 +331,11 @@ async fn an_answer_of_a_chat_server_is_read_up_to_a_limit() -> Result<(), TestEr
             WorkspaceType::Matrix,
             "/8",
             Err("Matrix's answer was larger than 8\u{a0}MB, so it was not read."),
+        ),
+        (
+            WorkspaceType::Matrix,
+            "/small-values",
+            Err("The values of Matrix's answer take more than 256\u{a0}MB of memory, so it was not read."),
         ),
     ] {
         let answered = call_pinned_server(

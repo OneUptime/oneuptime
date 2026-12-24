@@ -65,6 +65,10 @@ async fn fetch_openai_compatible_served_model_covers_config_ssrf_success_empty_r
             get(|| async { (StatusCode::OK, r#"{"data":[]}"#) }),
         )
         .route(
+            "/small-values/v1/models",
+            get(|| async { format!("[{}0]", r#"{"a":1},"#.repeat(400_000)) }),
+        )
+        .route(
             "/redir/v1/models",
             get(|| async {
                 (
@@ -110,6 +114,17 @@ async fn fetch_openai_compatible_served_model_covers_config_ssrf_success_empty_r
         )
         .await;
     assert!(matches!(empty_err, Err(LlmError::InvalidConfig(_))));
+
+    let too_much = local_client
+        .fetch_openai_compatible_served_model(
+            &oai_compat_config(Some(&format!("http://{addr}/small-values/v1"))),
+            true,
+        )
+        .await;
+    assert_eq!(
+        too_much.map_err(|error| error.to_string()),
+        Err("OpenAICompatible API request failed: the values of the answer take more than 256\u{a0}MB of memory, so it was not read.".to_string())
+    );
 
     let redir_err = local_client
         .fetch_openai_compatible_served_model(

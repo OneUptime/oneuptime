@@ -138,9 +138,9 @@ pub(crate) fn failure_code(error: &PinnedRequestError) -> &str {
     let reason = match error {
         PinnedRequestError::Unanswered { reason, .. } => reason,
         PinnedRequestError::Aborted { .. } => return "ECONNRESET",
-        PinnedRequestError::TooLarge { .. } | PinnedRequestError::BudgetSpent { .. } => {
-            return ANSWER_TOO_LARGE
-        }
+        PinnedRequestError::TooLarge { .. }
+        | PinnedRequestError::BudgetSpent { .. }
+        | PinnedRequestError::TooManyValues { .. } => return ANSWER_TOO_LARGE,
         PinnedRequestError::DecodeFailed { .. } => return "Z_DATA_ERROR",
         PinnedRequestError::Ssrf(_) => return "",
     };

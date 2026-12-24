@@ -475,6 +475,41 @@ async fn an_answer_of_a_search_cluster_is_read_up_to_a_limit() -> TestResult {
 }
 
 #[tokio::test]
+async fn the_documents_of_an_index_are_read_while_there_is_room_for_their_values() -> TestResult {
+    // A page of two hundred documents whose values take about 100 MB.
+    let page = || async {
+        let records = r#"{"a":1},"#.repeat(128 * 1024);
+        let document = format!(r#"{{"_source":{{"a":[{records}0]}}}}"#);
+        let empty = r#",{"_source":{}}"#.repeat(SEARCH_PAGE_SIZE - 1);
+        format!(r#"{{"hits":{{"hits":[{document}{empty}]}}}}"#)
+    };
+    let indices = r#"[{"index": "events", "status": "open", "docs.count": "1000"}]"#;
+    let app = Router::new()
+        .route("/", get(|| async { "{}" }))
+        .route("/_cat/indices", get(move || async move { indices }))
+        .route("/{index}/_search", get(page));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let cluster = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let result = sample_search_store(
+        "Elasticsearch",
+        &cluster,
+        &compiled_options(10, 1_000, 50_000_000, Vec::new(), 60),
+        &TrustedCas::default(),
+    )
+    .await?;
+    assert_eq!(result.rows_read, 400);
+    assert!(!result.is_complete);
+    assert_eq!(
+        result.warnings,
+        ["Read only 400 documents of events: the values of more of them would take over 256\u{a0}MB of memory."]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http_scans(
 ) -> TestResult {
     // Connection string parsing error & valid cases

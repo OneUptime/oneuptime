@@ -105,6 +105,8 @@ pub const SEARCH_PAGE_SIZE: usize = 200;
 pub const MAX_FIELDS_PER_INDEX: usize = 250;
 /// Maximum bytes accepted for a single search HTTP response before halving page size (10 MiB).
 const MAX_SEARCH_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+/// What the values of the documents read of one index may take in memory, in MB.
+const MAX_VALUES_MB: usize = 256;
 /// Maximum consecutive table/index failures before stopping (`MAX_CONSECUTIVE_FAILURES`).
 const MAX_CONSECUTIVE_FAILURES: usize = 5;
 /// Maximum warnings kept in a scan result (`MAX_WARNINGS`).

@@ -244,18 +244,7 @@ impl LLMClient {
             let response = self
                 .send_with_retries(&call, retries, retry_deadline(timeout))
                 .await
-                .map_err(|err| match err {
-                    HttpClientError::Ssrf(e) => {
-                        LlmError::SsrfBlocked(format_egress_refusal(cfg.llm_type, &e))
-                    }
-                    HttpClientError::ResponseTooLarge { max_bytes } => LlmError::AnswerTooLarge {
-                        provider: Some(provider_name(cfg.llm_type)),
-                        max_bytes,
-                    },
-                    HttpClientError::Transport(e) => LlmError::Transport(
-                        format_provider_transport_error(cfg.llm_type, &e, Some(timeout)),
-                    ),
-                });
+                .map_err(|error| no_answer(cfg.llm_type, error, timeout));
             report_exchange(
                 "POST",
                 &endpoint,
@@ -461,29 +450,17 @@ impl LLMClient {
                 .min(LLM_PROVIDER_MAX_MODELS_LIST_BYTES),
         };
         let started_at = Instant::now();
-        let response =
-            send_pinned_request(
-                &policy,
-                &attempt_cfg,
-                Method::GET,
-                &models_url,
-                resolved_ips,
-                headers.clone(),
-                None,
-            )
-            .await
-            .map_err(|err| match err {
-                HttpClientError::Ssrf(e) => {
-                    LlmError::SsrfBlocked(format_egress_refusal(config.llm_type, &e))
-                }
-                HttpClientError::ResponseTooLarge { max_bytes } => LlmError::AnswerTooLarge {
-                    provider: Some(provider_name(config.llm_type)),
-                    max_bytes,
-                },
-                HttpClientError::Transport(e) => LlmError::Transport(
-                    format_provider_transport_error(config.llm_type, &e, Some(timeout)),
-                ),
-            });
+        let response = send_pinned_request(
+            &policy,
+            &attempt_cfg,
+            Method::GET,
+            &models_url,
+            resolved_ips,
+            headers.clone(),
+            None,
+        )
+        .await
+        .map_err(|error| no_answer(config.llm_type, error, timeout));
         // Test LLM Provider shows the model list request too.
         report_exchange(
             "GET",
@@ -574,6 +551,29 @@ impl LLMClient {
             self.retry_clock.sleep(delay).await;
             attempt += 1;
         }
+    }
+}
+
+/// Why a request to a provider of `llm_type`, which had `timeout` for its answer, has none to
+/// use.
+fn no_answer(llm_type: LlmType, error: HttpClientError, timeout: Duration) -> LlmError {
+    match error {
+        HttpClientError::Ssrf(refusal) => {
+            LlmError::SsrfBlocked(format_egress_refusal(llm_type, &refusal))
+        }
+        HttpClientError::ResponseTooLarge { max_bytes } => LlmError::AnswerTooLarge {
+            provider: Some(provider_name(llm_type)),
+            max_bytes,
+        },
+        HttpClientError::TooManyValues { .. } => LlmError::Unanswered(format!(
+            "{} API request failed: {error}.",
+            provider_name(llm_type)
+        )),
+        HttpClientError::Transport(words) => LlmError::Transport(format_provider_transport_error(
+            llm_type,
+            &words,
+            Some(timeout),
+        )),
     }
 }
 
