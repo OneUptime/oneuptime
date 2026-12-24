@@ -42,7 +42,7 @@ fn wake(workflow: &str, run: &str) -> Result<ExecuteWorkflowRequest, Box<dyn std
 
 /// Pages whoever it is asked to, and keeps what about.
 #[derive(Debug, Default)]
-struct Pager {
+pub(crate) struct Pager {
     paged: Mutex<Vec<(Vec<String>, String)>>,
 }
 

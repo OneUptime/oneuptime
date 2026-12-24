@@ -40,6 +40,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Barrier;
 
+use crate::resume_state::Pager;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub(crate) fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
@@ -1206,6 +1208,31 @@ async fn a_triggers_values_are_never_read_as_templates() -> TestResult {
             "Value: \nconfigured abc",
         ]
     );
+    Ok(())
+}
+
+/// The step after a page reads whom it paged, by the ID each of them has.
+#[tokio::test]
+async fn the_step_after_a_page_reads_whom_it_paged() -> TestResult {
+    let jane = "10000000-0000-4000-8000-000000000001";
+    let incident = "bbbbbbbb-0000-4000-8000-000000000001";
+    let settings = json!({ "users": [jane], "about": "incident", "incident-id": incident });
+    let paged = "{{local.components.p.returnValues.paged-users[0].id}}";
+    let (mut engine, _) = engine_with(vec![workflow(
+        "page",
+        vec![
+            node("t", "manual", json!({})),
+            node("p", "page-users", settings),
+            node("l", "log", json!({ "value": paged })),
+        ],
+        vec![edge("t", "success", "p"), edge("p", "success", "l")],
+    )]);
+    let backend = LiveIntegrationBackend::new();
+    engine.integration_backend =
+        Arc::new(backend.with_on_call_page_backend(Arc::new(Pager::default())));
+    let log = engine.execute(request("page")).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
+    assert_eq!(wrote(&log, "l"), ["Value: ", jane]);
     Ok(())
 }
 

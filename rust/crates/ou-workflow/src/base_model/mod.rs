@@ -285,10 +285,11 @@ impl Table {
     }
 }
 
-/// A record of the table `table_name` as a step hands it on ([`Table::model`]).
-pub(crate) fn model_of(table_name: &str, record: Value) -> Value {
+/// The fields `select` names of a record of the table `table_name`, as a step hands them on
+/// ([`Table::model`]).
+pub(crate) fn model_of(table_name: &str, record: Value, select: &Map<String, Value>) -> Value {
     match Table::find(table_name) {
-        Some(table) => table.model(record, None),
+        Some(table) => table.model(record, Some(select)),
         None => record,
     }
 }
