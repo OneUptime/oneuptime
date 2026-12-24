@@ -35,6 +35,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::stores::NotificationDataStore;
+use crate::installation_brand::installation_brand;
 use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::voice_sms::{
     get_spoken_call_voice, to_spoken_text, verify_twilio_webhook_signature, CatalogCallVoice,
@@ -333,7 +334,7 @@ fn push_xml_attr(out: &mut String, text: &str) {
 }
 
 fn push_say(out: &mut String, sentence: &str, voice: Option<&CatalogCallVoice>) {
-    let spoken = to_spoken_text(sentence);
+    let spoken = to_spoken_text(&installation_brand().text(sentence));
     if spoken.trim().is_empty() {
         return;
     }

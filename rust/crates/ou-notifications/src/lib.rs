@@ -41,6 +41,7 @@ pub mod email_store;
 pub mod email_templates;
 pub mod email_words;
 pub mod handlebars;
+pub(crate) mod installation_brand;
 pub mod matrix_markdown;
 pub mod mattermost_text;
 pub mod messaging_push;
@@ -138,6 +139,7 @@ pub use email::{
     PostmarkTransport, ResendTransport, SendGridTransport, SmtpAuth, SmtpOAuthConfig,
     SmtpOAuthGrant, SmtpOAuthService, SmtpRetries, SmtpTlsMode, SmtpTransport,
 };
+pub use installation_brand::{installation_brand, set_installation_brand, InstallationBrand};
 pub use messaging_push::{
     build_expo_message_json, build_vapid_authorization, can_transition_whatsapp_status,
     encrypt_rfc8291_aes128gcm, is_allowed_web_push_endpoint, is_valid_discord_webhook_url,

@@ -1,6 +1,7 @@
 //! Twilio webhook signature verification, HTTP client with CA bundle & retries, and phone number lifecycle.
 
 use super::*;
+use crate::installation_brand::installation_brand;
 use crate::tries::{tried, NoAnswer, Tries, WayOut};
 use crate::twilio_errors::{describe_twilio_code, read_twilio_code};
 use aws_lc_rs::hmac;
@@ -542,7 +543,8 @@ impl TwilioClient {
         body: &str,
         status_callback_url: Option<&str>,
     ) -> Result<String, TelephonyError> {
-        let fitted = fit_text_to_length(body, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN);
+        let body = installation_brand().text(body).into_owned();
+        let fitted = fit_text_to_length(&body, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN);
         let url = self.account_url("Messages.json");
         // In the order twilio-node writes Node's `messages.create`.
         let mut form = vec![("To", to.to_owned())];
@@ -658,9 +660,10 @@ impl TwilioClient {
         status_callback_url: Option<&str>,
         voicemail_callback_url: Option<&str>,
     ) -> Result<(String, W), TelephonyError> {
+        let brand = installation_brand();
         let mut ways = ways.into_iter().peekable();
         while let Some((way, steps, speech)) = ways.next() {
-            let twiml = build_twiml_for_call_with_speech(steps, &speech);
+            let twiml = build_twiml_for_call_with_speech(&brand.steps(steps), &speech);
             let placed = self
                 .post_call_twiml(to, twiml, status_callback_url, voicemail_callback_url)
                 .await;
