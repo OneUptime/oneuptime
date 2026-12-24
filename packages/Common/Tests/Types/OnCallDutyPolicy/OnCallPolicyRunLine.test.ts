@@ -27,6 +27,8 @@ import {
   ON_CALL_TEST_PAGE_ENDED_UNANSWERED_MESSAGE,
   ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE,
 } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
+import path from "path";
+import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * AN ON-CALL POLICY RUN'S OWN LINE, READ BACK AS A CODE (#8330).
@@ -89,6 +91,31 @@ describe("readOnCallPolicyRunLine", () => {
       readOnCallPolicyRunLine(ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE),
     ).toEqual({ code: OnCallPolicyRunLineCode.PolicyHasNoRules });
   });
+
+  test.each([
+    [
+      "hooks/oncall/methods_and_runs.rs",
+      ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
+    ],
+    [
+      "policy_runs/execute_pending.rs",
+      ON_CALL_POLICY_ARCHIVED_EXECUTION_STOPPED_MESSAGE,
+    ],
+    ["escalation/mod.rs", ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE],
+  ])(
+    "the server writes it in these words: %s",
+    (file: string, line: string) => {
+      expect(
+        readRustModuleSource(
+          path.resolve(
+            __dirname,
+            "../../../../../rust/crates/ou-domain-incidents/src",
+            file,
+          ),
+        ),
+      ).toContain(`"${line}"`);
+    },
+  );
 
   test.each([...ON_CALL_POLICY_RUN_RECORD_KINDS])(
     "a run that stopped because its %s was acknowledged or resolved names it",
