@@ -336,30 +336,16 @@ pub async fn send_unified_push(
     let client = pinned_client(builder, &validated, resolved_ips)
         .build()
         .map_err(transport_error)?;
-    let resp = client
-        .post(validated)
-        .header(http::header::CONTENT_ENCODING, "aes128gcm")
-        .header(http::header::CONTENT_TYPE, "application/octet-stream")
-        .header("ttl", "86400")
-        .header("urgency", urgency)
-        .body(ciphertext)
-        .send()
-        .outside()
-        .await
-        .map_err(transport_error)?;
-    let code = resp.status().as_u16();
-    if (200..300).contains(&code) {
-        Ok(PushEndpointOutcome::Delivered)
-    } else if code == 404 || code == 410 {
-        Ok(PushEndpointOutcome::UnverifySubscription(code))
-    } else {
-        let body = read_bounded_body(resp, WEBHOOK_MAX_RESPONSE_BYTES).await;
-        Err(MessagingError::Provider {
-            provider: "UnifiedPush".to_owned(),
-            status_code: code,
-            message: body,
-        })
-    }
+    let request = || {
+        client
+            .post(validated.clone())
+            .header(http::header::CONTENT_ENCODING, "aes128gcm")
+            .header(http::header::CONTENT_TYPE, "application/octet-stream")
+            .header("ttl", "86400")
+            .header("urgency", urgency)
+            .body(ciphertext.clone())
+    };
+    push_to_endpoint("UnifiedPush", request).await
 }
 
 // ============================================================================
