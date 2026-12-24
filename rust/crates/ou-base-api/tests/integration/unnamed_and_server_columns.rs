@@ -16,13 +16,17 @@ use ou_base_api::router::TABLES_WITHOUT_ROUTES;
 use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
 };
-use ou_db_pg::metadata::{is_replaced_on_create, is_server_owned_on_create};
-use ou_db_pg::rbac::effective_column_permissions;
+use ou_db_pg::metadata::{
+    is_replaced_on_create, is_server_owned_on_create, SYSTEM_SERVER_OWNED_COLUMNS,
+};
+use ou_db_pg::rbac::{
+    answer_of_create, effective_column_permissions, effective_relation_permissions,
+};
 use ou_db_pg::{
     DatabaseRequestType, InMemoryPgExecutor, PgServiceConfig, PlanType, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
-use ou_schema_ir::{pg_tables, PgTableDescriptor};
+use ou_schema_ir::{pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -292,6 +296,29 @@ fn value_for(sql_type: &str) -> Value {
     }
 }
 
+/// Columns nobody may read that OneUptime fills in, and whose value a create leaves out all the
+/// same: clients send a project's id with every create, and the others say what is sent is
+/// replaced.
+const LEFT_OUT_ALL_THE_SAME: [(&str, &str); 4] = [
+    ("File", "projectId"),
+    ("Form", "shareKey"),
+    ("LlmProvider", "hasAdditionalParams"),
+    ("PacketCapture", "name"),
+];
+
+/// Whether a create goes on without the value it is sent for a column only the server sets: one
+/// its caller may read, as a record read and sent back whole carries it. One nobody may read is
+/// refused, but for what every record carries.
+fn is_left_out(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
+    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+    let is_made_up = column.computed
+        && readers.is_empty()
+        && column.server_owned != Some("always")
+        && !SYSTEM_SERVER_OWNED_COLUMNS.contains(&column.name)
+        && !LEFT_OUT_ALL_THE_SAME.contains(&(table.table_name, column.name));
+    is_server_owned_on_create(column) && !is_made_up
+}
+
 #[tokio::test]
 async fn a_create_takes_no_value_for_a_column_only_the_server_sets() -> TestResult {
     let exec = Arc::new(InMemoryPgExecutor::new());
@@ -317,7 +344,7 @@ async fn a_create_takes_no_value_for_a_column_only_the_server_sets() -> TestResu
         }
         for column in table.columns() {
             let may_set = effective_column_permissions(table, column, DatabaseRequestType::Create);
-            let is_left_out = is_server_owned_on_create(column)
+            let is_left_out = is_left_out(table, column)
                 || is_replaced_on_create(table.table_name, column)
                 || table.tenant_column == Some(column.name);
             if !may_set.is_empty() || is_left_out {
@@ -354,11 +381,81 @@ async fn a_create_takes_no_value_for_a_column_only_the_server_sets() -> TestResu
         ("LlmProvider", "isGlobalLlm"),
         ("Probe", "isGlobalProbe"),
         ("StatusPageDomain", "isCnameVerified"),
+        ("StatusPageDomain", "cnameVerificationToken"),
+        ("StatusPageSubscriber", "unsubscribeToken"),
+        ("StatusPage", "masterPasswordSalt"),
+        ("ApiKey", "apiKey"),
+        ("UserSMS", "verificationCode"),
+        ("Workflow", "webhookSecretKeyHash"),
     ] {
         assert!(refused.contains(&expected), "{expected:?} was not asked");
     }
     assert!(refused.len() > 900, "{} columns asked", refused.len());
     Ok(())
+}
+
+/// What a create answers holds no column nobody may read, whatever its record holds, but for the
+/// keys OneUptime makes and answers once, to the create (#17081).
+#[test]
+fn the_answer_of_a_create_holds_no_column_nobody_may_read() {
+    let read = DatabaseRequestType::Read;
+    let mut unreadable = Vec::new();
+    let mut taken_out = BTreeSet::new();
+    for table in pg_tables() {
+        let columns = table.columns().iter().map(|column| column.name);
+        let relations = table
+            .relations()
+            .iter()
+            .map(|relation| relation.property_name);
+        let record: Map<String, Value> = columns
+            .chain(relations)
+            .chain(["of a hook's own"])
+            .map(|name| (name.to_string(), json!(KEPT)))
+            .collect();
+        let answer = answer_of_create(table, record);
+        assert!(answer.contains_key("of a hook's own"));
+        let readers_of_columns = table.columns().iter().map(|column| {
+            (
+                column.name,
+                effective_column_permissions(table, column, read),
+            )
+        });
+        let readers_of_relations = table.relations().iter().map(|relation| {
+            let readers = effective_relation_permissions(table, relation, read);
+            (relation.property_name, readers)
+        });
+        for (name, readers) in readers_of_columns.chain(readers_of_relations) {
+            let is_answered = answer.contains_key(name);
+            if !readers.is_empty() {
+                assert!(is_answered, "{}.{name}", table.table_name);
+            } else if !is_answered {
+                taken_out.insert((table.table_name, name));
+            } else if name != "_id" {
+                unreadable.push((table.table_name, name));
+            }
+        }
+    }
+    unreadable.sort_unstable();
+    assert_eq!(
+        unreadable,
+        [
+            ("ApiKey", "apiKey"),
+            ("ProjectSCIM", "bearerToken"),
+            ("SecurityBlocklistFeed", "secret"),
+            ("StatusPageSCIM", "bearerToken"),
+        ]
+    );
+    for secret in [
+        ("StatusPageSubscriber", "unsubscribeToken"),
+        ("StatusPageSubscriber", "subscriptionConfirmationToken"),
+        ("StatusPageSubscriber", "slackIncomingWebhookUrl"),
+        ("StatusPagePrivateUser", "resetPasswordToken"),
+        ("ProjectSMTPConfig", "password"),
+        ("ProjectCallSMSConfig", "providerSecrets"),
+        ("CodeRepository", "secretToken"),
+    ] {
+        assert!(taken_out.contains(&secret), "{secret:?} is answered");
+    }
 }
 
 /// A script or a relay that sends more than OneUptime knows still gets its
