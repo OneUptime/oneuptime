@@ -48,6 +48,7 @@ pub mod license_hooks;
 pub mod marketplace;
 pub mod marketplace_api;
 pub mod marketplace_clients;
+mod new_account;
 pub mod pg_billing;
 pub mod pg_governance;
 pub mod pg_license;
