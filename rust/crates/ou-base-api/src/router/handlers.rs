@@ -27,8 +27,9 @@ pub(super) fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, 
     if bytes.is_empty() {
         return Ok(Map::new());
     }
-    let raw: Value = serde_json::from_slice(bytes)
+    let mut raw: Value = serde_json::from_slice(bytes)
         .map_err(|e| DbError::BadData(format!("Invalid JSON body: {e}")))?;
+    read_whole_numbers(&mut raw);
     let wire = deserialize_value(&raw, false)
         .map_err(|e| DbError::BadData(format!("Invalid wire payload: {e}")))?;
     drop(raw);
