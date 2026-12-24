@@ -14,6 +14,7 @@ use crate::user_notifications::ChannelDispatcher;
 use chrono::{DateTime, Utc};
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
 use ou_cache::redis_semaphore::Semaphore;
+use ou_db_pg::announce_update;
 use ou_db_pg::heap_future::boxed;
 use ou_markdown::remove_openstack_reach_from_description;
 use parking_lot::Mutex;
@@ -137,17 +138,24 @@ async fn skip_disabled_pending_rows(
                  {due_pred}
                ORDER BY "_id" ASC
                LIMIT $1
-           )"#,
+           )
+           RETURNING "_id""#,
         table = meta.table,
         status = meta.status_col,
         msg = meta.msg_col,
         due_pred = is_due.as_deref().unwrap_or_default(),
     );
-    let mut skip = sqlx::query(sqlx::AssertSqlSafe(skip_sql.as_str())).bind(BATCH_LIMIT);
+    let mut skip = sqlx::query_scalar(sqlx::AssertSqlSafe(skip_sql.as_str())).bind(BATCH_LIMIT);
     if is_due.is_some() {
         skip = skip.bind(now);
     }
-    let _ = skip.execute(pool).await;
+    let skipped: Result<Vec<Uuid>, sqlx::Error> = skip.fetch_all(pool).await;
+    match skipped {
+        Ok(ids) => announce_update(meta.table, &ids, &[meta.status_col, meta.msg_col]).await,
+        Err(error) => {
+            tracing::warn!(table = meta.table, %error, "Notifications that are turned off could not be marked as skipped");
+        }
+    }
 }
 
 /// The row a page of rows ended with: when it was made, and its id.
@@ -451,19 +459,28 @@ async fn settle_notification_status(
     message: &str,
 ) -> Result<(), sqlx::Error> {
     let sql = format!(
-        r#"UPDATE "{table}"
+        r#"UPDATE "{table}" it
            SET "{status}" = $2, "{message}" = $3, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+           FROM "{table}" was
+           WHERE it."_id" = $1 AND was."_id" = it."_id" AND it."deletedAt" IS NULL
+           RETURNING was."{status}" IS DISTINCT FROM it."{status}",
+                     was."{message}" IS DISTINCT FROM it."{message}""#,
         table = meta.table,
         status = meta.status_col,
         message = meta.msg_col,
     );
-    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+    let is_new: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(status)
         .bind(message)
-        .execute(pool)
+        .fetch_optional(pool)
         .await?;
+    let (status, message) = is_new.unwrap_or_default();
+    let changed: Vec<&str> = [(meta.status_col, status), (meta.msg_col, message)]
+        .into_iter()
+        .filter_map(|(column, is_new)| is_new.then_some(column))
+        .collect();
+    announce_update(meta.table, &[id], &changed).await;
     Ok(())
 }
 

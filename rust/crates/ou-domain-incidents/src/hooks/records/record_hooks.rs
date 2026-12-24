@@ -484,7 +484,11 @@ impl ModelHooks for RecordHooks {
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
 
-        let mut episode_ids_set: HashSet<String> = HashSet::new();
+        let mut episodes: HashSet<(Uuid, Uuid)> = HashSet::new();
+        let episode_of = |row: &PgRow, column: &str| {
+            let project_id = Uuid::parse_str(&id_of(row, "projectId")).ok()?;
+            Some((project_id, Uuid::parse_str(&id_of(row, column)).ok()?))
+        };
         let (ep_col, member_table, member_rec_col, member_ep_col) = match self.record {
             Record::Incident => (
                 "incidentEpisodeId",
@@ -505,10 +509,7 @@ impl ModelHooks for RecordHooks {
             if !rid.is_empty() {
                 rec_ids.push(rid);
             }
-            let ep_id = id_of(row, ep_col);
-            if !ep_id.is_empty() {
-                episode_ids_set.insert(ep_id.to_lowercase());
-            }
+            episodes.extend(episode_of(row, ep_col));
         }
         if !rec_ids.is_empty() {
             let member_rows = find_rows(
@@ -518,25 +519,17 @@ impl ModelHooks for RecordHooks {
                     member_rec_col,
                     json!({"_type": "Includes", "value": rec_ids}),
                 )]),
-                columns(&[member_ep_col]),
+                columns(&["projectId", member_ep_col]),
                 None,
                 super::super::LIMIT_PER_PROJECT,
             )
             .await?;
-            for m in member_rows {
-                let eid = id_of(&m, member_ep_col);
-                if !eid.is_empty() {
-                    episode_ids_set.insert(eid.to_lowercase());
-                }
-            }
+            episodes.extend((member_rows.iter()).filter_map(|m| episode_of(m, member_ep_col)));
         }
 
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(RecordDeleteCarry {
-                rows,
-                episode_ids: episode_ids_set.into_iter().collect(),
-            }),
+            CarryForward::new(RecordDeleteCarry { rows, episodes }),
         ))
     }
 
@@ -626,33 +619,16 @@ impl ModelHooks for RecordHooks {
         // 2. Soft-delete orphaned episode members, recount affected episodes, and cancel active
         //    on-call runs triggered by the deleted incidents/alerts.
         if let Some(ref pool) = self.postgres {
-            let (
-                member_table,
-                member_rec_col,
-                member_ep_col,
-                episode_table,
-                count_col,
-                record_table,
-                run_col,
-                noun,
-            ) = match self.record {
+            let (member_table, member_rec_col, run_col, noun) = match self.record {
                 Record::Incident => (
                     "IncidentEpisodeMember",
                     "incidentId",
-                    "incidentEpisodeId",
-                    "IncidentEpisode",
-                    "incidentCount",
-                    "Incident",
                     "triggeredByIncidentId",
                     "incident",
                 ),
                 Record::Alert => (
                     "AlertEpisodeMember",
                     "alertId",
-                    "alertEpisodeId",
-                    "AlertEpisode",
-                    "alertCount",
-                    "Alert",
                     "triggeredByAlertId",
                     "alert",
                 ),
@@ -674,33 +650,22 @@ impl ModelHooks for RecordHooks {
                 );
             }
 
-            if let Some(ref carry) = carried {
-                for ep_id in &carry.episode_ids {
-                    if let Ok(ep_uuid) = Uuid::parse_str(ep_id) {
-                        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
-                            r#"UPDATE "{episode_table}"
-                               SET "{count_col}" = (
-                                   SELECT COUNT(*)::int
-                                   FROM "{member_table}" m
-                                   JOIN "{record_table}" r ON r."_id" = m."{member_rec_col}"
-                                   WHERE m."{member_ep_col}" = $1
-                                     AND m."deletedAt" IS NULL
-                                     AND r."deletedAt" IS NULL
-                               ),
-                               "updatedAt" = NOW()
-                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                        )))
-                        .bind(ep_uuid)
-                        .execute(pool)
-                        .await
-                        {
-                            tracing::error!(
-                                episode_id = %ep_uuid,
-                                error = %err,
-                                "Failed to recount episode after member record deletion"
-                            );
-                        }
-                    }
+            // Their episodes, counted again without them (`findEpisodesOfIncidents`).
+            let is_incident = self.record == Record::Incident;
+            for &(project_id, episode_id) in carried.iter().flat_map(|carry| &carry.episodes) {
+                let counted = sync_episode_count_and_templates(
+                    pool,
+                    is_incident,
+                    project_id,
+                    episode_id,
+                    false,
+                );
+                if let Err(err) = counted.await {
+                    tracing::error!(
+                        episode_id = %episode_id,
+                        error = %err,
+                        "Failed to recount episode after member record deletion"
+                    );
                 }
             }
 

@@ -6,6 +6,7 @@
 use crate::fixtures::{deps, run_job, run_job_failing, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
+use ou_db_pg::testing::ToldWorkflows;
 use ou_telemetry::otlp_codec::{
     span_to_row, AnyValue, KeyValue, OtlpSpan, RowMaterializeContext, ScalarEntityKeys,
 };
@@ -473,6 +474,7 @@ async fn each_budget_counts_its_scope_s_calls_once_and_its_metrics_as_a_counter_
     insert(&clickhouse, "SpanItemV3", &calls).await?;
     insert(&clickhouse, "MetricItemV3", &points).await?;
 
+    let told = ToldWorkflows::install(&pool);
     let result = run_job(&deps, LLM_COST_BUDGETS_JOB_NAME, JobDeadline::none()).await?;
     assert_eq!(result.records_processed, 4, "{}", result.summary);
     assert_eq!(result.summary, "evaluated 4 LLM cost budget(s)");
@@ -494,6 +496,17 @@ async fn each_budget_counts_its_scope_s_calls_once_and_its_metrics_as_a_counter_
     // Nor one of a budget that is off or has no amount.
     for untouched in [disabled, no_amount] {
         assert_eq!(stamp(&pool, untouched).await?, (None, None));
+    }
+    // The workflows that wait for a budget heard of its spend, once each.
+    let told = told.updated("LlmCostBudget");
+    assert_eq!(told.len(), 4, "{told:?}");
+    for (budget, spend) in [(everything, 6.5), (azure_chat, 0.25), (sonnet, 1.2)] {
+        let heard = (told.iter()).find(|(id, _)| *id == budget.to_string());
+        let (_, columns) = heard.ok_or("a budget nobody heard of")?;
+        // A stored amount reads as its digits.
+        let amount = &columns["currentDaySpendInUSD"];
+        let amount = (amount.as_f64()).or_else(|| amount.as_str()?.parse().ok());
+        assert!(close(amount, spend), "{columns}");
     }
 
     let published = gauges(&clickhouse, project).await?;

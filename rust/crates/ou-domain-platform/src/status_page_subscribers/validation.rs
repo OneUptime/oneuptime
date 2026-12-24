@@ -493,7 +493,10 @@ pub(super) async fn emit_subscriber_hooks(
     if let Some(ref wf) = state.workflow_emitter {
         let mut data = event.fields;
         data.insert("_id".to_string(), json!(event.subscriber_id));
-        data.insert("statusPageId".to_string(), json!(event.status_page_id));
+        // An update names only what it changed.
+        if event.workflow_trigger != "on-update" {
+            data.insert("statusPageId".to_string(), json!(event.status_page_id));
+        }
         wf.emit_workflow(WorkflowTriggerEvent {
             table_name: "StatusPageSubscriber".to_string(),
             trigger: event.workflow_trigger.to_string(),

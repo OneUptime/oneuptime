@@ -188,7 +188,7 @@ impl MonitorPauses<'_> {
         if monitors.is_empty() {
             return Ok(());
         }
-        sqlx::query(
+        let released: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "Incident" i
                SET "holdsMonitors" = FALSE, "updatedAt" = NOW(), "version" = "version" + 1
                WHERE i."projectId" = $1
@@ -196,14 +196,18 @@ impl MonitorPauses<'_> {
                  AND i."holdsMonitors" = TRUE
                  AND i."currentIncidentStateId" <> ALL($2)
                  AND EXISTS (SELECT 1 FROM "IncidentMonitor" im
-                             WHERE im."incidentId" = i."_id" AND im."monitorId" = ANY($3))"#,
+                             WHERE im."incidentId" = i."_id" AND im."monitorId" = ANY($3))
+               RETURNING i."_id""#,
         )
         .bind(self.project_id)
         .bind(&self.open_incident_states)
         .bind(monitors)
-        .execute(self.pool)
+        .fetch_all(self.pool)
         .await
-        .map(|_| ())
-        .map_err(|e| pg_failed("monitor_pause.resolved_hold_nothing", e))
+        .map_err(|e| pg_failed("monitor_pause.resolved_hold_nothing", e))?;
+        (self.service)
+            .announce_update("Incident", &released, &["holdsMonitors"])
+            .await;
+        Ok(())
     }
 }

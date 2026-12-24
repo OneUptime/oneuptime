@@ -13,6 +13,7 @@ use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, ClickHouseConfig,
     QuerySettings, Statement,
 };
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
 use ou_domain_platform::detection_rule_evaluator::real_time::evaluate_real_time;
@@ -305,6 +306,7 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
         None,
     )
     .await?;
+    let told = ToldWorkflows::install(&pool);
 
     let summary = evaluate_due_detection_rules(&deps, now, StdDuration::from_secs(120)).await?;
     assert_eq!(summary.rules_checked, 3, "{summary:?}");
@@ -492,6 +494,25 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
     assert_eq!(
         failed.get::<Option<String>, _>("lastError").as_deref(),
         Some("Sigma correlation \"Spray\": an event_count correlation needs a condition, such as `gte: 10`.")
+    );
+    // The workflows that wait for a rule heard that it matched, and why one failed.
+    let heard = |rule: Uuid, column: &str| -> usize {
+        (told.updated("DetectionRule").iter())
+            .filter(|(id, columns)| {
+                *id == rule.to_string() && columns.get(column).is_some_and(|now| !now.is_null())
+            })
+            .count()
+    };
+    assert_eq!(
+        (heard(each, "lastMatchAt"), heard(each, "lastError")),
+        (1, 0)
+    );
+    assert_eq!(
+        (
+            heard(correlation, "lastMatchAt"),
+            heard(correlation, "lastError")
+        ),
+        (0, 1)
     );
 
     // The run after: what arrived late is judged now, once, by when it arrived; the alerts of

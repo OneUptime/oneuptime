@@ -67,6 +67,24 @@ impl EpisodeAutoResolveTables {
             }
         }
     }
+
+    /// Writes since when every record of the episode has been resolved, or that not all are.
+    async fn write_all_resolved_at(
+        &self,
+        deps: &ExecutorDeps,
+        ep_id: Uuid,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<(), String> {
+        (deps.service)
+            .write_columns(
+                self.ep_table,
+                ep_id,
+                [(self.all_resolved_col, json!(since))],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
 }
 
 struct AutoResolveEpisodeRow {
@@ -185,17 +203,7 @@ async fn auto_resolve_single_episode(
 
     if member_states.is_empty() {
         if row.all_resolved_at.is_some() {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{ep_table}"
-                   SET "{all_resolved_col}" = NULL, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-                ep_table = tables.ep_table,
-                all_resolved_col = tables.all_resolved_col,
-            )))
-            .bind(row.ep_id)
-            .execute(&deps.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            tables.write_all_resolved_at(deps, row.ep_id, None).await?;
         }
         return Ok(false);
     }
@@ -210,17 +218,7 @@ async fn auto_resolve_single_episode(
 
     if any_unresolved {
         if row.all_resolved_at.is_some() {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{ep_table}"
-                   SET "{all_resolved_col}" = NULL, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-                ep_table = tables.ep_table,
-                all_resolved_col = tables.all_resolved_col,
-            )))
-            .bind(row.ep_id)
-            .execute(&deps.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            tables.write_all_resolved_at(deps, row.ep_id, None).await?;
         }
         // Auto-acknowledge only when episode is not already at/past Acknowledged.
         if !any_unacknowledged && !is_acknowledged_among(&states, &cur_sid.to_string()) {
@@ -259,18 +257,7 @@ async fn auto_resolve_single_episode(
     let resolved_since = match row.all_resolved_at {
         Some(ts) => ts,
         None => {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{ep_table}"
-                   SET "{all_resolved_col}" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-                ep_table = tables.ep_table,
-                all_resolved_col = tables.all_resolved_col,
-            )))
-            .bind(row.ep_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(|e| e.to_string())?;
+            (tables.write_all_resolved_at(deps, row.ep_id, Some(now))).await?;
             now
         }
     };

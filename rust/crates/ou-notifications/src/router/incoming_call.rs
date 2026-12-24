@@ -14,9 +14,9 @@ use crate::phone_number_providers::NumberAccount;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::escape::escape_html;
-use ou_db_pg::DbError;
+use ou_db_pg::{announce_insert, announce_upsert, DbError};
 use ou_i18n::ServerTranslator;
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::fmt;
 use std::sync::Arc;
@@ -844,6 +844,7 @@ impl IncomingCallStore for PgIncomingCallStore {
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        announce_insert("IncomingCallLog", &[id]).await;
 
         Ok(IncomingCallLogRecord {
             id: id.to_string(),
@@ -912,17 +913,19 @@ impl IncomingCallStore for PgIncomingCallStore {
             .answered_by_user_id
             .as_deref()
             .and_then(|s| Uuid::try_parse(s).ok());
-        sqlx::query(
+        let written: Option<(Value, Value)> = sqlx::query_as(
             r#"
-            UPDATE "IncomingCallLog"
-            SET "status" = COALESCE($2, "status"),
-                "statusMessage" = COALESCE($3, "statusMessage"),
-                "currentEscalationRuleOrder" = COALESCE($4, "currentEscalationRuleOrder"),
-                "repeatCount" = COALESCE($5, "repeatCount"),
-                "answeredByUserId" = COALESCE($6, "answeredByUserId"),
-                "endedAt" = COALESCE($7, "endedAt"),
+            UPDATE "IncomingCallLog" log
+            SET "status" = COALESCE($2, log."status"),
+                "statusMessage" = COALESCE($3, log."statusMessage"),
+                "currentEscalationRuleOrder" = COALESCE($4, log."currentEscalationRuleOrder"),
+                "repeatCount" = COALESCE($5, log."repeatCount"),
+                "answeredByUserId" = COALESCE($6, log."answeredByUserId"),
+                "endedAt" = COALESCE($7, log."endedAt"),
                 "updatedAt" = NOW()
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            FROM "IncomingCallLog" was
+            WHERE log."_id" = $1 AND was."_id" = log."_id" AND log."deletedAt" IS NULL
+            RETURNING to_jsonb(was), to_jsonb(log)
             "#,
         )
         .bind(uuid)
@@ -932,9 +935,12 @@ impl IncomingCallStore for PgIncomingCallStore {
         .bind(patch.repeat_count)
         .bind(answered_by)
         .bind(patch.ended_at)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        if let Some((before, now)) = &written {
+            announce_upsert("IncomingCallLog", uuid, Some(before), now).await;
+        }
         Ok(())
     }
 

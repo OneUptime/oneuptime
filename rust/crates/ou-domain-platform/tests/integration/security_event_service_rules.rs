@@ -4,6 +4,7 @@
 //! through it - once, as it is made. Over a real PostgreSQL holding the Node release's schema
 //! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
+use ou_db_pg::testing::ToldWorkflows;
 use ou_domain_platform::security_event_rows::telemetry_service_from_name;
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, seed, took};
 use serde_json::json;
@@ -20,6 +21,7 @@ async fn the_service_security_events_name_first_takes_its_projects_rules() -> Te
     let row = json!({ "_id": project, "name": "Security", "slug": "security" });
     seed(&pool, &project.to_string(), "Project", row).await?;
     let rules = rules_for_every_new(&pool, &project.to_string(), "Service").await?;
+    let told = ToldWorkflows::install(&pool);
 
     let made = telemetry_service_from_name(&pool, project, "edge-proxy").await?;
     let service = made.service_id.to_string();
@@ -34,5 +36,7 @@ async fn the_service_security_events_name_first_takes_its_projects_rules() -> Te
             .fetch_one(&pool)
             .await?;
     assert_eq!(services, 1);
+    // The workflows that wait for a new service started on it once.
+    assert_eq!(told.created("Service"), [service]);
     Ok(())
 }

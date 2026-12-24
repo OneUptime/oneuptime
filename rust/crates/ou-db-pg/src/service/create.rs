@@ -114,6 +114,8 @@ impl PgService {
         let record_id_text = record_id.to_string();
         let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
         let tenant_id = Self::event_tenant_id(table, &persisted, &props);
+        let projects: Vec<String> = tenant_id.clone().into_iter().collect();
+        boxed(|| self.tell_of_written_rows(table, &projects, Vec::new())).await;
         boxed(|| {
             self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
         })

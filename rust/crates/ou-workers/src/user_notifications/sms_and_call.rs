@@ -1,6 +1,7 @@
 //! SMS and voice-call delivery, telephony provider dispatch, and SmsLog/CallLog persistence.
 
 use chrono::Utc;
+use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
@@ -658,9 +659,15 @@ impl ChannelDispatcher {
         .bind(about.user_on_call_log_timeline_id)
         .execute(&self.pool)
         .await?;
+        // One on its way is told of once it says what became of it.
+        if status != "Sending" {
+            announce_insert("SmsLog", &[id]).await;
+        }
         Ok(id)
     }
 
+    /// Writes what became of an SMS to its log, and starts the workflows that wait for a new one:
+    /// they hear of it once it says so.
     pub(super) async fn finalize_sms_log(
         &self,
         log_id: Uuid,
@@ -711,6 +718,7 @@ impl ChannelDispatcher {
                 .await;
             }
         }
+        announce_insert("SmsLog", &[log_id]).await;
     }
 
     /// Places a voice call with project channel gating, billing/balance checks,
@@ -1010,6 +1018,7 @@ impl ChannelDispatcher {
         }
     }
 
+    /// [`Self::finalize_sms_log`], of a call.
     pub(super) async fn finalize_call_log(
         &self,
         log_id: Uuid,
@@ -1059,6 +1068,7 @@ impl ChannelDispatcher {
                 .await;
             }
         }
+        announce_insert("CallLog", &[log_id]).await;
     }
 
     pub(super) async fn insert_call_log(
@@ -1133,6 +1143,10 @@ impl ChannelDispatcher {
         .bind(about.user_on_call_log_timeline_id)
         .execute(&self.pool)
         .await?;
+        // One on its way is told of once it says what became of it.
+        if status != "Calling" {
+            announce_insert("CallLog", &[id]).await;
+        }
         Ok(id)
     }
 }

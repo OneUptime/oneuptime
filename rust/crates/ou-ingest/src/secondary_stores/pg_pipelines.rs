@@ -1,4 +1,5 @@
 use super::*;
+use ou_db_pg::announce_insert;
 
 struct RecordedPipelineRun {
     is_new_run: bool,
@@ -143,6 +144,7 @@ impl PgSecondaryFeedStore {
         .execute(&self.pool)
         .await?;
         self.pipeline_first_seen(project_id, new_id).await;
+        announce_insert("DataPipeline", &[new_id]).await;
         Ok(KeptPipeline {
             id: new_id,
             job_namespace: ns_trimmed,
@@ -1424,6 +1426,7 @@ impl PgSecondaryFeedStore {
         .bind(waiting.rank())
         .execute(&self.pool)
         .await?;
+        announce_insert("DataCheck", &[kept.id]).await;
         Ok(kept)
     }
 

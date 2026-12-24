@@ -483,6 +483,12 @@ pub(super) async fn create_from_sign_up(
                 error = %err,
                 "Failed to soft-delete replaced unconfirmed status page subscriber."
             );
+            continue;
+        }
+        if let (Ok(old), Ok(project)) =
+            (Uuid::parse_str(&old_id), Uuid::parse_str(&page.project_id))
+        {
+            ou_db_pg::announce_delete("StatusPageSubscriber", &[old], project).await;
         }
     }
 

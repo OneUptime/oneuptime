@@ -383,6 +383,13 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
 
     async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError>;
 
+    /// Starts the workflows that wait for a new log of an SMS, or of a call, for the log `log_id`
+    /// of one that was on its way when its log was written: once the log says what became of it.
+    /// A store without workflows starts none.
+    async fn tell_of_log(&self, is_call: bool, log_id: &str) {
+        let _ = (is_call, log_id);
+    }
+
     async fn find_call_log_for_callback(
         &self,
         call_log_id: &str,

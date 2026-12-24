@@ -215,18 +215,11 @@ pub async fn schedule_recurring_maintenance_events(
 
                 // Persist next schedule time BEFORE creating the event so a transient failure
                 // or slow hook cannot cause duplicate events on overlapping ticks.
-                sqlx::query(
-                    r#"UPDATE "ScheduledMaintenanceTemplate"
-                       SET "scheduleNextEventAt" = $2,
-                           "updatedAt" = NOW(),
-                           "version" = "version" + 1
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(tpl_id)
-                .bind(due.next_event_at)
-                .execute(&deps.pool)
-                .await
-                .map_err(|e| e.to_string())?;
+                let next = [("scheduleNextEventAt", json!(due.next_event_at))];
+                deps.service
+                    .write_columns("ScheduledMaintenanceTemplate", tpl_id, next)
+                    .await
+                    .map_err(|e| e.to_string())?;
 
                 let Some(event_times) = due.event else {
                     return Ok(false);
