@@ -13,13 +13,11 @@ use ou_db_pg::PLAN_UNKNOWN_MESSAGE;
 use serde_json::{Map, Value};
 
 use super::{base_model_descriptors_for_table, entries_of, Step, Table};
+use crate::components::TEMPLATE_COLUMN;
 use crate::json_tolerant::parse_tolerant_json;
 use crate::principal::{RunAsKind, RunPrincipal};
 use crate::run_as;
 use crate::types::WorkflowError;
-
-/// The column an incident keeps its template in, which OneUptime alone writes.
-const TEMPLATE_COLUMN: &str = "createdIncidentTemplateId";
 
 /// The title of the component `component_id` of `table`, as the builder shows it.
 pub(super) fn title_of(component_id: &str, table: Table) -> String {
