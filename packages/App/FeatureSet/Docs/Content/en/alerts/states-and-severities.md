@@ -91,7 +91,7 @@ Every state change of an alert is checked against the list, whoever makes it: th
 - **Moving to the state it is already in is refused**: "Alert state cannot be same as previous state."
 - **Pickers offer only the states after the current one**, so nobody is offered a move that would be refused.
 
-Alert episodes are held to the same list, in their own name ("Episode cannot transition to …"). The one move back up the list is OneUptime's own: a grouping rule that reopens a recently resolved episode. To put right a state set by mistake, delete its row on the alert's **State Timeline** page; the alert goes back to the state of its latest remaining row.
+Alert episodes are held to the same list, in their own name ("Episode cannot transition to …"). The one move back up the list is OneUptime's own: a grouping rule that reopens a recently resolved episode. To put right a state set by mistake, delete its row on the alert's **State Timeline** page; the alert goes back to the state of its latest remaining row. If the alert is then no longer acknowledged, paging goes on from where it stopped: each on-call policy pages its next level, and people whose rules still have something to send get it.
 
 ## The seeded severities
 

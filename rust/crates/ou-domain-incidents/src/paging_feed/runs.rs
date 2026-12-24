@@ -6,6 +6,7 @@
 //! - a run that waited says so once it starts paging, and why when it started early
 //!   (`startWaitingRun`);
 //! - a page again says why the policy is paging again (`getRunPagedAgainMarkdown`);
+//! - a run that goes on after it had ended says why (`#17698`);
 //! - every run says how it ended - stopped and why, paged nobody, failed - and a direct page
 //!   names who started it where a policy's run names the policy (`onUpdateSuccess`,
 //!   `addRunStatusToFeed`);
@@ -21,11 +22,12 @@
 
 use super::effects::{person, refresh_run_message, PagingFeedDeps};
 use super::run_text::{
-    direct_page_status_markdown, is_run_status_feed_news, run_paged_again_markdown,
-    run_started_markdown, run_status_markdown, run_waiting_markdown, DirectPageStatusFeedTextInput,
-    RunPagedAgainFeedTextInput, RunStartedFeedTextInput, RunStatusFeedTextInput,
-    RunWaitingFeedTextInput, RUN_COMPLETED, RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_ERROR,
-    RUN_EXECUTING, RUN_SCHEDULED, RUN_STARTED, RUN_WAITING,
+    direct_page_status_markdown, is_run_status_feed_news, run_goes_on_markdown,
+    run_paged_again_markdown, run_started_markdown, run_status_markdown, run_waiting_markdown,
+    DirectPageStatusFeedTextInput, RunGoesOnFeedTextInput, RunPagedAgainFeedTextInput,
+    RunStartedFeedTextInput, RunStatusFeedTextInput, RunWaitingFeedTextInput, RUN_COMPLETED,
+    RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_ERROR, RUN_EXECUTING, RUN_SCHEDULED, RUN_STARTED,
+    RUN_WAITING,
 };
 use super::text::DirectPagePager;
 use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
@@ -83,6 +85,12 @@ pub enum RunFeedNews {
     },
     /// Its status was written (`onUpdateSuccess`): how it ended, when that is news.
     StatusWritten,
+    /// A run that had ended goes on: the state that had ended it was deleted from its record's
+    /// state timeline (`#17698`).
+    GoesOn {
+        /// That state had resolved the record; else it had acknowledged it.
+        was_resolved: bool,
+    },
 }
 
 /// What a run's entries are written from (`addRunStatusToFeed`'s select).
@@ -795,6 +803,52 @@ async fn tell_paged_again(
     write_run_entry(deps, run, &markdown, YELLOW_500, None, None).await;
 }
 
+/// A run that had ended goes on, and why: a policy's run names the policy, a direct page whoever
+/// started it.
+async fn tell_goes_on(deps: PagingFeedDeps<'_>, run: &RunForFeed, was_resolved: bool) {
+    let (policy_link, pager) = if run.names_policy {
+        let Some(link) = policy_link(deps, run) else {
+            return;
+        };
+        (Some(link), DirectPagePager::default())
+    } else {
+        (None, direct_pager_of(deps, run).await)
+    };
+    let markdown = run_goes_on_markdown(&RunGoesOnFeedTextInput {
+        policy_link,
+        pager,
+        is_waiting: run.status() == RUN_WAITING,
+        record_kind: run.record_noun().to_string(),
+        was_resolved,
+    });
+    write_run_entry(
+        deps,
+        run,
+        &markdown,
+        run_status_color(run.status()),
+        None,
+        None,
+    )
+    .await;
+}
+
+/// Who started a direct page (`getDirectPagePager`): the workflow, by the name the run recorded,
+/// or the person, as a link to them.
+async fn direct_pager_of(deps: PagingFeedDeps<'_>, run: &RunForFeed) -> DirectPagePager {
+    let workflow_name = run
+        .workflow_name
+        .clone()
+        .filter(|name| !js::trim(name).is_empty());
+    let started_by_user = match (&workflow_name, run.triggered_by_user_id) {
+        (None, Some(user_id)) => person(deps, user_id, run.project_id).await,
+        _ => None,
+    };
+    DirectPagePager {
+        workflow_name,
+        started_by_user,
+    }
+}
+
 /// The run's status as an entry of its record's feed (`addRunStatusToFeed`): recovers any
 /// pending initial `"started"` / `"waiting"` feed entry first so it appears before the ending,
 /// then writes how the run ended (and why when that adds something).
@@ -818,22 +872,9 @@ async fn tell_status(deps: PagingFeedDeps<'_>, run: &RunForFeed) {
             status_message: run.status_message.clone(),
         })
     } else {
-        // Who started the page (`getDirectPagePager`): the workflow, by the name the run
-        // recorded, or the person, as a link to them.
-        let workflow_name = run
-            .workflow_name
-            .clone()
-            .filter(|name| !js::trim(name).is_empty());
-        let started_by_user = match (&workflow_name, run.triggered_by_user_id) {
-            (None, Some(user_id)) => person(deps, user_id, run.project_id).await,
-            _ => None,
-        };
         direct_page_status_markdown(&DirectPageStatusFeedTextInput {
             status: status.to_string(),
-            pager: DirectPagePager {
-                workflow_name,
-                started_by_user,
-            },
+            pager: direct_pager_of(deps, run).await,
             status_message: run.status_message.clone(),
         })
     };
@@ -1060,6 +1101,7 @@ pub async fn tell_run(deps: PagingFeedDeps<'_>, run_id: Uuid, news: RunFeedNews)
             .await
         }
         RunFeedNews::StatusWritten => tell_status(deps, &run).await,
+        RunFeedNews::GoesOn { was_resolved } => tell_goes_on(deps, &run, was_resolved).await,
     }
     // Every run lifecycle transition keeps the single live workspace message up to date
     // (`OnCallDutyPolicyExecutionLogService.ts`: `OnCallPolicyRunMessage.refresh(run.id)`).

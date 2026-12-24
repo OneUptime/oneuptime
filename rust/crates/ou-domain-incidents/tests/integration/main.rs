@@ -112,6 +112,7 @@ mod slack_commands_pg;
 mod slack_conversations_pg;
 mod started_by_hand_pg;
 mod state_moves_pg;
+mod state_taken_back_pg;
 mod subscriber_messages_pg;
 mod subscribers_of_public_notes_pg;
 mod teams_commands_pg;

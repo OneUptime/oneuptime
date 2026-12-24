@@ -91,7 +91,7 @@ Varje tillståndsändring för ett larm kontrolleras mot listan, vem som än gö
 - **Ett byte till tillståndet som det redan är i nekas**: "Alert state cannot be same as previous state."
 - **Väljare erbjuder bara tillstånden efter det nuvarande**, så ingen erbjuds ett byte som skulle nekas.
 
-Larmepisoder hålls till samma lista, med egna meddelanden ("Episode cannot transition to …"). Det enda steget tillbaka uppåt i listan är OneUptimes eget: en grupperingsregel som öppnar en nyligen löst episod igen. För att rätta till ett tillstånd som satts av misstag tar du bort dess rad på larmets sida **Tillståndstidslinje**; larmet går tillbaka till tillståndet i dess senaste återstående rad.
+Larmepisoder hålls till samma lista, med egna meddelanden ("Episode cannot transition to …"). Det enda steget tillbaka uppåt i listan är OneUptimes eget: en grupperingsregel som öppnar en nyligen löst episod igen. För att rätta till ett tillstånd som satts av misstag tar du bort dess rad på larmets sida **Tillståndstidslinje**; larmet går tillbaka till tillståndet i dess senaste återstående rad. Är larmet då inte längre bekräftat fortsätter larmningen där den stannade: varje jourpolicy larmar sin nästa nivå, och personer vars regler fortfarande har något att skicka får det.
 
 ## Standardallvarlighetsgraderna
 

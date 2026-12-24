@@ -91,7 +91,7 @@ Hvert tilstandsskift for en advarsel kontrolleres mod listen, uanset hvem der fo
 - **Et skift til den tilstand, den allerede er i, afvises**: "Alert state cannot be same as previous state."
 - **Vælgere tilbyder kun tilstandene efter den nuværende**, så ingen bliver tilbudt et skift, der ville blive afvist.
 
-Advarselsepisoder holdes til den samme liste med deres egne beskeder ("Episode cannot transition to …"). Det eneste skift tilbage op ad listen er OneUptimes eget: en grupperingsregel, der genåbner en nyligt løst episode. For at rette en tilstand, der er sat ved en fejl, sletter du dens række på advarslens side **Tilstandstidslinje**; advarslen går tilbage til tilstanden i sin seneste tilbageværende række.
+Advarselsepisoder holdes til den samme liste med deres egne beskeder ("Episode cannot transition to …"). Det eneste skift tilbage op ad listen er OneUptimes eget: en grupperingsregel, der genåbner en nyligt løst episode. For at rette en tilstand, der er sat ved en fejl, sletter du dens række på advarslens side **Tilstandstidslinje**; advarslen går tilbage til tilstanden i sin seneste tilbageværende række. Er advarslen så ikke længere bekræftet, fortsætter tilkaldelsen, hvor den stoppede: hver vagtpolitik tilkalder sit næste niveau, og personer, hvis regler stadig har noget at sende, får det.
 
 ## De forudoprettede alvorsgrader
 

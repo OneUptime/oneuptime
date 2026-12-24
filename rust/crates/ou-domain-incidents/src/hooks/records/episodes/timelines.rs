@@ -300,13 +300,21 @@ impl ModelHooks for EpisodeTimelineHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let _ = timeline_on_delete_success(
+        let removed = timeline_on_delete_success(
             ctx,
             on_delete,
             deleted_ids,
             self.episode.names().delete_spec(),
         )
         .await?;
+        if let (Some(removed), Some(pool)) = (removed, &self.postgres) {
+            let kind = match self.episode {
+                EpisodeRecord::Incident => PendingRecordKind::IncidentEpisode,
+                EpisodeRecord::Alert => PendingRecordKind::AlertEpisode,
+            };
+            let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+            go_on_with_paging(pool, feed, kind, &removed).await;
+        }
         Ok(())
     }
 }
@@ -334,6 +342,7 @@ pub(in crate::hooks::records) struct TimelineDeleteCarry {
     project_id: String,
     record_id: String,
     state_id: String,
+    set_by_user_id: String,
     before_id: Option<Uuid>,
     before_ends_at: Option<Value>,
 }
@@ -356,6 +365,7 @@ pub(in crate::hooks::records) async fn timeline_on_before_delete(
         spec.state_column,
         "startsAt",
         "endsAt",
+        "createdByUserId",
     ]);
     let to_be_deleted = ctx
         .service
@@ -455,6 +465,7 @@ pub(in crate::hooks::records) async fn timeline_on_before_delete(
             project_id,
             record_id,
             state_id: id_of(&row, spec.state_column),
+            set_by_user_id: id_of(&row, "createdByUserId"),
             before_id,
             before_ends_at,
         }),
@@ -467,6 +478,8 @@ pub(in crate::hooks::records) struct StateRemoved {
     pub(in crate::hooks::records) record_id: String,
     /// The state of the row that is gone.
     pub(in crate::hooks::records) state_id: String,
+    /// Who had moved the record there; empty when no person did.
+    set_by_user_id: String,
     /// The state the record is in now, that of its latest row.
     pub(in crate::hooks::records) state_now: String,
 }
@@ -564,8 +577,45 @@ pub(in crate::hooks::records) async fn timeline_on_delete_success(
         project_id: carry.project_id,
         record_id: carry.record_id,
         state_id: carry.state_id,
+        set_by_user_id: carry.set_by_user_id,
         state_now,
     }))
+}
+
+/// Goes on with the paging that the state of a deleted row had ended (#17698). What goes wrong is
+/// logged: the row is gone, and the record is in its state before it.
+pub(in crate::hooks::records) async fn go_on_with_paging(
+    pool: &PgPool,
+    feed: PagingFeedDeps<'_>,
+    kind: PendingRecordKind,
+    removed: &StateRemoved,
+) {
+    let id = |id: &str| Uuid::parse_str(id).ok();
+    let (Some(project_id), Some(record_id), Some(state_id), Some(state_now)) = (
+        id(&removed.project_id),
+        id(&removed.record_id),
+        id(&removed.state_id),
+        id(&removed.state_now),
+    ) else {
+        return;
+    };
+    let taken_back = StateTakenBack {
+        kind,
+        project_id,
+        record_id,
+        state_id,
+        set_by_user_id: id(&removed.set_by_user_id),
+        state_now,
+    };
+    if let Err(error) = on_record_state_taken_back(pool, feed, taken_back, Utc::now()).await {
+        tracing::error!(
+            %project_id,
+            %record_id,
+            %error,
+            "Could not go on with the paging that a deleted state of an {} had ended",
+            kind.noun()
+        );
+    }
 }
 
 pub(in crate::hooks::records) const SCHEDULED_MAINTENANCE_DELETE_SPEC: TimelineDeleteSpec =
