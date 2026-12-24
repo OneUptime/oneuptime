@@ -641,7 +641,7 @@ impl SecurityHuntNotifications {
                     ..NotificationAbout::default()
                 },
             };
-            match self.notifications.send_user_notification(&request).await {
+            match self.notifications.start_user_notification(&request).await {
                 Ok(_) => notified.push(recipient.clone()),
                 Err(error) => {
                     tracing::error!(user_id = %recipient.user_id, hunt_id = %facts.hunt_id, error = %error, "SecurityHuntNotifications: could not tell a user what a hunt found")

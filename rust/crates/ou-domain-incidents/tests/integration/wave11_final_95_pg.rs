@@ -1025,6 +1025,7 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
     );
     let deadline = JobDeadline::none();
     let _ = send_unresolved_reminders(&exec_deps, &deadline, ReminderRecordKind::Incident).await;
+    on_their_way::finish().await;
 
     // 4. call_transcripts/fetch.rs (L68-76, L257-297): GoogleMeet, MicrosoftTeams, refused token, deleted connection, unknown provider!
     let conn_gm = Uuid::new_v4();

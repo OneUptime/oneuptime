@@ -1426,6 +1426,7 @@ async fn wave8_grouping_services_fp_owner_reminders_who_is_told_owners_transcrip
         ReminderRecordKind::Incident,
     )
     .await?;
+    on_their_way::finish().await;
 
     // 3. who_is_told/owners.rs: NetworkDeviceOwnerUser & NetworkDeviceOwnerTeam lookup (L303-331)!
     let dev_id = Uuid::new_v4();

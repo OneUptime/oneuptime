@@ -34,11 +34,12 @@ use crate::executors::owner_event_words::{
     prepare_batch, BatchMember, Prepared,
 };
 use crate::executors::owner_notifications::{
-    deliver_to_owner, load_user_locale_prefs, owners_reached_by_on_call_page,
-    resolve_resource_owners, DeliveryRowParams, UserLocalePrefs, OWNERS_TOLD_AT_ONCE,
+    load_user_locale_prefs, owners_reached_by_on_call_page, resolve_resource_owners,
+    start_telling_owner, DeliveryRowParams, Settled, UserLocalePrefs, OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use crate::notices_on_their_way;
 use crate::owner_dispatch::{owner_delivery_left_alone_since, OwnerNotificationKind};
 use crate::owner_words::{
     feed_created, feed_members_added, feed_note_posted, feed_notified_line, feed_person_name,
@@ -49,6 +50,7 @@ use crate::user_notifications::{
     UserNotificationService, UserWhatsAppPayload,
 };
 use chrono::{DateTime, Utc};
+use futures::future::{join_all, ready};
 use futures::{stream, StreamExt};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
@@ -56,6 +58,7 @@ use ou_model_hooks::feed::{
 };
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -64,6 +67,11 @@ use uuid::Uuid;
 /// How many notifications a stopped run left one run takes up, at most
 /// (`OwnerNotificationDeliveries.TAKEN_UP_PER_RUN_AT_MOST`).
 const TAKEN_UP_PER_RUN_AT_MOST: i64 = 100;
+
+/// How long telling an owner may take. A mail server that does not answer is asked three times,
+/// for a minute each, and whoever still says "Sending" after this was left by a server that
+/// stopped.
+const TOLD_WITHIN_MINUTES: i64 = 10;
 
 /// `OwnerNotificationFeedEventType.OwnerNotificationSent`.
 const OWNER_NOTIFICATION_SENT: &str = "OwnerNotificationSent";
@@ -152,6 +160,13 @@ impl OwnerRow {
 
     fn feed_is_pending(&self) -> bool {
         self.feed_status.as_deref() == Some("Pending")
+    }
+
+    /// Whether they are still to be told, by a later run or by the one that tells them now.
+    fn is_still_told(&self, now: DateTime<Utc>) -> bool {
+        let given_up_since = now - chrono::Duration::minutes(TOLD_WITHIN_MINUTES);
+        self.is("Pending")
+            || self.is("Sending") && self.attempted_at.is_some_and(|at| at > given_up_since)
     }
 }
 
@@ -430,10 +445,11 @@ pub(crate) struct FeedOf {
     pub naming: Naming,
 }
 
-/// Tells each owner `notice` is still to tell, once, and, once nobody is left to tell, writes
-/// its one feed item, naming everyone told (`notify` of each of Node's jobs). Only the owners
-/// a stopped run left alone are told when `resumed`. `left_out`: those the record's on-call
-/// page reached, named apart. Whether an owner's send failed, to be tried again.
+/// Tells each owner `notice` is still to tell, once: it is handed to all their methods, and the
+/// run goes on. Behind it each owner's row is settled and, once nobody is left to tell, the one
+/// feed item is written that names everyone told (`notify` of each of Node's jobs). Only the
+/// owners a stopped run left alone are told when `resumed`. `left_out`: those the record's
+/// on-call page reached, named apart.
 pub(crate) async fn tell(
     deps: &ExecutorDeps,
     notice: &Notice,
@@ -441,11 +457,11 @@ pub(crate) async fn tell(
     left_out: &[Uuid],
     resumed: bool,
     now: DateTime<Utc>,
-) -> Result<bool, HandlerError> {
+) -> Result<(), HandlerError> {
     let pool = &deps.pool;
     let rows = rows_of(pool, notice).await.map_err(failed)?;
     if rows.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
     let is_project_owners = rows.iter().all(|row| row.is_project_owner);
     let left_alone_since = owner_delivery_left_alone_since(now);
@@ -457,44 +473,41 @@ pub(crate) async fn tell(
         })
         .map(|row| row.user_id)
         .collect();
-    let mut send_failed = false;
-    if !to_tell.is_empty() {
-        let notifications = &UserNotificationService::from_executor_deps(deps);
-        let mut failures = stream::iter(to_tell)
-            .map(|user_id| async move {
-                let Some(words) = prepared.says.words_for(user_id) else {
-                    give_up_owner(pool, notice, user_id, now).await;
-                    return false;
-                };
-                let prefs = load_user_locale_prefs(pool, user_id).await;
-                let request = words.request(notice, user_id, &prefs, is_project_owners);
-                deliver_to_owner(
-                    pool,
-                    notifications,
-                    &DeliveryRowParams {
-                        project_id: notice.project_id,
-                        kind: notice.kind.as_str(),
-                        resource_id: notice.resource_id,
-                        event_id: notice.event_id,
-                        occurrence: notice.occurrence,
-                        user_id,
-                        is_project_owner: is_project_owners,
-                        // The rows' feed status is this module's: written once for them all.
-                        writes_feed: false,
-                        now,
-                    },
-                    &request,
-                )
-                .await
-                .is_transport_failure()
-            })
-            .buffer_unordered(OWNERS_TOLD_AT_ONCE);
-        while let Some(has_failed) = failures.next().await {
-            send_failed |= has_failed;
-        }
-    }
-    settle_feed(deps, notice, prepared.feed.as_ref(), left_out, now).await;
-    Ok(send_failed)
+    let notifications = &UserNotificationService::from_executor_deps(deps);
+    let settled: Vec<Settled> = stream::iter(to_tell)
+        .map(|user_id| async move {
+            let Some(words) = prepared.says.words_for(user_id) else {
+                give_up_owner(pool, notice, user_id, now).await;
+                return None;
+            };
+            let prefs = load_user_locale_prefs(pool, user_id).await;
+            let request = words.request(notice, user_id, &prefs, is_project_owners);
+            let params = DeliveryRowParams {
+                project_id: notice.project_id,
+                kind: notice.kind.as_str(),
+                resource_id: notice.resource_id,
+                event_id: notice.event_id,
+                occurrence: notice.occurrence,
+                user_id,
+                is_project_owner: is_project_owners,
+                // The rows' feed status is this module's: written once for them all.
+                writes_feed: false,
+                now,
+            };
+            let being_told = start_telling_owner(pool, notifications, &params, &request);
+            being_told.await.ok()
+        })
+        .buffer_unordered(OWNERS_TOLD_AT_ONCE)
+        .filter_map(ready)
+        .collect()
+        .await;
+    let (deps, notice) = (deps.clone(), *notice);
+    let (feed, left_out) = (prepared.feed.clone(), left_out.to_vec());
+    notices_on_their_way::start(async move {
+        join_all(settled).outside().await;
+        settle_feed(&deps, &notice, feed.as_ref(), &left_out, now).await;
+    });
+    Ok(())
 }
 
 /// Writes `notice`'s feed item once nobody is left to tell (`isFeedItemToWrite`), naming
@@ -521,8 +534,9 @@ async fn settle_feed(
             return;
         }
     };
-    // An owner still to tell is told by a later run, which writes the feed item.
-    if rows.iter().any(|row| row.is("Pending")) || !rows.iter().any(OwnerRow::feed_is_pending) {
+    // Whoever tells the last of them writes the feed item.
+    if rows.iter().any(|row| row.is_still_told(now)) || !rows.iter().any(OwnerRow::feed_is_pending)
+    {
         return;
     }
     let told: Vec<Uuid> = rows
@@ -1185,6 +1199,9 @@ struct DueRow {
     id: Uuid,
     project_id: Uuid,
     record_id: Uuid,
+    /// What said that it is due.
+    is_told: bool,
+    held_since: Option<DateTime<Utc>>,
 }
 
 async fn due_rows(
@@ -1207,13 +1224,20 @@ async fn due_rows(
     } else {
         format!(r#""{told}" = FALSE"#, told = source.told_column)
     };
+    let held_since = if source.held {
+        r#""createdNotificationHeldAt""#
+    } else {
+        "NULL::timestamptz"
+    };
     let sql = format!(
-        r#"SELECT "_id", "projectId", "{record}" AS "recordId"
+        r#"SELECT "_id", "projectId", "{record}" AS "recordId", "{told}" AS "isTold",
+                  {held_since} AS "heldSince"
            FROM "{table}"
            WHERE "deletedAt" IS NULL AND {due}{published}
            ORDER BY "createdAt" ASC
            LIMIT $1"#,
         table = source.table,
+        told = source.told_column,
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(crate::executors::owner_notifications::BATCH_LIMIT);
@@ -1240,22 +1264,29 @@ async fn due_rows(
             id: row.try_get("_id").map_err(failed)?,
             project_id: row.try_get("projectId").map_err(failed)?,
             record_id,
+            is_told: row.try_get("isTold").map_err(failed)?,
+            held_since: row.try_get("heldSince").map_err(failed)?,
         });
     }
     Ok(due_rows)
 }
 
-/// Marks `row` told: no run reads it again.
+/// Marks `row` told, so that no run reads it again, while it still is as it was read
+/// (`takeCreatedNotification`): whether this run may tell its owners. One whose hold ended
+/// meanwhile is read again by the next run.
 async fn take(
     pool: &PgPool,
     source: &Source,
-    row_id: Uuid,
+    row: &DueRow,
     now: DateTime<Utc>,
-) -> Result<(), HandlerError> {
-    let held = if source.held {
-        r#""createdNotificationHeldAt" = NULL,"#
+) -> Result<bool, HandlerError> {
+    let (ends_hold, as_read) = if source.held {
+        (
+            r#""createdNotificationHeldAt" = NULL,"#,
+            r#" AND "createdNotificationHeldAt" IS NOT DISTINCT FROM $4"#,
+        )
     } else {
-        ""
+        ("", "")
     };
     // A public note no longer published is not taken: its owners hear of it once it is.
     let published = if source.only_published {
@@ -1263,19 +1294,22 @@ async fn take(
     } else {
         ""
     };
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let sql = format!(
         r#"UPDATE "{table}"
-           SET "{told}" = TRUE, {held} "updatedAt" = $2, "version" = "version" + 1
-           WHERE "_id" = $1 AND "deletedAt" IS NULL{published}"#,
+           SET "{told}" = TRUE, {ends_hold} "updatedAt" = $2, "version" = "version" + 1
+           WHERE "_id" = $1 AND "{told}" = $3 AND "deletedAt" IS NULL{as_read}{published}"#,
         table = source.table,
         told = source.told_column,
-    )))
-    .bind(row_id)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-    Ok(())
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(row.id)
+        .bind(now)
+        .bind(row.is_told);
+    if source.held {
+        query = query.bind(row.held_since);
+    }
+    let taken = query.execute(pool).await.map_err(failed)?;
+    Ok(taken.rows_affected() > 0)
 }
 
 /// The record's owners in the order Node read them (`findOwners`): those named first, in the
@@ -1327,8 +1361,8 @@ async fn person_named(
     Ok(person.flatten())
 }
 
-/// Runs `job`: each row due, those it tells planned and told, then the row taken when no send
-/// to them failed.
+/// Runs `job`: each row due, those it tells planned, the row taken, then they are told, as Node
+/// did. Whoever cannot be told now is told by a later run ([`resume`]).
 async fn run_event_job(
     deps: &ExecutorDeps,
     job: &EventJob,
@@ -1348,7 +1382,7 @@ async fn run_event_job(
                 Ok(Some(prepared)) => prepared,
                 // The record or its event is gone: nobody can be told of it.
                 Ok(None) => {
-                    take(pool, source, row.id, now).await?;
+                    take(pool, source, &row, now).await?;
                     continue;
                 }
                 Err(error) => {
@@ -1410,10 +1444,8 @@ async fn run_event_job(
             )
             .await
             .map_err(failed)?;
-            let send_failed = tell(deps, &notice, &prepared, &left_out, false, now).await?;
-            // A send that failed is tried again by the next run, which reads the row again.
-            if !send_failed {
-                take(pool, source, row.id, now).await?;
+            if take(pool, source, &row, now).await? {
+                tell(deps, &notice, &prepared, &left_out, false, now).await?;
             }
         }
     }
@@ -1550,8 +1582,8 @@ async fn run_batches(
     Ok(processed)
 }
 
-/// Runs `StatusPageOwner:SendAnnouncementCreatedEmail`: each announcement's recipients told of
-/// their status page, then the announcement taken when no send to them failed.
+/// Runs `StatusPageOwner:SendAnnouncementCreatedEmail`: each announcement's recipients planned,
+/// the announcement taken, then they are told of their status page.
 async fn run_announcements(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1582,7 +1614,7 @@ async fn run_announcements(
         let prepared = match prepare_announcement(deps, &notice, &recipients).await {
             Ok(Some(prepared)) => prepared,
             Ok(None) => {
-                take(pool, &announcements, row.id, now).await?;
+                take(pool, &announcements, &row, now).await?;
                 continue;
             }
             Err(error) => {
@@ -1603,8 +1635,8 @@ async fn run_announcements(
         plan(pool, &notice, &users, is_project_owners, false, now)
             .await
             .map_err(failed)?;
-        if !tell(deps, &notice, &prepared, &[], false, now).await? {
-            take(pool, &announcements, row.id, now).await?;
+        if take(pool, &announcements, &row, now).await? {
+            tell(deps, &notice, &prepared, &[], false, now).await?;
         }
     }
     Ok(processed)
@@ -1789,6 +1821,7 @@ mod tests {
         )
         .await?;
         assert_eq!(taken_batch, 1);
+        notices_on_their_way::finish().await;
         assert_eq!(sent_emails.lock().await.len(), 1);
         let st_batch: String = sqlx::query_scalar(
             r#"SELECT "status" FROM "OwnerNotificationDelivery" WHERE "_id" = $1"#,

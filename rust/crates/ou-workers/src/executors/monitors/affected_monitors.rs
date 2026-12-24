@@ -240,7 +240,7 @@ async fn tell_project(
     for recipient in recipients(&project.monitors, owners, &project_owners) {
         let user_id = recipient.user_id;
         let request = message(probe, project_id, &project.name, &list_link, recipient);
-        if let Err(err) = service.send_user_notification(&request).await {
+        if let Err(err) = service.start_user_notification(&request).await {
             tracing::error!(
                 probe_id = %probe.id,
                 user_id = %user_id,

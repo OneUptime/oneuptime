@@ -8,7 +8,9 @@
 //! where one posts Nobody on Call. Where a rule mentions who comes on call, the line mentions
 //! them.
 //!
-//! Best-effort: what goes wrong is logged, and the hand-off is told and stored all the same.
+//! Best-effort: what goes wrong is logged, and the hand-off is told and stored all the same. The
+//! channels hear of it behind whoever tells them, so a chat that does not answer keeps no schedule
+//! from its new roster.
 
 use crate::node_dates::dates_in_timezones;
 use crate::policy_runs::chat_people::{with_moments_in, PolicyChannels};
@@ -23,6 +25,7 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
     create_feed_item, FeedItem, GRAY_500, GREEN_500, ON_CALL_DUTY_POLICY_FEED, RED_500, YELLOW_500,
 };
+use ou_workers::notices_on_their_way;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -323,7 +326,8 @@ fn say(
     }
 }
 
-/// Tells `handoff` to the policy's feed and channels (`OnCallHandoffPosts.post`).
+/// Tells `handoff` to the policy's feed, and to its channels behind whoever asks for it
+/// (`OnCallHandoffPosts.post`).
 pub async fn post(channels: &PolicyChannels, pool: &PgPool, handoff: &Handoff, now: DateTime<Utc>) {
     let Some(change) = handoff.change(now) else {
         return;
@@ -357,14 +361,16 @@ pub async fn post(channels: &PolicyChannels, pool: &PgPool, handoff: &Handoff, n
         None => None,
     };
     let people = People {
-        channels,
-        handoff,
+        channels: channels.clone(),
+        handoff: handoff.clone(),
         next,
         not_paged,
         next_not_paged,
     };
     write_feed_entry(&people, change, &policy).await;
-    post_to_channels(&people, change, &policy, now).await;
+    notices_on_their_way::start_in_turn(handoff.policy_id, async move {
+        post_to_channels(&people, change, &policy, now).await;
+    });
 }
 
 /// Whether the policy pages another schedule as well (`pagesOtherSchedules`): its lines then
@@ -390,15 +396,15 @@ async fn pages_other_schedules(pool: &PgPool, handoff: &Handoff) -> bool {
 }
 
 /// The people of a hand-off, to be named in each place it is told.
-struct People<'a> {
-    channels: &'a PolicyChannels,
-    handoff: &'a Handoff,
+struct People {
+    channels: PolicyChannels,
+    handoff: Handoff,
     next: Option<Uuid>,
     not_paged: NotPagedPerson,
     next_not_paged: Option<NotPagedPerson>,
 }
 
-impl People<'_> {
+impl People {
     /// As `named` names each of them: whoever is on call, and whoever is next.
     fn named(&self, current: MarkdownText, next: MarkdownText) -> Named {
         Named {
@@ -451,8 +457,8 @@ impl People<'_> {
 
 /// The policy's feed entry (`writeFeedEntry`): the whole hand-off in one sentence, each person
 /// a link in bold, each moment in the schedule's zone.
-async fn write_feed_entry(people: &People<'_>, change: Change, policy: &PolicyNamed) {
-    let handoff = people.handoff;
+async fn write_feed_entry(people: &People, change: Change, policy: &PolicyNamed) {
+    let handoff = &people.handoff;
     let line = match change {
         Change::NobodyOnCall => Line::NobodyOnCall,
         Change::NobodyPaged => Line::NobodyPaged,
@@ -525,12 +531,12 @@ struct Audience {
 /// The policy's channels (`postToChannels`): each hears the hand-off once, in the words its
 /// rules chose, each person by their account there and each moment in its readers' zones.
 async fn post_to_channels(
-    people: &People<'_>,
+    people: &People,
     change: Change,
     policy: &PolicyNamed,
     now: DateTime<Utc>,
 ) {
-    let handoff = people.handoff;
+    let handoff = &people.handoff;
     let project_id = handoff.project_id.to_string();
     let workspaces = people
         .channels

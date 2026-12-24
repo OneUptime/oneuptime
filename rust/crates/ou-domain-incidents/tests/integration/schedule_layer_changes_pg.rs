@@ -64,6 +64,7 @@ use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use ou_workers::not_ported::NOT_PORTED_JOBS;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -84,9 +85,10 @@ struct Mailbox {
 }
 
 impl Mailbox {
-    /// What was sent since the last look, as (to, subject), sorted. How many minutes a late
-    /// reminder says are left depends on the moment the job ran: it reads "N minutes".
-    fn take(&self) -> Vec<(String, String)> {
+    /// What was sent since the last look, once all is, as (to, subject), sorted. How many minutes
+    /// a late reminder says are left depends on the moment the job ran: it reads "N minutes".
+    async fn take(&self) -> Vec<(String, String)> {
+        notices_on_their_way::finish().await;
         let mut sent: Vec<(String, String)> = std::mem::take(&mut *self.sent.lock())
             .into_iter()
             .map(|email| {
@@ -398,7 +400,7 @@ async fn a_layer_change_made_through_the_api_tells_catch_ups_and_reassigned_shif
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(&pool, &mailbox);
     let seeded = seed(&pool, &deps).await?;
-    mailbox.take();
+    mailbox.take().await;
     let job = "OnCallDutySchedule:TellLayerChanges";
     assert!(
         NOT_PORTED_JOBS.iter().all(|entry| entry.job != job),
@@ -432,7 +434,7 @@ async fn a_layer_change_made_through_the_api_tells_catch_ups_and_reassigned_shif
     // hour - gets a late reminder; Bob hears his turn is Cy's now.
     assert_eq!(run_job(&deps, job).await?, 1);
     assert_eq!(
-        mailbox.take(),
+        mailbox.take().await,
         vec![
             (
                 "bob@acme.test".to_string(),
@@ -477,7 +479,7 @@ async fn a_layer_change_made_through_the_api_tells_catch_ups_and_reassigned_shif
         run_job(&deps, "OnCallDutySchedule:RefreshHandoffTime").await?,
         0
     );
-    assert!(mailbox.take().is_empty());
+    assert!(mailbox.take().await.is_empty());
     assert_eq!((told("catch_up_sent"), told("reassigned_sent")), (1.0, 1.0));
     Ok(())
 }
@@ -500,7 +502,7 @@ async fn deleting_a_holiday_calendar_puts_its_layers_back_on_call() -> TestResul
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(&pool, &mailbox);
     let seeded = seed(&pool, &deps).await?;
-    mailbox.take();
+    mailbox.take().await;
     let job = "OnCallDutySchedule:TellLayerChanges";
     assert_eq!(on_call(&pool, seeded.schedule).await?, Some(seeded.ana));
 
@@ -517,7 +519,7 @@ async fn deleting_a_holiday_calendar_puts_its_layers_back_on_call() -> TestResul
     exec(&pool, r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = NOW() - INTERVAL '1 second' WHERE "_id" = $1"#, &[seeded.schedule]).await?;
     assert_eq!(run_job(&deps, job).await?, 1);
     assert_eq!(on_call(&pool, seeded.schedule).await?, None);
-    mailbox.take();
+    mailbox.take().await;
     let version = shift_version(&pool, seeded.schedule).await?;
 
     // The project's owner deletes the calendar, as the product deletes a record.
@@ -556,7 +558,7 @@ async fn deleting_a_holiday_calendar_puts_its_layers_back_on_call() -> TestResul
     assert!(shift_version(&pool, seeded.schedule).await? > version);
     assert_eq!(run_job(&deps, job).await?, 1);
     assert_eq!(on_call(&pool, seeded.schedule).await?, Some(seeded.ana));
-    let told = mailbox.take();
+    let told = mailbox.take().await;
     let on_call_now = (
         "ana@acme.test".to_string(),
         "You are now on-call for Payments".to_string(),
@@ -626,7 +628,7 @@ async fn saving_a_schedules_layers_tells_the_hand_off_it_makes_at_once() -> Test
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(&pool, &mailbox);
     let seeded = seed(&pool, &deps).await?;
-    mailbox.take();
+    mailbox.take().await;
 
     let resolver = Arc::new(InMemoryAuthResolver::default());
     resolver.add_project(ProjectAuthState {
@@ -688,7 +690,7 @@ async fn saving_a_schedules_layers_tells_the_hand_off_it_makes_at_once() -> Test
     // Told at once: Bob is on call now and Ana next. Ana's turn in half an hour, which
     // Bob was reminded of, is hers now: she gets a late reminder, and Bob hears she has it.
     assert_eq!(
-        mailbox.take(),
+        mailbox.take().await,
         vec![
             (
                 "ana@acme.test".to_string(),
@@ -730,7 +732,7 @@ async fn saving_a_schedules_layers_tells_the_hand_off_it_makes_at_once() -> Test
         run_job(&deps, "OnCallDutySchedule:RefreshHandoffTime").await?,
         0
     );
-    assert!(mailbox.take().is_empty());
+    assert!(mailbox.take().await.is_empty());
     let _ = seeded.cy;
     Ok(())
 }
@@ -921,7 +923,7 @@ async fn a_layer_made_one_request_at_a_time_shows_and_tells_who_is_on_call_once(
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(&pool, &mailbox);
     let seeded = seed(&pool, &deps).await?;
-    mailbox.take();
+    mailbox.take().await;
     let service = hooked_service(&pool, ScheduleRosterRefresherRelay::new())?;
     let key = api_key(seeded.project);
     let make = |name: &'static str, row: Value| request(&service, name, row, json!({}), &key);
@@ -977,7 +979,7 @@ async fn a_layer_made_one_request_at_a_time_shows_and_tells_who_is_on_call_once(
     }
     assert!(waiting(&pool, schedule).await?);
     assert_eq!(run_job(&deps, TELL_CHANGES).await?, 0);
-    assert!(mailbox.take().is_empty());
+    assert!(mailbox.take().await.is_empty());
 
     grow_quiet(&pool).await?;
     assert_eq!(run_job(&deps, TELL_CHANGES).await?, 1);
@@ -1038,7 +1040,7 @@ async fn a_layer_made_one_request_at_a_time_shows_and_tells_who_is_on_call_once(
         ),
     ];
     told.sort();
-    assert_eq!(mailbox.take(), told);
+    assert_eq!(mailbox.take().await, told);
 
     // A change that puts nobody else on call is worked out too, and tells nobody.
     let table = find_table("OnCallDutyPolicyScheduleLayer").ok_or("the table")?;
@@ -1054,7 +1056,7 @@ async fn a_layer_made_one_request_at_a_time_shows_and_tells_who_is_on_call_once(
     grow_quiet(&pool).await?;
     assert_eq!(run_job(&deps, TELL_CHANGES).await?, 1);
     assert_eq!(roster(&pool, schedule).await?, stored);
-    assert!(mailbox.take().is_empty());
+    assert!(mailbox.take().await.is_empty());
     Ok(())
 }
 
@@ -1114,6 +1116,8 @@ async fn the_roster_of_any_schedule_made_through_the_api_is_who_its_pages_go_to(
     let key = api_key(seeded.project);
     let make = |name: &'static str, row: Value| request(&service, name, row, json!({}), &key);
     let people = [seeded.ana, seeded.bob, seeded.cy, seeded.owner];
+    // On the minute, as the hand-offs a schedule keeps are.
+    let this_minute = Utc::now().duration_trunc(ChronoDuration::minutes(1))?;
     let mut seed = 16_945;
     let mut schedules = Vec::new();
     for number in 0..24 {
@@ -1124,7 +1128,7 @@ async fn the_roster_of_any_schedule_made_through_the_api_is_who_its_pages_go_to(
         )
         .await?;
         for _ in 0..=next(&mut seed, 2) {
-            let start = Utc::now()
+            let start = this_minute
                 - ChronoDuration::days(next(&mut seed, 40))
                 - ChronoDuration::minutes(next(&mut seed, 24 * 60));
             let hand_off = start + ChronoDuration::hours(1 + next(&mut seed, 9 * 24));
@@ -1198,7 +1202,7 @@ async fn a_person_added_in_the_dashboard_is_on_call_and_told_at_once() -> TestRe
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(&pool, &mailbox);
     let seeded = seed(&pool, &deps).await?;
-    mailbox.take();
+    mailbox.take().await;
     let service = hooked_service(&pool, teller_at_once(&pool, &deps))?;
     let owner = signed_in(seeded.project, seeded.owner);
     // Cy takes the first turn of a layer above everybody else's.
@@ -1220,7 +1224,7 @@ async fn a_person_added_in_the_dashboard_is_on_call_and_told_at_once() -> TestRe
         &owner,
     )
     .await?;
-    assert!(mailbox.take().is_empty());
+    assert!(mailbox.take().await.is_empty());
     request(
         &service,
         "OnCallDutyPolicyScheduleLayerUser",
@@ -1237,7 +1241,7 @@ async fn a_person_added_in_the_dashboard_is_on_call_and_told_at_once() -> TestRe
     let (current, _) = roster(&pool, seeded.schedule).await?;
     assert_eq!(current.0, Some(seeded.cy));
     assert!(!waiting(&pool, seeded.schedule).await?);
-    let told = mailbox.take();
+    let told = mailbox.take().await;
     for (to, subject) in [
         ("cy@acme.test", "You are now on-call for Payments"),
         ("ana@acme.test", "You are no longer on-call for Payments"),
