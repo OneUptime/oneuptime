@@ -76,9 +76,7 @@ use ou_security::{
 use ou_telemetry::auth::{IngestionBudgetGate, TelemetryIngestionSwitch};
 use ou_telemetry::decode_budget;
 use ou_telemetry::decode_share::{in_its_share, unpack_in_share};
-use ou_telemetry::named_logs::{
-    complete_network_event, named_log_retention_date, NamedLogProcessing, NamedService,
-};
+use ou_telemetry::named_logs::{NamedLogFiler, NamedLogProcessing, NamedService};
 use ou_telemetry::otlp_codec::LogItemV3;
 use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::pipelines::ScrubSidecars;

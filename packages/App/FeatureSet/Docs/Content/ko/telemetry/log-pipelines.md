@@ -13,7 +13,7 @@
 
 ## 파이프라인 실행 방식
 
-파이프라인은 OneUptime이 수집하는 모든 로그 (OpenTelemetry 로그, syslog, Fluentd 모두) 에 대해 드롭 필터와 스크럽 규칙 다음, 로그가 저장되기 전에 실행됩니다.
+파이프라인은 OneUptime이 수집하는 모든 로그 (OpenTelemetry 로그, syslog, Fluentd, SNMP 트랩 로그 모두) 에 대해 드롭 필터와 스크럽 규칙 다음, 로그가 저장되기 전에 실행됩니다.
 
 ```mermaid title="로그를 수집하는 동안 파이프라인이 실행되는 위치"
 flowchart TB

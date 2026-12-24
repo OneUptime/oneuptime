@@ -31,6 +31,7 @@ use ou_telemetry::otlp_http::{
 use ou_telemetry::pipelines::{
     CategoryRule, DropFilterAction, DropFilterRule, InMemoryScrubRuleStore, LogPipeline,
     LogPipelineProcessor, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
+    SeverityMapping,
 };
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
@@ -350,6 +351,80 @@ async fn a_probes_syslog_is_filed_under_its_devices_service_and_read_by_the_proj
     assert_eq!(text(fan, "event.name"), Some("fan.failed"));
     assert_eq!(text(fan, "event.domain"), Some("network"));
     assert_eq!(text(fan, "event.device"), Some("core-sw-1"));
+    Ok(())
+}
+
+/// The words for the device of an event that a pipeline named were written as they came, whatever
+/// the scrub rules hid in the rest of the log; and the severity that the pipeline gave the log did
+/// not decide how long it was kept.
+#[tokio::test]
+async fn an_event_that_a_pipeline_names_is_about_the_device_as_the_scrub_rules_leave_it(
+) -> TestResult {
+    let Some(site) = site().await? else {
+        return Ok(());
+    };
+    let project = site.project_id.to_string();
+    site.pipelines.set_config(
+        project.clone(),
+        ProjectPipelineConfig {
+            retention_days: 30,
+            project_retention_config: Some(json!({ "logs": { "bySeverity": { "Error": 80 } } })),
+            log_pipelines: vec![LogPipeline {
+                id: "p-1".to_string(),
+                name: "Fans".to_string(),
+                filter_query: String::new(),
+                sort_order: 1,
+                processors: vec![
+                    LogPipelineProcessor::CategoryProcessor {
+                        target_key: "event.name".to_string(),
+                        categories: vec![CategoryRule {
+                            name: "fan.failed".to_string(),
+                            filter_query: "body LIKE '%fan failure%'".to_string(),
+                        }],
+                    },
+                    LogPipelineProcessor::SeverityRemapper {
+                        source_key: "event.name".to_string(),
+                        mappings: vec![SeverityMapping {
+                            match_value: "fan.failed".to_string(),
+                            severity_text: "error".to_string(),
+                        }],
+                    },
+                ],
+            }],
+            ..ProjectPipelineConfig::default()
+        },
+    );
+    site.scrub_rules.set_log_rules(
+        project,
+        vec![ScrubRule {
+            id: "s-1".to_string(),
+            name: "Addresses".to_string(),
+            pattern_type: ScrubPatternType::IpAddress,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: Vec::new(),
+            sort_order: 1,
+        }],
+    );
+
+    // One that is not added yet, and says no name of its own.
+    let (address, message) = ("203.0.113.9", "fan failure on tray 2");
+    let line = format!("<38>{message}");
+    let (status, _) = site.forward(vec![heard(address, &line, message)]).await?;
+    assert_eq!(status, StatusCode::OK);
+    let rows = site.buffer.rows_for_table("LogItemV3");
+    let [fan] = rows.as_slice() else {
+        return Err(format!("not one log: {rows:?}").into());
+    };
+    assert_eq!(text(fan, "event.name"), Some("fan.failed"));
+    assert_eq!(text(fan, "event.domain"), Some("network"));
+    assert_eq!(text(fan, "event.device"), Some("[REDACTED]"));
+    assert!(!fan.to_string().contains(address), "{fan}");
+    assert_eq!(fan["severityText"], "Error");
+    let kept_for = retention_date(fan)? - Utc::now();
+    assert!((79..=80).contains(&kept_for.num_days()), "{kept_for} {fan}");
     Ok(())
 }
 
