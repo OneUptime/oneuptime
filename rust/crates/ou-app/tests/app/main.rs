@@ -56,3 +56,4 @@ mod wiring;
 mod workers;
 mod workflow_incidents;
 mod workflow_signing_secret;
+mod workflow_versions;

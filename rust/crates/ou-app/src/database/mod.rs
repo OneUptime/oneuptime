@@ -106,6 +106,7 @@ use ou_telemetry::telemetry_config::{self, TelemetryConfigVersions};
 use ou_telemetry::{CacheClock, PgBillingProjectAdmission, SystemClock};
 use ou_workers::user_notifications::ChannelDispatcher;
 use ou_workers::{PgQueueBackend, WorkerQueueBackend};
+use ou_workflow::builder::graph_changes::version_changes;
 use ou_workflow::hooks::{ClusterKeySource, WorkflowHookDeps, WorkflowServiceNotice};
 use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
 use parking_lot::RwLock;
@@ -890,7 +891,8 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
             &mut Vec::new(),
-        ));
+        ))
+        .with_workflow_changes(version_changes);
     if billing_enabled {
         return deps;
     }

@@ -146,6 +146,7 @@ mod xcp_ng_pool_collection;
 pub use deps::{
     AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, HookCache, ModelHookDeps,
     ScheduleRosterRefresher, ScheduleRosterRefresherRelay, ServerEmailStatus, UserSeatLimitChecker,
+    WorkflowChanges,
 };
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 pub use private_user_invitations::{
@@ -236,7 +237,7 @@ fn cloud_account_and_platform_hooks(
             "Runner",
             Arc::new(runner::RunnerHooks::new(deps.cache.clone())),
         ),
-        ("Workflow", Arc::new(workflow::WorkflowHooks)),
+        ("Workflow", Arc::new(workflow::WorkflowHooks::new(deps))),
         (
             "RunbookExecution",
             Arc::new(runbook_execution::RunbookExecutionHooks),

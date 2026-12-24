@@ -13,6 +13,7 @@
 //!   a revision (`misc_data_props.graphRevision`) to it: `409 Conflict` where somebody else saved
 //!   the graph since.
 
+use crate::deps::{ModelHookDeps, WorkflowChanges};
 use crate::js;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -89,9 +90,6 @@ const WORKFLOW_VERSIONS_KEPT: i64 = 100;
 /// Grouping window in milliseconds for consecutive edits by the same person
 /// (`WORKFLOW_VERSION_GROUPING_WINDOW_IN_MS` = 10 minutes).
 const WORKFLOW_VERSION_GROUPING_WINDOW_MS: i64 = 10 * 60 * 1000;
-
-/// Maximum change description lines kept on one `WorkflowVersion` row.
-const MAX_VERSION_CHANGE_LINES: usize = 25;
 
 /// Canvas-only keys stripped from a React Flow node before storing/fingerprinting.
 const CARD_KEYS_NOT_SAVED: &[&str] = &[
@@ -322,150 +320,6 @@ fn graph_fingerprint(graph: &Value) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn step_label(node: &Map<String, Value>) -> String {
-    let data = node.get("data").and_then(Value::as_object);
-    let title = data
-        .and_then(|d| {
-            d.get("title")
-                .or_else(|| d.get("id"))
-                .or_else(|| d.get("metadataId"))
-        })
-        .and_then(Value::as_str)
-        .map(js::trim)
-        .filter(|s| !s.is_empty());
-    title
-        .or_else(|| node.get("id").and_then(Value::as_str))
-        .unwrap_or("step")
-        .to_string()
-}
-
-/// Summarizes what changed between `before` and `after` graphs as plain lines (max 25) and total count.
-fn describe_graph_changes(
-    before: &Value,
-    after: &Value,
-    include_moves: bool,
-) -> (Vec<String>, i64) {
-    let collect_nodes = |g: &Value| -> BTreeMap<String, Map<String, Value>> {
-        read_graph_object(g)
-            .and_then(|o| o.get("nodes").and_then(Value::as_array).cloned())
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_object().cloned())
-            .filter(|n| !is_placeholder_node(n))
-            .filter_map(|n| {
-                let id = n.get("id").and_then(Value::as_str)?.to_string();
-                Some((id, n))
-            })
-            .collect()
-    };
-    let collect_edges =
-        |g: &Value, ids: &BTreeSet<&str>| -> BTreeSet<(String, String, String, String)> {
-            read_graph_object(g)
-                .and_then(|o| o.get("edges").and_then(Value::as_array).cloned())
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_object().cloned())
-                .filter_map(|e| {
-                    let src = e.get("source").and_then(Value::as_str)?.to_string();
-                    let dst = e.get("target").and_then(Value::as_str)?.to_string();
-                    if !ids.contains(src.as_str()) || !ids.contains(dst.as_str()) {
-                        return None;
-                    }
-                    let sh = e
-                        .get("sourceHandle")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let th = e
-                        .get("targetHandle")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    Some((src, sh, dst, th))
-                })
-                .collect()
-        };
-
-    let before_nodes = collect_nodes(before);
-    let after_nodes = collect_nodes(after);
-    let mut lines: Vec<String> = Vec::new();
-    let mut moved_count: usize = 0;
-
-    for (id, node) in &after_nodes {
-        if !before_nodes.contains_key(id) {
-            lines.push(format!("Added {}", step_label(node)));
-        }
-    }
-    for (id, node) in &before_nodes {
-        if !after_nodes.contains_key(id) {
-            lines.push(format!("Removed {}", step_label(node)));
-        }
-    }
-    for (id, after_node) in &after_nodes {
-        let Some(before_node) = before_nodes.get(id) else {
-            continue;
-        };
-        let before_data = before_node
-            .get("data")
-            .and_then(Value::as_object)
-            .map(|d| Value::Object(copy_without(d, STEP_KEYS_NOT_SAVED)))
-            .unwrap_or(Value::Null);
-        let after_data = after_node
-            .get("data")
-            .and_then(Value::as_object)
-            .map(|d| Value::Object(copy_without(d, STEP_KEYS_NOT_SAVED)))
-            .unwrap_or(Value::Null);
-        if stable_stringify(&before_data) != stable_stringify(&after_data) {
-            lines.push(format!("Updated {}", step_label(after_node)));
-        } else if include_moves
-            && stable_stringify(&read_position(before_node))
-                != stable_stringify(&read_position(after_node))
-        {
-            moved_count += 1;
-        }
-    }
-
-    let before_ids: BTreeSet<&str> = before_nodes.keys().map(String::as_str).collect();
-    let after_ids: BTreeSet<&str> = after_nodes.keys().map(String::as_str).collect();
-    let before_edges = collect_edges(before, &before_ids);
-    let after_edges = collect_edges(after, &after_ids);
-
-    for edge in after_edges.difference(&before_edges) {
-        let src_label = after_nodes
-            .get(&edge.0)
-            .map(step_label)
-            .unwrap_or_else(|| edge.0.clone());
-        let dst_label = after_nodes
-            .get(&edge.2)
-            .map(step_label)
-            .unwrap_or_else(|| edge.2.clone());
-        lines.push(format!("Connected {src_label} to {dst_label}"));
-    }
-    for edge in before_edges.difference(&after_edges) {
-        let src_label = before_nodes
-            .get(&edge.0)
-            .map(step_label)
-            .unwrap_or_else(|| edge.0.clone());
-        let dst_label = before_nodes
-            .get(&edge.2)
-            .map(step_label)
-            .unwrap_or_else(|| edge.2.clone());
-        lines.push(format!("Disconnected {src_label} from {dst_label}"));
-    }
-
-    if include_moves && moved_count > 0 && lines.is_empty() {
-        lines.push(if moved_count == 1 {
-            "Moved 1 step".to_string()
-        } else {
-            format!("Moved {moved_count} steps")
-        });
-    }
-
-    let total = i64::try_from(lines.len()).unwrap_or(i64::MAX);
-    lines.truncate(MAX_VERSION_CHANGE_LINES);
-    (lines, total)
-}
-
 /// Pure decision function matching `WorkflowVersionPolicy.decideWorkflowVersionWrite`.
 fn decide_workflow_version_write(
     newest: Option<&WorkflowVersionSeen>,
@@ -598,8 +452,22 @@ async fn write_workflow_version(
     Ok(())
 }
 
+/// What a version changed, as `changes` says it, and how many changes that were.
+fn described(
+    changes: Option<WorkflowChanges>,
+    before: &Value,
+    after: &Value,
+    with_moves: bool,
+) -> (Vec<String>, i64) {
+    let (lines, count) = changes.map_or_else(Default::default, |changes| {
+        changes(before, after, with_moves)
+    });
+    (lines, i64::try_from(count).unwrap_or(i64::MAX))
+}
+
 async fn record_workflow_created_version(
     service: &PgService,
+    says_changes: Option<WorkflowChanges>,
     workflow_id: &str,
     project_id: &str,
     raw_graph: &Value,
@@ -607,7 +475,7 @@ async fn record_workflow_created_version(
 ) -> Result<(), DbError> {
     let graph = to_saved_workflow_graph(raw_graph);
     let empty = json!({ "nodes": [], "edges": [] });
-    let (changes, change_count) = describe_graph_changes(&empty, &graph, false);
+    let (changes, change_count) = described(says_changes, &empty, &graph, false);
     write_workflow_version(
         service,
         &WorkflowVersionRow {
@@ -707,6 +575,7 @@ async fn find_newest_version(
 
 async fn record_workflow_graph_save(
     service: &PgService,
+    says_changes: Option<WorkflowChanges>,
     snapshot: &GraphSaveSnapshot,
     raw_new_graph: &Value,
     props: &InteractionProps,
@@ -832,7 +701,7 @@ async fn record_workflow_graph_save(
                 .unwrap_or_else(|| json!({ "nodes": [], "edges": [] }));
 
             let (changes, change_count) =
-                describe_graph_changes(&previous_graph, &saved_graph, true);
+                described(says_changes, &previous_graph, &saved_graph, true);
             let mut patch = Map::new();
             patch.insert("graph".to_string(), saved_graph);
             patch.insert("graphFingerprint".to_string(), Value::String(fingerprint));
@@ -855,7 +724,8 @@ async fn record_workflow_graph_save(
             version_type,
             restored_from_version_number,
         } => {
-            let (changes, change_count) = describe_graph_changes(&newest_graph, &saved_graph, true);
+            let (changes, change_count) =
+                described(says_changes, &newest_graph, &saved_graph, true);
             write_workflow_version(
                 service,
                 &WorkflowVersionRow {
@@ -900,8 +770,20 @@ async fn record_workflow_graph_save(
 }
 
 /// Model hooks for `Workflow`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct WorkflowHooks;
+#[derive(Debug, Clone, Copy)]
+pub struct WorkflowHooks {
+    /// What says what each version of its graph changed.
+    changes: Option<WorkflowChanges>,
+}
+
+impl WorkflowHooks {
+    /// The hooks, with what `deps` holds of what they need.
+    pub fn new(deps: &ModelHookDeps) -> Self {
+        Self {
+            changes: deps.workflow_changes,
+        }
+    }
+}
 
 fn strip_server_managed_columns(data: &mut PgRow) {
     for col in SERVER_ONLY_WORKFLOW_COLUMNS {
@@ -1262,9 +1144,15 @@ impl ModelHooks for WorkflowHooks {
                 .cloned()
                 .unwrap_or_else(|| json!({ "nodes": [], "edges": [] }));
             let props = &on_create.create_by.props;
-            if let Err(err) =
-                record_workflow_created_version(ctx.service, wf_id, proj_id, &graph, props).await
-            {
+            let recorded = record_workflow_created_version(
+                ctx.service,
+                self.changes,
+                wf_id,
+                proj_id,
+                &graph,
+                props,
+            );
+            if let Err(err) = recorded.await {
                 tracing::error!(
                     workflow_id = wf_id,
                     project_id = proj_id,
@@ -1483,9 +1371,16 @@ impl ModelHooks for WorkflowHooks {
             if !updated_ids.contains(&snapshot.workflow_id) {
                 continue;
             }
-            if let Err(err) =
-                record_workflow_graph_save(ctx.service, snapshot, &carry.new_graph, props).await
-            {
+            let record = || {
+                let graph = &carry.new_graph;
+                record_workflow_graph_save(ctx.service, self.changes, snapshot, graph, props)
+            };
+            // Two saves that land together claim the same number for their versions. The one
+            // refused for it is decided again, from the version the other wrote.
+            if record().await.is_ok() {
+                continue;
+            }
+            if let Err(err) = record().await {
                 tracing::error!(
                     workflow_id = %snapshot.workflow_id,
                     project_id = %snapshot.project_id,
@@ -1555,25 +1450,6 @@ mod tests {
         let g1 = sample_graph("Manual", 100, false);
         let g2 = sample_graph("Webhook", 100, false);
         assert_ne!(graph_fingerprint(&g1), graph_fingerprint(&g2));
-    }
-
-    #[test]
-    fn describe_changes_reports_add_update_and_move() {
-        let empty = json!({ "nodes": [], "edges": [] });
-        let g1 = sample_graph("Manual", 100, false);
-        let (lines, count) = describe_graph_changes(&empty, &g1, false);
-        assert_eq!(count, 1);
-        assert_eq!(lines, vec!["Added Manual".to_string()]);
-
-        let g_moved = sample_graph("Manual", 240, false);
-        let (move_lines, move_count) = describe_graph_changes(&g1, &g_moved, true);
-        assert_eq!(move_count, 1);
-        assert_eq!(move_lines, vec!["Moved 1 step".to_string()]);
-
-        let g_changed = sample_graph("Manual Updated", 100, false);
-        let (upd_lines, upd_count) = describe_graph_changes(&g1, &g_changed, true);
-        assert_eq!(upd_count, 1);
-        assert_eq!(upd_lines, vec!["Updated Manual Updated".to_string()]);
     }
 
     #[test]
