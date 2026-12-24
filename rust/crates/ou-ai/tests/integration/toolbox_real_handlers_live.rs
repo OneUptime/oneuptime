@@ -16,7 +16,7 @@ use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
     TOOL_CREATES_NOT_WIRED_MESSAGE,
 };
-use ou_ai::ObservabilityToolExecutor;
+use ou_ai::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{
     DbError, HookContext, InteractionProps, ModelHooks, OnUpdate, PgHookRegistry, PgService,
@@ -232,7 +232,26 @@ async fn no_fake_approval_required_fallback_and_docs_tools_use_real_reader_and_c
         .unwrap_or("")
         .contains("Checks URL uptime."));
 
-    // 4. find_dashboard_page queries the full embedded DashboardPages.json catalog & record routes.
+    // 4. The page that was read, and a page of the project, are opened by their citations: the
+    // model is told no address.
+    let opened = |outcome: &ToolExecutionOutcome| {
+        let details = outcome.details.clone();
+        details.map(|details| (details.label, details.target))
+    };
+    assert_eq!(
+        opened(&read_out),
+        Some((
+            "Docs: Website Monitor > Criteria".to_string(),
+            Some(json!({
+                "type": "DocsPage",
+                "params": { "page": "monitor/website-monitor", "language": "en", "anchor": "criteria" },
+            }))
+        ))
+    );
+    assert_eq!(
+        opened(&search_out),
+        Some(("Docs search: monitor".to_string(), None))
+    );
     let page_out = with_docs
         .execute_observability_tool(
             &pid,
@@ -242,22 +261,42 @@ async fn no_fake_approval_required_fallback_and_docs_tools_use_real_reader_and_c
         .await?;
     let page_json: Value = serde_json::from_str(&page_out.text)?;
     assert_eq!(page_json["pages"][0]["title"], "Notification Methods");
-    assert!(page_json["pages"][0]["path"]
-        .as_str()
-        .unwrap_or("")
-        .contains(&pid));
+    assert!(!page_out.text.contains("/dashboard/"), "{}", page_out.text);
+    assert_eq!(
+        opened(&page_out),
+        Some((
+            "Page: User Settings > Alerts & Notifications > Notification Methods".to_string(),
+            Some(json!({
+                "type": "DashboardPage",
+                "params": {
+                    "path": "/dashboard/:projectId/user-settings/notification-methods",
+                    "title": "Notification Methods",
+                },
+            }))
+        ))
+    );
 
-    let inc_id = Uuid::new_v4();
+    // Nobody asks here, so nobody may open the record.
     let rec_out = with_docs
         .execute_observability_tool(
             &pid,
             "find_dashboard_page",
-            &args_map(json!({ "recordType": "Incident", "recordId": inc_id })),
+            &args_map(json!({
+                "query": "Postmortem", "recordType": "incidents", "recordId": Uuid::new_v4(),
+            })),
         )
         .await?;
-    assert!(rec_out
-        .text
-        .contains(&format!("/dashboard/{pid}/incidents/{inc_id}")));
+    assert!(
+        rec_out
+            .text
+            .starts_with("The person cannot open a incident"),
+        "{}",
+        rec_out.text
+    );
+    assert_eq!(
+        opened(&rec_out),
+        Some(("Dashboard page: Postmortem".to_string(), None))
+    );
     Ok(())
 }
 

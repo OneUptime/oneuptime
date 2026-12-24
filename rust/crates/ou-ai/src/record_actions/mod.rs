@@ -27,6 +27,7 @@ use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+pub(crate) use self::affected_resources::resource_declared_on;
 use self::names::RecordNames;
 use self::states::Move;
 pub(crate) use self::subject::Subject;
