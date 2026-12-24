@@ -153,7 +153,7 @@ curl https://oneuptime.com/telemetry/services/collector/event \
 
 ### 이벤트가 변환되는 방식
 
-- **로그**가 되며, `time`이 타임스탬프가 됩니다. 문자열 이벤트는 그대로 본문이 되고, 객체 이벤트는 `message`, `msg`, `log`, `line`, `text` 중 하나가 본문이 되며 나머지 필드는 속성이 됩니다.
+- **로그**가 되며, `time`이 타임스탬프가 됩니다. 문자열 이벤트는 그대로 본문이 되고, 객체 이벤트는 `message`, `msg`, `log`, `line`, `text` 중 하나가 본문이 되며 나머지 필드는 속성이 됩니다. 컨테이너가 출력한 JSON 줄은 Docker 드라이버가 `line`에 객체로 넣으며, 같은 방식으로 읽습니다. 그 줄의 메시지가 본문이 되고, `level`이 로그의 레벨이 되며, 나머지 필드는 `line.order` 같은 속성이 됩니다.
 - **메타데이터는 유지됩니다:** `host`는 호스트가 되고, `source`, `sourcetype`, `index`는 `com.splunk.source`, `com.splunk.sourcetype`, `com.splunk.index`로 보존됩니다. 이벤트에 없는 값은 쿼리 문자열의 `host`, `source`, `sourcetype`, `index`가 채웁니다.
 - **필드는 속성이 됩니다.** `service.name` 필드가 서비스를 지정하며, 로그의 `service` 필드도 마찬가지입니다.
 - **메트릭 이벤트**(`metric_name`과 `_value`, 또는 `metric_name:<name>` 필드가 있는 `"event": "metric"`)는 로그가 아니라 항상 메트릭으로 저장됩니다.

@@ -153,7 +153,7 @@ Ein `200` mit `{"text": "Success", "code": 0}` bedeutet, dass das Ereignis angen
 
 ### Was aus einem Ereignis wird
 
-- **Ein Log**, mit seiner `time` als Zeitstempel. Ist das Ereignis ein String, wird er zum Inhalt; ist es ein Objekt, wird sein `message`, `msg`, `log`, `line` oder `text` zum Inhalt, und seine übrigen Felder werden zu Attributen.
+- **Ein Log**, mit seiner `time` als Zeitstempel. Ist das Ereignis ein String, wird er zum Inhalt; ist es ein Objekt, wird sein `message`, `msg`, `log`, `line` oder `text` zum Inhalt, und seine übrigen Felder werden zu Attributen. Die JSON-Zeile eines Containers, die der Docker-Treiber als Objekt in `line` ablegt, wird genauso gelesen: Ihre eigene Nachricht wird zum Inhalt, ihr `level` zum Level des Logs, und ihre übrigen Felder werden zu Attributen wie `line.order`.
 - **Seine Metadaten bleiben:** `host` ist der Host, und `source`, `sourcetype` und `index` bleiben als `com.splunk.source`, `com.splunk.sourcetype` und `com.splunk.index` erhalten. `host`, `source`, `sourcetype` und `index` im Query-String ergänzen, was ein Ereignis auslässt.
 - **Seine Felder werden zu Attributen.** Ein Feld `service.name` benennt den Dienst, ebenso das Feld `service` eines Logs.
 - **Metrikereignisse** (`"event": "metric"`, mit `metric_name` und `_value` oder mit Feldern `metric_name:<name>`) werden als Metriken gespeichert, nie als Logs.
