@@ -96,7 +96,7 @@ async fn call_backend(
         .ok_or_else(|| format!("the catalog has no {tool}"))?;
     let arguments: Map<String, Value> = arguments.as_object().cloned().unwrap_or_default();
     Ok(backend
-        .execute_tool_reporting_status(&catalog, descriptor, &arguments, ctx)
+        .execute_tool_reporting_status(descriptor, &arguments, ctx)
         .await)
 }
 

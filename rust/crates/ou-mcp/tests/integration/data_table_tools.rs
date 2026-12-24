@@ -91,7 +91,7 @@ async fn run(
         .ok_or_else(|| format!("the catalog has no {name}"))?;
     let arguments: Map<String, Value> = arguments.as_object().cloned().unwrap_or_default();
     Ok(backend
-        .execute_tool_reporting_status(&catalog, tool, &arguments, ctx)
+        .execute_tool_reporting_status(tool, &arguments, ctx)
         .await)
 }
 
