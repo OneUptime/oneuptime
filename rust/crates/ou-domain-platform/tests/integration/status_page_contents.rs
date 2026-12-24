@@ -1354,3 +1354,89 @@ async fn a_history_of_any_number_of_days_is_shown() -> TestResult {
     })
     .await
 }
+
+/// A private incident brings no episode onto a status page: one that holds nothing else is in no
+/// answer about the page, and is not found by its link. One that is only hidden from status pages
+/// has the link open, which names neither, and the lists show the episode once it holds an
+/// incident that they show.
+#[tokio::test]
+async fn a_private_incident_brings_no_episode_onto_a_page() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let world = seed_announcements(&store).await?;
+        let pool = store.pool().ok_or("a database")?;
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showIncidentsOnStatusPage" = TRUE, "showEpisodesOnStatusPage" = TRUE
+               WHERE _id = $1"#,
+        )
+        .bind(Uuid::parse_str(&world.page)?)
+        .execute(pool)
+        .await?;
+        let (open, severity, episode) = (new_id(), new_id(), new_id());
+        let state = json!({
+            "_id": open, "projectId": world.project, "name": "Investigating",
+            "color": "#e74c3c", "order": 1, "isCreatedState": true, "isResolvedState": false,
+        });
+        store.seed_row("IncidentState", state).await?;
+        let major = json!({
+            "_id": severity, "projectId": world.project, "name": "Major",
+            "color": "#e67e22", "order": 1,
+        });
+        store.seed_row("IncidentSeverity", major).await?;
+        let grouped = json!({
+            "_id": episode, "projectId": world.project,
+            "title": "Private incident on Checkout", "episodeNumber": 7,
+            "currentIncidentStateId": open, "incidentSeverityId": severity,
+            "isVisibleOnStatusPage": true, "isPrivate": false, "declaredAt": iso(world.now),
+        });
+        store.seed_row("IncidentEpisode", grouped).await?;
+
+        // As they join the episode, one after the other: whether the page's lists show it then,
+        // and whether its link opens it.
+        let (private, hidden) = ("The laptop of a director", "A drill");
+        for (title, is_private, is_visible, is_listed, is_opened) in [
+            (private, true, true, false, false),
+            (hidden, false, false, false, true),
+            ("Checkout is down", false, true, true, true),
+        ] {
+            let incident = new_id();
+            let joined = json!({
+                "_id": incident, "projectId": world.project, "title": title,
+                "currentIncidentStateId": open, "incidentSeverityId": severity,
+                "isPrivate": is_private, "isVisibleOnStatusPage": is_visible,
+                "isScopedToStatusPages": false, "declaredAt": iso(world.now),
+            });
+            store.seed_row("Incident", joined).await?;
+            let on = json!({ "incidentId": incident, "monitorId": world.monitor });
+            store.seed_row("IncidentMonitor", on).await?;
+            let member = json!({
+                "projectId": world.project, "incidentEpisodeId": episode, "incidentId": incident,
+            });
+            store.seed_row("IncidentEpisodeMember", member).await?;
+
+            for (list, episodes) in [("overview", "activeEpisodes"), ("episodes", "episodes")] {
+                let uri = format!("/api/status-page/{list}/{}", world.page);
+                let answer = send(&router, Method::POST, &uri, &[], None).await?;
+                let shown = answer.json()?[episodes].as_array().map(Vec::len);
+                assert_eq!(shown, Some(usize::from(is_listed)), "{list}: {title}");
+            }
+            let uri = format!("/api/status-page/episodes/{}/{episode}", world.page);
+            let answer = send(&router, Method::POST, &uri, &[], None).await?;
+            let status = if is_opened {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            assert_eq!(answer.status, status, "{title}");
+            let said = answer.json()?.to_string();
+            assert!(!said.contains(private) && !said.contains(hidden), "{said}");
+            // What the page's summary, badges and feeds are made from.
+            let content = store.status_page_content(&world.page).await?;
+            assert_eq!(content.episodes.len(), usize::from(is_listed), "{title}");
+        }
+        Ok(())
+    })
+    .await
+}

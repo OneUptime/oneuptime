@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "Tryck {{acknowledgeKey}} för att bekräfta, eller {{escalateKey}} för att eskalera.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "Tryck {{acknowledgeKey}} för att bekräfta, {{escalateKey}} för att eskalera, eller {{resolveKey}} för att lösa.",
+  "Private alert": "Privat larm",
+  "Private incident": "Privat incident",
   "Probe behind: {{behindProbeNames}}": "Sond ligger efter: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "Sond frånkopplad: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "Sätt containern i karantän i NeuVector",

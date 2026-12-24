@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "인지하려면 {{acknowledgeKey}}번, 에스컬레이션하려면 {{escalateKey}}번을 누르세요.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "인지하려면 {{acknowledgeKey}}번, 에스컬레이션하려면 {{escalateKey}}번, 해결하려면 {{resolveKey}}번을 누르세요.",
+  "Private alert": "비공개 경고",
+  "Private incident": "비공개 인시던트",
   "Probe behind: {{behindProbeNames}}": "프로브 지연됨: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "프로브 연결 끊김: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "NeuVector에서 컨테이너 격리",
