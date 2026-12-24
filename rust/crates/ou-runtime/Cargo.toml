@@ -14,6 +14,7 @@ testing = ["dep:tower"]
 
 [dependencies]
 ou-config.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-wire.workspace = true
 axum.workspace = true
 chrono.workspace = true
