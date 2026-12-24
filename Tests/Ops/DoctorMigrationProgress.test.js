@@ -94,6 +94,19 @@ describe("migrationInProgressOf", () => {
     });
   });
 
+  test("the name of a repair is read whole, with its colon", () => {
+    expect(
+      migrationInProgressOf([
+        "Applying data migration Repair:KubernetesCostsCountedOnce (2 of 5).",
+      ]),
+    ).toEqual({
+      kind: "data",
+      name: "Repair:KubernetesCostsCountedOnce",
+      place: " (2 of 5)",
+      waitsForLock: false,
+    });
+  });
+
   test("a failure said after it means it is over", () => {
     for (const failure of [
       "Database Migration Failed:AddDefaultThings",
@@ -220,23 +233,21 @@ describe("what the doctor says", () => {
 
 describe("in step with what the app says", () => {
   test("the lines the Rust migration runners write are the ones read here", () => {
-    const dataMigrations = source(
-      "rust/crates/ou-setup/src/data_migrations.rs",
-    );
-    const startupMigrations = source("rust/crates/ou-setup/src/startup.rs");
+    // One place writes them for every kind of migration.
+    const lines = source("rust/crates/ou-db-pg/src/migration_progress.rs");
 
-    expect(dataMigrations).toContain(
-      '"Applying data migration {name} {place}."',
-    );
-    expect(dataMigrations).toContain(
-      '"Applied data migration {name} {place} in {}."',
-    );
-    expect(startupMigrations).toContain(
-      '"Applying startup migration {name} {place}."',
-    );
-    expect(startupMigrations).toContain(
-      '"Applied startup migration {name} {place} in {}."',
-    );
+    expect(lines).toContain('"Applying {kind} {name}{place}."');
+    expect(lines).toContain('"Applied {kind} {name}{place} in {}."');
+
+    for (const [kind, words, runner] of [
+      ["DATA_MIGRATION", "data migration", "data_migrations"],
+      ["STARTUP_MIGRATION", "startup migration", "startup"],
+    ]) {
+      expect(lines).toContain(`pub const ${kind}: &str = "${words}";`);
+      expect(source(`rust/crates/ou-setup/src/${runner}.rs`)).toMatch(
+        new RegExp(`MigrationProgress::start\\(\\s*${kind},`),
+      );
+    }
   });
 
   test("the failures read here are the ones the runners say", () => {
