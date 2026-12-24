@@ -39,7 +39,7 @@ Los nombres de dominio internacionalizados se aceptan en cualquiera de sus forma
 | --- | --- | --- |
 | `https://data.iana.org/rdap/dns.json` | HTTPS, puerto 443 | El registro de arranque RDAP de la IANA, que indica dónde está el servidor RDAP de cada TLD. Se obtiene una vez y se guarda en caché 24 horas. |
 | Los servidores RDAP de los registros | HTTPS, puerto 443 | Las búsquedas RDAP. |
-| Los servidores WHOIS | TCP, puerto 43 | Las búsquedas WHOIS. |
+| `whois.iana.org` y los servidores WHOIS de los registros | TCP, puerto 43 | Las búsquedas WHOIS. IANA indica qué servidor responde por un TLD. |
 
 Las solicitudes RDAP respetan los ajustes `HTTP_PROXY_URL` / `HTTPS_PROXY_URL` / `NO_PROXY` de la sonda. WHOIS va por un socket sin procesar y no los respeta. Si una sonda no puede llegar a `data.iana.org`, **Automático** recurre a WHOIS y vuelve a intentar con la IANA al cabo de cinco minutos.
 
@@ -96,7 +96,7 @@ Los datos de registro se pueden leer por dos protocolos, y cuál funciona depend
 
 **RDAP** ([RFC 9083](https://www.rfc-editor.org/rfc/rfc9083)) es el sustituto de WHOIS que exige la ICANN. El servidor autoritativo de cada TLD se descubre en el [registro de arranque de la IANA](https://www.rfc-editor.org/rfc/rfc9224), así que sigue siendo correcto cuando los registros se mudan. Cada gTLD publica uno. Cuando el servidor RDAP del TLD dice que el dominio no está registrado, **Automático** lo toma como respuesta y no pregunta a WHOIS.
 
-**WHOIS** no tiene un mecanismo de descubrimiento equivalente — los clientes incluyen una correspondencia fija entre TLD y host WHOIS, y esas correspondencias se quedan anticuadas. Todos los TLD de Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` y unos 290 más) siguen asociados a un host retirado que ahora responde a cada consulta con el texto literal `TLD is not supported.` en lugar de un registro. WHOIS sigue siendo la única opción para los muchos ccTLD que no publican ningún servicio RDAP, como `.io`, `.co`, `.de`, `.ch` y `.jp`.
+Los servidores **WHOIS** se encuentran a través de IANA: la sonda pregunta a `whois.iana.org` qué servidor responde por el TLD y después pregunta a ese. Un registro que ha cerrado su servidor WHOIS no tiene ninguno allí: `.app`, `.dev`, `.uk` y todos los TLD de Identity Digital (`.digital`, `.email`, `.life`, `.today`, `.zone` y unos 290 más) solo se pueden leer por RDAP. A la inversa, WHOIS sigue siendo la única opción para los muchos ccTLD que no publican ningún servicio RDAP, como `.io`, `.co`, `.de`, `.eu` y `.jp`.
 
 ## Criterios de monitoreo
 
@@ -163,11 +163,15 @@ Los monitores creados antes de que OneUptime añadiera este aviso no tienen un c
 ## Solución de problemas
 
 :::details El servidor WHOIS «answered without any registration data»
-El host WHOIS del TLD está retirado, limita a la sonda o tiene un fallo pasajero. Un host retirado, como el que sigue asociado a los TLD de Identity Digital, responde `TLD is not supported.` cada vez. Si el fallo persiste con **Método de búsqueda** en **WHOIS**, cambie a **Automático**, para que la sonda lea el servicio RDAP del TLD cuando lo haya.
+El servidor WHOIS del registro rechaza a la sonda, limita con qué frecuencia puede preguntar o tiene un fallo pasajero. Si el fallo persiste con **Método de búsqueda** en **WHOIS**, cambie a **Automático**, para que la sonda lea el servicio RDAP del TLD cuando lo haya.
 :::
 
 :::details La comprobación falla con «No RDAP service is published»
 El monitor usa **RDAP**, y el TLD no publica ningún servicio RDAP, como muchos ccTLD. Cambie **Método de búsqueda** a **Automático**, que recurre a WHOIS.
+:::
+
+:::details La comprobación falla con «No WHOIS server is published»
+El registro no tiene servidor WHOIS o lo ha cerrado. Si **Método de búsqueda** está en **WHOIS**, cambie a **Automático**, para que la sonda lea el servicio RDAP del TLD. Si ya está en **Automático**, el TLD no publica ninguno de los dos, como `.gr`, y sus dominios no se pueden monitorizar.
 :::
 
 :::details El dominio se informa como no registrado
