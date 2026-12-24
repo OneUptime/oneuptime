@@ -461,6 +461,7 @@ impl Composition {
                                 Some(self.datastores.atomic_cache()),
                                 Some(self.datastores.pubsub_backend()),
                             )
+                            .with_ssrf_policy(crate::ai_events::agent_webhook_addresses(&self.env))
                             .with_dashboard_client_url(format!(
                                 "{}/dashboard",
                                 self.config.base_url()
@@ -1315,7 +1316,7 @@ async fn answer_unrouted(frontend: Option<&FrontendHost>, request: Request) -> R
             return response;
         }
     }
-    http::not_found(&parts.method, &parts.uri)
+    http::not_found(&parts.uri)
 }
 
 /// A feature set's mounting.

@@ -268,7 +268,7 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
         .await?
         .assert_error(
             StatusCode::BAD_REQUEST,
-            "Invalid UUID \"not-a-uuid\". Expected a UUID such as 550e8400-e29b-41d4-a716-446655440000.",
+            "Invalid ID for \"projectId\" in the query: the ObjectID \"not-a-uuid\". An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".",
         );
 
     fx.get("/api/project-can-send")

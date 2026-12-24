@@ -697,6 +697,10 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     assert_eq!(patched.status, 405);
     let unknown_method = send(router, request(Method::PATCH, "/accounts/register", &own)?).await?;
     assert_eq!(unknown_method.status, 404);
+    assert_eq!(
+        unknown_method.json()?,
+        json!({ "message": "Page not found - /accounts/register" })
+    );
     let font = get(
         router,
         "/oneuptime-assets/fonts/inter/inter-latin.0123456789.woff2",
