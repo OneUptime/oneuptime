@@ -4,6 +4,7 @@
 //! server says with each answer.
 
 use async_trait::async_trait;
+use chrono::NaiveDate;
 use ou_runbook::{
     code_agent_tool_definitions, run_command_tool_definition, workspace_tool_definitions,
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
@@ -16,6 +17,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -436,6 +438,247 @@ async fn read_edit_and_write_take_nodes_arguments() -> TestResult {
     Ok(())
 }
 
+/// read_file shows lines without their ends, so an edit names them without: a file keeps the
+/// ends it has, in the lines the edit adds too.
+#[tokio::test]
+async fn an_edit_keeps_the_line_ends_of_the_file() -> TestResult {
+    let dir = repository()?;
+    let file = dir.path().join("lines.txt");
+    let mut rt = runtime(dir.path()).await?;
+    for (before, old, new, after) in [
+        (
+            "one\r\ntwo\r\nthree\r\n",
+            "two\nthree",
+            "2\n3\n3.5",
+            "one\r\n2\r\n3\r\n3.5\r\n",
+        ),
+        ("a\r\nb\r\nc\nd\r\n", "c\nd", "C\nD", "a\r\nb\r\nC\nD\r\n"),
+        // A line added beside the one replaced.
+        (
+            "one\r\ntwo\r\nthree\r\n",
+            "two",
+            "two\ntwo and a half",
+            "one\r\ntwo\r\ntwo and a half\r\nthree\r\n",
+        ),
+        // Lines with both kinds of ends between them.
+        (
+            "a\r\nb\r\nc\nd\r\n",
+            "b\nc\nd",
+            "B\nC\nD",
+            "a\r\nB\r\nC\r\nD\r\n",
+        ),
+        ("a\nb\nc\r\nd\n", "c\nd", "C\nD", "a\nb\nC\r\nD\n"),
+        // An edit that names Windows ends is made as it is written.
+        ("one\r\ntwo\r\n", "one\r\ntwo", "1\n2", "1\n2\r\n"),
+        ("one\ntwo\n", "one\ntwo", "1\n2\n3", "1\n2\n3\n"),
+    ] {
+        fs::write(&file, before)?;
+        let args = json!({ "path": "lines.txt", "old_text": old, "new_text": new });
+        let (answer, refused) = call(&mut rt, "edit_file", args).await;
+        assert!(!refused, "{before:?}: {answer}");
+        assert_eq!(fs::read_to_string(&file)?, after, "{before:?}");
+    }
+
+    // Two places that read the same are two places, whatever their line ends.
+    fs::write(&file, "x\r\ny\nx\ny\n")?;
+    let mut args = json!({ "path": "lines.txt", "old_text": "x\ny", "new_text": "z\nw" });
+    let (answer, refused) = call(&mut rt, "edit_file", args.clone()).await;
+    assert!(
+        refused && answer.contains("is in lines.txt 2 times"),
+        "{answer}"
+    );
+    args["replace_all"] = json!(true);
+    let (answer, refused) = call(&mut rt, "edit_file", args).await;
+    assert!(!refused, "{answer}");
+    assert_eq!(fs::read_to_string(&file)?, "z\r\nw\nz\nw\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_utf_8_is_never_changed() -> TestResult {
+    let dir = repository()?;
+    let bytes = b"caf\xe9\n";
+    fs::write(dir.path().join("menu.txt"), bytes)?;
+    let picture = b"\x89PNG\0\0";
+    fs::write(dir.path().join("logo.png"), picture)?;
+    let mut rt = runtime(dir.path()).await?;
+
+    let (shown, err) = call(&mut rt, "read_file", json!({ "path": "menu.txt" })).await;
+    assert!(!err && shown.starts_with("1\tcaf\u{FFFD}\n"), "{shown}");
+    assert!(shown.contains("menu.txt is not UTF-8 text"), "{shown}");
+
+    let edit = json!({ "path": "menu.txt", "old_text": "caf", "new_text": "bar" });
+    let anew = json!({ "path": "menu.txt", "content": "bar\n" });
+    for (tool, args) in [("edit_file", edit), ("write_file", anew)] {
+        let (answer, refused) = call(&mut rt, tool, args).await;
+        assert!(refused, "{tool}: {answer}");
+        assert!(answer.contains("menu.txt is not UTF-8 text"), "{answer}");
+        assert!(
+            answer.contains("Leave it as it is, or say in your summary what should change in it."),
+            "{answer}"
+        );
+        assert_eq!(fs::read(dir.path().join("menu.txt"))?, bytes, "{tool}");
+    }
+
+    let edit = json!({ "path": "logo.png", "old_text": "PNG", "new_text": "GIF" });
+    let anew = json!({ "path": "logo.png", "content": "GIF" });
+    for (tool, args) in [("edit_file", edit), ("write_file", anew)] {
+        let (answer, refused) = call(&mut rt, tool, args).await;
+        assert!(
+            refused && answer.contains(&format!("logo.png is a binary file; {tool}")),
+            "{answer}"
+        );
+        assert_eq!(fs::read(dir.path().join("logo.png"))?, picture, "{tool}");
+    }
+    Ok(())
+}
+
+/// Next.js names folders as patterns read: a folder named is that folder, and a pattern with a
+/// folder in it counts from there, for names and for contents alike.
+#[tokio::test]
+async fn a_pattern_with_a_folder_counts_from_the_folder_searched() -> TestResult {
+    let dir = repository()?;
+    for path in [
+        "app/[id]/page.tsx",
+        "app/i/page.tsx",
+        "app/d/page.tsx",
+        "app/[*?]/x/page.tsx",
+        "packages/shop/src/cart/total.ts",
+        "src/cart/total.ts",
+    ] {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().ok_or("no folder")?)?;
+        fs::write(
+            file,
+            "export default function Page(): null { return null; }\n",
+        )?;
+    }
+    let mut rt = runtime(dir.path()).await?;
+    for (path, glob, found) in [
+        ("app/[id]", "*.tsx", "app/[id]/page.tsx"),
+        ("app/[*?]", "x/*.tsx", "app/[*?]/x/page.tsx"),
+        ("app", "[id]/*.tsx", "app/d/page.tsx\napp/i/page.tsx"),
+        (
+            "packages/shop",
+            "src/**/*.ts",
+            "packages/shop/src/cart/total.ts",
+        ),
+        ("src", "./cart/*.ts", "src/cart/total.ts"),
+    ] {
+        let names = json!({ "path": path, "pattern": glob });
+        assert_eq!(
+            call(&mut rt, "find_files", names).await,
+            (found.to_string(), false),
+            "{path}: {glob}"
+        );
+        let contents =
+            json!({ "path": path, "glob": glob, "pattern": "function Page", "files_only": true });
+        assert_eq!(
+            call(&mut rt, "search_files", contents).await,
+            (found.to_string(), false),
+            "{path}: {glob}"
+        );
+    }
+    for glob in ["../src/*.ts", "/src/*.ts"] {
+        let args = json!({ "path": "app", "glob": glob, "pattern": "Page" });
+        let (answer, refused) = call(&mut rt, "search_files", args).await;
+        assert!(
+            refused && answer.contains("no .. and no leading /."),
+            "{answer}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ignored_folder_is_listed_when_it_is_asked_for() -> TestResult {
+    let dir = repository()?;
+    let root = dir.path();
+    fs::create_dir_all(root.join("dist/parts"))?;
+    fs::write(root.join("dist/parts/one.js"), "1\n")?;
+    fs::create_dir_all(root.join("empty"))?;
+    symlink("src", root.join("sources"))?;
+    let mut rt = runtime(root).await?;
+    for (args, listed) in [
+        (
+            json!({}),
+            ".git/\n.gitignore\ndist/\ndocs/\nempty/\nsources (link)\nsrc/",
+        ),
+        (
+            json!({ "depth": 3 }),
+            ".git/ (git metadata; not listed)\n.gitignore\ndist/ (ignored by .gitignore; not listed)\ndocs/\n  readme.md\nempty/\nsources (link)\nsrc/\n  app.ts\n  new.ts\n  util.test.ts",
+        ),
+        (json!({ "path": "dist" }), "app.js\nparts/"),
+        (
+            json!({ "path": "dist", "depth": 2 }),
+            "app.js\nparts/\n  one.js",
+        ),
+        (json!({ "path": "empty" }), "(empty directory)"),
+    ] {
+        assert_eq!(
+            call(&mut rt, "list_directory", args.clone()).await,
+            (listed.to_string(), false),
+            "{args}"
+        );
+    }
+    for (path, why) in [
+        (
+            "docs/readme.md",
+            "docs/readme.md is a file. read_file reads it.",
+        ),
+        ("gone", "gone does not exist."),
+    ] {
+        let (answer, refused) = call(&mut rt, "list_directory", json!({ "path": path })).await;
+        assert!(refused && answer.contains(why), "{answer}");
+    }
+
+    for number in 0..=2_000 {
+        fs::write(root.join(format!("empty/{number}.txt")), "")?;
+    }
+    let (listed, _) = call(&mut rt, "list_directory", json!({ "path": "empty" })).await;
+    let entries = listed.lines().filter(|line| line.ends_with(".txt")).count();
+    assert_eq!(entries, 2_000);
+    assert!(listed.contains("[Stopped at 2,000 entries."), "{listed}");
+    Ok(())
+}
+
+/// A commit is one line with its author's name, and nothing shows the author's e-mail address.
+#[tokio::test]
+async fn the_history_names_a_commit_in_one_line_without_an_address() -> TestResult {
+    let dir = repository()?;
+    git(dir.path(), &["tag", "-a", "v1", "-m", "The first version"])?;
+    let mut rt = runtime(dir.path()).await?;
+    let args = json!({ "action": "log", "path": "src/app.ts" });
+    let (log, _) = call(&mut rt, "git", args).await;
+    let commits: Vec<Vec<&str>> = log
+        .lines()
+        .map(|line| line.splitn(3, ' ').collect())
+        .collect();
+    assert_eq!(commits.len(), 2, "{log}");
+    for (commit, subject) in commits.iter().zip(["second", "first"]) {
+        let [hash, date, rest] = commit[..] else {
+            return Err(log.clone().into());
+        };
+        assert!(
+            hash.len() >= 7 && hash.chars().all(|character| character.is_ascii_hexdigit()),
+            "{log}"
+        );
+        NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+        assert_eq!(rest, format!("Test: {subject}"));
+    }
+    for args in [
+        json!({ "action": "log", "patch": true }),
+        json!({ "action": "show" }),
+        json!({ "action": "show", "revision": "v1", "stat": true }),
+        json!({ "action": "blame", "path": "src/util.test.ts" }),
+    ] {
+        let (shown, refused) = call(&mut rt, "git", args.clone()).await;
+        assert!(!refused && shown.contains("Test"), "{args}: {shown}");
+        assert!(!shown.contains("example.com"), "{args}: {shown}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn listing_finding_and_searching_take_nodes_arguments() -> TestResult {
     let dir = repository()?;
@@ -443,7 +686,7 @@ async fn listing_finding_and_searching_take_nodes_arguments() -> TestResult {
     let (listed, _) = call(&mut rt, "list_directory", json!({ "depth": 2 })).await;
     assert_eq!(
         listed,
-        ".gitignore\ndocs/\n  readme.md\nsrc/\n  app.ts\n  new.ts\n  util.test.ts"
+        ".git/ (git metadata; not listed)\n.gitignore\ndist/ (ignored by .gitignore; not listed)\ndocs/\n  readme.md\nsrc/\n  app.ts\n  new.ts\n  util.test.ts"
     );
     let (top, _) = call(&mut rt, "list_directory", json!({ "path": "src" })).await;
     assert_eq!(top, "app.ts\nnew.ts\nutil.test.ts");
