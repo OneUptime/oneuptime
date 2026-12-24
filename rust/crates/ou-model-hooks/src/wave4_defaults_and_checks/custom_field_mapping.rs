@@ -12,7 +12,7 @@ use super::custom_field_value_validator::{
     CustomFieldDefinition,
 };
 use super::extract_str;
-use crate::custom_fields::Renamed;
+use crate::custom_fields::{dropdown_options, CustomFieldKind, Renamed, KINDS};
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
@@ -112,6 +112,56 @@ pub(crate) async fn rename_copied_monitor_field(
     Ok(())
 }
 
+/// A dropdown field that copies its value from a monitor's field.
+#[derive(Debug)]
+pub(crate) struct CopyingField {
+    pub(crate) kind: &'static CustomFieldKind,
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) dropdown_options: Option<String>,
+}
+
+/// The dropdown fields of the project that copy the monitors' field `name`. Nobody else changes
+/// them before the transaction of `connection` ends.
+pub(crate) async fn fields_that_copy(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+    name: &str,
+) -> Result<Vec<CopyingField>, sqlx::Error> {
+    let mut copying = Vec::new();
+    for kind in KINDS
+        .iter()
+        .filter(|kind| mapping_target_for(kind.fields).is_some())
+    {
+        let select = format!(
+            r#"SELECT "_id", "name", "dropdownOptions" FROM "{}"
+               WHERE "projectId" = $1 AND "mapFromCustomFieldName" = $2
+                 AND "mapFromResourceType" = $3 AND "name" <> '' AND "deletedAt" IS NULL
+                 AND "customFieldType" IN ('Dropdown', 'MultiSelectDropdown')
+               FOR NO KEY UPDATE"#,
+            kind.fields
+        );
+        let fields: Vec<(Uuid, String, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(select))
+                .bind(project_id)
+                .bind(name)
+                .bind(MONITOR_SOURCE_RESOURCE)
+                .fetch_all(&mut *connection)
+                .await?;
+        copying.extend(
+            fields
+                .into_iter()
+                .map(|(id, name, dropdown_options)| CopyingField {
+                    kind,
+                    id,
+                    name,
+                    dropdown_options,
+                }),
+        );
+    }
+    Ok(copying)
+}
+
 fn mapping_target_for(definition_table: &str) -> Option<MappingTargetSpec> {
     MAPPING_TARGETS
         .iter()
@@ -158,50 +208,6 @@ pub(super) fn normalize_custom_field_mapping_payload(data: &mut PgRow) {
     }
 }
 
-/// Parses dropdown option values from either structured JSON (`[{"value": ..., "color": ...}]`)
-/// or legacy newline-delimited text (`parseCustomFieldDropdownOptions`).
-pub(super) fn parse_dropdown_option_values(raw: Option<&str>) -> Vec<String> {
-    let Some(serialized) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Vec::new();
-    };
-
-    if serialized.starts_with('[') {
-        if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(serialized) {
-            let is_structured = items.iter().any(|entry| {
-                entry
-                    .as_object()
-                    .is_some_and(|obj| obj.contains_key("color"))
-            });
-            if is_structured {
-                return items
-                    .iter()
-                    .filter_map(|entry| match entry {
-                        Value::String(s) => {
-                            let t = s.trim();
-                            (!t.is_empty()).then(|| t.to_string())
-                        }
-                        Value::Object(obj) => obj
-                            .get("value")
-                            .or_else(|| obj.get("label"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string),
-                        _ => None,
-                    })
-                    .collect();
-            }
-        }
-    }
-
-    serialized
-        .split('\n')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect()
-}
-
 /// Checks compatibility between a target custom field and its source custom field
 /// (`getCustomFieldMappingCompatibilityError`).
 pub(super) fn check_mapping_compatibility(
@@ -234,10 +240,10 @@ pub(super) fn check_mapping_compatibility(
         return Ok(());
     }
 
-    let target_options: HashSet<String> = parse_dropdown_option_values(target_dropdown_options)
+    let target_options: HashSet<String> = dropdown_options::values(target_dropdown_options)
         .into_iter()
         .collect();
-    let missing: Vec<String> = parse_dropdown_option_values(source_dropdown_options)
+    let missing: Vec<String> = dropdown_options::values(source_dropdown_options)
         .into_iter()
         .filter(|opt| !target_options.contains(opt))
         .collect();
@@ -1777,20 +1783,6 @@ impl ModelHooks for MonitorCustomFieldPropagationHooks {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn dropdown_options_parse_both_structured_json_and_legacy_newlines() {
-        let structured =
-            r##"[{"value":"AWS","color":"#ff9900"},{"label":"GCP","color":"#4285f4"}]"##;
-        assert_eq!(
-            parse_dropdown_option_values(Some(structured)),
-            vec!["AWS".to_string(), "GCP".to_string()]
-        );
-        assert_eq!(
-            parse_dropdown_option_values(Some("Alpha\n  Beta \n\nGamma")),
-            vec!["Alpha".to_string(), "Beta".to_string(), "Gamma".to_string()]
-        );
-    }
 
     #[test]
     fn compatibility_checks_types_and_dropdown_superset() {
