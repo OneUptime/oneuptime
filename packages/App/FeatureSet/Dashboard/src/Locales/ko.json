@@ -70264,5 +70264,6 @@
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
   "Hides whole values": "값 전체를 숨김",
-  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime이 이 규칙의 패턴을 실행할 수 없어 규칙이 읽는 모든 값을 통째로 숨깁니다. 패턴을 편집하거나 규칙을 삭제하세요."
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime이 이 규칙의 패턴을 실행할 수 없어 규칙이 읽는 모든 값을 통째로 숨깁니다. 패턴을 편집하거나 규칙을 삭제하세요.",
+  "Why No Probe Can Check This Monitor": "이 모니터를 점검할 수 있는 프로브가 없는 이유"
 }
