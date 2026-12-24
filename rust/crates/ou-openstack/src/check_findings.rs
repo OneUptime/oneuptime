@@ -53,7 +53,8 @@ pub struct CheckFindings {
     /// Trace ID of the lifecycle boot, when signed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
-    /// Region name.
+    /// Region name. Empty for a cloud whose regions nobody knows yet: its catalog names them, and
+    /// that comes with a token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region_name: Option<String>,
 }
@@ -314,7 +315,7 @@ pub fn check_findings(
     api_check_result: Option<&Value>,
     lifecycle_records: Option<&Value>,
 ) -> Option<CheckFindings> {
-    let region_name = read_label(labels, "openstack.region.name")?;
+    let region_name = read_label(labels, "openstack.region.name").unwrap_or_default();
     let is_lifecycle = metric_names.iter().any(|m| {
         matches!(
             m.as_str(),
@@ -607,5 +608,46 @@ mod tests {
             None,
         )
         .is_none());
+    }
+
+    /// The regions come with a token. A cloud that never gave one has an incident of its own, and
+    /// that says what the check met too.
+    #[test]
+    fn what_a_check_met_is_said_of_a_cloud_whose_regions_nobody_knows() {
+        let result = json!({
+            "token": { "message": "HTTP 503" },
+            "certificates": [{
+                "host": "keystone.example.com", "port": 5000, "validTo": "2026-12-31T23:59:59Z",
+            }],
+        });
+        let fault = json!({ "source": "keystone", "message": "HTTP 503" });
+        let steps = json!([{ "step": "token", "status": "Failed", "fault": fault }]);
+        let records = json!({ "": { "lastVerdict": { "steps": steps } } });
+        let labels = json!({
+            "openstack.region.name": "", "host": "keystone.example.com", "port": "5000",
+        });
+        let token = "Keystone issues a token";
+        for (metric, title, message) in [
+            (CHECK_TOKEN_SUCCESS, token, Some("HTTP 503")),
+            (CHECK_LIFECYCLE_SUCCESS, token, Some("HTTP 503")),
+            (
+                CHECK_CERTIFICATE_EXPIRY,
+                "The certificate on keystone.example.com:5000 ends on 2026-12-31.",
+                None,
+            ),
+        ] {
+            let metrics = [metric.to_string()];
+            let found = check_findings(labels.as_object(), &metrics, Some(&result), Some(&records));
+            let line = found.as_ref().and_then(|found| found.lines.first());
+            assert!(
+                line.is_some_and(|line| line.title.starts_with(title)),
+                "{metric}"
+            );
+            let said = line.and_then(|line| line.fault.as_ref());
+            assert_eq!(said.map(|fault| fault.message.as_str()), message);
+            let text = found.map(|found| check_findings_to_markdown(&found).into_string());
+            let is_of_the_cloud = |text: String| text.starts_with("**What the check met:**");
+            assert!(text.is_some_and(is_of_the_cloud), "{metric}");
+        }
     }
 }

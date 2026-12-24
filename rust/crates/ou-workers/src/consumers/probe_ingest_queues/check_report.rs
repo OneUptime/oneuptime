@@ -14,13 +14,15 @@ use uuid::Uuid;
 
 const MAX_TEXT: usize = 1_000;
 const MAX_ENTRIES: usize = 1_024;
-const MAX_REGIONS: usize = 64;
+pub(super) const MAX_REGIONS: usize = 64;
 const MAX_CERTIFICATES: usize = 256;
 const MAX_STEPS: usize = 32;
 const MAX_REMOVED: usize = 64;
 const MAX_WARNINGS: usize = 20;
 /// How many runs of each region the page lists. The readings keep the others.
 pub(super) const RUNS_KEPT: usize = 20;
+/// For how long what a check found stands in for what the next ones cannot look for.
+const STANDS_IN_FOR: TimeDelta = TimeDelta::days(1);
 
 /// What a probe says of one check.
 #[derive(Debug, Deserialize)]
@@ -143,6 +145,37 @@ pub(super) struct ApiResult {
     pub(super) certificates: List<Certificate, MAX_CERTIFICATES>,
     #[serde(default)]
     warnings: List<String, MAX_WARNINGS>,
+}
+
+impl ApiResult {
+    /// Adds what the check `before` found and this one could not look for: the catalog, which
+    /// names the cloud's regions and services, comes with a token. While Keystone issues none, the
+    /// regions are those that it named last, a service that did not answer is not known to answer
+    /// again, and a certificate has the days left that it has.
+    pub(super) fn take_over(&mut self, before: Self) {
+        let is_of_late = self.started_at - before.started_at <= STANDS_IN_FOR;
+        if self.region_names.0.is_empty() {
+            self.region_names = before.region_names;
+        }
+        if self.token.status == TokenStatus::Passed || !is_of_late {
+            return;
+        }
+        let is_checked = |region: &String| self.region_names.0.contains(region);
+        let services = before.services.0.into_iter();
+        self.services.0.extend(services.filter(|service| {
+            service.outcome == Outcome::Failing && is_checked(&service.region_name)
+        }));
+        let seen = &self.certificates.0;
+        let mut others = before.certificates.0;
+        others.retain(|one| {
+            let regions = &one.region_names.0;
+            let is_seen = seen
+                .iter()
+                .any(|seen| seen.host == one.host && seen.port == one.port);
+            !is_seen && (regions.is_empty() || regions.iter().any(is_checked))
+        });
+        self.certificates.0.extend(others);
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
