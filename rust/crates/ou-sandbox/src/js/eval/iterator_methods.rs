@@ -3,15 +3,14 @@
 
 use super::iteration::Given;
 use super::*;
-use crate::js::ast::Param;
+use crate::js::ast::FunctionCode;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// A method of all iterators, written in JavaScript.
 #[derive(Debug)]
 struct Helper {
-    params: Arc<Vec<Param>>,
-    body: Arc<Vec<Stmt>>,
+    code: Arc<FunctionCode>,
     /// Whether it gives a new iterator, whose items are made one at a time.
     is_generator: bool,
     /// Whether its argument has to be a function, and not a number of items.
@@ -87,14 +86,9 @@ static HELPERS: LazyLock<BTreeMap<&'static str, Helper>> = LazyLock::new(|| {
     ];
     let helper = |is_generator: bool| {
         move |(name, params, body): (&'static str, &str, &str)| {
-            let parse = if is_generator {
-                parse_generator_body
-            } else {
-                parse_body
-            };
+            let code = parse_engine_function(params, body, is_generator);
             let helper = Helper {
-                params: Arc::new(parse_param_list_str(params).unwrap_or_default()),
-                body: Arc::new(parse(body).unwrap_or_default()),
+                code: Arc::new(code.unwrap_or_default()),
                 is_generator,
                 takes_function: !matches!(name, "take" | "drop" | "toArray"),
             };
@@ -238,12 +232,7 @@ impl Evaluator {
             "TypeError".to_string(),
             JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error("TypeError"))),
         )?;
-        let mut function = JsFunction::of_the_engine(
-            name,
-            Arc::clone(&helper.params),
-            Arc::clone(&helper.body),
-            closure,
-        );
+        let mut function = JsFunction::of_the_engine(name, Arc::clone(&helper.code), closure);
         function.is_generator = helper.is_generator;
         let this = JsValue::Native(handle.clone());
         self.call_user_fn(&Arc::new(function), this, args, depth + 1)
