@@ -463,6 +463,7 @@ impl PgRunbookStore {
         let id = Uuid::new_v4();
         let short_name: String = cluster_identifier.chars().take(100).collect();
         let slug = slug_for(&short_name, id);
+        let mut transaction = self.pool.begin().await?;
         let made = sqlx::query(
             r#"
             INSERT INTO "KubernetesCluster" (
@@ -478,8 +479,19 @@ impl PgRunbookStore {
         .bind(&short_name)
         .bind(&slug)
         .bind(&short_name)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await?;
+        let record = id.to_string();
+        if made.rows_affected() > 0 {
+            queue_rules_of_discovered_resource(
+                &mut transaction,
+                "KubernetesCluster",
+                &project_id.to_string(),
+                &record,
+            )
+            .await?;
+        }
+        transaction.commit().await?;
         if made.rows_affected() == 0 {
             // Another request made it meanwhile.
             let theirs = self
@@ -490,7 +502,6 @@ impl PgRunbookStore {
         // Its feed says how it came, as `KubernetesClusterService` wrote it when an agent's
         // registration made one, and its project's label and owner rules are applied
         // (`onCreateSuccess`).
-        let record = id.to_string();
         write_discovered_line_in(&self.pool, "KubernetesCluster", &record).await;
         apply_rules_to_discovered_resource(
             &self.pool,

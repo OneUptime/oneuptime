@@ -18,6 +18,7 @@ mod llm_budgets;
 mod monitor_status_follow_up;
 mod monitor_status_timelines;
 mod monitor_template_sweep;
+mod new_resource_rules;
 mod no_probe_can_check;
 mod no_probe_can_ping;
 mod notices_behind;

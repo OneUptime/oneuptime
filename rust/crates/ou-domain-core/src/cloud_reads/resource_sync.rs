@@ -28,7 +28,9 @@ use crate::cloud_budgets::words::locale_order;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use ou_model_hooks::resource_feeds::cleaned_up::{write_archived_lines_in, WhyArchived};
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::resource_rules::{
+    apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
+};
 use ou_telemetry::discovery::cloud_monitored::{
     find_or_create, find_or_create_listed, mark_listed_unchanged, record_listing, record_sighting,
 };
@@ -659,23 +661,33 @@ pub async fn sync_inventory(
             unchanged.push(row.id);
             continue;
         }
-        if let Err(error) = record_listing(pool, row.id, &item.resource, &columns, listed_at).await
-        {
+        // A listing writes no feed and runs no hooks, so a resource whose tags changed - or that
+        // a read found before the inventory gave it any - has its label and owner rules run here.
+        let has_other_tags = !item.tags.is_empty() && !same_tags(&row.cloud_tags, &item.tags);
+        let id = row.id.to_string();
+        let record = async {
+            let mut transaction = pool.begin().await?;
+            let resource = &item.resource;
+            record_listing(&mut *transaction, row.id, resource, &columns, listed_at).await?;
+            if has_other_tags {
+                queue_rules_of_discovered_resource(
+                    &mut transaction,
+                    "CloudResource",
+                    &project_key,
+                    &id,
+                )
+                .await?;
+            }
+            transaction.commit().await
+        };
+        if let Err(error) = record.await {
             tracing::error!(
                 "Cloud connection {connection_id}: a resource's listing could not be recorded: {error}"
             );
             continue;
         }
-        // A listing writes no feed and runs no hooks, so a resource whose tags changed - or that
-        // a read found before the inventory gave it any - has its label and owner rules run here.
-        if !item.tags.is_empty() && !same_tags(&row.cloud_tags, &item.tags) {
-            apply_rules_to_discovered_resource(
-                pool,
-                "CloudResource",
-                &project_key,
-                &row.id.to_string(),
-            )
-            .await;
+        if has_other_tags {
+            apply_rules_to_discovered_resource(pool, "CloudResource", &project_key, &id).await;
         }
     }
     if !unchanged.is_empty() {

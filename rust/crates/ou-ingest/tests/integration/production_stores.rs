@@ -1428,6 +1428,9 @@ impl DataPipelineFirstSeen for FirstSeenRecorder {
 #[tokio::test]
 async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rules() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let project_id = insert_project(&pool, false).await?;
     let project_str = project_id.to_string();
     let secret = "first-seen-secret-key";
@@ -1490,6 +1493,14 @@ async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rul
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(seen, vec![(project_str, pipeline.to_string())]);
+    // Should whoever it is handed to not get to the rules, a job applies them.
+    let jobs: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "payload"->'data'->>'recordId' FROM "ou_jobs" WHERE "payload"->>'jobName' = $1"#,
+    )
+    .bind(ou_model_hooks::resource_rules::APPLY_RULES_JOB)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(jobs, [pipeline.to_string()]);
     // The workflows that wait for a new pipeline started on it once.
     assert_eq!(told.created("DataPipeline"), [pipeline.to_string()]);
     Ok(())
