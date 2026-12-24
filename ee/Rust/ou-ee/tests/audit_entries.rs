@@ -4,13 +4,14 @@
 //! of a workflow, not what a step of a runbook signs in with (#17741) or printed, and not what an
 //! older server wrote into an entry in clear. An entry says where a large setting or a long text
 //! was changed (#17388), is called by whom or what it is about (#17004), and names the records a
-//! new one was made with (#18525).
+//! new one was made with (#18525). No change is without one (#18868).
 
 #[path = "support/audit_queue.rs"]
 mod audit_queue;
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
 
+use async_trait::async_trait;
 use audit_queue::store_queued_entries;
 use axum::extract::State;
 use axum::routing::post;
@@ -18,10 +19,11 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_analytics_api::audit_log_access::get_audit_log_resource_types_of_model;
 use ou_cache::redis_semaphore::Semaphore;
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{
-    find_table, AuditEvent, AuditUpdate, InteractionProps, PgService, PgServiceConfig,
-    SqlxPgExecutor,
+    find_table, AuditEmitter, AuditEvent, AuditUpdate, InteractionProps, PgRow, PgService,
+    PgServiceConfig, SqlxPgExecutor, ToldChange,
 };
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
@@ -109,6 +111,10 @@ impl Audited {
     }
 
     fn recorder(&self) -> Arc<PgAuditLogRecorder> {
+        self.recorder_on(&self.clickhouse)
+    }
+
+    fn recorder_on(&self, clickhouse: &ClickHouseClient) -> Arc<PgAuditLogRecorder> {
         let license = LicenseProvider::new(
             Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
                 enterprise_edition_first_seen_at: Some(Utc::now() - ChronoDuration::days(1)),
@@ -118,7 +124,7 @@ impl Audited {
         );
         Arc::new(PgAuditLogRecorder::new(
             self.pool.clone(),
-            self.clickhouse.clone(),
+            clickhouse.clone(),
             Arc::new(license),
             false,
         ))
@@ -126,8 +132,12 @@ impl Audited {
 
     /// The database service, whose writes the audit log records.
     fn service(&self) -> PgService {
+        self.service_with(self.recorder())
+    }
+
+    fn service_with(&self, recorder: Arc<dyn AuditEmitter>) -> PgService {
         let config = PgServiceConfig {
-            audit_emitter: Some(self.recorder()),
+            audit_emitter: Some(recorder),
             ..PgServiceConfig::default()
         };
         let executor = SqlxPgExecutor::new(self.pool.clone(), None);
@@ -985,5 +995,126 @@ async fn an_entry_that_the_queue_does_not_take_is_stored_at_once() -> TestResult
             "userName": "Alice",
         })]
     );
+    Ok(())
+}
+
+/// The recorder of a server that has neither the queue nor ClickHouse once a change is made.
+struct LosesBoth {
+    recorder: Arc<PgAuditLogRecorder>,
+    pool: PgPool,
+}
+
+#[async_trait]
+impl AuditEmitter for LosesBoth {
+    async fn emit_audit(&self, event: AuditEvent) {
+        self.recorder.emit_audit(event).await;
+    }
+
+    async fn keeps_entry_of(&self, event: &AuditEvent) -> bool {
+        self.recorder.keeps_entry_of(event).await
+    }
+
+    async fn owed_entry(&self, change: &ToldChange, row: Option<&PgRow>) -> Option<JobWithRecord> {
+        self.recorder.owed_entry(change, row).await
+    }
+
+    async fn record(&self, change: ToldChange, owed: Option<JobWithRecord>) {
+        let gone = sqlx::query(r#"ALTER TABLE "ou_jobs" RENAME TO "ou_jobs_away""#);
+        assert!(gone.execute(&self.pool).await.is_ok());
+        self.recorder.record(change, owed).await;
+        let back = sqlx::query(r#"ALTER TABLE "ou_jobs_away" RENAME TO "ou_jobs""#);
+        assert!(back.execute(&self.pool).await.is_ok());
+    }
+}
+
+/// The entry of a change is queued with the change (#18868): the queue and ClickHouse both fail
+/// right after it, and the entry is stored all the same, once.
+#[tokio::test]
+async fn a_change_has_its_entry_though_nothing_answers_right_after_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool.clone(), clickhouse).await?;
+    let nowhere = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let loses_both = LosesBoth {
+        recorder: audited.recorder_on(&nowhere),
+        pool: pool.clone(),
+    };
+    let label = find_table("Label").ok_or("no such table")?;
+
+    // How many of its entries still wait for the server that made the change.
+    for (service, waiting) in [
+        (audited.service(), 0),
+        (audited.service_with(Arc::new(loses_both)), 3),
+    ] {
+        let row = json!({ "projectId": audited.project_id, "name": "Shop", "color": "#0000ff" });
+        let row = serde_json::from_value(row)?;
+        let created = service.create(label, row, &audited.alice, vec![]).await?;
+        let id = created.record["_id"].as_str().ok_or("no id")?.parse()?;
+        let renamed = serde_json::from_value(json!({ "name": "Store" }))?;
+        service
+            .update_one_by_id(label, id, renamed, None, &audited.alice)
+            .await?;
+        service
+            .delete_one_by_id(label, id, false, &audited.alice)
+            .await?;
+
+        let held: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "available_at" > NOW()"#)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(held, waiting);
+        store_queued_entries(&pool, &audited.clickhouse).await?;
+        let sql = format!(
+            "SELECT action, resourceName AS name, userName AS person, changes
+             FROM {AUDIT_LOG_CH_TABLE} WHERE resourceId = '{id}' ORDER BY _id"
+        );
+        let stored: Vec<Value> = audited.clickhouse.query_json_rows(&sql).await?;
+        let mut told = Vec::new();
+        for entry in &stored {
+            let changes: Value = serde_json::from_str(entry["changes"].as_str().ok_or("none")?)?;
+            let name = only(
+                "name",
+                &json!({ "action": entry["action"], "changes": changes }),
+            );
+            told.push(json!([entry["name"], entry["person"], name]));
+        }
+        let expected = [
+            json!(["Shop", "Alice", { "action": "Create", "changes": [
+                { "field": "name", "newValue": "Shop" },
+            ] }]),
+            json!(["Store", "Alice", { "action": "Update", "changes": [
+                { "field": "name", "oldValue": "Shop", "newValue": "Store" },
+            ] }]),
+            json!(["Store", "Alice", { "action": "Delete", "changes": [
+                { "field": "name", "oldValue": "Store" },
+            ] }]),
+        ];
+        assert_eq!(told, expected);
+    }
+    Ok(())
+}
+
+/// What a project records is known from when it was last read, for as long as it cannot be read
+/// (#18868).
+#[tokio::test]
+async fn a_change_is_recorded_though_its_project_cannot_be_read() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool, clickhouse).await?;
+    let project = Some(audited.project_id.to_string());
+    let label = Uuid::new_v4().to_string();
+    let made = AuditEvent::made_by(&audited.alice, "Label", "create", &label, project);
+    let recorder = audited.recorder();
+    let now = Utc::now();
+    assert!(recorder.record_event(&made, now).await?);
+
+    sqlx::query(r#"ALTER TABLE "Project" RENAME TO "ProjectAway""#)
+        .execute(&audited.pool)
+        .await?;
+    let later = now + ChronoDuration::minutes(5);
+    assert!(recorder.record_event(&made, later).await?);
+    // One that never read them cannot say, and says so.
+    assert!(audited.recorder().record_event(&made, later).await.is_err());
+    assert_eq!(audited.stored().await?.len(), 2);
     Ok(())
 }
