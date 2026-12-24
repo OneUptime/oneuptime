@@ -6,6 +6,7 @@ mod audit4_regressions_pg;
 mod audit5_regressions_pg;
 mod audit_p1_oncall_16126_pg;
 mod blocked_project_pages_pg;
+mod busy_push_service_pg;
 mod call_transcript_providers;
 mod call_transcripts_pg;
 mod calls_to_schedules_pg;

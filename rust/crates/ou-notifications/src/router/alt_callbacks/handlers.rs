@@ -1,11 +1,16 @@
 //! Alternative telephony provider SMS and voice delivery-status / answer webhook handlers.
 
+use crate::delivery_reports::provider_config_of_query;
+use crate::router::provider_reports::{
+    not_taken, reported_call, reported_sms, take_call_report, take_sms_report, taken,
+    ProviderReport,
+};
 use crate::router::{
-    answers, constant_time_str_eq, header_str, is_stale_sms_status, json_error, parse_form_params,
-    twilio_webhook_urls, NotificationDataStore, NotificationRouterState,
+    answers, constant_time_str_eq, header_str, json_error, parse_form_params, twilio_webhook_urls,
+    NotificationDataStore, NotificationRouterState,
 };
 use crate::secret_messages::{kept_call_words, CALL_NOT_LOGGED};
-use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::smpp_session::{SmppDeliveryReceipt, SmppReceipts};
 use crate::voice_sms::{
     build_plivo_voice_xml, build_plivo_voice_xml_with_steps, plivo_answer_of_log,
     rewrite_twilio_public_path, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
@@ -20,8 +25,8 @@ use chrono::Utc;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::*;
 
@@ -225,95 +230,77 @@ fn may_report_on(accounts: &[Option<String>], project: Option<&str>) -> bool {
     })
 }
 
-async fn apply_sms_callback_update(
-    store: &dyn crate::router::stores::NotificationDataStore,
-    log: &crate::router::stores::SmsLogCallbackRecord,
-    next_status: &str,
-    status_message: Option<&str>,
-    error_code: Option<&str>,
-    config: DeliveryConfig,
-    provider: DeliveryProvider,
-) {
-    if is_stale_sms_status(log.status.as_deref(), next_status) {
-        return;
+/// Takes a report on an SMS that names it by the id the provider gave it, and came in on
+/// `accounts`. False when these may not report on it.
+async fn take_report_of_sent_sms(
+    store: &dyn NotificationDataStore,
+    accounts: &[Option<String>],
+    provider: TelephonyProviderKind,
+    message_id: &str,
+    status: &str,
+) -> Result<bool, DbError> {
+    let log = store.find_sms_log_by_provider_message_id(message_id).await?;
+    let Some(log) = log else {
+        return Ok(true);
+    };
+    let project = log.project_id.as_deref();
+    if !may_report_on(accounts, project) {
+        return Ok(false);
     }
-    let moved = store
-        .move_sms_log_status(
-            &log.id,
-            log.status.as_deref(),
-            next_status,
-            status_message,
-            error_code,
-        )
-        .await
-        .unwrap_or(false);
-    // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its log
-    // into it, on the account the report came for (`recordDelivery`).
-    if moved {
-        crate::delivery_reports::count_sms_report(
-            log.status.as_deref(),
-            next_status,
-            crate::delivery_reports::ReportedMessage {
-                provider,
-                config,
-                is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
-                project_id: log.project_id.as_deref(),
-                written_at: log.created_at,
-            },
-            None,
-        );
-        if let (Some(tid), Some((tl_status, tl_default_msg))) = (
-            log.user_on_call_log_timeline_id.as_deref(),
-            timeline_outcome_for_sms_status(next_status),
-        ) {
-            let msg = status_message
-                .filter(|s| !s.is_empty())
-                .unwrap_or(tl_default_msg);
-            let _ = store
-                .record_on_call_timeline_provider_report(tid, tl_status, msg)
-                .await;
-        }
-        // Only the server's own sending account updates server sending health, and only once
-        // for the callback that won the atomic transition (`ServerDeliveryReports.ts:41-42`).
-        if config == DeliveryConfig::Server {
-            if next_status == "Delivered" {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::success(
-                        ServerSendingChannel::Sms,
-                    ))
-                    .await;
-            } else if matches!(next_status, "Failed" | "Undelivered") {
-                let msg = status_message
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("SMS delivery failed");
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                        ServerSendingChannel::Sms,
-                        "",
-                        msg,
-                        error_code.map(str::to_owned),
-                    ))
-                    .await;
-            }
-        }
-    }
+    let config = config_of_accounts(accounts, project);
+    let report = ProviderReport::new(status, provider.delivery_provider(), config);
+    take_sms_report(store, &log, &report).await?;
+    Ok(true)
 }
 
-/// A delivery receipt an SMSC sent on a bound SMPP session (`handleSmppDeliveryReceipt`):
-/// the SMS log of the message it names, found by the message id the SMSC gave it,
-/// moved into the receipt's status, with the SMSC's error code; its final status
-/// counted once, on `config`, whose account the session is; and the on-call page's
-/// notification told how it went. `false` when it names no message OneUptime sent.
+/// Takes a report that Telnyx, Vonage or Plivo signed, on a call or an SMS that has an address of
+/// its own for them.
+async fn take_signed_report(
+    state: &NotificationRouterState,
+    request: &ProviderRequest<'_>,
+    (log_id, token): (&str, &str),
+    (provider, is_call): (TelephonyProviderKind, bool),
+    status_of: fn(&[u8]) -> Option<&'static str>,
+) -> Result<Response, Response> {
+    let ProviderRequest { headers, uri, body } = *request;
+    let config = provider_config_of_query(uri.query());
+    let report = |status| ProviderReport::new(status, provider.delivery_provider(), config);
+    let written = if is_call {
+        let (store, log) = reported_call(state, headers, log_id, token).await?;
+        let project = log.project_id.as_deref();
+        signed_by_provider(state, request, project, provider, is_call).await?;
+        match status_of(body) {
+            Some(status) => take_call_report(store, &log, &report(status)).await,
+            None => Ok(()),
+        }
+    } else {
+        let (store, log) = reported_sms(state, headers, log_id, token).await?;
+        let project = log.project_id.as_deref();
+        signed_by_provider(state, request, project, provider, is_call).await?;
+        match status_of(body) {
+            Some(status) => take_sms_report(store, &log, &report(status)).await,
+            None => Ok(()),
+        }
+    };
+    written
+        .map(|()| taken())
+        .map_err(|error| not_taken(headers, &error))
+}
+
+/// A delivery receipt an SMSC sent on a bound SMPP session (`handleSmppDeliveryReceipt`): written
+/// on the SMS it names by the id the SMSC gave it, with the SMSC's error code, counted on
+/// `config`, whose account the session is, and told to the on-call page. `false` when it names no
+/// SMS OneUptime sent.
 pub async fn apply_smpp_delivery_receipt(
-    store: &dyn crate::router::stores::NotificationDataStore,
-    receipt: &crate::smpp_session::SmppDeliveryReceipt,
+    store: &dyn NotificationDataStore,
+    receipt: &SmppDeliveryReceipt,
     config: DeliveryConfig,
-) -> bool {
-    let Ok(Some(log)) = store
+) -> Result<bool, DbError> {
+    let log = store
         .find_sms_log_by_provider_message_id(&receipt.message_id)
-        .await
-    else {
-        return false;
+        .await?;
+    let Some(log) = log else {
+        return Ok(false);
     };
     let error_code = receipt.err.as_deref().filter(|err| *err != "000");
     let status_message = format!(
@@ -324,34 +311,39 @@ pub async fn apply_smpp_delivery_receipt(
             .unwrap_or_default(),
         receipt.message_id
     );
-    apply_sms_callback_update(
-        store,
-        &log,
-        receipt.status,
-        Some(&status_message),
+    let report = ProviderReport {
+        message: Some(&status_message),
         error_code,
-        config,
-        DeliveryProvider::Smpp,
-    )
-    .await;
+        ..ProviderReport::new(receipt.status, DeliveryProvider::Smpp, config)
+    };
+    take_sms_report(store, &log, &report).await?;
     // Delivered: the page's notification says the SMSC delivered it (`recordProviderReport`).
     if receipt.status == "Delivered" {
         if let Some(timeline_id) = log.user_on_call_log_timeline_id.as_deref() {
-            let _ = store
+            store
                 .record_on_call_timeline_provider_report(timeline_id, "Sent", &status_message)
-                .await;
+                .await?;
         }
     }
-    true
+    Ok(true)
 }
+
+/// How long to wait each time before a receipt is written again that the database did not take:
+/// the SMSC was told that it came, and does not send it again.
+const RECEIPT_WAITS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(20),
+    Duration::from_secs(60),
+];
 
 /// What an SMPP session does with its SMSC's delivery receipts: writes them to the
 /// SMS logs in `store` ([`apply_smpp_delivery_receipt`]).
-pub struct StoreSmppReceipts(Arc<dyn crate::router::stores::NotificationDataStore>);
+pub struct StoreSmppReceipts(Arc<dyn NotificationDataStore>);
 
 impl StoreSmppReceipts {
     /// Receipts written to `store`.
-    pub fn new(store: Arc<dyn crate::router::stores::NotificationDataStore>) -> Self {
+    pub fn new(store: Arc<dyn NotificationDataStore>) -> Self {
         Self(store)
     }
 }
@@ -363,152 +355,44 @@ impl std::fmt::Debug for StoreSmppReceipts {
 }
 
 #[async_trait::async_trait]
-impl crate::smpp_session::SmppReceipts for StoreSmppReceipts {
-    async fn receipt(
-        &self,
-        receipt: crate::smpp_session::SmppDeliveryReceipt,
-        account: DeliveryConfig,
-    ) {
-        if !apply_smpp_delivery_receipt(self.0.as_ref(), &receipt, account).await {
-            tracing::debug!(
-                message_id = %receipt.message_id,
-                "An SMPP delivery receipt named no SMS OneUptime sent."
-            );
-        }
-    }
-}
-
-pub(super) async fn apply_call_callback_update(
-    store: &dyn crate::router::stores::NotificationDataStore,
-    log: &crate::router::stores::CallLogCallbackRecord,
-    next_status: &str,
-    status_message: Option<&str>,
-    error_code: Option<&str>,
-    config: DeliveryConfig,
-    provider: DeliveryProvider,
-) {
-    if !is_call_status_before_outcome(log.status.as_deref()) {
-        return;
-    }
-    // Atomic CAS on CallLog.status so concurrent or duplicate provider callbacks count the
-    // outcome and update server sending health at most once (`A4-T3-12`).
-    let moved = store
-        .move_call_log_status(
-            &log.id,
-            log.status.as_deref(),
-            next_status,
-            status_message,
-            error_code,
-        )
-        .await
-        .unwrap_or(false);
-    if !moved {
-        return;
-    }
-    // How the call ended, for OneUptime Health > Delivery: once, by the callback that moved it
-    // (`recordCallEnd`).
-    crate::delivery_reports::count_call_report(
-        next_status,
-        crate::delivery_reports::ReportedMessage {
-            provider,
-            config,
-            is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
-            project_id: log.project_id.as_deref(),
-            written_at: log.created_at,
-        },
-    );
-    tell_of_call_outcome(store, log, next_status, status_message, error_code, config).await;
-}
-
-/// Writes `reason` why a call that was answered was no page after all, over the outcome its log
-/// has. It was counted as answered, and is not counted again.
-pub(super) async fn correct_call_outcome(
-    store: &dyn crate::router::stores::NotificationDataStore,
-    log: &crate::router::stores::CallLogCallbackRecord,
-    reason: &str,
-    config: DeliveryConfig,
-) {
-    let was = log.status.as_deref();
-    let moved = store
-        .move_call_log_status(&log.id, was, "Error", Some(reason), None)
-        .await;
-    match moved {
-        Ok(true) => tell_of_call_outcome(store, log, "Error", Some(reason), None, config).await,
-        Ok(false) => {}
-        Err(error) => {
-            tracing::error!(%error, call_log_id = %log.id, "That a call said nothing could not be written down");
-        }
-    }
-}
-
-/// Tells the on-call page a call was made for, and the server's own sending health, how it ended.
-async fn tell_of_call_outcome(
-    store: &dyn crate::router::stores::NotificationDataStore,
-    log: &crate::router::stores::CallLogCallbackRecord,
-    next_status: &str,
-    status_message: Option<&str>,
-    error_code: Option<&str>,
-    config: DeliveryConfig,
-) {
-    if let (Some(tid), Some((tl_status, tl_default_msg))) = (
-        log.user_on_call_log_timeline_id.as_deref(),
-        timeline_outcome_for_call_status(next_status),
-    ) {
-        let msg = status_message
-            .filter(|s| !s.is_empty())
-            .unwrap_or(tl_default_msg);
-        let _ = store
-            .record_on_call_timeline_provider_report(tid, tl_status, msg)
-            .await;
-    }
-    // Only the server's own sending account updates server sending health (`ServerDeliveryReports.ts`).
-    if config == DeliveryConfig::Server {
-        if next_status == "Success" {
-            let _ = store
-                .record_server_sending_health(&ServerSendingOutcome::success(
-                    ServerSendingChannel::Call,
-                ))
-                .await;
-        } else if next_status == "Error" {
-            let msg = status_message
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Call failed");
-            let _ = store
-                .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                    ServerSendingChannel::Call,
-                    "",
-                    msg,
-                    error_code.map(str::to_owned),
-                ))
-                .await;
-        }
-    }
-}
-
-fn form_or_json_str(
-    json_body: Option<&Value>,
-    form_body: &BTreeMap<String, Vec<String>>,
-    keys: &[&str],
-) -> Option<String> {
-    if let Some(val) = json_body {
-        for key in keys {
-            if let Some(s) = val.get(*key).and_then(Value::as_str) {
-                let t = s.trim();
-                if !t.is_empty() {
-                    return Some(t.to_owned());
+impl SmppReceipts for StoreSmppReceipts {
+    async fn receipt(&self, receipt: SmppDeliveryReceipt, account: DeliveryConfig) {
+        let mut waits = RECEIPT_WAITS.into_iter();
+        loop {
+            match apply_smpp_delivery_receipt(self.0.as_ref(), &receipt, account).await {
+                Ok(true) => return,
+                Ok(false) => {
+                    tracing::debug!(
+                        message_id = %receipt.message_id,
+                        "An SMPP delivery receipt named no SMS OneUptime sent."
+                    );
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(%error, message_id = %receipt.message_id, "An SMPP delivery receipt could not be written down.");
                 }
             }
+            let Some(wait) = waits.next() else {
+                return;
+            };
+            tokio::time::sleep(wait).await;
         }
     }
-    for key in keys {
-        if let Some(s) = form_body.get(*key).and_then(|v| v.first()) {
-            let t = s.trim();
-            if !t.is_empty() {
-                return Some(t.to_owned());
-            }
-        }
-    }
-    None
+}
+
+/// The first of the fields `names` that has a value, in a body of JSON or of a form.
+fn posted(body: &[u8], names: &[&str]) -> Option<String> {
+    let json = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let form = parse_form_params(body);
+    let in_json = names.iter().filter_map(|name| json.get(name)?.as_str());
+    let in_form = names
+        .iter()
+        .filter_map(|name| form.get(*name)?.first().map(String::as_str));
+    in_json
+        .chain(in_form)
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 // ============================================================================
@@ -575,185 +459,83 @@ pub async fn handle_aws_sms_status_callback(
         .and_then(Value::as_str)
         .unwrap_or("");
 
-    if let (Some(store), Some(next_status)) = (&state.data_store, map_aws_sms_status(event_type)) {
-        if let Ok(Some(log)) = store.find_sms_log_by_provider_message_id(message_id).await {
-            // A project's token reports only on its own project's messages.
-            if !may_report_on(&accounts, log.project_id.as_deref()) {
-                return json_error(StatusCode::FORBIDDEN, "invalid aws webhook token");
-            }
-            apply_sms_callback_update(
-                store.as_ref(),
-                &log,
-                next_status,
-                None,
-                None,
-                config_of_accounts(&accounts, log.project_id.as_deref()),
-                DeliveryProvider::AwsEndUserMessaging,
-            )
-            .await;
+    if let (Some(store), Some(status)) = (&state.data_store, map_aws_sms_status(event_type)) {
+        let store = store.as_ref();
+        match take_report_of_sent_sms(store, &accounts, provider, message_id, status).await {
+            Ok(true) => {}
+            Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid aws webhook token"),
+            Err(error) => return not_taken(&headers, &error),
         }
     }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    taken()
+}
+
+fn telnyx_sms_status(body: &[u8]) -> Option<&'static str> {
+    let report = serde_json::from_slice::<Value>(body).ok()?;
+    let status = report
+        .pointer("/data/payload/to/0/status")
+        .or_else(|| report.pointer("/data/payload/status"))
+        .or_else(|| report.get("status"))?;
+    map_telnyx_sms_status(status.as_str()?)
 }
 
 /// `POST /sms/telnyx-status-callback/{sms_log_id}/{token}` (`TelnyxDeliveryCallback.ts`).
 pub async fn handle_telnyx_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
-    Path((sms_log_id, token)): Path<(String, String)>,
+    Path((log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "sms log store not configured");
-    };
-    let Ok(Some(log)) = store.find_sms_log_for_callback(&sms_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
+) -> Result<Response, Response> {
     let request = ProviderRequest {
         headers: &headers,
         uri: &uri,
         body: &body,
     };
-    let (project, telnyx) = (log.project_id.as_deref(), TelephonyProviderKind::Telnyx);
-    if let Err(answer) = signed_by_provider(&state, &request, project, telnyx, false).await {
-        return answer;
-    }
+    let sent = (TelephonyProviderKind::Telnyx, false);
+    take_signed_report(&state, &request, (&log_id, &token), sent, telnyx_sms_status).await
+}
 
-    let parsed = serde_json::from_slice::<Value>(&body).ok();
-    let raw_status = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.pointer("/data/payload/to/0/status")
-                .or_else(|| v.pointer("/data/payload/status"))
-                .or_else(|| v.get("status"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("");
-    if let Some(next_status) = map_telnyx_sms_status(raw_status) {
-        apply_sms_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            None,
-            None,
-            crate::delivery_reports::provider_config_of_query(uri.query()),
-            DeliveryProvider::Telnyx,
-        )
-        .await;
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+fn vonage_sms_status(body: &[u8]) -> Option<&'static str> {
+    map_vonage_sms_status(&posted(body, &["status"])?)
 }
 
 /// `POST /sms/vonage-status-callback/{sms_log_id}/{token}` (`VonageDeliveryCallback.ts`).
 pub async fn handle_vonage_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
-    Path((sms_log_id, token)): Path<(String, String)>,
+    Path((log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "sms log store not configured");
-    };
-    let Ok(Some(log)) = store.find_sms_log_for_callback(&sms_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
+) -> Result<Response, Response> {
     let request = ProviderRequest {
         headers: &headers,
         uri: &uri,
         body: &body,
     };
-    let (project, vonage) = (log.project_id.as_deref(), TelephonyProviderKind::Vonage);
-    if let Err(answer) = signed_by_provider(&state, &request, project, vonage, false).await {
-        return answer;
-    }
+    let sent = (TelephonyProviderKind::Vonage, false);
+    take_signed_report(&state, &request, (&log_id, &token), sent, vonage_sms_status).await
+}
 
-    let json_body = serde_json::from_slice::<Value>(&body).ok();
-    let form_body = parse_form_params(&body);
-    let raw_status =
-        form_or_json_str(json_body.as_ref(), &form_body, &["status"]).unwrap_or_default();
-    if let Some(next_status) = map_vonage_sms_status(&raw_status) {
-        apply_sms_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            None,
-            None,
-            crate::delivery_reports::provider_config_of_query(uri.query()),
-            DeliveryProvider::Vonage,
-        )
-        .await;
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+fn plivo_sms_status(body: &[u8]) -> Option<&'static str> {
+    map_plivo_sms_status(&posted(body, &["Status", "MessageStatus", "status"])?)
 }
 
 /// `POST /sms/plivo-status-callback/{sms_log_id}/{token}` (`PlivoDeliveryCallback.ts`).
 pub async fn handle_plivo_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
-    Path((sms_log_id, token)): Path<(String, String)>,
+    Path((log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "sms log store not configured");
-    };
-    let Ok(Some(log)) = store.find_sms_log_for_callback(&sms_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
+) -> Result<Response, Response> {
     let request = ProviderRequest {
         headers: &headers,
         uri: &uri,
         body: &body,
     };
-    let (project, plivo) = (log.project_id.as_deref(), TelephonyProviderKind::Plivo);
-    if let Err(answer) = signed_by_provider(&state, &request, project, plivo, false).await {
-        return answer;
-    }
-    let form_body = parse_form_params(&body);
-
-    let json_body = serde_json::from_slice::<Value>(&body).ok();
-    let raw_status = form_or_json_str(
-        json_body.as_ref(),
-        &form_body,
-        &["Status", "MessageStatus", "status"],
-    )
-    .unwrap_or_default();
-    if let Some(next_status) = map_plivo_sms_status(&raw_status) {
-        apply_sms_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            None,
-            None,
-            crate::delivery_reports::provider_config_of_query(uri.query()),
-            DeliveryProvider::Plivo,
-        )
-        .await;
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    let sent = (TelephonyProviderKind::Plivo, false);
+    take_signed_report(&state, &request, (&log_id, &token), sent, plivo_sms_status).await
 }
 
 /// `POST /sms/azure-acs-events/{token}` (`AzureAcsEventCallback.ts`).
@@ -789,6 +571,7 @@ pub async fn handle_azure_acs_sms_events(
             }
         }
     }
+    let mut failed = None;
     if let Some(store) = &state.data_store {
         for ev in events {
             let ev_type = ev.get("eventType").and_then(Value::as_str).unwrap_or("");
@@ -801,29 +584,18 @@ pub async fn handle_azure_acs_sms_events(
                     .pointer("/data/deliveryStatus")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                if let Some(next_status) = map_azure_sms_status(delivery_status) {
-                    if let Ok(Some(log)) =
-                        store.find_sms_log_by_provider_message_id(message_id).await
-                    {
-                        // A project's secret reports only on its own project's messages.
-                        if may_report_on(&accounts, log.project_id.as_deref()) {
-                            apply_sms_callback_update(
-                                store.as_ref(),
-                                &log,
-                                next_status,
-                                None,
-                                None,
-                                config_of_accounts(&accounts, log.project_id.as_deref()),
-                                DeliveryProvider::AzureCommunicationServices,
-                            )
-                            .await;
-                        }
+                if let Some(status) = map_azure_sms_status(delivery_status) {
+                    let store = store.as_ref();
+                    let report =
+                        take_report_of_sent_sms(store, &accounts, provider, message_id, status);
+                    if let Err(error) = report.await {
+                        failed.get_or_insert(error);
                     }
                 }
             }
         }
     }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    failed.map_or_else(taken, |error| not_taken(&headers, &error))
 }
 
 /// `POST /sms/sinch-status-callback/{sms_log_id}/{token}` (`SinchDeliveryCallback.ts`).
@@ -831,165 +603,79 @@ pub async fn handle_sinch_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((sms_log_id, token)): Path<(String, String)>,
     RawQuery(query): RawQuery,
+    headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "sms log store not configured");
-    };
-    let Ok(Some(log)) = store.find_sms_log_for_callback(&sms_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
+) -> Result<Response, Response> {
+    let (store, log) = reported_sms(&state, &headers, &sms_log_id, &token).await?;
+    let report = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    let status = report
+        .get("status")
+        .or_else(|| report.pointer("/statuses/0/status"))
+        .and_then(Value::as_str);
+    if let Some(status) = status.and_then(map_sinch_sms_status) {
+        let config = provider_config_of_query(query.as_deref());
+        let report = ProviderReport::new(status, DeliveryProvider::Sinch, config);
+        take_sms_report(store, &log, &report)
+            .await
+            .map_err(|error| not_taken(&headers, &error))?;
     }
-
-    let parsed = serde_json::from_slice::<Value>(&body).ok();
-    let raw_status = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.get("status")
-                .or_else(|| v.pointer("/statuses/0/status"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("");
-    if let Some(next_status) = map_sinch_sms_status(raw_status) {
-        apply_sms_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            None,
-            None,
-            crate::delivery_reports::provider_config_of_query(query.as_deref()),
-            DeliveryProvider::Sinch,
-        )
-        .await;
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    Ok(taken())
 }
 
 // ============================================================================
 // Call Delivery-Status & Answer Callback Handlers (7 Routes)
 // ============================================================================
 
+fn telnyx_call_status(body: &[u8]) -> Option<&'static str> {
+    let status = posted(body, &["CallStatus", "callStatus", "status"]).or_else(|| {
+        let report = serde_json::from_slice::<Value>(body).ok()?;
+        let event = report.pointer("/data/event_type")?.as_str()?;
+        Some(event.to_owned())
+    });
+    let answered_by = posted(body, &["AnsweredBy", "answeredBy"]);
+    map_telnyx_call_status(
+        &status.unwrap_or_default(),
+        &answered_by.unwrap_or_default(),
+    )
+}
+
 /// `POST /call/telnyx-status-callback/{call_log_id}/{token}` (`TelnyxDeliveryCallback.ts`).
 pub async fn handle_telnyx_call_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
-    Path((call_log_id, token)): Path<(String, String)>,
+    Path((log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let Ok(Some(log)) = store.find_call_log_for_callback(&call_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
+) -> Result<Response, Response> {
     let request = ProviderRequest {
         headers: &headers,
         uri: &uri,
         body: &body,
     };
-    let (project, telnyx) = (log.project_id.as_deref(), TelephonyProviderKind::Telnyx);
-    if let Err(answer) = signed_by_provider(&state, &request, project, telnyx, true).await {
-        return answer;
-    }
+    let sent = (TelephonyProviderKind::Telnyx, true);
+    take_signed_report(&state, &request, (&log_id, &token), sent, telnyx_call_status).await
+}
 
-    let json_body = serde_json::from_slice::<Value>(&body).ok();
-    let form_body = parse_form_params(&body);
-    let call_status = form_or_json_str(
-        json_body.as_ref(),
-        &form_body,
-        &["CallStatus", "callStatus", "status"],
-    )
-    .or_else(|| {
-        json_body
-            .as_ref()
-            .and_then(|v| v.pointer("/data/event_type").and_then(Value::as_str))
-            .map(str::to_owned)
-    })
-    .unwrap_or_default();
-    let answered_by = form_or_json_str(
-        json_body.as_ref(),
-        &form_body,
-        &["AnsweredBy", "answeredBy"],
-    )
-    .unwrap_or_default();
-
-    if let Some(next_status) = map_telnyx_call_status(&call_status, &answered_by) {
-        apply_call_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            None,
-            None,
-            crate::delivery_reports::provider_config_of_query(uri.query()),
-            DeliveryProvider::Telnyx,
-        )
-        .await;
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+fn vonage_call_status(body: &[u8]) -> Option<&'static str> {
+    let report = serde_json::from_slice::<Value>(body).ok()?;
+    map_vonage_call_status(report.get("status")?.as_str()?)
 }
 
 /// `POST /call/vonage-status-callback/{call_log_id}/{token}` (`VonageDeliveryCallback.ts`).
 pub async fn handle_vonage_call_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
-    Path((call_log_id, token)): Path<(String, String)>,
+    Path((log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let Ok(Some(log)) = store.find_call_log_for_callback(&call_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
+) -> Result<Response, Response> {
     let request = ProviderRequest {
         headers: &headers,
         uri: &uri,
         body: &body,
     };
-    let (project, vonage) = (log.project_id.as_deref(), TelephonyProviderKind::Vonage);
-    if let Err(answer) = signed_by_provider(&state, &request, project, vonage, true).await {
-        return answer;
-    }
-
-    let parsed = serde_json::from_slice::<Value>(&body).ok();
-    let raw_status = parsed
-        .as_ref()
-        .and_then(|v| v.get("status").and_then(Value::as_str))
-        .unwrap_or("");
-    if let Some(next_status) = map_vonage_call_status(raw_status) {
-        apply_call_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            None,
-            None,
-            crate::delivery_reports::provider_config_of_query(uri.query()),
-            DeliveryProvider::Vonage,
-        )
-        .await;
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    let sent = (TelephonyProviderKind::Vonage, true);
+    take_signed_report(&state, &request, (&log_id, &token), sent, vonage_call_status).await
 }
 
 /// `POST /call/plivo-answer/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`): somebody
@@ -1000,40 +686,22 @@ pub async fn handle_plivo_answer_webhook(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let Ok(Some(log)) = store.find_call_log_for_callback(&call_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
+) -> Result<Response, Response> {
+    let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
     let request = ProviderRequest {
         headers: &headers,
         uri: &uri,
         body: &body,
     };
     let (project, plivo) = (log.project_id.as_deref(), TelephonyProviderKind::Plivo);
-    if let Err(answer) = signed_by_provider(&state, &request, project, plivo, true).await {
-        return answer;
-    }
+    signed_by_provider(&state, &request, project, plivo, true).await?;
 
     let xml = match plivo_answer_of_log(&log.id, state.cache.as_deref()).await {
         Some(kept) => kept,
-        None => plivo_xml_of(call_words(&state, store.as_ref(), &log.id).await),
+        None => plivo_xml_of(call_words(&state, store, &log.id).await),
     };
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
-        xml,
-    )
-        .into_response()
+    let content_type = "application/xml; charset=utf-8";
+    Ok((StatusCode::OK, [(header::CONTENT_TYPE, content_type)], xml).into_response())
 }
 
 /// What a call says whose answer is no longer kept, from its words.
@@ -1057,56 +725,27 @@ fn plivo_xml_of(words: Option<Value>) -> String {
     }
 }
 
+fn plivo_call_status(body: &[u8]) -> Option<&'static str> {
+    let status = posted(body, &["CallStatus", "status"]);
+    let machine = posted(body, &["Machine", "machine"]);
+    map_plivo_call_status(&status.unwrap_or_default(), &machine.unwrap_or_default())
+}
+
 /// `POST /call/plivo-status-callback/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`).
 pub async fn handle_plivo_call_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
-    Path((call_log_id, token)): Path<(String, String)>,
+    Path((log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let Ok(Some(log)) = store.find_call_log_for_callback(&call_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
+) -> Result<Response, Response> {
     let request = ProviderRequest {
         headers: &headers,
         uri: &uri,
         body: &body,
     };
-    let (project, plivo) = (log.project_id.as_deref(), TelephonyProviderKind::Plivo);
-    if let Err(answer) = signed_by_provider(&state, &request, project, plivo, true).await {
-        return answer;
-    }
-    let form_body = parse_form_params(&body);
-
-    let json_body = serde_json::from_slice::<Value>(&body).ok();
-    let call_status = form_or_json_str(json_body.as_ref(), &form_body, &["CallStatus", "status"])
-        .unwrap_or_default();
-    let machine = form_or_json_str(json_body.as_ref(), &form_body, &["Machine", "machine"])
-        .unwrap_or_default();
-    if let Some(next_status) = map_plivo_call_status(&call_status, &machine) {
-        apply_call_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            None,
-            None,
-            crate::delivery_reports::provider_config_of_query(uri.query()),
-            DeliveryProvider::Plivo,
-        )
-        .await;
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    let sent = (TelephonyProviderKind::Plivo, true);
+    take_signed_report(&state, &request, (&log_id, &token), sent, plivo_call_status).await
 }
 
 /// The application the calls of these settings of Sinch are placed with.
@@ -1300,23 +939,23 @@ pub async fn handle_sinch_voice_callback(
         if let (Some(store), Some(next_status)) =
             (&state.data_store, map_sinch_dice_outcome(result, reason))
         {
-            if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
-                if !may_report_on(&signed_by, log.project_id.as_deref()) {
+            let log = match store.find_call_log_by_provider_call_id(call_id).await {
+                Ok(log) => log,
+                Err(error) => return not_taken(&headers, &error),
+            };
+            if let Some(log) = log {
+                let project = log.project_id.as_deref();
+                if !may_report_on(&signed_by, project) {
                     return refused();
                 }
-                apply_call_callback_update(
-                    store.as_ref(),
-                    &log,
-                    next_status,
-                    None,
-                    None,
-                    config_of_accounts(&signed_by, log.project_id.as_deref()),
-                    DeliveryProvider::Sinch,
-                )
-                .await;
+                let config = config_of_accounts(&signed_by, project);
+                let report = ProviderReport::new(next_status, DeliveryProvider::Sinch, config);
+                if let Err(error) = take_call_report(store.as_ref(), &log, &report).await {
+                    return not_taken(&headers, &error);
+                }
             }
         }
-        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+        return taken();
     }
 
     // ACE / ICE: return SVAML `runMenu` DTMF instruction when the call carries a Gather step,
@@ -1324,7 +963,13 @@ pub async fn handle_sinch_voice_callback(
     let mut spoken = "OneUptime alert notification.".to_owned();
     let mut dtmf_svaml: Option<Value> = None;
     if let Some(store) = &state.data_store {
-        if let Ok(Some(log)) = store.find_call_log_by_provider_call_id(call_id).await {
+        // The call is on the line, and is told this much rather than nothing.
+        let log = store.find_call_log_by_provider_call_id(call_id).await;
+        let log = log.unwrap_or_else(|error| {
+            tracing::error!(%error, "The log of a call Sinch asks about could not be read");
+            None
+        });
+        if let Some(log) = log {
             if !may_report_on(&signed_by, log.project_id.as_deref()) {
                 return refused();
             }
@@ -1365,32 +1010,13 @@ pub async fn handle_sip_voice_gateway_status_callback(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let Ok(Some(log)) = store.find_call_log_for_callback(&call_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
+) -> Result<Response, Response> {
+    let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
+    let (project, sip) = (
         log.project_id.as_deref(),
         TelephonyProviderKind::SipVoiceGateway,
-        true,
-    )
-    .await;
-    let secrets = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
-    };
+    );
+    let secrets = webhook_secrets(&state, &headers, project, sip, true).await?;
     let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
     let raw_body = String::from_utf8_lossy(&body);
     // Parity with Node SipVoiceGatewayCallback.ts (#14454 Finding 2):
@@ -1401,7 +1027,10 @@ pub async fn handle_sip_voice_gateway_status_callback(
             .iter()
             .any(|sec| verify_sip_voice_gateway_signature(&raw_body, sig, sec))
     {
-        return json_error(StatusCode::FORBIDDEN, "invalid sip voice gateway signature");
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "invalid sip voice gateway signature",
+        ));
     }
 
     let parsed = serde_json::from_slice::<Value>(&body).ok();
@@ -1437,35 +1066,25 @@ pub async fn handle_sip_voice_gateway_status_callback(
 
     if let (Some(digit), Some(tid)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
         if matches!(digit, "1" | "2" | "3") {
-            if let Err(err) = store.apply_on_call_keypad_digit(tid, digit).await {
-                tracing::error!(
-                    error = %err,
-                    timeline_id = tid,
-                    digit,
-                    call_log_id = %log.id,
-                    "Failed to apply SIP Voice Gateway DTMF keypad digit on on-call timeline"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "failed to apply keypad action",
-                );
-            }
+            store
+                .apply_on_call_keypad_digit(tid, digit)
+                .await
+                .map_err(|error| not_taken(&headers, &error))?;
         }
     }
 
-    if let Some(next_status) = map_sip_voice_gateway_outcome(raw_status) {
-        apply_call_callback_update(
-            store.as_ref(),
-            &log,
-            next_status,
-            composed_message.as_deref(),
-            sip_code.as_deref(),
-            crate::delivery_reports::provider_config_of_query(query.as_deref()),
-            DeliveryProvider::SipVoiceGateway,
-        )
-        .await;
+    if let Some(status) = map_sip_voice_gateway_outcome(raw_status) {
+        let config = provider_config_of_query(query.as_deref());
+        let report = ProviderReport {
+            message: composed_message.as_deref(),
+            error_code: sip_code.as_deref(),
+            ..ProviderReport::new(status, DeliveryProvider::SipVoiceGateway, config)
+        };
+        take_call_report(store, &log, &report)
+            .await
+            .map_err(|error| not_taken(&headers, &error))?;
     }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    Ok(taken())
 }
 
 /// What a SIP Voice Gateway status callback writes as the call's status message, as Node's
@@ -1510,7 +1129,11 @@ async fn call_words(
             return Some(kept);
         }
     }
-    let logged = store.find_call_log_call_data(call_log_id).await.ok()??;
+    let logged = store.find_call_log_call_data(call_log_id).await;
+    let logged = logged.unwrap_or_else(|error| {
+        tracing::error!(%error, call_log_id, "What a call is to say could not be read");
+        None
+    })?;
     (logged.get("message").and_then(Value::as_str) != Some(CALL_NOT_LOGGED)).then_some(logged)
 }
 
@@ -1539,281 +1162,4 @@ fn extract_spoken_message(call_data: &Value) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(" "))
-}
-
-#[cfg(test)]
-mod a4_t3_12_tests {
-    use super::*;
-    use crate::router::stores::{
-        CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog, NotificationDataStore,
-        ProjectCallSmsConfigRecord, SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
-    };
-    use async_trait::async_trait;
-    use ou_db_pg::DbError;
-    use parking_lot::Mutex;
-    use uuid::Uuid;
-
-    #[derive(Debug)]
-    struct CallbackTestStore {
-        sms_status: Mutex<Option<String>>,
-        call_status: Mutex<Option<String>>,
-        server_health_calls: Mutex<Vec<ServerSendingOutcome>>,
-        timeline_reports: Mutex<Vec<(String, String)>>,
-    }
-
-    impl CallbackTestStore {
-        fn new(sms: &str, call: &str) -> Self {
-            Self {
-                sms_status: Mutex::new(Some(sms.to_owned())),
-                call_status: Mutex::new(Some(call.to_owned())),
-                server_health_calls: Mutex::new(Vec::new()),
-                timeline_reports: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl NotificationDataStore for CallbackTestStore {
-        async fn find_call_sms_config(
-            &self,
-            _: &str,
-        ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
-            Ok(None)
-        }
-        async fn list_project_twilio_auth_tokens(&self, _: &str) -> Result<Vec<String>, DbError> {
-            Ok(Vec::new())
-        }
-        async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
-            Ok(Uuid::new_v4().to_string())
-        }
-        async fn find_sms_log_for_callback(
-            &self,
-            _: &str,
-        ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
-            Ok(None)
-        }
-        async fn update_sms_log_status(
-            &self,
-            _: &str,
-            status: &str,
-            _: Option<&str>,
-            _: Option<&str>,
-        ) -> Result<(), DbError> {
-            *self.sms_status.lock() = Some(status.to_owned());
-            Ok(())
-        }
-        async fn move_sms_log_status(
-            &self,
-            _: &str,
-            from: Option<&str>,
-            status: &str,
-            _: Option<&str>,
-            _: Option<&str>,
-        ) -> Result<bool, DbError> {
-            let mut guard = self.sms_status.lock();
-            if guard.as_deref() == from {
-                *guard = Some(status.to_owned());
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        }
-        async fn create_call_log(&self, _: &NewCallLog) -> Result<String, DbError> {
-            Ok(Uuid::new_v4().to_string())
-        }
-        async fn find_call_log_for_callback(
-            &self,
-            _: &str,
-        ) -> Result<Option<CallLogCallbackRecord>, DbError> {
-            Ok(None)
-        }
-        async fn update_call_log_status(
-            &self,
-            _: &str,
-            status: &str,
-            _: Option<&str>,
-            _: Option<&str>,
-        ) -> Result<(), DbError> {
-            *self.call_status.lock() = Some(status.to_owned());
-            Ok(())
-        }
-        async fn move_call_log_status(
-            &self,
-            _: &str,
-            from: Option<&str>,
-            status: &str,
-            _: Option<&str>,
-            _: Option<&str>,
-        ) -> Result<bool, DbError> {
-            let mut guard = self.call_status.lock();
-            if guard.as_deref() == from {
-                *guard = Some(status.to_owned());
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        }
-        async fn create_workspace_log(&self, _: &NewWorkspaceLog) -> Result<String, DbError> {
-            Ok(Uuid::new_v4().to_string())
-        }
-        async fn find_user_contact(&self, _: &str) -> Result<Option<UserContactRecord>, DbError> {
-            Ok(None)
-        }
-        async fn list_user_push_devices(
-            &self,
-            _: &str,
-        ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
-            Ok(Vec::new())
-        }
-        async fn record_on_call_timeline_provider_report(
-            &self,
-            timeline_id: &str,
-            status: &str,
-            _: &str,
-        ) -> Result<bool, DbError> {
-            self.timeline_reports
-                .lock()
-                .push((timeline_id.to_owned(), status.to_owned()));
-            Ok(true)
-        }
-        async fn record_server_sending_health(
-            &self,
-            outcome: &ServerSendingOutcome,
-        ) -> Result<(), DbError> {
-            self.server_health_calls.lock().push(outcome.clone());
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn a4_t3_12_sms_and_call_callbacks_scope_server_health_and_dedupe_atomically() {
-        // 1. Project-configured SMS callback must NOT record server sending health.
-        let project_store = CallbackTestStore::new("Sent", "Calling");
-        let sms_log = SmsLogCallbackRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: Some(Uuid::new_v4().to_string()),
-            status: Some("Sent".to_owned()),
-            status_callback_token: Some("tok".to_owned()),
-            user_on_call_log_timeline_id: Some(Uuid::new_v4().to_string()),
-            created_at: Some(Utc::now()),
-        };
-        apply_sms_callback_update(
-            &project_store,
-            &sms_log,
-            "Failed",
-            Some("carrier rejected"),
-            Some("30034"),
-            DeliveryConfig::Project,
-            DeliveryProvider::Plivo,
-        )
-        .await;
-        assert_eq!(project_store.sms_status.lock().as_deref(), Some("Failed"));
-        assert!(
-            project_store.server_health_calls.lock().is_empty(),
-            "project SMS callback must never write server sending health"
-        );
-        assert_eq!(project_store.timeline_reports.lock().len(), 1);
-
-        // 2. Server-configured SMS callback records server health ONCE; duplicate CAS fails.
-        let server_store = CallbackTestStore::new("Sent", "Calling");
-        apply_sms_callback_update(
-            &server_store,
-            &sms_log,
-            "Delivered",
-            None,
-            None,
-            DeliveryConfig::Server,
-            DeliveryProvider::Plivo,
-        )
-        .await;
-        // Duplicate delivery with stale snapshot `sms_log.status = Some("Sent")` must be a no-op!
-        apply_sms_callback_update(
-            &server_store,
-            &sms_log,
-            "Delivered",
-            None,
-            None,
-            DeliveryConfig::Server,
-            DeliveryProvider::Plivo,
-        )
-        .await;
-        assert_eq!(server_store.server_health_calls.lock().len(), 1);
-
-        // 3. Project call callback must NOT record server sending health.
-        let call_log = CallLogCallbackRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: Some(Uuid::new_v4().to_string()),
-            provider_type: Some("Telnyx".to_owned()),
-            status: Some("Calling".to_owned()),
-            status_callback_token: Some("tok".to_owned()),
-            user_on_call_log_timeline_id: Some(Uuid::new_v4().to_string()),
-            created_at: Some(Utc::now()),
-        };
-        apply_call_callback_update(
-            &project_store,
-            &call_log,
-            "Error",
-            Some("no answer"),
-            Some("480"),
-            DeliveryConfig::Project,
-            DeliveryProvider::Telnyx,
-        )
-        .await;
-        assert_eq!(project_store.call_status.lock().as_deref(), Some("Error"));
-        assert!(
-            project_store.server_health_calls.lock().is_empty(),
-            "project call callback must never write server sending health"
-        );
-
-        // 4. Server call callback transitions atomically and only records health & timeline ONCE.
-        let server_call_store = CallbackTestStore::new("Sent", "Calling");
-        apply_call_callback_update(
-            &server_call_store,
-            &call_log,
-            "Success",
-            None,
-            None,
-            DeliveryConfig::Server,
-            DeliveryProvider::Telnyx,
-        )
-        .await;
-        // Concurrent duplicate callback reading the same pre-outcome snapshot must NOT double-count.
-        apply_call_callback_update(
-            &server_call_store,
-            &call_log,
-            "Success",
-            None,
-            None,
-            DeliveryConfig::Server,
-            DeliveryProvider::Telnyx,
-        )
-        .await;
-        assert_eq!(server_call_store.server_health_calls.lock().len(), 1);
-        assert_eq!(server_call_store.timeline_reports.lock().len(), 0);
-
-        // 5. Server failed call callback records both server health & timeline report ONCE.
-        let server_call_err_store = CallbackTestStore::new("Sent", "Calling");
-        apply_call_callback_update(
-            &server_call_err_store,
-            &call_log,
-            "Error",
-            Some("network error"),
-            Some("503"),
-            DeliveryConfig::Server,
-            DeliveryProvider::Telnyx,
-        )
-        .await;
-        apply_call_callback_update(
-            &server_call_err_store,
-            &call_log,
-            "Error",
-            Some("network error"),
-            Some("503"),
-            DeliveryConfig::Server,
-            DeliveryProvider::Telnyx,
-        )
-        .await;
-        assert_eq!(server_call_err_store.server_health_calls.lock().len(), 1);
-        assert_eq!(server_call_err_store.timeline_reports.lock().len(), 1);
-    }
 }

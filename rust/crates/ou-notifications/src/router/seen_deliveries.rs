@@ -49,6 +49,19 @@ impl SeenDeliveries {
         is_first_here && is_first_anywhere
     }
 
+    /// Takes back that a delivery came under `key`: it could not be dealt with, and is to be sent
+    /// again.
+    pub(super) async fn forget(&self, cache: Option<&dyn CacheBackend>, key: &str) {
+        self.taken.lock().remove(key);
+        let Some(cache) = cache else {
+            return;
+        };
+        let forgotten = tokio::time::timeout(VALKEY_ANSWERS_WITHIN, cache.delete(key)).await;
+        if !matches!(forgotten, Ok(Ok(_))) {
+            tracing::warn!("Valkey did not forget a webhook that is to be sent again: it will be taken for one that came before.");
+        }
+    }
+
     fn take(&self, key: &str, kept_for: Duration) -> bool {
         let now = Instant::now();
         let mut taken = self.taken.lock();
@@ -89,6 +102,10 @@ mod tests {
         assert!(seen.is_first(None, "short", Duration::ZERO).await);
         assert!(seen.is_first(None, "short", minute).await);
         assert!(!seen.is_first(None, "short", minute).await);
+
+        seen.forget(None, "b").await;
+        assert!(seen.is_first(None, "b", minute).await);
+        assert!(!seen.is_first(None, "a", minute).await);
     }
 
     #[tokio::test]

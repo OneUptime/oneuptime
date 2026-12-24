@@ -416,6 +416,13 @@ pub(super) fn expo_transport_error(error: reqwest::Error) -> MessagingError {
 /// than its own wait for Expo, so that a relay which gave up on Expo is heard saying so.
 const PUSH_RELAY_TIMEOUT: Duration = Duration::from_secs(35);
 
+/// How long Expo may take over a push, asked again or not (Node `EXPO_PUSH_SEND_TIMEOUT_MS`).
+const EXPO_PUSH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long to wait each time before Expo is asked again that takes no more pushes at the moment
+/// (`429`): as long as its own SDK waits, then it is given up.
+const WAITS_WHILE_EXPO_IS_BUSY: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+
 /// Sends pushes to phones: to Expo with this server's access token, or through OneUptime's
 /// push relay. The two are different APIs: Expo takes a list of pushes and answers tickets,
 /// the relay takes one push and answers for that one.
@@ -428,6 +435,7 @@ pub struct ExpoPushClient {
     /// Optional Expo access token.
     pub access_token: Option<String>,
     is_relay: bool,
+    waits_while_busy: [Duration; 2],
     pub(super) client: Client,
 }
 
@@ -443,6 +451,7 @@ impl ExpoPushClient {
             receipts_url: receipts_url.into(),
             access_token,
             is_relay: false,
+            waits_while_busy: WAITS_WHILE_EXPO_IS_BUSY,
             client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
@@ -455,7 +464,17 @@ impl ExpoPushClient {
             receipts_url: receipts_url.into(),
             access_token: None,
             is_relay: true,
+            waits_while_busy: WAITS_WHILE_EXPO_IS_BUSY,
             client: non_redirecting_client(PUSH_RELAY_TIMEOUT),
+        }
+    }
+
+    /// Asks Expo again sooner, for tests that do not wait.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_waits_while_busy(self, waits_while_busy: [Duration; 2]) -> Self {
+        Self {
+            waits_while_busy,
+            ..self
         }
     }
 
@@ -478,25 +497,17 @@ impl ExpoPushClient {
             return Ok(tickets);
         }
         for chunk in targets.chunks(EXPO_PUSH_CHUNK_SIZE) {
-            let payload: Vec<Value> = chunk.iter().map(build_expo_message_json).collect();
-            let mut req = self.client.post(&self.send_url).json(&payload);
-            if let Some(tok) = &self.access_token {
-                req = req.bearer_auth(tok);
-            }
-            let resp = req.send().outside().await.map_err(expo_transport_error)?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(MessagingError::Provider {
-                    provider: "ExpoPush".to_owned(),
-                    status_code: status.as_u16(),
-                    message: scrub_expo_push_tokens(&text),
-                });
-            }
-            let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            if let Some(answered) = answer.get("data").and_then(Value::as_array) {
-                tickets.extend(answered.iter().map(ExpoPushTicket::read));
-            }
+            let messages = chunk.iter().map(build_expo_message_json).collect();
+            let answered = tokio::time::timeout(EXPO_PUSH_TIMEOUT, self.send_to_expo(messages))
+                .outside()
+                .await
+                .map_err(|_| {
+                    let seconds = EXPO_PUSH_TIMEOUT.as_secs();
+                    MessagingError::Transport(format!(
+                        "Expo did not answer the push within {seconds} seconds."
+                    ))
+                })??;
+            tickets.extend(answered.iter().map(ExpoPushTicket::read));
         }
         Ok(tickets)
     }
@@ -628,14 +639,15 @@ impl ExpoPushClient {
         provider: &str,
         body: &Value,
     ) -> Result<Value, MessagingError> {
-        // The relay sends only with a token (`has_access_token`).
-        let token = self.access_token.as_deref().unwrap_or_default();
-        let response = self
+        let mut request = self
             .client
             .post(url)
             .header(http::header::ACCEPT, "application/json")
-            .bearer_auth(token)
-            .json(body)
+            .json(body);
+        if let Some(token) = &self.access_token {
+            request = request.bearer_auth(token);
+        }
+        let response = request
             .send()
             .outside()
             .await
@@ -657,42 +669,47 @@ impl ExpoPushClient {
         Ok(answer.get("data").cloned().unwrap_or(Value::Null))
     }
 
-    /// Sends one push, as Node's push relay hands it to Expo
-    /// (`PushNotificationService.sendRelayPushNotification`, `expo-server-sdk`'s
-    /// `sendPushNotificationsAsync`), and answers Expo's ticket for it. Expo's `429` is
-    /// asked again after each of `rate_limit_waits` in turn, as the SDK's
-    /// `promise-retry` does (a second, then two); any answer but one ticket fails.
-    pub async fn send_relay_push(
-        &self,
-        message: &Value,
-        rate_limit_waits: &[Duration],
-    ) -> Result<Value, MessagingError> {
-        let payload = Value::Array(vec![message.clone()]);
-        let mut retries = 0;
-        let data = loop {
+    /// Hands `messages` to Expo and answers its tickets, one for each, as `expo-server-sdk`'s
+    /// `sendPushNotificationsAsync` does: while Expo takes no more pushes (`429`) it is asked again
+    /// after a second, and after two more. Any other refusal is final.
+    async fn send_to_expo(&self, messages: Vec<Value>) -> Result<Vec<Value>, MessagingError> {
+        let count = messages.len();
+        let payload = Value::Array(messages);
+        let mut waits = self.waits_while_busy.iter();
+        let answered = loop {
             let answer = self
                 .expo_api_request(&self.send_url, "ExpoPush", &payload)
                 .await;
-            let wait = match &answer {
+            let is_busy = matches!(
+                &answer,
                 Err(MessagingError::Provider {
-                    status_code: 429, ..
-                }) => rate_limit_waits.get(retries),
-                _ => None,
-            };
-            let Some(wait) = wait else {
-                break answer?;
-            };
-            retries += 1;
-            tokio::time::sleep(*wait).await;
+                    status_code: 429,
+                    ..
+                })
+            );
+            match waits.next().filter(|_| is_busy) {
+                Some(wait) => tokio::time::sleep(*wait).outside().await,
+                None => break answer?,
+            }
         };
-        match data {
-            Value::Array(mut tickets) if tickets.len() == 1 => Ok(tickets.remove(0)),
+        match answered {
+            Value::Array(tickets) if tickets.len() == count => Ok(tickets),
             other => Err(MessagingError::Provider {
                 provider: "ExpoPush".to_owned(),
                 status_code: 200,
-                message: format!("Expected Expo to respond with 1 ticket but got {other}"),
+                message: scrub_expo_push_tokens(&format!(
+                    "Expected Expo to respond with {count} {} but got {other}",
+                    if count == 1 { "ticket" } else { "tickets" }
+                )),
             }),
         }
+    }
+
+    /// Sends one push, as Node's push relay hands it to Expo
+    /// (`PushNotificationService.sendRelayPushNotification`), and answers Expo's ticket for it.
+    pub async fn send_relay_push(&self, message: &Value) -> Result<Value, MessagingError> {
+        let tickets = self.send_to_expo(vec![message.clone()]).await?;
+        Ok(tickets.into_iter().next().unwrap_or_default())
     }
 
     /// The receipts Expo holds for `receipt_ids`, by id, as `expo-server-sdk`'s

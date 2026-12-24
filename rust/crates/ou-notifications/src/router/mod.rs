@@ -52,6 +52,7 @@ pub mod incoming_call;
 mod message_senders;
 mod messaging_handlers;
 pub mod project_test_sends;
+mod provider_reports;
 mod push_relay;
 mod seen_deliveries;
 mod send_checks;
@@ -86,7 +87,6 @@ pub use call_keypad::{
     CALL_WRONG_KEY_SENTENCE, KEYPAD_ACKNOWLEDGED_STATUS_MESSAGE, KEYPAD_PASSED_ON_STATUS_MESSAGE,
     KEYPAD_TOKEN_EXPIRES_IN_SECONDS, KEYPAD_TOKEN_PURPOSE,
 };
-pub(crate) use callback_gateway_handlers::is_stale_sms_status;
 pub use email_handlers::is_valid_aws_sns_cert_url;
 pub use incoming_call::{
     generate_greeting_and_dial_twiml, generate_hangup_twiml, incoming_call_policy_repeats_allowed,
@@ -233,8 +233,6 @@ pub struct NotificationRouterState {
     pub expo_send_timeout: Duration,
     /// How long the relay waits for Expo's receipts (`EXPO_PUSH_RECEIPTS_REQUEST_TIMEOUT_MS`).
     pub expo_receipts_timeout: Duration,
-    /// The waits before asking Expo again after its `429`, as `expo-server-sdk` waits.
-    pub expo_rate_limit_waits: [Duration; 2],
     /// Checks the cluster-key header of every route only OneUptime's own services call
     /// (`ONEUPTIME_SECRET`). By default a key nobody holds, so those routes refuse every
     /// request until the server is given its own.
@@ -410,7 +408,6 @@ impl NotificationRouterState {
             client_ip_resolver: ClientIpResolver::default(),
             expo_send_timeout: Duration::from_secs(30),
             expo_receipts_timeout: Duration::from_secs(30),
-            expo_rate_limit_waits: [Duration::from_secs(1), Duration::from_secs(2)],
             cluster_key: Arc::new(ClusterKeyAuthorization::new(
                 None,
                 format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),

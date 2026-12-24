@@ -102,6 +102,17 @@ async fn is_first_email_event(
         .await
 }
 
+/// Takes the event again when it is sent again.
+async fn forget_email_event(state: &NotificationRouterState, provider: &str, ev: &ParsedEmailEvent) {
+    state
+        .seen_email_events
+        .forget(
+            state.cache.as_deref(),
+            &email_event_dedupe_key(provider, ev),
+        )
+        .await;
+}
+
 /// Validates that an AWS SNS `SigningCertURL` points to an official AWS SNS `.pem` URL
 /// (`https://sns.<region>.amazonaws.com[.cn]/...pem`).
 pub fn is_valid_aws_sns_cert_url(raw_url: &str) -> bool {
@@ -600,6 +611,7 @@ pub(super) async fn handle_email_events(
         }
     }
 
+    let mut is_every_one_written = true;
     if let Some(store) = &state.data_store {
         for ev in parse_verified_email_events(&provider, &body) {
             if !is_first_email_event(&state, &provider, &ev).await {
@@ -616,13 +628,17 @@ pub(super) async fn handle_email_events(
                 )
                 .await
             {
-                tracing::warn!(
-                    error = %err,
-                    provider = %provider,
-                    "Failed recording verified email delivery event"
-                );
+                tracing::error!(error = %err, %provider, "What became of an email could not be written down; its mail service is asked to say it again.");
+                forget_email_event(&state, &provider, &ev).await;
+                is_every_one_written = false;
             }
         }
+    }
+    if !is_every_one_written {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "an event could not be written down: send it again",
+        );
     }
 
     (

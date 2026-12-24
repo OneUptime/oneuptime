@@ -17,7 +17,6 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
@@ -52,11 +51,11 @@ use ou_notifications::model_hooks::{
 };
 use ou_notifications::push_support::{
     classify_push_device_type, deactivate_gone_push_device, encode_p256_pkcs8_der,
-    enqueue_pending_expo_push_receipts, generate_vapid_key_pair, hash_push_device_token,
+    generate_vapid_key_pair, hash_push_device_token,
     load_or_create_vapid_keys_via_service, load_or_create_vapid_keys_with_pool,
-    process_pending_expo_push_receipts, push_failure_reason, push_provider,
+    push_failure_reason, push_provider,
     push_relay_receipts_url, send_push_to_device, vapid_key_pair_from_b64url, DevicePushMessage,
-    PendingExpoPushReceipt, PushTransportKind, SinglePushDispatchResult,
+    PushTransportKind, SinglePushDispatchResult,
 };
 use ou_notifications::sending_health::{
     merge_project_sending_health, merge_server_sending_health, record_project_sending_outcome,
@@ -1799,8 +1798,6 @@ struct PushMockState {
     up_status: u16,
     expo_send_status: u16,
     expo_send_body: Value,
-    expo_receipts_status: u16,
-    expo_receipts_body: Value,
 }
 
 async fn push_mock_handler(State(st): State<Arc<Mutex<PushMockState>>>, uri: Uri) -> Response {
@@ -1817,17 +1814,12 @@ async fn push_mock_handler(State(st): State<Arc<Mutex<PushMockState>>>, uri: Uri
             Json(g.expo_send_body.clone()),
         )
             .into_response(),
-        "/push-relay/receipts" => (
-            StatusCode::from_u16(g.expo_receipts_status).unwrap_or(StatusCode::OK),
-            Json(g.expo_receipts_body.clone()),
-        )
-            .into_response(),
         _ => StatusCode::OK.into_response(),
     }
 }
 
 #[tokio::test]
-async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResult {
+async fn push_support_vapid_transports_and_dead_device_pg() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -1980,8 +1972,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         up_status: 201,
         expo_send_status: 200,
         expo_send_body: json!({ "data": [{ "status": "ok", "id": "tkt-1" }] }),
-        expo_receipts_status: 200,
-        expo_receipts_body: json!({ "data": {} }),
     }));
     let push_app = Router::new()
         .fallback(push_mock_handler)
@@ -2247,12 +2237,11 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
     .server_failure
     .is_some());
 
-    // 3. deactivate_gone_push_device & process_pending_expo_push_receipts on live PG!
+    // 3. deactivate_gone_push_device on live PG!
     let proj_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
     let dev_old = Uuid::new_v4();
     let dev_new = Uuid::new_v4();
-    let log_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'PushP', $2)"#,
     )
@@ -2280,14 +2269,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
     .bind(now + ChronoDuration::minutes(5))
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "PushNotificationLog" ("_id", "version", "projectId", "title", "body", "deviceName", "deviceType", "status")
-           VALUES ($1, 1, $2, 'T', 'B', 'OldPhone', 'ios', 'Success')"#,
-    )
-    .bind(log_id)
-    .bind(proj_id)
-    .execute(&pool)
-    .await?;
 
     assert_eq!(deactivate_gone_push_device(&pool, "  ", None).await?, 0);
     // Re-registered after cutoff is preserved!
@@ -2300,132 +2281,6 @@ async fn push_support_vapid_transports_dead_device_and_receipts_pg() -> TestResu
         deactivate_gone_push_device(&pool, "ExponentPushToken[re]", None).await?,
         1
     );
-
-    let cache: Arc<dyn ou_cache::CacheBackend> = Arc::new(LocalCacheBackend::new(64));
-    // Empty queue sweep.
-    let empty_s =
-        process_pending_expo_push_receipts(&pool, Some(&service), &cache, None, None, now, 60_000)
-            .await?;
-    assert_eq!(empty_s.checked, 0);
-
-    let relay_send_url = format!("{push_origin}/push-relay/send");
-    enqueue_pending_expo_push_receipts(
-        &cache,
-        &[
-            PendingExpoPushReceipt {
-                ticket_id: "tkt-ok".into(),
-                device_token: "ExponentPushToken[ok]".into(),
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                project_id: Some(proj_id.to_string()),
-                user_id: Some(user_id.to_string()),
-                sent_at_ms: (now - ChronoDuration::minutes(20)).timestamp_millis(),
-                via_relay: true,
-                relay_url: Some(relay_send_url.clone()),
-            },
-            PendingExpoPushReceipt {
-                ticket_id: "tkt-gone".into(),
-                device_token: "ExponentPushToken[old]".into(),
-                push_log_id: Some(log_id.to_string()),
-                user_on_call_log_timeline_id: None,
-                project_id: Some(proj_id.to_string()),
-                user_id: Some(user_id.to_string()),
-                sent_at_ms: (now - ChronoDuration::minutes(20)).timestamp_millis(),
-                via_relay: true,
-                relay_url: Some(relay_send_url.clone()),
-            },
-            PendingExpoPushReceipt {
-                ticket_id: "tkt-cred".into(),
-                device_token: "ExponentPushToken[c]".into(),
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                project_id: Some(proj_id.to_string()),
-                user_id: Some(user_id.to_string()),
-                sent_at_ms: (now - ChronoDuration::minutes(20)).timestamp_millis(),
-                via_relay: true,
-                relay_url: Some(relay_send_url.clone()),
-            },
-            PendingExpoPushReceipt {
-                ticket_id: "tkt-pending".into(),
-                device_token: "ExponentPushToken[p]".into(),
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                project_id: Some(proj_id.to_string()),
-                user_id: Some(user_id.to_string()),
-                sent_at_ms: (now - ChronoDuration::minutes(20)).timestamp_millis(),
-                via_relay: true,
-                relay_url: Some(relay_send_url.clone()),
-            },
-            PendingExpoPushReceipt {
-                ticket_id: "tkt-young".into(),
-                device_token: "ExponentPushToken[y]".into(),
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                project_id: Some(proj_id.to_string()),
-                user_id: Some(user_id.to_string()),
-                sent_at_ms: (now - ChronoDuration::seconds(5)).timestamp_millis(),
-                via_relay: true,
-                relay_url: Some(relay_send_url.clone()),
-            },
-            PendingExpoPushReceipt {
-                ticket_id: "tkt-expired".into(),
-                device_token: "ExponentPushToken[x]".into(),
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                project_id: Some(proj_id.to_string()),
-                user_id: Some(user_id.to_string()),
-                sent_at_ms: (now - ChronoDuration::hours(30)).timestamp_millis(),
-                via_relay: true,
-                relay_url: Some(relay_send_url.clone()),
-            },
-        ],
-    )
-    .await?;
-
-    push_st.lock().expo_receipts_status = 200;
-    push_st.lock().expo_receipts_body = json!({
-        "receipts": {
-            "tkt-ok": { "status": "ok" },
-            "tkt-gone": { "status": "error", "details": { "error": "DeviceNotRegistered" } },
-            "tkt-cred": { "status": "error", "details": { "error": "InvalidCredentials" } }
-        }
-    });
-    let sweep = process_pending_expo_push_receipts(
-        &pool,
-        Some(&service),
-        &cache,
-        None,
-        Some(&relay_send_url),
-        now,
-        60_000,
-    )
-    .await?;
-    assert_eq!(sweep.checked, 3);
-    assert_eq!(sweep.delivered, 1);
-    assert_eq!(sweep.errors, 2);
-    assert_eq!(sweep.devices_unverified, 1);
-    assert_eq!(sweep.remaining, 2); // tkt-pending + tkt-young
-
-    let log_status: String =
-        sqlx::query_scalar(r#"SELECT "status" FROM "PushNotificationLog" WHERE "_id" = $1"#)
-            .bind(log_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(log_status, "Error");
-
-    // Receipt poll HTTP error keeps due entries for next sweep.
-    push_st.lock().expo_receipts_status = 500;
-    let err_sweep = process_pending_expo_push_receipts(
-        &pool,
-        None,
-        &cache,
-        None,
-        Some(&relay_send_url),
-        now + ChronoDuration::minutes(20),
-        60_000,
-    )
-    .await?;
-    assert_eq!(err_sweep.remaining, 2);
 
     push_srv.abort();
     let _ = PushEndpointOutcome::Delivered;

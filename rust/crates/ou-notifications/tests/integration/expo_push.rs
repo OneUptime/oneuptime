@@ -10,6 +10,7 @@ use ou_notifications::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 const TOKEN: &str = "ExponentPushToken[abcDEF123]";
 
@@ -187,7 +188,7 @@ async fn tickets_carry_expos_status_id_code_and_words() -> TestResult {
     .await?;
     let client = ExpoPushClient::new(&server.base, &server.base, None);
     let tickets = client
-        .send_batch(&[target(PushDeliveryLevel::Standard)])
+        .send_batch(&[(); 3].map(|()| target(PushDeliveryLevel::Standard)))
         .await?;
     assert_eq!(tickets[0].status, "ok");
     assert_eq!(
@@ -209,13 +210,71 @@ async fn tickets_carry_expos_status_id_code_and_words() -> TestResult {
 }
 
 #[tokio::test]
-async fn an_answer_without_tickets_has_none() -> TestResult {
-    let server = FakeServer::start(vec![Answer::json(200, &json!({ "errors": [] }))]).await?;
-    let client = ExpoPushClient::new(&server.base, &server.base, None);
-    let tickets = client
-        .send_batch(&[target(PushDeliveryLevel::Standard)])
-        .await?;
-    assert!(tickets.is_empty());
+async fn an_answer_without_a_ticket_for_each_push_is_an_error() -> TestResult {
+    let ticket = json!({ "status": "ok", "id": "t-1" });
+    for (answer, said) in [
+        (json!({ "errors": [] }), "null"),
+        (json!({ "data": [ticket] }), r#"[{"id":"t-1","status":"ok"}]"#),
+    ] {
+        let server = FakeServer::start(vec![Answer::json(200, &answer)]).await?;
+        let client = ExpoPushClient::new(&server.base, &server.base, None);
+        let pushes = [(); 2].map(|()| target(PushDeliveryLevel::Standard));
+        let error = client.send_batch(&pushes).await.err().ok_or("no error")?;
+        assert!(
+            matches!(&error, MessagingError::Provider { message, .. }
+                if *message == format!("Expected Expo to respond with 2 tickets but got {said}")),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+/// A client of `server` that asks it again at once.
+fn patient_client(server: &FakeServer) -> ExpoPushClient {
+    ExpoPushClient::new(&server.base, &server.base, None)
+        .with_waits_while_busy([Duration::from_millis(1); 2])
+}
+
+fn taken() -> Answer {
+    Answer::json(200, &json!({ "data": [{ "status": "ok", "id": "t-1" }] }))
+}
+
+#[tokio::test]
+async fn a_push_is_sent_again_while_expo_takes_none() -> TestResult {
+    let busy = || Answer::new(429, "Too many requests.");
+    let server = FakeServer::start(vec![busy(), busy(), taken()]).await?;
+    let pushes = [target(PushDeliveryLevel::Critical)];
+    let tickets = patient_client(&server).send_batch(&pushes).await?;
+    assert_eq!(tickets[0].id.as_deref(), Some("t-1"));
+    assert_eq!(server.hits(), 3);
+    assert_eq!(server.request(2)?.body, server.request(0)?.body);
+
+    // The third time it is given up.
+    let server = FakeServer::start(vec![busy(), busy(), busy(), taken()]).await?;
+    let given_up = patient_client(&server).send_batch(&pushes).await;
+    assert!(matches!(
+        given_up,
+        Err(MessagingError::Provider {
+            status_code: 429,
+            ..
+        })
+    ));
+    assert_eq!(server.hits(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_push_that_expo_refuses_is_not_sent_again() -> TestResult {
+    for status in [400, 500] {
+        let server = FakeServer::start(vec![Answer::new(status, "No."), taken()]).await?;
+        let pushes = [target(PushDeliveryLevel::Standard)];
+        let refused = patient_client(&server).send_batch(&pushes).await;
+        assert!(
+            matches!(&refused, Err(MessagingError::Provider { status_code, .. }) if *status_code == status),
+            "{refused:?}"
+        );
+        assert_eq!(server.hits(), 1, "{status}");
+    }
     Ok(())
 }
 

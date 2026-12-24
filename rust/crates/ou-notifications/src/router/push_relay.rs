@@ -783,11 +783,8 @@ async fn handle_send(
     if let Some(category) = category_id {
         message["categoryId"] = json!(category);
     }
-    let sent = tokio::time::timeout(
-        state.expo_send_timeout,
-        expo.send_relay_push(&message, &state.expo_rate_limit_waits),
-    )
-    .await;
+    let sent =
+        tokio::time::timeout(state.expo_send_timeout, expo.send_relay_push(&message)).await;
     match sent {
         Ok(Ok(ticket)) => ticket_answer(&ticket, to),
         Ok(Err(error)) => {

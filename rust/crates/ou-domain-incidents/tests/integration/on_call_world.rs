@@ -50,6 +50,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::messaging_push::ExpoPushClient;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -443,6 +444,11 @@ async fn seed(pool: &PgPool) -> TestResult {
 impl OnCallWorld {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
+        Self::with_phones(None).await
+    }
+
+    /// The same, with `expo` for the pushes to phones.
+    pub(crate) async fn with_phones(expo: Option<ExpoPushClient>) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -477,21 +483,23 @@ impl OnCallWorld {
         let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
             .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
         let mail = Mailbox::default();
-        let live = Arc::new(
-            LiveNotificationDispatcher::new(
-                pool.clone(),
-                Some(mail_service(&service, &mail)),
-                Arc::new(InMemoryTwilioAccounts::new()),
-                "test-secret",
-                None,
-            )
-            .with_paging_feed(feed.clone())
-            .with_webhook_ssrf_policy(SsrfPolicy {
-                allow_private_networks: true,
-                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
-                ..SsrfPolicy::default()
-            }),
-        );
+        let mut live = LiveNotificationDispatcher::new(
+            pool.clone(),
+            Some(mail_service(&service, &mail)),
+            Arc::new(InMemoryTwilioAccounts::new()),
+            "test-secret",
+            None,
+        )
+        .with_paging_feed(feed.clone())
+        .with_webhook_ssrf_policy(SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        });
+        if let Some(expo) = expo {
+            live = live.with_expo_push_client(expo);
+        }
+        let live = Arc::new(live);
         let store: Arc<dyn OnCallStore> = Arc::new(
             PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed.clone()),
         );
