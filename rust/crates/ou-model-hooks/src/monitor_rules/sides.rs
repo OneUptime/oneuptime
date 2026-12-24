@@ -7,8 +7,8 @@ use super::{after, bad, id_of, ids_of, select, writes_any};
 use crate::feed::columns;
 use async_trait::async_trait;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, PgRow, PgService, UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -33,12 +33,23 @@ impl ModelHooks for MonitorHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         if let Some(id) = id_of(&created, "_id") {
-            self.slos.sync_monitor_quietly(ctx.service, &id).await;
-            MONITORS.sync_record_quietly(ctx.service, &id).await;
+            let by = InteractionProps::root();
+            let on_slos = self.slos.sync_monitor(ctx.service, &id).await;
+            on_create.steps_left.or_left(
+                on_slos.map(|_| ()),
+                (),
+                "a new monitor could not be put on the SLOs its rules name",
+            );
+            let on_pages = MONITORS.sync_record(ctx.service, &id, &by).await;
+            on_create.steps_left.or_left(
+                on_pages.map(|_| ()),
+                (),
+                "a new monitor could not be put on the status pages its rules name",
+            );
         }
         Ok(created)
     }
@@ -79,11 +90,17 @@ impl ModelHooks for MonitorGroupHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         if let Some(id) = id_of(&created, "_id") {
-            MONITOR_GROUPS.sync_record_quietly(ctx.service, &id).await;
+            let by = InteractionProps::root();
+            let on_pages = MONITOR_GROUPS.sync_record(ctx.service, &id, &by).await;
+            on_create.steps_left.or_left(
+                on_pages.map(|_| ()),
+                (),
+                "a new monitor group could not be put on the status pages its rules name",
+            );
         }
         Ok(created)
     }

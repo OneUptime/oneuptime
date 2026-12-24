@@ -591,7 +591,7 @@ impl ModelHooks for DataStoreHooks {
         )
         .await;
         if let Some(kind) = ruled_resource("DataStore") {
-            apply_rules_to_new_resource(
+            let applied = apply_rules_to_new_resource(
                 pool,
                 ctx.service,
                 &self.deps.dashboard_url,
@@ -600,6 +600,9 @@ impl ModelHooks for DataStoreHooks {
                 id,
             )
             .await;
+            if let Err(error) = applied {
+                on_create.steps_left.leave_unless_refused(&error);
+            }
         }
         queue_data_security_evaluations(Some(pool), [project.as_str()]).await;
         if relation_id::read_consistent(&created, &SCAN_PROBE, "Scan From Probe")?.is_some() {
