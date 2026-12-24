@@ -1308,6 +1308,10 @@ pub struct ProbeMonitorResponse {
     pub probe_id: TaggedObjectId,
     /// Failure description (empty string when healthy).
     pub failure_cause: String,
+    /// Whether the probe itself could not run the check, for the reason in `failure_cause`: the
+    /// check says nothing of the monitor then, and OneUptime judges nothing by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_not_run: Option<bool>,
     /// Detailed failure phase metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_failed_details: Option<RequestFailedDetails>,
@@ -1397,6 +1401,7 @@ impl ProbeMonitorResponse {
             monitor_id: TaggedObjectId::new(monitor_id),
             probe_id: TaggedObjectId::new(probe_id),
             failure_cause: String::new(),
+            is_not_run: None,
             request_failed_details: None,
             ssl_response: None,
             synthetic_monitor_response: None,

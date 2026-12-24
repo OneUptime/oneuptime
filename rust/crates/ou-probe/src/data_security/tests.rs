@@ -9,9 +9,10 @@ use axum::{
     Json, Router,
 };
 use ou_data_classifier::ner_model::{
-    build_synthetic_test_model_files, load_name_address_recognizer_unverified, ModelBudget,
-    CONFIG_FILE_NAME, MODEL_FILE_NAME, VOCABULARY_FILE_NAME,
+    build_synthetic_test_model_files, load_name_address_recognizer_unverified, EntityRecognizer,
+    ModelBudget, ModelStoreBudget, CONFIG_FILE_NAME, MODEL_FILE_NAME, VOCABULARY_FILE_NAME,
 };
+use ou_data_classifier::recognized_entity::RecognizedEntity;
 use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -572,6 +573,38 @@ fn build_synthetic_probe_model_context() -> Result<ModelScanContext, Box<dyn std
         recognizer,
         budget: ModelBudget::new(60_000.0, 60_000.0),
     })
+}
+
+/// A model with an error in its code.
+struct PanickingModel;
+
+impl EntityRecognizer for PanickingModel {
+    fn recognize(
+        &self,
+        _: &[String],
+        _: &ModelStoreBudget,
+    ) -> Result<HashMap<String, Vec<RecognizedEntity>>, String> {
+        std::panic::resume_unwind(Box::new("index out of bounds"))
+    }
+}
+
+#[tokio::test]
+async fn a_scan_does_without_a_model_that_an_error_in_its_code_ended() {
+    let model = ModelScanContext {
+        recognizer: Arc::new(PanickingModel),
+        budget: ModelBudget::new(60_000.0, 60_000.0),
+    };
+    let notes = FieldValue::Text("Ticket for Maria Gonzalez at 14 Calle Mayor".into());
+    let fields = vec![("notes".to_string(), vec![notes], true)];
+    let found = recognize_fields_probe_async(Some(&model), fields).await;
+    assert!(found.is_none());
+    assert_eq!(
+        get_model_warnings(Some(&model), CONTENT_STORE_KEY),
+        [
+            "Names and street addresses in free text were not looked for: the model stopped \
+             part-way through this scan."
+        ]
+    );
 }
 
 #[tokio::test]

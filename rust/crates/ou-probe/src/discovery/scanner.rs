@@ -990,11 +990,36 @@ pub struct DiscoveryRunOverrides {
 
 /// Executes one claimed discovery scan end-to-end (`FetchScans.runScan` parity) and reports
 /// partial progress plus final completion or failure to `POST /probe/discovery-scan/result`.
-///
+/// An error in the probe's own code ends that scan alone, which is reported as failed.
+pub async fn execute_and_report_discovery_scan(
+    config: &ProbeConfig,
+    client: &ProbeApiClient,
+    scan_id: &str,
+    scan: &Value,
+    overrides: &DiscoveryRunOverrides,
+) {
+    let run = run_and_report_discovery_scan(config, client, scan_id, scan, overrides);
+    answer_for(client, scan_id, run).await;
+}
+
+/// Waits for the `run` of a scan, and reports the scan as failed when an error in the probe's own
+/// code ended it.
+pub(super) async fn answer_for(
+    client: &ProbeApiClient,
+    scan_id: &str,
+    run: impl Future<Output = ()>,
+) {
+    if let Err(panicked) = faults::caught(run).await {
+        let why = panicked.with_place();
+        tracing::error!(scan_id, "discovery scan was ended by {why}");
+        report_discovery_failure(client, scan_id, SCAN_NOT_RUN).await;
+    }
+}
+
 /// A scan is how a probe finds the machines of its own network, so it sweeps whatever range it
 /// is given, whatever `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` says. Only a probe OneUptime hosts,
 /// where projects that do not trust each other share that network, runs none at all.
-pub async fn execute_and_report_discovery_scan(
+async fn run_and_report_discovery_scan(
     config: &ProbeConfig,
     client: &ProbeApiClient,
     scan_id: &str,
@@ -1143,6 +1168,10 @@ pub async fn execute_and_report_discovery_scan(
         tracing::error!(scan_id, error = %err, "failed to upload discovery scan result");
     }
 }
+
+/// What is said of a scan that an error in the probe's own code ended.
+const SCAN_NOT_RUN: &str = "The probe could not finish this scan because of an error in \
+    OneUptime's own code. The error is in the probe's log: please report it.";
 
 pub(super) async fn report_discovery_failure(
     client: &ProbeApiClient,

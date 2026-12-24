@@ -98,6 +98,7 @@ fn describe_failure(error: &ProbeClientError) -> String {
         ProbeClientError::Transport(text)
         | ProbeClientError::Json(text)
         | ProbeClientError::Config(text) => text.clone(),
+        ProbeClientError::Panicked(panicked) => panicked.to_string(),
     }
 }
 

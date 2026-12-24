@@ -14,6 +14,8 @@ use crate::monitors::sql::{
 };
 use crate::trusted_ca::NODE_EXTRA_CA_CERTS;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+#[cfg(ou_mssql_integrated_auth)]
+use ou_runtime::faults;
 use parking_lot::Mutex;
 use serde_json::Value;
 #[cfg(ou_mssql_integrated_auth)]
@@ -364,7 +366,7 @@ async fn on_a_blocking_thread<T: Send + 'static>(
     // The caller stops waiting at the same time; this one ends the thread's work too.
     let timeout = config.connection_timeout();
     let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
+    faults::blocking(move || {
         runtime.block_on(async { tokio::time::timeout(timeout, sign_in).await })
     })
     .await

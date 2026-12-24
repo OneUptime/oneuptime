@@ -324,6 +324,21 @@ impl crate::monitors::network::HostResolver for FakeResolver {
     }
 }
 
+/// Resolver that panics when it is asked for `panics.example.com`, as an error in the code of a
+/// check does, and gives any other name `127.0.0.1`.
+#[derive(Debug)]
+pub(crate) struct PanickingResolver;
+
+#[async_trait::async_trait]
+impl crate::monitors::network::HostResolver for PanickingResolver {
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        if host == "panics.example.com" {
+            std::panic::resume_unwind(Box::new("index out of bounds"));
+        }
+        Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))])
+    }
+}
+
 /// Writes an executable `/bin/sh` script `name` into `dir`.
 ///
 /// A child process writes it, so this process never holds it open for writing:
@@ -628,7 +643,7 @@ pub(crate) fn dns_reply(
 
 /// Every event emitted while a [`capture_logs`] guard is alive, rendered as
 /// `LEVEL field=value ...` lines.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub(crate) struct CapturedLogs(Arc<Mutex<Vec<String>>>);
 
 impl CapturedLogs {

@@ -72,16 +72,40 @@ impl ProbeDaemon {
         self.spawn_heartbeat_and_monitor_loops(&readiness, &wakeups, &mut bg_tasks, &shutdown);
         self.spawn_auxiliary_and_capture_loops(&wakeups, &mut bg_tasks, &shutdown);
 
-        shutdown.wait().await;
+        if let Err(why) = until_shutdown_or_lost_loop(&mut bg_tasks, shutdown).await {
+            return Err(self.stop_after_fault(why).await);
+        }
         tracing::info!("probe shutdown triggered; draining in-flight work and batcher");
 
         // Wait for all daemon loops & in-flight checks to finish, then flush both batchers so
         // no completed monitor or network-device response is lost on exit.
-        while bg_tasks.join_next().await.is_some() {}
-        self.batcher.flush().await;
-        self.network_device_batcher.flush().await;
+        let drained = async {
+            while bg_tasks.join_next().await.is_some() {}
+            self.batcher.flush().await;
+            self.network_device_batcher.flush().await;
+        };
+        tokio::select! {
+            () = drained => Ok(format!("stopped probe {local_control_addr}")),
+            why = faults::stopping() => Err(self.stop_after_fault(why).await),
+        }
+    }
 
-        Ok(format!("stopped probe {local_control_addr}"))
+    /// Reports the checks that have ended and gives `why` the probe stops: it ends with that
+    /// error, and its supervisor starts it again.
+    async fn stop_after_fault(&self, why: String) -> String {
+        tracing::error!("{why}. It exits with code 1, so that it is started again.");
+        faults::exit_when_overdue();
+        let reported = async {
+            self.batcher.flush().await;
+            self.network_device_batcher.flush().await;
+        };
+        if tokio::time::timeout(faults::FAULT_EXIT_DEADLINE, reported)
+            .await
+            .is_err()
+        {
+            tracing::warn!("The last checks could not be reported before the probe stopped.");
+        }
+        why
     }
 
     pub(super) async fn spawn_passive_receivers(
@@ -662,12 +686,37 @@ impl ProbeDaemon {
     }
 }
 
+/// Waits for `shutdown` while the probe's `loops` run. An error in OneUptime's code that ends
+/// one of them, or another task it cannot do without (`faults::essential`), is why the probe
+/// stops: without it, it would look healthy and check less than it should. What a loop runs -
+/// checks, polls, collections - ends alone (`faults::caught`).
+pub(super) async fn until_shutdown_or_lost_loop(
+    loops: &mut JoinSet<()>,
+    shutdown: ShutdownSignal,
+) -> Result<(), String> {
+    let mut shutdown = std::pin::pin!(shutdown.wait());
+    loop {
+        tokio::select! {
+            () = &mut shutdown => return Ok(()),
+            why = faults::stopping() => return Err(why),
+            Some(ended) = loops.join_next() => {
+                if let Some(panicked) = ended.err().and_then(Panicked::of_task) {
+                    return Err(format!(
+                        "The probe cannot go on without a task that was ended by {panicked}"
+                    ));
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn alive_failure_reason(error: &ProbeClientError) -> String {
     match error {
         ProbeClientError::HttpStatus { status, .. } => format!("HTTP {}", status.as_u16()),
         ProbeClientError::Transport(text)
         | ProbeClientError::Json(text)
         | ProbeClientError::Config(text) => text.clone(),
+        ProbeClientError::Panicked(panicked) => panicked.to_string(),
     }
 }
 

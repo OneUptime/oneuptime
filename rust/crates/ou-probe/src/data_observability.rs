@@ -28,6 +28,7 @@ mod redshift;
 mod snowflake;
 mod sql_server;
 
+use crate::data_security::store_not_read;
 use crate::trusted_ca::TrustedCas;
 use base64::Engine as _;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
@@ -58,6 +59,7 @@ use ou_database_agent::work::{
     DatabaseAgentLineageEdge, DatabaseAgentTable, DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH,
     VIEW_DEFINITION_SOURCE,
 };
+use ou_runtime::faults;
 use percent_encoding::percent_decode_str;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -1283,7 +1285,12 @@ pub async fn collect_parsed_store_with_policy(
         };
     };
 
-    match collect_table_health(engine, &connection_string, work, trusted_cas, ssrf_policy).await {
+    let collected =
+        collect_table_health(engine, &connection_string, work, trusted_cas, ssrf_policy);
+    let collected = faults::caught(collected)
+        .await
+        .unwrap_or_else(|panicked| Err(store_not_read(&work.data_store_id, &panicked)));
+    match collected {
         Ok(snapshot) => DataObservabilityProbeResultReport {
             data_store_id: work.data_store_id.clone(),
             started_at,

@@ -278,15 +278,18 @@ kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
 
 ## Pods that restart after an error in OneUptime's code
 
-An error that OneUptime's code does not handle (a panic) ends the request or
-the job it happened in, and the pod keeps running: the request is answered
-with an error, and the job is tried again like any job that failed. Two things
-restart the container:
+An error that OneUptime's code does not handle (a panic) ends the request, the
+job or the monitor's check it happened in, and the pod keeps running: the
+request is answered with an error, and the job is tried again like any job that
+failed. A check that a probe could not run is listed in the monitor's logs as
+not evaluated, with the reason, and changes nothing. Two things restart the
+container:
 
-- **A server pod** (app, worker, telemetry) exits with code 1 when the error
-  ends a part it cannot do without, such as what takes the queued jobs. It
-  first takes up to 10 seconds to finish its work and save its data.
-- **A probe or a Runner** stops at once, on `SIGABRT` (exit code 134).
+- **A server pod** (app, worker, telemetry) or **a probe** exits with code 1
+  when the error ends a part it cannot do without, such as what takes the
+  queued jobs or hands out the checks. It first takes up to 10 seconds to
+  finish its work and save its data.
+- **A Runner** stops at once, on `SIGABRT` (exit code 134).
 
 Either way its log has the lines that say where in the code it happened:
 

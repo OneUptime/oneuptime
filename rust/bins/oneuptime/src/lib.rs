@@ -1366,6 +1366,8 @@ async fn run_args(
     if config.role == AppRole::Probe {
         let probe_cfg =
             ou_probe::config::ProbeConfig::from_env(env, cli.port).map_err(|e| e.to_string())?;
+        // A panic ends the check it is in, and the probe goes on with the other monitors.
+        faults::keep_running_as("probe");
         return Box::pin(ou_probe::daemon::run_probe_daemon_with_shutdown(
             probe_cfg, state, signal,
         ))

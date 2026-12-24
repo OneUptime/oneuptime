@@ -31,6 +31,7 @@
 use crate::discovery::{hosts_file_names, normalize_reverse_dns_name};
 use crate::monitors::dns_domain::{query_dns_wire, system_dns_servers, DecodedDnsMessage};
 use crate::wire::NetworkFlowRecord;
+use ou_runtime::faults;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -447,7 +448,8 @@ impl FlowAddressNamer {
             .map(|address| {
                 let namer = Arc::clone(self);
                 tokio::spawn(async move {
-                    let lookup = namer.resolve(address).await;
+                    let resolved = faults::caught(namer.resolve(address)).await;
+                    let lookup = resolved.unwrap_or(Lookup::Failed);
                     let now = namer.now();
                     namer.state.lock().answer(address, lookup, now);
                 })
