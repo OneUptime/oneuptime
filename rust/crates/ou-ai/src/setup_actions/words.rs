@@ -198,10 +198,76 @@ pub fn percent(value: f64) -> SentenceValue {
 }
 
 /// Proper nouns that keep their capital in the middle of an English sentence (`PROPER_NOUNS`).
-const PROPER_NOUNS: &[&str] = &["Mattermost", "Microsoft", "Slack", "Telegram"];
+const PROPER_NOUNS: &[&str] = &[
+    "Alertmanager",
+    "Alibaba",
+    "Arista",
+    "Aruba",
+    "Azure",
+    "Cambium",
+    "Ceph",
+    "Cisco",
+    "Datadog",
+    "Dell",
+    "Discord",
+    "Docker",
+    "Fortinet",
+    "Google",
+    "Grafana",
+    "Huawei",
+    "Huntress",
+    "Jira",
+    "Juniper",
+    "Kubernetes",
+    "Linux",
+    "Mattermost",
+    "Meraki",
+    "Microsoft",
+    "Okta",
+    "OpenTelemetry",
+    "Opsgenie",
+    "Podman",
+    "Prometheus",
+    "Proxmox",
+    "OpenStack",
+    "Slack",
+    "Sophos",
+    "Splunk",
+    "Swarm",
+    "Telegram",
+    "Tencent",
+    "Terraform",
+    "Twilio",
+    "Ubiquiti",
+    "Vercel",
+    "Windows",
+    "Xen",
+    "Zabbix",
+];
 
 /// Proper noun pairs whose second word keeps its capital after the first (`PROPER_NOUN_PAIRS`).
-const PROPER_NOUN_PAIRS: &[(&str, &str)] = &[("Microsoft", "Teams")];
+const PROPER_NOUN_PAIRS: &[(&str, &str)] = &[
+    ("Alibaba", "Cloud"),
+    ("Google", "Cloud"),
+    ("Microsoft", "Teams"),
+    ("Tencent", "Cloud"),
+    ("Xen", "Orchestra"),
+];
+
+/// Names their makers write in lower case, which keep it at the start of a sentence too
+/// (`LOWER_CASE_NAMES`).
+const LOWER_CASE_NAMES: &[&str] = &[
+    "containerd",
+    "curl",
+    "etcd",
+    "gpt",
+    "journald",
+    "kubectl",
+    "kubelet",
+    "npm",
+    "pnpm",
+    "systemd",
+];
 
 fn keeps_its_case(part: &str) -> bool {
     let mut consecutive_upper = 0usize;
@@ -219,7 +285,12 @@ fn keeps_its_case(part: &str) -> bool {
             consecutive_upper = 0;
         }
     }
-    has_inner_upper || PROPER_NOUNS.contains(&part)
+    // "kubectl" of "kubectl's".
+    let end = part
+        .find(|c: char| !c.is_alphanumeric())
+        .unwrap_or(part.len());
+    let word = part.get(..end).unwrap_or(part);
+    has_inner_upper || PROPER_NOUNS.contains(&part) || LOWER_CASE_NAMES.contains(&word)
 }
 
 /// An English term cased for the middle of a sentence (`toSentenceTerm`).

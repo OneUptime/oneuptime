@@ -34,7 +34,6 @@ use ou_ai::{
 };
 use ou_base_api::auth::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserPermission, UserTenantAccessPermission, UserType,
@@ -1191,9 +1190,10 @@ async fn r3_t5_04_fix_data_security_issue_with_ai_runs_code_task_gate_and_enqueu
         public_origin: None,
         plan_limits: Default::default(),
         is_outside_chat: false,
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
+        page: None,
+        project_llm: None,
     };
     let unwired = execute_setup_action(action, &args, &unwired_ctx).await;
     assert!(

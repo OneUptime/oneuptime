@@ -77,6 +77,7 @@ mod production_review_runner;
 mod profile_fix;
 mod project_llm_routes;
 mod provider_test_exchanges;
+mod record_defaults;
 mod redaction;
 mod resource_command_policy_at_enqueue;
 mod resource_telemetry_and_code_reads_live;
