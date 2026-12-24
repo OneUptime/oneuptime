@@ -27,8 +27,8 @@ flowchart TB
 - **五種訊號。** 日誌、追蹤、指標、效能剖析資料和安全事件各有自己的預算。工作階段重播有其自己的限制：請參閱 [工作階段重播](/docs/telemetry/session-replay)。
 - **選填的合併總預算。** 執行個體管理員可在 **預設總預算** 或 **此專案的總預算** 中為所有訊號設定統一的每日預算與速率限制（顯示為 **所有訊號** 列，並以 `signal` `total` 發佈指標）。
 - **專案管理員依訊號拆分。** 專案擁有者與專案管理員可在用量頁面的 **依訊號分配預算** 下為專案每日預算內的單一訊號設定上限，避免單一高頻訊號耗盡整個專案預算。
-- **位元組依解壓縮後的大小計數。** 請求依其本文解壓縮後的大小計數，因此壓縮請求不會改變計入的量。一個 GB 為 1024³ 位元組，一個 MB 為 1024² 位元組。
-- **計數的是抵達的資料，而不是儲存的資料。** 之後被 [捨棄過濾器](/docs/telemetry/drop-filters-and-scrub-rules) 移除的遙測資料仍會計數，因此預算顯示的數值可能高於 [遙測使用量](/docs/telemetry/usage) 頁面，後者統計的是已儲存的資料。
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **最後一個請求會被完整儲存。** 在預算仍有餘裕時抵達的請求會被完整儲存，因此一個已用完的預算可能顯示略高於 100%。
 - **設定預算之前，不會限制任何內容。** 每個安裝一開始都沒有預算，沒有預算的專案根本不會被計數。
 - **變更會在一分鐘內傳到每台伺服器。**
@@ -51,6 +51,8 @@ flowchart TB
 ### 設定每日預算
 
 在 **預設每日預算** 卡片上，點選 **編輯預設每日預算**，為每個要限制的訊號輸入 GB 數，例如 **日誌（GB/天）**，然後點選 **儲存變更**。訊號留空則表示無限制。
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### 視需要設定速率限制
 
@@ -201,7 +203,7 @@ OneUptime 每 5 分鐘把每個預算當天的數字寫成專案的指標，[指
 ## 疑難排解
 
 :::details Collector 在匯出時記錄 403
-專案或金鑰針對該訊號的每日預算已用完，在預算重設之前，Collector 會捨棄它無法傳送的資料。請查看使用量頁面上的 **今日已用**。請執行個體管理員提高專案的預算，或者減少傳送量：捨棄過濾器在這裡幫不上忙，因為它是在遙測資料計數之後才將其移除的。
+專案或金鑰針對該訊號的每日預算已用完，在預算重設之前，Collector 會捨棄它無法傳送的資料。請查看使用量頁面上的 **今日已用**。請執行個體管理員提高專案的預算、減少傳送量，或者新增捨棄過濾器，讓多餘的記錄不被儲存。
 :::
 
 :::details 某個團隊的遙測資料不再抵達，但沒有任何傳送端記錄錯誤
@@ -213,7 +215,7 @@ OneUptime 每 5 分鐘把每個預算當天的數字寫成專案的指標，[指
 :::
 
 :::details 今日已用高於遙測使用量頁面顯示的數值
-預算在遙測資料抵達時依解壓縮後的大小計數，包括之後被捨棄過濾器移除的資料。使用量頁面統計的是已儲存的資料，而且要到隔天才統計。
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details 預算顯示無法讀取今天的計數

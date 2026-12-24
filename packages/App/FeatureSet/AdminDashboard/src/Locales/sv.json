@@ -369,7 +369,7 @@
       "milestonesCardDescription": "Vad det här projektet har gjort sedan det skapades och var det har fastnat. Läses från serverns egna data; ingenting skickas någonstans.",
       "ingestionBudgets": {
         "dailyCardTitle": "Dagliga budgetar för det här projektet",
-        "dailyCardDescription": "Det här projektets egen dagliga budget för varje signal, i stället för instansens standard. Lämna en signal tom för instansens standard, eller ange 0 för ingen gräns. Projektets administratörer ser dessa men kan inte ändra dem.",
+        "dailyCardDescription": "Det här projektets egen dagliga budget för varje signal, i stället för instansens standard. Lämna en signal tom för instansens standard, eller ange 0 för ingen gräns. Projektets administratörer ser dessa men kan inte ändra dem. Varje budget räknar telemetri med den storlek den lagras i, precis som Telemetrianvändning. Till och med 18.7 räknade budgetar det som kom in, oftast mindre, så en budget från tidigare kan behöva vara större.",
         "dailyEditButton": "Redigera dagliga budgetar",
         "rateCardTitle": "Hastighetsgränser för det här projektet",
         "rateCardDescription": "Valfritt. Det här projektets egen hastighetsgräns för varje signal, i stället för instansens standard. Lämna en signal tom för instansens standard, eller ange 0 för ingen gräns.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Dagliga standardbudgetar",
-        "dailyCardDescription": "Hur mycket av varje telemetrisignal varje projekt högst får skicka under en budgetdag. När det är förbrukat avvisas den signalen tills budgeten återställs. Ett projekts egen budget går före. Lämna en signal tom för ingen gräns.",
+        "dailyCardDescription": "Hur mycket av varje telemetrisignal varje projekt högst får skicka under en budgetdag. När det är förbrukat avvisas den signalen tills budgeten återställs. Ett projekts egen budget går före. Lämna en signal tom för ingen gräns. Varje budget räknar telemetri med den storlek den lagras i, precis som Telemetrianvändning. Till och med 18.7 räknade budgetar det som kom in, oftast mindre, så en budget från tidigare kan behöva vara större.",
         "dailyEditButton": "Redigera dagliga standardbudgetar",
         "resetCardTitle": "Varning och återställning",
         "resetCardDescription": "När projekt varnas för att en budget håller på att ta slut, och när varje budgetdag börjar om.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Tidszon för återställning",
   "The time zone of the reset time. Leave empty for UTC.": "Tidszonen för återställningstiden. Lämna tomt för UTC.",
   "Ingestion Budgets": "Intagningsbudgetar",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetri som räknas mot dagens budgetar när den kommer in, dekomprimerad. När en daglig budget är förbrukad avvisas den signalen tills budgeten återställs {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetri som räknas mot dagens budgetar med den storlek den lagras i, precis som användningen. När en daglig budget är förbrukad avvisas den signalen tills budgeten återställs {{resetsAt}}.",
   "Ingestion Key Budgets": "Budgetar för intagningsnycklar",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Intagningsnycklar med en egen budget. En nyckels budget delar bara upp projektets.",
   "No ingestion budgets": "Inga intagningsbudgetar",

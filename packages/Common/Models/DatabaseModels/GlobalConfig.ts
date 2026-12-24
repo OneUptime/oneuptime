@@ -2619,7 +2619,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Number,
     title: "Default Total Daily Budget (GB)",
     description:
-      "The most telemetry across all signals combined each project may send in a budget day, in GB, counted decompressed as it arrives. A project's own total budget, set on its page, wins over this. Leave empty for no limit.",
+      "The most telemetry across all signals combined each project may send in a budget day, in GB, counted at the size it is stored in. A project's own total budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
   public totalDailyIngestionBudgetInGB?: number = undefined;
@@ -2649,7 +2649,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Number,
     title: "Default Logs Daily Budget (GB)",
     description:
-      "The most logs each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+      "The most logs each project may send in a budget day, in GB, counted at the size they are stored in. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
   public logsDailyIngestionBudgetInGB?: number = undefined;
@@ -2664,7 +2664,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Number,
     title: "Default Traces Daily Budget (GB)",
     description:
-      "The most traces each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+      "The most traces each project may send in a budget day, in GB, counted at the size they are stored in. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
@@ -2679,7 +2679,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Number,
     title: "Default Metrics Daily Budget (GB)",
     description:
-      "The most metrics each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+      "The most metrics each project may send in a budget day, in GB, counted at the size they are stored in. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
@@ -2694,7 +2694,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Number,
     title: "Default Profiles Daily Budget (GB)",
     description:
-      "The most profiles each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+      "The most profiles each project may send in a budget day, in GB, counted at the size they are stored in. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;
@@ -2709,7 +2709,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Number,
     title: "Default Security Events Daily Budget (GB)",
     description:
-      "The most security events each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+      "The most security events each project may send in a budget day, in GB, counted at the size they are stored in. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
     example: 50,
   })
   public securityEventsDailyIngestionBudgetInGB?: number = undefined;

@@ -27,8 +27,8 @@ flowchart TB
 - **다섯 가지 신호.** 로그, 트레이스, 메트릭, 프로파일, 보안 이벤트에는 각각 자체 예산이 있습니다. 세션 리플레이에는 자체 한도가 있습니다. [세션 리플레이](/docs/telemetry/session-replay)를 참고하세요.
 - **선택적 통합 총 예산.** 인스턴스 관리자는 **기본 총 예산** 또는 **이 프로젝트의 총 예산**에서 모든 시그널에 적용되는 통합 일일 예산과 속도 제한을 설정할 수 있습니다(**모든 시그널** 행으로 표시되며 `signal` `total`로 게시됩니다).
 - **프로젝트 관리자 시그널 분할.** 프로젝트 소유자와 프로젝트 관리자는 사용량 페이지의 **시그널별 예산**에서 프로젝트 일일 예산 내에서 개별 시그널 상한을 설정해 한 시그널이 전체 예산을 소진하지 않도록 할 수 있습니다.
-- **바이트는 압축 해제 후 크기로 집계됩니다.** 요청은 본문의 압축을 푼 크기로 집계되므로, 압축해도 집계되는 양은 바뀌지 않습니다. 1 GB는 1024³바이트이고, 1 MB는 1024²바이트입니다.
-- **저장된 것이 아니라 도착한 것이 집계됩니다.** 나중에 [드롭 필터](/docs/telemetry/drop-filters-and-scrub-rules)가 제거하는 텔레메트리도 집계되므로, 예산은 저장된 것을 집계하는 [텔레메트리 사용량](/docs/telemetry/usage) 페이지보다 크게 나올 수 있습니다.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **마지막 요청은 통째로 저장됩니다.** 예산에 아직 여유가 있을 때 도착한 요청은 전부 저장되므로, 소진된 예산은 100%를 조금 넘을 수 있습니다.
 - **예산을 설정하기 전에는 아무것도 제한되지 않습니다.** 모든 설치는 예산 없이 시작하며, 예산이 없는 프로젝트는 전혀 집계되지 않습니다.
 - **변경 사항은 1분 안에 모든 서버에 반영됩니다.**
@@ -51,6 +51,8 @@ Admin Dashboard에서 **설정 → 서버 → 수집 예산**으로 이동합니
 ### 일일 예산 설정
 
 **기본 일일 예산** 카드에서 **기본 일일 예산 편집**을 클릭하고, **로그(GB/일)** 등 제한할 각 신호에 GB 수를 입력한 다음, **변경 사항 저장**을 클릭합니다. 제한하지 않을 신호는 비워 둡니다.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### 필요하면 속도 제한 설정
 
@@ -201,7 +203,7 @@ OneUptime은 5분마다 각 예산의 그날 수치를 프로젝트의 메트릭
 ## 문제 해결
 
 :::details collector가 내보내기에서 403을 로그에 기록함
-그 신호에 대한 프로젝트나 키의 일일 예산이 소진되어, collector가 보내지 못한 것을 예산이 초기화될 때까지 버립니다. 사용량 페이지에서 **오늘 사용량**을 확인하세요. 인스턴스 관리자에게 프로젝트의 예산을 올려 달라고 하거나, 덜 보내세요. 드롭 필터는 집계된 뒤에 텔레메트리를 제거하므로 여기서는 도움이 되지 않습니다.
+그 신호에 대한 프로젝트나 키의 일일 예산이 소진되어, collector가 보내지 못한 것을 예산이 초기화될 때까지 버립니다. 사용량 페이지에서 **오늘 사용량**을 확인하세요. 인스턴스 관리자에게 프로젝트의 예산을 올려 달라고 하거나, 덜 보내거나, 불필요한 레코드가 저장되지 않도록 드롭 필터를 추가하세요.
 :::
 
 :::details 팀의 텔레메트리가 더 이상 도착하지 않는데, 어떤 보내는 쪽도 오류를 기록하지 않음
@@ -213,7 +215,7 @@ OneUptime은 5분마다 각 예산의 그날 수치를 프로젝트의 메트릭
 :::
 
 :::details 오늘 사용량이 텔레메트리 사용량 페이지보다 큼
-예산은 텔레메트리를 도착할 때 압축 해제된 크기로 집계하며, 나중에 드롭 필터가 제거하는 것도 포함합니다. 사용량 페이지는 저장된 것을 다음 날 집계합니다.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details 예산에 오늘의 집계를 읽을 수 없다고 표시됨

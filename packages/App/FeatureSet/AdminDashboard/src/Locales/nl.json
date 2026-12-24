@@ -369,7 +369,7 @@
       "milestonesCardDescription": "Wat dit project heeft gedaan sinds het is aangemaakt en waar het vastzit. Gelezen uit de eigen gegevens van deze server; er wordt niets verzonden.",
       "ingestionBudgets": {
         "dailyCardTitle": "Dagbudgetten voor dit project",
-        "dailyCardDescription": "Het eigen dagbudget van dit project voor elk signaal, in plaats van de instantiestandaard. Laat een signaal leeg voor de instantiestandaard, of vul 0 in voor geen limiet. De beheerders van het project zien deze, maar kunnen ze niet wijzigen.",
+        "dailyCardDescription": "Het eigen dagbudget van dit project voor elk signaal, in plaats van de instantiestandaard. Laat een signaal leeg voor de instantiestandaard, of vul 0 in voor geen limiet. De beheerders van het project zien deze, maar kunnen ze niet wijzigen. Elk budget telt telemetrie met de grootte waarin die wordt opgeslagen, net als Telemetriegebruik. Tot en met 18.7 telden budgetten wat binnenkwam, meestal minder, dus een budget van daarvoor moet misschien groter.",
         "dailyEditButton": "Dagbudgetten bewerken",
         "rateCardTitle": "Snelheidslimieten voor dit project",
         "rateCardDescription": "Optioneel. De eigen snelheidslimiet van dit project voor elk signaal, in plaats van de instantiestandaard. Laat een signaal leeg voor de instantiestandaard, of vul 0 in voor geen limiet.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Standaard dagbudgetten",
-        "dailyCardDescription": "Hoeveel elk project van elk telemetriesignaal hooguit mag versturen op een budgetdag. Zodra dat op is, wordt dat signaal geweigerd tot het budget wordt gereset. Het eigen budget van een project gaat voor. Laat een signaal leeg voor geen limiet.",
+        "dailyCardDescription": "Hoeveel elk project van elk telemetriesignaal hooguit mag versturen op een budgetdag. Zodra dat op is, wordt dat signaal geweigerd tot het budget wordt gereset. Het eigen budget van een project gaat voor. Laat een signaal leeg voor geen limiet. Elk budget telt telemetrie met de grootte waarin die wordt opgeslagen, net als Telemetriegebruik. Tot en met 18.7 telden budgetten wat binnenkwam, meestal minder, dus een budget van daarvoor moet misschien groter.",
         "dailyEditButton": "Standaard dagbudgetten bewerken",
         "resetCardTitle": "Waarschuwing en reset",
         "resetCardDescription": "Wanneer projecten worden gewaarschuwd dat een budget opraakt, en wanneer elke budgetdag opnieuw begint.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Tijdzone van de reset",
   "The time zone of the reset time. Leave empty for UTC.": "De tijdzone van de resettijd. Laat leeg voor UTC.",
   "Ingestion Budgets": "Ingestiebudgetten",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetrie wordt bij binnenkomst, gedecomprimeerd, geteld tegen de budgetten van vandaag. Zodra een dagbudget op is, wordt dat signaal geweigerd tot het budget op {{resetsAt}} wordt gereset.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetrie telt met de grootte waarin die wordt opgeslagen mee voor de budgetten van vandaag, net als het gebruik. Zodra een dagbudget op is, wordt dat signaal geweigerd tot het budget op {{resetsAt}} wordt gereset.",
   "Ingestion Key Budgets": "Budgetten van ingestiesleutels",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Ingestiesleutels met een eigen budget. Het budget van een sleutel is alleen een onderverdeling van dat van het project.",
   "No ingestion budgets": "Geen ingestiebudgetten",

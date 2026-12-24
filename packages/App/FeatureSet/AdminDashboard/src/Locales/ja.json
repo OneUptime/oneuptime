@@ -369,7 +369,7 @@
       "milestonesCardDescription": "このプロジェクトが作成されてから行ったことと、止まっている箇所です。このサーバー自身のデータから読み取り、どこにも送信しません。",
       "ingestionBudgets": {
         "dailyCardTitle": "このプロジェクトの 1 日の予算",
-        "dailyCardDescription": "インスタンスのデフォルトに代わる、このプロジェクト独自のシグナルごとの 1 日の予算です。インスタンスのデフォルトを使うシグナルは空欄のままにし、制限しない場合は 0 を入力します。プロジェクトの管理者はこれらを確認できますが、変更はできません。",
+        "dailyCardDescription": "インスタンスのデフォルトに代わる、このプロジェクト独自のシグナルごとの 1 日の予算です。インスタンスのデフォルトを使うシグナルは空欄のままにし、制限しない場合は 0 を入力します。プロジェクトの管理者はこれらを確認できますが、変更はできません。どの予算も、テレメトリ使用量と同じく、保存時のサイズでテレメトリを集計します。18.7 までの予算は到着した量を集計していました。通常はそのほうが少ないため、以前に設定した予算は増やす必要があるかもしれません。",
         "dailyEditButton": "1 日の予算を編集",
         "rateCardTitle": "このプロジェクトのレート制限",
         "rateCardDescription": "任意。インスタンスのデフォルトに代わる、このプロジェクト独自のシグナルごとのレート制限です。インスタンスのデフォルトを使うシグナルは空欄のままにし、制限しない場合は 0 を入力します。",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "デフォルトの 1 日の予算",
-        "dailyCardDescription": "各プロジェクトが 1 予算日に送信できる各テレメトリシグナルの上限です。使い切ると、予算がリセットされるまでそのシグナルは拒否されます。プロジェクト独自の予算が優先されます。制限しないシグナルは空欄のままにします。",
+        "dailyCardDescription": "各プロジェクトが 1 予算日に送信できる各テレメトリシグナルの上限です。使い切ると、予算がリセットされるまでそのシグナルは拒否されます。プロジェクト独自の予算が優先されます。制限しないシグナルは空欄のままにします。どの予算も、テレメトリ使用量と同じく、保存時のサイズでテレメトリを集計します。18.7 までの予算は到着した量を集計していました。通常はそのほうが少ないため、以前に設定した予算は増やす必要があるかもしれません。",
         "dailyEditButton": "デフォルトの 1 日の予算を編集",
         "resetCardTitle": "警告とリセット",
         "resetCardDescription": "予算が残り少なくなったことをプロジェクトに警告するタイミングと、各予算日が新しく始まる時刻です。",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "リセットのタイムゾーン",
   "The time zone of the reset time. Leave empty for UTC.": "リセット時刻のタイムゾーンです。空欄の場合は UTC です。",
   "Ingestion Budgets": "取り込み予算",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "到着時に展開後のサイズで今日の予算に計上されたテレメトリです。1 日の予算を使い切ると、予算がリセットされる {{resetsAt}} までそのシグナルは拒否されます。",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "使用量と同じく、保存時のサイズで今日の予算に計上されたテレメトリです。1 日の予算を使い切ると、予算がリセットされる {{resetsAt}} までそのシグナルは拒否されます。",
   "Ingestion Key Budgets": "取り込みキーの予算",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "独自の予算を持つ取り込みキー。キーの予算は、プロジェクトの予算を分割するだけです。",
   "No ingestion budgets": "取り込み予算はありません",

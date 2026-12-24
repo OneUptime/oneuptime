@@ -369,7 +369,7 @@
       "milestonesCardDescription": "What this project has done since it was created, and where it is stuck. Read from this server's own data; nothing is sent anywhere.",
       "ingestionBudgets": {
         "dailyCardTitle": "Daily Budgets for This Project",
-        "dailyCardDescription": "This project's own daily budget for each signal, in place of the instance default. Leave a signal empty for the instance default, or enter 0 for no limit. The project's admins see these but cannot change them.",
+        "dailyCardDescription": "This project's own daily budget for each signal, in place of the instance default. Leave a signal empty for the instance default, or enter 0 for no limit. The project's admins see these but cannot change them. Every budget counts telemetry at the size it is stored in, as Telemetry Usage does. Up to 18.7, budgets counted what arrived, which is usually less, so a budget set before may have to be larger.",
         "dailyEditButton": "Edit Daily Budgets",
         "rateCardTitle": "Rate Limits for This Project",
         "rateCardDescription": "Optional. This project's own rate limit for each signal, in place of the instance default. Leave a signal empty for the instance default, or enter 0 for no limit.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Default Daily Budgets",
-        "dailyCardDescription": "The most of each telemetry signal every project may send in a budget day. Once it is used up, that signal is refused until the budget resets. A project's own budget wins. Leave a signal empty for no limit.",
+        "dailyCardDescription": "The most of each telemetry signal every project may send in a budget day. Once it is used up, that signal is refused until the budget resets. A project's own budget wins. Leave a signal empty for no limit. Every budget counts telemetry at the size it is stored in, as Telemetry Usage does. Up to 18.7, budgets counted what arrived, which is usually less, so a budget set before may have to be larger.",
         "dailyEditButton": "Edit Default Daily Budgets",
         "resetCardTitle": "Warning and Reset",
         "resetCardDescription": "When projects are warned that a budget is running out, and when each budget day starts again.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Reset Time Zone",
   "The time zone of the reset time. Leave empty for UTC.": "The time zone of the reset time. Leave empty for UTC.",
   "Ingestion Budgets": "Ingestion Budgets",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.",
   "Ingestion Key Budgets": "Ingestion Key Budgets",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.",
   "No ingestion budgets": "No ingestion budgets",

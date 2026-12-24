@@ -369,7 +369,7 @@
       "milestonesCardDescription": "此项目自创建以来完成了什么，以及卡在了哪一步。读取自本服务器自己的数据，不会发送到任何地方。",
       "ingestionBudgets": {
         "dailyCardTitle": "此项目的每日预算",
-        "dailyCardDescription": "此项目自己的每个信号的每日预算，用于替代实例默认值。信号留空则使用实例默认值，输入 0 则表示无限制。项目的管理员可以看到这些预算，但无法更改。",
+        "dailyCardDescription": "此项目自己的每个信号的每日预算，用于替代实例默认值。信号留空则使用实例默认值，输入 0 则表示无限制。项目的管理员可以看到这些预算，但无法更改。每个预算都按存储的大小计入遥测数据，与“遥测用量”相同。18.7 及更早版本的预算按到达的数据计数，通常更少，因此之前设置的预算可能需要调大。",
         "dailyEditButton": "编辑每日预算",
         "rateCardTitle": "此项目的速率限制",
         "rateCardDescription": "可选。此项目自己的每个信号的速率限制，用于替代实例默认值。信号留空则使用实例默认值，输入 0 则表示无限制。",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "默认每日预算",
-        "dailyCardDescription": "每个项目在一个预算日内每个遥测信号最多可发送的量。一旦用完，该信号就会被拒绝，直到预算重置。项目自己的预算优先。信号留空则表示无限制。",
+        "dailyCardDescription": "每个项目在一个预算日内每个遥测信号最多可发送的量。一旦用完，该信号就会被拒绝，直到预算重置。项目自己的预算优先。信号留空则表示无限制。每个预算都按存储的大小计入遥测数据，与“遥测用量”相同。18.7 及更早版本的预算按到达的数据计数，通常更少，因此之前设置的预算可能需要调大。",
         "dailyEditButton": "编辑默认每日预算",
         "resetCardTitle": "警告与重置",
         "resetCardDescription": "何时提醒项目某个预算即将用完，以及每个预算日何时重新开始。",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "重置时区",
   "The time zone of the reset time. Leave empty for UTC.": "重置时间所用的时区。留空则为 UTC。",
   "Ingestion Budgets": "摄取预算",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "遥测数据在到达时按解压后的大小计入今天的预算。每日预算一旦用完，该信号就会被拒绝，直到预算在 {{resetsAt}} 重置。",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "遥测数据按存储的大小计入今天的预算，与用量相同。每日预算一旦用完，该信号就会被拒绝，直到预算在 {{resetsAt}} 重置。",
   "Ingestion Key Budgets": "摄取密钥预算",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "拥有自有预算的摄取密钥。密钥的预算只是对项目预算的细分。",
   "No ingestion budgets": "没有摄取预算",

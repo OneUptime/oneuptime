@@ -538,7 +538,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     type: TableColumnType.Number,
     title: "Logs Daily Budget (GB)",
     description:
-      "The most logs accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
+      "The most logs accepted with this key in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
   public logsDailyIngestionBudgetInGB?: number = undefined;
@@ -549,7 +549,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     type: TableColumnType.Number,
     title: "Traces Daily Budget (GB)",
     description:
-      "The most traces accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
+      "The most traces accepted with this key in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
@@ -560,7 +560,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     type: TableColumnType.Number,
     title: "Metrics Daily Budget (GB)",
     description:
-      "The most metrics accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
+      "The most metrics accepted with this key in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
@@ -571,7 +571,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     type: TableColumnType.Number,
     title: "Profiles Daily Budget (GB)",
     description:
-      "The most profiles accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
+      "The most profiles accepted with this key in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;
@@ -582,7 +582,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     type: TableColumnType.Number,
     title: "Security Events Daily Budget (GB)",
     description:
-      "The most security events accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
+      "The most security events accepted with this key in a budget day, in GB, counted at the size they are stored in; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
   public securityEventsDailyIngestionBudgetInGB?: number = undefined;

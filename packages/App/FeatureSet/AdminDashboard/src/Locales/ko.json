@@ -369,7 +369,7 @@
       "milestonesCardDescription": "이 프로젝트가 생성된 이후 한 일과 막혀 있는 단계입니다. 이 서버의 자체 데이터에서 읽으며, 어디로도 전송하지 않습니다.",
       "ingestionBudgets": {
         "dailyCardTitle": "이 프로젝트의 일일 예산",
-        "dailyCardDescription": "인스턴스 기본값 대신 적용되는 이 프로젝트 자체의 신호별 일일 예산입니다. 인스턴스 기본값을 쓰려면 신호를 비워 두고, 제한하지 않으려면 0을 입력하세요. 프로젝트 관리자는 이 값을 볼 수 있지만 바꿀 수는 없습니다.",
+        "dailyCardDescription": "인스턴스 기본값 대신 적용되는 이 프로젝트 자체의 신호별 일일 예산입니다. 인스턴스 기본값을 쓰려면 신호를 비워 두고, 제한하지 않으려면 0을 입력하세요. 프로젝트 관리자는 이 값을 볼 수 있지만 바꿀 수는 없습니다. 모든 예산은 텔레메트리 사용량과 마찬가지로 저장되는 크기로 텔레메트리를 집계합니다. 18.7까지는 도착한 양을 집계했고 이는 보통 더 적으므로, 이전에 설정한 예산은 늘려야 할 수 있습니다.",
         "dailyEditButton": "일일 예산 편집",
         "rateCardTitle": "이 프로젝트의 속도 제한",
         "rateCardDescription": "선택 사항입니다. 인스턴스 기본값 대신 적용되는 이 프로젝트 자체의 신호별 속도 제한입니다. 인스턴스 기본값을 쓰려면 신호를 비워 두고, 제한하지 않으려면 0을 입력하세요.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "기본 일일 예산",
-        "dailyCardDescription": "모든 프로젝트가 예산일마다 보낼 수 있는 텔레메트리 신호별 최대량입니다. 소진되면 예산이 초기화될 때까지 그 신호는 거부됩니다. 프로젝트 자체 예산이 우선합니다. 제한하지 않으려면 신호를 비워 두세요.",
+        "dailyCardDescription": "모든 프로젝트가 예산일마다 보낼 수 있는 텔레메트리 신호별 최대량입니다. 소진되면 예산이 초기화될 때까지 그 신호는 거부됩니다. 프로젝트 자체 예산이 우선합니다. 제한하지 않으려면 신호를 비워 두세요. 모든 예산은 텔레메트리 사용량과 마찬가지로 저장되는 크기로 텔레메트리를 집계합니다. 18.7까지는 도착한 양을 집계했고 이는 보통 더 적으므로, 이전에 설정한 예산은 늘려야 할 수 있습니다.",
         "dailyEditButton": "기본 일일 예산 편집",
         "resetCardTitle": "경고 및 초기화",
         "resetCardDescription": "예산이 얼마 남지 않았을 때 프로젝트에 경고하는 시점과, 각 예산일이 다시 시작되는 시간입니다.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "초기화 시간대",
   "The time zone of the reset time. Leave empty for UTC.": "초기화 시간의 시간대입니다. 비워 두면 UTC입니다.",
   "Ingestion Budgets": "수집 예산",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "도착할 때 압축 해제된 크기로 오늘의 예산에 집계된 텔레메트리입니다. 일일 예산이 소진되면 예산이 초기화되는 {{resetsAt}}까지 해당 신호가 거부됩니다.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "사용량과 마찬가지로 저장되는 크기로 오늘의 예산에 집계된 텔레메트리입니다. 일일 예산이 소진되면 예산이 초기화되는 {{resetsAt}}까지 해당 신호가 거부됩니다.",
   "Ingestion Key Budgets": "수집 키 예산",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "자체 예산이 있는 수집 키입니다. 키의 예산은 프로젝트의 예산을 나눌 뿐입니다.",
   "No ingestion budgets": "수집 예산 없음",

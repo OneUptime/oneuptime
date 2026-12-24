@@ -369,7 +369,7 @@
       "milestonesCardDescription": "Hva dette prosjektet har gjort siden det ble opprettet, og hvor det står fast. Lest fra serverens egne data; ingenting sendes noe sted.",
       "ingestionBudgets": {
         "dailyCardTitle": "Daglige budsjetter for dette prosjektet",
-        "dailyCardDescription": "Dette prosjektets eget daglige budsjett for hvert signal, i stedet for instansstandarden. La et signal stå tomt for instansstandarden, eller skriv inn 0 for ingen grense. Prosjektets administratorer ser disse, men kan ikke endre dem.",
+        "dailyCardDescription": "Dette prosjektets eget daglige budsjett for hvert signal, i stedet for instansstandarden. La et signal stå tomt for instansstandarden, eller skriv inn 0 for ingen grense. Prosjektets administratorer ser disse, men kan ikke endre dem. Hvert budsjett teller telemetri med størrelsen den lagres i, slik Telemetriforbruk gjør. Til og med 18.7 talte budsjetter det som kom inn, som regel mindre, så et budsjett fra før må kanskje være større.",
         "dailyEditButton": "Rediger daglige budsjetter",
         "rateCardTitle": "Hastighetsgrenser for dette prosjektet",
         "rateCardDescription": "Valgfritt. Dette prosjektets egen hastighetsgrense for hvert signal, i stedet for instansstandarden. La et signal stå tomt for instansstandarden, eller skriv inn 0 for ingen grense.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Daglige standardbudsjetter",
-        "dailyCardDescription": "Det meste av hvert telemetrisignal hvert prosjekt kan sende på en budsjettdag. Når det er brukt opp, avvises det signalet til budsjettet tilbakestilles. Et prosjekts eget budsjett går foran. La et signal stå tomt for ingen grense.",
+        "dailyCardDescription": "Det meste av hvert telemetrisignal hvert prosjekt kan sende på en budsjettdag. Når det er brukt opp, avvises det signalet til budsjettet tilbakestilles. Et prosjekts eget budsjett går foran. La et signal stå tomt for ingen grense. Hvert budsjett teller telemetri med størrelsen den lagres i, slik Telemetriforbruk gjør. Til og med 18.7 talte budsjetter det som kom inn, som regel mindre, så et budsjett fra før må kanskje være større.",
         "dailyEditButton": "Rediger daglige standardbudsjetter",
         "resetCardTitle": "Advarsel og tilbakestilling",
         "resetCardDescription": "Når prosjekter varsles om at et budsjett er i ferd med å gå tomt, og når hver budsjettdag begynner på nytt.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Tidssone for tilbakestilling",
   "The time zone of the reset time. Leave empty for UTC.": "Tidssonen for tilbakestillingstidspunktet. La feltet stå tomt for UTC.",
   "Ingestion Budgets": "Inntaksbudsjetter",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetri telles mot dagens budsjetter etter hvert som den kommer inn, dekomprimert. Når et daglig budsjett er brukt opp, avvises det signalet til budsjettet tilbakestilles {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetri telles mot dagens budsjetter med størrelsen den lagres i, slik som forbruket. Når et daglig budsjett er brukt opp, avvises det signalet til budsjettet tilbakestilles {{resetsAt}}.",
   "Ingestion Key Budgets": "Budsjetter for inntaksnøkler",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Inntaksnøkler med eget budsjett. En nøkkels budsjett er bare en underinndeling av prosjektets.",
   "No ingestion budgets": "Ingen inntaksbudsjetter",

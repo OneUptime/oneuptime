@@ -369,7 +369,7 @@
       "milestonesCardDescription": "Ce que ce projet a fait depuis sa création et où il est bloqué. Lu à partir des propres données de ce serveur ; rien n'est envoyé nulle part.",
       "ingestionBudgets": {
         "dailyCardTitle": "Budgets quotidiens de ce projet",
-        "dailyCardDescription": "Le budget quotidien propre à ce projet pour chaque signal, à la place de la valeur par défaut de l'instance. Laissez un signal vide pour la valeur par défaut de l'instance, ou saisissez 0 pour n'avoir aucune limite. Les administrateurs du projet les voient mais ne peuvent pas les modifier.",
+        "dailyCardDescription": "Le budget quotidien propre à ce projet pour chaque signal, à la place de la valeur par défaut de l'instance. Laissez un signal vide pour la valeur par défaut de l'instance, ou saisissez 0 pour n'avoir aucune limite. Les administrateurs du projet les voient mais ne peuvent pas les modifier. Chaque budget compte la télémétrie à la taille sous laquelle elle est stockée, comme Utilisation de la télémétrie. Jusqu'à la version 18.7, les budgets comptaient ce qui arrivait, en général moins : un budget fixé avant doit peut-être être augmenté.",
         "dailyEditButton": "Modifier les budgets quotidiens",
         "rateCardTitle": "Limites de débit de ce projet",
         "rateCardDescription": "Facultatif. La limite de débit propre à ce projet pour chaque signal, à la place de la valeur par défaut de l'instance. Laissez un signal vide pour la valeur par défaut de l'instance, ou saisissez 0 pour n'avoir aucune limite.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Budgets quotidiens par défaut",
-        "dailyCardDescription": "Le maximum de chaque signal de télémétrie que chaque projet peut envoyer sur une journée de budget. Dès qu'il est épuisé, ce signal est refusé jusqu'à la réinitialisation du budget. Le budget propre d'un projet l'emporte. Laissez un signal vide pour n'avoir aucune limite.",
+        "dailyCardDescription": "Le maximum de chaque signal de télémétrie que chaque projet peut envoyer sur une journée de budget. Dès qu'il est épuisé, ce signal est refusé jusqu'à la réinitialisation du budget. Le budget propre d'un projet l'emporte. Laissez un signal vide pour n'avoir aucune limite. Chaque budget compte la télémétrie à la taille sous laquelle elle est stockée, comme Utilisation de la télémétrie. Jusqu'à la version 18.7, les budgets comptaient ce qui arrivait, en général moins : un budget fixé avant doit peut-être être augmenté.",
         "dailyEditButton": "Modifier les budgets quotidiens par défaut",
         "resetCardTitle": "Avertissement et réinitialisation",
         "resetCardDescription": "Quand les projets sont avertis qu'un budget s'épuise, et quand chaque journée de budget recommence.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Fuseau horaire de réinitialisation",
   "The time zone of the reset time. Leave empty for UTC.": "Le fuseau horaire de l'heure de réinitialisation. Laissez vide pour UTC.",
   "Ingestion Budgets": "Budgets d'ingestion",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "La télémétrie imputée aux budgets du jour à son arrivée, une fois décompressée. Dès qu'un budget quotidien est épuisé, ce signal est refusé jusqu'à la réinitialisation du budget le {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "La télémétrie imputée aux budgets du jour à la taille sous laquelle elle est stockée, comme l'utilisation. Dès qu'un budget quotidien est épuisé, ce signal est refusé jusqu'à la réinitialisation du budget le {{resetsAt}}.",
   "Ingestion Key Budgets": "Budgets des clés d'ingestion",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Les clés d'ingestion qui ont leur propre budget. Le budget d'une clé ne fait que subdiviser celui du projet.",
   "No ingestion budgets": "Aucun budget d'ingestion",

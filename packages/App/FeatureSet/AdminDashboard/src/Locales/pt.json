@@ -369,7 +369,7 @@
       "milestonesCardDescription": "O que este projeto fez desde que foi criado e onde está parado. Lido a partir dos dados deste servidor; nada é enviado para lugar nenhum.",
       "ingestionBudgets": {
         "dailyCardTitle": "Orçamentos diários deste projeto",
-        "dailyCardDescription": "O orçamento diário próprio deste projeto para cada sinal, no lugar do padrão da instância. Deixe um sinal vazio para usar o padrão da instância, ou informe 0 para não ter limite. Os administradores do projeto veem estes valores, mas não podem alterá-los.",
+        "dailyCardDescription": "O orçamento diário próprio deste projeto para cada sinal, no lugar do padrão da instância. Deixe um sinal vazio para usar o padrão da instância, ou informe 0 para não ter limite. Os administradores do projeto veem estes valores, mas não podem alterá-los. Cada orçamento conta a telemetria pelo tamanho em que é armazenada, assim como Uso de telemetria. Até a 18.7, os orçamentos contavam o que chegava, que costuma ser menos, então um orçamento definido antes talvez precise ser maior.",
         "dailyEditButton": "Editar orçamentos diários",
         "rateCardTitle": "Limites de taxa deste projeto",
         "rateCardDescription": "Opcional. O limite de taxa próprio deste projeto para cada sinal, no lugar do padrão da instância. Deixe um sinal vazio para usar o padrão da instância, ou informe 0 para não ter limite.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Orçamentos diários padrão",
-        "dailyCardDescription": "O máximo de cada sinal de telemetria que cada projeto pode enviar em um dia de orçamento. Quando se esgota, esse sinal é recusado até o orçamento ser redefinido. O orçamento próprio de um projeto prevalece. Deixe um sinal vazio para não ter limite.",
+        "dailyCardDescription": "O máximo de cada sinal de telemetria que cada projeto pode enviar em um dia de orçamento. Quando se esgota, esse sinal é recusado até o orçamento ser redefinido. O orçamento próprio de um projeto prevalece. Deixe um sinal vazio para não ter limite. Cada orçamento conta a telemetria pelo tamanho em que é armazenada, assim como Uso de telemetria. Até a 18.7, os orçamentos contavam o que chegava, que costuma ser menos, então um orçamento definido antes talvez precise ser maior.",
         "dailyEditButton": "Editar orçamentos diários padrão",
         "resetCardTitle": "Aviso e redefinição",
         "resetCardDescription": "Quando os projetos são avisados de que um orçamento está acabando, e quando cada dia de orçamento recomeça.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Fuso horário de redefinição",
   "The time zone of the reset time. Leave empty for UTC.": "O fuso horário do horário de redefinição. Deixe vazio para UTC.",
   "Ingestion Budgets": "Orçamentos de ingestão",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "A telemetria é contada nos orçamentos de hoje à medida que chega, descomprimida. Quando um orçamento diário se esgota, esse sinal é recusado até o orçamento ser redefinido em {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "A telemetria é contada nos orçamentos de hoje pelo tamanho em que é armazenada, assim como o uso. Quando um orçamento diário se esgota, esse sinal é recusado até o orçamento ser redefinido em {{resetsAt}}.",
   "Ingestion Key Budgets": "Orçamentos das chaves de ingestão",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Chaves de ingestão com orçamento próprio. O orçamento de uma chave apenas subdivide o do projeto.",
   "No ingestion budgets": "Nenhum orçamento de ingestão",

@@ -369,7 +369,7 @@
       "milestonesCardDescription": "Ciò che questo progetto ha fatto da quando è stato creato e dove si è bloccato. Letto dai dati di questo server; non viene inviato nulla da nessuna parte.",
       "ingestionBudgets": {
         "dailyCardTitle": "Budget giornalieri di questo progetto",
-        "dailyCardDescription": "Il budget giornaliero proprio di questo progetto per ogni segnale, al posto del predefinito dell'istanza. Lascia vuoto un segnale per il predefinito dell'istanza, oppure inserisci 0 per nessun limite. Gli amministratori del progetto li vedono ma non possono modificarli.",
+        "dailyCardDescription": "Il budget giornaliero proprio di questo progetto per ogni segnale, al posto del predefinito dell'istanza. Lascia vuoto un segnale per il predefinito dell'istanza, oppure inserisci 0 per nessun limite. Gli amministratori del progetto li vedono ma non possono modificarli. Ogni budget conteggia la telemetria alla dimensione in cui viene salvata, come Utilizzo della telemetria. Fino alla 18.7 i budget conteggiavano ciò che arrivava, di solito meno: un budget impostato prima potrebbe dover essere più alto.",
         "dailyEditButton": "Modifica budget giornalieri",
         "rateCardTitle": "Limiti di frequenza di questo progetto",
         "rateCardDescription": "Facoltativo. Il limite di frequenza proprio di questo progetto per ogni segnale, al posto del predefinito dell'istanza. Lascia vuoto un segnale per il predefinito dell'istanza, oppure inserisci 0 per nessun limite.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Budget giornalieri predefiniti",
-        "dailyCardDescription": "Il massimo di ogni segnale di telemetria che ogni progetto può inviare in un giorno di budget. Quando è esaurito, quel segnale viene rifiutato finché il budget non si azzera. Il budget proprio di un progetto prevale. Lascia vuoto un segnale per nessun limite.",
+        "dailyCardDescription": "Il massimo di ogni segnale di telemetria che ogni progetto può inviare in un giorno di budget. Quando è esaurito, quel segnale viene rifiutato finché il budget non si azzera. Il budget proprio di un progetto prevale. Lascia vuoto un segnale per nessun limite. Ogni budget conteggia la telemetria alla dimensione in cui viene salvata, come Utilizzo della telemetria. Fino alla 18.7 i budget conteggiavano ciò che arrivava, di solito meno: un budget impostato prima potrebbe dover essere più alto.",
         "dailyEditButton": "Modifica budget giornalieri predefiniti",
         "resetCardTitle": "Avviso e azzeramento",
         "resetCardDescription": "Quando i progetti vengono avvisati che un budget sta per esaurirsi, e quando ogni giorno di budget ricomincia.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Fuso orario dell'azzeramento",
   "The time zone of the reset time. Leave empty for UTC.": "Il fuso orario dell'ora di azzeramento. Lascia vuoto per UTC.",
   "Ingestion Budgets": "Budget di acquisizione",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetria conteggiata sui budget di oggi man mano che arriva, decompressa. Quando un budget giornaliero è esaurito, quel segnale viene rifiutato finché il budget non si azzera il {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetria conteggiata sui budget di oggi alla dimensione in cui viene salvata, come l'utilizzo. Quando un budget giornaliero è esaurito, quel segnale viene rifiutato finché il budget non si azzera il {{resetsAt}}.",
   "Ingestion Key Budgets": "Budget delle chiavi di acquisizione",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Chiavi di acquisizione con un budget proprio. Il budget di una chiave suddivide soltanto quello del progetto.",
   "No ingestion budgets": "Nessun budget di acquisizione",

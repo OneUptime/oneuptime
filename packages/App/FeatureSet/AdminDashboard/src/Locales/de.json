@@ -369,7 +369,7 @@
       "milestonesCardDescription": "Was dieses Projekt seit seiner Erstellung erreicht hat und wo es feststeckt. Aus den eigenen Daten dieses Servers gelesen; nichts wird irgendwohin gesendet.",
       "ingestionBudgets": {
         "dailyCardTitle": "Tagesbudgets für dieses Projekt",
-        "dailyCardDescription": "Das eigene Tagesbudget dieses Projekts für jedes Signal, anstelle des Standards der Instanz. Lassen Sie ein Signal leer für den Standard der Instanz, oder geben Sie 0 für kein Limit ein. Die Administratoren des Projekts sehen diese Werte, können sie aber nicht ändern.",
+        "dailyCardDescription": "Das eigene Tagesbudget dieses Projekts für jedes Signal, anstelle des Standards der Instanz. Lassen Sie ein Signal leer für den Standard der Instanz, oder geben Sie 0 für kein Limit ein. Die Administratoren des Projekts sehen diese Werte, können sie aber nicht ändern. Jedes Budget zählt Telemetrie mit der Größe, in der sie gespeichert wird, wie die Telemetrie-Nutzung. Bis 18.7 zählten Budgets, was eintraf, und das ist meist weniger: Ein Budget von davor muss vielleicht größer sein.",
         "dailyEditButton": "Tagesbudgets bearbeiten",
         "rateCardTitle": "Ratenlimits für dieses Projekt",
         "rateCardDescription": "Optional. Das eigene Ratenlimit dieses Projekts für jedes Signal, anstelle des Standards der Instanz. Lassen Sie ein Signal leer für den Standard der Instanz, oder geben Sie 0 für kein Limit ein.",
@@ -762,7 +762,7 @@
       },
       "ingestionBudgets": {
         "dailyCardTitle": "Standard-Tagesbudgets",
-        "dailyCardDescription": "Wie viel jedes Projekt von jedem Telemetriesignal an einem Budgettag höchstens senden darf. Sobald das aufgebraucht ist, wird dieses Signal abgelehnt, bis das Budget zurückgesetzt wird. Das eigene Budget eines Projekts hat Vorrang. Lassen Sie ein Signal leer für kein Limit.",
+        "dailyCardDescription": "Wie viel jedes Projekt von jedem Telemetriesignal an einem Budgettag höchstens senden darf. Sobald das aufgebraucht ist, wird dieses Signal abgelehnt, bis das Budget zurückgesetzt wird. Das eigene Budget eines Projekts hat Vorrang. Lassen Sie ein Signal leer für kein Limit. Jedes Budget zählt Telemetrie mit der Größe, in der sie gespeichert wird, wie die Telemetrie-Nutzung. Bis 18.7 zählten Budgets, was eintraf, und das ist meist weniger: Ein Budget von davor muss vielleicht größer sein.",
         "dailyEditButton": "Standard-Tagesbudgets bearbeiten",
         "resetCardTitle": "Warnung und Zurücksetzen",
         "resetCardDescription": "Wann Projekte gewarnt werden, dass ein Budget zur Neige geht, und wann jeder Budgettag neu beginnt.",
@@ -2326,7 +2326,7 @@
   "Reset Time Zone": "Zeitzone der Rücksetzzeit",
   "The time zone of the reset time. Leave empty for UTC.": "Die Zeitzone der Rücksetzzeit. Leer lassen für UTC.",
   "Ingestion Budgets": "Ingestion-Budgets",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetrie, die beim Eintreffen dekomprimiert auf die heutigen Budgets angerechnet wird. Sobald ein Tagesbudget aufgebraucht ist, wird dieses Signal abgelehnt, bis das Budget am {{resetsAt}} zurückgesetzt wird.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetrie, die mit der Größe, in der sie gespeichert wird, auf die heutigen Budgets angerechnet wird, wie bei der Nutzung. Sobald ein Tagesbudget aufgebraucht ist, wird dieses Signal abgelehnt, bis das Budget am {{resetsAt}} zurückgesetzt wird.",
   "Ingestion Key Budgets": "Budgets der Ingestion-Schlüssel",
   "Ingestion keys with a budget of their own. A key's budget only subdivides the project's.": "Ingestion-Schlüssel mit eigenem Budget. Das Budget eines Schlüssels unterteilt nur das des Projekts.",
   "No ingestion budgets": "Keine Ingestion-Budgets",
