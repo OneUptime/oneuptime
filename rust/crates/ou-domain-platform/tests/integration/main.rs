@@ -18,6 +18,7 @@ mod data_security_telemetry_pg_ch;
 mod data_source_access;
 mod detection_rule_draft_retrohunt_pg_ch;
 mod detection_rule_exception_hooks;
+mod detection_rule_turns_pg;
 mod detection_rules_pg_ch;
 mod drop_filter_impact;
 mod external_calendar_read_now;
