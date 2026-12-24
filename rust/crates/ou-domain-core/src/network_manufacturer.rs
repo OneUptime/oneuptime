@@ -164,7 +164,7 @@ impl<'a> ManufacturerInputs<'a> {
 
     /// What the device says as `field`: its last poll's answer, or what discovery read since
     /// (`readPolledColumn`).
-    fn answered(&self, column: Option<&'a str>, field: &str) -> Option<&'a str> {
+    pub(crate) fn answered(&self, column: Option<&'a str>, field: &str) -> Option<&'a str> {
         let discovered = self.discovered(field);
         let Some(column) = given(column) else {
             return discovered.map(|(value, _)| value);

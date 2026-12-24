@@ -136,14 +136,49 @@ pub struct DeviceHealthGroup {
     pub fresh_until: Option<DateTime<Utc>>,
 }
 
-/// The stale window of a device, in minutes, as SQL (`STALE_WINDOW_IN_MINUTES_SQL`).
-fn stale_window_sql() -> String {
+/// The stale window of a device, in minutes, as SQL over the devices as `d`
+/// (`STALE_WINDOW_IN_MINUTES_SQL`).
+fn stale_window_sql(d: &str) -> String {
     format!(
-        r#"GREATEST((CASE WHEN d."pollingIntervalInMinutes" IS NULL OR d."pollingIntervalInMinutes" <= 0
+        r#"GREATEST((CASE WHEN {d}."pollingIntervalInMinutes" IS NULL OR {d}."pollingIntervalInMinutes" <= 0
              THEN {DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES}
-             ELSE GREATEST(d."pollingIntervalInMinutes", 1) END)::numeric * {DEVICE_MISSED_POLL_ALLOWANCE},
+             ELSE GREATEST({d}."pollingIntervalInMinutes", 1) END)::numeric * {DEVICE_MISSED_POLL_ALLOWANCE},
            {DEVICE_MIN_STALE_WINDOW_IN_MINUTES})"#
     )
+}
+
+/// What judges a device's health, as SQL over the devices as `d` at the moment `now`, each with
+/// its name in a [`DeviceHealthGroup`] (`DEVICE_HEALTH_DISCRIMINATOR_COLUMNS`): devices alike in
+/// all of it are one bucket.
+pub(crate) fn health_columns(d: &str, now: &str) -> [(String, &'static str); 7] {
+    let window = stale_window_sql(d);
+    let contact = format!(r#"GREATEST({d}."lastPolledAt", {d}."lastSeenAt")"#);
+    [
+        (
+            format!(r#"{d}."currentMonitorStatusId""#),
+            "monitorStatusId",
+        ),
+        (format!(r#"{d}."monitoringMethod""#), "monitoringMethod"),
+        (format!(r#"{d}."isReachable""#), "isReachable"),
+        (
+            format!(r#"({d}."lastPolledAt" IS NOT NULL)"#),
+            "hasBeenPolled",
+        ),
+        (format!(r#"({d}."lastSeenAt" IS NOT NULL)"#), "hasBeenSeen"),
+        (
+            format!(
+                r#"(CASE WHEN {d}."isReachable" IS NULL AND {d}."lastSeenAt" IS NOT NULL
+                     THEN ({contact} IS NOT NULL
+                       AND EXTRACT(EPOCH FROM ({now} - {contact})) / 60 > {window})
+                     ELSE false END)"#
+            ),
+            "isStale",
+        ),
+        (
+            format!(r#"(COALESCE({d}."interfacesDown", 0) > 0)"#),
+            "hasDownInterfaces",
+        ),
+    ]
 }
 
 /// The devices of `site_ids` (unarchived, of `project_id`) as health buckets, as of `now`
@@ -157,19 +192,13 @@ pub async fn health_groups_for_sites(
     if site_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let window = stale_window_sql();
+    let window = stale_window_sql("d");
     let contact = r#"GREATEST(d."lastPolledAt", d."lastSeenAt")"#;
+    let columns = health_columns("d", "$3::timestamptz")
+        .map(|(sql, name)| format!(r#"{sql} AS "{name}""#))
+        .join(", ");
     let sql = format!(
-        r#"SELECT d."currentMonitorStatusId" AS "monitorStatusId",
-                  d."monitoringMethod" AS "monitoringMethod",
-                  d."isReachable" AS "isReachable",
-                  (d."lastPolledAt" IS NOT NULL) AS "hasBeenPolled",
-                  (d."lastSeenAt" IS NOT NULL) AS "hasBeenSeen",
-                  (CASE WHEN d."isReachable" IS NULL AND d."lastSeenAt" IS NOT NULL
-                     THEN ({contact} IS NOT NULL
-                       AND EXTRACT(EPOCH FROM ($3::timestamptz - {contact})) / 60 > {window})
-                     ELSE false END) AS "isStale",
-                  (COALESCE(d."interfacesDown", 0) > 0) AS "hasDownInterfaces",
+        r#"SELECT {columns},
                   COUNT(*)::bigint AS "deviceCount",
                   MIN(CASE WHEN d."isReachable" IS NULL AND d."lastSeenAt" IS NOT NULL
                         AND {contact} IS NOT NULL
@@ -277,32 +306,66 @@ pub fn rollup_state_for_group(
     }
 }
 
+/// What a device's own polls say of it: the last verdict, and when it was last asked and last
+/// answered.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LastPolls {
+    /// The last verdict, if a probe gave one.
+    pub is_reachable: Option<bool>,
+    /// When it was last polled, whatever came of it.
+    pub polled_at: Option<DateTime<Utc>>,
+    /// When it last answered.
+    pub seen_at: Option<DateTime<Utc>>,
+    /// How often it is polled; every five minutes when nothing says.
+    pub interval_in_minutes: Option<f64>,
+}
+
+/// Whether a device its probe polls answers (`DeviceReachabilityUtil.getReachability`): as the
+/// last verdict says; without one, as long as its last contact is no older than three polls, or
+/// ten minutes.
+pub(crate) fn reachability_by_polls(polls: LastPolls, now: DateTime<Utc>) -> Reachability {
+    match polls.is_reachable {
+        Some(false) => return Reachability::Down,
+        Some(true) => return Reachability::Up,
+        None => {}
+    }
+    let Some(seen) = polls.seen_at else {
+        return if polls.polled_at.is_some() {
+            Reachability::Down
+        } else {
+            Reachability::Pending
+        };
+    };
+    let contact = polls.polled_at.map_or(seen, |polled| polled.max(seen));
+    let interval = polls
+        .interval_in_minutes
+        .filter(|minutes| minutes.is_finite() && *minutes > 0.0)
+        .map_or(
+            DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES as f64,
+            |minutes| minutes.max(1.0),
+        );
+    let window = (interval * DEVICE_MISSED_POLL_ALLOWANCE as f64)
+        .max(DEVICE_MIN_STALE_WINDOW_IN_MINUTES as f64);
+    if (now - contact).num_milliseconds() as f64 > window * 60_000.0 {
+        Reachability::Down
+    } else {
+        Reachability::Up
+    }
+}
+
 /// `DeviceReachabilityUtil.getStatus` of a vote (its polling interval unknown: the default).
 pub fn reachability_of(state: &DeviceHealthState, now: DateTime<Utc>) -> Reachability {
     if is_monitor_backed(state.monitoring_method.as_deref()) {
         // A vote's monitor-backed stamp is read before reachability; none here is Pending.
         return Reachability::Pending;
     }
-    match state.is_reachable {
-        Some(false) => return Reachability::Down,
-        Some(true) => return Reachability::Up,
-        None => {}
-    }
-    let Some(seen) = state.last_seen_at else {
-        return if state.last_polled_at.is_some() {
-            Reachability::Down
-        } else {
-            Reachability::Pending
-        };
+    let polls = LastPolls {
+        is_reachable: state.is_reachable,
+        polled_at: state.last_polled_at,
+        seen_at: state.last_seen_at,
+        interval_in_minutes: None,
     };
-    let contact = state.last_polled_at.map_or(seen, |polled| polled.max(seen));
-    let window = (DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES * DEVICE_MISSED_POLL_ALLOWANCE)
-        .max(DEVICE_MIN_STALE_WINDOW_IN_MINUTES);
-    if now - contact > Duration::minutes(window) {
-        Reachability::Down
-    } else {
-        Reachability::Up
-    }
+    reachability_by_polls(polls, now)
 }
 
 /// One rung of the project's status ladder (`RollupStatusOption`).

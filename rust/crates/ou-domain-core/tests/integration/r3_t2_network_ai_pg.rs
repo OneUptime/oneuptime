@@ -994,6 +994,17 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
         owner_id,
         vec![UserPermission::allow("ProjectOwner")],
     )?;
+    // What the pages about the network show besides the devices.
+    let around_the_devices = || {
+        [
+            "ReadNetworkSite",
+            "ReadNetworkEndpoint",
+            "ReadNetworkDeviceLink",
+            "ReadNetworkDeviceLinkRule",
+            "ReadProjectMonitorStatus",
+        ]
+        .map(UserPermission::allow)
+    };
     let label_a_jwt = register_user(
         &h.resolver,
         project_id,
@@ -1004,8 +1015,13 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
             UserPermission::allow("ReadNetworkDevice").with_labels([label_a.to_string()]),
             UserPermission::allow("EditNetworkDevice").with_labels([label_a.to_string()]),
             UserPermission::allow("ReadProjectMonitor").with_labels([label_a.to_string()]),
+            UserPermission::allow("ReadMonitorProbe").with_labels([label_a.to_string()]),
+            UserPermission::allow("ReadProjectProbe"),
             UserPermission::allow("ReadHost").with_labels([label_a.to_string()]),
-        ],
+        ]
+        .into_iter()
+        .chain(around_the_devices())
+        .collect(),
     )?;
     let owned_jwt = register_user(
         &h.resolver,
@@ -1017,7 +1033,10 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
             UserPermission::allow("ReadNetworkDevice").with_scope(PermissionScope::Owned),
             UserPermission::allow("EditNetworkDevice").with_scope(PermissionScope::Owned),
             UserPermission::allow("ReadHost").with_scope(PermissionScope::Owned),
-        ],
+        ]
+        .into_iter()
+        .chain(around_the_devices())
+        .collect(),
     )?;
     let read_b_edit_a_dev_jwt = register_user(
         &h.resolver,

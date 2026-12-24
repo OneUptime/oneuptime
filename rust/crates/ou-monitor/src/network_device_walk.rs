@@ -29,6 +29,7 @@ use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_domain_core::network_endpoints::{read_walk, write_walk, Walk};
 use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
+use ou_network_events::device_vendor::snmp_vendor_name;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -510,7 +511,11 @@ async fn sync_network_device_inventory(
             .and_then(|e| e.get("manufacturer").or_else(|| e.get("vendor")))
             .and_then(Value::as_str),
         100,
-    );
+    )
+    .or_else(|| {
+        // Many a device keeps no hardware table: what it answers it is names its maker too.
+        snmp_vendor_name(sys_object_id.as_deref(), sys_descr.as_deref()).map(str::to_string)
+    });
     let device_model = truncate_str(
         ent_info
             .and_then(|e| e.get("modelName").or_else(|| e.get("deviceModel")))
