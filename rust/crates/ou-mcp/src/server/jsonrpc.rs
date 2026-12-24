@@ -6,6 +6,7 @@ use crate::catalog::{
     McpToolAccess, McpToolDescriptor, McpToolFailure, ToolCallRefusal, CALL_READ_TOOL_NAME,
     NOT_OFFERED_YET_SUGGESTION,
 };
+use crate::helper_tools::{is_helper_tool, run_helper_tool};
 use crate::sdk_schema;
 use crate::toolsets::{parse_toolsets_param, unknown_toolsets_message, AVAILABLE_TOOLSETS};
 use axum::body::Body;
@@ -548,10 +549,17 @@ async fn call_tool_uncounted(
     {
         return Ok(tool_error_result(name, state.write_policy.refusal(), None));
     }
-    let result = state
-        .backend
-        .execute_tool_reporting_status(&state.catalog, tool, arguments, &ctx)
-        .await;
+    let result = if is_helper_tool(&tool.name) {
+        let callable = state
+            .catalog
+            .callable_tools(explicit_toolsets, state.write_policy);
+        run_helper_tool(&callable, &tool.name, arguments)
+    } else {
+        state
+            .backend
+            .execute_tool_reporting_status(tool, arguments, &ctx)
+            .await
+    };
     state
         .record_audit_async(McpAuditEntry {
             timestamp: Utc::now(),

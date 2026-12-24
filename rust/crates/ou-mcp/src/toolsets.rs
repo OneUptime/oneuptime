@@ -474,6 +474,14 @@ pub(crate) fn subjects_of(tool: &McpToolDescriptor) -> Vec<&'static str> {
     naming
 }
 
+/// The toolsets of a subject that hold the records of `table` (`getDomainToolsetsForTable`).
+pub(crate) fn toolsets_of_table(table: &str) -> impl Iterator<Item = &'static str> + '_ {
+    SUBJECTS
+        .iter()
+        .filter(move |subject| subject.tables.contains(&table))
+        .map(|subject| subject.toolset)
+}
+
 /// The toolsets that hold `tool`, as a caller is told that asked for others
 /// (`getToolsetsForTool`): those of a subject, then `core`.
 pub(crate) fn toolsets_of(tool: &McpToolDescriptor) -> Vec<&'static str> {
