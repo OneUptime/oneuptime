@@ -535,6 +535,18 @@ async fn mark_delivery_feed_status(
     }
 }
 
+/// Whether an owner was told already could not be read, or that they are told now not written.
+fn told_later(params: &DeliveryRowParams<'_>, error: &sqlx::Error) -> OwnerDeliveryOutcome {
+    tracing::error!(
+        kind = params.kind,
+        resource_id = %params.resource_id,
+        user_id = %params.user_id,
+        error = %error,
+        "an owner is not told now, as the database cannot keep that they were; a later run tells them"
+    );
+    OwnerDeliveryOutcome::TransportFailed(None)
+}
+
 /// Inserts or claims an `OwnerNotificationDelivery` row, dispatches `req` via
 /// [`UserNotificationService::send_user_notification`], and updates the row's
 /// status honestly:
@@ -543,6 +555,7 @@ async fn mark_delivery_feed_status(
 /// - Skips users whose delivery for `(projectId, kind, resourceId, eventId, occurrence, userId)`
 ///   is already `'Sent'`, or was left `'Sending'` by a run that stopped
 ///   ([`OwnerDeliveryOutcome::LeftByAStoppedRun`]).
+/// - Sends nothing while the row can be neither read nor written: a later run does.
 pub async fn deliver_to_owner(
     pool: &PgPool,
     notif_service: &UserNotificationService,
@@ -569,9 +582,11 @@ pub async fn deliver_to_owner(
     .bind(params.occurrence)
     .bind(params.user_id)
     .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    .await;
+    let existing = match existing {
+        Ok(row) => row,
+        Err(error) => return told_later(params, &error),
+    };
 
     let (delivery_id, attempts) = if let Some(row) = existing {
         let id: Uuid = match row.try_get("_id") {
@@ -610,7 +625,7 @@ pub async fn deliver_to_owner(
         .execute(pool)
         .await;
         match claimed {
-            Ok(res) if res.rows_affected() > 0 => (Some(id), next_attempts),
+            Ok(res) if res.rows_affected() > 0 => (id, next_attempts),
             _ => return OwnerDeliveryOutcome::TransportFailed(Some(id)),
         }
     } else {
@@ -639,37 +654,24 @@ pub async fn deliver_to_owner(
         .bind(initial_feed_status)
         .execute(pool)
         .await;
-        match inserted {
-            Ok(_) => (Some(id), 1),
-            Err(err) => {
-                tracing::warn!(
-                    kind = params.kind,
-                    resource_id = %params.resource_id,
-                    user_id = %params.user_id,
-                    error = %err,
-                    "Failed to insert OwnerNotificationDelivery row; proceeding with direct send"
-                );
-                (None, 1)
-            }
+        if let Err(error) = inserted {
+            return told_later(params, &error);
         }
+        (id, 1)
     };
 
     match notif_service.send_user_notification(req).await {
         Ok(summary) => {
             if summary.succeeded > 0 {
-                if let Some(did) = delivery_id {
-                    mark_delivery_status(pool, did, "Sent", params.now).await;
-                }
-                OwnerDeliveryOutcome::Delivered(delivery_id)
+                mark_delivery_status(pool, delivery_id, "Sent", params.now).await;
+                OwnerDeliveryOutcome::Delivered(Some(delivery_id))
             } else if summary.attempted == 0 {
                 // User has no setting or all channels disabled / unverified — not a transport error.
-                if let Some(did) = delivery_id {
-                    mark_delivery_status(pool, did, "Sent", params.now).await;
-                    if params.writes_feed {
-                        mark_delivery_feed_status(pool, did, "NotWritten", params.now).await;
-                    }
+                mark_delivery_status(pool, delivery_id, "Sent", params.now).await;
+                if params.writes_feed {
+                    mark_delivery_feed_status(pool, delivery_id, "NotWritten", params.now).await;
                 }
-                OwnerDeliveryOutcome::NoEnabledChannels(delivery_id)
+                OwnerDeliveryOutcome::NoEnabledChannels(Some(delivery_id))
             } else {
                 tracing::warn!(
                     kind = params.kind,
@@ -680,20 +682,7 @@ pub async fn deliver_to_owner(
                     attempts,
                     "Owner notification delivery failed on all attempted channels"
                 );
-                if attempts >= MAX_DELIVERY_ATTEMPTS {
-                    if let Some(did) = delivery_id {
-                        mark_delivery_status(pool, did, "Failed", params.now).await;
-                        if params.writes_feed {
-                            mark_delivery_feed_status(pool, did, "NotWritten", params.now).await;
-                        }
-                    }
-                    OwnerDeliveryOutcome::Exhausted(delivery_id)
-                } else {
-                    if let Some(did) = delivery_id {
-                        mark_delivery_status(pool, did, "Pending", params.now).await;
-                    }
-                    OwnerDeliveryOutcome::TransportFailed(delivery_id)
-                }
+                not_sent(pool, params, delivery_id, attempts).await
             }
         }
         Err(err) => {
@@ -705,22 +694,27 @@ pub async fn deliver_to_owner(
                 error = %err,
                 "Failed to send owner notification"
             );
-            if attempts >= MAX_DELIVERY_ATTEMPTS {
-                if let Some(did) = delivery_id {
-                    mark_delivery_status(pool, did, "Failed", params.now).await;
-                    if params.writes_feed {
-                        mark_delivery_feed_status(pool, did, "NotWritten", params.now).await;
-                    }
-                }
-                OwnerDeliveryOutcome::Exhausted(delivery_id)
-            } else {
-                if let Some(did) = delivery_id {
-                    mark_delivery_status(pool, did, "Pending", params.now).await;
-                }
-                OwnerDeliveryOutcome::TransportFailed(delivery_id)
-            }
+            not_sent(pool, params, delivery_id, attempts).await
         }
     }
+}
+
+/// Nothing reached the owner: a later run tries again, `MAX_DELIVERY_ATTEMPTS` times in all.
+async fn not_sent(
+    pool: &PgPool,
+    params: &DeliveryRowParams<'_>,
+    delivery_id: Uuid,
+    attempts: i32,
+) -> OwnerDeliveryOutcome {
+    if attempts < MAX_DELIVERY_ATTEMPTS {
+        mark_delivery_status(pool, delivery_id, "Pending", params.now).await;
+        return OwnerDeliveryOutcome::TransportFailed(Some(delivery_id));
+    }
+    mark_delivery_status(pool, delivery_id, "Failed", params.now).await;
+    if params.writes_feed {
+        mark_delivery_feed_status(pool, delivery_id, "NotWritten", params.now).await;
+    }
+    OwnerDeliveryOutcome::Exhausted(Some(delivery_id))
 }
 
 pub(crate) async fn mark_bool_column_true(
@@ -800,7 +794,7 @@ enum ResumeSendResult {
     Delivered,
     /// User has no notification setting / disabled channels, or resource was deleted.
     NoLongerDeliverable,
-    /// Transient transport failure — keep Pending until MAX_DELIVERY_ATTEMPTS.
+    /// Nothing could be sent, or the record not be read: Pending until MAX_DELIVERY_ATTEMPTS.
     TransportFailed,
 }
 
@@ -808,7 +802,8 @@ enum ResumeSendResult {
 /// (`OwnerNotificationDeliveries.resume`, `#14407`, `#14422`): claims each (`Pending` ->
 /// `Sending`, incrementing `attempts`), reads the record again and tells its new owner:
 /// - Marks `'Sent'` ONLY when delivery succeeds.
-/// - Reverts to `'Pending'` on transient transport failures below `MAX_DELIVERY_ATTEMPTS`.
+/// - Reverts to `'Pending'` when the record cannot be read or nothing could be sent, below
+///   `MAX_DELIVERY_ATTEMPTS`.
 /// - Marks `'Failed'` when the resource is gone, the user has no notification setting / enabled
 ///   channels, or `MAX_DELIVERY_ATTEMPTS` is reached.
 ///
@@ -886,7 +881,7 @@ async fn resume_owner_added(
             owner_added::owner_added_request(deps, spec, project_id, resource_id, user_id, None)
                 .await;
         let outcome = match request {
-            Some(request) => match notif_service.send_user_notification(&request).await {
+            Ok(request) => match notif_service.send_user_notification(&request).await {
                 Ok(summary) if summary.succeeded > 0 => ResumeSendResult::Delivered,
                 Ok(summary) if !summary.setting_found || summary.attempted == 0 => {
                     ResumeSendResult::NoLongerDeliverable
@@ -904,7 +899,18 @@ async fn resume_owner_added(
                     ResumeSendResult::TransportFailed
                 }
             },
-            None => ResumeSendResult::NoLongerDeliverable,
+            Err(sqlx::Error::RowNotFound) => ResumeSendResult::NoLongerDeliverable,
+            Err(error) => {
+                tracing::error!(
+                    delivery_id = %delivery_id,
+                    kind,
+                    resource_id = %resource_id,
+                    user_id = %user_id,
+                    error = %error,
+                    "the record an owner was added to could not be read; a later run tells them"
+                );
+                ResumeSendResult::TransportFailed
+            }
         };
         let status = match outcome {
             ResumeSendResult::Delivered => "Sent",
@@ -1896,7 +1902,7 @@ mod tests {
         assert!(sm_rem.email_envelope.subject.contains("SM-3"));
 
         // 4. deliver_to_owner state machine: NoEnabledChannels, Delivered, AlreadySent, AlreadyFailed, LeftByAStoppedRun, concurrent Sending, Pending->TransportFailed->Exhausted, Err->Exhausted
-        let (ok_mail, _) = capture_mail_service(&pool, false);
+        let (ok_mail, ok_sent) = capture_mail_service(&pool, false);
         let (fail_mail, _) = capture_mail_service(&pool, true);
         let ok_svc = UserNotificationService::new(ChannelDispatcher::new(
             pool.clone(),
@@ -2088,6 +2094,33 @@ mod tests {
             OwnerDeliveryOutcome::TransportFailed(Some(_))
         ));
 
+        // One who was told already is not told again when that cannot be read, nor anybody else.
+        sqlx::query(
+            r#"ALTER TABLE "OwnerNotificationDelivery" RENAME COLUMN "attempts" TO "notReadable""#,
+        )
+        .execute(&pool)
+        .await?;
+        for event_id in [ev_no_chan, Uuid::new_v4()] {
+            let of_owner_added = SendUserNotificationRequest {
+                event_type: EVENT_INCIDENT_OWNER_ADDED.to_string(),
+                ..inc_rem.clone()
+            };
+            let params = DeliveryRowParams {
+                event_id,
+                ..params_no_chan
+            };
+            assert_eq!(
+                deliver_to_owner(&pool, &ok_svc, &params, &of_owner_added).await,
+                OwnerDeliveryOutcome::TransportFailed(None)
+            );
+        }
+        sqlx::query(
+            r#"ALTER TABLE "OwnerNotificationDelivery" RENAME COLUMN "notReadable" TO "attempts""#,
+        )
+        .execute(&pool)
+        .await?;
+        assert!(ok_sent.lock().await.is_empty());
+
         // 5. resume_owner_added: Delivered, NoLongerDeliverable (missing record & user without setting), TransportFailed -> Pending & Failed
         let Some(owner_added_spec) =
             owner_added::find_owner_added_spec_by_job("IncidentOwner:SendOwnerAddedEmail")
@@ -2153,7 +2186,7 @@ mod tests {
         )
         .await?;
 
-        let (mail_for_deps, _) = capture_mail_service(&pool, false);
+        let (mail_for_deps, resumed_emails) = capture_mail_service(&pool, false);
         let deps_ok = deps.clone().with_mail_service(mail_for_deps);
         let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
         let resumed = resume_owner_added(&deps_ok, owner_added_spec, now, &deadline).await?;
@@ -2179,6 +2212,53 @@ mod tests {
         assert_eq!(st_ok, "Sent");
         assert_eq!(st_missing, "Failed");
         assert_eq!(st_no_set, "Failed");
+
+        // A row whose record cannot be read waits, and is told when it can (#17598).
+        resumed_emails.lock().await.clear();
+        let unread = seed_row(
+            &pool,
+            &pid_str,
+            "OwnerNotificationDelivery",
+            json!({
+                "kind": owner_added_spec.kind.as_str(),
+                "resourceId": inc_id,
+                "eventId": Uuid::new_v4(),
+                "occurrence": 1,
+                "userId": alice,
+                "isProjectOwner": false,
+                "status": "Pending",
+                "attempts": 1,
+                "attemptedAt": old_at,
+                "feedStatus": "NotWritten"
+            }),
+        )
+        .await?;
+        let state_of_unread = || {
+            sqlx::query_as::<_, (String, i32)>(
+                r#"SELECT "status", "attempts" FROM "OwnerNotificationDelivery" WHERE "_id"::text = $1"#,
+            )
+            .bind(&unread)
+            .fetch_one(&pool)
+        };
+        sqlx::query(r#"ALTER TABLE "Incident" RENAME COLUMN "title" TO "notReadable""#)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            resume_owner_added(&deps_ok, owner_added_spec, now, &deadline).await?,
+            1
+        );
+        sqlx::query(r#"ALTER TABLE "Incident" RENAME COLUMN "notReadable" TO "title""#)
+            .execute(&pool)
+            .await?;
+        assert_eq!(state_of_unread().await?, ("Pending".to_string(), 2));
+        assert!(resumed_emails.lock().await.is_empty());
+        let in_an_hour = now + ChronoDuration::hours(1);
+        assert_eq!(
+            resume_owner_added(&deps_ok, owner_added_spec, in_an_hour, &deadline).await?,
+            1
+        );
+        assert_eq!(state_of_unread().await?, ("Sent".to_string(), 3));
+        assert_eq!(resumed_emails.lock().await.len(), 1);
 
         // Row D: failing mail -> Pending (under cap), then Failed (at cap)
         let d_retry = seed_row(

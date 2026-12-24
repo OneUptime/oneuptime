@@ -328,34 +328,27 @@ pub(crate) fn number(row: &sqlx::postgres::PgRow, column: &str) -> Option<i32> {
     row.try_get::<Option<i32>, _>(column).ok().flatten()
 }
 
-/// Reads one row of `sql` (bound to the record and its project); none when the record is
-/// gone.
+/// Reads one row of `sql` (bound to the record and its project);
+/// [`sqlx::Error::RowNotFound`] when the record is gone.
 async fn record_row(
     pool: &PgPool,
     sql: &str,
     record_id: Uuid,
     project_id: Uuid,
-) -> Option<sqlx::postgres::PgRow> {
-    match sqlx::query(sqlx::AssertSqlSafe(sql))
+) -> Result<sqlx::postgres::PgRow, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(record_id)
         .bind(project_id)
-        .fetch_optional(pool)
+        .fetch_one(pool)
         .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            tracing::error!(
-                record_id = %record_id,
-                error = %error,
-                "the record an owner was added to could not be read; its owner is not told"
-            );
-            None
-        }
-    }
 }
 
 /// What `user_id` is told on being added as an owner of `record_id` (with `team_id` when by a
-/// team): none when the record is gone.
+/// team).
+///
+/// # Errors
+///
+/// [`sqlx::Error::RowNotFound`] when the record is gone; any other when it cannot be read.
 pub(crate) async fn owner_added_request(
     deps: &ExecutorDeps,
     spec: &OwnerAddedSpec,
@@ -363,7 +356,7 @@ pub(crate) async fn owner_added_request(
     record_id: Uuid,
     user_id: Uuid,
     team_id: Option<Uuid>,
-) -> Option<SendUserNotificationRequest> {
+) -> Result<SendUserNotificationRequest, sqlx::Error> {
     let pool = &deps.pool;
     let base_url = deps.public_base_url();
     let dashboard = format!("{base_url}/dashboard/{project_id}");
@@ -412,7 +405,7 @@ pub(crate) async fn owner_added_request(
         whatsapp,
     } = told;
     push.carry_data_in(&mut vars);
-    Some(SendUserNotificationRequest {
+    Ok(SendUserNotificationRequest {
         project_id,
         user_id,
         event_type: spec.event_type.to_string(),
@@ -443,7 +436,7 @@ async fn told_for_resource_or_data(
     project_id: Uuid,
     record_id: Uuid,
     dashboard: &str,
-) -> Option<Told> {
+) -> Result<Told, sqlx::Error> {
     let pool = &deps.pool;
     let told = match spec.words {
         OwnerAddedWords::Resource {
@@ -616,9 +609,9 @@ async fn told_for_resource_or_data(
                 "data-store-owner-added".to_string(),
             )
         }
-        _ => return None,
+        _ => return Err(sqlx::Error::RowNotFound),
     };
-    Some(told)
+    Ok(told)
 }
 
 async fn told_for_agent_probe_page_slo(
@@ -628,7 +621,7 @@ async fn told_for_agent_probe_page_slo(
     record_id: Uuid,
     dashboard: &str,
     about: &mut NotificationAbout,
-) -> Option<Told> {
+) -> Result<Told, sqlx::Error> {
     let told = match spec.words {
         OwnerAddedWords::AiAgent => {
             let row = record_row(
@@ -846,9 +839,9 @@ async fn told_for_agent_probe_page_slo(
                 whatsapp: None,
             }
         }
-        _ => return None,
+        _ => return Err(sqlx::Error::RowNotFound),
     };
-    Some(told)
+    Ok(told)
 }
 
 async fn told_for_incident_or_alert(
@@ -858,7 +851,7 @@ async fn told_for_incident_or_alert(
     record_id: Uuid,
     dashboard: &str,
     about: &mut NotificationAbout,
-) -> Option<Told> {
+) -> Result<Told, sqlx::Error> {
     let told = match spec.words {
         OwnerAddedWords::Incident => {
             let row = record_row(
@@ -1045,9 +1038,9 @@ async fn told_for_incident_or_alert(
                 )),
             }
         }
-        _ => return None,
+        _ => return Err(sqlx::Error::RowNotFound),
     };
-    Some(told)
+    Ok(told)
 }
 
 async fn told_for_episode_maintenance_monitor(
@@ -1057,7 +1050,7 @@ async fn told_for_episode_maintenance_monitor(
     record_id: Uuid,
     dashboard: &str,
     about: &mut NotificationAbout,
-) -> Option<Told> {
+) -> Result<Told, sqlx::Error> {
     let told = match spec.words {
         OwnerAddedWords::IncidentEpisode | OwnerAddedWords::AlertEpisode => {
             let is_incident = spec.words == OwnerAddedWords::IncidentEpisode;
@@ -1340,9 +1333,9 @@ async fn told_for_episode_maintenance_monitor(
                 )),
             }
         }
-        _ => return None,
+        _ => return Err(sqlx::Error::RowNotFound),
     };
-    Some(told)
+    Ok(told)
 }
 
 /// `runResourceOwnerAddedJob`'s message of `row` (its name, description and project).
@@ -1456,7 +1449,7 @@ async fn new_owner_rows(
 }
 
 /// `TeamMemberService.getUsersInTeams([team])`: the team's members, each once.
-async fn team_members(pool: &PgPool, team_id: Uuid) -> Vec<Uuid> {
+async fn team_members(pool: &PgPool, team_id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
     let members: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "userId" FROM "TeamMember"
            WHERE "teamId" = $1 AND "userId" IS NOT NULL AND "deletedAt" IS NULL
@@ -1464,10 +1457,9 @@ async fn team_members(pool: &PgPool, team_id: Uuid) -> Vec<Uuid> {
     )
     .bind(team_id)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
     let mut seen = HashSet::new();
-    members.into_iter().filter(|id| seen.insert(*id)).collect()
+    Ok(members.into_iter().filter(|id| seen.insert(*id)).collect())
 }
 
 /// `TeamMemberService.filterUsersToProjectMembers`: who of `users` has joined the project.
@@ -1488,6 +1480,30 @@ async fn project_members(
     Ok(members.into_iter().collect())
 }
 
+/// Whom each of a record's new owner rows is to tell (`planOwnersAdded`): its person, or the
+/// members of its team, who have joined the project; each once, though named on several rows.
+async fn people_to_tell(
+    pool: &PgPool,
+    project_id: Uuid,
+    rows: &[NewOwnerRow],
+) -> Result<Vec<Vec<Uuid>>, sqlx::Error> {
+    let mut people_of_rows: Vec<Vec<Uuid>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        people_of_rows.push(match (row.team_id, row.user_id) {
+            (Some(team_id), _) => team_members(pool, team_id).await?,
+            (None, Some(user_id)) => vec![user_id],
+            (None, None) => Vec::new(),
+        });
+    }
+    let everyone: Vec<Uuid> = people_of_rows.iter().flatten().copied().collect();
+    let members = project_members(pool, project_id, &everyone).await?;
+    let mut planned: HashSet<Uuid> = HashSet::new();
+    for people in &mut people_of_rows {
+        people.retain(|user_id| members.contains(user_id) && planned.insert(*user_id));
+    }
+    Ok(people_of_rows)
+}
+
 /// Tells `user_id` that they are an owner now, as `row` says; none when the record is gone.
 async fn tell_owner_added(
     deps: &ExecutorDeps,
@@ -1496,24 +1512,16 @@ async fn tell_owner_added(
     row: &NewOwnerRow,
     user_id: Uuid,
     now: DateTime<Utc>,
-) -> Option<OwnerDeliveryOutcome> {
+) -> Result<Option<OwnerDeliveryOutcome>, sqlx::Error> {
     let pool = &deps.pool;
     if spec.ensures_setting {
-        if let Err(error) = UserNotificationService::ensure_default_email_notification_setting(
+        UserNotificationService::ensure_default_email_notification_setting(
             pool,
             row.project_id,
             user_id,
             spec.event_type,
         )
-        .await
-        {
-            tracing::warn!(
-                job = spec.job_name,
-                user_id = %user_id,
-                error = %error,
-                "the owner's notification setting could not be made"
-            );
-        }
+        .await?;
     }
     let request = owner_added_request(
         deps,
@@ -1523,7 +1531,11 @@ async fn tell_owner_added(
         user_id,
         row.team_id,
     )
-    .await?;
+    .await;
+    let request = match request {
+        Err(sqlx::Error::RowNotFound) => return Ok(None),
+        request => request?,
+    };
     let outcome = deliver_to_owner(
         pool,
         notifications,
@@ -1541,7 +1553,7 @@ async fn tell_owner_added(
         &request,
     )
     .await;
-    Some(outcome)
+    Ok(Some(outcome))
 }
 
 /// Runs `spec`'s job: tells the people of the owner rows not yet told of, record by record.
@@ -1570,45 +1582,41 @@ pub(crate) async fn send_owner_added(
         if deadline.has_passed() {
             break;
         }
-        let mut people_of_rows: Vec<Vec<Uuid>> = Vec::with_capacity(rows.len());
-        for row in &rows {
-            people_of_rows.push(match (row.team_id, row.user_id) {
-                (Some(team_id), _) => team_members(pool, team_id).await,
-                (None, Some(user_id)) => vec![user_id],
-                (None, None) => Vec::new(),
-            });
-        }
-        let everyone: Vec<Uuid> = people_of_rows.iter().flatten().copied().collect();
         let project_id = rows.first().map(|row| row.project_id).unwrap_or_default();
-        let members = match project_members(pool, project_id, &everyone).await {
-            Ok(members) => members,
+        let people_of_rows = match people_to_tell(pool, project_id, &rows).await {
+            Ok(people_of_rows) => people_of_rows,
             Err(error) => {
                 tracing::error!(
                     job = spec.job_name,
                     record_id = %record_id,
                     error = %error,
-                    "the owners added could not be read; nobody of them is told now"
+                    "the owners added could not be read; the next run tells them"
                 );
                 continue;
             }
         };
-        // Each person once for the record, though named on several of its rows.
-        let mut planned: HashSet<Uuid> = HashSet::new();
         for (row, people) in rows.iter().zip(people_of_rows) {
             processed = processed.saturating_add(1);
-            let people: Vec<Uuid> = people
-                .into_iter()
-                .filter(|user_id| members.contains(user_id) && planned.insert(*user_id))
-                .collect();
             let notifications = &notifications;
             let mut outcomes = stream::iter(people)
                 .map(|user_id| tell_owner_added(deps, spec, notifications, row, user_id, now))
                 .buffer_unordered(OWNERS_TOLD_AT_ONCE);
-            let mut failed_to_send = false;
+            let mut is_told_later = false;
             while let Some(outcome) = outcomes.next().await {
-                failed_to_send |= outcome.is_some_and(OwnerDeliveryOutcome::is_transport_failure);
+                is_told_later |= match outcome {
+                    Ok(outcome) => outcome.is_some_and(OwnerDeliveryOutcome::is_transport_failure),
+                    Err(error) => {
+                        tracing::error!(
+                            job = spec.job_name,
+                            record_id = %record_id,
+                            error = %error,
+                            "an owner added could not be told, as the database failed; the next run tells them"
+                        );
+                        true
+                    }
+                };
             }
-            if !failed_to_send {
+            if !is_told_later {
                 mark_bool_column_true(pool, row.table, "isOwnerNotified", row.id, now).await?;
             }
         }
@@ -1731,16 +1739,12 @@ mod tests {
         let ocp_spec =
             find_owner_added_spec_by_job("OnCallDutyPolicyOwner:SendOwnerAddedNotification")
                 .ok_or("ocp spec missing")?;
-        let ocp_req = owner_added_request(&deps, ocp_spec, proj_id, ocp_id, user_id, None)
-            .await
-            .ok_or("expected ocp req")?;
+        let ocp_req = owner_added_request(&deps, ocp_spec, proj_id, ocp_id, user_id, None).await?;
         assert!(ocp_req.email_envelope.vars.contains_key("ownershipNote"));
-        // Missing record returns None
-        assert!(
-            owner_added_request(&deps, ocp_spec, proj_id, Uuid::new_v4(), user_id, None)
-                .await
-                .is_none()
-        );
+        assert!(matches!(
+            owner_added_request(&deps, ocp_spec, proj_id, Uuid::new_v4(), user_id, None).await,
+            Err(sqlx::Error::RowNotFound)
+        ));
 
         // 2. CloudResource: both "resource" and "environment" kinds
         let cr_res_id = Uuid::parse_str(
@@ -1771,16 +1775,13 @@ mod tests {
         )?;
         let cr_spec = find_owner_added_spec_by_job("CloudResourceOwner:SendOwnerAddedNotification")
             .ok_or("cr spec missing")?;
-        let cr_res_req =
-            owner_added_request(&deps, cr_spec, proj_id, cr_res_id, user_id, None).await;
-        let cr_env_req =
-            owner_added_request(&deps, cr_spec, proj_id, cr_env_id, user_id, None).await;
-        assert!(cr_res_req
-            .as_ref()
-            .is_some_and(|r| r.email_envelope.subject.contains("cloud resource")));
-        assert!(cr_env_req
-            .as_ref()
-            .is_some_and(|r| r.email_envelope.subject.contains("cloud environment")));
+        for (id, kind) in [
+            (cr_res_id, "cloud resource"),
+            (cr_env_id, "cloud environment"),
+        ] {
+            let request = owner_added_request(&deps, cr_spec, proj_id, id, user_id, None).await?;
+            assert!(request.email_envelope.subject.contains(kind));
+        }
 
         // 3. DataStore (DataSecurity on & off) + DataAsset (with schemaName & without) + DataPipeline (jobName & namespace fallback)
         let ds_id = Uuid::parse_str(
@@ -1801,11 +1802,9 @@ mod tests {
         )?;
         let ds_spec = find_owner_added_spec_by_job("DataStoreOwner:SendOwnerAddedNotification")
             .ok_or("ds spec missing")?;
-        let ds_req_on = owner_added_request(&deps, ds_spec, proj_id, ds_id, user_id, None).await;
-        assert!(ds_req_on
-            .as_ref()
-            .and_then(|r| r.email_envelope.vars.get("dataStoreViewLink"))
-            .and_then(Value::as_str)
+        let ds_req_on = owner_added_request(&deps, ds_spec, proj_id, ds_id, user_id, None).await?;
+        assert!(ds_req_on.email_envelope.vars["dataStoreViewLink"]
+            .as_str()
             .is_some_and(|s| s.contains("data-security/stores")));
 
         let mut env_off = EnvSource::new();
@@ -1813,11 +1812,9 @@ mod tests {
         let mut deps_off = deps.clone();
         deps_off.env = Arc::new(env_off);
         let ds_req_off =
-            owner_added_request(&deps_off, ds_spec, proj_id, ds_id, user_id, None).await;
-        assert!(ds_req_off
-            .as_ref()
-            .and_then(|r| r.email_envelope.vars.get("dataStoreViewLink"))
-            .and_then(Value::as_str)
+            owner_added_request(&deps_off, ds_spec, proj_id, ds_id, user_id, None).await?;
+        assert!(ds_req_off.email_envelope.vars["dataStoreViewLink"]
+            .as_str()
             .is_some_and(|s| s.contains("data-observability/stores")));
 
         let da_id = Uuid::parse_str(
@@ -1838,10 +1835,8 @@ mod tests {
         )?;
         let da_spec = find_owner_added_spec_by_job("DataAssetOwner:SendOwnerAddedNotification")
             .ok_or("da spec missing")?;
-        let da_req = owner_added_request(&deps, da_spec, proj_id, da_id, user_id, None).await;
-        assert!(da_req
-            .as_ref()
-            .is_some_and(|r| r.email_envelope.subject.contains("analytics.orders")));
+        let da_req = owner_added_request(&deps, da_spec, proj_id, da_id, user_id, None).await?;
+        assert!(da_req.email_envelope.subject.contains("analytics.orders"));
 
         let dp_id = Uuid::parse_str(
             &seed_row(
@@ -1858,10 +1853,8 @@ mod tests {
         )?;
         let dp_spec = find_owner_added_spec_by_job("DataPipelineOwner:SendOwnerAddedNotification")
             .ok_or("dp spec missing")?;
-        let dp_req = owner_added_request(&deps, dp_spec, proj_id, dp_id, user_id, None).await;
-        assert!(dp_req
-            .as_ref()
-            .is_some_and(|r| r.email_envelope.subject.contains("etl.nightly")));
+        let dp_req = owner_added_request(&deps, dp_spec, proj_id, dp_id, user_id, None).await?;
+        assert!(dp_req.email_envelope.subject.contains("etl.nightly"));
 
         // 4. SLO (Calendar Month & rolling)
         let slo_id = Uuid::parse_str(
@@ -1884,11 +1877,9 @@ mod tests {
         )?;
         let slo_spec = find_owner_added_spec_by_job("SloOwners:SendOwnerAddedNotification")
             .ok_or("slo spec missing")?;
-        let slo_req = owner_added_request(&deps, slo_spec, proj_id, slo_id, user_id, None).await;
-        assert!(slo_req
-            .as_ref()
-            .and_then(|r| r.email_envelope.vars.get("message"))
-            .and_then(Value::as_str)
+        let slo_req = owner_added_request(&deps, slo_spec, proj_id, slo_id, user_id, None).await?;
+        assert!(slo_req.email_envelope.vars["message"]
+            .as_str()
             .is_some_and(|s| s.contains("calendar month")));
 
         // 5. Alert, IncidentEpisode, AlertEpisode, ScheduledMaintenance, Monitor
@@ -2056,9 +2047,7 @@ mod tests {
             ),
         ] {
             let sp = find_owner_added_spec_by_job(job).ok_or(format!("missing spec {job}"))?;
-            let req = owner_added_request(&deps, sp, proj_id, rid, user_id, None)
-                .await
-                .ok_or(format!("missing req for {job}"))?;
+            let req = owner_added_request(&deps, sp, proj_id, rid, user_id, None).await?;
             assert_eq!(
                 req.email_envelope.template_type.as_deref(),
                 Some(expected_tpl)
@@ -2088,7 +2077,7 @@ mod tests {
         )
         .await?;
 
-        // Also seed an owner row whose record is soft-deleted -> hits missing-record break & marks notified!
+        // An owner row whose record is gone tells nobody and is marked.
         let gone_ocp = Uuid::parse_str(
             &seed_row(
                 &pool,
@@ -2116,6 +2105,99 @@ mod tests {
         // user_id was in both team + user rows -> emailed exactly ONCE! non_member_id & gone_ocp skipped!
         assert_eq!(sent_emails.lock().await.len(), 1);
 
+        Ok(())
+    }
+
+    /// While the database fails for one read, nobody is marked as told; the next run tells
+    /// everybody, each once (#17598).
+    #[tokio::test]
+    async fn an_owner_is_told_by_the_next_run_when_one_read_fails(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = seed_row(&pool, "", "Project", json!({ "name": "Acme" })).await?;
+        let mut teams = Vec::new();
+        let mut people = Vec::new();
+        for name in ["ana", "ben"] {
+            let email = format!("{name}@example.com");
+            let user = seed_row(&pool, "", "User", json!({ "name": name, "email": email })).await?;
+            let team = seed_row(&pool, &project, "Team", json!({ "name": name })).await?;
+            for (table, row) in [
+                (
+                    "TeamMember",
+                    json!({ "teamId": team, "userId": user, "hasAcceptedInvitation": true }),
+                ),
+                (
+                    "UserEmail",
+                    json!({ "userId": user, "email": email, "verificationCode": "1", "isVerified": true }),
+                ),
+            ] {
+                seed_row(&pool, &project, table, row).await?;
+            }
+            teams.push(team);
+            people.push(user);
+        }
+        let (mail, sent) = capture_mail_service(&pool, false);
+        let deps = test_deps(pool.clone()).with_mail_service(mail);
+        let job = "OnCallDutyPolicyOwner:SendOwnerAddedNotification";
+        let spec = find_owner_added_spec_by_job(job).ok_or("the job")?;
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(60));
+
+        for (what, fails, works, told_meanwhile) in [
+            (
+                "their notification setting",
+                r#"ALTER TABLE "UserNotificationSetting" ADD CONSTRAINT "full" CHECK (FALSE) NOT VALID"#,
+                r#"ALTER TABLE "UserNotificationSetting" DROP CONSTRAINT "full""#,
+                &[][..],
+            ),
+            (
+                "the members of the team",
+                r#"ALTER TABLE "TeamMember" RENAME COLUMN "teamId" TO "notReadable""#,
+                r#"ALTER TABLE "TeamMember" RENAME COLUMN "notReadable" TO "teamId""#,
+                &["ben@example.com"][..],
+            ),
+            (
+                "the record",
+                r#"ALTER TABLE "OnCallDutyPolicy" RENAME COLUMN "description" TO "notReadable""#,
+                r#"ALTER TABLE "OnCallDutyPolicy" RENAME COLUMN "notReadable" TO "description""#,
+                &[][..],
+            ),
+        ] {
+            // Ana's team owns one policy, Ben another.
+            for (table, owner) in [
+                ("OnCallDutyPolicyOwnerTeam", json!({ "teamId": teams[0] })),
+                ("OnCallDutyPolicyOwnerUser", json!({ "userId": people[1] })),
+            ] {
+                let policy =
+                    seed_row(&pool, &project, "OnCallDutyPolicy", json!({ "name": what })).await?;
+                let mut row = json!({ "onCallDutyPolicyId": policy, "isOwnerNotified": false });
+                if let (Some(row), Some(owner)) = (row.as_object_mut(), owner.as_object()) {
+                    row.extend(owner.clone());
+                }
+                seed_row(&pool, &project, table, row).await?;
+            }
+            let told = || async {
+                let mut told: Vec<String> = std::mem::take(&mut *sent.lock().await)
+                    .into_iter()
+                    .map(|(to, _, _)| to)
+                    .collect();
+                told.sort();
+                told
+            };
+
+            sqlx::query(fails).execute(&pool).await?;
+            send_owner_added(&deps, spec, &deadline, Utc::now()).await?;
+            sqlx::query(works).execute(&pool).await?;
+            assert_eq!(told().await, told_meanwhile, "{what} could not be read");
+
+            send_owner_added(&deps, spec, &deadline, Utc::now()).await?;
+            let mut everybody = told().await;
+            everybody.extend(told_meanwhile.iter().map(ToString::to_string));
+            everybody.sort();
+            assert_eq!(everybody, ["ana@example.com", "ben@example.com"], "{what}");
+            // Once.
+            send_owner_added(&deps, spec, &deadline, Utc::now()).await?;
+            assert!(told().await.is_empty(), "{what}");
+        }
         Ok(())
     }
 }
