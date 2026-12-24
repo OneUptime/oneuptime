@@ -1,7 +1,7 @@
 use crate::email::MailTransport;
 use crate::email_service::MailService;
 use crate::messaging_push::{
-    ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
+    ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay, WEBHOOK_RETRY_DELAYS,
 };
 use crate::project_messaging::ProjectSendChecks;
 use crate::slack::SlackClient;
@@ -440,7 +440,7 @@ impl NotificationRouterState {
             email_event_secrets: EmailEventSecrets::default(),
             seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
-            webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
+            webhook_retry_delays: WEBHOOK_RETRY_DELAYS,
             server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
             project_sends: None,
             server_products: None,

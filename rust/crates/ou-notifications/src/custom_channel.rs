@@ -9,6 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_http_kit::{SsrfPolicy, TrustRoots, WebhookAllowlist};
+use ou_runtime::job_places::WaitsOutside;
 use rand::RngCore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -21,7 +22,7 @@ use tokio_rustls::TlsConnector;
 use url::{Host, Url};
 use uuid::Uuid;
 
-use crate::messaging_push::send_signed_webhook;
+use crate::messaging_push::{send_to_custom_channel, OWN_SERVICE_RETRY_DELAYS};
 
 /// Canonical Custom Notification Channel JSON payload contract version (`v1`).
 pub const CUSTOM_CHANNEL_PAYLOAD_VERSION: u32 = 1;
@@ -64,8 +65,6 @@ pub const MQTT_TOPIC_TEMPLATE_TOKENS: &[&str] = &[
 
 const MQTT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MQTT_IO_TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_RETRY_DELAYS: [Duration; 2] =
-    [Duration::from_millis(100), Duration::from_millis(250)];
 const HEALTH_REPEAT_WINDOW_SECS: i64 = 60 * 60;
 
 /// Whether an `ALLOW_PRIVATE_NETWORK_WEBHOOKS` value opens private addresses: only `true`,
@@ -1163,7 +1162,8 @@ async fn resolve_host_ips(
 }
 
 /// Publishes a JSON payload over native MQTT 3.1.1 (`mqtt://` or `mqtts://`) with
-/// SSRF validation, IP pinning, optional TLS/mTLS, and up to 3 attempts (`#14456`).
+/// SSRF validation, IP pinning, optional TLS/mTLS, and up to 3 attempts (`#14456`),
+/// `retry_delays` apart ([`OWN_SERVICE_RETRY_DELAYS`] outside of tests).
 pub async fn publish_mqtt_message(
     policy: &SsrfPolicy,
     cfg: &MqttChannelConfig,
@@ -1267,10 +1267,9 @@ pub async fn publish_mqtt_message(
         cfg.client_id_prefix.trim()
     };
 
-    let mut last_failure = CustomChannelFailure::NoAnswer;
-    let mut last_msg = "MQTT publish failed.".to_string();
-
-    for attempt in 1u32..=3 {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
         let mut rnd = [0u8; 4];
         rand::rngs::OsRng.fill_bytes(&mut rnd);
         let client_id = format!("{prefix}-{}", hex::encode(rnd));
@@ -1320,10 +1319,20 @@ pub async fn publish_mqtt_message(
                                     )
                                     .await
                                 }
-                                Ok(Err(_)) => Err((
-                                    CustomChannelFailure::Certificate,
-                                    CustomChannelFailure::Certificate.reason().to_string(),
-                                )),
+                                Ok(Err(error)) => {
+                                    // A certificate refused on either side. A connection
+                                    // broken off, by a load balancer whose broker is being
+                                    // restarted say, carries no TLS error.
+                                    let is_refused = error
+                                        .get_ref()
+                                        .is_some_and(|carried| carried.is::<rustls::Error>());
+                                    let failure = if is_refused {
+                                        CustomChannelFailure::Certificate
+                                    } else {
+                                        CustomChannelFailure::NoAnswer
+                                    };
+                                    Err((failure, failure.reason().to_string()))
+                                }
                                 Err(_) => Err((
                                     CustomChannelFailure::Timeout,
                                     CustomChannelFailure::Timeout.reason().to_string(),
@@ -1350,47 +1359,34 @@ pub async fn publish_mqtt_message(
                     mqtt_topic: Some(topic),
                 };
             }
-            Err((failure, msg)) => {
-                last_failure = failure;
-                last_msg = msg;
-                if matches!(
+            Err((failure, status_message)) => {
+                let is_refused_for_good = matches!(
                     failure,
                     CustomChannelFailure::AuthenticationFailed
                         | CustomChannelFailure::Certificate
                         | CustomChannelFailure::UrlRefused
-                ) || attempt == 3
-                {
+                );
+                let delay = retry_delays.get(attempt as usize - 1);
+                let Some(&delay) = delay.filter(|_| !is_refused_for_good) else {
                     return CustomChannelDeliveryOutcome {
                         delivered: false,
                         attempts: attempt,
                         status_code: None,
-                        failure: Some(last_failure),
-                        status_message: last_msg,
+                        failure: Some(failure),
+                        status_message,
                         mqtt_topic: None,
                     };
-                }
-                let delay = retry_delays
-                    .get((attempt - 1) as usize)
-                    .copied()
-                    .unwrap_or(Duration::from_millis(100));
+                };
                 tokio::time::sleep(delay).await;
             }
         }
-    }
-
-    CustomChannelDeliveryOutcome {
-        delivered: false,
-        attempts: 3,
-        status_code: None,
-        failure: Some(last_failure),
-        status_message: last_msg,
-        mqtt_topic: None,
     }
 }
 
 /// Dispatches a canonical v1 payload to a [`CustomChannelConfig`] over HTTP or MQTT
 /// with HMAC signing, SSRF validation, 3 attempts, and safe user-facing messages
-/// (never exposing private URLs or broker addresses).
+/// (never exposing private URLs or broker addresses). Only a test names `retry_delays`:
+/// they are [`OWN_SERVICE_RETRY_DELAYS`].
 pub async fn send_custom_channel(
     policy: &SsrfPolicy,
     channel: &CustomChannelConfig,
@@ -1398,7 +1394,7 @@ pub async fn send_custom_channel(
     payload: &Value,
     retry_delays: Option<[Duration; 2]>,
 ) -> CustomChannelDeliveryOutcome {
-    let delays = retry_delays.unwrap_or(DEFAULT_RETRY_DELAYS);
+    let delays = retry_delays.unwrap_or(OWN_SERVICE_RETRY_DELAYS);
     let is_mqtt = channel.transport.trim().eq_ignore_ascii_case("mqtt");
 
     if is_mqtt {
@@ -1415,7 +1411,9 @@ pub async fn send_custom_channel(
                 mqtt_topic: None,
             };
         };
-        return publish_mqtt_message(policy, mqtt_cfg, payload, delays).await;
+        return publish_mqtt_message(policy, mqtt_cfg, payload, delays)
+            .outside()
+            .await;
     }
 
     let Some(url_str) = channel
@@ -1467,7 +1465,7 @@ pub async fn send_custom_channel(
         };
     };
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let ips = match resolve_host_ips(host, port).await {
+    let ips = match resolve_host_ips(host, port).outside().await {
         Ok(ips) => ips,
         Err((failure, _)) => {
             return CustomChannelDeliveryOutcome {
@@ -1485,12 +1483,12 @@ pub async fn send_custom_channel(
         }
     };
 
-    match send_signed_webhook(
+    match send_to_custom_channel(
         policy,
         url_str,
         ips,
         channel.secret.as_deref(),
-        Some(event_type),
+        event_type,
         payload,
         delays,
     )

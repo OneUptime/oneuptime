@@ -134,7 +134,7 @@ async fn read_mqtt_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Option<(u8, Ve
 }
 
 #[derive(Clone, Copy)]
-enum MockBrokerBehavior {
+pub(crate) enum MockBrokerBehavior {
     QoS0Ok,
     QoS2Ok,
     ConnackAuthFail(u8),
@@ -207,7 +207,7 @@ async fn handle_mock_mqtt_conn<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-async fn spawn_tcp_mqtt_broker(
+pub(crate) async fn spawn_tcp_mqtt_broker(
     behavior: MockBrokerBehavior,
     max_conns: usize,
 ) -> TestResult<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
@@ -224,7 +224,7 @@ async fn spawn_tcp_mqtt_broker(
     Ok((addr, handle))
 }
 
-async fn spawn_tls_mqtt_broker(
+pub(crate) async fn spawn_tls_mqtt_broker(
     behavior: MockBrokerBehavior,
 ) -> TestResult<(
     std::net::SocketAddr,
