@@ -1,6 +1,7 @@
 //! SNMP session, UDP transport, OID polling, config parsing, and monitor poll orchestration.
 
 use super::fibre_channel::read_fibre_channel_ports;
+use super::hardware_identity::add_what_its_maker_keeps;
 use super::transceivers::read_optics;
 use super::*;
 
@@ -1830,14 +1831,29 @@ async fn read_cached_entity_info(
     {
         return cached.entity_info;
     }
+    // What is read is kept for the hour only when the device answered every request.
+    let mut has_answered = true;
     let mut ent_vbs = Vec::new();
     for col in ENT_PHYSICAL_WALK_COLUMNS {
-        if let Ok(mut vbs) = session.walk_subtree(col, 2048, config.timeout, 25).await {
-            ent_vbs.append(&mut vbs);
+        match session.walk_subtree(col, 2048, config.timeout, 25).await {
+            Ok(mut vbs) => ent_vbs.append(&mut vbs),
+            Err((_, true)) => {
+                has_answered = false;
+                break;
+            }
+            Err(_) => {}
         }
     }
-    let parsed_entity = parse_chassis_entity_info(&ent_vbs);
-    if has_sys {
+    let mut info = parse_chassis_entity_info(&ent_vbs);
+    let sys_object_id = sys.sys_object_id.as_deref();
+    if let Err((cause, is_timeout)) =
+        add_what_its_maker_keeps(session, sys_object_id, &mut info, config.timeout).await
+    {
+        has_answered &= !is_timeout;
+        tracing::debug!(host = %config.hostname, cause, "a device's own objects of its hardware were not read");
+    }
+    let parsed_entity = (!info.is_empty()).then_some(Value::Object(info));
+    if has_sys && has_answered {
         GLOBAL_SNMP_INVENTORY_CACHE.record(cache_key, sys, parsed_entity.clone(), Instant::now());
     }
     parsed_entity
