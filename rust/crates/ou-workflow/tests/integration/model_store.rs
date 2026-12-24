@@ -303,6 +303,33 @@ async fn a_run_creates_as_its_caller() -> TestResult {
     Ok(())
 }
 
+/// What a step made is kept in the workflow's log: nothing of it that nobody may read.
+#[tokio::test]
+async fn what_a_step_made_is_told_without_its_secrets() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let owner = raised(
+        &store.run,
+        RunAsGrant {
+            run_as: RunAsKind::ProjectOwner,
+            given_by_user_id: Some(Uuid::new_v4().to_string()),
+            ..RunAsGrant::default()
+        },
+    );
+    let secret = json!({
+        "name": "token", "secretValue": "not-read-again", "projectId": store.project,
+    });
+    let made = store
+        .store
+        .create_one("MonitorSecret", &owner, query(secret))
+        .await?;
+    assert_eq!(made["name"], json!("token"));
+    assert!(made["_id"].is_string());
+    assert_eq!(made.get("secretValue"), None);
+    Ok(())
+}
+
 /// A run changes and deletes only what its caller reaches.
 #[tokio::test]
 async fn a_run_changes_and_deletes_what_it_reaches() -> TestResult {

@@ -992,16 +992,25 @@ async fn r3_t9_08_network_device_role_calendar_feed_and_footer_link_hooks() -> T
     assert_eq!(cleared_icon, None);
 
     // --- 2. ScheduledMaintenanceCalendarFeed: singleton + server-minted token/hash/hint ---
+    // Nobody may read the token, so nobody has one to send (#17081). A server admin's is replaced.
     let forged = "Z".repeat(43);
+    let with_token = json!({ "projectId": project_id, "isEnabled": true, "token": forged });
+    let refused = create_row(
+        &svc,
+        "ScheduledMaintenanceCalendarFeed",
+        with_token.clone(),
+        &owner,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(DbError::BadData(ref why)) if why.starts_with("User is not allowed to create on token column")),
+        "{refused:?}"
+    );
     let feed = create_row(
         &svc,
         "ScheduledMaintenanceCalendarFeed",
-        json!({
-            "projectId": project_id,
-            "isEnabled": true,
-            "token": forged,
-        }),
-        &owner,
+        with_token,
+        &InteractionProps::master_admin(Some(user_id.clone())),
     )
     .await?;
     let feed_id = Uuid::parse_str(&id_of(&feed)?)?;
