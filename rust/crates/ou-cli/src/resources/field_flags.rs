@@ -584,9 +584,11 @@ impl ModelField {
         }
     }
 
-    /// Whether it holds a secret ([`is_secret_column`]).
+    /// Whether its model keeps it secret, whatever its name is. The CLI has no other rule for it:
+    /// a list prints such a field only when `--fields` names it, the help of its flag calls it a
+    /// secret, and no count groups by it.
     pub(super) fn is_secret(self) -> bool {
-        matches!(self, Self::Column(col) if is_secret_column(col))
+        matches!(self, Self::Column(col) if col.is_kept_secret())
     }
 }
 
@@ -824,14 +826,6 @@ fn is_required_on_create(field: ModelField) -> bool {
         }
         ModelField::Relation(rel) => rel.relation_type == "many-to-many" && rel.required,
     }
-}
-
-/// Whether a column holds a secret, as its model says and whatever its name is: one that is kept
-/// encrypted or as a hash, or that is marked as a secret because it is stored as it is. The CLI has
-/// no other rule for it: a list prints such a column only when `--fields` names it, the help of its
-/// flag calls it a secret, and no count groups by it.
-pub(super) fn is_secret_column(col: &PgColumnDescriptor) -> bool {
-    col.encrypted || col.shown_once || col.holds_a_secret()
 }
 
 /// Whether a column is decided by someone else (`PeopleByEmail.isDecidedBySomeoneElse`).

@@ -1,5 +1,6 @@
 //! What a read of records asks the API for (Node's `SelectFieldGenerator.ts`): the fields its
-//! call names, or all that are not large, each state, status and severity with what it is called.
+//! call names, or all that are neither large nor secret, each state, status and severity with
+//! what it is called.
 
 use crate::tool_inputs::asked_select;
 use ou_db_pg::{effective_column_permissions, effective_relation_permissions, DatabaseRequestType};
@@ -25,13 +26,18 @@ const NAMING_FIELDS: [(&str, &[&str]); 7] = [
     ("IncidentPostmortemStatus", &["name", "isCompletedStatus"]),
 ];
 
-/// Whether `column` is left out unless a call asks for it: many of its values are far larger
-/// than all the rest of the record. A host's addresses are short, and what a custom field may be
-/// set to is what its definition is read for.
+/// Whether many values of `column` are far larger than all the rest of the record. A host's
+/// addresses are short, and what a custom field may be set to is what its definition is read for.
 pub(crate) fn is_large(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
     matches!(column.column_type, Some("JSON" | "Very Long Text" | "HTML"))
         && (table.table_name, column.name) != ("Host", "hostIpAddresses")
         && column.name != "dropdownOptions"
+}
+
+/// Whether a read answers `column` only to a call that names it: it is large, or its model keeps
+/// it secret. What a tool answers stays in the agent's conversation.
+fn is_left_out_unless_named(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> bool {
+    is_large(table, column) || column.is_kept_secret()
 }
 
 /// Whether anybody but the person a record belongs to may read a field with these readers.
@@ -72,13 +78,13 @@ fn with_its_name(table: &PgTableDescriptor, relation: &PgRelationDescriptor) -> 
     Some(fields.iter().map(asked).collect())
 }
 
-/// What a read answers of a record of `table` when its call does not say: every field that is
-/// not large.
+/// What a read answers of a record of `table` when its call does not say: every field but the
+/// large and the secret ones.
 fn default_select(table: &PgTableDescriptor) -> Map<String, Value> {
     let columns = table
         .columns()
         .iter()
-        .filter(|column| is_readable(table, column) && !is_large(table, column))
+        .filter(|column| is_readable(table, column) && !is_left_out_unless_named(table, column))
         .map(|column| (column.name.to_string(), json!(true)));
     let relations = table
         .relations()
@@ -115,16 +121,16 @@ pub(super) fn select_of(table: &PgTableDescriptor, asked: Option<&Value>) -> Map
 
 /// The `select` of a tool that reads records of `table`.
 pub(super) fn select_property(table: &PgTableDescriptor) -> Value {
-    let large: Vec<&str> = table
+    let left_out: Vec<&str> = table
         .field_order()
         .iter()
         .filter_map(|name| table.find_column(name))
-        .filter(|column| is_readable(table, column) && is_large(table, column))
+        .filter(|column| is_readable(table, column) && is_left_out_unless_named(table, column))
         .map(|column| column.name)
         .collect();
-    let description = match large.is_empty() {
+    let description = match left_out.is_empty() {
         true => "Omit for all.".to_string(),
-        false => format!("Omit for all but {}.", large.join(", ")),
+        false => format!("Omit for all but {}.", left_out.join(", ")),
     };
     json!({ "type": "array", "items": { "type": "string" }, "description": description })
 }
