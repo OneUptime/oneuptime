@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::twiml_speech::prompt_timeout_seconds;
 use super::{
-    GatewayActionLinks, ProviderSettings, TelephonyProviderKind, TwimlStep,
+    GatewayActionLinks, GatewayInLanguage, ProviderSettings, TelephonyProviderKind, TwimlStep,
     TWILIO_CALLBACK_RETRY_FRAGMENT,
 };
 use crate::delivery_reports::with_provider_config;

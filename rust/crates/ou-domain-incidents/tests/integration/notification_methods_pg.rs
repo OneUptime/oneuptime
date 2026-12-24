@@ -1044,7 +1044,7 @@ async fn a_new_method_is_sent_one_code_pg() -> TestResult {
                     assert_eq!(path, "/2010-04-01/Accounts/ACSERVER/Calls.json");
                     let spoken = request["Twiml"].as_str().unwrap_or_default();
                     assert!(
-                        spoken.contains("This is a call from OneUptime."),
+                        spoken.contains("This is a call from One Uptime."),
                         "{spoken}"
                     );
                     // Three times, for whoever has to find a pen first.

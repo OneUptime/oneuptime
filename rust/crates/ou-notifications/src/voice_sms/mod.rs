@@ -145,6 +145,7 @@ pub(super) fn hmac_sha256(key: &[u8], data: &[u8]) -> hmac::Tag {
 
 mod alternative_providers;
 mod alternative_signing;
+mod call_words;
 mod gateway_client;
 mod provider_address;
 mod provider_check;

@@ -10,19 +10,22 @@ use super::*;
 /// `serverSendingHealth` read by `PgCoreStore::get_global_config`). Never the
 /// version the server runs: Node tells it to master admins alone, since it
 /// says which published security issues the server still has. Projects choose
-/// their call voice only on a self-hosted server whose master admin let them
-/// (`ProjectCallVoice.areOffered`).
+/// their call voice only on a self-hosted server whose master admin, or whose
+/// environment, let them (`ProjectCallVoice.areOffered`).
 pub(super) async fn global_config_vars(
     State(state): State<Arc<CoreDomainState>>,
 ) -> Result<Json<Value>, DomainError> {
     let cfg = state.store.get_global_config().await?;
+    let can_choose_voice = projects_choose_call_voice(
+        Some(cfg.let_projects_choose_call_voice),
+        state.config.billing_enabled,
+    );
     Ok(Json(json!({
         "disableUserProjectCreation": cfg.disable_user_project_creation,
         "disablePushNotifications": cfg.disable_push_notifications,
         "canSendEmail": cfg.email_configured,
         "canSendSmsOrCall": cfg.twilio_configured,
-        "canProjectsChooseCallVoice":
-            !state.config.billing_enabled && cfg.let_projects_choose_call_voice,
+        "canProjectsChooseCallVoice": can_choose_voice,
     })))
 }
 

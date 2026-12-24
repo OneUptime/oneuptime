@@ -617,7 +617,7 @@ async fn send_server_test(
                 language: call.language,
                 ..OutgoingMessage::default()
             });
-            let text = if is_call {
+            let text: &str = if is_call {
                 &call.plain
             } else {
                 SERVER_TEST_SMS_TEXT
