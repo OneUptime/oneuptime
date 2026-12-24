@@ -772,7 +772,7 @@ async fn runner_invariants_default_clearing_cache_and_bundled_delete_guard() -> 
     );
     assert_eq!(
         r1.record.get("connectionStatus").and_then(Value::as_str),
-        Some("Disconnected")
+        Some("disconnected")
     );
     assert!(r1
         .record

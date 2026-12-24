@@ -1,6 +1,7 @@
 //! Live PostgreSQL, Valkey, `WorkerRuntime`, and `RunnerRuntime` `PollCodeFixWork`
 //! integration tests for `ou-runbook`.
 
+use crate::server_api_operator_tests::refusal;
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -2280,7 +2281,7 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
         (status, body),
         (
             StatusCode::NOT_FOUND,
-            json!({ "message": "No runbook webhook answers at this URL." })
+            refusal("No runbook webhook answers at this URL.")
         )
     );
     Ok(())

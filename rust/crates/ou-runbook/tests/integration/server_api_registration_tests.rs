@@ -4,6 +4,7 @@
 //! `KubernetesAiAgentIngress` and `ResourceAiAgentIngress` behind
 //! `Common/Server/Middleware/TelemetryIngest.ts`.
 
+use crate::server_api_operator_tests::refusal;
 use axum::{
     body::Body,
     http::{HeaderMap, Method, Request, StatusCode},
@@ -118,7 +119,7 @@ async fn a_registration_presents_the_ingestion_key_in_nodes_headers() -> TestRes
             let (status, _, answer) = registrar.post(uri, &headers, body).await?;
             assert_eq!(
                 (status, answer),
-                (StatusCode::UNAUTHORIZED, json!({ "message": MISSING_KEY })),
+                (StatusCode::UNAUTHORIZED, refusal(MISSING_KEY)),
                 "{uri} {headers:?}"
             );
         }
@@ -140,7 +141,7 @@ async fn a_registration_presents_the_ingestion_key_in_nodes_headers() -> TestRes
             let (status, _, answer) = registrar.post(uri, &headers, body).await?;
             assert_eq!(
                 (status, answer),
-                (StatusCode::UNAUTHORIZED, json!({ "message": INVALID_KEY })),
+                (StatusCode::UNAUTHORIZED, refusal(INVALID_KEY)),
                 "{uri} {headers:?}"
             );
         }
