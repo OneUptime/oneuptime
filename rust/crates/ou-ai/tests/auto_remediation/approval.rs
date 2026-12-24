@@ -12,6 +12,7 @@ use http_body_util::BodyExt;
 use ou_ai::auto_remediation::approval::Approver;
 use ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses;
 use ou_ai::auto_remediation::chat_message::encode_action_value;
+use ou_ai::auto_remediation::resource_type::AiResourceType;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_task::{
     build_code_task_router, CodeTaskApiState, DECLARED_CODE_NOT_DECLARED_MESSAGE,
@@ -236,14 +237,7 @@ async fn kubectl_fix(world: &World, cluster: Uuid) -> TestResult<Uuid> {
     .bind(cluster)
     .fetch_one(&world.pool)
     .await?;
-    Ok(sqlx::query_scalar(
-        r#"INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId",
-               "suggestionType", status, "executionMode", "commandPlan")
-           VALUES (1, $1, $2, 'CommandPlan', 'Suggested', 'Suggest', $3) RETURNING "_id""#,
-    )
-    .bind(world.project_id)
-    .bind(world.incident_id)
-    .bind(json!({ "commands": [{
+    let restart = json!({
         "sequence": 1,
         "stepType": "Kubectl",
         "runnerId": agent,
@@ -252,7 +246,20 @@ async fn kubectl_fix(world: &World, cluster: Uuid) -> TestResult<Uuid> {
         "kubernetesClusterNameSnapshot": "production",
         "command": "kubectl rollout restart deployment/checkout -n shop",
         "policyVerdict": "RequiresApproval"
-    }]}))
+    });
+    fix_of(world, restart).await
+}
+
+/// The fix of the incident that makes one change, `command`, and waits for approval.
+async fn fix_of(world: &World, command: Value) -> TestResult<Uuid> {
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId",
+               "suggestionType", status, "executionMode", "commandPlan")
+           VALUES (1, $1, $2, 'CommandPlan', 'Suggested', 'Suggest', $3) RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(json!({ "commands": [command] }))
     .fetch_one(&world.pool)
     .await?)
 }
@@ -335,6 +342,50 @@ async fn a_fix_whose_agent_is_away_waits_until_it_is_back() -> TestResult {
 
     mode_is("RequireApproval").await?;
     let (status, answer) = server.press("approve", fix, &member).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(world.fix(fix).await?["status"], json!("Approved"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cloud_change_is_approved_only_while_the_inventory_lists_its_resource() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let (account, agent) = world
+        .cloud_account(
+            AiResourceType::AwsAccount,
+            "123456789012",
+            "RequireApproval",
+        )
+        .await?;
+    let service = "arn:aws:ecs:us-east-1:123456789012:service/prod/web";
+    let scale_out = json!({
+        "sequence": 1,
+        "stepType": "ResourceCommand",
+        "runnerId": agent,
+        "runnerNameSnapshot": "Cloud AI agent",
+        "resourceType": "AwsAccount",
+        "resourceId": account,
+        "resourceNameSnapshot": "prod",
+        "resourceCommandTier": "SafeWrite",
+        "command": format!("cloud scale-out {service} --count 4"),
+        "policyVerdict": "RequiresApproval"
+    });
+    let fix = fix_of(&world, scale_out).await?;
+    let owner = server
+        .member(vec![UserPermission::allow("ProjectOwner")])
+        .await?;
+    let (status, answer) = server.press("approve", fix, &owner).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(
+        answer["message"],
+        json!(format!("Command 1 cannot run now: The resource {service} is not in this AWS account's inventory, so OneUptime AI may not change it. One created since the last listing is listed within 30 minutes. Nothing ran, and the fix still waits. Approve it again once this is put right, or dismiss it."))
+    );
+    assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
+    assert_eq!(commands_handed_out(&world).await?, 0);
+
+    world.list_in_account(account, service, json!({})).await?;
+    let (status, answer) = server.press("approve", fix, &owner).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(world.fix(fix).await?["status"], json!("Approved"));
     Ok(())
