@@ -5965,11 +5965,14 @@ async fn notification_billing_mailer_decrypts_smtp_password_with_real_and_rotate
 
     let captured_passwords: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let capture_clone = Arc::clone(&captured_passwords);
+    let subjects: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sent_subjects = Arc::clone(&subjects);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let smtp_port = listener.local_addr()?.port();
     let smtp_srv = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let cap = Arc::clone(&capture_clone);
+            let subjects = Arc::clone(&sent_subjects);
             tokio::spawn(async move {
                 let (reader, mut writer) = stream.into_split();
                 let mut reader = BufReader::new(reader);
@@ -5986,6 +5989,9 @@ async fn notification_billing_mailer_decrypts_smtp_password_with_real_and_rotate
                     }
                     let trimmed = line.trim_end_matches(['\r', '\n']);
                     if in_data {
+                        if let Some(subject) = trimmed.strip_prefix("Subject: ") {
+                            subjects.lock().push(subject.to_string());
+                        }
                         if trimmed == "." {
                             in_data = false;
                             let _ = writer.write_all(b"250 OK\r\n").await;
@@ -6055,7 +6061,7 @@ async fn notification_billing_mailer_decrypts_smtp_password_with_real_and_rotate
     mailer
         .send_template(
             "owner@oneuptime.test",
-            "Invoice Ready",
+            "Invoice of {{Acme}}",
             "SimpleMessage.hbs",
             Map::from_iter([("message".to_string(), json!("Paid"))]),
             None,
@@ -6102,6 +6108,8 @@ async fn notification_billing_mailer_decrypts_smtp_password_with_real_and_rotate
         vec![plaintext_pw.to_string(), plaintext_pw.to_string()],
         "SMTP server must receive decrypted plaintext password (never raw ciphertext)"
     );
+    // A project's name is no template (#17387).
+    assert_eq!(*subjects.lock(), ["Invoice of {{Acme}}", "Invoice Ready 2"]);
     smtp_srv.abort();
     Ok(())
 }

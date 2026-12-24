@@ -151,6 +151,11 @@ fn intl_fixed(value: f64, digits: usize) -> String {
     }
 }
 
+/// A finite, non-negative number as `en-US` writes it with `digits` decimals: "1,234.50" with two.
+pub fn grouped(value: f64, digits: usize) -> String {
+    group_thousands(&intl_fixed(value, digits))
+}
+
 /// An amount's digits as `en-US` writes them with at most two decimals and at least
 /// `min_digits`: "1,234.5" with none required, "1,234.50" with two.
 fn amount_digits(amount: f64, min_digits: usize) -> String {
@@ -347,6 +352,21 @@ mod tests {
             (1e21, "USD", "$1,000,000,000,000,000,000,000.00"),
         ] {
             assert_eq!(format_amount(amount, currency), written, "{amount}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_grouped_as_node_writes_it() {
+        for (value, digits, written) in [
+            (1234.5, 2, "1,234.50"),
+            (250.45, 1, "250.5"),
+            (999.96, 1, "1,000.0"),
+            (1_234_567.891, 1, "1,234,567.9"),
+            (5000.0, 0, "5,000"),
+            (0.115, 2, "0.12"),
+            (0.0, 2, "0.00"),
+        ] {
+            assert_eq!(grouped(value, digits), written);
         }
     }
 
