@@ -325,7 +325,6 @@ const FORM_COLUMNS: &str = r#"
     f."isEnabled", f."requireSignIn", f."ipWhitelist",
     f."targetType", f."targetSettings", f."templates", f."successMessage",
     f."enableFollowUps", f."logoFileId", f."logoAltText", f."faviconFileId",
-    fd."fullDomain", fd."cnameVerificationToken",
     p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
     p."paymentProviderMeteredSubscriptionStatus"
 "#;
@@ -334,14 +333,6 @@ const FORM_PROJECT_JOIN: &str = r#"
     JOIN "Project" p ON p."_id" = f."projectId"
       AND p."deletedAt" IS NULL
       AND COALESCE(p."isBlocked", FALSE) = FALSE
-"#;
-
-const FORM_DOMAIN_JOIN: &str = r#"
-    LEFT JOIN LATERAL (
-        SELECT d."fullDomain", d."cnameVerificationToken" FROM "FormDomain" d
-        WHERE d."formId" = f."_id" AND d."deletedAt" IS NULL
-        ORDER BY d."createdAt" DESC LIMIT 1
-    ) fd ON true
 "#;
 
 /// The entries of an `ipWhitelist` column (`getFormIpAllowlistEntries`): one a line,
@@ -356,6 +347,7 @@ pub(crate) fn ip_allowlist_of(stored: Option<String>) -> Vec<String> {
         .collect()
 }
 
+/// What a form's own row holds of it; [`PgPlatformStore::complete_form`] adds the rest.
 fn form_of(store: &PgPlatformStore, row: &PgRow) -> Result<FormRecord, sqlx::Error> {
     let fields = match row.try_get::<Option<Value>, _>("fields")? {
         Some(Value::Array(fields)) => fields,
@@ -375,8 +367,7 @@ fn form_of(store: &PgPlatformStore, row: &PgRow) -> Result<FormRecord, sqlx::Err
         id: id_text(row, "_id")?,
         project_id: id_text(row, "projectId")?,
         share_key: id_text(row, "shareKey")?,
-        custom_domain: row.try_get("fullDomain")?,
-        cname_verification_token: row.try_get("cnameVerificationToken")?,
+        domains: Vec::new(),
         title: row.try_get("name")?,
         description: row
             .try_get::<Option<String>, _>("description")?
@@ -426,7 +417,9 @@ impl PgPlatformStore {
         };
         let id: Uuid = row.try_get("_id")?;
         let project_id_uuid: Uuid = row.try_get("projectId")?;
-        let domains = self.domains_of(id).await?;
+        let domains = self
+            .domains_of("StatusPageDomain", "statusPageId", id)
+            .await?;
         let mut named = Vec::new();
         for (column, name) in ASSET_COLUMNS {
             named.extend(
@@ -506,17 +499,21 @@ impl PgPlatformStore {
         }))
     }
 
+    /// The custom domains that `table` keeps for the page or the form in its column `owner`, the
+    /// newest first.
     async fn domains_of(
         &self,
-        status_page_id: Uuid,
+        table: &str,
+        owner: &str,
+        owner_id: Uuid,
     ) -> Result<Vec<StatusPageDomainRecord>, sqlx::Error> {
         let sql = format!(
-            r#"SELECT {DOMAIN_COLUMNS} FROM "StatusPageDomain"
-               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+            r#"SELECT {DOMAIN_COLUMNS} FROM "{table}"
+               WHERE "{owner}" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC, "_id""#
         );
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(status_page_id)
+            .bind(owner_id)
             .fetch_all(&self.pool)
             .await?
             .iter()
@@ -693,6 +690,14 @@ impl PgPlatformStore {
         }))
     }
 
+    /// `form` with what its own row does not hold: its custom domains and its images.
+    async fn complete_form(&self, mut form: FormRecord) -> Result<FormRecord, sqlx::Error> {
+        if let Some(id) = id_of(&form.id) {
+            form.domains = self.domains_of("FormDomain", "formId", id).await?;
+        }
+        self.hydrate_form_branding(form).await
+    }
+
     async fn hydrate_form_branding(&self, mut form: FormRecord) -> Result<FormRecord, sqlx::Error> {
         let logo_uuid = form.logo_file_id.as_deref().and_then(id_of);
         let favicon_uuid = form.favicon_file_id.as_deref().and_then(id_of);
@@ -739,7 +744,7 @@ impl PgPlatformStore {
         key: Uuid,
     ) -> Result<Option<FormRecord>, sqlx::Error> {
         let sql = format!(
-            r#"SELECT {FORM_COLUMNS} FROM "Form" f {FORM_PROJECT_JOIN} {FORM_DOMAIN_JOIN}
+            r#"SELECT {FORM_COLUMNS} FROM "Form" f {FORM_PROJECT_JOIN}
                WHERE f."deletedAt" IS NULL AND {condition}"#
         );
         let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -750,7 +755,7 @@ impl PgPlatformStore {
             return Ok(None);
         };
         let form = form_of(self, &row)?;
-        self.hydrate_form_branding(form).await.map(Some)
+        self.complete_form(form).await.map(Some)
     }
 }
 
@@ -819,7 +824,9 @@ impl PlatformStore for PgPlatformStore {
         let Some(id) = id_of(status_page_id) else {
             return Ok(Vec::new());
         };
-        self.domains_of(id).await.map_err(failed)
+        self.domains_of("StatusPageDomain", "statusPageId", id)
+            .await
+            .map_err(failed)
     }
 
     async fn has_verified_status_page_custom_domain(
@@ -1125,10 +1132,7 @@ impl PlatformStore for PgPlatformStore {
             return Ok(None);
         };
         let form = form_of(self, &row).map_err(failed)?;
-        self.hydrate_form_branding(form)
-            .await
-            .map(Some)
-            .map_err(failed)
+        self.complete_form(form).await.map(Some).map_err(failed)
     }
 
     async fn get_form(&self, form_id: &str) -> StoreResult<Option<FormRecord>> {
