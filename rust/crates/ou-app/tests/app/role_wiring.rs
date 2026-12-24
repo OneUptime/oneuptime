@@ -2,7 +2,7 @@
 //! web, worker, critical worker, ingest and telemetry writer containers - holds in each of them
 //! what the one process that does everything holds (#16891): what the models' hooks reach out
 //! with, what OneUptime AI's tools read and write with, the inventories' settings, and the rule
-//! for the installation's own name in emails.
+//! for the installation's own name in what it sends.
 //!
 //! Each test composes one role. What a process installs once stays for its life, so a test sees
 //! only what its own role put in place: nextest runs every test in a process of its own.
@@ -18,7 +18,9 @@ use ou_app::features::{Composition, Started};
 use ou_app::licensing::EnterpriseLicensing;
 use ou_app::{edition, AppFiles, Datastores};
 use ou_db_pg::{find_table, InteractionProps};
+use ou_frontend_host::spa::ProductBranding;
 use ou_notifications::email_store::{EmailStore, PgEmailStore};
+use ou_notifications::{installation_brand, InstallationBrand};
 use ou_runtime::StartupGate;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -69,6 +71,15 @@ impl EnterpriseModule for License {
 
     fn is_white_label_allowed(&self) -> bool {
         self.lets_white_label.load(Ordering::SeqCst)
+    }
+
+    fn held_product_branding(&self) -> Option<ProductBranding> {
+        self.is_white_label_allowed().then(|| ProductBranding {
+            product_name: Some("Acme Ops".to_owned()),
+            logo_url: Some("/api/branding/logo".to_owned()),
+            favicon_url: Some("/api/branding/favicon".to_owned()),
+            ..ProductBranding::default()
+        })
     }
 
     fn licensing(&self, _: &EnterpriseContext<'_>) -> Option<Arc<dyn EnterpriseLicensing>> {
@@ -155,13 +166,24 @@ impl RoleProcess {
             "{role}"
         );
 
-        // Any role sends emails: each asks the license before it shows the installation's name.
+        // Any role sends messages: each asks the license before it shows the installation's name.
         let emails = PgEmailStore::new(database.service());
-        assert!(!emails.is_white_label_active(), "{role}");
-        self.license.lets_white_label.store(true, Ordering::SeqCst);
-        assert!(emails.is_white_label_active(), "{role}");
-        self.license.lets_white_label.store(false, Ordering::SeqCst);
-        assert!(!emails.is_white_label_active(), "{role}");
+        let of_its_own = InstallationBrand {
+            product_name: Some("Acme Ops".to_owned()),
+            logo_url: Some("/api/branding/logo".to_owned()),
+            icon_url: Some("/api/branding/favicon".to_owned()),
+        };
+        for (is_allowed, brand) in [
+            (false, InstallationBrand::default()),
+            (true, of_its_own),
+            (false, InstallationBrand::default()),
+        ] {
+            self.license
+                .lets_white_label
+                .store(is_allowed, Ordering::SeqCst);
+            assert_eq!(emails.is_white_label_active(), is_allowed, "{role}");
+            assert_eq!(installation_brand(), brand, "{role}");
+        }
         Ok(())
     }
 

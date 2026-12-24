@@ -633,6 +633,7 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
         None
     );
     assert_eq!(bare.product_branding_logo(), None);
+    assert_eq!(bare.held_product_branding(), None);
     assert!(bare.billing_provider(&context).is_none());
     // Nor is a marketplace-billed project's plan change told to it.
     assert!(project_billing_hooks(Some(&bare)).is_none());

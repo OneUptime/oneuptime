@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_templates::{EmailEnvelope, ONEUPTIME_PRODUCT_NAME};
+use crate::installation_brand::installation_brand;
 /// The category (`RollupCategory`'s stored value) an email of a
 /// `UserNotificationSetting.eventType` rolls up in, from Node's table.
 pub use crate::rollup_category::rollup_category_for_event;
@@ -564,8 +565,11 @@ fn is_stripped_symbol_or_emoji(cp: u32) -> bool {
 /// `#14422` Finding 4): converts to GSM-7 look-alikes, drops the turn-off footer
 /// when doing so fits the message into 1 SMS segment, and caps extremely long owner
 /// SMS texts to at most 3 GSM-7 segments (~459 chars) while preserving any trailing URL.
+/// It is made to fit with the installation's own name in it, as it goes out.
 pub fn fit_notification_sms_for_sending(message: &str) -> String {
-    let written = to_gsm7_message(message);
+    let written = installation_brand()
+        .text(&to_gsm7_message(message))
+        .into_owned();
     if count_sms_segments(&written) <= 1 {
         return written;
     }

@@ -14,7 +14,7 @@ use crate::smpp_session::{SmppDeliveryReceipt, SmppReceipts};
 use crate::voice_sms::{
     build_plivo_voice_xml, build_plivo_voice_xml_with_steps, plivo_answer_of_log,
     rewrite_twilio_public_path, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
-    AlternativeCallGather, TelephonyProviderKind, TwimlStep,
+    words_of_an_unknown_call, AlternativeCallGather, TelephonyProviderKind, TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
@@ -722,8 +722,9 @@ pub async fn handle_plivo_answer_webhook(
 
 /// What a call says whose answer is no longer kept, from its words.
 fn plivo_xml_of(words: Option<Value>) -> String {
+    let nothing_known = || build_plivo_voice_xml(&words_of_an_unknown_call(), None, None);
     let Some(call_data) = words else {
-        return FALLBACK_PLIVO_XML.to_owned();
+        return nothing_known();
     };
     let voice = call_data.get("voice").and_then(Value::as_str);
     let language = call_data.get("language").and_then(Value::as_str);
@@ -737,7 +738,7 @@ fn plivo_xml_of(words: Option<Value>) -> String {
     } else if let Some(words) = words {
         build_plivo_voice_xml(&words, voice, language)
     } else {
-        FALLBACK_PLIVO_XML.to_owned()
+        nothing_known()
     }
 }
 
@@ -976,7 +977,7 @@ pub async fn handle_sinch_voice_callback(
 
     // ACE / ICE: return SVAML `runMenu` DTMF instruction when the call carries a Gather step,
     // otherwise speak the alert message and hang up (`A4-T3-16`).
-    let mut spoken = "OneUptime alert notification.".to_owned();
+    let mut spoken = words_of_an_unknown_call();
     let mut dtmf_svaml: Option<Value> = None;
     if let Some(store) = &state.data_store {
         // The call is on the line, and is told this much rather than nothing.

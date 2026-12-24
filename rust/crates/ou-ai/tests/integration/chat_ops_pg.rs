@@ -1148,6 +1148,9 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     assert!(personal_llm.messages[0]
         .content
         .contains("Microsoft Teams has no modes: never tell them to switch modes."));
+    assert!(personal_llm.messages[0]
+        .content
+        .contains("typed to the OneUptime bot;"));
     assert_eq!(
         personal_llm.messages[1].content,
         "How are monitors looking?"
@@ -1161,7 +1164,12 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
         "which incidents are open?"
     );
 
-    // 2. Channel mention -> "Looking into it…" placeholder replaced in place via PUT!
+    // 2. Channel mention -> "Looking into it…" placeholder replaced in place via PUT! From here
+    // on the installation goes by a name of its own.
+    ou_notifications::set_installation_brand(Arc::new(|| ou_notifications::InstallationBrand {
+        product_name: Some("Acme Ops".to_owned()),
+        ..Default::default()
+    }));
     let channel_activity = json!({
         "type": "message",
         "id": "c-msg-live",
@@ -1221,16 +1229,21 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
         updated_payload["entities"][0]["additionalType"],
         json!(["AIGeneratedContent"])
     );
-    assert!(updated_payload["text"]
-        .as_str()
-        .unwrap_or("")
-        .contains("Channel finding about INC-42."));
+    let updated_text = updated_payload["text"].as_str().unwrap_or("");
+    assert!(updated_text.contains("Channel finding about INC-42."));
+    assert!(
+        updated_text.contains("_Written by Acme Ops AI, which can make mistakes"),
+        "{updated_text}"
+    );
 
     // Verify channel thread history + incident record context reached LLM.
     let ch_llm = &llm.captured()[2];
     assert!(ch_llm.messages[0]
         .content
         .contains("INC-42 Checkout API 500s"));
+    assert!(ch_llm.messages[0]
+        .content
+        .contains("typed to the Acme Ops bot;"));
     assert_eq!(ch_llm.messages[1].content, "Checkout alert fired");
     assert_eq!(ch_llm.messages[2].content, "Looking into Checkout now.");
     assert_eq!(ch_llm.messages[3].content, "why is checkout failing?");

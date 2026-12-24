@@ -50,7 +50,7 @@ fn call_about_no_record(ctx: &MethodDeliveryContext<'_>) -> PageCall {
     };
     PageCall {
         sentences: vec![CallSentence {
-            text: format!("This is {what} from One Uptime for project {project}. {title}."),
+            text: format!("This is {what} from OneUptime for project {project}. {title}."),
             is_repeated: true,
             ..CallSentence::default()
         }],
