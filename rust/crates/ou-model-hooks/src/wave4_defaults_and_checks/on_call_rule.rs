@@ -14,7 +14,9 @@ use super::project_id_of;
 use crate::deps::AiFirstResponderHandoffRelay;
 use crate::{js, project_records};
 use async_trait::async_trait;
-use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
+use ou_db_pg::on_call_run_feed::{
+    OnCallRunFeedNews, OnCallRunFeedRelay, ON_CALL_RUN_EXECUTION_STARTED_MESSAGE,
+};
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
     OnDelete, OnUpdate, PgRow, UpdateBy,
@@ -236,7 +238,7 @@ async fn start_held_runs(
     sqlx::query_scalar(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Scheduled',
-               "statusMessage" = 'Execution started.',
+               "statusMessage" = $4,
                "pagingStartsAt" = NOW(),
                "aiHoldOutcome" = 'Handed off',
                "pagingStartedEarlyReason" = $3,
@@ -250,6 +252,7 @@ async fn start_held_runs(
     .bind(project_id)
     .bind(policy_ids)
     .bind(RULE_STOPPED_HOLDING)
+    .bind(ON_CALL_RUN_EXECUTION_STARTED_MESSAGE)
     .fetch_all(pool)
     .await
 }

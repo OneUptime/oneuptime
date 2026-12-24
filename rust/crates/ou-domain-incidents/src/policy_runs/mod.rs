@@ -13,6 +13,8 @@
 //!   `acknowledgement_clocks` starts those timeouts.
 //! - `page_endings`: which runs and pages an acknowledged record ends, and which only an
 //!   answer does.
+//! - `retries`: when a run's step or a person's page that failed is tried again, and what it says
+//!   once it ran out of tries.
 //! - `run_wait`: until when a run waits to page, why, and how it says so.
 //! - [`stuck`]: `TimeoutStuckExecutions`, which hands a run whose start never finished to its
 //!   escalation, and ends a direct page or a test page that never started.
@@ -38,6 +40,7 @@ pub mod in_flight;
 pub mod jobs;
 pub mod page_again;
 pub(crate) mod page_endings;
+pub(crate) mod retries;
 mod rounds;
 pub mod run_message;
 pub mod run_starter;

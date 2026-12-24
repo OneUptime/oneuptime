@@ -1,5 +1,7 @@
-import { describeAnswerTime } from "../OnCallTestPage/TestPageResult";
-import { CHANNEL_NAMES } from "../OnCallTestPage/OnCallTestPageWords";
+import {
+  CHANNEL_NAMES,
+  describeAnswerTime,
+} from "../OnCallTestPage/OnCallTestPageWords";
 import {
   getOnCallLogNotificationLineWords,
   getOnCallLogStepWords,

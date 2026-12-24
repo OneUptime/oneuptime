@@ -886,9 +886,11 @@ async fn wave7_execute_pending_failures_backoff_max_tries_and_ai_hold_clear_pg()
         .set(
             &format!("OnCallPolicyRunStepFailure:{run_exhausted}"),
             json!({
-                "failed_tries": 9,
-                "retry_at_ms": (now - ChronoDuration::minutes(1)).timestamp_millis(),
-                "last_error": "prior store outage"
+                "failedTries": 9,
+                "firstFailedAt": (now - ChronoDuration::minutes(37)).timestamp_millis(),
+                "lastFailedAt": (now - ChronoDuration::minutes(6)).timestamp_millis(),
+                "retryAt": (now - ChronoDuration::minutes(1)).timestamp_millis(),
+                "lastError": "prior store outage"
             })
             .to_string(),
             Duration::from_secs(3600),
@@ -919,15 +921,17 @@ async fn wave7_execute_pending_failures_backoff_max_tries_and_ai_hold_clear_pg()
     .await?;
     assert_eq!(exhausted_status, "Error");
 
-    // Exercise run_step_backoff_minutes across tries 1, 2, 3, 4!
+    // A step that failed is tried again, and waits longer after each try.
     for (tries, mins) in [(1u32, 2i64), (2, 5), (3, 10), (4, 20)] {
         cache
             .set(
                 &format!("OnCallPolicyRunStepFailure:{run_backoff}"),
                 json!({
-                    "failed_tries": tries,
-                    "retry_at_ms": (now - ChronoDuration::seconds(5)).timestamp_millis(),
-                    "last_error": "outage"
+                    "failedTries": tries,
+                    "firstFailedAt": (now - ChronoDuration::minutes(9)).timestamp_millis(),
+                    "lastFailedAt": (now - ChronoDuration::minutes(4)).timestamp_millis(),
+                    "retryAt": (now - ChronoDuration::seconds(5)).timestamp_millis(),
+                    "lastError": "outage"
                 })
                 .to_string(),
                 Duration::from_secs(3600),

@@ -812,3 +812,50 @@ impl LiveNotificationDispatcher {
         sent.is_ok()
     }
 }
+
+/// What the log says of somebody who opted out of pages about alert episodes of "Critical", and
+/// what it says became of a page about one that none of its person's rules can send: a line for
+/// each case, for the test of what the Dashboard reads (`escalation/log_lines_tests.rs`).
+#[cfg(test)]
+pub(crate) fn lines_without_rule() -> (String, Vec<String>) {
+    let unusable = |channel| UnusableMethod {
+        channel,
+        method_id: Uuid::nil(),
+        why: super::unusable::Why::NotVerified,
+        name: String::new(),
+    };
+    let page = |why: NoRuleSends| PageWithoutRule {
+        why,
+        project_id: Uuid::nil(),
+        user_id: Uuid::nil(),
+        policy_id: None,
+        is_test_page: false,
+        noun: "alert episode",
+        tab: "",
+        severity: "Critical".to_string(),
+    };
+    let lines = [
+        NoRuleSends::NoRule,
+        NoRuleSends::ChannelsOff(vec!["SMS", "Push"]),
+        NoRuleSends::Unusable {
+            methods: vec![unusable(DispatchChannel::Push)],
+            off: vec!["SMS"],
+        },
+        NoRuleSends::Unusable {
+            methods: vec![unusable(DispatchChannel::CustomChannel)],
+            off: Vec::new(),
+        },
+    ]
+    .into_iter()
+    .map(page)
+    .flat_map(|page| {
+        [
+            page.message(&Fallback::To(vec!["Email", "WhatsApp"]), None),
+            page.message(&Fallback::SwitchedOff, None),
+            page.message(&Fallback::NoMethod, None),
+            page.message(&Fallback::NoMethod, Some("Ada Lovelace")),
+        ]
+    })
+    .collect();
+    (page(NoRuleSends::NoRule).opted_out_message(), lines)
+}

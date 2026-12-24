@@ -62,6 +62,7 @@ use crate::toolbox::{build_full_toolbox_definitions, ClickHouseQueryClient};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::read_audience_reader::ReadAudienceSubject;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -1600,7 +1601,7 @@ pub async fn release_first_responder_holds_in_pg_with_feed(
                "pagingStartsAt" = $3,
                "aiHoldOutcome" = $4,
                "pagingStartedEarlyReason" = $5,
-               "statusMessage" = 'Execution started.',
+               "statusMessage" = $6,
                "version" = "version" + 1,
                "updatedAt" = $3
            WHERE "projectId" = $1
@@ -1616,6 +1617,7 @@ pub async fn release_first_responder_holds_in_pg_with_feed(
         .bind(now)
         .bind(AI_HOLD_PAGE_NOW_PRESSED)
         .bind(&clipped_reason)
+        .bind(ON_CALL_RUN_EXECUTION_STARTED_MESSAGE)
         .fetch_all(pool)
         .await
         .map_err(|e| format!("failed to release AI first-responder holds: {e}"))?;

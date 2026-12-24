@@ -49,7 +49,6 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod execution;
-mod retries;
 mod send_again;
 mod stuck_notifications;
 
@@ -73,6 +72,10 @@ const PAGE_SIZE: usize = 100;
 const STUCK_TIMELINE_MINUTES: i64 = 15;
 const FAILURE_BACKOFF_NAMESPACE: &str = "on-call-user-log-failures";
 const FAILURE_BACKOFF_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// What a page says that stopped because its person left the project
+/// (`NO_LONGER_A_PROJECT_MEMBER_STATUS_MESSAGE`).
+pub(crate) const NO_LONGER_MEMBER_MESSAGE: &str = "Stopped because this user is no longer a member of the project. Their remaining notification rules were not run.";
 
 /// How long a page has to start before this job looks after it, and until when: whoever paged
 /// the person could not even write that the start failed.
@@ -239,16 +242,20 @@ fn rule_type_for_record(page: &LoadedPageRow) -> &'static str {
     }
 }
 
+/// Writes where a page stands, and with it the run's line that paged the person; what both say
+/// stays without a `status_message`.
 async fn update_user_on_call_log_status(
     deps: &UserOnCallPendingDeps<'_>,
     log_id: Uuid,
     status: UserOnCallPageStatus,
-    status_message: &str,
+    status_message: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     if let Some(table) = ou_db_pg::find_table("UserOnCallLog") {
         let mut data = Map::new();
         data.insert("status".to_string(), json!(status.as_str()));
-        data.insert("statusMessage".to_string(), json!(status_message));
+        if let Some(message) = status_message {
+            data.insert("statusMessage".to_string(), json!(message));
+        }
         if deps
             .service
             .update_one_by_id(table, log_id, data, None, &InteractionProps::root())
@@ -261,7 +268,7 @@ async fn update_user_on_call_log_status(
     sqlx::query(
         r#"UPDATE "UserOnCallLog"
            SET "status" = $2,
-               "statusMessage" = $3,
+               "statusMessage" = COALESCE($3, "statusMessage"),
                "version" = "version" + 1,
                "updatedAt" = NOW()
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
