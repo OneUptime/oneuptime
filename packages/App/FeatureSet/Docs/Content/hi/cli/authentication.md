@@ -224,8 +224,8 @@ OneUptime Cloud पर, प्रोजेक्ट **Growth** प्लान �
 `Error: Request failed to https://...` का मतलब है कि CLI उस पते पर OneUptime तक नहीं पहुँच सका। `oneuptime whoami` से URL जाँचें: यह वही पता है जिस पर आप OneUptime खोलते हैं, `https://` के साथ, जैसे `https://oneuptime.com`।
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details पते ने जवाब दिया, पर वैसे नहीं जैसे OneUptime देता है
+`Error: https://... answered with a web page, not as OneUptime does.` का मतलब है कि कमांड का जवाब किसी और ने दिया: किसी दूसरी वेबसाइट ने, या OneUptime के आगे लगे किसी प्रॉक्सी ने जो पहले साइन-इन माँगता है। OneUptime ने कमांड देखी ही नहीं, इसलिए कुछ भी सहेजा, बदला या हटाया नहीं गया, और एग्ज़िट कोड `1` है। `oneuptime whoami` से URL जाँचें। अगर कोई प्रॉक्सी साइन-इन माँगता है, तो CLI के अनुरोधों को उसके बिना जाने दें: उनमें मौजूद कुंजी बताती है कि उन्हें किसने भेजा।
 :::
 
 :::details सर्वर का प्रमाणपत्र स्वीकार नहीं हुआ
