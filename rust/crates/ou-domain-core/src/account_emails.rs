@@ -168,13 +168,9 @@ fn is_same_address(one: &str, other: &str) -> bool {
     one.trim().eq_ignore_ascii_case(other.trim())
 }
 
-/// Where OneUptime's own write of an address names who it is for: a key of the update's
-/// `misc_data_props`, under which SCIM names the identity provider. Read on a root write only: a
-/// request's `miscDataProps` are its caller's to write.
-pub const EMAIL_ADDRESS_CHANGED_BY_KEY: &str = "emailAddressChangedBy";
-
-/// What a write names there when the organization's identity provider made the change.
-pub const EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER: &str = "IdentityProvider";
+pub use ou_db_pg::private_user_invitations::{
+    EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
+};
 
 /// The changer a write names, or none when it names no such one (`isEmailAddressChangedBy`).
 fn named_changer(name: &Value) -> Option<EmailAddressChanger> {
