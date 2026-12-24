@@ -643,7 +643,10 @@ detection:
   selection: {className: Authentication, statusName: Failure}
   condition: selection";
 
-async fn findings_by_message(ch: &ClickHouseClient, rule: Uuid) -> TestResult<Vec<String>> {
+pub(crate) async fn findings_by_message(
+    ch: &ClickHouseClient,
+    rule: Uuid,
+) -> TestResult<Vec<String>> {
     Ok(findings_of(ch, rule)
         .await?
         .iter()

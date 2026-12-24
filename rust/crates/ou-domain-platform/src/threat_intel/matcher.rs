@@ -13,15 +13,21 @@
 //! [`MAX_GROUPS_PER_EVALUATION`] they are recorded and one case about the feed holds them, never
 //! dropped without a word.
 //!
+//! A window is one of arrivals, whenever in the day before the events happened, so each is
+//! compared once, however late it comes (#18855). The last one ends half a minute ago, or before
+//! the oldest of what waits to be stored.
+//!
 //! A check that failed, that could not write all it matched, or that was cut short, is done again
 //! with the same window before any other of the feed ([`crate::security_kept_matches`]). What a
 //! check writes is known by the window's end, so nothing opens twice.
 
 use super::indicator_matches::{
-    find_indicator_matches, IndicatorMatchGroup, DETECTION_FINDING_CLASS_UID,
+    arrived_in, find_indicator_matches, IndicatorMatchGroup, DETECTION_FINDING_CLASS_UID,
 };
 use super::indicator_range::is_indicator_range;
 use crate::detection_reads::read_written_findings;
+use crate::detection_rule_evaluator::floor_to_second;
+use crate::security_arrivals::{read_storing, stored_too_late, stored_too_late_notice};
 use crate::security_case_ingest::{
     record_detections_of_run, SecurityDetectionSignal, LONGEST_WAIT_FOR_CASES, SOURCE_THREAT_INTEL,
 };
@@ -54,12 +60,13 @@ use crate::security_signals::{
     detection_fingerprints_of_source, DetectionFingerprintKind, DetectionFingerprints,
 };
 use chrono::{DateTime, Duration, Utc};
-use ou_db_ch::{ClickHouseClient, QuerySettings, Statement};
+use ou_db_ch::{ClickHouseClient, QuerySettings};
 use ou_db_pg::InteractionProps;
 use ou_markdown::FeedMarkdown;
 use ou_security::log_parsers::js::{js_lower, js_trim};
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::redaction::short_error_text;
+use ou_workers::stored_telemetry::Storing;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
@@ -75,6 +82,8 @@ pub const MATCH_MAX_LOOKBACK_IN_MINUTES: i64 = 24 * 60;
 /// How far back a feed's first check reads (`THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES`), and
 /// how much any check does.
 pub const FIRST_MATCH_WINDOW_IN_MINUTES: i64 = 15;
+/// How far behind the clock a check stays, so that every event stamped by then is in the table.
+const MATCH_SETTLE_IN_SECONDS: i64 = 30;
 /// The indicator values one check opens records for (`THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION`).
 pub const MAX_GROUPS_PER_EVALUATION: usize = 100;
 /// The indicator values one check records (`THREAT_INTEL_MAX_FINDINGS_PER_EVALUATION`).
@@ -235,6 +244,8 @@ struct Check<'a> {
     window: (DateTime<Utc>, DateTime<Utc>),
     /// For a window that is checked again: when it first was.
     first_tried_at: Option<DateTime<Utc>>,
+    /// How far what arrived is stored.
+    storing: Storing,
 }
 
 impl Check<'_> {
@@ -619,7 +630,9 @@ impl ThreatIntelMatches {
     /// When the events or the indicators cannot be read, or what they matched not be written:
     /// what the feed says until the same events are checked again.
     pub async fn evaluate_feed(&self, feed: &MatchFeed) -> Result<MatchResult, String> {
-        let now = js_now();
+        let storing = read_storing(&self.deps.pool).await?;
+        let settle = Duration::seconds(MATCH_SETTLE_IN_SECONDS);
+        let last = floor_to_second(storing.clock(js_now(), settle) - settle);
         let kept = kept_runs(&self.deps.pool, &[feed.id])
             .await?
             .remove(&feed.id)
@@ -629,24 +642,26 @@ impl ThreatIntelMatches {
             });
         let mut from = feed
             .last_evaluated_at
-            .unwrap_or_else(|| now - Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES))
-            .max(now - Duration::minutes(MATCH_MAX_LOOKBACK_IN_MINUTES));
+            .unwrap_or_else(|| last - Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES))
+            .max(last - Duration::minutes(MATCH_MAX_LOOKBACK_IN_MINUTES));
         let mut total = MatchResult::default();
         if let Some(kept) = kept {
             let again = Check {
                 feed,
                 window: (kept.judged_from, kept.judged_until),
                 first_tried_at: Some(kept.first_tried_at),
+                storing,
             };
             total.add(&self.check(&again).await?);
             from = kept.judged_until;
         }
-        while from < now {
-            let until = now.min(from + Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES));
+        while from < last {
+            let until = last.min(from + Duration::minutes(FIRST_MATCH_WINDOW_IN_MINUTES));
             let check = Check {
                 feed,
                 window: (from, until),
                 first_tried_at: None,
+                storing,
             };
             total.add(&self.check(&check).await?);
             from = until;
@@ -712,6 +727,12 @@ impl ThreatIntelMatches {
             tracing::warn!(feed_id = %feed.id, "ThreatIntelMatcher: {notice}");
             Some(notice)
         };
+        let passed = check.storing.passed(window.1);
+        let too_late = stored_too_late(pool, feed.id, passed, js_now()).await?;
+        let too_late =
+            too_late.map(|when| stored_too_late_notice("This check did not compare", when));
+        let notices = [said, too_late].into_iter().flatten();
+        let said = notices.reduce(|said, too_late| format!("{said} {too_late}"));
         let until = date_text(window.1);
         let mut data = Map::from_iter([
             ("lastEvaluatedAt".to_string(), json!(&until)),
@@ -1078,7 +1099,7 @@ impl ThreatIntelMatches {
         &self,
         project_id: Uuid,
         opened: &[IndicatorMatchGroup],
-        (start, end): (DateTime<Utc>, DateTime<Utc>),
+        window: (DateTime<Utc>, DateTime<Utc>),
     ) -> BTreeMap<String, MatchedEvents> {
         let Some(ch) = self.deps.clickhouse.as_ref() else {
             return BTreeMap::new();
@@ -1108,12 +1129,13 @@ impl ThreatIntelMatches {
             .map(|group| group.indicator_value.clone())
             .collect();
         let project = project_id.to_string();
-        let condition = Statement::from_sql("1");
+        let arrival = arrived_in(window);
+        let condition = arrival.is_candidate();
         let read = MatchedEventsRead {
             database: ch.database(),
             project_id: &project,
-            start,
-            end,
+            start: arrival.candidate_start,
+            end: arrival.candidate_end,
             condition: &condition,
             group_expression: None,
             group_values: &values,

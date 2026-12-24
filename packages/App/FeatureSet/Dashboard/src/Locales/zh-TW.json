@@ -50010,7 +50010,7 @@
   "The check was not added.": "檢查未新增。",
   "The check was not written.": "檢查未撰寫。",
   "The checkout stack's production account": "結帳堆疊的正式環境帳戶",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "檢查落後超過一天，跳過了 {{from}} 到 {{to}} 之間到達的日誌。",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "檢查沒有讀取 {{from}} 到 {{to}} 之間到達的全部內容：OneUptime 落後太多。",
   "The checks found nothing wrong with this workflow.": "The checks found nothing wrong with this workflow.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "它對回應內容所做的檢查不會匯入。請在 OneUptime 中將其新增為條件。",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "斷路器已於 {{time}} 停止此管道：它讀取的某張資料表檢查失敗或已延遲。",

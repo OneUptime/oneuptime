@@ -193,12 +193,13 @@ Markeren kent alleen de indicatoren die bestaan wanneer een gebeurtenis binnenko
 
 ### Elke minuut vergeleken
 
-Elke minuut worden de actieve indicatoren van elke ingeschakelde feed vergeleken met de gebeurtenissen waarvan de gebeurtenistijd na de vorige controle van de feed valt. Zo wordt intel opgevangen die binnenkwam nadat een gebeurtenis was gemarkeerd.
+Elke minuut worden de actieve indicatoren van elke ingeschakelde feed vergeleken met de gebeurtenissen die sinds de vorige controle van de feed zijn binnengekomen, tot een halve minuut geleden, ook als ze tot een dag eerder plaatsvonden. Zo wordt intel opgevangen die binnenkwam nadat een gebeurtenis was gemarkeerd.
 
-- De eerste controle dekt de laatste 15 minuten. Na een storing haalt de volgende controle hoogstens de laatste 24 uur in.
-- Elk venster wordt één keer gecontroleerd. Intel die binnenkomt nadat zijn venster is gecontroleerd, geldt alleen voor latere gebeurtenissen.
+- De eerste controle dekt de laatste 15 minuten. Na een storing halen de controles hoogstens de laatste 24 uur in.
+- Elke gebeurtenis wordt één keer gecontroleerd. Intel die daarna binnenkomt, geldt alleen voor latere gebeurtenissen.
 - Een controle die mislukt, omdat haar gebeurtenissen niet te lezen zijn of een zaak, waarschuwing of incident niet te schrijven is, wordt elke minuut overgedaan en opent niets twee keer. Wat drie keer wordt geweigerd of na een uur nog mislukt, wordt opgegeven, en de **Laatste fout bij matchen** van de feed zegt een dag lang wat er ontbreekt.
-- Een gebeurtenis die te laat binnenkomt, met een tijd van vóór de vorige controle, wordt nog steeds bij binnenkomst gemarkeerd, maar niet vergeleken.
+- Een gebeurtenis die meer dan een dag nadat ze plaatsvond binnenkomt, wordt bij binnenkomst gemarkeerd, maar niet vergeleken.
+- Zolang binnengekomen gebeurtenissen wachten om te worden opgeslagen, wachten de controles mee, net als de uitvoeringen van detectieregels: zie [Beveiligingsgebeurtenissen](/docs/telemetry/security-events).
 - Elke controle legt elke gematchte indicatorwaarde vast als Detection Finding, tot 10.000 per feed. Waarschuwingen, incidenten en zaken openen voor de 100 waarden die in de meeste gebeurtenissen voorkomen; de rest deelt één zaak over de feed, en de **Laatste fout bij matchen** van de feed zegt hoeveel er matchten.
 
 ### Wat een match doet

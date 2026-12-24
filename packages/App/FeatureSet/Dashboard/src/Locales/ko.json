@@ -50010,7 +50010,7 @@
   "The check was not added.": "검사가 추가되지 않았습니다.",
   "The check was not written.": "검사가 작성되지 않았습니다.",
   "The checkout stack's production account": "체크아웃 스택의 프로덕션 계정",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "확인이 하루 넘게 밀려 {{from}}부터 {{to}} 사이에 들어온 로그를 건너뛰었습니다.",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "OneUptime가 너무 많이 밀려 {{from}}부터 {{to}} 사이에 들어온 것 중 일부를 확인에서 읽지 못했습니다.",
   "The checks found nothing wrong with this workflow.": "The checks found nothing wrong with this workflow.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "응답 내용에 대한 검사는 가져오지 않습니다. OneUptime에서 기준으로 추가하세요.",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "서킷 브레이커가 {{time}}에 이 파이프라인을 중지했습니다. 읽는 테이블이 검사에 실패했거나 지연되었습니다.",

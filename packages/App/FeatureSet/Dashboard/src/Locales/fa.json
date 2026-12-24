@@ -50010,7 +50010,7 @@
   "The check was not added.": "بررسی افزوده نشد.",
   "The check was not written.": "بررسی نوشته نشد.",
   "The checkout stack's production account": "حساب تولید پشتهٔ پرداخت",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "بررسی‌ها بیش از یک روز عقب افتادند و لاگ‌هایی را که بین {{from}} و {{to}} رسیده بودند رد کردند.",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "بررسی‌ها همهٔ آنچه را بین {{from}} و {{to}} رسیده بود نخواندند: OneUptime بیش از حد عقب افتاده بود.",
   "The checks found nothing wrong with this workflow.": "بررسی‌ها هیچ مشکلی در این گردش کاری پیدا نکردند.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "بررسی‌هایی که روی محتوای پاسخ انجام می‌دهد منتقل نمی‌شوند. آن‌ها را در OneUptime به‌عنوان معیار اضافه کنید.",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "مدارشکن این خط لوله را {{time}} متوقف کرد: جدولی که می‌خواند در یک بررسی ناموفق بود یا دیر شده است.",

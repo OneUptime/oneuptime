@@ -271,7 +271,10 @@ async fn count(pool: &PgPool, sql: &str, project_id: Uuid) -> TestResult<i64> {
 }
 
 /// The Detection Findings the matcher wrote, by indicator value.
-async fn findings(ch: &ClickHouseClient, project_id: Uuid) -> TestResult<Vec<(String, String)>> {
+pub(crate) async fn findings(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+) -> TestResult<Vec<(String, String)>> {
     let mut statement = Statement::from_sql(
         "SELECT attributes['oneuptime.threat.indicator_value'] AS value, severityName AS severity FROM ",
     );

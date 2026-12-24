@@ -50010,7 +50010,7 @@
   "The check was not added.": "Sjekken ble ikke lagt til.",
   "The check was not written.": "Sjekken ble ikke skrevet.",
   "The checkout stack's production account": "Produksjonskontoen til checkout-stakken",
-  "The checks fell more than a day behind and skipped the logs that arrived between {{from}} and {{to}}.": "Sjekkene havnet mer enn en dag bak og hoppet over loggene som kom mellom {{from}} og {{to}}.",
+  "The checks did not read everything that arrived between {{from}} and {{to}}: OneUptime had fallen too far behind.": "Sjekkene leste ikke alt som kom mellom {{from}} og {{to}}: OneUptime hadde havnet for langt bak.",
   "The checks found nothing wrong with this workflow.": "The checks found nothing wrong with this workflow.",
   "The checks it makes on what the answer says are not brought over. Add them as criteria in OneUptime.": "Kontrollene den gjør av innholdet i svaret, overføres ikke. Legg dem til som kriterier i OneUptime.",
   "The circuit breaker stopped this pipeline {{time}}: a table it reads failed a check or is late.": "Circuit breakeren stoppet denne pipelinen {{time}}: en tabell den leser, feilet en kontroll eller er sen.",
