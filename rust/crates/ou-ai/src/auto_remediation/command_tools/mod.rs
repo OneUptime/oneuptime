@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_resource_policy::cloud_catalog::{
     get_cloud_undo_command, parse_cloud_command, read_cloud_replaced_value, CloudUndoResult,
 };
@@ -38,13 +38,10 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::insight_scan::change_rollback::{
-    build_kubernetes_rollback_command, changed_again, describe_kubernetes_rollback,
-    find_later_change_of_deployment, parse_change_row, read_kubernetes_rollback_target,
-    KubernetesRollbackResolution, KubernetesRollbackTarget,
+    build_kubernetes_rollback_command, describe_kubernetes_rollback,
 };
 use crate::investigation_engine::{RunTool, RunToolOutcome};
 use crate::llm::LLMToolDefinition;
-use crate::recent_changes::{RecordedChange, CHANGE_GROUP_WINDOW_MINUTES};
 use crate::toolbox::ClickHouseQueryClient;
 
 use super::agent_job::{self, AgentJob};
@@ -56,6 +53,7 @@ use super::command_policy::is_riskier_change_now;
 use super::git_ops_inspector;
 use super::mcp_fix_runner::asks_two_people_to_approve;
 use super::resource_type::AiResourceType;
+use super::rollout_undo::rollout_to_undo;
 use super::suggestion::Suggestion;
 use super::target_access::{
     KubernetesAgentPosture, LinkedCloudResourceInfo, ResourceAiAgentPosture, TargetRemediationMode,
@@ -715,12 +713,18 @@ impl RemediationCommandToolkit {
             let given = arguments.get(name).and_then(Value::as_str);
             given.map(str::trim).filter(|given| !given.is_empty())
         };
-        let target = match self
-            .rollout_to_undo(text("changeId").unwrap_or_default())
-            .await
+        let target = match rollout_to_undo(
+            self.config.clickhouse.as_deref(),
+            self.config.suggestion.project_id,
+            text("changeId").unwrap_or_default(),
+        )
+        .await
         {
             Ok(target) => target,
-            Err(refusal) => return tool_error(format!("Nothing was rolled back: {refusal}")),
+            Err(refusal) => {
+                let why = refusal.for_ai();
+                return tool_error(format!("Nothing was rolled back: {why}"));
+            }
         };
         // The cluster it was rolled out on, by its id: on any other, a Deployment of the same
         // name had no such rollout, and an undo would take back whatever it runs now.
@@ -756,49 +760,6 @@ impl RemediationCommandToolkit {
                     .await
             }
             ToolkitMode::Suggest => self.propose_rollback(&rollback, target.change.id).await,
-        }
-    }
-
-    /// The rollout that the change `change_id` made, or was recorded with, as long as it is the
-    /// last of its Deployment; `Err` says why none is undone
-    /// (`ChangeRollback.resolveKubernetesTarget`).
-    async fn rollout_to_undo(&self, change_id: &str) -> Result<KubernetesRollbackTarget, String> {
-        if Uuid::parse_str(change_id).is_err() {
-            return Err("changeId must be the id of a recorded change, as the Recent changes section lists it.".to_string());
-        }
-        let Some(clickhouse) = self.config.clickhouse.as_deref() else {
-            return Err("this server keeps no recorded changes.".to_string());
-        };
-        let project_id = self.config.suggestion.project_id;
-        let change = read_change_via_client(clickhouse, project_id, change_id)
-            .await
-            .map_err(|error| format!("the change could not be read: {error}"))?
-            .ok_or_else(|| {
-                format!("No change with id {change_id} was recorded in this project.")
-            })?;
-        let rollout = match change.service_id {
-            Some(service_id) if change.fields.kubernetes_deployment.is_none() => {
-                read_sibling_rollout_via_client(clickhouse, project_id, service_id, change.time)
-                    .await
-                    .map_err(|error| {
-                        format!("the rollouts recorded with the change could not be read: {error}")
-                    })?
-                    .unwrap_or(change)
-            }
-            _ => change,
-        };
-        let target = match read_kubernetes_rollback_target(&rollout) {
-            KubernetesRollbackResolution::Target(target) => *target,
-            KubernetesRollbackResolution::Refusal(refusal) => return Err(refusal),
-        };
-        let later_changes = read_later_changes_via_client(clickhouse, project_id, &target)
-            .await
-            .map_err(|error| {
-                format!("whether the Deployment changed again after this change could not be read, and an undo would then undo the newer change: {error}")
-            })?;
-        match find_later_change_of_deployment(&target, &later_changes) {
-            Some(later) => Err(changed_again(&target, later)),
-            None => Ok(target),
         }
     }
 
@@ -944,73 +905,6 @@ fn tool_error(message: String) -> RunToolOutcome {
         row_count: 0,
         citation_label: None,
     }
-}
-
-async fn read_change_via_client(
-    clickhouse: &dyn ClickHouseQueryClient,
-    project_id: Uuid,
-    change_id: &str,
-) -> Result<Option<RecordedChange>, String> {
-    let sql = format!(
-        "SELECT _id, time, eventType, title, primaryEntityId, attributes \
-         FROM ChangeEventV1 \
-         WHERE projectId = '{}' AND _id = '{}' LIMIT 1",
-        project_id,
-        change_id.replace('\'', "''")
-    );
-    let rows = clickhouse.query_json_rows(&sql).await?;
-    Ok(rows.first().and_then(parse_change_row))
-}
-
-async fn read_sibling_rollout_via_client(
-    clickhouse: &dyn ClickHouseQueryClient,
-    project_id: Uuid,
-    service_id: Uuid,
-    around: DateTime<Utc>,
-) -> Result<Option<RecordedChange>, String> {
-    let start = (around - ChronoDuration::minutes(CHANGE_GROUP_WINDOW_MINUTES))
-        .format("%Y-%m-%d %H:%M:%S%.3f");
-    let end = (around + ChronoDuration::minutes(CHANGE_GROUP_WINDOW_MINUTES))
-        .format("%Y-%m-%d %H:%M:%S%.3f");
-    let sql = format!(
-        "SELECT _id, time, eventType, title, primaryEntityId, attributes \
-         FROM ChangeEventV1 \
-         WHERE projectId = '{project_id}' AND primaryEntityId = '{service_id}' \
-           AND time >= '{start}' AND time <= '{end}' \
-         ORDER BY time ASC LIMIT 50"
-    );
-    let rows = clickhouse.query_json_rows(&sql).await?;
-    let mut rollouts: Vec<RecordedChange> = rows
-        .iter()
-        .filter_map(parse_change_row)
-        .filter(|r| r.fields.kubernetes_deployment.is_some())
-        .collect();
-    rollouts.sort_by_key(|r| (r.time - around).num_milliseconds().abs());
-    Ok(rollouts.into_iter().next())
-}
-
-/// The changes of the target's Deployment recorded since the one to undo.
-async fn read_later_changes_via_client(
-    clickhouse: &dyn ClickHouseQueryClient,
-    project_id: Uuid,
-    target: &KubernetesRollbackTarget,
-) -> Result<Vec<RecordedChange>, String> {
-    let (since, now) = (target.change.time, Utc::now());
-    if now <= since {
-        return Ok(Vec::new());
-    }
-    let start = since.format("%Y-%m-%d %H:%M:%S%.3f");
-    let end = now.format("%Y-%m-%d %H:%M:%S%.3f");
-    let sql = format!(
-        "SELECT _id, time, eventType, title, primaryEntityId, attributes \
-         FROM ChangeEventV1 \
-         WHERE projectId = '{project_id}' \
-           AND time >= '{start}' AND time <= '{end}' AND {} \
-         ORDER BY time ASC LIMIT 200",
-        target.changes_of_deployment()
-    );
-    let rows = clickhouse.query_json_rows(&sql).await?;
-    Ok(rows.iter().filter_map(parse_change_row).collect())
 }
 
 // -----------------------------------------------------------------------------
