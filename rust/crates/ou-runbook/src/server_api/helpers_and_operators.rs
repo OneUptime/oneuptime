@@ -6,9 +6,7 @@ use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
     RunbookInputsRefusal, RUNBOOK_INPUTS_MAX_BYTES,
 };
-use crate::linked_records::{
-    Linked, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
-};
+use crate::linked_records::Linked;
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, FromRequestParts, Path, State},
@@ -25,6 +23,10 @@ use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_db_pg::{AuditEvent, AuditUpdate};
 use ou_model_hooks::cloud_cost_report::holds_any_of;
 use ou_model_hooks::runbook::RUNBOOK_RUN_PERMISSIONS;
+use ou_model_hooks::runbook_access::{
+    RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+    RUNBOOK_RUN_REFUSED_MESSAGE,
+};
 use ou_security::RateLimitGranularity;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;

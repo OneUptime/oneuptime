@@ -23,6 +23,7 @@
 use crate::cloud_cost_report::holds_any_of;
 use crate::column_writers::{column_permissions, holds_column_permission, permission_titles};
 use crate::js;
+use crate::runbook_access::{reaches_runbook, RUNBOOK_RUN_GRANULAR_PERMISSIONS};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -1096,6 +1097,51 @@ fn assert_may_run_triggers_in(
     }
 }
 
+/// An update that sets up a schedule or a webhook is held to runbooks the caller's permission to
+/// run runbooks reaches (`RunbookTriggerAccess.assertMayRunTriggersOf`).
+async fn assert_may_run_triggers_of(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    if update_by.props.is_root || update_by.props.is_master_admin {
+        return Ok(());
+    }
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+    ]);
+    let rows = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    for row in &rows {
+        let id = |column: &str| {
+            row.get(column)
+                .and_then(relation_id::read)
+                .and_then(|id| Uuid::parse_str(&id).ok())
+        };
+        let is_reached = match (id("projectId"), id("_id")) {
+            (Some(project), Some(runbook)) => {
+                reaches_runbook(
+                    ctx.service,
+                    project,
+                    runbook,
+                    &update_by.props,
+                    &RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+                )
+                .await?
+            }
+            _ => false,
+        };
+        if !is_reached {
+            return Err(DbError::NotAuthorized(
+                RUNBOOK_TRIGGER_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The project a create or an update is made in: the one it names, or the caller's.
 fn project_of(data: &PgRow, props: &InteractionProps) -> Option<String> {
     data.get("projectId")
@@ -1168,6 +1214,7 @@ impl ModelHooks for RunbookHooks {
                 &update_by.props,
                 update_by.props.normalized_tenant_id().as_deref(),
             )?;
+            assert_may_run_triggers_of(ctx, update_by).await?;
         }
         if let Some(steps) = update_by.data.get("steps").cloned() {
             if let Some(refusal) = get_unknown_step_refusal(&steps) {

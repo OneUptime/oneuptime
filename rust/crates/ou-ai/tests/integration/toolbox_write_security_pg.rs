@@ -73,16 +73,22 @@ fn props_with_permissions(
     user_id: Uuid,
     permissions: &[&str],
 ) -> InteractionProps {
+    let rows = permissions.iter().map(|p| UserPermission::allow(*p));
+    props_with_rows(project_id, user_id, rows.collect())
+}
+
+fn props_with_rows(
+    project_id: Uuid,
+    user_id: Uuid,
+    permissions: Vec<UserPermission>,
+) -> InteractionProps {
     InteractionProps {
         tenant_id: Some(project_id.to_string()),
         user_id: Some(user_id.to_string()),
         user_tenant_access_permission: HashMap::from([(
             project_id.to_string(),
             UserTenantAccessPermission {
-                permissions: permissions
-                    .iter()
-                    .map(|p| UserPermission::allow(*p))
-                    .collect(),
+                permissions,
                 is_sso_sign_in_awaited: false,
             },
         )]),
@@ -836,5 +842,265 @@ async fn authorized_writes_run_through_pg_service_fire_hooks_and_enforce_invaria
     assert_ne!(a.inc_sev_low, a.inc_sev_high);
     assert_ne!(a.alert_state_created, a.alert_state_ack);
     assert_ne!(a.alert_state_resolved, a.alert_sev);
+    Ok(())
+}
+
+/// A label of the project.
+async fn label(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    Ok(sqlx::query_scalar(
+        r##"INSERT INTO "Label" (version, "projectId", name, slug, color)
+            VALUES (1, $1, $2, $3, '#000000') RETURNING "_id""##,
+    )
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("{name}-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await?)
+}
+
+/// `record` of `table` ("Runbook", "OnCallDutyPolicy") carries `label`.
+async fn put_label(
+    pool: &PgPool,
+    table: &str,
+    column: &str,
+    record: Uuid,
+    label: Uuid,
+) -> TestResult {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}Label" ("{column}", "labelId") VALUES ($1, $2)"#
+    )))
+    .bind(record)
+    .bind(label)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// `permission`, limited to the records that carry `label`.
+fn limited_to(label: Uuid, row: UserPermission) -> UserPermission {
+    UserPermission {
+        label_ids: vec![label.to_string()],
+        ..row
+    }
+}
+
+const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
+
+/// Ask AI starts a runbook for whom the dashboard's Run Runbook starts it: somebody whose grant
+/// to run runbooks reaches that one (`RunbookRunAccess`). A grant that only shows them the
+/// runbook starts nothing.
+#[tokio::test]
+async fn a_runbook_is_started_only_for_who_may_run_that_runbook() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let a = seed_tenant(&pool, "a").await?;
+    let b = seed_tenant(&pool, "b").await?;
+    let (service, _) = build_hooked_service(&pool)?;
+    let payments = label(&pool, a.project_id, "payments").await?;
+    let search = label(&pool, a.project_id, "search").await?;
+    let refund = a.runbook_id;
+    put_label(&pool, "Runbook", "runbookId", refund, payments).await?;
+    let reindex: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Runbook" (version, "projectId", name, slug, "isEnabled", steps)
+           VALUES (1, $1, 'Rebuild the index', 'rebuild-the-index', TRUE,
+                   '[{"order":1,"title":"Step 1"}]'::jsonb)
+           RETURNING "_id""#,
+    )
+    .bind(a.project_id)
+    .fetch_one(&pool)
+    .await?;
+    put_label(&pool, "Runbook", "runbookId", reindex, search).await?;
+
+    // Everybody but the last sees both runbooks.
+    let allow = |permission: &str| UserPermission::allow(permission);
+    let runs_payments = vec![
+        limited_to(payments, allow("RunbookMember")),
+        allow("Viewer"),
+    ];
+    let runs_all_but_search = vec![
+        allow("RunbookMember"),
+        limited_to(search, UserPermission::block("RunbookMember")),
+        allow("Viewer"),
+    ];
+    let moves_runs_along = vec![allow("EditRunbookExecution"), allow("Viewer")];
+    let starts_every_run = vec![allow("CreateRunbookExecution")];
+    let calls = [
+        (&runs_payments, refund, Ok("Scheduled")),
+        (&runs_payments, reindex, Err(RUN_REFUSED)),
+        (&runs_all_but_search, refund, Ok("Scheduled")),
+        (&runs_all_but_search, reindex, Err(RUN_REFUSED)),
+        (&moves_runs_along, refund, Err(RUN_REFUSED)),
+        (&starts_every_run, reindex, Ok("Scheduled")),
+        (&starts_every_run, b.runbook_id, Err("Runbook not found.")),
+        (&starts_every_run, Uuid::new_v4(), Err("Runbook not found.")),
+    ];
+    for (case, (who, runbook, expected)) in calls.into_iter().enumerate() {
+        let answer =
+            PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx(a.project_id, a.user_id))
+                .with_record_writer(
+                    Arc::clone(&service),
+                    props_with_rows(a.project_id, a.user_id, who.clone()),
+                )
+                .execute_observability_tool(
+                    &a.project_id.to_string(),
+                    "run_runbook",
+                    &args_map(json!({ "runbookId": runbook })),
+                )
+                .await;
+        match (answer, expected) {
+            (Ok(started), Ok(says)) => assert!(started.text.contains(says), "{case}: {started:?}"),
+            (Err(refusal), Err(says)) => assert_eq!(refusal, says, "{case}"),
+            (answer, _) => return Err(format!("{case}: {answer:?}").into()),
+        }
+    }
+    let started: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "runbookId" FROM "RunbookExecution" ORDER BY "createdAt", "_id""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(started, [refund, refund, reindex]);
+    Ok(())
+}
+
+/// A run for a private incident is started only with the permissions of the teams that own it,
+/// as the dashboard's Run Runbook asks (`RunbookPrivateRecordAccess.assertMayStartFor`).
+#[tokio::test]
+async fn a_runbook_runs_for_a_private_incident_only_where_its_owners_may_run_runbooks() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let a = seed_tenant(&pool, "private").await?;
+    let (service, _) = build_hooked_service(&pool)?;
+    let mut teams = Vec::new();
+    for name in ["Runs runbooks", "Watches"] {
+        let team: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Team" (version, "projectId", name, slug) VALUES (1, $1, $2, $3)
+               RETURNING "_id""#,
+        )
+        .bind(a.project_id)
+        .bind(name)
+        .bind(format!("team-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId",
+                   "hasAcceptedInvitation")
+               VALUES (1, $1, $2, $3, TRUE)"#,
+        )
+        .bind(a.project_id)
+        .bind(team)
+        .bind(a.user_id)
+        .execute(&pool)
+        .await?;
+        teams.push(team);
+    }
+    let of_team = |team: Uuid, permission: &str| UserPermission {
+        team_id: Some(team.to_string()),
+        ..UserPermission::allow(permission)
+    };
+    let [runs_runbooks, watches] = teams[..] else {
+        return Err("two teams".into());
+    };
+    let person = props_with_rows(
+        a.project_id,
+        a.user_id,
+        vec![
+            of_team(runs_runbooks, "RunbookMember"),
+            of_team(watches, "Viewer"),
+        ],
+    );
+    let exec =
+        PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx(a.project_id, a.user_id))
+            .with_record_writer(Arc::clone(&service), person);
+    let pid = a.project_id.to_string();
+    let run_for =
+        |incident: Uuid| args_map(json!({ "runbookId": a.runbook_id, "incidentId": incident }));
+    let own = |team: Uuid| {
+        sqlx::query(
+            r#"INSERT INTO "IncidentOwnerTeam" (version, "projectId", "incidentId", "teamId")
+               VALUES (1, $1, $2, $3)"#,
+        )
+        .bind(a.project_id)
+        .bind(a.private_incident_id)
+        .bind(team)
+        .execute(&pool)
+    };
+
+    // The team that lets them see it runs no runbooks.
+    own(watches).await?;
+    let refused = exec
+        .execute_observability_tool(&pid, "run_runbook", &run_for(a.private_incident_id))
+        .await;
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("You do not have permission to run a runbook for this incident. This incident is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.")
+    );
+    // Nothing more is asked of an incident that is not private.
+    exec.execute_observability_tool(&pid, "run_runbook", &run_for(a.incident_id))
+        .await?;
+    own(runs_runbooks).await?;
+    exec.execute_observability_tool(&pid, "run_runbook", &run_for(a.private_incident_id))
+        .await?;
+    let runs_for: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "incidentId" FROM "RunbookExecution" ORDER BY "createdAt", "_id""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(runs_for, [a.incident_id, a.private_incident_id]);
+    Ok(())
+}
+
+/// Paging is a row the person makes themselves, so a policy their grant to page does not reach
+/// pages nobody, however widely another grant shows it.
+#[tokio::test]
+async fn a_policy_is_paged_only_by_who_may_page_that_policy() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let a = seed_tenant(&pool, "paging").await?;
+    let (service, _) = build_hooked_service(&pool)?;
+    let payments = label(&pool, a.project_id, "payments").await?;
+    let search = label(&pool, a.project_id, "search").await?;
+    put_label(
+        &pool,
+        "OnCallDutyPolicy",
+        "onCallDutyPolicyId",
+        a.policy_id,
+        payments,
+    )
+    .await?;
+    let pages = |label: Uuid| {
+        PgClickHouseToolExecutor::new(pool.clone(), None, caller_ctx(a.project_id, a.user_id))
+            .with_record_writer(
+                Arc::clone(&service),
+                props_with_rows(
+                    a.project_id,
+                    a.user_id,
+                    vec![
+                        limited_to(label, UserPermission::allow("OnCallMember")),
+                        UserPermission::allow("Viewer"),
+                    ],
+                ),
+            )
+    };
+    let pid = a.project_id.to_string();
+    let page = args_map(json!({ "onCallDutyPolicyId": a.policy_id, "incidentId": a.incident_id }));
+    let refused = pages(search)
+        .execute_observability_tool(&pid, "page_on_call_policy", &page)
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    pages(payments)
+        .execute_observability_tool(&pid, "page_on_call_policy", &page)
+        .await?;
+    let paged: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(paged, 1);
     Ok(())
 }
