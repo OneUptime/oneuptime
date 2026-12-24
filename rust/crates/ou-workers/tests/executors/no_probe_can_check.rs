@@ -119,7 +119,7 @@ pub(super) async fn monitor(
     Ok(monitor)
 }
 
-async fn says(pool: &PgPool, monitor: Uuid) -> Result<Option<String>, sqlx::Error> {
+pub(super) async fn says(pool: &PgPool, monitor: Uuid) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(r#"SELECT "noProbeCanCheckReason" FROM "Monitor" WHERE _id = $1"#)
         .bind(monitor)
         .fetch_one(pool)

@@ -768,6 +768,7 @@ mod helpers_unit_tests {
             keep_response_content: true,
             refusal: None,
             pause_reason: None,
+            says_nobody_checks: false,
             stored_key: None,
             first_measured_at: None,
             monitoring_interval: None,

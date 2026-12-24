@@ -33,7 +33,7 @@ Quale usare:
 | [Ping](/docs/monitor/ping-monitor) | Un nome host o un indirizzo IP | Conoscete l'host per nome; il nome viene risolto a ogni controllo, quindi il monitor segue i cambiamenti DNS. |
 
 > [!NOTE]
-> Alcuni provider di hosting bloccano ICMP sulle macchine su cui gira una sonda. Una sonda che non può inviare ping del tutto controlla invece la porta TCP `80` dell'indirizzo, così il monitor dice comunque se è raggiungibile. In quel caso perdita di pacchetti e jitter non vengono misurati.
+> Alcuni provider di hosting bloccano ICMP sulle macchine su cui gira una sonda. Una sonda che non può inviare ping del tutto si connette invece alla porta TCP `80` dell'indirizzo. Un indirizzo che accetta o rifiuta la connessione è online, e uno che lì smette di rispondere è offline. In quel caso perdita di pacchetti e jitter non vengono misurati.
 
 Una sonda che ha perso la propria connessione di rete non riporta alcun risultato, quindi non può segnare il vostro indirizzo come offline.
 
@@ -142,6 +142,10 @@ Scegliete una finestra più lunga dell'intervallo di monitoraggio, così che con
 
 :::details L'indirizzo è attivo, ma il monitor lo dà offline
 L'indirizzo, o un firewall davanti a esso, non risponde alle richieste di eco ICMP della sonda. Consentite le richieste di eco ICMP dalle sonde, oppure sorvegliate invece un servizio su quell'indirizzo con un [monitor porta](/docs/monitor/port-monitor). **Percorso di rete al momento dell'errore**, sul controllo fallito, mostra fin dove è arrivato il percorso.
+:::
+
+:::details Nessuna sonda può controllare questo monitor
+Nessuna delle sue sonde può inviare ping, e l'indirizzo non risponde nemmeno sulla porta TCP `80`, quindi nulla dice se è raggiungibile. Lo stato del monitor resta l'ultimo registrato, e dopo 15 minuti i suoi proprietari vengono avvisati. La pagina della sonda dice, sotto **Autocontrolli**, perché non può inviare ping. Eseguite il monitor su una sonda che può farlo, oppure ridate a questa i suoi ping: vedete [che cosa serve a una sonda per inviare ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details Un indirizzo IPv6 fallisce sempre

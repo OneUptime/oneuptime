@@ -26,7 +26,7 @@ flowchart TB
 Quando uma verificação falha, a sonda também rastreia a rota até o host e procura o nome dele, e anexa o que encontrou ao resultado como **Caminho de rede no momento da falha**, para você ver onde a rota se interrompeu.
 
 > [!NOTE]
-> Alguns provedores de hospedagem bloqueiam ICMP nas máquinas em que uma sonda roda. Uma sonda que não consegue enviar pings de forma alguma verifica a porta TCP `80` do host, para que o monitor ainda diga se o host está acessível. A perda de pacotes e o jitter não são medidos nesse caso.
+> Alguns provedores de hospedagem bloqueiam ICMP nas máquinas em que uma sonda roda. Uma sonda que não consegue enviar pings de forma alguma se conecta à porta TCP `80` do host. Um host que aceita ou recusa a conexão está online, e um que deixa de responder ali está offline. A perda de pacotes e o jitter não são medidos nesse caso.
 
 Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, então não pode marcar o seu host como offline.
 
@@ -140,7 +140,11 @@ Para alertar só quando a latência continua alta, ative **Avaliar este critéri
 :::details O host está no ar, mas o monitor diz que está offline
 O host, ou um firewall na frente dele, não responde às requisições de eco ICMP da sonda. Muitos servidores e redes de nuvem descartam o ping por padrão. Libere as requisições de eco ICMP das sondas, ou vigie um serviço do host com um [monitor de porta](/docs/monitor/port-monitor). **Caminho de rede no momento da falha**, na verificação que falhou, mostra até onde a rota chegou.
 
-Se o resultado da verificação mostra **Verificado com**, a sonda não conseguiu enviar pings e verificou a porta TCP `80` em vez disso, então um host que responde a pings mas não tem nada na porta `80`, como um roteador, aparece offline. Execute o monitor em uma sonda que consiga enviar pings.
+Se o resultado da verificação mostra **Verificado com**, a sonda não conseguiu enviar pings e se conectou à porta TCP `80` em vez disso. Um host que respondia ali antes e agora está em silêncio aparece offline. Execute o monitor em uma sonda que consiga enviar pings.
+:::
+
+:::details Nenhuma sonda pode verificar este monitor
+Nenhuma das sondas dele consegue enviar pings, e o host também não responde na porta TCP `80`, então nada diz se ele está no ar. O status do monitor continua sendo o último registrado, e após 15 minutos os proprietários são avisados. A página da sonda diz, em **Autoverificações**, por que ela não consegue enviar pings. Execute o monitor em uma sonda que consiga, ou devolva a esta os seus pings: veja [o que uma sonda precisa para enviar pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details A verificação falha com "This probe could not resolve" para o host

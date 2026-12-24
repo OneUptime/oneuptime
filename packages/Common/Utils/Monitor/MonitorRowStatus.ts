@@ -45,7 +45,7 @@ export enum MonitorRowStatusKind {
   MonitoringOff = "MonitoringOff",
   NoProbeEnabled = "NoProbeEnabled",
   ProbesDisconnected = "ProbesDisconnected",
-  // Its probes have no browser to run it in (Monitor.noProbeCanCheckReason).
+  // Its probes have no browser, or no pings, for it (Monitor.noProbeCanCheckReason).
   NoProbeCanCheck = "NoProbeCanCheck",
   // Never measured, and its checks held by an incident or maintenance.
   PausedBeforeFirstCheck = "PausedBeforeFirstCheck",
