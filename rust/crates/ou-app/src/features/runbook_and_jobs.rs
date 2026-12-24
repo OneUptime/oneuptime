@@ -1325,6 +1325,10 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
             limits,
             context.signing_key.active_key(),
         )));
+    // An agent registers with an ingestion key, which is looked up as the ingest does it.
+    pg_runbook
+        .server_state()
+        .set_ingestion_keys(crate::ingest::ingestion_keys(context));
     // An AI job's stored text also goes through the redaction a model is shown text with, as
     // Node's RunnerJobService stored it (`ou_runbook::ai_output`).
     pg_runbook
@@ -1345,6 +1349,10 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         (
             "answers_raised_log_levels",
             pg_runbook.server_state().has_raised_log_levels(),
+        ),
+        (
+            "looks_up_ingestion_keys",
+            pg_runbook.server_state().looks_up_ingestion_keys(),
         ),
         (
             "serves_data_observability",

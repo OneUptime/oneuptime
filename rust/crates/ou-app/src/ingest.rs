@@ -924,11 +924,11 @@ impl GcpOidcVerifier for GoogleJwksOidcVerifier {
     }
 }
 
-/// Shared PostgreSQL + `AppCache` telemetry key store with [`PgBillingProjectAdmission`]
-/// used across compatible, session replay, secondary, and source map ingest surfaces.
-fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
+/// The telemetry ingestion keys, looked up on PostgreSQL by every route that takes one: the
+/// ingest's, and those an agent registers at. A key's project is held to
+/// [`PgBillingProjectAdmission`].
+pub(crate) fn ingestion_keys(context: &Context<'_>) -> Arc<PgIngestionKeys> {
     let (env, pool) = (context.env, context.datastores.postgres.clone());
-    let app_cache = context.datastores.app_cache();
     let cache: Option<Arc<dyn CacheBackend>> = Some(context.datastores.cache_backend());
     let pubsub: Option<Arc<dyn PubSubBackend>> = Some(context.datastores.pubsub_backend());
     let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
@@ -950,14 +950,24 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
             PgKeyRefusalWriter::new(pool.clone()),
         ))));
     }
-    let keys = Arc::new(PgIngestionKeys::new(
+    Arc::new(PgIngestionKeys::new(
         pool,
         KeySecrets::new(config.encryption_secret, config.previous_encryption_secret),
-        cache.clone(),
-        pubsub.clone(),
+        cache,
+        pubsub,
         admission,
         clock,
-    ));
+    ))
+}
+
+/// Shared PostgreSQL + `AppCache` telemetry key store with [`PgBillingProjectAdmission`]
+/// used across compatible, session replay, secondary, and source map ingest surfaces.
+fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
+    let env = context.env;
+    let app_cache = context.datastores.app_cache();
+    let cache: Option<Arc<dyn CacheBackend>> = Some(context.datastores.cache_backend());
+    let pubsub: Option<Arc<dyn PubSubBackend>> = Some(context.datastores.pubsub_backend());
+    let keys = ingestion_keys(context);
     let cluster_key = ClusterKeyAuthorization::new(
         env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key(),

@@ -279,6 +279,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         ),
         Some(true)
     );
+    // An agent registers with an ingestion key, which is looked up as the ingest does it.
+    assert_eq!(
+        has(
+            "ou_runbook::server_api::build_router",
+            "looks_up_ingestion_keys"
+        ),
+        Some(true)
+    );
     // A Database Agent is handed its server's databases to read (`data_observability_agent.rs`).
     assert_eq!(
         has(

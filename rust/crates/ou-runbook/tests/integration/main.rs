@@ -50,6 +50,7 @@ mod own_changes_pg_tests;
 mod pg_queue_dispatcher_tests;
 mod pg_stores_and_code_fix;
 mod private_record_runs_pg_tests;
+mod registration_key_pg_tests;
 mod resource_ai_agent_resource_tests;
 mod run_access_pg_tests;
 mod run_audit_tests;

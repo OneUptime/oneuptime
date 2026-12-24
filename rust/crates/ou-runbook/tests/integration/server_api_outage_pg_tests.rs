@@ -41,7 +41,7 @@ async fn take(pool: &PgPool, tables: &[&str], is_away: bool) -> TestResult {
 /// A project whose keys only PostgreSQL knows: its telemetry ingestion key, and that of its
 /// cloud account's AI agent.
 async fn project(pool: &PgPool) -> TestResult<(Project, Project)> {
-    let key = format!("outage-{}", Uuid::new_v4().simple());
+    let key = Uuid::new_v4().to_string();
     let id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Outage', $1) RETURNING _id"#,
     )

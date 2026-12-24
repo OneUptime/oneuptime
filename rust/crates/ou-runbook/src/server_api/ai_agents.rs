@@ -327,7 +327,7 @@ pub(super) async fn handle_k8s_ai_register(
             Err(resp) => return resp,
         };
     let registers_with = match state
-        .resolve_registration_auth(&headers, RegistrationSurface::KubernetesAiAgent)
+        .resolve_registration_auth(&headers, TelemetryIngestSurface::KubernetesAiAgent)
         .await
     {
         Ok(auth) => auth,
@@ -807,7 +807,7 @@ pub(super) async fn register_resource_ai_agent_inner(
         own_key,
         ingestion_key_id,
     } = match state
-        .resolve_registration_auth(&headers, RegistrationSurface::ResourceAiAgent)
+        .resolve_registration_auth(&headers, TelemetryIngestSurface::ResourceAiAgent)
         .await
     {
         Ok(auth) => auth,
