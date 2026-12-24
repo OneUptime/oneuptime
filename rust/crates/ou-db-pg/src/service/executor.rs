@@ -22,7 +22,7 @@ use ou_schema_ir::PgTableDescriptor;
 use ou_wire::read_stored_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
@@ -170,6 +170,8 @@ pub struct UpdateExecRequest {
     pub m2m_replacements: Vec<M2mWrite>,
     /// Incremental M2M diffs from `addToList` / `removeFromList`.
     pub list_changes: Option<ListChanges>,
+    /// The job that goes with the change, queued in the same transaction once a row is written.
+    pub job: Option<JobWithRecord>,
     /// Caller props.
     pub props: InteractionProps,
 }
@@ -187,6 +189,8 @@ pub struct DeleteExecRequest {
     pub hard_delete: bool,
     /// Caller props.
     pub props: InteractionProps,
+    /// The jobs that go with the delete, queued in the same transaction once a row is deleted.
+    pub jobs: Vec<JobWithRecord>,
 }
 
 /// The list [`PgExecutor::lock_list`] holds for a move: the rows of `table`, not deleted, that hold
@@ -822,6 +826,12 @@ async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result
         .await
         .map_err(join_table_refusal(join_table))?;
     }
+    // Its job goes with them.
+    if let Some(job) = req.job.clone().filter(|_| !ids.is_empty()) {
+        tx.run(move |conn| Box::pin(async move { job.queue_on(conn).await }))
+            .await
+            .map_err(database_error)?;
+    }
     Ok(ids.len() as u64)
 }
 
@@ -979,7 +989,9 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        if req.m2m_replacements.is_empty() && req.list_changes.iter().flatten().next().is_none() {
+        let changes_a_list =
+            !req.m2m_replacements.is_empty() || req.list_changes.iter().flatten().next().is_some();
+        if !changes_a_list && req.job.is_none() {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let started = std::time::Instant::now();
@@ -1008,14 +1020,26 @@ impl PgExecutor for SqlxPgExecutor {
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
         let sql_owned = req.compiled.sql.clone();
         let params_owned = req.compiled.params.clone();
+        let jobs = req.jobs.clone();
         let started = std::time::Instant::now();
         let res = self
             .primary
             .execute_with(move |conn| {
                 Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .execute(conn)
-                        .await
+                    let delete =
+                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned);
+                    if jobs.is_empty() {
+                        return delete.execute(conn).await;
+                    }
+                    let mut tx = conn.begin().await?;
+                    let deleted = delete.execute(&mut *tx).await?;
+                    if deleted.rows_affected() > 0 {
+                        for job in &jobs {
+                            job.queue_on(&mut tx).await?;
+                        }
+                    }
+                    tx.commit().await?;
+                    Ok(deleted)
                 })
             })
             .await;

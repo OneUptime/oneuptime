@@ -1578,6 +1578,12 @@ impl AppDatabase {
         self.relays.run_starter.fill(starter);
     }
 
+    /// What pages an on-call run's first level, for the job that starts what a record's change
+    /// did not: filled as the model hooks' is.
+    pub(crate) fn run_starter(&self) -> RunStarterRelay {
+        self.relays.run_starter.clone()
+    }
+
     /// Hands the work on incidents' call transcripts to the model hooks: an incident's call that
     /// is deleted takes back through it what OneUptime AI read in its transcript, wherever it was
     /// posted. The first one handed over stays.

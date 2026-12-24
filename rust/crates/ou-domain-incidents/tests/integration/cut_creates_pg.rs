@@ -14,6 +14,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -510,7 +511,7 @@ impl Server {
         let queue = Arc::new(PgQueueBackend::new(pool.clone()));
         queue.ensure_schema().await?;
         let service = service_on(&pool)?;
-        let worker = worker(&pool, &service, queue).await?;
+        let worker = worker(&pool, &service, queue, RunStarterRelay::default()).await?;
         // What a project did for the first time is noted behind the create: a stop may take that
         // along, and it is noted when it is done again.
         let tables: Vec<String> = sqlx::query_scalar(

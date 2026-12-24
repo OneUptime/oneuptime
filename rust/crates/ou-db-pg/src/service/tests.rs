@@ -1886,6 +1886,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             patch: Map::new(),
             m2m_replacements: vec![],
             list_changes: None,
+            job: None,
             props: root.clone(),
         })
         .await
@@ -1897,6 +1898,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             branches: vec![],
             hard_delete: false,
             props: root.clone(),
+            jobs: vec![],
         })
         .await
         .is_err());

@@ -39,6 +39,7 @@ use crate::policy_runs::ai_holds::{
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
+use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::rule_entries::{tell_policies_paged, RuleOccasion, RulesThatRan};
 use crate::rules::{load_state_definitions, AskedRecord, MonitorRuleInfo, RuleRecordKind};
 use crate::state::{
@@ -55,6 +56,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod changes;
 mod follow_up;
 mod incident_changes;
 mod owner_changes;
@@ -65,9 +67,10 @@ mod state_taken_back;
 #[cfg(test)]
 mod tests;
 
+use changes::one_run_of_rules_at_a_time;
+pub(crate) use changes::{Changed, RecordChange};
 pub use follow_up::FollowUpPaging;
-pub(crate) use incident_changes::run_incident_rules_again;
-pub(crate) use owner_changes::{alert_owners_changed, NewAlert};
+pub(crate) use owner_changes::{is_being_created, is_noted_in_create, NewAlert};
 pub(crate) use quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
 pub(crate) use reopened_episodes::schedule_on_call_policies_of_reopened_episode;
 use rules::{
@@ -626,7 +629,7 @@ async fn schedule_single_candidate_policy(
     is_observer_page: bool,
     is_archived: bool,
     hold_state: PolicyHoldState,
-) -> Result<PolicyScheduled, DomainError> {
+) -> PolicyScheduled {
     let project_id_str = ctx.project_id.to_string();
     let record_id_str = ctx.record_id.to_string();
 
@@ -661,11 +664,21 @@ async fn schedule_single_candidate_policy(
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
         };
-        ctx.oncall_store.upsert_execution_log(archived_log).await?;
-        return Ok(PolicyScheduled::Run {
-            id: log_id,
-            is_immediate: false,
-        });
+        return match ctx.oncall_store.upsert_execution_log(archived_log).await {
+            Ok(_) => PolicyScheduled::Run {
+                id: log_id,
+                is_immediate: false,
+            },
+            Err(error) => {
+                tracing::error!(
+                    record_id = %ctx.record_id,
+                    policy_id = %pid,
+                    %error,
+                    "The run that says a policy is archived could not be written"
+                );
+                PolicyScheduled::NotStarted
+            }
+        };
     }
 
     let hold_pair = hold_state.as_hold_until();
@@ -711,12 +724,12 @@ async fn schedule_single_candidate_policy(
                         );
                     }
                 }
-                return Ok(PolicyScheduled::Run {
+                return PolicyScheduled::Run {
                     id: log_uuid,
                     is_immediate: hold_until.is_none(),
-                });
+                };
             }
-            Ok(PolicyScheduled::NotStarted)
+            PolicyScheduled::NotStarted
         }
         Err(err) => {
             tracing::error!(
@@ -734,7 +747,7 @@ async fn schedule_single_candidate_policy(
                 is_observer_page,
                 trigger_type_of(ctx.spec.kind),
             );
-            Ok(PolicyScheduled::NotStarted)
+            PolicyScheduled::NotStarted
         }
     }
 }
@@ -750,6 +763,7 @@ async fn schedule_on_call_policies_with_clock(
     let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
         return Ok(ScheduledRecordPolicies::default());
     };
+    let _until_all_is_written = one_run_of_rules_at_a_time(kind, record_id).await;
 
     // Only records starting Open page on call (`StartingStageUtil.pagesOnCall`).
     let lifecycle =
@@ -843,9 +857,8 @@ async fn schedule_on_call_policies_with_clock(
             .copied()
             .unwrap_or(PolicyHoldState::RightAway);
         let scheduled =
-            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state)
-                .await?;
-        match scheduled {
+            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state);
+        match scheduled.await {
             PolicyScheduled::Run { id, is_immediate } => {
                 execution_log_ids.push(id);
                 if is_immediate {
@@ -1245,6 +1258,8 @@ struct RanOnChange {
     did: OnCallRulesDid,
     /// The runs of the policies that page now.
     execution_log_ids: Vec<Uuid>,
+    /// How many policies are still to page: their runs could not be written.
+    not_started: usize,
 }
 
 impl RanOnChange {
@@ -1263,11 +1278,23 @@ impl RanOnChange {
             tell_runs_created(feed, &self.execution_log_ids).await;
         }
     }
+
+    /// Hands the runs to `run_starter`. An error where a policy has none yet.
+    fn start(self, run_starter: &RunStarterRelay) -> Result<(), DomainError> {
+        run_starter.start_in_background(self.execution_log_ids);
+        match self.not_started {
+            0 => Ok(()),
+            count => Err(DomainError::ServiceUnavailable(format!(
+                "{count} on-call policies of a record that changed could not be started"
+            ))),
+        }
+    }
 }
 
 /// Runs `rules`, newest first, on a record that changed and is not resolved. The responder policies
-/// of those it matches now go on the record and page, and their observer policies page unless they
+/// of those it matches now page and go on the record, and their observer policies page unless they
 /// have. A rule that waits for OneUptime AI pages right away: it responds first to new records only.
+/// Whoever calls it keeps to [`one_run_of_rules_at_a_time`].
 async fn run_rules_on_change(
     pool: &PgPool,
     spec: RecordOnCallSpec,
@@ -1358,12 +1385,14 @@ async fn run_rules_on_change(
     // about it.
     let already_started = load_already_started_policy_ids(pool, spec, record_id, None).await?;
     observer_ids.retain(|pid| !new_responder_seen.contains(pid) && !already_started.contains(pid));
-    // One that another run put on the record meanwhile is that run's to page.
-    let attached = attach_rule_responder_policies(pool, spec, record_id, &new_responder_ids).await;
-    if attached.is_empty() && observer_ids.is_empty() {
+    if new_responder_ids.is_empty() && observer_ids.is_empty() {
         return Ok(RanOnChange::default());
     }
-    let candidates: Vec<Uuid> = attached.iter().chain(&observer_ids).copied().collect();
+    let candidates: Vec<Uuid> = new_responder_ids
+        .iter()
+        .chain(&observer_ids)
+        .copied()
+        .collect();
     let policy_archived_map = load_policy_archive_flags(pool, project_id, &candidates).await?;
     let already_responder_paged: HashSet<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT DISTINCT "onCallDutyPolicyId"
@@ -1393,7 +1422,8 @@ async fn run_rules_on_change(
     };
 
     let mut execution_log_ids = Vec::new();
-    let responders = attached
+    let mut not_started: HashSet<Uuid> = HashSet::new();
+    let responders = new_responder_ids
         .iter()
         .filter(|pid| !already_responder_paged.contains(*pid))
         .map(|&pid| (pid, false));
@@ -1405,14 +1435,21 @@ async fn run_rules_on_change(
             .get(&pid)
             .copied()
             .unwrap_or(PolicyHoldState::RightAway);
-        if let PolicyScheduled::Run { id, .. } =
-            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state)
-                .await?
-        {
-            execution_log_ids.push(id);
+        let scheduled =
+            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state);
+        match scheduled.await {
+            PolicyScheduled::Run { id, .. } => execution_log_ids.push(id),
+            PolicyScheduled::NotStarted => {
+                not_started.insert(pid);
+            }
         }
     }
 
+    // A rule's policy goes on the record once it has its run: whoever runs the rules again finds
+    // one without a run missing there, and pages it.
+    new_responder_ids.retain(|pid| !not_started.contains(pid));
+    observer_ids.retain(|pid| !not_started.contains(pid));
+    let attached = attach_rule_responder_policies(pool, spec, record_id, &new_responder_ids).await;
     let page_now: HashSet<Uuid> = attached.iter().chain(&observer_ids).copied().collect();
     Ok(RanOnChange {
         did: OnCallRulesDid {
@@ -1422,6 +1459,7 @@ async fn run_rules_on_change(
             observer_policy_ids: observer_ids,
         },
         execution_log_ids,
+        not_started: not_started.len(),
     })
 }
 

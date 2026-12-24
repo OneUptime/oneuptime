@@ -235,6 +235,9 @@ pub struct UpdateBy {
     /// secret, is recorded as changed and never with its value. Only server code / hooks set
     /// them.
     pub audit_log_include_columns: Vec<String>,
+    /// The job that goes with each row it writes, by the row's id: queued in the transaction
+    /// that writes the row. Only server code / hooks set them.
+    pub jobs: HashMap<Uuid, JobWithRecord>,
 }
 
 impl UpdateBy {
@@ -253,6 +256,7 @@ impl UpdateBy {
             row_write_sql: BTreeMap::new(),
             server_set_columns: PgRow::new(),
             audit_log_include_columns: Vec::new(),
+            jobs: HashMap::new(),
         }
     }
 
@@ -288,6 +292,9 @@ pub struct DeleteBy {
     /// a hook's read of the rows it deletes (`find_rows_and_hold_delete_to_them`) reads them
     /// too (Node's `hardDeletes`).
     pub finds_deleted_rows: bool,
+    /// Jobs that go with the delete: queued in the transaction that deletes the rows, where it
+    /// finds any. Only server code / hooks set them.
+    pub jobs: Vec<JobWithRecord>,
 }
 
 impl DeleteBy {
@@ -301,6 +308,7 @@ impl DeleteBy {
             props,
             narrowed_by: Vec::new(),
             finds_deleted_rows: false,
+            jobs: Vec::new(),
         }
     }
 
