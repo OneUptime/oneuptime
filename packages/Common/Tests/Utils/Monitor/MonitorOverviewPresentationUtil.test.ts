@@ -1132,7 +1132,7 @@ describe("MonitorOverviewPresentationUtil hero", () => {
     });
   });
 
-  it("a synthetic monitor whose probes have no browser says that nothing checks it, and why", () => {
+  it("a monitor whose probes have no browser, or no pings, says that nothing checks it, and why", () => {
     const reason: string = "The browser runner did not answer.";
     const flags: MonitorOverviewPresentationInput["probeFlags"] = {
       isNoProbeEnabled: false,
@@ -1153,10 +1153,23 @@ describe("MonitorOverviewPresentationUtil hero", () => {
       "The status shown is the last one recorded.",
     );
     expect(unchecked.explanation).toContain(reason);
+    expect(unchecked.explanation).toContain("runs in a browser");
     expect(unchecked.callToAction).toEqual({
       text: "Check probes",
       linkKey: "probes",
     });
+
+    // One that is pinged says it of the pings (#17751).
+    for (const pinged of [MonitorType.Ping, MonitorType.IP]) {
+      const unpinged: MonitorOverviewPresentation = build(
+        running(pinged, { probeFlags: flags }),
+      );
+
+      expect(unpinged.badge).toEqual(unchecked.badge);
+      expect(unpinged.explanation).toBe(
+        `None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: ${reason}`,
+      );
+    }
 
     // A probe that is off, or gone, is what to look at first.
     for (const [probeFlags, badge] of [
