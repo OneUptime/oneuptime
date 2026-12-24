@@ -383,9 +383,7 @@ impl Default for ReqwestChainHttp {
         // Each trusting this process's roots, where the trust-roots scan sees it.
         Self {
             outbound: build(ou_http_kit::trusting_process_roots(Client::builder())),
-            direct: build(ou_http_kit::trusting_process_roots(
-                Client::builder().no_proxy(),
-            )),
+            direct: build(ou_http_kit::trusting_process_roots(Client::builder()).no_proxy()),
         }
     }
 }
