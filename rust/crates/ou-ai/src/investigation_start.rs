@@ -11,6 +11,8 @@
 //! - What the project's daily limit kept from starting is caught up on once the limit no
 //!   longer holds ([`catch_up_after_daily_limit`]).
 
+use std::future::Future;
+
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use serde_json::{json, Value};
@@ -21,6 +23,7 @@ use crate::ai_rules::{
     investigation_rules, investigation_scope, picked_llm_provider_id, InvestigationScope,
     RuleEntity, RuleSubject,
 };
+use crate::incident_follow_up::{is_due, OpenedAlert};
 use crate::investigation_coverage::{cover_or_enqueue, Coverage, COVERED_BY_INVESTIGATION};
 use crate::investigation_report::{
     investigation_wait_minutes, not_started_reason, NotStartedDetails, ReasonSource,
@@ -133,6 +136,8 @@ pub(crate) enum Admission {
     NoLiveRun,
     /// While it has no investigation at all.
     NoRunAtAll,
+    /// While the alert has the incident checked again, which its run says it is for.
+    AgainFor(OpenedAlert),
 }
 
 /// The run to queue (`AIInvestigationQueue.enqueue`'s data).
@@ -604,6 +609,29 @@ impl InvestigationStarter<'_> {
         }
     }
 
+    /// Queues the second look at an incident (`incident_follow_up`), under the switches and limits
+    /// of a first one: its run, if none of them stops it. The incident, which was investigated,
+    /// says nothing of one that was.
+    pub(crate) async fn enqueue_second_look(
+        &self,
+        run: InvestigationToQueue,
+    ) -> Result<Option<Uuid>, String> {
+        let settings = self.settings(run.project_id, run.entity).await?;
+        let picked = std::future::ready(run.llm_provider_id);
+        let stopped_by = match self.disabled_on(run.project_id, &settings, picked).await? {
+            Some(code) => Some(code),
+            None => {
+                let gate = self.cost_gate(run.project_id, run.entity, run.subject_id);
+                gate.await.map(|skip| skip.code)
+            }
+        };
+        if let Some(code) = stopped_by {
+            tracing::debug!(subject_id = %run.subject_id, "AI: not checking an incident again: {code}");
+            return Ok(None);
+        }
+        enqueue_investigation(self.pool, run).await
+    }
+
     /// What stops OneUptime AI for the project, if anything does
     /// (`getDisabledReasonForSubject`): its switches, then no provider or no AI credits - for
     /// the project's own provider, and for the one the record's rules pick - and its daily
@@ -614,6 +642,17 @@ impl InvestigationStarter<'_> {
         entity: RuleEntity,
         subject_id: Uuid,
         settings: &ProjectSettings,
+    ) -> Result<Option<&'static str>, String> {
+        let picked = picked_llm_provider_id(self.pool, project_id, entity, subject_id);
+        self.disabled_on(project_id, settings, picked).await
+    }
+
+    /// [`Self::disabled`], of an investigation on the LLM provider `picked`, when there is one.
+    async fn disabled_on(
+        &self,
+        project_id: Uuid,
+        settings: &ProjectSettings,
+        picked: impl Future<Output = Option<Uuid>> + Send,
     ) -> Result<Option<&'static str>, String> {
         if !settings.is_ai_on {
             return Ok(Some("ai_disabled"));
@@ -634,7 +673,7 @@ impl InvestigationStarter<'_> {
         if !matches!(code, Some(PROVIDER_MISSING | INSUFFICIENT_AI_BALANCE)) {
             return Ok(code);
         }
-        match picked_llm_provider_id(self.pool, project_id, entity, subject_id).await {
+        match picked.await {
             None => Ok(code),
             Some(picked) => blocker(Some(picked)).await,
         }
@@ -836,26 +875,31 @@ pub(crate) async fn add_run(
         .execute(&mut *tx)
         .await
         .map_err(|err| format!("could not lock the record: {err}"))?;
-    let status_filter = match admission {
-        Admission::NoLiveRun => {
-            r#"AND "status" NOT IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')"#
-        }
-        Admission::NoRunAtAll => "",
+    let (status_filter, second_look_for) = match admission {
+        Admission::NoLiveRun => (
+            r#"AND "status" NOT IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')"#,
+            None,
+        ),
+        Admission::NoRunAtAll => ("", None),
+        Admission::AgainFor(alert) => ("", Some(alert)),
     };
-    let sql = format!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "AIRun"
-                WHERE "projectId" = $1 AND "runType" = 'Investigation' AND {} = $2
-                  AND "deletedAt" IS NULL {status_filter})"#,
-        run_column(entity)
-    );
-    let is_refused: bool = sqlx::query_scalar(AssertSqlSafe(sql.as_str()))
-        .bind(project_id)
-        .bind(subject_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|err| format!("could not read the record's runs: {err}"))?;
-    if is_refused {
+    let is_admitted = if let Some(alert) = second_look_for {
+        is_due(&mut *tx, project_id, subject_id, alert.at).await
+    } else {
+        let sql = format!(
+            r#"SELECT NOT EXISTS (
+                   SELECT 1 FROM "AIRun"
+                    WHERE "projectId" = $1 AND "runType" = 'Investigation' AND {} = $2
+                      AND "deletedAt" IS NULL {status_filter})"#,
+            run_column(entity)
+        );
+        sqlx::query_scalar(AssertSqlSafe(sql.as_str()))
+            .bind(project_id)
+            .bind(subject_id)
+            .fetch_one(&mut *tx)
+            .await
+    };
+    if !is_admitted.map_err(|err| format!("could not read the record's runs: {err}"))? {
         return Ok(None);
     }
     let run_id = Uuid::new_v4();
@@ -863,10 +907,11 @@ pub(crate) async fn add_run(
         r#"INSERT INTO "AIRun" (
                "_id", "version", "projectId", "runType", "status", "attemptCount",
                "handedBackCount", "codeFixRecommendation", "triggeredByIncidentId",
-               "triggeredByAlertId", "monitorId", "llmProviderId", "ruleWaitMinutes"
+               "triggeredByAlertId", "monitorId", "llmProviderId", "ruleWaitMinutes",
+               "followUpForAlertId"
            )
            VALUES ($1, 1, $2, 'Investigation', 'Queued', 0, 0, 'NotRecommended',
-                   $3, $4, $5, $6, $7)"#,
+                   $3, $4, $5, $6, $7, $8)"#,
     )
     .bind(run_id)
     .bind(project_id)
@@ -875,6 +920,7 @@ pub(crate) async fn add_run(
     .bind(monitor_id)
     .bind(llm_provider_id)
     .bind(rule_wait_minutes.and_then(|minutes| i32::try_from(minutes).ok()))
+    .bind(second_look_for.map(|alert| alert.id))
     .execute(&mut *tx)
     .await
     .map_err(|err| format!("could not add the queued run: {err}"))?;

@@ -6,10 +6,12 @@
 
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownText};
+use ou_markdown::utf16_len;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::daily_limits::to_en_us;
+use crate::incident_follow_up::CHECKED_AGAIN;
 use crate::toolbox::build_all_tool_metadata;
 use crate::usage::AutonomousBudgetStatus;
 
@@ -45,6 +47,9 @@ const MAX_EVIDENCE_ARGUMENT_KEY_LENGTH: usize = 100;
 const MAX_EVIDENCE_LABEL_LENGTH: usize = 500;
 /// How OneUptime's own heading of a report opens: the first ones had no emoji.
 const HEADING_OPENINGS: [&str; 2] = ["## 🧠 AI — ", "## AI — "];
+/// The longest line that says why an incident was checked again (`MAX_FOLLOW_UP_LEAD_LENGTH`): a
+/// longer paragraph that starts like one is the model's.
+const MAX_FOLLOW_UP_LEAD_LENGTH: usize = 1_000;
 
 /// Names that could reach an object's prototype in Node (`UNSAFE_ARGUMENT_KEYS`).
 const UNSAFE_ARGUMENT_KEYS: [&str; 3] = ["__proto__", "constructor", "prototype"];
@@ -1385,9 +1390,10 @@ pub(crate) fn with_lead(report: &str, lead: &MarkdownText) -> String {
     }
 }
 
-/// What the model wrote of a report [`build_branded_report`] built: without its heading, the
-/// evidence checked and its last line (`parseInvestigationReport(...).bodyMarkdown`). A text
-/// without the heading is returned as it is.
+/// What the model wrote of a report [`build_branded_report`] built: without its heading, why it
+/// checked an incident again, the evidence checked and its last line
+/// (`parseInvestigationReport(...).bodyMarkdown`). A text without the heading is returned as it
+/// is.
 pub(crate) fn analysis_of(report: &str) -> &str {
     let body = match report.trim_start().split_once('\n') {
         Some((heading, body))
@@ -1398,6 +1404,14 @@ pub(crate) fn analysis_of(report: &str) -> &str {
             body
         }
         _ => return report,
+    };
+    let body = match body.trim_start().split_once("\n\n") {
+        Some((lead, analysis))
+            if lead.starts_with(CHECKED_AGAIN) && utf16_len(lead) <= MAX_FOLLOW_UP_LEAD_LENGTH =>
+        {
+            analysis
+        }
+        _ => body,
     };
     let body = body
         .rfind("\n\n---\n*Investigated automatically by OneUptime AI")

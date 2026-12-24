@@ -489,6 +489,9 @@ impl ModelHooks for RecordHooks {
                     .await;
             }
         }
+        if self.record == Record::Alert && stage != StartingStage::Resolved {
+            self.check_incidents_again(&project_id, &record_id).await;
+        }
         let record = self.record.workspace(&project_id, &record_id);
         on_create.carry_forward = CarryForward::new(done);
         record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
@@ -1362,6 +1365,26 @@ impl RecordHooks {
             .await,
             (),
             &format!("Auto-remediation rule evaluation failed in {service}.onCreateSuccess"),
+        );
+    }
+}
+
+impl RecordHooks {
+    /// Has OneUptime AI investigate the open incidents on the infrastructure of a new alert once
+    /// more, with that alert in hand. When that fails it is logged: the alert itself is done.
+    async fn check_incidents_again(&self, project_id: &str, alert_id: &str) {
+        let (Some(pool), Ok(project_id), Ok(alert_id)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(project_id),
+            Uuid::parse_str(alert_id),
+        ) else {
+            return;
+        };
+        let admission = self.project_llm.get();
+        or_logged(
+            ou_ai::check_incidents_again(pool, admission.as_deref(), project_id, alert_id).await,
+            Vec::new(),
+            "Checking the incidents of a new alert again failed in AlertService.onCreateSuccess",
         );
     }
 }
