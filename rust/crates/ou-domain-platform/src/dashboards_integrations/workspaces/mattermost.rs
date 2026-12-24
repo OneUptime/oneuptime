@@ -38,6 +38,8 @@ use ou_notifications::workspace_bot_posts::{
     encode_mattermost_dialog_state, verify_mattermost_action_press, verify_mattermost_dialog_state,
     MattermostPressedAction,
 };
+use ou_runtime::requests::answer_unexplained;
+use ou_wire::ErrorField;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -565,7 +567,7 @@ pub(in super::super) async fn mattermost_connect(
     )
     .await
     {
-        return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err);
+        return answer_unexplained(err, ErrorField::Message);
     }
     Json(json!({
         "connected": true,

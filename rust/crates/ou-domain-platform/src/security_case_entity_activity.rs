@@ -83,11 +83,7 @@ pub(crate) async fn post_entity_activity(
     let services = match service_filter_of(Some(pool), &props, "SecurityEventItemV1", None).await {
         Ok(services) => services,
         Err(refused) => {
-            return PlatformError::Thrown {
-                code: refused.exception_code(),
-                message: refused.to_string(),
-            }
-            .into_response()
+            return PlatformError::thrown_read(refused).into_response();
         }
     };
     let Some(clickhouse) = state.store.clickhouse_client() else {
@@ -108,11 +104,7 @@ pub(crate) async fn post_entity_activity(
     .await
     {
         Ok(activity) => Json(json!({ "hours": hours, "activity": activity })).into_response(),
-        Err(message) => PlatformError::Thrown {
-            code: ExceptionCode::ServerException,
-            message,
-        }
-        .into_response(),
+        Err(why) => PlatformError::ThrownInternal(why).into_response(),
     }
 }
 

@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_wire::ExceptionCode;
 use std::collections::{BTreeMap, HashSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -98,6 +99,16 @@ fn policy_id_parser_and_error_mappers_cover_all_variants() {
     assert!(matches!(
         map_declare_incident_error(DeclareIncidentError::Internal("i".into())),
         PlatformError::Internal(_)
+    ));
+    assert!(matches!(
+        map_declare_incident_error(DeclareIncidentError::Failed(
+            ExceptionCode::QueryTimeoutException,
+            "t".into()
+        )),
+        PlatformError::Refused {
+            code: ExceptionCode::QueryTimeoutException,
+            ..
+        }
     ));
 
     assert!(matches!(

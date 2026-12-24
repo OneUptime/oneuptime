@@ -483,7 +483,8 @@ fn map_domain_error(err: DomainError) -> ApprovalError {
         DomainError::Forbidden(msg) | DomainError::NotAuthorized(msg) => {
             ApprovalError::not_authorized(msg)
         }
-        other => ApprovalError::from(AiError::Internal(other.to_string())),
+        DomainError::Internal(why) => ApprovalError::from(AiError::Internal(why)),
+        said => ApprovalError::from(AiError::Failed(said.to_string())),
     }
 }
 
@@ -1065,5 +1066,17 @@ mod tests {
             .await
             .is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_failure_in_words_for_the_person_keeps_them() {
+        assert!(matches!(
+            map_domain_error(DomainError::Internal("why".into())),
+            ApprovalError::Ai(AiError::Internal(_))
+        ));
+        assert!(matches!(
+            map_domain_error(DomainError::Failed("said".into())),
+            ApprovalError::Ai(AiError::Failed(said)) if said == "said"
+        ));
     }
 }

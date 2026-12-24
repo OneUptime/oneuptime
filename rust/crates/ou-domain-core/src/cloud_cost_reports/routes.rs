@@ -91,7 +91,7 @@ pub(crate) fn domain_error(error: AnalyticsApiError) -> DomainError {
             ExceptionCode::TooManyRequestsException => DomainError::TooManyRequests(message),
             ExceptionCode::ServiceUnavailableException => DomainError::ServiceUnavailable(message),
             ExceptionCode::QueryTimeoutException => DomainError::QueryTimeout(message),
-            ExceptionCode::ServerException => DomainError::Internal(message),
+            ExceptionCode::ServerException => DomainError::Failed(message),
             _ => DomainError::BadData(message),
         },
     }

@@ -96,6 +96,8 @@ ou-notifications = { version = "18.8.0", path = "../ou-notifications", features 
 ou-runbook.workspace = true
 # Test connection of an AI provider account asks a fake provider (tests only).
 ou-security-connectors = { workspace = true, features = ["testing"] }
+# What a request is answered with, and what the log says of it.
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # A read of a company AI tool writes its conversations through a trace ingest whose WAL is kept
 # in a directory of the test's own (tests only).

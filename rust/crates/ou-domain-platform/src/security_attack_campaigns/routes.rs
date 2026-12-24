@@ -147,9 +147,7 @@ pub(crate) async fn post_attack_campaigns(
         |body| async move {
             let (pool, props, project_id) = caller_context(state_ref, headers_ref)?;
             let clickhouse = state_ref.store.clickhouse_client().ok_or_else(|| {
-                PlatformError::Internal(
-                    "The project's security events are not reachable.".to_string(),
-                )
+                PlatformError::failed("The project's security events are not reachable.")
             })?;
             let now = Utc::now();
             let (start_time, end_time) = read_campaign_window(&body, now)?;

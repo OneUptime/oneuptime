@@ -556,7 +556,7 @@ async fn whoever_creates_a_monitor_becomes_its_owner_in_postgres() -> TestResult
         .create(monitors, monitor("Not owned")?, &owned, Vec::new())
         .await;
     match refused {
-        Err(DbError::Database(message)) => assert_eq!(
+        Err(DbError::Failed(message)) => assert_eq!(
             message,
             "This Monitor was not created: your access lets you create only the Monitors you own, and you could not be made its owner. Please try again."
         ),

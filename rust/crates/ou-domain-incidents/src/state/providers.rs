@@ -629,7 +629,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
                 .min_by_key(|page| {
                     page.status != crate::escalation::UserNotificationExecutionStatus::Scheduled
                 })
-                .ok_or_else(|| DomainError::Internal(PAGE_NOT_WRITTEN_MESSAGE.to_string()))?;
+                .ok_or_else(|| DomainError::Failed(PAGE_NOT_WRITTEN_MESSAGE.to_string()))?;
             store
                 .upsert_user_on_call_log_timeline(crate::escalation::UserOnCallLogTimelineRecord {
                     id: Uuid::new_v4().to_string(),

@@ -278,7 +278,7 @@ fn refusal(refusal: OnDemandRefusal) -> DomainError {
     match refusal {
         OnDemandRefusal::TooManyRequests(message) => DomainError::TooManyRequests(message),
         OnDemandRefusal::BadData(message) => DomainError::BadData(message),
-        OnDemandRefusal::Failed(message) => DomainError::Internal(message),
+        OnDemandRefusal::Failed(message) => DomainError::Failed(message),
     }
 }
 
