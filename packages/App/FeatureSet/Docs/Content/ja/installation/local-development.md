@@ -1,6 +1,6 @@
 # ローカル開発
 
-OneUptime をソースコードから自分のコンピューターで実行し、開発に取り組みます。開発スタックは、チェックアウトしたコードからすべてのサービスをビルドし、ソースコードをコンテナーにマウントして、ファイルを保存するたびにリロードします。
+OneUptime をソースコードから自分のコンピューターで実行し、開発に取り組みます。開発スタックは、チェックアウトしたコードからすべてのサービスをビルドします。変更を確認するには、その変更が属するサービスのイメージをもう一度ビルドします。
 
 リリース済みのバージョンを実行する場合は、[Docker Compose](/docs/installation/docker-compose) を使用してください。
 
@@ -12,19 +12,19 @@ OneUptime をソースコードから自分のコンピューターで実行し�
 flowchart TB
     Dev["npm run dev"] --> Mode["config.env を開発モードに切り替え"]
     Mode --> Prep["ツールと Dockerfile を準備"]
-    Prep --> Build["ソースからイメージをビルド"]
+    Prep --> Build["足りないイメージをビルド"]
     Build --> Run["コンテナーを起動"]
-    Src["あなたのソースコード"] -.->|"マウント先"| Run
-    Run --> Reload["保存のたびにリロード"]
+    Src["あなたのソースコード"] -.->|"コピー先"| Build
+    Run --> Change["変更したら、そのイメージを再ビルド"]
 ```
 
 | 段階 | 処理内容 |
 | --- | --- |
 | 開発モードへの切り替え | `config.env` に `ENVIRONMENT=development` を設定します。 |
 | 準備 | sudo パスワードを尋ね、不足しているツール (Git、curl、Node.js、Docker、gomplate、ts-node) をインストールし、現在のブランチで `git pull` を実行し、`config.example.env` の新しい設定を `config.env` に追加して、すべての `Dockerfile.tpl` から `Dockerfile` を生成します。 |
-| ビルド | サービスごとにソースからイメージをビルドします。最初のビルドには時間がかかります。 |
-| 実行 | ソースコードをマウントした状態でコンテナーを起動します。 |
-| リロード | App はサーバーのファイルが変わると API を再起動し、編集に合わせてダッシュボードを再ビルドします。 |
+| ビルド | まだイメージのないサービスごとに、ソースからイメージをビルドします。最初のビルドには時間がかかります。 |
+| 実行 | コンテナーを起動します。それぞれのコンテナーは、イメージのビルドに使われたコードを実行します。 |
+| 変更したあと | 自動でリロードされるものはありません。[コードに取り組む](#コードに取り組む) の説明に従って、変更したサービスのイメージをもう一度ビルドします。 |
 
 リポジトリに `ee/` フォルダーがある場合、App はそこから Enterprise Edition を読み込みます。代わりに Community Edition を実行するには、`config.env` に `ONEUPTIME_EDITION=community` を設定します。
 
@@ -71,9 +71,18 @@ App が起動時にログに書き出すサインアップリンク（`Create th
 
 ## コードに取り組む
 
-`packages/` 以下のファイルを編集して保存すると、コンテナーが変更を取り込みます。
+コンテナーは、イメージのビルドに使われたコードを実行するため、ファイルを保存しただけではまだ何も変わりません。変更が属するイメージをもう一度ビルドし、そのコンテナーを起動し直します:
 
-プルリクエストを作成する前に、コンテナーの外、つまり自分のコンピューター上で変更を確認します。そのための依存関係は一度だけインストールします。リポジトリのルートで `npm install` を実行し (ESLint とマイグレーションツール用)、次に `npm run install-modules` を実行します。これはすべてのパッケージの `node_modules` を削除して再インストールするため、時間がかかります。
+| 変更したもの | 場所 | コマンド |
+| --- | --- | --- |
+| サーバー | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| ダッシュボードやステータスページ | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| このドキュメント | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| ホームページ | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+ほかのサービスは、`probe-1` のように、`Scripts/Dev/docker-compose.dev.yml` にある名前で指定します。保存するだけで変更を取り込むのは `test-server` だけです。そのソースコードはコンテナーにマウントされています。
+
+プルリクエストを作成する前に、コンテナーの外、つまり自分のコンピューター上で変更を確認します。そのための依存関係は一度だけインストールします。リポジトリのルートで `npm install` を実行し (ESLint 用)、次に `npm run install-modules` を実行します。これはすべてのパッケージの `node_modules` を削除して再インストールするため、時間がかかります。
 
 :::steps
 ### 変更した部分をコンパイルする
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### データベースのマイグレーション
 
+リポジトリの [Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md) に、マイグレーションの書き方と、ひとつ前のリリースが動き続けるために必要なことがあります。要点は次のとおりです:
+
 | データベース | マイグレーションの追加方法 |
 | --- | --- |
-| PostgreSQL | モデルを変更し、マイグレーションを手で書かずに `npm run generate-postgres-migration` を実行します。新しいファイルを `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts` に登録してください。登録するまで実行されません。`npm run check-postgres-schema-drift` は、まだ足りないステートメントを表示します。 |
-| ClickHouse | 既存のものにならい、`packages/App/FeatureSet/Workers/DataMigrations` にマイグレーションを手で書きます。 |
+| PostgreSQL | `rust/` で `cargo run --bin oneuptime -- generate schema-unpack` を実行し、書き出されたスキーマを変更します。`generate schema-pack` で取り込み直し、次に `generate all` を、どちらも同じ方法で実行します。ステートメントを `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql` に書き、そのファイルを `rust/crates/ou-db-pg/src/release.rs` の `rust_schema_migrations()` に登録します。登録するまで実行されません。 |
+| ClickHouse | 既存のものにならい、`rust/crates/ou-db-ch/src/schema.rs` の `BUILTIN_CLICKHOUSE_MIGRATIONS` に項目を追加します。 |
 
 ## リファレンス
 
@@ -138,7 +149,8 @@ cargo build -p oneuptime
 | 目的 | コマンド |
 | --- | --- |
 | スタックを起動する、または `config.env` の変更を反映する | `npm run dev` |
-| 依存関係を変更したあとにイメージを再ビルドする | `npm run build` のあと `npm run dev` |
+| `app` など、1 つのサービスの変更を確認する | `npm run build --services=app && npm run dev --services=app` |
+| 依存関係を変更したあとにすべてのイメージを再ビルドする | `npm run build` のあと `npm run dev` |
 | イメージを一から再ビルドする | `npm run force-build-dev` のあと `npm run dev` |
 | 実行中のコンテナーを一覧表示する | `docker ps` |
 | 1 つのサービスのログを追う | `docker logs -f oneuptime-app-1` |

@@ -1368,12 +1368,6 @@ const SETTINGS = {
   },
   MARKETING_WEBHOOK_URL: { path: "marketing.webhook.url" },
   MARKETING_WEBHOOK_SECRET: { path: "marketing.webhook.secret" },
-  DATABASE_MIGRATIONS_HOST: {
-    reason: "only for writing database migrations in development",
-  },
-  DATABASE_MIGRATIONS_PORT: {
-    reason: "only for writing database migrations in development",
-  },
   E2E_TEST_IS_USER_REGISTERED: {
     path: "cronJobs.e2e.isUserRegistered",
     as: asBoolean,
