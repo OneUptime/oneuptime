@@ -5,7 +5,9 @@
 //! as the resource it names keeps its kind of telemetry (`TelemetryRowRetention`, #14676); a
 //! Kubernetes cost allocation its cluster's retention from its window's start; a monitor log the
 //! installation's monitor log retention.
-use crate::common::{owner_headers, send_json, HeaderCallers, MockClickHouse, TEST_TENANT_ID};
+use crate::common::{
+    owner_headers, send_json, smallest_row, HeaderCallers, MockClickHouse, TEST_TENANT_ID,
+};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Utc};
@@ -243,8 +245,8 @@ async fn seed_kinds(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
-/// Creates a row at `path` with `data`: the row created, or the status and body it was refused
-/// with.
+/// Creates a row at `path` with `data` of its columns: the row created, or the status and body it
+/// was refused with.
 async fn create(
     router: &Router,
     path: &str,
@@ -255,7 +257,7 @@ async fn create(
         Method::POST,
         path,
         &owner_headers(),
-        Some(json!({ "data": data })),
+        Some(json!({ "data": smallest_row(path, data) })),
     )
     .await?;
     if status != StatusCode::OK {
@@ -286,16 +288,11 @@ async fn kept_days(
     Ok(seconds / DAY_SECONDS)
 }
 
-fn of(entity: &str, more: Value) -> Value {
-    let mut data = json!({
-        "primaryEntityId": entity,
-        "primaryEntityType": "OpenTelemetry",
-        "time": "2026-12-16 10:00:00.000000000",
-    });
-    if let (Some(data), Some(more)) = (data.as_object_mut(), more.as_object()) {
-        data.extend(more.clone());
-    }
-    data
+/// `more` of a row of `entity`.
+fn of(entity: &str, mut more: Value) -> Value {
+    more["primaryEntityId"] = json!(entity);
+    more["primaryEntityType"] = json!("OpenTelemetry");
+    more
 }
 
 #[tokio::test]
@@ -340,15 +337,13 @@ async fn a_telemetry_row_is_kept_as_long_as_its_resource_keeps_its_kind() -> Tes
     let mut unset = log("Error");
     unset["retentionDate"] = Value::Null;
     assert_eq!(kept_days(&router, "/logs", unset).await?, 10);
-    // A row that names no resource cannot be given one, and must send it.
-    let refused = create(
-        &router,
-        "/logs",
-        json!({ "severityText": "Error", "body": "a line" }),
-    )
-    .await?
-    .err()
-    .ok_or("a log of no resource was created")?;
+    // A row whose resource has no name cannot be given one, and must send it.
+    let mut nameless = log("Error");
+    nameless["primaryEntityId"] = json!("");
+    let refused = create(&router, "/logs", nameless)
+        .await?
+        .err()
+        .ok_or("a log of no resource was created")?;
     assert_eq!(refused.0, StatusCode::BAD_REQUEST, "{}", refused.1);
     assert!(
         refused.1.contains("retentionDate is required"),

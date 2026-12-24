@@ -15,7 +15,7 @@ use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_wire::{HEADER_MULTI_TENANT, HEADER_TENANT_ID};
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -173,6 +173,30 @@ pub fn telemetry_row(at: DateTime<Utc>, more: Value) -> Value {
         row.extend(more.clone());
     }
     row
+}
+
+/// The smallest row that a create at `path` takes, with `more` of its table's columns.
+pub fn smallest_row(path: &str, more: Value) -> Value {
+    let by_server = ["projectId", "_id", "createdAt", "retentionDate"];
+    let columns = ou_schema_ir::find_ch_table_by_crud_path(path)
+        .map(|table| table.columns())
+        .unwrap_or_default();
+    let mut row: Map<String, Value> = columns
+        .iter()
+        .filter(|column| column.required && !by_server.contains(&column.key))
+        .filter(|column| column.documented_default.is_none() && column.default_expression.is_none())
+        .map(|column| {
+            let value = match column.column_type {
+                "Object ID" => json!(TEST_SERVICE_ID),
+                "Text" => json!("text"),
+                "Date" | "DateTime64" => json!("2026-12-16 10:00:00"),
+                _ => json!(1),
+            };
+            (column.key.to_string(), value)
+        })
+        .collect();
+    row.extend(more.as_object().cloned().unwrap_or_default());
+    Value::Object(row)
 }
 
 pub async fn send_json(

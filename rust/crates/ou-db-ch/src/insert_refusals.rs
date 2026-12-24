@@ -45,6 +45,50 @@ const REQUIRED_PASSWORD: &str = "194";
 /// The refusal a password ClickHouse no longer takes is told as.
 const AUTHENTICATION_FAILED: &str = "516";
 
+/// What ClickHouse refuses an insert with for a value that it cannot read, or that its column
+/// does not hold.
+const UNREADABLE_VALUE_CODES: [&str; 16] = [
+    "6",   // CANNOT_PARSE_TEXT
+    "26",  // CANNOT_PARSE_QUOTED_STRING
+    "27",  // CANNOT_PARSE_INPUT_ASSERTION_FAILED
+    "38",  // CANNOT_PARSE_DATE
+    "41",  // CANNOT_PARSE_DATETIME
+    "53",  // TYPE_MISMATCH
+    "69",  // ARGUMENT_OUT_OF_BOUND
+    "70",  // CANNOT_CONVERT_TYPE
+    "72",  // CANNOT_PARSE_NUMBER
+    "117", // INCORRECT_DATA
+    "130", // CANNOT_READ_ARRAY_FROM_TEXT
+    "131", // TOO_LARGE_STRING_SIZE
+    "321", // VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+    "349", // CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+    "407", // DECIMAL_OVERFLOW
+    "467", // CANNOT_PARSE_BOOL
+];
+
+/// A value for which ClickHouse refuses a row, each time it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableValue<'a> {
+    /// Its column, where ClickHouse names it.
+    pub column: Option<&'a str>,
+}
+
+/// The value ClickHouse refused an insert for, where `error` is about one.
+pub fn unreadable_value(error: &ClickHouseError) -> Option<UnreadableValue<'_>> {
+    let ClickHouseError::Http(said) = error else {
+        return None;
+    };
+    let (code, _) = clickhouse_error_code_and_type(said)?;
+    if !UNREADABLE_VALUE_CODES.contains(&code) {
+        return None;
+    }
+    let (_, named) = said
+        .split_once("(while reading the value of key ")
+        .unwrap_or_default();
+    let column = named.split_once(')').map(|(column, _)| column);
+    Some(UnreadableValue { column })
+}
+
 /// A table's refusal is told at most this often, however many of its
 /// inserts are refused (`RECORD_INTERVAL_MS`).
 pub const RECORD_INTERVAL: Duration = Duration::from_secs(10);
@@ -196,6 +240,29 @@ mod tests {
             Some("oneuptime.LogItemV3Local")
         );
         assert_eq!(table_name("bad table;"), None);
+    }
+
+    #[test]
+    fn a_value_clickhouse_does_not_read_is_told_with_its_column() {
+        let said = |answer: &str| ClickHouseError::Http(format!("insert HTTP 400: {answer}"));
+        let time = said(
+            "Code: 41. DB::Exception: Cannot read DateTime: unexpected word: (while reading the value of key time): (at row 1)\n: While executing WaitForAsyncInsert. (CANNOT_PARSE_DATETIME) (version 26.7.38.18 (official build))",
+        );
+        let column = Some("time");
+        assert_eq!(unreadable_value(&time), Some(UnreadableValue { column }));
+        let unnamed = said(
+            "Code: 27. DB::Exception: Cannot parse input: expected ',' before: '.5}': (at row 1)\n: While executing WaitForAsyncInsert. (CANNOT_PARSE_INPUT_ASSERTION_FAILED) (version 26.7.38.18 (official build))",
+        );
+        let column = None;
+        assert_eq!(unreadable_value(&unnamed), Some(UnreadableValue { column }));
+        for other in [
+            said("Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space. (NOT_ENOUGH_SPACE)"),
+            said("Code: 252. DB::Exception: Too many parts (300). (TOO_MANY_PARTS)"),
+            said("nothing"),
+            ClickHouseError::Away("connection refused".to_string()),
+        ] {
+            assert_eq!(unreadable_value(&other), None, "{other:?}");
+        }
     }
 
     #[derive(Default)]
