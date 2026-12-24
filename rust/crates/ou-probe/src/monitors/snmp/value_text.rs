@@ -1,31 +1,58 @@
-//! How a value an SNMP device sent is written for people, in the rows of a walk and in the
-//! varbinds of a trap (`SnmpWalkRowFormatter.ts`). What a poll stores of an OID is written by
-//! [`SnmpValue::to_json_scalar`], which takes only plain ASCII as text.
+//! How a value an SNMP device sent is written for people: in the rows of a walk and in the
+//! varbinds of a trap (`SnmpWalkRowFormatter.ts`), and in what a poll says of a device. Text is
+//! told from binary by one rule, [`octets_as_text`]. Binary is `00 1B 54` in a walk or a trap and
+//! `00:1b:54` in a poll, as it always was: monitors compare it.
 
-use super::{SnmpValue, SnmpVarbind, SnmpWalkRow, SNMP_WALK_MAX_VALUE_LENGTH};
+use super::{oid_is_under, SnmpValue, SnmpVarbind, SnmpWalkRow, SNMP_WALK_MAX_VALUE_LENGTH};
 use ou_config::js;
+use ou_network_events::device_text::{octets_as_text, octets_in_hex, plain_ascii_or_hex};
 use serde_json::Value;
 
 /// The octets a value may have in hex: two digits each, and a blank between them.
 const MAX_HEX_OCTETS: usize = (SNMP_WALK_MAX_VALUE_LENGTH + 1) / 3;
 
-/// The octets as text, or none when they are not text. Closing nulls are padding. Any other
-/// control character but a tab or a line break says that the octets are binary, and so do nulls
-/// alone: they are a value of zeros, such as an unset MAC address.
-fn octets_as_text(octets: &[u8]) -> Option<&str> {
-    let end = octets.iter().rposition(|&octet| octet != 0);
-    if end.is_none() && !octets.is_empty() {
-        return None;
+/// The objects of the standard MIBs that are hardware addresses, also where the octets of one
+/// happen to spell something: `ifPhysAddress`, `atPhysAddress`, `ipNetToMediaPhysAddress`,
+/// `ipNetToPhysicalPhysAddress`, `dot1dBaseBridgeAddress` and `dot1dTpFdbAddress`.
+const HARDWARE_ADDRESSES: [&str; 6] = [
+    "1.3.6.1.2.1.2.2.1.6",
+    "1.3.6.1.2.1.3.1.1.2",
+    "1.3.6.1.2.1.4.22.1.2",
+    "1.3.6.1.2.1.4.35.1.4",
+    "1.3.6.1.2.1.17.1.1",
+    "1.3.6.1.2.1.17.4.3.1.1",
+];
+/// Those that are an address or a name, and do not say which: the IDs that LLDP gives a chassis
+/// and a port, the device's own (`lldpLocChassisId`, `lldpLocPortId`) and those of its neighbours
+/// (`lldpRemChassisId`, `lldpRemPortId`).
+const IDS_OF_LLDP: [&str; 4] = [
+    "1.0.8802.1.1.2.1.3.2",
+    "1.0.8802.1.1.2.1.3.7.1.3",
+    "1.0.8802.1.1.2.1.4.1.1.5",
+    "1.0.8802.1.1.2.1.4.1.1.7",
+];
+
+/// What a poll writes for an octet string: its text, or its octets in hex when it is none.
+pub(super) fn text_or_hex(octets: &[u8]) -> String {
+    octets_as_text(octets).map_or_else(|| octets_in_hex(octets), str::to_string)
+}
+
+impl SnmpVarbind {
+    /// What a poll says of an OID, or of a cell of a table. An address stays one, whatever its
+    /// octets spell.
+    pub(super) fn polled_value(&self) -> Value {
+        let is_one_of =
+            |objects: &[&str]| objects.iter().any(|object| oid_is_under(&self.oid, object));
+        match &self.value {
+            SnmpValue::OctetString(octets) if is_one_of(&HARDWARE_ADDRESSES) => {
+                Value::String(octets_in_hex(octets))
+            }
+            SnmpValue::OctetString(octets) if is_one_of(&IDS_OF_LLDP) => {
+                Value::String(plain_ascii_or_hex(octets))
+            }
+            value => value.to_json_scalar(),
+        }
     }
-    let content = &octets[..end.map_or(0, |last| last + 1)];
-    let is_binary = content
-        .iter()
-        .any(|octet| octet.is_ascii_control() && !matches!(octet, b'\t' | b'\n' | b'\r'));
-    if is_binary {
-        return None;
-    }
-    let text = std::str::from_utf8(content).ok()?;
-    Some(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
 /// A value as it is shown, and whether it is octets in hex and was cut.
@@ -188,17 +215,63 @@ mod tests {
         assert_eq!(row(octets(&content)), json!([hex, true, true]));
     }
 
-    /// The monitors of a device compare what a poll stored of an OID. It has always been in this
-    /// form, so it stays in it.
+    /// Issue #17787: a poll wrote a text in hex as soon as one of its octets was not plain ASCII,
+    /// and no rule on the text was ever met. What is binary stays as the monitors know it.
     #[test]
-    fn a_poll_takes_only_plain_ascii_as_text() {
-        for (content, stored) in [
+    fn a_poll_writes_a_text_as_text_and_binary_in_hex_with_colons() {
+        for (content, written) in [
             (b"UPS on battery".as_slice(), "UPS on battery"),
-            (b"On\0", "4f:6e:00"),
-            ("42 °C".as_bytes(), "34:32:20:c2:b0:43"),
-            (b"\x00\x11\x22\xaa\xbb\xcc", "00:11:22:aa:bb:cc"),
+            (b"On battery\0", "On battery"),
+            ("Büro 2. OG".as_bytes(), "Büro 2. OG"),
+            ("42 °C".as_bytes(), "42 °C"),
+            ("電源障害".as_bytes(), "電源障害"),
+            (b"", ""),
+            (b"\0\0\0\0", "00:00:00:00"),
+            (b"\x00\x1b\x54\xc2\x7a\x01", "00:1b:54:c2:7a:01"),
+            (b"Ger\xe4t", "47:65:72:e4:74"),
         ] {
-            assert_eq!(octets(content).to_json_scalar(), json!(stored));
+            let polled = SnmpVarbind {
+                oid: "1.3.6.1.4.1.318.1.1.1.4.1.1.0".to_string(),
+                value: octets(content),
+            };
+            assert_eq!(polled.polled_value(), json!(written));
+            assert_eq!(polled.value.to_display_string(), written);
         }
+    }
+
+    /// The octets of an address can spell a word: "Gerät" is six of them, and so is `ABCDEF`.
+    #[test]
+    fn an_address_that_is_polled_stays_one_whatever_its_octets_spell() {
+        let polled = |oid: &str, content: &[u8]| {
+            let value = octets(content);
+            let oid = oid.to_string();
+            SnmpVarbind { oid, value }.polled_value()
+        };
+        for address in [
+            "1.3.6.1.2.1.2.2.1.6.3",
+            "1.3.6.1.2.1.3.1.1.2.3.1.10.0.0.1",
+            "1.3.6.1.2.1.4.22.1.2.3.10.0.0.1",
+            "1.3.6.1.2.1.4.35.1.4.3.1.4.10.0.0.1",
+            "1.3.6.1.2.1.17.1.1.0",
+            "1.3.6.1.2.1.17.4.3.1.1.65.66.67.68.69.70",
+        ] {
+            assert_eq!(polled(address, b"ABCDEF"), json!("41:42:43:44:45:46"));
+            let accented = polled(address, "Gerät".as_bytes());
+            assert_eq!(accented, json!("47:65:72:c3:a4:74"));
+            assert_eq!(polled(address, b""), json!(""));
+        }
+        for id in [
+            "1.0.8802.1.1.2.1.3.2.0",
+            "1.0.8802.1.1.2.1.3.7.1.3.12",
+            "1.0.8802.1.1.2.1.4.1.1.5.0.12.1",
+            "1.0.8802.1.1.2.1.4.1.1.7.0.12.1",
+        ] {
+            assert_eq!(polled(id, b"Gi0/12"), json!("Gi0/12"));
+            let accented = polled(id, "Gerät".as_bytes());
+            assert_eq!(accented, json!("47:65:72:c3:a4:74"));
+        }
+        // The name of a port is none, though its object is a neighbour of the address.
+        let name = polled("1.3.6.1.2.1.2.2.1.2.3", "Gerät".as_bytes());
+        assert_eq!(name, json!("Gerät"));
     }
 }
