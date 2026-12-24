@@ -320,3 +320,42 @@ fn a_device_is_given_only_addresses_it_can_be_matched_by() {
         assert_eq!(settled(typed(mac, others)), Err(refusal.to_string()));
     }
 }
+
+/// A device without a name is named after its hostname, and that is the name an import records.
+/// One without either is left as it came, so that the refusal says which of the two is missing.
+#[test]
+fn a_device_without_a_name_is_named_after_its_hostname() -> Result<(), DbError> {
+    let named = |written: Value| {
+        let mut data = written.as_object().cloned().unwrap_or_default();
+        hooks::settle_name(&mut data);
+        Value::Object(data)
+    };
+    let hostname = " Core-SW-01.example.com ";
+    let after_hostname = json!({ "hostname": hostname, "name": "Core-SW-01.example.com" });
+    assert_eq!(named(json!({ "hostname": hostname })), after_hostname);
+    for none in [Value::Null, json!(""), json!("   "), json!("\t\n")] {
+        let written = json!({ "hostname": hostname, "name": none });
+        assert_eq!(named(written), after_hostname, "{none:?}");
+    }
+    let given = json!({ "hostname": hostname, "name": " Core switch\n" });
+    let kept = json!({ "hostname": hostname, "name": "Core switch" });
+    assert_eq!(named(given), kept);
+
+    for as_it_came in [
+        json!({}),
+        json!({ "name": "" }),
+        json!({ "name": " ", "hostname": " " }),
+        json!({ "name": ["Core switch"], "hostname": "10.0.0.7" }),
+    ] {
+        assert_eq!(named(as_it_came.clone()), as_it_came);
+    }
+
+    let mut imported = json!({ "hostname": "10.0.0.7", "discoveredNameSource": "address" })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    hooks::settle_name(&mut imported);
+    hooks::record_discovered_name(&mut imported)?;
+    assert_eq!(imported["discoveredName"], "10.0.0.7");
+    Ok(())
+}
