@@ -61,9 +61,8 @@ use ou_ops::update::{
 };
 use ou_ops::update_parity::{
     apply_changed_defaults, describe_breaking_changes, facts_of_psql_output, is_covering_backup,
-    judge_pre_upgrade_run, migration_timestamps_of, parse_breaking_changes_ledger,
-    pending_migration_count, BackupRunRow, PreUpgradeVerdict, LICENSE_REQUIRED_MESSAGE,
-    STOPPED_AFTER_MS, UNCLAIMED_AFTER_MS,
+    judge_pre_upgrade_run, parse_breaking_changes_ledger, BackupRunRow, PreUpgradeFacts,
+    PreUpgradeVerdict, LICENSE_REQUIRED_MESSAGE, STOPPED_AFTER_MS, UNCLAIMED_AFTER_MS,
 };
 use ou_ops::upgrade_postgres::{
     major_of, row_count_differences, row_counts_of, run as run_upgrade_pg, uses_bundled_postgres,
@@ -2534,18 +2533,7 @@ VALKEY_HOST=valkey
         .said()
         .contains("Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT"));
 
-    // 4. PreUpgradeBackup.js parity: migration parsing, verdicts, and end-to-end EE BackupRun queueing
-    let tsv_ts = migration_timestamps_of("1700000000001\tFirstMig\n1700000000002\tSecondMig\n")
-        .ok_or("tsv")?;
-    assert_eq!(tsv_ts, vec![1700000000001, 1700000000002]);
-    let idx_ts = migration_timestamps_of("export default [MigA1700000000001, MigB1700000000002];")
-        .ok_or("index")?;
-    assert_eq!(idx_ts, vec![1700000000001, 1700000000002]);
-    assert_eq!(
-        pending_migration_count(Some(&tsv_ts), Some(&[1700000000001])),
-        Some(1)
-    );
-
+    // 4. PreUpgradeBackup.js parity: verdicts, and end-to-end EE BackupRun queueing
     let run_base = BackupRunRow {
         id: "11111111-1111-1111-1111-111111111111".to_string(),
         status: "queued".to_string(),
@@ -2598,7 +2586,10 @@ VALKEY_HOST=valkey
             last_migration: Some("Mig1".to_string()),
             ..run_base.clone()
         },
-        Some("Mig1"),
+        &PreUpgradeFacts {
+            newest_migration: Some("Mig1".to_string()),
+            ..PreUpgradeFacts::default()
+        },
         20_000
     ));
 

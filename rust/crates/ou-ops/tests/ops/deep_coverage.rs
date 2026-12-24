@@ -55,6 +55,7 @@ use ou_ops::offsite;
 use ou_ops::preflight_checks::{
     docker_boot_findings, own_certificate_findings, trusted_ca_file_findings,
 };
+use ou_ops::release_migrations::ReleaseMigrations;
 use ou_ops::restore::RestoreArgs;
 use ou_ops::rollback::{self, RollbackArgs};
 use ou_ops::runner::{Command, Finished, Output, Runner};
@@ -62,9 +63,9 @@ use ou_ops::settings::{Environment, Settings};
 use ou_ops::update::{self, UpdateArgs};
 use ou_ops::update_parity::{
     apply_changed_defaults, ask_are_scheduled_backups_on, cancel_run_sql, format_duration_ms,
-    is_covering_backup, judge_pre_upgrade_run, migration_timestamps_of, take_pre_upgrade_backup,
-    target_migrations_of, withdraw_run_sql, BackupRunRow, PreUpgradeOutcome, PreUpgradeVerdict,
-    LICENSE_REQUIRED_MESSAGE, PRE_UPGRADE_MARK,
+    is_covering_backup, judge_pre_upgrade_run, take_pre_upgrade_backup, withdraw_run_sql,
+    BackupRunRow, PreUpgradeFacts, PreUpgradeOutcome, PreUpgradeVerdict, LICENSE_REQUIRED_MESSAGE,
+    PRE_UPGRADE_MARK,
 };
 use ou_ops::upgrade_postgres::{self, UpgradePostgresArgs};
 use ou_ops::wait_for::WaitForArgs;
@@ -132,6 +133,14 @@ fn fixed_now() -> chrono::DateTime<Utc> {
 
 fn no_pause(_: Duration) {}
 
+/// A release that lists these migrations of the releases before 18.8, and none of its own.
+fn listed(timestamps: &[i64]) -> ReleaseMigrations {
+    ReleaseMigrations {
+        node: timestamps.to_vec(),
+        own: Vec::new(),
+    }
+}
+
 fn make_console<'a>(
     out: &'a mut Vec<u8>,
     err: &'a mut Vec<u8>,
@@ -183,40 +192,11 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
     assert_eq!(format_duration_ms(720_000), "12 min");
     assert_eq!(format_duration_ms(3_900_000), "1 h 5 min");
 
-    let ts_src = "export default [Mig1700000000001, Mig1700000000002];";
-    assert_eq!(
-        migration_timestamps_of(ts_src),
-        Some(vec![1700000000001, 1700000000002])
-    );
-    let tsv_src = "1700000000003\tAddFoo\n1700000000004\tAddBar\n";
-    assert_eq!(
-        migration_timestamps_of(tsv_src),
-        Some(vec![1700000000003, 1700000000004])
-    );
-    assert_eq!(migration_timestamps_of("no migrations here"), None);
-
     let dir = TempDir::new().ok();
     let Some(dir) = dir else {
         assert!(dir.is_some());
         return;
     };
-    let git_runner = QueueRunner::new(|cmd| {
-        if cmd.program == "git"
-            && cmd
-                .args
-                .iter()
-                .any(|a| a.contains("typeorm_migrations.tsv"))
-        {
-            fin_ok("1700000000010\tMigTen\n", "")
-        } else {
-            fin_err(1, "", "not found")
-        }
-    });
-    assert_eq!(
-        target_migrations_of(&git_runner, dir.path(), Some("v18.0.0")),
-        Some(vec![1700000000010])
-    );
-
     let row = BackupRunRow {
         id: valid_uuid.to_string(),
         status: "succeeded".to_string(),
@@ -224,15 +204,19 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
         last_migration: Some("Mig10".to_string()),
         ..BackupRunRow::default()
     };
-    assert!(is_covering_backup(&row, Some("Mig10"), 20_000));
-    assert!(!is_covering_backup(&row, None, 20_000));
-    assert!(!is_covering_backup(&row, Some(""), 20_000));
+    let newest = |name: Option<&str>| PreUpgradeFacts {
+        newest_migration: name.map(str::to_string),
+        ..PreUpgradeFacts::default()
+    };
+    assert!(is_covering_backup(&row, &newest(Some("Mig10")), 20_000));
+    assert!(!is_covering_backup(&row, &newest(None), 20_000));
+    assert!(!is_covering_backup(&row, &newest(Some("")), 20_000));
     assert!(!is_covering_backup(
         &BackupRunRow {
             finished_at_ms: None,
             ..row.clone()
         },
-        Some("Mig10"),
+        &newest(Some("Mig10")),
         20_000
     ));
 
@@ -293,7 +277,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install,
             &runner,
             &no_pause,
-            Some(&[1700000000010]),
+            Some(&listed(&[1700000000010])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -330,7 +314,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install,
             &already_runner,
             &no_pause,
-            Some(&[1700000000001, 1700000000002]),
+            Some(&listed(&[1700000000001, 1700000000002])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -454,7 +438,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install,
             &underway_runner,
             &no_pause,
-            Some(&[2]),
+            Some(&listed(&[2])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -515,7 +499,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install,
             &r,
             &no_pause,
-            Some(&[2]),
+            Some(&listed(&[2])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -536,7 +520,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install,
             &r,
             &no_pause,
-            Some(&[2]),
+            Some(&listed(&[2])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -595,7 +579,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install,
             &r,
             &no_pause,
-            Some(&[2]),
+            Some(&listed(&[2])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -645,7 +629,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install_short,
             &r,
             &no_pause,
-            Some(&[2]),
+            Some(&listed(&[2])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -698,7 +682,7 @@ fn update_parity_pre_upgrade_backup_all_outcomes_and_helpers() {
             &install,
             &r,
             &no_pause,
-            Some(&[2]),
+            Some(&listed(&[2])),
             false,
             "18.1.0",
             "oneuptime update",
@@ -814,7 +798,13 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
                     return fin_ok("", "");
                 }
                 if joined.contains("typeorm_migrations.tsv") {
-                    return fin_ok("1700000000010\tMig10\n", "");
+                    return fin_ok("1700000000010\tMig1700000000010\n", "");
+                }
+                if joined.contains("ls-tree") {
+                    return fin_ok(
+                        "rust/crates/ou-db-pg/migrations/1700000000010-Mig.sql\n",
+                        "",
+                    );
                 }
                 if joined.contains("checkout v18.1.0") {
                     return fin_err(1, "", "no v tag");
