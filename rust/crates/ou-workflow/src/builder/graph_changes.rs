@@ -16,7 +16,7 @@ use super::locale_compare;
 use super::out_ports::component_out_ports;
 
 /// The most lines that say what changed, the last of them counting the rest.
-const MOST_LINES: usize = 25;
+pub const MOST_LINES: usize = 25;
 
 /// How many settings a line names before it counts the rest.
 const SETTINGS_NAMED_PER_LINE: usize = 4;
@@ -303,7 +303,7 @@ pub fn graph_changes(before: &Value, after: &Value) -> Vec<String> {
         kind.sort_by(|a, b| locale_compare(a, b));
         lines.append(&mut kind);
     }
-    limit_lines(lines, "change")
+    limit_lines(lines, MOST_LINES, "change")
 }
 
 /// What a workflow holds, in a few words: `3 steps and 2 connections`.
@@ -328,15 +328,16 @@ pub fn graph_steps(graph: &Value) -> Vec<String> {
     let graph = Graph::read(&graph);
     let mut steps: Vec<String> = graph.steps.iter().map(Step::label).collect();
     steps.sort_by(|a, b| locale_compare(a, b));
-    limit_lines(steps, "step")
+    limit_lines(steps, MOST_LINES, "step")
 }
 
-/// At most 25 lines, the last of them saying how many more `noun`s there were: `and 36 more
+/// At most `most` lines, the last of them saying how many more `noun`s there were: `and 36 more
 /// changes`.
-pub fn limit_lines(mut lines: Vec<String>, noun: &str) -> Vec<String> {
-    if lines.len() > MOST_LINES {
-        let more = lines.len() - (MOST_LINES - 1);
-        lines.truncate(MOST_LINES - 1);
+pub fn limit_lines(mut lines: Vec<String>, most: usize, noun: &str) -> Vec<String> {
+    if lines.len() > most {
+        let kept = most.saturating_sub(1);
+        let more = lines.len() - kept;
+        lines.truncate(kept);
         lines.push(format!("and {more} more {noun}s"));
     }
     lines
@@ -669,6 +670,7 @@ mod tests {
         let steps = graph_steps(&graph(&steps, &[]));
         assert_eq!(steps.last().map(String::as_str), Some("and 36 more steps"));
         let few = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(limit_lines(few.clone(), "change"), few);
+        assert_eq!(limit_lines(few.clone(), MOST_LINES, "change"), few);
+        assert_eq!(limit_lines(few, 1, "line"), ["and 2 more lines"]);
     }
 }

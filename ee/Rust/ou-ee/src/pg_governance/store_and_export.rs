@@ -7,8 +7,8 @@ use super::settings_cache::SettingsCache;
 use super::*;
 use crate::admin_health_clickhouse::DEFAULT_CLICKHOUSE_CLUSTER_NAME;
 use crate::audit_export::{
-    decrypt_json_secrets, deliver_audit_export_batch_with_retries, export_backoff_minutes,
-    format_export_record,
+    audit_export_version, decrypt_json_secrets, export_backoff_minutes, AuditExportDestination,
+    AuditExportRecord,
 };
 use crate::background_read::BackgroundRead;
 use crate::governance::{
@@ -26,7 +26,7 @@ use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{project_people, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{outbound_user_agent, SsrfPolicy};
 use ou_notifications::custom_channel::{
     record_custom_channel_health, send_custom_channel, webhook_ssrf_policy_from_process_env,
     CustomChannelConfig, MqttChannelConfig, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
@@ -36,7 +36,6 @@ use ou_workers::executors::instance_capacity::load_master_admins;
 use ou_workers::user_notifications::record_timeline_send_result;
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::fmt;
 use std::sync::Arc;
@@ -136,9 +135,6 @@ pub const AUDIT_LOG_EXPORT_LOCK_NAMESPACE: &str = "AuditLogExport";
 
 /// How long an export's lock lasts each time it is kept: longer than one batch can take.
 pub const AUDIT_LOG_EXPORT_LOCK_TIMEOUT: Duration = Duration::from_secs(6 * 60);
-
-/// How many times a delivery is tried when trying again can help.
-pub const AUDIT_LOG_EXPORT_DELIVERY_ATTEMPTS: usize = 3;
 
 /// Why a project's export does not run on OneUptime Cloud.
 pub const AUDIT_LOG_EXPORT_PLAN_REQUIRED_MESSAGE: &str = "Audit log export needs the Enterprise plan. It resumes, from where it stopped, when the project is back on the Enterprise plan.";
@@ -281,30 +277,24 @@ pub fn audit_export_destination(destination_type: &str) -> (String, usize, usize
 /// The batch from what was read (Node's `toBatch`): every valid entry, in order, without what an
 /// older server may have written into it in clear, in the export's schema version, up to the
 /// destination's byte limit - always at least one, so an entry larger than the limit on its own
-/// still goes, alone. Each is its id, when it was recorded, and the record sent.
+/// still goes, alone.
 pub fn audit_export_batch(
     rows: &[Value],
     schema_version: u8,
     max_bytes: usize,
-) -> Vec<(String, DateTime<Utc>, Value)> {
+) -> Vec<AuditExportRecord> {
     let mut records = Vec::new();
     let mut bytes = 0usize;
-    let valid = rows.iter().filter_map(|row| {
-        let id = row["_id"].as_str().filter(|id| !id.is_empty())?;
-        Some((
-            id,
-            row["createdAt"].as_str().and_then(parse_ch_datetime)?,
-            row,
-        ))
-    });
-    for (id, created_at, row) in valid {
-        let record = format_export_record(&leaving(row), schema_version);
-        let size = record.to_string().len() + 1;
+    let rows = rows.iter();
+    for record in
+        rows.filter_map(|row| AuditExportRecord::of_entry(&leaving(row), row, schema_version))
+    {
+        let size = record.line().len() + 1;
         if !records.is_empty() && bytes + size > max_bytes {
             break;
         }
         bytes += size;
-        records.push((id.to_string(), created_at, record));
+        records.push(record);
     }
     records
 }
@@ -587,6 +577,25 @@ impl PgGovernanceStore {
             policy.allow_private_networks = true;
         }
         policy
+    }
+
+    /// Where an export goes, as its settings say, and as what this installation sends it.
+    pub(super) fn audit_export_destination<'a>(
+        &self,
+        destination_type: &'a str,
+        config: &'a Map<String, Value>,
+        secrets: &'a Map<String, Value>,
+        is_instance_export: bool,
+    ) -> AuditExportDestination<'a> {
+        let env = self.backup_env();
+        AuditExportDestination {
+            destination_type,
+            config,
+            secrets,
+            ssrf_policy: self.audit_export_ssrf_policy(is_instance_export),
+            host: env.get_non_empty("HOST").unwrap_or_default(),
+            user_agent: outbound_user_agent(&env.app_version()),
+        }
     }
 
     /// Attaches an optional [`BillingMailer`] for Enterprise backup failure notifications.
@@ -881,8 +890,13 @@ impl PgGovernanceStore {
         let (_, max_entries, max_bytes, is_stream) =
             audit_export_destination(&item.destination_type);
         let starts_at = item.starts_at.unwrap_or(item.created_at);
-        let ssrf_policy = self.audit_export_ssrf_policy(item.project_id.is_none());
-        let version = u8::try_from(item.schema_version.clamp(1, 3)).unwrap_or(1);
+        let destination = self.audit_export_destination(
+            &item.destination_type,
+            &item.config,
+            &secrets,
+            item.project_id.is_none(),
+        );
+        let version = audit_export_version(i64::from(item.schema_version));
 
         while result.batches < AUDIT_LOG_EXPORT_MAX_BATCHES_PER_RUN as u64
             && tokio::time::Instant::now() < deadline
@@ -905,7 +919,7 @@ impl PgGovernanceStore {
             let (Some(first), Some(last)) = (records.first(), records.last()) else {
                 break;
             };
-            let first_created_at = first.1;
+            let first_created_at = first.created_at();
             let is_everything_available = rows.len() < max_entries && records.len() == rows.len();
             if !is_stream
                 && is_everything_available
@@ -914,24 +928,8 @@ impl PgGovernanceStore {
                 // A file destination waits for a full batch or a five-minute-old entry.
                 break;
             }
-            let first_id = first.0.clone();
-            let batch_digest = Sha256::digest(format!("{export_id}:{first_id}").as_bytes());
-            let batch_id = format!("audit-{first_id}-{}", hex::encode(&batch_digest[..8]));
-            let formatted: Vec<Value> = records.iter().map(|r| r.2.clone()).collect();
-            if let Err(err) = deliver_audit_export_batch_with_retries(
-                &item.destination_type,
-                &item.config,
-                &secrets,
-                &batch_id,
-                &formatted,
-                &ssrf_policy,
-                false,
-                now,
-                AUDIT_LOG_EXPORT_DELIVERY_ATTEMPTS,
-                options.retry_delay,
-            )
-            .await
-            {
+            let sending = destination.deliver_with_retries(&records, options.retry_delay);
+            if let Err(err) = sending.await {
                 // The batch's first entry is the oldest one the export has not sent.
                 self.record_audit_export_failure(
                     &item,
@@ -946,8 +944,8 @@ impl PgGovernanceStore {
                 return Ok(result);
             }
 
-            let next_cursor_at = last.1;
-            let next_cursor_id = Uuid::parse_str(&last.0).ok();
+            let next_cursor_at = last.created_at();
+            let next_cursor_id = Uuid::parse_str(last.id()).ok();
             let delivered_at = now;
             let count = i32::try_from(records.len()).unwrap_or(i32::MAX);
             let moved = sqlx::query(
