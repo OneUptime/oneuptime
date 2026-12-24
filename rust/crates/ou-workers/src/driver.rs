@@ -36,10 +36,16 @@
 //! On shutdown it stops taking jobs and waits for the running ones until the
 //! drain runs out; a job still running then is left to the stalled-job check,
 //! as a Node worker's is when its process ends.
+//!
+//! No loop waits for ever for the database: each statement has a limit of its own, after which
+//! the loop says so in the log and goes on (#17633). One that stands still all the same is told
+//! of in the log.
 
 use crate::cron::CronExpression;
 use crate::execution::{DeadlineReason, JobDeadline, SCHEDULE_CLAIM_TTL_MS};
-use crate::queue_backends::due_run_key;
+use crate::queue_backends::{
+    answered_within, due_run_key, QUICK_ANSWER_LIMIT, RENEWED_AGAIN_AFTER, STATEMENT_LIMIT,
+};
 use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
 use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
@@ -49,6 +55,7 @@ use ou_runtime::job_places::{JobPlace, JobPlaces};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,6 +111,12 @@ const COME_FIRST: [QueueName; 3] = [
 
 /// How often the queues' sizes are read for `queue.size`.
 const QUEUE_SIZES_READ_EVERY: Duration = Duration::from_secs(30);
+
+/// How long a round of one of the loops may take before the log says that it stands still.
+const STANDS_STILL_AFTER: Duration = Duration::from_secs(3 * 60);
+
+/// How often the rounds are looked at for that.
+const ROUNDS_LOOKED_AT_EVERY: Duration = Duration::from_secs(60);
 
 /// How [`WorkerRuntime::run`] works.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +225,8 @@ struct Schedule {
 struct RunningJob {
     job_name: String,
     started: Instant,
+    /// Ends when its lease is lost.
+    lease: JobDeadline,
 }
 
 /// The jobs a queue's worker runs, by job id and the order it took them.
@@ -223,19 +238,85 @@ type RunningJobs = Arc<Mutex<BTreeMap<(i64, u64), RunningJob>>>;
 struct Running {
     jobs: RunningJobs,
     key: (i64, u64),
+    lease: JobDeadline,
 }
 
 impl Running {
     fn start(jobs: &RunningJobs, key: (i64, u64), queue: QueueName, claimed: &ClaimedJob) -> Self {
+        let lease = JobDeadline::none();
         let job = RunningJob {
             job_name: job_name_of_on(queue, &claimed.payload),
             started: Instant::now(),
+            lease: lease.clone(),
         };
         jobs.lock().insert(key, job);
         Self {
             jobs: Arc::clone(jobs),
             key,
+            lease,
         }
+    }
+}
+
+/// Whether job `job_id`, just claimed, is one this process still runs. Its lease lapsed while
+/// the database was away, so it was queued again and claimed here again. The run there is goes
+/// on, and the claim is its lease: a second run would do everything twice.
+fn is_running_still(jobs: &RunningJobs, queue: QueueName, job_id: i64) -> bool {
+    let is_running = jobs
+        .lock()
+        .range((job_id, 0)..=(job_id, u64::MAX))
+        .any(|(_, job)| !job.lease.has_passed());
+    if is_running {
+        tracing::warn!(
+            "Queue {}: job {job_id} was queued again while it still runs here. It goes on, and is not started a second time.",
+            queue.as_str()
+        );
+    }
+    is_running
+}
+
+/// The rounds of the driver's loops that are under way, and since when. In a round a loop asks
+/// the database for a job, or queues the next runs: a matter of moments.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Rounds(Arc<Mutex<BTreeMap<String, Instant>>>);
+
+impl Rounds {
+    fn begin(&self, of: String) -> Round {
+        self.0.lock().insert(of.clone(), Instant::now());
+        Round {
+            rounds: self.clone(),
+            of,
+        }
+    }
+
+    /// Says in the log which loops have been at one round for longer than
+    /// [`STANDS_STILL_AFTER`]: how many.
+    fn say_who_stands_still(&self) -> usize {
+        let rounds = self.0.lock();
+        let mut standing = 0;
+        for (of, since) in rounds.iter() {
+            let minutes = since.elapsed().as_secs() / 60;
+            if since.elapsed() >= STANDS_STILL_AFTER {
+                standing += 1;
+                tracing::error!(
+                    "{of} has stood still for {minutes} minutes, and jobs wait. The lines before this one say what for: most often PostgreSQL does not answer. If it does and this goes on, restart this server."
+                );
+            }
+        }
+        standing
+    }
+}
+
+/// A round of one of the driver's loops, over when it is dropped.
+#[derive(Debug)]
+struct Round {
+    rounds: Rounds,
+    of: String,
+}
+
+impl Drop for Round {
+    fn drop(&mut self) {
+        self.rounds.0.lock().remove(&self.of);
     }
 }
 
@@ -299,16 +380,7 @@ impl WorkerRuntime {
         let heartbeat_ttl = heartbeat_every.saturating_mul(3).max(WORKER_HEARTBEAT_TTL);
         if !queues.is_empty() {
             tracing::info!("{}", workers_started_words(&queues, &self.config));
-            if let Err(err) = self
-                .process_registry
-                .heartbeat_queue_workers(
-                    &queues,
-                    &self.config.worker_id,
-                    &self.config.app_version,
-                    heartbeat_ttl,
-                )
-                .await
-            {
+            if let Err(err) = self.heartbeat(&queues, heartbeat_ttl).await {
                 tracing::warn!(
                     "Could not record initial queue worker heartbeats for {}: {err}",
                     self.config.worker_id
@@ -421,6 +493,7 @@ impl WorkerRuntime {
         ));
         drop(claimed_tx);
         tasks.spawn(Arc::clone(&self).keep_queue_sizes(stop.clone()));
+        tasks.spawn(watch_rounds(self.rounds.clone(), stop.clone()));
         tasks.spawn(Arc::clone(&self).keep_schedule_claims(settings.claim_refresh_every, stop));
 
         shutdown.await;
@@ -434,11 +507,10 @@ impl WorkerRuntime {
             unfinished.extend(ended.unwrap_or_default());
         }
         if !queues.is_empty() {
-            if let Err(err) = self
-                .process_registry
-                .remove_queue_worker(&queues, &self.config.worker_id)
-                .await
-            {
+            let registry = &self.process_registry;
+            let removing = registry.remove_queue_worker(&queues, &self.config.worker_id);
+            let removing = async { removing.await.map_err(WorkerError::Queue) };
+            if let Err(err) = answered_within(QUICK_ANSWER_LIMIT, removing).await {
                 tracing::warn!(
                     "Could not remove queue worker heartbeats for {} on shutdown: {err}",
                     self.config.worker_id
@@ -530,11 +602,14 @@ impl WorkerRuntime {
             .into_iter()
             .filter(|(_, (queue, _))| queue.is_schedule_claimed());
         for (job_name, (queue, _)) in claimed {
-            let claim = self
-                .process_registry
-                .claim_schedule(queue, &job_name, &self.config.app_version, ttl)
-                .await;
-            renewed += usize::from(claim.is_ok());
+            let claim = self.process_registry.claim_schedule(
+                queue,
+                &job_name,
+                &self.config.app_version,
+                ttl,
+            );
+            let claim = async { claim.await.map_err(WorkerError::Queue) };
+            renewed += usize::from(answered_within(STATEMENT_LIMIT, claim).await.is_ok());
         }
         renewed
     }
@@ -543,19 +618,15 @@ impl WorkerRuntime {
     /// what stalled as Node's queue worker says it.
     pub async fn check_queue(&self, queue: QueueName) {
         let policy = queue.policy();
-        match self
+        let reclaiming = self
             .queue_backend
-            .reclaim_stalled(queue, policy.max_stalled_count)
-            .await
-        {
+            .reclaim_stalled(queue, policy.max_stalled_count);
+        match answered_within(STATEMENT_LIMIT, reclaiming).await {
             Ok(stalled) => stalled.iter().for_each(|job| say_stalled(queue, job)),
             Err(err) => say_queue_error(queue, &err),
         }
-        match self
-            .queue_backend
-            .trim_finished(queue, &policy.retention)
-            .await
-        {
+        let trimming = self.queue_backend.trim_finished(queue, &policy.retention);
+        match answered_within(STATEMENT_LIMIT, trimming).await {
             Ok(_) => {}
             Err(err) => say_queue_error(queue, &err),
         }
@@ -565,21 +636,17 @@ impl WorkerRuntime {
     /// rows using its parent queue's stall and retention policy (`#16141`).
     pub async fn check_raw_queue(&self, binding: crate::NamedQueueBinding) {
         let policy = binding.parent_queue.policy();
-        match self
+        let reclaiming = self
             .queue_backend
-            .reclaim_raw_stalled(binding.raw_queue, policy.max_stalled_count)
-            .await
-        {
+            .reclaim_raw_stalled(binding.raw_queue, policy.max_stalled_count);
+        match answered_within(STATEMENT_LIMIT, reclaiming).await {
             Ok(stalled) => stalled
                 .iter()
                 .for_each(|job| say_stalled(binding.parent_queue, job)),
             Err(err) => say_queue_error(binding.parent_queue, &err),
         }
-        match self
-            .queue_backend
-            .queue_lists_left(binding.raw_queue)
-            .await
-        {
+        let queueing = self.queue_backend.queue_lists_left(binding.raw_queue);
+        match answered_within(STATEMENT_LIMIT, queueing).await {
             Ok(0) => {}
             Ok(lists) => tracing::warn!(
                 "Queue {}: nothing was working {lists} of its lists any more. Each has a job again.",
@@ -587,11 +654,10 @@ impl WorkerRuntime {
             ),
             Err(err) => say_queue_error(binding.parent_queue, &err),
         }
-        match self
+        let trimming = self
             .queue_backend
-            .trim_raw_finished(binding.raw_queue, &policy.retention)
-            .await
-        {
+            .trim_raw_finished(binding.raw_queue, &policy.retention);
+        match answered_within(STATEMENT_LIMIT, trimming).await {
             Ok(_) => {}
             Err(err) => say_queue_error(binding.parent_queue, &err),
         }
@@ -627,25 +693,20 @@ impl WorkerRuntime {
             let Some(place) = next_place(places.as_ref(), queue, &mut stop).await else {
                 break;
             };
+            let round = self
+                .rounds
+                .begin(format!("The worker of queue {}", queue.as_str()));
             match claimed(self.claim_job(queue, lease)).await {
                 Ok(Some(claimed)) => {
                     // If shutdown began while `claim_job` was in flight, immediately
                     // hand the job back instead of starting new work during drain (`#14396`).
                     if stop.borrow().is_some() {
                         drop(place);
-                        if let Err(err) = self
-                            .queue_backend
-                            .move_to_delayed(claimed.id, &self.config.worker_id, Duration::ZERO)
-                            .await
-                        {
-                            tracing::warn!(
-                                queue = queue.as_str(),
-                                job_id = claimed.id,
-                                error = %err,
-                                "Could not hand back job claimed as shutdown began"
-                            );
-                        }
+                        self.hand_back(queue.as_str(), claimed.id).await;
                         break;
+                    }
+                    if is_running_still(&jobs, queue, claimed.id) {
+                        continue;
                     }
                     if claimed
                         .payload
@@ -668,15 +729,18 @@ impl WorkerRuntime {
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
                     let started = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
-                    running.spawn(Arc::clone(&self).run_job(queue, claimed, lease, started, place));
+                    running.spawn(
+                        Arc::clone(&self).run_job(queue, claimed, None, lease, started, place),
+                    );
                 }
                 Ok(None) => {
                     drop(place);
                     let wait = self.time_to_look_again(queue, look_again).await;
+                    drop(round);
                     wait_for_work(&wake, wait, &mut stop).await;
                 }
                 Err(err) => {
-                    drop(place);
+                    drop((place, round));
                     say_queue_error(queue, &err);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
@@ -731,6 +795,9 @@ impl WorkerRuntime {
             let Some(place) = next_place(places.as_ref(), queue, &mut stop).await else {
                 break;
             };
+            let round = self
+                .rounds
+                .begin(format!("The worker of queue {}", binding.raw_queue));
             let claiming =
                 self.queue_backend
                     .claim_raw_next(binding.raw_queue, &self.config.worker_id, lease);
@@ -738,33 +805,30 @@ impl WorkerRuntime {
                 Ok(Some(claimed)) => {
                     if stop.borrow().is_some() {
                         drop(place);
-                        if let Err(err) = self
-                            .queue_backend
-                            .move_to_delayed(claimed.id, &self.config.worker_id, Duration::ZERO)
-                            .await
-                        {
-                            tracing::warn!(
-                                queue = binding.raw_queue,
-                                job_id = claimed.id,
-                                error = %err,
-                                "Could not hand back raw queue job claimed as shutdown began"
-                            );
-                        }
+                        self.hand_back(binding.raw_queue, claimed.id).await;
                         break;
+                    }
+                    if is_running_still(&jobs, queue, claimed.id) {
+                        continue;
                     }
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
                     let started = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
-                    running.spawn(
-                        Arc::clone(&self).run_raw_job(binding, claimed, lease, started, place),
-                    );
+                    running.spawn(Arc::clone(&self).run_job(
+                        queue,
+                        claimed,
+                        Some(binding.default_job_name),
+                        lease,
+                        started,
+                        place,
+                    ));
                 }
                 Ok(None) => {
-                    drop(place);
+                    drop((place, round));
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
                 Err(err) => {
-                    drop(place);
+                    drop((place, round));
                     say_queue_error(queue, &err);
                     wait_for_work(&wake, look_again, &mut stop).await;
                 }
@@ -789,48 +853,11 @@ impl WorkerRuntime {
         unfinished
     }
 
-    async fn run_raw_job(
-        self: Arc<Self>,
-        binding: crate::NamedQueueBinding,
-        claimed: ClaimedJob,
-        lease: Duration,
-        started: Running,
-        place: Option<JobPlace>,
-    ) {
-        let queue = binding.parent_queue;
-        let job_id = claimed.id;
-        let lease_deadline = JobDeadline::none();
-        let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
-        let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
-        let job = self.process_claimed_job_with_deadline(
-            queue,
-            claimed,
-            Some(binding.default_job_name),
-            Some(lease_deadline.clone()),
-        );
-        let job = in_place(place, job);
-        tokio::pin!(job);
-        let mut lease_active = true;
-        let ended: Result<JobProcessOutcome, WorkerError> = loop {
-            tokio::select! {
-                ended = &mut job => break ended,
-                _ = renewals.tick(), if lease_active => {
-                    lease_active = self
-                        .renew_lock(queue, job_id, lease, &lease_deadline)
-                        .await;
-                }
-            }
-        };
-        if let Err(err) = ended {
-            say_queue_error(queue, &err);
-        }
-        drop(started);
-    }
-
     /// How long a queue's worker that found no job waits before looking
     /// again: its `drainDelay`, or less when a queued job falls due sooner.
     async fn time_to_look_again(&self, queue: QueueName, look_again: Duration) -> Duration {
-        let Ok(Some(due)) = self.queue_backend.next_due_at(queue).await else {
+        let asking = answered_within(STATEMENT_LIMIT, self.queue_backend.next_due_at(queue));
+        let Ok(Some(due)) = asking.await else {
             return look_again;
         };
         let Some(now) = self.queue_clock.ask(self.queue_backend.as_ref()).await else {
@@ -842,62 +869,88 @@ impl WorkerRuntime {
             .clamp(SHORTEST_LOOK_AGAIN, look_again.max(SHORTEST_LOOK_AGAIN))
     }
 
-    /// Runs a claimed job in its `place`, renewing its lease every half of it until it ends;
-    /// it is `started` among its queue's running jobs until then.
+    /// Gives back job `job_id`, claimed as the shutdown began.
+    async fn hand_back(&self, queue: &str, job_id: i64) {
+        let moving =
+            self.queue_backend
+                .move_to_delayed(job_id, &self.config.worker_id, Duration::ZERO);
+        if let Err(err) = answered_within(QUICK_ANSWER_LIMIT, moving).await {
+            tracing::warn!(
+                queue,
+                job_id,
+                error = %err,
+                "Could not hand back job claimed as shutdown began"
+            );
+        }
+    }
+
+    /// Runs a claimed job in its `place`, renewing its lease beside it until it ends; it is
+    /// `started` among its queue's running jobs until then. One of a queue drained for another
+    /// runs as `default_job_name` unless it names its job.
     async fn run_job(
         self: Arc<Self>,
         queue: QueueName,
         claimed: ClaimedJob,
+        default_job_name: Option<&'static str>,
         lease: Duration,
         started: Running,
         place: Option<JobPlace>,
     ) {
         let job_id = claimed.id;
-        let lease_deadline = JobDeadline::none();
-        let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
-        let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
         let job = self.process_claimed_job_with_deadline(
             queue,
             claimed,
-            None,
-            Some(lease_deadline.clone()),
+            default_job_name,
+            Some(started.lease.clone()),
         );
-        let job = in_place(place, job);
-        tokio::pin!(job);
-        let mut lease_active = true;
-        let ended: Result<JobProcessOutcome, WorkerError> = loop {
-            tokio::select! {
-                ended = &mut job => break ended,
-                _ = renewals.tick(), if lease_active => {
-                    lease_active = self
-                        .renew_lock(queue, job_id, lease, &lease_deadline)
-                        .await;
-                }
-            }
+        let ended: Result<JobProcessOutcome, WorkerError> = tokio::select! {
+            ended = in_place(place, job) => ended,
+            never = self.keep_lease(queue, job_id, lease, &started.lease) => match never {},
         };
-        match ended {
-            Ok(_) => {}
-            Err(err) => say_queue_error(queue, &err),
+        if let Err(err) = ended {
+            say_queue_error(queue, &err);
         }
         drop(started);
     }
 
-    /// Renews the row lease for `job_id`. Returns `false` when the lease was
-    /// definitively lost (`Ok(false)`), immediately cancelling `lease_deadline`
-    /// so non-cron handlers abort and the renewal loop exits (`#16143`).
+    /// Renews job `job_id`'s lease every half of it, beside the job, which goes on meanwhile; a
+    /// moment later when that got no answer, so that it does not lapse for one connection that
+    /// fell silent. Once the lease is lost it is not renewed any more, and `held` ends.
+    async fn keep_lease(
+        &self,
+        queue: QueueName,
+        job_id: i64,
+        lease: Duration,
+        held: &JobDeadline,
+    ) -> Infallible {
+        let every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
+        let mut wait = every;
+        loop {
+            tokio::time::sleep(wait).await;
+            wait = match self.renew_lock(queue, job_id, lease, held).await {
+                Ok(true) => every,
+                Ok(false) => std::future::pending().await,
+                Err(_) => every.min(RENEWED_AGAIN_AFTER),
+            };
+        }
+    }
+
+    /// Renews the row lease for `job_id`. Answers `false` when the lease was
+    /// definitively lost, immediately cancelling `lease_deadline`
+    /// so the job is ended and its renewal stops (`#16143`).
     async fn renew_lock(
         &self,
         queue: QueueName,
         job_id: i64,
         lease: Duration,
         lease_deadline: &JobDeadline,
-    ) -> bool {
-        let renewed = self
+    ) -> Result<bool, WorkerError> {
+        let renewing = self
             .queue_backend
-            .renew_lease(job_id, &self.config.worker_id, lease)
-            .await;
-        match renewed {
-            Ok(true) => true,
+            .renew_lease(job_id, &self.config.worker_id, lease);
+        let renewed = answered_within(QUICK_ANSWER_LIMIT, renewing).await;
+        match &renewed {
+            Ok(true) => {}
             Ok(false) => {
                 tracing::error!(
                     "Queue worker error on {}: lost lock for job {job_id}; cancelling in-flight job",
@@ -908,7 +961,6 @@ impl WorkerRuntime {
                     "Lost queue lease on {} for job {job_id}",
                     queue.as_str()
                 )));
-                false
             }
             Err(err) => {
                 tracing::error!(
@@ -916,9 +968,9 @@ impl WorkerRuntime {
                     queue.as_str()
                 );
                 crate::job_metrics::count_worker_error(queue);
-                true
             }
         }
+        renewed
     }
 
     async fn look_after_queue(
@@ -977,6 +1029,18 @@ impl WorkerRuntime {
         }
     }
 
+    /// Records that this process takes jobs from `queues`, for the next `ttl`.
+    async fn heartbeat(&self, queues: &[QueueName], ttl: Duration) -> Result<(), WorkerError> {
+        let beat = self.process_registry.heartbeat_queue_workers(
+            queues,
+            &self.config.worker_id,
+            &self.config.app_version,
+            ttl,
+        );
+        let beat = async { beat.await.map_err(WorkerError::Queue) };
+        answered_within(STATEMENT_LIMIT, beat).await
+    }
+
     async fn keep_queue_worker_heartbeats(
         self: Arc<Self>,
         queues: Vec<QueueName>,
@@ -987,13 +1051,7 @@ impl WorkerRuntime {
         loop {
             tokio::select! {
                 () = tokio::time::sleep(every) => {
-                    let heartbeat = self.process_registry.heartbeat_queue_workers(
-                        &queues,
-                        &self.config.worker_id,
-                        &self.config.app_version,
-                        ttl,
-                    );
-                    if let Ok(Err(err)) = caught(heartbeat).await {
+                    if let Ok(Err(err)) = caught(self.heartbeat(&queues, ttl)).await {
                         tracing::warn!(
                             "Could not refresh queue worker heartbeats for {}: {err}",
                             self.config.worker_id
@@ -1036,7 +1094,9 @@ impl WorkerRuntime {
             if stop.borrow().is_some() {
                 return Vec::new();
             }
+            let round = self.rounds.begin("The scheduler of due jobs".to_string());
             let Some(now) = self.queue_clock.ask(self.queue_backend.as_ref()).await else {
+                drop(round);
                 tokio::select! {
                     () = tokio::time::sleep(QUEUE_RUN_AGAIN_AFTER) => continue,
                     _ = stop.changed() => return Vec::new(),
@@ -1070,7 +1130,8 @@ impl WorkerRuntime {
             let mut pending_by_queue: BTreeMap<QueueName, Option<HashSet<String>>> =
                 BTreeMap::new();
             for (queue, keys) in awaiting_keys_by_queue {
-                match self.queue_backend.pending_due_run_keys(queue, &keys).await {
+                let asking = self.queue_backend.pending_due_run_keys(queue, &keys);
+                match answered_within(STATEMENT_LIMIT, asking).await {
                     Ok(pending) => {
                         pending_by_queue.insert(queue, Some(pending));
                     }
@@ -1119,6 +1180,7 @@ impl WorkerRuntime {
                     }
                 }
             }
+            drop(round);
             let wait = next_wait(&schedules, self.queue_clock.now());
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -1166,11 +1228,10 @@ impl WorkerRuntime {
         let Some(due) = schedule.expr.next_after(after) else {
             return;
         };
-        match self
+        let queueing = self
             .queue_backend
-            .enqueue_due_run(schedule.queue, &schedule.job_name, due)
-            .await
-        {
+            .enqueue_due_run(schedule.queue, &schedule.job_name, due);
+        match answered_within(STATEMENT_LIMIT, queueing).await {
             Ok(queued) => {
                 counts
                     .runs_queued
@@ -1266,6 +1327,18 @@ fn wake_queue(wakes: &Wakes, name: &str) {
         .for_each(|(_, wake)| wake.notify_one());
 }
 
+/// Looks every minute whether one of the loops stands still, until the driver stops.
+async fn watch_rounds(rounds: Rounds, mut stop: Stop) -> Vec<String> {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(ROUNDS_LOOKED_AT_EVERY) => {
+                rounds.say_who_stands_still();
+            }
+            _ = stop.changed() => return Vec::new(),
+        }
+    }
+}
+
 async fn wait_for_work(wake: &Notify, wait: Duration, stop: &mut Stop) {
     tokio::select! {
         () = wake.notified() => {}
@@ -1328,7 +1401,7 @@ fn say_stalled(queue: QueueName, job: &StalledJob) {
 async fn claimed(
     claiming: impl Future<Output = Result<Option<ClaimedJob>, WorkerError>>,
 ) -> Result<Option<ClaimedJob>, WorkerError> {
-    caught(claiming)
+    caught(answered_within(STATEMENT_LIMIT, claiming))
         .await
         .unwrap_or_else(|panicked| Err(WorkerError::Queue(panicked.to_string())))
 }
@@ -1397,6 +1470,37 @@ mod tests {
         QUEUE_JOB_CONNECTIONS_RUNNING, QUEUE_JOB_CONNECTIONS_WAITING,
     };
     use std::sync::atomic::AtomicUsize;
+
+    /// A loop that has been at one round for three minutes is told of in the log every minute
+    /// from then on, until the round is over (#17633).
+    #[tokio::test(start_paused = true)]
+    async fn a_loop_that_stands_still_is_told_of_until_it_goes_on() {
+        let (log, rounds) = (ou_testkit::CapturedLog::default(), Rounds::default());
+        let _listening = log.listen();
+        let (_stop, stopped) = watch::channel(None);
+        let watching = tokio::spawn(watch_rounds(rounds.clone(), stopped));
+        let told = || {
+            let lines = log.lines();
+            let told = lines.iter().filter(|line| line.contains("stood still"));
+            told.cloned().collect::<Vec<_>>()
+        };
+        let quick = rounds.begin("The worker of queue Worker".to_string());
+        let round = rounds.begin("The scheduler of due jobs".to_string());
+        tokio::time::sleep(Duration::from_secs(150)).await;
+        drop(quick);
+        assert_eq!(told(), Vec::<String>::new());
+
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        let lines = told();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let first = "ERROR The scheduler of due jobs has stood still for 3 minutes, and jobs wait.";
+        assert!(lines[0].starts_with(first), "{lines:?}");
+
+        drop(round);
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert_eq!(told().len(), 2);
+        watching.abort();
+    }
 
     #[tokio::test]
     async fn raw_queue_driver_renew_lock_unfinished_drain_and_helpers() {
@@ -1520,15 +1624,15 @@ mod tests {
         })
         .await;
         let lease_dl = JobDeadline::none();
-        assert!(
-            !rt.renew_lock(
+        let renewed = rt
+            .renew_lock(
                 QueueName::Worker,
                 999_999,
                 Duration::from_secs(5),
-                &lease_dl
+                &lease_dl,
             )
-            .await
-        );
+            .await;
+        assert!(matches!(renewed, Ok(false)));
         assert!(lease_dl.has_passed());
 
         // Helper branches: say_stalled (failed & active), say_queue_error, job_name_of_on

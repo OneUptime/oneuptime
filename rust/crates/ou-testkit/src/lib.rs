@@ -14,11 +14,13 @@
 
 mod captured_log;
 mod login_role;
+mod silent_relay;
 mod tls_database;
 mod transaction_pooler;
 
 pub use captured_log::CapturedLog;
 pub use login_role::TestPgRole;
+pub use silent_relay::SilentRelay;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;

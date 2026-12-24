@@ -32,7 +32,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, EnvSource};
-use ou_jobs::{ClaimedJob, EnqueueJob, NackOutcome};
+use ou_jobs::{retry_backoff_for_attempt, ClaimedJob, EnqueueJob, NackOutcome};
 use ou_runtime::app_metrics::worker as worker_metrics;
 use ou_runtime::app_metrics::worker::QueueSizes;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
@@ -41,9 +41,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
+
+/// How long until the queue is told again how a job ended, at first.
+const TOLD_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+/// The same, at most.
+const TOLD_AGAIN_AFTER_AT_MOST: Duration = Duration::from_secs(15);
+
+/// For how long it is told: longer than a database takes to fail over.
+const TOLD_FOR: Duration = Duration::from_secs(10 * 60);
 
 // ============================================================================
 // WorkerConfig
@@ -402,6 +413,7 @@ pub struct WorkerRuntime {
     pub(crate) partly_ported: Mutex<Vec<&'static not_ported::NotPortedJob>>,
     pub(crate) also_worked: Mutex<Vec<QueueName>>,
     pub(crate) named_queues: Mutex<Vec<NamedQueueBinding>>,
+    pub(crate) rounds: driver::Rounds,
     pub(crate) shutdown_begun: tokio::sync::watch::Sender<bool>,
 }
 
@@ -444,6 +456,7 @@ impl WorkerRuntime {
             partly_ported: Mutex::new(Vec::new()),
             also_worked: Mutex::new(Vec::new()),
             named_queues: Mutex::new(Vec::new()),
+            rounds: driver::Rounds::default(),
             shutdown_begun: tokio::sync::watch::Sender::new(false),
         }
     }
@@ -508,7 +521,8 @@ impl WorkerRuntime {
     /// queue in Node. When the read fails no queue's size is reported until one succeeds, as
     /// Node observed nothing of a queue it could not read, rather than its last size.
     pub async fn read_queue_sizes(&self) {
-        let read = match self.queue_backend.queue_sizes().await {
+        let reading = answered_within(STATEMENT_LIMIT, self.queue_backend.queue_sizes());
+        let read = match reading.await {
             Ok(read) => read,
             Err(err) => {
                 tracing::debug!("Failed to read queue stats: {err}");
@@ -950,16 +964,14 @@ impl WorkerRuntime {
             UnknownJobAction::SkippedClaimedByOtherRelease { .. }
             | UnknownJobAction::RetiredOrphanSchedule { .. }
             | UnknownJobAction::SkippedRegistryUnavailable => {
-                let _ = self
-                    .queue_backend
-                    .ack(claimed.id, &self.config.worker_id)
-                    .await?;
+                self.tell_done(queue, claimed.id).await?;
             }
             UnknownJobAction::DelayedForOtherReplica { delay } => {
-                let _ = self
-                    .queue_backend
-                    .move_to_delayed(claimed.id, &self.config.worker_id, *delay)
-                    .await?;
+                self.tell_end(queue, claimed.id, || {
+                    self.queue_backend
+                        .move_to_delayed(claimed.id, &self.config.worker_id, *delay)
+                })
+                .await?;
             }
             UnknownJobAction::FailedUnrecoverable { reason } => {
                 let reason = self.no_executor_words(&job_name, reason);
@@ -970,16 +982,16 @@ impl WorkerRuntime {
                     &reason,
                     (Duration::ZERO, Duration::ZERO),
                 );
-                let _ = self
-                    .queue_backend
-                    .fail(
+                self.tell_end(queue, claimed.id, || {
+                    self.queue_backend.fail(
                         claimed.id,
                         &self.config.worker_id,
                         &failure,
                         Duration::ZERO,
                         Duration::ZERO,
                     )
-                    .await?;
+                })
+                .await?;
             }
         }
 
@@ -1091,10 +1103,7 @@ impl WorkerRuntime {
 
             return match exec_res {
                 Ok(done) => {
-                    let _ = self
-                        .queue_backend
-                        .ack(claimed.id, &self.config.worker_id)
-                        .await?;
+                    self.tell_done(queue, claimed.id).await?;
                     Ok(JobProcessOutcome::Scheduled {
                         job_id: claimed.id,
                         job_name,
@@ -1116,14 +1125,15 @@ impl WorkerRuntime {
                         run,
                     );
                     let nack = self
-                        .queue_backend
-                        .fail(
-                            claimed.id,
-                            &self.config.worker_id,
-                            &kept,
-                            base_backoff,
-                            max_backoff,
-                        )
+                        .tell_end(queue, claimed.id, || {
+                            self.queue_backend.fail(
+                                claimed.id,
+                                &self.config.worker_id,
+                                &kept,
+                                base_backoff,
+                                max_backoff,
+                            )
+                        })
                         .await?;
                     Ok(JobProcessOutcome::Scheduled {
                         job_id: claimed.id,
@@ -1210,10 +1220,7 @@ impl WorkerRuntime {
 
         match res {
             Ok(()) => {
-                let _ = self
-                    .queue_backend
-                    .ack(claimed.id, &self.config.worker_id)
-                    .await?;
+                self.tell_done(queue, claimed.id).await?;
                 Ok(JobProcessOutcome::OneOff {
                     job_id: claimed.id,
                     job_name,
@@ -1227,10 +1234,11 @@ impl WorkerRuntime {
                     queue.as_str(),
                     claimed.id
                 );
-                let _ = self
-                    .queue_backend
-                    .move_to_delayed(claimed.id, &self.config.worker_id, wait)
-                    .await?;
+                self.tell_end(queue, claimed.id, || {
+                    self.queue_backend
+                        .move_to_delayed(claimed.id, &self.config.worker_id, wait)
+                })
+                .await?;
                 Ok(JobProcessOutcome::WaitsItsTurn {
                     job_id: claimed.id,
                     job_name,
@@ -1250,14 +1258,15 @@ impl WorkerRuntime {
                     run,
                 );
                 let nack = self
-                    .queue_backend
-                    .fail(
-                        claimed.id,
-                        &self.config.worker_id,
-                        &kept,
-                        base_backoff,
-                        max_backoff,
-                    )
+                    .tell_end(queue, claimed.id, || {
+                        self.queue_backend.fail(
+                            claimed.id,
+                            &self.config.worker_id,
+                            &kept,
+                            base_backoff,
+                            max_backoff,
+                        )
+                    })
                     .await?;
                 Ok(JobProcessOutcome::OneOff {
                     job_id: claimed.id,
@@ -1266,6 +1275,50 @@ impl WorkerRuntime {
                     nack: Some(nack),
                 })
             }
+        }
+    }
+
+    /// Tells the queue that job `job_id` is done ([`Self::tell_end`]).
+    async fn tell_done(&self, queue: QueueName, job_id: i64) -> Result<bool, WorkerError> {
+        self.tell_end(queue, job_id, || {
+            self.queue_backend.ack(job_id, &self.config.worker_id)
+        })
+        .await
+    }
+
+    /// Tells the queue how job `job_id` ended, and tells it again while its database does not
+    /// hear it: a job whose end is not recorded runs again once its lease lapses, and does a
+    /// second time what it did (#17633). The driver renews its lease meanwhile.
+    async fn tell_end<T, F>(
+        &self,
+        queue: QueueName,
+        job_id: i64,
+        tell: impl Fn() -> F + Send,
+    ) -> Result<T, WorkerError>
+    where
+        F: Future<Output = Result<T, WorkerError>> + Send,
+    {
+        let give_up_at = Instant::now() + TOLD_FOR;
+        let mut tries = 0;
+        loop {
+            let error = match answered_within(QUICK_ANSWER_LIMIT, tell()).await {
+                Err(error @ WorkerError::Unanswered(_)) => error,
+                heard => return heard,
+            };
+            if Instant::now() >= give_up_at {
+                return Err(error);
+            }
+            tracing::warn!(
+                "Queue {}: how job {job_id} ended is not recorded yet, and is told again: {error}",
+                queue.as_str()
+            );
+            tries += 1;
+            tokio::time::sleep(retry_backoff_for_attempt(
+                TOLD_AGAIN_AFTER,
+                TOLD_AGAIN_AFTER_AT_MOST,
+                tries,
+            ))
+            .await;
         }
     }
 

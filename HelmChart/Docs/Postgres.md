@@ -427,7 +427,10 @@ by the operator:
   PostgreSQL pods. `instances: 3` = 1 primary + 2 streaming hot-standby replicas.
   Scaling is online: change `instances` and `helm upgrade`.
 - **Automatic failover** — if the primary becomes unhealthy the operator promotes
-  a replica and re-points the `-rw` service. No application change is needed.
+  a replica and re-points the `-rw` service. No application change is needed:
+  OneUptime gives up a connection the old primary no longer answers on after 40
+  seconds at most (`DATABASE_QUERY_TIMEOUT_MS` and 5 seconds), and goes on with
+  the new one.
 - **Synchronous replication** — set `postgresOperator.cnpg.synchronousReplicas: N`
   for quorum-based synchronous commits (zero data loss). Keep
   `instances >= synchronousReplicas + 2` so a single standby outage does not block

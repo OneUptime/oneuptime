@@ -141,6 +141,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 use crate::catalog::DomainExecutorRegistry;
 use crate::execution::BootError;
 use crate::owner_dispatch::OwnerDispatchError;
+use ou_jobs::JobError;
 pub use ou_runtime::app_metrics::worker::QueueSizes;
 use thiserror::Error;
 
@@ -154,6 +155,10 @@ pub enum WorkerError {
     /// Queue storage operation failed.
     #[error("worker queue error: {0}")]
     Queue(String),
+    /// The queue's database was not reached or gave no answer: the same may go through a moment
+    /// later.
+    #[error("worker queue error: {0}")]
+    Unanswered(String),
     /// Boot readiness or migration gate failed.
     #[error(transparent)]
     Boot(#[from] BootError),
@@ -166,4 +171,14 @@ pub enum WorkerError {
     /// Owner notification dispatch error.
     #[error(transparent)]
     OwnerDispatch(#[from] OwnerDispatchError),
+}
+
+impl From<JobError> for WorkerError {
+    fn from(error: JobError) -> Self {
+        if error.may_pass() {
+            Self::Unanswered(error.to_string())
+        } else {
+            Self::Queue(error.to_string())
+        }
+    }
 }
