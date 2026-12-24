@@ -407,6 +407,33 @@ async fn a_rule_that_comes_to_match_an_incident_pages_at_once() -> TestResult {
     Ok(())
 }
 
+/// An on-call rule that asks who owns an alert pages at once, when somebody becomes its owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_that_comes_to_match_an_alert_s_owner_pages_at_once() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    let rule = w
+        .on_call_rule(
+            Kind::Alert,
+            "What Bob owns",
+            "Right Away",
+            Severity::Critical,
+            &[policy],
+        )
+        .await?;
+    let owned_by_bob = json!({ "schemaVersion": 1, "filterCondition": "All",
+        "filters": [{ "field": "alertOwners", "operator": "HasAnyOf", "value": [BOB] }] });
+    w.change("AlertOnCallRule", rule, json!({ "criteria": owned_by_bob }))
+        .await?;
+    let alert = w.open(Kind::Alert, Severity::Critical, &[]).await?;
+    assert!(w.runs(Kind::Alert, alert).await?.is_empty());
+
+    let owner = json!({ "projectId": PROJECT, "alertId": alert, "userId": BOB });
+    w.create_row("AlertOwnerUser", owner).await?;
+    assert_eq!(w.wait_for_people(Kind::Alert, alert, 1).await?, ["Ada"]);
+    Ok(())
+}
+
 /// The incidents and alerts a monitor opens page at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_record_a_monitor_opens_pages_at_once() -> TestResult {

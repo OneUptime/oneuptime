@@ -1,6 +1,11 @@
 //! Record snapshot loading, rule criteria evaluation, and responder policy attachment.
 
 use super::*;
+use crate::rules::{columns_match, texts_meet};
+use crate::who_is_told::record_rules::matches_owner_condition;
+
+/// The field of an alert rule's condition on who owns the alert.
+const OWNERS_FIELD: &str = "alertOwners";
 
 pub(super) async fn load_record_snapshot(
     pool: &PgPool,
@@ -64,6 +69,10 @@ pub(super) async fn load_record_snapshot(
         TriggeredRecordKind::Alert => load_alert_monitors(pool, record_id).await?,
         _ => Vec::new(),
     };
+    let owner_ids = match spec.kind {
+        TriggeredRecordKind::Alert => Some(load_alert_owner_ids(pool, record_id).await?),
+        _ => None,
+    };
 
     Ok(Some(RecordSnapshot {
         title,
@@ -72,7 +81,22 @@ pub(super) async fn load_record_snapshot(
         is_created_by_person,
         label_ids,
         monitors,
+        owner_ids,
     }))
+}
+
+/// The people and teams that own an alert, as its owner rows name them: a member of an owning team
+/// is no owner by being in it (`WorkspaceRecordOwners`).
+async fn load_alert_owner_ids(pool: &PgPool, alert_id: Uuid) -> Result<Vec<String>, DomainError> {
+    sqlx::query_scalar(
+        r#"SELECT "userId"::text FROM "AlertOwnerUser" WHERE "alertId" = $1 AND "deletedAt" IS NULL
+           UNION ALL
+           SELECT "teamId"::text FROM "AlertOwnerTeam" WHERE "alertId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(alert_id)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_err("record_on_call"))
 }
 
 async fn load_incident_monitors(
@@ -366,37 +390,41 @@ async fn load_rule_uuid_join_set(
     Ok(map)
 }
 
-pub(super) async fn rule_matches_record(
-    pool: &PgPool,
-    rule: &LoadedOnCallRule,
-    snapshot: &RecordSnapshot,
-) -> Result<bool, DomainError> {
-    if let Some(criteria) = rule.criteria.as_ref().filter(|v| !v.is_null()) {
-        return evaluate_criteria_json(pool, criteria, snapshot).await;
+impl LoadedOnCallRule {
+    /// Whether a condition of it asks who owns the alert (`hasOwnerCondition`).
+    pub(super) fn asks_who_owns_it(&self) -> bool {
+        let filters = self.criteria.as_ref().and_then(|set| set.get("filters"));
+        filters
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|filter| filter.get("field").and_then(Value::as_str) == Some(OWNERS_FIELD))
     }
-    rule_matches_legacy(pool, rule, snapshot).await
 }
 
-async fn rule_matches_legacy(
-    pool: &PgPool,
-    rule: &LoadedOnCallRule,
-    snapshot: &RecordSnapshot,
-) -> Result<bool, DomainError> {
+pub(super) fn rule_matches_record(rule: &LoadedOnCallRule, snapshot: &RecordSnapshot) -> bool {
+    if let Some(criteria) = rule.criteria.as_ref().filter(|v| !v.is_null()) {
+        return evaluate_criteria_json(criteria, snapshot);
+    }
+    rule_matches_legacy(rule, snapshot)
+}
+
+fn rule_matches_legacy(rule: &LoadedOnCallRule, snapshot: &RecordSnapshot) -> bool {
     if !rule.monitor_ids.is_empty()
         && !snapshot
             .monitors
             .iter()
             .any(|m| rule.monitor_ids.contains(&m.id))
     {
-        return Ok(false);
+        return false;
     }
 
     if !rule.severity_ids.is_empty() {
         let Some(sev) = snapshot.severity_id else {
-            return Ok(false);
+            return false;
         };
         if !rule.severity_ids.contains(&sev) {
-            return Ok(false);
+            return false;
         }
     }
 
@@ -406,7 +434,7 @@ async fn rule_matches_legacy(
             .iter()
             .any(|l| rule.label_ids.contains(l))
     {
-        return Ok(false);
+        return false;
     }
 
     let has_monitor_criteria = !rule.monitor_label_ids.is_empty()
@@ -414,7 +442,7 @@ async fn rule_matches_legacy(
         || rule.monitor_description_pattern.is_some();
     if has_monitor_criteria {
         if snapshot.monitors.is_empty() {
-            return Ok(false);
+            return false;
         }
         let mut any_monitor_matched = false;
         for monitor in &snapshot.monitors {
@@ -426,130 +454,109 @@ async fn rule_matches_legacy(
             {
                 continue;
             }
-            if let Some(pat) = rule.monitor_name_pattern.as_deref() {
-                if monitor.name.is_empty() || !matches_pattern(pool, &monitor.name, pat).await? {
-                    continue;
-                }
-            }
-            if let Some(pat) = rule.monitor_description_pattern.as_deref() {
-                if monitor.description.is_empty()
-                    || !matches_pattern(pool, &monitor.description, pat).await?
-                {
-                    continue;
-                }
+            if columns_match([
+                (&monitor.name, rule.monitor_name_pattern.as_deref()),
+                (
+                    &monitor.description,
+                    rule.monitor_description_pattern.as_deref(),
+                ),
+            ]) != Some(true)
+            {
+                continue;
             }
             any_monitor_matched = true;
             break;
         }
         if !any_monitor_matched {
-            return Ok(false);
+            return false;
         }
     }
 
-    if let Some(pat) = rule.title_pattern.as_deref() {
-        if snapshot.title.is_empty() || !matches_pattern(pool, &snapshot.title, pat).await? {
-            return Ok(false);
-        }
-    }
-
-    if let Some(pat) = rule.description_pattern.as_deref() {
-        if snapshot.description.is_empty()
-            || !matches_pattern(pool, &snapshot.description, pat).await?
-        {
-            return Ok(false);
-        }
-    }
-
-    Ok(true)
+    columns_match([
+        (&snapshot.title, rule.title_pattern.as_deref()),
+        (&snapshot.description, rule.description_pattern.as_deref()),
+    ]) == Some(true)
 }
 
-async fn evaluate_criteria_json(
-    pool: &PgPool,
-    criteria: &Value,
-    snapshot: &RecordSnapshot,
-) -> Result<bool, DomainError> {
+fn evaluate_criteria_json(criteria: &Value, snapshot: &RecordSnapshot) -> bool {
     let Some(obj) = criteria.as_object() else {
-        return Ok(false);
+        return false;
     };
     let Some(condition) = obj.get("filterCondition").and_then(Value::as_str) else {
-        return Ok(false);
+        return false;
     };
     let is_all = match condition {
         "All" => true,
         "Any" => false,
-        _ => return Ok(false),
+        _ => return false,
     };
     let Some(filters) = obj.get("filters").and_then(Value::as_array) else {
-        return Ok(false);
+        return false;
     };
     if filters.is_empty() {
-        return Ok(true);
+        return true;
     }
 
     for filter in filters {
-        let matched = evaluate_single_filter(pool, filter, snapshot).await?;
+        let matched = evaluate_single_filter(filter, snapshot);
         if is_all && !matched {
-            return Ok(false);
+            return false;
         }
         if !is_all && matched {
-            return Ok(true);
+            return true;
         }
     }
-    Ok(is_all)
+    is_all
 }
 
-async fn evaluate_single_filter(
-    pool: &PgPool,
-    filter: &Value,
-    snapshot: &RecordSnapshot,
-) -> Result<bool, DomainError> {
+/// Whether one condition holds of the record. One whose pattern was stopped does not.
+fn evaluate_single_filter(filter: &Value, snapshot: &RecordSnapshot) -> bool {
     let Some(obj) = filter.as_object() else {
-        return Ok(false);
+        return false;
     };
     let Some(field) = obj.get("field").and_then(Value::as_str) else {
-        return Ok(false);
+        return false;
     };
     let Some(operator) = obj.get("operator").and_then(Value::as_str) else {
-        return Ok(false);
+        return false;
     };
     let Some(value) = obj.get("value") else {
-        return Ok(false);
+        return false;
     };
+    let one_meets = |texts: &[&str]| texts_meet(operator, texts, value) == Some(true);
 
     match field {
         "monitors" => {
             let actual: HashSet<Uuid> = snapshot.monitors.iter().map(|m| m.id).collect();
-            Ok(match_relation_operator(operator, &actual, value))
+            match_relation_operator(operator, &actual, value)
         }
         "incidentSeverities" | "alertSeverities" => {
             let mut actual = HashSet::new();
             if let Some(sev) = snapshot.severity_id {
                 actual.insert(sev);
             }
-            Ok(match_relation_operator(operator, &actual, value))
+            match_relation_operator(operator, &actual, value)
         }
-        "incidentLabels" | "alertLabels" | "episodeLabels" => Ok(match_relation_operator(
-            operator,
-            &snapshot.label_ids,
-            value,
-        )),
+        "incidentLabels" | "alertLabels" | "episodeLabels" => {
+            match_relation_operator(operator, &snapshot.label_ids, value)
+        }
         "monitorLabels" => {
             let actual: HashSet<Uuid> = snapshot
                 .monitors
                 .iter()
                 .flat_map(|m| m.label_ids.iter().copied())
                 .collect();
-            Ok(match_relation_operator(operator, &actual, value))
+            match_relation_operator(operator, &actual, value)
         }
         "incidentTitlePattern" | "alertTitlePattern" | "episodeTitlePattern" => {
-            match_text_operator(pool, operator, &snapshot.title, value).await
+            one_meets(&[&snapshot.title])
         }
         "incidentDescriptionPattern" | "alertDescriptionPattern" | "episodeDescriptionPattern" => {
-            match_text_operator(pool, operator, &snapshot.description, value).await
+            one_meets(&[&snapshot.description])
         }
         "monitorNamePattern" => {
             let names: Vec<&str> = snapshot.monitors.iter().map(|m| m.name.as_str()).collect();
-            match_collection_text_operator(pool, operator, &names, value).await
+            one_meets(&names)
         }
         "monitorDescriptionPattern" => {
             let descs: Vec<&str> = snapshot
@@ -557,9 +564,13 @@ async fn evaluate_single_filter(
                 .iter()
                 .map(|m| m.description.as_str())
                 .collect();
-            match_collection_text_operator(pool, operator, &descs, value).await
+            one_meets(&descs)
         }
-        _ => Ok(false),
+        OWNERS_FIELD => snapshot
+            .owner_ids
+            .as_ref()
+            .is_some_and(|owners| matches_owner_condition(operator, value, owners)),
+        _ => false,
     }
 }
 
@@ -587,90 +598,14 @@ pub(super) fn match_relation_operator(
     }
 }
 
-async fn match_collection_text_operator(
-    pool: &PgPool,
-    operator: &str,
-    candidates: &[&str],
-    value: &Value,
-) -> Result<bool, DomainError> {
-    let is_negated = matches!(
-        operator,
-        "NotEquals" | "DoesNotContain" | "DoesNotMatchPattern"
-    );
-    let positive_op = match operator {
-        "NotEquals" => "Equals",
-        "DoesNotContain" => "Contains",
-        "DoesNotMatchPattern" => "MatchesPattern",
-        other => other,
-    };
-    let mut any_positive = false;
-    for text in candidates {
-        if match_text_operator(pool, positive_op, text, value).await? {
-            any_positive = true;
-            break;
-        }
-    }
-    Ok(if is_negated {
-        !any_positive
-    } else {
-        any_positive
-    })
-}
-
-async fn match_text_operator(
-    pool: &PgPool,
-    operator: &str,
-    actual: &str,
-    value: &Value,
-) -> Result<bool, DomainError> {
-    let Some(expected) = value.as_str() else {
-        return Ok(false);
-    };
-    let actual_lower = actual.to_lowercase();
-    let expected_lower = expected.to_lowercase();
-    let matched = match operator {
-        "Equals" => actual_lower == expected_lower,
-        "NotEquals" => actual_lower != expected_lower,
-        "Contains" => actual_lower.contains(&expected_lower),
-        "DoesNotContain" => !actual_lower.contains(&expected_lower),
-        "StartsWith" => actual_lower.starts_with(&expected_lower),
-        "EndsWith" => actual_lower.ends_with(&expected_lower),
-        "MatchesPattern" => matches_pattern(pool, actual, expected).await?,
-        "DoesNotMatchPattern" => !matches_pattern(pool, actual, expected).await?,
-        _ => false,
-    };
-    Ok(matched)
-}
-
-async fn matches_pattern(pool: &PgPool, text: &str, pattern: &str) -> Result<bool, DomainError> {
-    let trimmed = pattern.trim();
-    if trimmed.is_empty() || trimmed == LEGACY_NEVER_MATCH_PATTERN {
-        return Ok(false);
-    }
-    // Evaluate case-insensitive POSIX ERE in PostgreSQL; invalid regex fails closed as `false`.
-    let res: Result<bool, sqlx::Error> = sqlx::query_scalar("SELECT ($1::text ~* $2::text)")
-        .bind(text)
-        .bind(trimmed)
-        .fetch_one(pool)
-        .await;
-    match res {
-        Ok(matched) => Ok(matched),
-        Err(err) => {
-            tracing::warn!(pattern = trimmed, error = %err, "Invalid on-call rule regex pattern; treating as non-match");
-            Ok(false)
-        }
-    }
-}
-
+/// Puts the policies on the record, and answers which of them were not on it already. One that
+/// cannot be put on it is among them: it pages all the same.
 pub(super) async fn attach_rule_responder_policies(
     pool: &PgPool,
     spec: RecordOnCallSpec,
     record_id: Uuid,
     policy_ids: &[Uuid],
-) {
-    if policy_ids.is_empty() {
-        return;
-    }
+) -> Vec<Uuid> {
     let sql = format!(
         r#"INSERT INTO "{join}" ("{rec_col}", "onCallDutyPolicyId")
            VALUES ($1, $2)
@@ -678,22 +613,27 @@ pub(super) async fn attach_rule_responder_policies(
         join = spec.join_table,
         rec_col = spec.join_record_col,
     );
+    let mut attached = Vec::new();
     for &pid in policy_ids {
-        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(record_id)
             .bind(pid)
             .execute(pool)
             .await
         {
-            tracing::warn!(
+            Ok(written) if written.rows_affected() == 0 => continue,
+            Ok(_) => {}
+            Err(err) => tracing::warn!(
                 table = spec.join_table,
                 record_id = %record_id,
                 policy_id = %pid,
                 error = %err,
                 "Failed attaching rule-matched on-call policy to record; continuing to schedule page"
-            );
+            ),
         }
+        attached.push(pid);
     }
+    attached
 }
 
 pub(super) async fn load_policy_archive_flags(

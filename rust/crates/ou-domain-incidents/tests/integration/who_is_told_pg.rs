@@ -181,7 +181,7 @@ async fn rule_names(
     Ok(())
 }
 
-fn state_of(pool: &PgPool, clock: Arc<ManualClock>) -> Arc<IncidentsDomainState> {
+pub(crate) fn state_of(pool: &PgPool, clock: Arc<ManualClock>) -> Arc<IncidentsDomainState> {
     let incidents: Arc<dyn IncidentsStore> = Arc::new(PgIncidentsStore::new(pool.clone()));
     let oncall: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
     IncidentsDomainState::new(
@@ -656,13 +656,13 @@ async fn a_policy_with_no_levels_and_one_whose_schedule_is_in_its_off_hours() ->
     Ok(())
 }
 
-fn object_id(id: Uuid) -> serde_json::Value {
+pub(crate) fn object_id(id: Uuid) -> serde_json::Value {
     json!({ "_type": "ObjectID", "value": id.to_string() })
 }
 
 /// Steps with one criteria, as the Dashboard saves them: it sets `status`, opens `incident`
 /// and `alert` when given.
-fn monitor_steps(
+pub(crate) fn monitor_steps(
     status: Uuid,
     incident: Option<serde_json::Value>,
     alert: Option<serde_json::Value>,
@@ -1563,12 +1563,9 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
 }
 
 /// An alert grouping rule's monitor type holds in the chains exactly when it does in the
-/// grouping engine (#15374): a condition on it - patterns asked of the database alike - and its
-/// column.
-#[tokio::test]
-async fn an_alert_grouping_rule_s_monitor_type_holds_in_the_chains_as_in_its_engine() -> TestResult
-{
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+/// grouping engine (#15374): a condition on it, and its column.
+#[test]
+fn an_alert_grouping_rule_s_monitor_type_holds_in_the_chains_as_in_its_engine() {
     let monitor_id = Uuid::new_v4();
     let monitor = RuleMonitor {
         id: monitor_id.to_string(),
@@ -1634,8 +1631,8 @@ async fn an_alert_grouping_rule_s_monitor_type_holds_in_the_chains_as_in_its_eng
             criteria: Some(criteria),
             ..LegacyRuleFilter::default()
         };
-        let in_engine = matches_rule(&pool, &filter, &subject).await?;
-        let in_chains = rule_matches(&pool, &rule, &record).await?;
+        let in_engine = matches_rule(&filter, &subject);
+        let in_chains = rule_matches(&rule, &record);
         assert_eq!((in_chains, in_engine), (holds, holds), "{operator} {value}");
     }
     for (column, holds) in [("Website", true), (" website ", true), ("API", false)] {
@@ -1651,11 +1648,10 @@ async fn an_alert_grouping_rule_s_monitor_type_holds_in_the_chains_as_in_its_eng
             monitor_type: Some(column.to_string()),
             ..LegacyRuleFilter::default()
         };
-        let in_engine = matches_rule(&pool, &filter, &subject).await?;
-        let in_chains = rule_matches(&pool, &rule, &record).await?;
+        let in_engine = matches_rule(&filter, &subject);
+        let in_chains = rule_matches(&rule, &record);
         assert_eq!((in_chains, in_engine), (holds, holds), "column {column:?}");
     }
-    Ok(())
 }
 
 /// A resource of `table` of `project` named `name`, with the value its telemetry is matched on

@@ -247,7 +247,7 @@ pub(crate) async fn apply_chosen_label_rules(
             ..LegacyRuleFilter::default()
         };
 
-        if !matches_rule(pool, &filter, &subject).await? {
+        if !matches_rule(&filter, &subject) {
             continue;
         }
         outcome.matched = true;
@@ -606,20 +606,16 @@ pub(crate) async fn plan_privacy_rules(
             monitor_description_pattern: text(row, "monitorDescriptionPattern"),
             ..LegacyRuleFilter::default()
         };
-        let matches = match matches_rule(pool, &filter, &subject).await {
-            Ok(matches) => matches,
-            Err(error) => {
-                tracing::warn!(
-                    %project_id,
-                    %record_id,
-                    rule = %rule_id,
-                    error = %error,
-                    "{} could not be checked in full; it counts as matching",
-                    spec.rule_table
-                );
-                true
-            }
-        };
+        let matches = ask_rule(&filter, &subject).unwrap_or_else(|| {
+            tracing::warn!(
+                %project_id,
+                %record_id,
+                rule = %rule_id,
+                "{} could not be checked in full; it counts as matching",
+                spec.rule_table
+            );
+            true
+        });
         if matches {
             matched.push(text(row, "name").unwrap_or_else(|| "Unnamed Rule".to_string()));
         }

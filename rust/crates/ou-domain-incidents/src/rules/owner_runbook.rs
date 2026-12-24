@@ -393,7 +393,7 @@ async fn plan_owner_rules(
     let mut matched: Vec<(&OwnerRuleRow, Vec<Uuid>)> = Vec::new();
 
     for rule in rules {
-        if !matches_rule(pool, &rule.filter, subject).await? {
+        if !matches_rule(&rule.filter, subject) {
             continue;
         }
         plan.any_rule_matched = true;
@@ -879,7 +879,7 @@ pub async fn apply_runbook_rules(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if !matches_rule(pool, &filter, &subject).await? {
+        if !matches_rule(&filter, &subject) {
             continue;
         }
         for &rb_id in rb_ids {

@@ -149,7 +149,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
     // 4. Match first enabled rule by priority ASC.
     let mut matched: Option<&PgGroupingRule> = None;
     for rule in &rules {
-        if matches_rule(pool, &rule.filter, &subject).await? {
+        if matches_rule(&rule.filter, &subject) {
             matched = Some(rule);
             break;
         }

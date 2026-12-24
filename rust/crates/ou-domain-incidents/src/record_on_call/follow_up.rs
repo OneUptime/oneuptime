@@ -77,7 +77,8 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
         project_id: Uuid,
         alert_id: Uuid,
     ) -> Result<(), String> {
-        leave_paging_to_episode(&self.service, &self.feeds, &self.pool, project_id, alert_id)
+        let alert = (project_id, alert_id);
+        leave_paging_to_episode(&self.service, &self.feeds, &self.pool, alert, None)
             .await
             .map_err(|err| err.to_string())
     }
