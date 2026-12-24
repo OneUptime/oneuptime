@@ -351,10 +351,13 @@ async fn a_runbook_step_waiting_for_approval_is_approved_and_its_run_goes_on() -
     );
     assert_eq!(waiting["metadata"]["waitKind"], json!("ApprovalToRun"));
     assert_eq!(waiting["canCurrentUserApprove"], json!(true));
+    let runbook = waiting["metadata"]["runbookId"]
+        .as_str()
+        .ok_or("its runbook")?;
     assert_eq!(
         waiting["deepLinkPath"],
         json!(format!(
-            "/dashboard/{}/runbooks/executions/{run}",
+            "/dashboard/{}/runbooks/{runbook}/executions/{run}",
             inbox.project
         ))
     );
@@ -619,6 +622,13 @@ async fn full_inbox_reports_zero_degraded_engines_and_decides_security_playbooks
     assert_eq!(
         waiting["title"],
         json!("Contain External IP: Block attacker IP")
+    );
+    assert_eq!(
+        waiting["deepLinkPath"],
+        json!(format!(
+            "/dashboard/{}/security-events/cases/{case_id}/playbook-runs",
+            inbox.project
+        ))
     );
     assert_eq!(waiting["canCurrentUserApprove"], json!(true));
     let fingerprint = waiting["planFingerprint"]
