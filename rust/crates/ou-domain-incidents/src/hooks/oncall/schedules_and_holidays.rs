@@ -156,32 +156,8 @@ async fn check_first_layer_can_be_added(
                 .check_create_permission(table(name)?, row, props, Vec::new())?;
         }
     }
-    let members = ctx
-        .service
-        .find_by(
-            table("TeamMember")?,
-            object([
-                ("projectId", json!(project_id)),
-                (
-                    "userId",
-                    json!({"_type": "Includes", "value": first_layer.users}),
-                ),
-            ]),
-            Some(&object([("userId", json!(true))])),
-            None,
-            0,
-            LIMIT_PER_PROJECT,
-            &InteractionProps::root(),
-            false,
-        )
-        .await?;
-    let members: HashSet<String> = members
-        .rows
-        .iter()
-        .filter_map(|member| member.get("userId").and_then(read_id))
-        .map(|user| user.to_lowercase())
-        .collect();
-    if first_layer.users.iter().any(|user| !members.contains(user)) {
+    let members = ("TeamMember", "userId");
+    if !are_in_project(ctx, &project_id, members, &first_layer.users).await? {
         return refuse("Some of the people picked to take turns are not members of this project.");
     }
     Ok(())
