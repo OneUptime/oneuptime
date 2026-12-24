@@ -134,6 +134,19 @@ pub fn build_replay_target_key(
     format!("{TARGET_KEY_PREFIX}{project_id}:{}", hex::encode(digest))
 }
 
+/// What the recorder of a session said it can capture, of the `recorder.capabilities` of its
+/// header: names with commas between them, or, in headers of the first Rust servers, a JSON list.
+pub(super) fn recorder_capabilities(stored: &str) -> Vec<String> {
+    let names = serde_json::from_str::<Vec<String>>(stored)
+        .unwrap_or_else(|_| stored.split(',').map(ToString::to_string).collect());
+    names
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The JSON object a request carried, or an empty one.
 pub(super) fn body_of(raw_body: &Value) -> Map<String, Value> {
     copy_safe_json_value(raw_body)
@@ -587,6 +600,20 @@ pub(super) fn build_session_header_projection_stmt(include_identity: bool) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorders_capabilities_are_read_as_both_servers_wrote_them() {
+        for (stored, names) in [
+            ("tags,mousemove-50ms", &["tags", "mousemove-50ms"][..]),
+            (r#"["tags","mousemove-50ms"]"#, &["tags", "mousemove-50ms"]),
+            (" tags , ,visitor-id,", &["tags", "visitor-id"]),
+            ("tags", &["tags"]),
+            ("[]", &[]),
+            ("", &[]),
+        ] {
+            assert_eq!(recorder_capabilities(stored), names, "{stored:?}");
+        }
+    }
 
     #[test]
     fn session_replay_json_and_time_helpers_cover_all_coercions() {

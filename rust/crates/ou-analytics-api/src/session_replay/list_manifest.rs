@@ -1033,16 +1033,10 @@ fn build_manifest_header_json(
     };
 
     let attrs = json_string_map(hdr_obj, "sAttributes");
-    let recorder_capabilities: Vec<String> = attrs
+    let recorder_capabilities = attrs
         .get("recorder.capabilities")
         .and_then(Value::as_str)
-        .map(|s| {
-            s.split(',')
-                .map(str::trim)
-                .filter(|c| !c.is_empty())
-                .map(ToString::to_string)
-                .collect()
-        })
+        .map(recorder_capabilities)
         .unwrap_or_default();
 
     let eff_error_count = json_i64(hdr_obj, "sErrorCount").max(summary.chunk_error_sum);
