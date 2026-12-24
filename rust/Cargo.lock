@@ -5663,6 +5663,7 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "regex-automata",
+ "regex-syntax",
  "rustls",
  "serde",
  "serde_json",
