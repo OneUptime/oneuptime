@@ -1,0 +1,387 @@
+[
+  {
+    "of": "aws",
+    "title": "Amazon Web Services",
+    "signsInWith": [
+      "aws-role",
+      "aws-access-key"
+    ],
+    "settings": [
+      {
+        "key": "roleArn",
+        "title": "Role ARN",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": [
+          "aws-role"
+        ]
+      },
+      {
+        "key": "accessKeyId",
+        "title": "Access key ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": [
+          "aws-access-key"
+        ]
+      },
+      {
+        "key": "readScope",
+        "title": "What to read",
+        "kind": [
+          "account",
+          "organization"
+        ],
+        "isNeeded": false,
+        "default": "account",
+        "signsInWith": [
+          "aws-role"
+        ]
+      },
+      {
+        "key": "regions",
+        "title": "Regions",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "readIntervalInMinutes",
+        "title": "Read metrics every",
+        "kind": [
+          "5",
+          "10",
+          "15",
+          "30",
+          "60"
+        ],
+        "isNeeded": false,
+        "default": "10",
+        "signsInWith": []
+      },
+      {
+        "key": "resourceCosts",
+        "title": "Costs per resource",
+        "kind": [
+          "off",
+          "on"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "savingsActions",
+        "title": "Savings actions",
+        "kind": [
+          "off",
+          "clean-up",
+          "resize"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "dataSecurity",
+        "title": "Data security",
+        "kind": [
+          "off",
+          "configuration",
+          "content"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "dataSecurityResponse",
+        "title": "Data security response",
+        "kind": [
+          "off",
+          "block"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "wafBlocklist",
+        "title": "Block addresses in AWS WAF",
+        "kind": [
+          "off",
+          "rule",
+          "code"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "securityCaseChecks",
+        "title": "Security case checks",
+        "kind": [
+          "off",
+          "on"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      }
+    ],
+    "credentials": [
+      {
+        "key": "secretAccessKey",
+        "title": "Secret access key",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": [
+          "aws-access-key"
+        ]
+      }
+    ]
+  },
+  {
+    "of": "azure",
+    "title": "Microsoft Azure",
+    "signsInWith": [
+      "azure-client-secret"
+    ],
+    "settings": [
+      {
+        "key": "tenantId",
+        "title": "Directory (tenant) ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "clientId",
+        "title": "Application (client) ID",
+        "kind": "text",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "readScope",
+        "title": "What to read",
+        "kind": [
+          "account",
+          "organization"
+        ],
+        "isNeeded": false,
+        "default": "account",
+        "signsInWith": []
+      },
+      {
+        "key": "subscriptionIds",
+        "title": "Subscriptions",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "cloud",
+        "title": "Cloud",
+        "kind": [
+          "public",
+          "usgov"
+        ],
+        "isNeeded": false,
+        "default": "public",
+        "signsInWith": []
+      },
+      {
+        "key": "readIntervalInMinutes",
+        "title": "Read metrics every",
+        "kind": [
+          "5",
+          "10",
+          "15",
+          "30",
+          "60"
+        ],
+        "isNeeded": false,
+        "default": "5",
+        "signsInWith": []
+      },
+      {
+        "key": "savingsActions",
+        "title": "Savings actions",
+        "kind": [
+          "off",
+          "clean-up",
+          "resize"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "dataSecurity",
+        "title": "Data security",
+        "kind": [
+          "off",
+          "configuration",
+          "content"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "dataSecurityResponse",
+        "title": "Data security response",
+        "kind": [
+          "off",
+          "block"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "wafBlocklist",
+        "title": "Block addresses in Azure WAF",
+        "kind": [
+          "off",
+          "rule"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "clientSecretExpiresAt",
+        "title": "Client secret expires",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "signsInWith": []
+      }
+    ],
+    "credentials": [
+      {
+        "key": "clientSecret",
+        "title": "Client secret",
+        "kind": "password",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  },
+  {
+    "of": "gcp",
+    "title": "Google Cloud",
+    "signsInWith": [
+      "gcp-service-account-key"
+    ],
+    "settings": [
+      {
+        "key": "readScope",
+        "title": "What to read",
+        "kind": [
+          "account",
+          "organization"
+        ],
+        "isNeeded": false,
+        "default": "account",
+        "signsInWith": []
+      },
+      {
+        "key": "projectIds",
+        "title": "Projects",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "billingExportTable",
+        "title": "Billing export table",
+        "kind": "text",
+        "isNeeded": false,
+        "default": null,
+        "signsInWith": []
+      },
+      {
+        "key": "readIntervalInMinutes",
+        "title": "Read metrics every",
+        "kind": [
+          "5",
+          "10",
+          "15",
+          "30",
+          "60"
+        ],
+        "isNeeded": false,
+        "default": "5",
+        "signsInWith": []
+      },
+      {
+        "key": "savingsActions",
+        "title": "Savings actions",
+        "kind": [
+          "off",
+          "clean-up",
+          "resize"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "dataSecurity",
+        "title": "Data security",
+        "kind": [
+          "off",
+          "configuration",
+          "content"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "dataSecurityResponse",
+        "title": "Data security response",
+        "kind": [
+          "off",
+          "block"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      },
+      {
+        "key": "wafBlocklist",
+        "title": "Block addresses in Cloud Armor",
+        "kind": [
+          "off",
+          "rule"
+        ],
+        "isNeeded": false,
+        "default": "off",
+        "signsInWith": []
+      }
+    ],
+    "credentials": [
+      {
+        "key": "serviceAccountJson",
+        "title": "Service account key (JSON)",
+        "kind": "json",
+        "isNeeded": true,
+        "default": null,
+        "signsInWith": []
+      }
+    ]
+  }
+]

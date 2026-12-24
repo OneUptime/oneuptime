@@ -11,6 +11,7 @@ mod external_mcp_runner;
 mod external_mcp_server;
 mod external_mcp_toolkit;
 mod hooks;
+mod llm_connections;
 mod logged;
 mod mcp_fixes;
 mod mcp_tool_marks;

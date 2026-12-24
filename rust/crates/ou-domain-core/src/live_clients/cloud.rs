@@ -1,4 +1,6 @@
 use super::*;
+use crate::cloud_parity::cloud_settings::{changed_connection, new_connection, CloudSettings};
+use ou_db_pg::DbError;
 
 /// Live `CloudConnectionClient` backed by `reqwest` + `ou_jobs::PgJobQueue`.
 #[derive(Debug)]
@@ -172,34 +174,6 @@ pub fn sign_gcp_service_account_jwt(
     Ok(format!("{signing_input}.{}", BASE64_URL.encode(&sig)))
 }
 
-pub(super) fn is_valid_gcp_token_uri(uri: &str) -> bool {
-    let Ok(parsed) = Url::parse(uri) else {
-        return false;
-    };
-    if parsed.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
-        return false;
-    };
-    host == "oauth2.googleapis.com"
-        || host == "www.googleapis.com"
-        || host.ends_with(".googleapis.com")
-}
-
-pub(super) fn is_valid_azure_tenant(tenant_id: &str) -> bool {
-    if tenant_id.is_empty() {
-        return false;
-    }
-    if Uuid::parse_str(tenant_id).is_ok() {
-        return true;
-    }
-    tenant_id.contains('.')
-        && tenant_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-}
-
 pub(super) fn cloud_fail(
     provider: &str,
     failure_kind: &str,
@@ -235,120 +209,6 @@ pub(super) fn parse_csv_set(raw: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
-}
-
-/// Validates cloud connection test settings and returns normalized test parameters.
-pub fn validate_cloud_test_settings(
-    provider: &str,
-    config: &Value,
-    secrets: &Value,
-) -> Result<(String, Vec<String>), String> {
-    let cfg = parse_optional_object(Some(config));
-    let sec = parse_optional_object(Some(secrets));
-    match provider {
-        "aws" => {
-            let role_arn = str_field(&cfg, "roleArn");
-            let access_key = {
-                let from_cfg = str_field(&cfg, "accessKeyId");
-                if !from_cfg.is_empty() {
-                    from_cfg
-                } else {
-                    str_field(&sec, "accessKeyId")
-                }
-            };
-            let secret_key = str_field(&sec, "secretAccessKey");
-            if !role_arn.is_empty() {
-                if !is_valid_aws_role_arn(role_arn) {
-                    return Err(
-                        "Enter a valid AWS IAM role ARN (for example, arn:aws:iam::123456789012:role/OneUptimeReadOnly)."
-                            .to_string(),
-                    );
-                }
-                let (_, url) = aws_sts_region_and_url(Some(role_arn));
-                return Ok((url.to_string(), Vec::new()));
-            }
-            if access_key.is_empty() || secret_key.is_empty() {
-                return Err(
-                    "Provide an AWS IAM role ARN or both an access key ID and secret access key."
-                        .to_string(),
-                );
-            }
-            Ok((
-                "https://sts.us-east-1.amazonaws.com/".to_string(),
-                vec![secret_key.to_string()],
-            ))
-        }
-        "azure" => {
-            let tenant_id = str_field(&cfg, "tenantId");
-            let client_id = str_field(&cfg, "clientId");
-            let client_secret = str_field(&sec, "clientSecret");
-            let cloud = str_field(&cfg, "cloud");
-            if !cloud.is_empty() && !matches!(cloud, "public" | "usgov") {
-                return Err("Choose Azure Public or Azure US Government.".to_string());
-            }
-            if !is_valid_azure_tenant(tenant_id) {
-                return Err("Enter a valid Azure tenant ID (UUID or domain).".to_string());
-            }
-            if Uuid::parse_str(client_id).is_err() {
-                return Err("Enter a valid Azure application (client) ID (UUID).".to_string());
-            }
-            if client_secret.is_empty() {
-                return Err("Enter the Azure client secret.".to_string());
-            }
-            let login_host = if cloud == "usgov" {
-                "https://login.microsoftonline.us"
-            } else {
-                "https://login.microsoftonline.com"
-            };
-            Ok((
-                format!("{login_host}/{tenant_id}/oauth2/v2.0/token"),
-                vec![client_secret.to_string()],
-            ))
-        }
-        "gcp" => {
-            let sa_raw = {
-                let primary = str_field(&sec, "serviceAccountJson");
-                if !primary.is_empty() {
-                    primary
-                } else {
-                    str_field(&sec, "serviceAccountKey")
-                }
-            };
-            if sa_raw.is_empty() {
-                return Err("Paste the Google Cloud service account JSON key.".to_string());
-            }
-            let parsed: Value = serde_json::from_str(sa_raw)
-                .map_err(|_| "Service account key must be valid JSON.".to_string())?;
-            let email = parsed
-                .get("client_email")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let pkey = parsed
-                .get("private_key")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if email.is_empty() || pkey.is_empty() {
-                return Err(
-                    "Service account JSON must include client_email and private_key.".to_string(),
-                );
-            }
-            let token_uri = parsed
-                .get("token_uri")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("https://oauth2.googleapis.com/token");
-            if !is_valid_gcp_token_uri(token_uri) {
-                return Err(
-                    "Service account token_uri must be a valid HTTPS Google endpoint.".to_string(),
-                );
-            }
-            Ok((token_uri.to_string(), vec![pkey.to_string()]))
-        }
-        _ => Err("Choose a supported cloud provider: AWS, Azure, or Google Cloud.".to_string()),
-    }
 }
 
 fn resolve_test_clouds(
@@ -977,54 +837,45 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
             .filter(|s| !s.is_empty());
         let scoped_project_id = project_id_str.and_then(|s| Uuid::parse_str(s).ok());
 
-        let incoming_config = parse_optional_object(payload.get("config"));
-        let incoming_secrets = parse_optional_object(payload.get("secrets"));
-
-        let (saved_connection_id, raw_provider, merged_config, merged_secrets) =
-            if let Some(cid_raw) = payload.get("connectionId").and_then(Value::as_str) {
-                let cid = Uuid::parse_str(cid_raw.trim())
-                    .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?;
-                let Some((stored_provider, stored_cfg, stored_secrets)) = self
-                    .load_saved_cloud(cid, scoped_project_id, primary_secret, previous_secret)
-                    .await?
-                else {
-                    return Err(DomainError::NotFound(
-                        "Cloud connection not found.".to_string(),
-                    ));
-                };
-                // Lock provider to the saved connection's provider whenever connectionId is
-                // given (#16547): never let caller-supplied JSON override stored_provider.
-                let prov = stored_provider;
-                let cfg = if incoming_config.is_empty() {
-                    stored_cfg
-                } else {
-                    merge_settings_map(&stored_cfg, &incoming_config)
-                };
-                let sec = merge_secrets_map(&stored_secrets, &incoming_secrets);
-                (Some(cid), prov, cfg, sec)
-            } else {
-                let prov = payload
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                (None, prov, incoming_config, incoming_secrets)
+        // What a save would store of the form is what is tested.
+        let form = (payload.get("config"), payload.get("secrets"));
+        let (saved_connection_id, raw_provider, read) = if let Some(cid_raw) =
+            payload.get("connectionId").and_then(Value::as_str)
+        {
+            let cid = Uuid::parse_str(cid_raw.trim())
+                .map_err(|_| DomainError::BadData("Invalid connectionId.".to_string()))?;
+            let Some((stored_provider, stored_cfg, stored_secrets)) = self
+                .load_saved_cloud(cid, scoped_project_id, primary_secret, previous_secret)
+                .await?
+            else {
+                return Err(DomainError::NotFound(
+                    "Cloud connection not found.".to_string(),
+                ));
             };
-
-        let Some(provider) = normalize_cloud_provider(&raw_provider) else {
-            return Ok(cloud_fail(
-                &raw_provider,
-                "settings",
-                "Choose a supported cloud provider: AWS, Azure, or Google Cloud.",
-                0,
-            ));
+            // Lock provider to the saved connection's provider whenever connectionId is
+            // given (#16547): never let caller-supplied JSON override stored_provider.
+            let read = changed_connection(&stored_provider, (&stored_cfg, &stored_secrets), form);
+            (Some(cid), stored_provider, read)
+        } else {
+            let provider = payload.get("provider").and_then(Value::as_str);
+            let provider = provider.unwrap_or("").to_string();
+            let read = new_connection(&provider, form.0, form.1);
+            (None, provider, read)
         };
-
-        let cfg_val = Value::Object(merged_config.clone());
-        let sec_val = Value::Object(merged_secrets.clone());
-        if let Err(msg) = validate_cloud_test_settings(provider, &cfg_val, &sec_val) {
-            return Ok(cloud_fail(provider, "settings", msg, 0));
-        }
+        let CloudSettings {
+            provider,
+            config,
+            secrets,
+            ..
+        } = match read {
+            Ok(settings) => settings,
+            // What the form can still fix is the test's answer.
+            Err(DbError::BadData(message)) => {
+                let provider = normalize_cloud_provider(&raw_provider).unwrap_or(&raw_provider);
+                return Ok(cloud_fail(provider, "settings", message, 0));
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         let http = match self.http.as_ref() {
             Ok(client) => client,
@@ -1042,8 +893,8 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
             "aws" => {
                 test_aws_connection(
                     self.clouds.as_ref(),
-                    &merged_config,
-                    &merged_secrets,
+                    &config,
+                    &secrets,
                     project_id_str,
                     saved_connection_id,
                     self.probe_override_url.as_deref(),
@@ -1054,29 +905,23 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
             "azure" => {
                 test_azure_connection(
                     http,
-                    &merged_config,
-                    &merged_secrets,
+                    &config,
+                    &secrets,
                     self.probe_override_url.as_deref(),
                     started,
                 )
                 .await
             }
-            "gcp" => {
+            _ => {
                 test_gcp_connection(
                     http,
-                    &merged_config,
-                    &merged_secrets,
+                    &config,
+                    &secrets,
                     self.probe_override_url.as_deref(),
                     started,
                 )
                 .await
             }
-            _ => cloud_fail(
-                provider,
-                "settings",
-                "Choose a supported cloud provider: AWS, Azure, or Google Cloud.",
-                0,
-            ),
         };
         Ok(result)
     }
@@ -1358,8 +1203,7 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
-    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
-    use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use crate::cloud_parity::cloud_settings::tests::fresh_private_key;
     use axum::extract::State;
     use axum::http::StatusCode;
     use axum::routing::any;
@@ -1402,19 +1246,10 @@ mod coverage_push_tests {
         Ok((format!("http://{addr}"), handle))
     }
 
-    fn fresh_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
-        let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
-        let der: Pkcs8V1Der<'static> = key.as_der()?;
-        let b64 = BASE64_STD.encode(der.as_ref());
-        Ok(format!(
-            "-----BEGIN PRIVATE KEY-----\\n{b64}\\n-----END PRIVATE KEY-----"
-        ))
-    }
-
     #[tokio::test]
     async fn live_cloud_client_validation_aws_azure_gcp_and_db_error_paths(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // 1. PEM parsing, URI/tenant validation, and validate_cloud_test_settings edge branches
+        // 1. PEM parsing
         assert!(parse_rsa_private_key_pem("not-a-pem").is_err());
         assert!(parse_rsa_private_key_pem(
             "-----BEGIN PRIVATE KEY-----\n***bad***\n-----END PRIVATE KEY-----"
@@ -1428,81 +1263,8 @@ mod coverage_push_tests {
             "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----"
         )
         .is_err());
-        let pem = fresh_pkcs8_pem()?;
+        let pem = fresh_private_key()?;
         assert!(parse_rsa_private_key_pem(&pem).is_ok());
-
-        assert!(!is_valid_gcp_token_uri("not-a-url"));
-        assert!(!is_valid_gcp_token_uri(
-            "http://oauth2.googleapis.com/token"
-        ));
-        assert!(!is_valid_gcp_token_uri("https://evil.example/token"));
-        assert!(is_valid_gcp_token_uri(
-            "https://oauth2.googleapis.com/token"
-        ));
-        assert!(is_valid_gcp_token_uri("https://sts.googleapis.com/token"));
-
-        assert!(!is_valid_azure_tenant(""));
-        assert!(!is_valid_azure_tenant("no_dot_not_uuid"));
-        assert!(is_valid_azure_tenant("contoso.onmicrosoft.com"));
-        assert!(is_valid_azure_tenant(&Uuid::new_v4().to_string()));
-
-        // validate_cloud_test_settings error arms
-        assert!(validate_cloud_test_settings("unknown", &json!({}), &json!({})).is_err());
-        assert!(
-            validate_cloud_test_settings("aws", &json!({"roleArn": "bad"}), &json!({})).is_err()
-        );
-        assert!(validate_cloud_test_settings("aws", &json!({}), &json!({})).is_err());
-        let tid = Uuid::new_v4().to_string();
-        let cid = Uuid::new_v4().to_string();
-        assert!(validate_cloud_test_settings(
-            "azure",
-            &json!({"cloud": "china", "tenantId": tid, "clientId": cid}),
-            &json!({"clientSecret": "s"})
-        )
-        .is_err());
-        assert!(validate_cloud_test_settings(
-            "azure",
-            &json!({"tenantId": "bad", "clientId": cid}),
-            &json!({"clientSecret": "s"})
-        )
-        .is_err());
-        assert!(validate_cloud_test_settings(
-            "azure",
-            &json!({"tenantId": tid, "clientId": "not-uuid"}),
-            &json!({"clientSecret": "s"})
-        )
-        .is_err());
-        assert!(validate_cloud_test_settings(
-            "azure",
-            &json!({"tenantId": tid, "clientId": cid}),
-            &json!({})
-        )
-        .is_err());
-        assert!(validate_cloud_test_settings(
-            "azure",
-            &json!({"cloud": "usgov", "tenantId": tid, "clientId": cid}),
-            &json!({"clientSecret": "s"})
-        )
-        .is_ok());
-        assert!(validate_cloud_test_settings("gcp", &json!({}), &json!({})).is_err());
-        assert!(validate_cloud_test_settings(
-            "gcp",
-            &json!({}),
-            &json!({"serviceAccountKey": "{bad"})
-        )
-        .is_err());
-        assert!(validate_cloud_test_settings(
-            "gcp",
-            &json!({}),
-            &json!({"serviceAccountKey": r#"{"client_email":"","private_key":""}"#})
-        )
-        .is_err());
-        assert!(validate_cloud_test_settings(
-            "gcp",
-            &json!({}),
-            &json!({"serviceAccountJson": r#"{"client_email":"a@b","private_key":"k","token_uri":"https://evil.example/tok"}"#})
-        )
-        .is_err());
 
         // 2. AWS, Azure, and GCP connection test branches against local mock + dead port
         let mock = Arc::new(CloudMock::default());
@@ -1675,8 +1437,8 @@ mod coverage_push_tests {
 
         // Azure: token errors (400/429/500/empty/unreachable), subs errors (401/403/429/500), disabled/empty subs warn, 0 resources warn, usgov
         let az_cfg = Map::from_iter([
-            ("tenantId".to_string(), json!(tid)),
-            ("clientId".to_string(), json!(cid)),
+            ("tenantId".to_string(), json!(Uuid::new_v4())),
+            ("clientId".to_string(), json!(Uuid::new_v4())),
             ("cloud".to_string(), json!("usgov")),
             ("subscriptionIds".to_string(), json!("sub-1")),
         ]);
