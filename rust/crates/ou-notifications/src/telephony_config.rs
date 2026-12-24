@@ -22,7 +22,6 @@ use crate::email_templates::EmailEnvelope;
 /// `UserNotificationSetting.eventType` rolls up in, from Node's table.
 pub use crate::rollup_category::rollup_category_for_event;
 use crate::router::alt_callbacks::{parse_telephony_provider_kind, provider_kind_db_name};
-use crate::tzif::to_local_wall_clock;
 use crate::voice_sms::{
     parse_secrets_object, write_code_for_call, AlternativeProviderConfig, CallAndSmsGatewayClient,
     ProviderOwner, ProviderSettings, TelephonyProviderKind, TwilioClient, TwimlStep,
@@ -1401,38 +1400,7 @@ pub async fn record_or_defer_owner_email(
 }
 
 // ============================================================================
-// 5. User-Local Timestamp Formatting (#14422 Finding 2)
-// ============================================================================
-
-/// Formats an instant in the user's preferred IANA timezone and 12h/24h clock format
-/// (`User.timezone`, `User.clockFormat`), falling back to UTC 24h when unset.
-pub fn format_time_in_user_preference(
-    instant: DateTime<Utc>,
-    timezone: Option<&str>,
-    clock_format: Option<&str>,
-) -> String {
-    let tz_label = timezone
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("UTC");
-    let local_dt = if tz_label.eq_ignore_ascii_case("UTC") {
-        instant.naive_utc()
-    } else {
-        to_local_wall_clock(tz_label, instant).unwrap_or_else(|| instant.naive_utc())
-    };
-    let use_12h = clock_format.map(str::trim).is_some_and(|f| {
-        f.eq_ignore_ascii_case("12h") || f.eq_ignore_ascii_case("12-hour") || f == "12"
-    });
-    let formatted = if use_12h {
-        local_dt.format("%b %d, %Y, %I:%M %p").to_string()
-    } else {
-        local_dt.format("%b %d, %Y, %H:%M").to_string()
-    };
-    format!("{formatted} ({tz_label})")
-}
-
-// ============================================================================
-// 6. Channel Verification Message & Telegram Linking Helpers (#14451 Findings 1 & 2)
+// 5. Channel Verification Message & Telegram Linking Helpers (#14451 Findings 1 & 2)
 // ============================================================================
 
 /// Dashboard-compatible response payload for Telegram linking dialog
@@ -1564,7 +1532,6 @@ pub fn code_not_sent_message(destination: &str, reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use serde_json::json;
 
     #[test]
@@ -1642,20 +1609,6 @@ mod tests {
             "https://t.me/oneuptime_bot?start=abc123"
         );
         assert_eq!(json["startCommand"], "/start abc123");
-    }
-
-    #[test]
-    fn user_timezone_and_clock_format_render_local_time() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let dt = Utc
-            .with_ymd_and_hms(2026, 6, 15, 14, 30, 0)
-            .single()
-            .ok_or("invalid date")?;
-        let utc_24 = format_time_in_user_preference(dt, Some("UTC"), Some("24h"));
-        assert_eq!(utc_24, "Jun 15, 2026, 14:30 (UTC)");
-        let utc_12 = format_time_in_user_preference(dt, Some("UTC"), Some("12h"));
-        assert_eq!(utc_12, "Jun 15, 2026, 02:30 PM (UTC)");
-        Ok(())
     }
 
     #[test]

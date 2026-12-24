@@ -7,10 +7,15 @@ use crate::crypto_tokens::TokenSigningKey;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use ou_config::EnvSource;
+pub use ou_db_pg::RequestOrigin;
+use ou_i18n::node_dates::date_for_reader;
+use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
+use ou_security::ClientIpResolver;
 use percent_encoding::percent_decode_str;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::net::IpAddr;
 use subtle::ConstantTimeEq;
 
 /// Maximum length of `ipAddress`, `deviceName`, `deviceType`, `deviceOS`,
@@ -804,15 +809,53 @@ pub fn location_from_headers(
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// Where a request came from (`RequestOrigin` in Node).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestOrigin {
-    /// Resolved client IP address.
-    pub ip_address: Option<String>,
-    /// Cleaned CDN geolocation string, if configured.
-    pub location: Option<String>,
-    /// Human-readable device description from `UserAgentDevice`.
-    pub device: Option<String>,
+/// Reads where a request came from (`RequestOriginUtil.fromRequest`), as the server is set up to:
+/// how many proxies it trusts (`TRUSTED_PROXY_HOPS`), and which headers its CDN names a place in
+/// (`TRUSTED_GEO_*_HEADER`).
+#[derive(Debug, Clone, Default)]
+pub struct RequestOriginReader {
+    client_ip: ClientIpResolver,
+    geo_headers: TrustedGeoHeaderNames,
+}
+
+impl RequestOriginReader {
+    /// The reader `env` sets up.
+    pub fn from_env(env: &EnvSource) -> Self {
+        Self {
+            client_ip: ClientIpResolver::from_env(env),
+            geo_headers: TrustedGeoHeaderNames::from_env(env),
+        }
+    }
+
+    /// Where a request with `headers`, whose connection came from `peer`, came from.
+    pub fn read(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> RequestOrigin {
+        let ip_address = self.client_ip.resolve(headers, peer);
+        request_origin(headers, ip_address, &self.geo_headers)
+    }
+}
+
+/// Where a request from `ip_address` came from, with the place and the device its headers name.
+pub fn request_origin(
+    headers: &HeaderMap,
+    ip_address: Option<String>,
+    geo_headers: &TrustedGeoHeaderNames,
+) -> RequestOrigin {
+    RequestOrigin {
+        ip_address,
+        location: location_from_headers(headers, geo_headers),
+        device: UserAgentDevice::describe_request(headers),
+    }
+}
+
+/// How whoever an email goes to reads a time, as far as they chose it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EmailReader<'a> {
+    /// Their time zone (`User.timezone`); UTC without one.
+    pub timezone: Option<&'a str>,
+    /// Their 12- or 24-hour clock (`User.clockFormat`); the 12-hour one without.
+    pub clock_format: Option<&'a str>,
+    /// Their language, for an email that is written in it; none for one written in English.
+    pub language: Option<&'a str>,
 }
 
 /// Email detail-card variables built from a [`RequestOrigin`] (`RequestOriginEmailVars`).
@@ -829,32 +872,44 @@ pub struct RequestOriginEmailVars {
     pub request_device: String,
 }
 
-impl RequestOrigin {
-    /// Captures origin metadata from HTTP headers and an already-resolved client IP.
-    pub fn from_headers(
-        headers: &HeaderMap,
-        ip_address: Option<String>,
-        geo_headers: &TrustedGeoHeaderNames,
+impl RequestOriginEmailVars {
+    /// What an email tells `reader` of a request (`RequestOriginUtil.getEmailVars`): when - `at`,
+    /// on their own clock - and from which address, place and device. What is not known is empty,
+    /// and all three are when there is no request to describe, so the email leaves their rows out.
+    pub fn written_for(
+        reader: EmailReader<'_>,
+        origin: Option<&RequestOrigin>,
+        at: DateTime<Utc>,
     ) -> Self {
+        let language = reader.language.unwrap_or(DEFAULT_LANGUAGE);
+        let known = |value: fn(&RequestOrigin) -> Option<&str>| {
+            origin.and_then(value).unwrap_or_default().to_string()
+        };
+        let device = match origin {
+            Some(RequestOrigin { device: None, .. }) => {
+                ServerTranslator::plain(Some(language)).translate_text(UNKNOWN_DEVICE)
+            }
+            _ => known(|origin| origin.device.as_deref()),
+        };
         Self {
-            ip_address,
-            location: location_from_headers(headers, geo_headers),
-            device: UserAgentDevice::describe_request(headers),
+            requested_at: date_for_reader(at, reader.timezone, reader.clock_format, language),
+            request_ip_address: known(|origin| origin.ip_address.as_deref()),
+            request_location: known(|origin| origin.location.as_deref()),
+            request_device: device,
         }
     }
 
-    /// Formats `RequestOriginEmailVars` at `at` (UTC) for security emails.
-    pub fn to_email_vars(&self, at: DateTime<Utc>) -> RequestOriginEmailVars {
-        let requested_at = at.format("%b %-d, %Y, %-I:%M %p UTC").to_string();
-        RequestOriginEmailVars {
-            requested_at,
-            request_ip_address: self.ip_address.clone().unwrap_or_default(),
-            request_location: self.location.clone().unwrap_or_default(),
-            request_device: self
-                .device
-                .clone()
-                .unwrap_or_else(|| UNKNOWN_DEVICE.to_string()),
-        }
+    /// What it says, under the names the emails' templates read.
+    pub fn vars(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("requestedAt", &self.requested_at),
+            ("requestIpAddress", &self.request_ip_address),
+            ("requestLocation", &self.request_location),
+            ("requestDevice", &self.request_device),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name, value.as_str()))
+        .filter(|(_, value)| !value.is_empty())
     }
 }
 
@@ -1702,13 +1757,47 @@ mod tests {
         bad_geo.insert("cf-ipcountry", HeaderValue::from_static("ZZ"));
         assert_eq!(location_from_headers(&bad_geo, &geo_names), None);
 
-        // RequestOrigin::from_headers & to_email_vars.
-        let origin =
-            RequestOrigin::from_headers(&geo_headers, Some("198.51.100.1".into()), &geo_names);
-        let vars = origin.to_email_vars(Utc::now());
-        assert_eq!(vars.request_ip_address, "198.51.100.1");
-        assert_eq!(vars.request_location, "São Paulo, Tor");
-        assert_eq!(vars.request_device, UNKNOWN_DEVICE);
+        // RequestOriginReader::read and what an email says of it, in its reader's zone, clock and
+        // language, and with no request to describe.
+        geo_headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.1"));
+        let origin = RequestOriginReader::from_env(&geo_env).read(&geo_headers, None);
+        let at = DateTime::from_timestamp(1_798_035_240, 0).unwrap_or_default();
+        let written = |reader, origin| {
+            let vars = RequestOriginEmailVars::written_for(reader, origin, at);
+            [
+                vars.requested_at,
+                vars.request_ip_address,
+                vars.request_location,
+                vars.request_device,
+            ]
+        };
+        let berlin = EmailReader {
+            timezone: Some("Europe/Berlin"),
+            clock_format: Some("24-hour"),
+            language: Some("de"),
+        };
+        assert_eq!(
+            written(EmailReader::default(), Some(&origin)),
+            [
+                "Dec 23, 2026, 2:14 PM UTC",
+                "198.51.100.1",
+                "São Paulo, Tor",
+                UNKNOWN_DEVICE
+            ]
+        );
+        assert_eq!(
+            written(berlin, Some(&origin)),
+            [
+                "23. Dez. 2026, 15:14 CET",
+                "198.51.100.1",
+                "São Paulo, Tor",
+                "Unbekanntes Gerät"
+            ]
+        );
+        assert_eq!(
+            written(berlin, None),
+            ["23. Dez. 2026, 15:14 CET", "", "", ""]
+        );
 
         // SignInMethod, SecondFactor, SignInAgainRefusal wire round-trips + unknowns.
         for method in [

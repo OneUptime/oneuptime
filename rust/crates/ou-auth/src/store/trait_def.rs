@@ -115,13 +115,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     }
     /// Completes a pending email change when `User.newUnverifiedTemporaryEmail` matches
     /// `new_email` (case-insensitive): moves `email` to `new_email`, clears
-    /// `newUnverifiedTemporaryEmail`, sets `isEmailVerified = true`, and returns
-    /// `(previous_email, updated_user)` (`#14490` Finding 3).
+    /// `newUnverifiedTemporaryEmail`, sets `isEmailVerified = true`, and returns the account with
+    /// what the address it left is told of it (`#14490` Finding 3).
     async fn confirm_user_email_change(
         &self,
         _user_id: &str,
         _new_email: &str,
-    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+    ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         Ok(None)
     }
     /// Soft-deletes / consumes a used `EmailVerificationToken` row by token string.

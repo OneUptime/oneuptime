@@ -25,7 +25,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::{TimeZone, Utc};
+use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -60,9 +60,9 @@ use ou_notifications::telephony_config::{
     build_channel_verification_call, build_channel_verification_email,
     build_channel_verification_sms, build_incoming_call_number_verification_sms,
     build_telegram_verification_info, code_not_sent_message, fit_notification_sms_for_sending,
-    format_time_in_user_preference, load_server_telephony_config_via_service,
-    load_server_telephony_config_with_pool, record_or_defer_owner_email, to_gsm7_message,
-    EmailRollupDecision, ServerGatewayConfig, ServerTelephonyConfig, ServerTwilioConfig,
+    load_server_telephony_config_via_service, load_server_telephony_config_with_pool,
+    record_or_defer_owner_email, to_gsm7_message, EmailRollupDecision, ServerGatewayConfig,
+    ServerTelephonyConfig, ServerTwilioConfig,
 };
 use ou_notifications::voice_sms::{
     build_polly_ssml, build_telnyx_texml, compute_twilio_signature, resolve_polly_voice_id,
@@ -475,7 +475,7 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
         EmailRollupDecision::SendNow
     );
 
-    // 4) Channel verification builders, timezone formatting, GSM-7 look-alikes & truncation without URL
+    // 4) Channel verification builders, GSM-7 look-alikes & truncation without URL
     let ver_email = build_channel_verification_email(" 123456 ");
     assert_eq!(ver_email.vars["code"], "123456");
     // The subject is the title in the email too.
@@ -532,15 +532,6 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
     }
     let empty_tg = build_telegram_verification_info("i1", "", None, false, None);
     assert!(empty_tg.deep_link_url.is_empty() && empty_tg.start_command.is_empty());
-
-    let dt = Utc
-        .with_ymd_and_hms(2026, 7, 4, 15, 45, 0)
-        .single()
-        .ok_or("bad dt")?;
-    let ny = format_time_in_user_preference(dt, Some("America/New_York"), Some("12-hour"));
-    assert!(ny.contains("America/New_York") && ny.contains("AM"), "{ny}");
-    let fallback_tz = format_time_in_user_preference(dt, Some("Not/ATimezone"), None);
-    assert!(fallback_tz.contains("15:45"), "{fallback_tz}");
 
     let folded = to_gsm7_message("«Café» — 2×3≤7 ≠ 8 → ← ↔ ⇒ ⇐ ⇔ © ® ™ ‼ ⁉ ¢ ‰ µ áçđêíłńóœŕśţúýźþ");
     assert!(

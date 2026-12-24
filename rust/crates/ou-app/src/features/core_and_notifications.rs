@@ -12,6 +12,7 @@ use ou_admin::health_findings::HealthThresholds;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_ai::auto_remediation::chat_actions::AiRemediationApprovalPresses;
 use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::request_origin::RequestOriginReader;
 use ou_base_api::{
     permission_snapshot_router, AuthResolver, BaseApiConfig, BaseApiRouter,
     NotificationMethodAddLimit,
@@ -545,7 +546,11 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        BaseApiRouter::build_with_create_gate(crud, Arc::new(method_adds)),
+        BaseApiRouter::build_with_create_gate(
+            crud,
+            Arc::new(method_adds),
+            RequestOriginReader::from_env(context.env),
+        ),
     );
     builder.wired(
         BASE_API_ROUTER,

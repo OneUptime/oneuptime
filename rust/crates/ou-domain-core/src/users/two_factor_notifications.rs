@@ -1,6 +1,7 @@
 //! 2FA handlers, notification settings, admin methods, and custom channels.
 
 use super::*;
+use crate::account_emails::tell_owner;
 use ou_db_pg::{find_table, AuditEvent, DeleteBy, UpdateBy};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
@@ -19,6 +20,7 @@ use ou_workers::user_notifications::DeliveryChannel;
 /// Two-factor authentication is turned on apart, as in Node.
 pub(super) async fn validate_totp(
     State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
@@ -65,7 +67,13 @@ pub(super) async fn validate_totp(
         user.backup_codes_generated_at_ms = Some(state.now_ms());
         backup_codes = shown;
     }
-    state.store.upsert_user(user).await?;
+    state.store.upsert_user(user.clone()).await?;
+    if !backup_codes.is_empty() {
+        let count = backup_codes.len();
+        let origin = state.request_origins.read(&headers, peer);
+        let event = AccountSecurityEvent::BackupCodesCreated { count };
+        tell_owner(&state, &user, event, Some(&origin));
+    }
     Ok(Json(json!({ "backupCodes": backup_codes })))
 }
 
@@ -136,6 +144,7 @@ pub(super) fn assert_backup_code_session(props: &InteractionProps) -> Result<Str
 
 pub(super) async fn generate_user_backup_codes(
     State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
@@ -156,42 +165,11 @@ pub(super) async fn generate_user_backup_codes(
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
     user.backup_codes_total_count = user.backup_code_hashes.len();
     user.backup_codes_generated_at_ms = Some(state.now_ms());
-    let user_email = user.email.clone();
-    let code_count = user.backup_code_hashes.len();
-    state.store.upsert_user(user).await?;
-    if !user_email.trim().is_empty() {
-        if let Some(pool) = state.store.pg_pool() {
-            let env = EnvSource::from_process_env().unwrap_or_default();
-            let home = public_base_url_of(&state);
-            let mail =
-                build_live_mail_service(&state, pool, &env, state.config.billing_enabled, &home);
-            let (template, subject) = if replaced_code_count > 0 {
-                (
-                    "TwoFactorBackupCodesRegenerated.hbs",
-                    "Your two-factor backup codes were regenerated",
-                )
-            } else {
-                (
-                    "TwoFactorBackupCodesCreated.hbs",
-                    "Your two-factor backup codes were created",
-                )
-            };
-            let _ = send_account_security_email(
-                &mail,
-                template,
-                subject,
-                &AccountSecurityEmail {
-                    to_email: &user_email,
-                    home_url: &home,
-                    action_url: None,
-                    new_email: None,
-                    old_email: None,
-                    remaining_codes: Some(code_count),
-                },
-            )
-            .await;
-        }
-    }
+    state.store.upsert_user(user.clone()).await?;
+    let count = plain_codes.len();
+    let origin = state.request_origins.read(&headers, peer);
+    let event = AccountSecurityEvent::BackupCodesReplaced { count };
+    tell_owner(&state, &user, event, Some(&origin));
     Ok(no_store_json(
         StatusCode::OK,
         json!({
@@ -2036,6 +2014,7 @@ mod coverage_push_tests {
         // 1. Initial creation (replaced_code_count == 0)
         let r1 = generate_user_backup_codes(
             State(Arc::clone(&state)),
+            ClientPeer(None),
             headers.clone(),
             Query(HashMap::new()),
         )
@@ -2047,7 +2026,13 @@ mod coverage_push_tests {
             u2.backup_codes_total_count = 10;
             store.upsert_user(u2).await?;
         }
-        let r2 = generate_user_backup_codes(State(state), headers, Query(HashMap::new())).await?;
+        let r2 = generate_user_backup_codes(
+            State(state),
+            ClientPeer(None),
+            headers,
+            Query(HashMap::new()),
+        )
+        .await?;
         assert_eq!(r2.status(), StatusCode::OK);
         Ok(())
     }

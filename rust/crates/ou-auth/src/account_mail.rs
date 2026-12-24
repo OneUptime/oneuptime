@@ -176,8 +176,58 @@ impl std::fmt::Debug for ExtendedAccountMail {
     }
 }
 
-/// What was just done with an account that its owner is told of.
+/// What stands for the part of an address an email leaves out (`MASKED_ADDRESS_PART`).
+const MASKED: &str = "•••";
+
+/// An address as the email to the one an account left names it (`maskEmailAddress`): the first
+/// character of its name and of its domain, and the domain's last label, so its owner knows it and
+/// a stranger cannot write to it.
+pub fn mask_email_address(address: &str) -> String {
+    let Some((name, domain)) = address.trim().rsplit_once('@') else {
+        return MASKED.to_string();
+    };
+    let mut labels = domain.split('.').filter(|label| !label.is_empty());
+    let (Some(name), Some(host)) = (
+        name.chars().next(),
+        labels.next().and_then(|label| label.chars().next()),
+    ) else {
+        return MASKED.to_string();
+    };
+    let top_level = labels
+        .next_back()
+        .map(|label| format!(".{label}"))
+        .unwrap_or_default();
+    format!("{name}{MASKED}@{host}{MASKED}{top_level}")
+}
+
+/// Who changed an account's address, as its emails name them: by role, never by name
+/// (`EmailAddressChangedBy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailAddressChanger {
+    /// The account's own person.
+    AccountOwner,
+    /// A server admin, changing somebody else's address.
+    ServerAdmin,
+    /// The organization's identity provider, through SCIM.
+    IdentityProvider,
+    /// OneUptime itself: said without a role.
+    OneUptime,
+}
+
+impl EmailAddressChanger {
+    /// The one variable the emails' templates read them by (`getEmailAddressChangerVariables`).
+    pub const fn variable(self) -> &'static str {
+        match self {
+            Self::AccountOwner => "changedByAccountOwner",
+            Self::ServerAdmin => "changedByServerAdmin",
+            Self::IdentityProvider => "changedByIdentityProvider",
+            Self::OneUptime => "changedByOneUptime",
+        }
+    }
+}
+
+/// What was just done with an account that its owner is told of.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountSecurityEvent {
     /// `TwoFactorWrongCodes`: wrong codes were entered at the second step of
     /// signing in, so each next one waits.
@@ -199,8 +249,21 @@ pub enum AccountSecurityEvent {
         /// How many.
         count: usize,
     },
+    /// `TwoFactorBackupCodesRegenerated`: a new set of backup codes was made in place of the last.
+    BackupCodesReplaced {
+        /// How many.
+        count: usize,
+    },
     /// `PasswordChanged`: an account's password was changed (e.g. via `/reset-password`).
     PasswordChanged,
+    /// `EmailAddressChanged`, to the address the account left: it moved to another.
+    EmailAddressChanged {
+        /// Who moved it.
+        changed_by: EmailAddressChanger,
+        /// Where to, as [`mask_email_address`] writes it: whoever reads the mailbox it left, or
+        /// the log, may be somebody else.
+        masked_address: String,
+    },
 }
 
 /// An email that tells an account's owner what was done with their account,
@@ -213,6 +276,8 @@ pub struct AccountSecurityMail {
     pub event: AccountSecurityEvent,
     /// When, from where and on which device.
     pub origin: RequestOriginEmailVars,
+    /// The language its person reads, for an email that is written in it.
+    pub language: Option<String>,
 }
 
 /// Delivers account email.
@@ -374,14 +439,26 @@ impl AccountMailer for UndeliveredAccountMailer {
     }
 
     async fn send_security(&self, mail: AccountSecurityMail) {
-        let event = mail.event;
-        tracing::warn!(?event, "{NOT_SENT}");
+        tracing::warn!(event = ?mail.event, "{NOT_SENT}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_masked_to_what_its_owner_knows() {
+        for (address, masked) in [
+            ("rosa@news.example.com", "r•••@n•••.com"),
+            ("é@localhost", "é•••@l•••"),
+            ("not an address", "•••"),
+            ("@example.com", "•••"),
+            ("rosa@", "•••"),
+        ] {
+            assert_eq!(mask_email_address(address), masked, "{address}");
+        }
+    }
 
     fn sample_mail() -> AccountMail {
         AccountMail {

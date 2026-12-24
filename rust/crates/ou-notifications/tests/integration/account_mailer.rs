@@ -6,8 +6,8 @@ use crate::logs_support::Logs;
 use async_trait::async_trait;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
-    AccountSecurityMail, ExtendedAccountMail, ExtendedAccountMailKind, SsoSignInProjectLink,
-    StatusPageEmailDelivery,
+    AccountSecurityMail, EmailAddressChanger, ExtendedAccountMail, ExtendedAccountMailKind,
+    SsoSignInProjectLink, StatusPageEmailDelivery,
 };
 use ou_auth::message_limits::MessageLimits;
 use ou_auth::passkeys::InMemoryChallengeStore;
@@ -700,12 +700,20 @@ async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
             "Codes issued:",
             two_factor,
         ),
+        (
+            AccountSecurityEvent::BackupCodesReplaced { count: 10 },
+            "Your OneUptime two factor backup codes were replaced",
+            "New codes issued:",
+            two_factor,
+        ),
     ];
+    let emails = cases.len();
     for (event, subject, words, page) in cases {
         let mail = AccountSecurityMail {
             to: "ada@example.com".to_string(),
-            event,
+            event: event.clone(),
             origin: origin.clone(),
+            language: None,
         };
         mailer.send_security(mail).await;
         let messages = sent.lock();
@@ -727,7 +735,7 @@ async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
             );
         }
     }
-    assert_eq!(sent.lock().len(), 6);
+    assert_eq!(sent.lock().len(), emails);
 
     // A link somebody asked for says where they asked from.
     let link = "https://oneuptime.test/accounts/reset-password/tok-reset";
@@ -932,19 +940,25 @@ fn password_changed_security_event_renders_password_changed_template() -> TestRe
         "https://oneuptime.test/admin".to_string(),
     );
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
-    let (subject, template, vars) =
-        mailer.security_rendering(&ou_auth::account_mail::AccountSecurityMail {
-            to: "ada@example.com".to_string(),
-            event: ou_auth::account_mail::AccountSecurityEvent::PasswordChanged,
-            origin: RequestOriginEmailVars {
-                requested_at: "2026-12-21 06:00:00 UTC".to_string(),
-                request_ip_address: "198.51.100.7".to_string(),
-                request_location: "London, United Kingdom".to_string(),
-                request_device: "Firefox 130 on Linux".to_string(),
-            },
-        });
-    assert_eq!(subject, "Password Changed.");
-    assert_eq!(template, "PasswordChanged.hbs");
+    let email = mailer.security_email(&AccountSecurityMail {
+        to: "ada@example.com".to_string(),
+        event: AccountSecurityEvent::PasswordChanged,
+        origin: RequestOriginEmailVars {
+            requested_at: "2026-12-21 06:00:00 UTC".to_string(),
+            request_ip_address: "198.51.100.7".to_string(),
+            request_location: "London, United Kingdom".to_string(),
+            request_device: "Firefox 130 on Linux".to_string(),
+        },
+        language: None,
+    });
+    assert_eq!(email.to_email, "ada@example.com");
+    let envelope = email.envelope;
+    assert_eq!(envelope.subject, "Password Changed.");
+    assert_eq!(
+        envelope.template_type.as_deref(),
+        Some("PasswordChanged.hbs")
+    );
+    let vars = envelope.vars;
     assert_eq!(
         vars.get("forgotPasswordUrl").and_then(Value::as_str),
         Some("https://oneuptime.test/accounts/forgot-password")
@@ -961,5 +975,75 @@ fn password_changed_security_event_renders_password_changed_template() -> TestRe
         vars.get("requestDevice").and_then(Value::as_str),
         Some("Firefox 130 on Linux")
     );
+    Ok(())
+}
+
+/// The address an account left is told in its person's language, and only their own change says
+/// from where: a server admin's address and device are nobody's business.
+#[test]
+fn the_address_an_account_left_is_told_who_moved_it_and_from_where_when_it_was_themselves(
+) -> TestResult {
+    let service = MailService::new(
+        Arc::new(StubEmailStore::default()),
+        Arc::new(ProviderMailTransports::new(
+            Arc::new(LocalCacheBackend::new(16)),
+            EgressPolicy::new(true),
+        )),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    for (changed_by, variable, says_from_where) in [
+        (
+            EmailAddressChanger::AccountOwner,
+            "changedByAccountOwner",
+            true,
+        ),
+        (
+            EmailAddressChanger::ServerAdmin,
+            "changedByServerAdmin",
+            false,
+        ),
+        (
+            EmailAddressChanger::IdentityProvider,
+            "changedByIdentityProvider",
+            false,
+        ),
+        (EmailAddressChanger::OneUptime, "changedByOneUptime", false),
+    ] {
+        let email = mailer.security_email(&AccountSecurityMail {
+            to: "ada@example.com".to_string(),
+            event: AccountSecurityEvent::EmailAddressChanged {
+                changed_by,
+                masked_address: "a•••@n•••.com".to_string(),
+            },
+            origin: RequestOriginEmailVars {
+                requested_at: "23. Dez. 2026, 14:14 UTC".to_string(),
+                request_ip_address: "198.51.100.7".to_string(),
+                request_location: String::new(),
+                request_device: "Unbekanntes Gerät".to_string(),
+            },
+            language: Some("de".to_string()),
+        });
+        let envelope = email.envelope;
+        assert_eq!(envelope.language.as_deref(), Some("de"));
+        assert_eq!(
+            envelope.subject,
+            "Ihre OneUptime-E-Mail-Adresse wurde geändert"
+        );
+        let text = |name: &str| envelope.vars.get(name).and_then(Value::as_str);
+        assert_eq!(text("changedAt"), Some("23. Dez. 2026, 14:14 UTC"));
+        assert_eq!(text("newEmailAddress"), Some("a•••@n•••.com"));
+        assert_eq!(text(variable), Some("true"));
+        let changers = envelope.vars.keys();
+        let changers = changers.filter(|name| name.starts_with("changedBy"));
+        assert_eq!(changers.count(), 1, "{changed_by:?}");
+        let from_where = [text("requestIpAddress"), text("requestDevice")];
+        let expected = [Some("198.51.100.7"), Some("Unbekanntes Gerät")];
+        let expected = if says_from_where { expected } else { [None; 2] };
+        assert_eq!(from_where, expected, "{changed_by:?}");
+        assert_eq!(text("requestLocation"), None);
+    }
     Ok(())
 }

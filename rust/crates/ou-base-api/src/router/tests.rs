@@ -935,6 +935,7 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
         auth_resolver: auth.clone(),
         markdown_resolver: Some(Arc::new(NoopMarkdownFilesResolver)),
         create_gate: None,
+        request_origins: RequestOriginReader::default(),
     };
     assert!(format!("{debug_state:?}").contains("BaseApiState"));
     let resp_503 = error_response(
