@@ -920,6 +920,7 @@ impl ChannelDispatcher {
                     },
                     steps: &call.steps,
                     language: call.language,
+                    otherwise: call.otherwise.as_deref(),
                     detects_voicemail,
                     ..OutgoingMessage::default()
                 };
