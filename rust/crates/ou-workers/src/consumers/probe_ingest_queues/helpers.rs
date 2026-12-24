@@ -10,12 +10,6 @@ use ou_model_hooks::xcp_ng_events::{normalize_pool_identifier, XcpNgProbeEventsQ
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-pub(super) struct CollectionTarget {
-    pub(super) table: &'static str,
-    pub(super) id_field: &'static str,
-    pub(super) error_col: &'static str,
-}
-
 pub(super) struct ConnectionTestTarget {
     pub(super) table: &'static str,
     pub(super) id_field: &'static str,
