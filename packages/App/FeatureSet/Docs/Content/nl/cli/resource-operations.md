@@ -114,6 +114,8 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 
 Een tabel toont één rij voor elk veld van het record, elke waarde afgekapt op 60 tekens; `-o json` toont de waarden volledig. Een ID die geen record noemt dat je sleutel mag lezen, krijgt als antwoord `Not found`, en de opdracht eindigt met code `3`.
 
+Secret fields are left out, as in a list. To read one, name it: `oneuptime llm-provider get <id> --fields name,apiKey`.
+
 ## Een record maken
 
 ```bash
