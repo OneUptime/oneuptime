@@ -21,6 +21,7 @@ use ou_domain_core::{
     GlobalConfigState, InMemoryDomainVerifier, ServerAlertDestination, StoredFileRecord,
     UserRecord, UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
+use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
 use ou_notifications::workspace_app_health::{MicrosoftTeamsAppSettings, SlackAppSettings};
 use ou_workers::executors::finding_alerts::ServerAlertChannel;
 use ou_workers::executors::server_alert_card::problems;
@@ -32,6 +33,7 @@ use ou_workers::executors::server_alert_test::{
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
 
 const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
 const SIGN_IN_FIRST: &str = "Authentication required. Please sign in to access this resource.";
@@ -2911,24 +2913,21 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         assert_eq!(reply.json, json!({ "state": "Ready" }));
     }
 
-    // Recording a recent failure marker in cache switches computed state to "Failed".
-    ou_domain_core::billing_projects::mark_auto_recharge_failed(
-        fx.state.cache.as_ref(),
-        ou_domain_core::billing_projects::SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-        PROJECT,
-    )
-    .await;
+    // A charge of Auto Recharge's that failed within the hour.
+    let cache = fx.state.cache.as_ref().ok_or("no cache")?;
+    let failed_at = SmsOrCallAutoRecharge::failure_key(PROJECT.parse()?);
+    cache
+        .set(
+            &failed_at,
+            "2026-12-24T10:00:00.000Z".to_string(),
+            Duration::from_secs(3600),
+        )
+        .await?;
     let failed = fx.get(uri).by_owner().send().await?;
     failed.assert_ok();
     assert_eq!(failed.json, json!({ "state": "Failed" }));
 
-    // Clearing the marker restores "Ready".
-    ou_domain_core::billing_projects::clear_auto_recharge_failed(
-        fx.state.cache.as_ref(),
-        ou_domain_core::billing_projects::SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
-        PROJECT,
-    )
-    .await;
+    cache.delete(&failed_at).await?;
     let ready = fx.get(uri).by_owner().send().await?;
     ready.assert_ok();
     assert_eq!(ready.json, json!({ "state": "Ready" }));

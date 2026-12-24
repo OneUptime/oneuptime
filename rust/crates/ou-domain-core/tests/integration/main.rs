@@ -75,6 +75,8 @@ mod r3_t2_model_hooks_pg;
 mod r3_t2_network_ai_pg;
 mod r3_t2_server_products_pg;
 mod reauthentication_cache;
+#[path = "../domain/recorded_recharges.rs"]
+mod recorded_recharges;
 mod retired_cloud_metrics_pg_ch;
 mod saas_analytics;
 mod server_alert_destinations_pg;

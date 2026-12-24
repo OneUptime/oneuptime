@@ -9,9 +9,8 @@ mod plan_and_trial;
 mod tests;
 
 pub use auto_recharge::{
-    billing_error_to_domain, clear_auto_recharge_failed, compute_sms_or_call_auto_recharge_state,
-    format_usd_amount_text, mark_auto_recharge_failed, recharge_if_balance_is_low,
-    recharge_sms_or_call_balance, AutoRechargeRequest,
+    billing_error_to_domain, compute_sms_or_call_auto_recharge_state, format_usd_amount_text,
+    BalanceRecharges, BalanceRechargesRelay,
 };
 use auto_recharge::{data_object, forget_invoice_list_cache};
 pub(crate) use balance_and_invoices::{adjust_balance, admin_invoices, admin_void_invoice};
@@ -20,7 +19,6 @@ pub(crate) use plan_and_trial::{admin_change_plan, change_plan, extend_trial};
 
 use async_trait::async_trait;
 use ou_billing::{BillingError, MeteredPlanPrice, MeteredPlanReportOptions, ServerMeteredPlan};
-use std::time::Duration;
 use uuid::Uuid;
 
 /// A project's plan, changed and written (`ProjectService.changePlan`,
@@ -143,12 +141,3 @@ pub const MAX_DELETION_REASON_LENGTH: usize = 5000;
 
 /// Cache key prefix for the invoice-list freshness marker (`INVOICE_LIST_READ_NAMESPACE`).
 pub const INVOICE_LIST_READ_NAMESPACE: &str = "billing-invoice-list-read";
-
-/// Cache key prefix for SMS/Call auto-recharge recent failure cooldown (1 hour).
-pub const SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX: &str = "sms-or-call-auto-recharge-failed-";
-
-/// Cache key prefix for AI credit auto-recharge recent failure cooldown (1 hour).
-pub const AI_AUTO_RECHARGE_FAILED_PREFIX: &str = "ai-auto-recharge-failed-";
-
-/// TTL for auto-recharge failure cooldown markers (1 hour, matching Node).
-pub const AUTO_RECHARGE_FAILURE_TTL: Duration = Duration::from_secs(3600);

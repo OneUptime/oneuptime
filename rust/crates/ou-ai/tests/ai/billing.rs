@@ -10,10 +10,11 @@ use ou_ai::billing::{
     auto_recharge_settings, parse_email_list, AiBilling, AiCreditCharger, AutoRechargeChange,
     AutoRechargeSettings, AutoRechargeState, ChargeError, CustomerCharge, RechargeGuard,
     AI_BALANCE_RECHARGE_ITEM, BILLING_NOT_ENABLED_MESSAGE, NO_PAYMENT_METHODS_MESSAGE,
-    NO_PAYMENT_PROVIDER_MESSAGE, PAYMENT_PROVIDER_REFUSED_MESSAGE,
+    NO_PAYMENT_PROVIDER_MESSAGE,
 };
 use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
 use ou_ai::store::{ProjectAiRow, ProjectAiStore, ProjectBillingDetails};
+use ou_billing::PAYMENT_PROVIDER_REFUSED_MESSAGE;
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
