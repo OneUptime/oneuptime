@@ -240,7 +240,12 @@ impl ActionOutcome {
         self.result.is_some()
     }
 
-    fn refused(text_for_llm: String, error_message: String, refusal: Option<ToolRefusal>) -> Self {
+    /// One that was refused, or that failed.
+    pub(crate) fn refused(
+        text_for_llm: String,
+        error_message: String,
+        refusal: Option<ToolRefusal>,
+    ) -> Self {
         Self {
             text_for_llm,
             result: None,
@@ -448,7 +453,7 @@ fn has_person(ctx: &SetupActionContext) -> bool {
 }
 
 /// The titles of `permissions`, as a person reads them (`getPermissionTitles`).
-fn permission_titles(permissions: &[&str]) -> String {
+pub(crate) fn permission_titles(permissions: &[&str]) -> String {
     permissions
         .iter()
         .map(|permission| ou_schema_ir::permission_display_title(permission))
