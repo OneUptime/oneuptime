@@ -30,6 +30,7 @@ use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::{
     send_signed_webhook, TelegramClient, TelegramMessage, WEBHOOK_RETRY_DELAYS,
 };
+use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
 use ou_notifications::slack::{incoming_webhook_sections, SlackClient, SlackPostResult};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -479,21 +480,17 @@ impl LiveIntegrationBackend {
         }
     }
 
-    /// Why a text or call on `channel` for `project_id` may not go out, counted as not sent (or,
-    /// when the project could not be read, failed): a master admin blocked the project, it
-    /// turned the channel off, or its balance cannot pay `cost_cents`. `None` when it may go out.
+    /// Why a text or call for `project_id` may not go out, counted as not sent (or, when the
+    /// project could not be read, failed): a master admin blocked the project, it turned the
+    /// channel off, or its balance cannot pay for `message`. `None` when it may go out.
     async fn held_back(
         &self,
         project_id: &str,
-        channel: PaidMessagingChannel,
-        cost_cents: i32,
-        should_charge: bool,
+        message: &MessageForProject<'_>,
         delivery: &mut DeliveryDispatch,
     ) -> Option<WorkflowError> {
         let checks = self.project_sends.as_ref()?;
-        let held = checks
-            .hold(project_id, None, channel, cost_cents, should_charge)
-            .await?;
+        let held = checks.hold(project_id, None, message).await?;
         Some(match held {
             SendHeld::Blocked(reason) => {
                 delivery.mark_not_sent();
@@ -503,7 +500,8 @@ impl LiveIntegrationBackend {
             SendHeld::NotSent { reason, .. } => {
                 delivery.mark_not_sent();
                 delivery.end_as_sent(false);
-                WorkflowError::BadData(format!("{}: {reason}", channel.not_sent_words()))
+                let not_sent = message.channel.not_sent_words();
+                WorkflowError::BadData(format!("{not_sent}: {reason}"))
             }
             SendHeld::Unchecked(reason) => {
                 delivery.end_as_sent(false);
@@ -823,16 +821,14 @@ impl LiveIntegrationBackend {
         let (cost_cents, should_charge) =
             self.price(|checks| checks.costs().sms_cost_cents(&to, &message));
         if self.twilio_client.is_some() || self.gateway_client.is_some() {
-            if let Some(held) = self
-                .held_back(
-                    project_id,
-                    channel,
-                    cost_cents,
-                    should_charge,
-                    &mut delivery,
-                )
-                .await
-            {
+            let held = MessageForProject {
+                channel,
+                cost_cents,
+                should_charge,
+                to: &to,
+                said: Some(&message),
+            };
+            if let Some(held) = self.held_back(project_id, &held, &mut delivery).await {
                 return Err(held);
             }
         }
@@ -908,16 +904,14 @@ impl LiveIntegrationBackend {
         }
         let (cost_cents, should_charge) = self.price(|checks| checks.costs().call_cost_cents(&to));
         if self.twilio_client.is_some() || self.gateway_client.is_some() {
-            if let Some(held) = self
-                .held_back(
-                    project_id,
-                    channel,
-                    cost_cents,
-                    should_charge,
-                    &mut delivery,
-                )
-                .await
-            {
+            let held = MessageForProject {
+                channel,
+                cost_cents,
+                should_charge,
+                to: &to,
+                said: None,
+            };
+            if let Some(held) = self.held_back(project_id, &held, &mut delivery).await {
                 return Err(held);
             }
         }
