@@ -1554,6 +1554,36 @@ async fn a_cloud_streams_service_is_made_once_described_and_told_on_its_feed_as_
     Ok(())
 }
 
+/// A person calls the service otherwise: what the cloud streams is still filed under it.
+#[tokio::test]
+async fn a_cloud_streams_service_keeps_its_telemetry_when_it_is_renamed() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let hashes = json!({
+        "current": {"hash": NODE_STREAM_HASH, "createdAt": "2026-12-01T00:00:00.000Z"}
+    });
+    add_connection(&db.pool, &db.project_id, STREAM_CONNECTION, "aws", &hashes).await?;
+    let clock = ManualClock::new();
+    let store = store_on(&db.pool, &clock, Setup::default());
+    let named = store.ensure_cloud_stream_service(STREAM_CONNECTION).await?;
+    assert_eq!(named, Some(format!("c-{STREAM_CONNECTION}")));
+    sqlx::query(r#"UPDATE "Service" SET name = 'Production' WHERE "projectId" = $1::uuid"#)
+        .bind(&db.project_id)
+        .execute(&db.pool)
+        .await?;
+
+    // Read with the connection's service, and with the key of its stream.
+    let store = store_on(&db.pool, &clock, Setup::default());
+    let read = store.ensure_cloud_stream_service(STREAM_CONNECTION).await?;
+    assert_eq!(read, named);
+    let found = store.find_cloud_stream("aws", &stream_key()).await?;
+    assert!(found.is_some());
+    let kept = store.ensure_cloud_stream_service(STREAM_CONNECTION).await?;
+    assert_eq!(kept, named);
+    Ok(())
+}
+
 /// The service a cloud connection's streams are filed under, made by ingest, takes its
 /// project's label and owner rules, as `ServiceService.onCreateSuccess` applied them.
 #[tokio::test]
