@@ -11,21 +11,10 @@ pub use address::{
     hostname_from_string, hostname_from_text, ip_from_text, is_valid_hostname, is_valid_port,
     port_from_text, url_from_string,
 };
-
-/// The most of a refused value a message repeats (`MAX_REFUSED_VALUE_LENGTH`).
-const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+pub use ou_wire::refused_value;
 
 /// The longest phone number grouped the way it is said (`ColumnLength.Phone`).
 const MAX_PHONE_LENGTH: usize = 30;
-
-/// As much of a refused value as its message repeats (`refusedValue`): 80 UTF-16 units, never
-/// half of an astral character, then `…`.
-pub fn refused_value(text: &str) -> String {
-    if js::utf16_len(text) <= MAX_REFUSED_VALUE_LENGTH {
-        return text.to_string();
-    }
-    format!("{}…", js::utf16_prefix(text, MAX_REFUSED_VALUE_LENGTH))
-}
 
 /// An email address as `new Email(text)` holds it: trimmed, in small letters, and one address.
 pub fn email(text: &str) -> Result<String, String> {
