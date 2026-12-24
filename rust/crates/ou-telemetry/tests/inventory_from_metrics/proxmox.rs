@@ -2,9 +2,11 @@
 //! VE's own push.
 
 use crate::harness::{
-    harness, minutes_ago, resource_metrics, says, text, Harness, Reading, TestResult,
+    harness, minutes_ago, on_each_server, resource_metrics, says, text, Harness, Reading,
+    TestResult,
 };
 use chrono::Utc;
+use ou_telemetry::inventory::proxmox_native::clear_roster_cache;
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceStore};
 use serde_json::{json, Value};
 
@@ -220,6 +222,78 @@ async fn proxmox_ve_s_own_push_fills_the_same_inventory() -> TestResult {
         &resource(&h, "qemu/200").await?,
         &json!({"kind": "Guest", "name": "app", "parentNodeName": "pve2", "latestMemoryBytes": 512}),
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_node_that_stops_pushing_is_said_to_be_down_by_the_others() -> TestResult {
+    on_each_server(a_node_stops_pushing).await
+}
+
+async fn a_node_stops_pushing(h: Harness) -> TestResult {
+    let nodes = ["pve1", "pve2", "pve3"];
+    for node in nodes {
+        h.metrics(vec![push(node, "100")]).await?;
+    }
+    let cluster = h
+        .row(r#"SELECT "_id"::text AS "id" FROM "ProxmoxCluster" WHERE "projectId" = $1"#)
+        .await?;
+    let live = |node: &str| {
+        format!(
+            "proxmox-native-node-live-{}:{}:{node}",
+            h.project_id,
+            text(&cluster, "id")
+        )
+    };
+
+    // Two minutes on: pve1 and pve2 have pushed all the while, and pve3 has not since, so the
+    // server's cache has let go of its last push.
+    let now = Utc::now().timestamp_millis();
+    for node in ["pve1", "pve2"] {
+        let pushed = format!("{},{}", now - 150_000, now - 10_000);
+        h.cache
+            .set(&live(node), pushed, std::time::Duration::from_secs(120))
+            .await?;
+    }
+    h.cache.delete(&live("pve3")).await?;
+    sqlx::query(
+        r#"UPDATE "ProxmoxResource" SET "lastSeenAt" = NOW() - INTERVAL '150 seconds'
+           WHERE "projectId" = $1::uuid AND "externalId" = 'node/pve3'"#,
+    )
+    .bind(&h.project_id)
+    .execute(&h.pool)
+    .await?;
+    clear_roster_cache();
+    h.metrics(vec![push("pve1", "100")]).await?;
+
+    // Its row is Offline, and the others' are not.
+    let up: Vec<Value> = h
+        .rows(RESOURCES)
+        .await?
+        .into_iter()
+        .filter(|row| text(row, "kind") == "Node")
+        .map(|row| row["isUp"].clone())
+        .collect();
+    assert_eq!(up, [json!(true), json!(true), json!(false)]);
+    // What the Node Offline template asks for (`pve_up` below 1 of a node, by its id), said of
+    // it alone.
+    let down: Vec<Value> = h
+        .stored("MetricItemV3")
+        .await?
+        .into_iter()
+        .filter(|row| text(row, "name") == "pve_up" && row["value"].as_f64() < Some(1.0))
+        .collect();
+    assert!(!down.is_empty());
+    for row in &down {
+        says(
+            &row["attributes"],
+            &json!({
+                "pve.scope": "node", "id": "node/pve3",
+                "oneuptime.proxmox.inferred": "not-reporting",
+            }),
+        );
+    }
+    h.forget_keys(&nodes.map(live)).await;
     Ok(())
 }
 

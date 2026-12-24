@@ -41,7 +41,7 @@ use crate::ttl_cache::TtlCache;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::Utc;
-use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_databases::endpoint::Scope;
 use ou_databases::evidence::Evidence;

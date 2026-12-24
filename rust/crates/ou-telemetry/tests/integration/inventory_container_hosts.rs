@@ -1,21 +1,21 @@
 //! The Docker, Podman and Docker Swarm inventories written from telemetry (#14502),
-//! on a live PostgreSQL (and Valkey where Node's gates need one): what the agents
-//! send, driven through the ingest, lands in `DockerResource`, `PodmanResource`,
-//! `DockerSwarmResource` and the Swarm cluster's counts as Node wrote them.
+//! on a live PostgreSQL and a server without Valkey: what the agents send, driven through
+//! the ingest, lands in `DockerResource`, `PodmanResource`, `DockerSwarmResource` and the
+//! Swarm cluster's counts as Node wrote them.
 //!
 //! The docker_stats readings are Node's `DockerStatsCapture` fixture (a real scrape
 //! of five postgres:16 containers); the Swarm snapshot is the swarm agent's
 //! `inventory-snapshot.sh` records as its collector sends them (an OTLP map body).
 
 use chrono::{DateTime, Utc};
-use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::LocalCacheBackend;
 use ou_db_ch::WalConfig;
 use ou_telemetry::auth::{
     AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
     TelemetryIngestionSwitch,
 };
-use ou_telemetry::inventory::{heartbeat, snapshot_throttle};
+use ou_telemetry::inventory::snapshot_throttle;
 use ou_telemetry::otlp_codec::{decode_logs_json, decode_metrics_json};
 use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, OtlpIngestService};
 use ou_telemetry::pipelines::InMemoryScrubRuleStore;
@@ -658,9 +658,6 @@ fn swarm_log(kind: &str, fields: Vec<(&str, Value)>) -> Value {
 #[tokio::test]
 async fn a_swarm_snapshot_lists_the_cluster_and_counts_it() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
-    let url = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    heartbeat::configure(Some(Arc::clone(&valkey)));
     let resource = string_attributes(&[
         (
             "docker.swarm.cluster.name".to_string(),
@@ -871,10 +868,5 @@ async fn a_swarm_snapshot_lists_the_cluster_and_counts_it() -> TestResult {
         (cpu, memory, memory_percent),
         (Some(12.5), Some(1_048_576), Some(3.25))
     );
-
-    for suffix in ["", "-fingerprint", "-write-window"] {
-        let key = format!("docker-swarm-cluster-last-seen{suffix}-{cluster_id}");
-        let _ = ou_cache::CacheBackend::delete(valkey.as_ref(), &key).await;
-    }
     Ok(())
 }

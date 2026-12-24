@@ -2,13 +2,15 @@
 //! `AppleCrashRegister.pairOrRecord` counted it (#9923): the second report is kept under the
 //! first one's exception, named as a repeat of it (`duplicateOf`), and counted nowhere.
 //!
-//! Both reports go through the OTLP logs ingest on a real PostgreSQL, the register kept in a real
-//! Valkey; the occurrences are read back from the write-ahead log ClickHouse is fed from, the
-//! exceptions from `"TelemetryException"`.
+//! Both reports go through the OTLP logs ingest on a real PostgreSQL, the register kept in the
+//! server's cache: a real Valkey, and its own process where there is none (#17502). The
+//! occurrences are read back from the write-ahead log ClickHouse is fed from, the exceptions from
+//! `"TelemetryException"`.
 
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_db_ch::WalConfig;
-use ou_telemetry::apple_crash_register::{configure, register_cache_key, register_key};
+use ou_telemetry::apple_crash_register::{register_cache_key, register_key};
 use ou_telemetry::auth::{
     AuthorizedIngest, BatchCount, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -35,21 +37,28 @@ struct Harness {
     _db: ou_testkit::TestPgDatabase,
     _wal: tempfile::TempDir,
     pool: PgPool,
-    valkey: Arc<ValkeyCacheBackend>,
+    cache: Arc<dyn ServerCache>,
     service: OtlpIngestService,
     auth: AuthorizedIngest,
     project_id: String,
 }
 
-async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(None);
-    };
+/// Runs `test` on a server without Valkey and on one with it.
+async fn on_each_server(test: impl AsyncFn(Harness) -> TestResult) -> TestResult {
+    for cache in each_server_cache().await? {
+        eprintln!("on a server with {cache:?}");
+        test(ou_testkit::or_skip!(harness(cache).await?)).await?;
+    }
+    Ok(())
+}
+
+async fn harness(
+    cache: Arc<dyn ServerCache>,
+) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    configure(Some(Arc::clone(&valkey)));
+    ou_telemetry::server_cache::configure(Arc::clone(&cache));
     let project_id = Uuid::new_v4().to_string();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1::uuid, 'Storefront', $1, 1)"#,
@@ -95,7 +104,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
         _db: db,
         _wal: wal,
         pool,
-        valkey,
+        cache,
         service,
         auth,
         project_id,
@@ -238,10 +247,10 @@ impl Harness {
         .await?)
     }
 
-    /// Lets go of what the test kept in Valkey: the registers of its installs.
+    /// Lets go of what the test kept in the server's cache: the registers of its installs.
     async fn forget(&self, entity: &str) -> TestResult {
         for device in [DEVICE, OTHER_DEVICE] {
-            self.valkey
+            self.cache
                 .delete(&register_cache_key(&register_key(
                     &self.project_id,
                     entity,
@@ -255,9 +264,10 @@ impl Harness {
 
 #[tokio::test]
 async fn one_crash_reported_by_kscrash_and_metrickit_is_counted_once() -> TestResult {
-    let Some(harness) = harness().await? else {
-        return Ok(());
-    };
+    on_each_server(one_crash_of_two_reporters).await
+}
+
+async fn one_crash_of_two_reporters(harness: Harness) -> TestResult {
     harness.ingest(&kscrash(DEVICE)).await?;
     harness.ingest(&metrickit(DEVICE)).await?;
     // Another install's report of the same stack is another crash.
@@ -311,9 +321,10 @@ async fn one_crash_reported_by_kscrash_and_metrickit_is_counted_once() -> TestRe
 
 #[tokio::test]
 async fn the_same_reporter_twice_is_two_crashes() -> TestResult {
-    let Some(harness) = harness().await? else {
-        return Ok(());
-    };
+    on_each_server(two_crashes_of_one_reporter).await
+}
+
+async fn two_crashes_of_one_reporter(harness: Harness) -> TestResult {
     harness.ingest(&kscrash(DEVICE)).await?;
     harness.ingest(&kscrash(DEVICE)).await?;
     let occurrences = harness.occurrences().await?;

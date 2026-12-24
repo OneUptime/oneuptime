@@ -2,8 +2,8 @@
 //! use, from the OpenStack exporter and the exporters beside it.
 
 use crate::harness::{
-    attributes, harness, minutes_ago, nanos, resource_metrics, says, text, Harness, Reading,
-    TestResult,
+    attributes, harness, minutes_ago, nanos, on_each_server, resource_metrics, says, text, Harness,
+    Reading, TestResult,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_telemetry::inventory::openstack;
@@ -402,7 +402,10 @@ fn label<'a>(row: &'a Value, key: &str) -> &'a str {
 
 #[tokio::test]
 async fn a_large_cloud_keeps_its_chosen_projects_series_and_counts_the_rest() -> TestResult {
-    let h = ou_testkit::or_skip!(harness().await?);
+    on_each_server(a_large_cloud_s_series).await
+}
+
+async fn a_large_cloud_s_series(h: Harness) -> TestResult {
     let cloud_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "OpenStackCloud" ("_id", "projectId", "name", "slug", "version", "instanceCount", "instanceMetricsOptions")
@@ -477,38 +480,41 @@ async fn a_large_cloud_keeps_its_chosen_projects_series_and_counts_the_rest() ->
     Ok(())
 }
 
-#[tokio::test]
-async fn what_the_instances_use_is_worked_out_between_two_reads() -> TestResult {
-    let h = ou_testkit::or_skip!(harness().await?);
-    let instance = "0a1b2c3d-0000-4000-8000-000000000001";
-    let listed: &[Reading<'_>] = &[
-        (
-            "openstack_nova_server_status",
-            0.0,
-            &[
-                REGION,
-                ("uuid", instance),
-                ("tenant_id", "p1"),
-                ("status", "ACTIVE"),
-                ("hypervisor_hostname", "compute1"),
-                ("flavor_id", "f1"),
-            ],
-        ),
-        (
-            "openstack_nova_flavor",
-            1.0,
-            &[REGION, ("id", "f1"), ("vcpus", "4")],
-        ),
-    ];
-    h.cloud_at(minutes_ago(5), listed).await?;
-    openstack::instances::clear_memory();
+const LISTED_INSTANCE: &str = "0a1b2c3d-0000-4000-8000-000000000001";
 
-    let exporter = ("openstack_exporter_host", "compute1");
-    let domain = ("domain", "instance-00000001");
-    let named = [exporter, domain, ("instance_id", instance)];
-    let cpu = [exporter, domain];
-    let read = |at: DateTime<Utc>, seconds: f64| {
-        json!({
+impl Harness {
+    /// The cloud's hypervisor of 16 cores runs one instance of 4.
+    async fn one_instance_is_listed(&self) -> TestResult {
+        let instance = [
+            REGION,
+            ("uuid", LISTED_INSTANCE),
+            ("tenant_id", "p1"),
+            ("status", "ACTIVE"),
+            ("hypervisor_hostname", "compute1"),
+            ("flavor_id", "f1"),
+        ];
+        let vcpu = [REGION, ("hostname", "compute1"), ("resourcetype", "VCPU")];
+        let listed: &[Reading<'_>] = &[
+            ("openstack_nova_server_status", 0.0, &instance),
+            (
+                "openstack_nova_flavor",
+                1.0,
+                &[REGION, ("id", "f1"), ("vcpus", "4")],
+            ),
+            (PLACEMENT_TOTAL, 16.0, &vcpu),
+        ];
+        self.cloud_at(minutes_ago(5), listed).await?;
+        openstack::instances::clear_memory();
+        Ok(())
+    }
+
+    /// The hypervisor's libvirt exporter is read at `at`: the instance has used `seconds` of CPU.
+    async fn libvirt_read(&self, at: DateTime<Utc>, seconds: f64) -> TestResult {
+        let exporter = ("openstack_exporter_host", "compute1");
+        let domain = ("domain", "instance-00000001");
+        let named = [exporter, domain, ("instance_id", LISTED_INSTANCE)];
+        let cpu = [exporter, domain];
+        self.metrics(vec![json!({
             "resource": { "attributes": attributes(&CLOUD) },
             "scopeMetrics": [{ "scope": { "name": "libvirt" }, "metrics": [
                 { "name": "libvirt_domain_openstack_info", "gauge": { "dataPoints": [{
@@ -520,11 +526,21 @@ async fn what_the_instances_use_is_worked_out_between_two_reads() -> TestResult 
                     }],
                 } },
             ] }],
-        })
-    };
+        })])
+        .await
+    }
+}
+
+#[tokio::test]
+async fn what_the_instances_use_is_worked_out_between_two_reads() -> TestResult {
+    on_each_server(what_instances_use).await
+}
+
+async fn what_instances_use(h: Harness) -> TestResult {
+    h.one_instance_is_listed().await?;
     let (first, next) = (minutes_ago(2), minutes_ago(1));
-    h.metrics(vec![read(first, 100.0)]).await?;
-    h.metrics(vec![read(next, 220.0)]).await?;
+    h.libvirt_read(first, 100.0).await?;
+    h.libvirt_read(next, 220.0).await?;
 
     let stored = h.stored("MetricItemV3").await?;
     let elapsed = (next.timestamp_millis() - first.timestamp_millis()) as f64 / 1000.0;
@@ -532,6 +548,10 @@ async fn what_the_instances_use_is_worked_out_between_two_reads() -> TestResult 
     for (name, expected) in [
         ("openstack.instance.cpu.usage", cores),
         ("openstack.instance.cpu.utilization", cores / 4.0 * 100.0),
+        (
+            "openstack.hypervisor.instances.cpu.utilization",
+            cores / 16.0 * 100.0,
+        ),
         ("openstack.hypervisor.instances.reporting", 1.0),
     ] {
         let newest = stored
@@ -547,7 +567,7 @@ async fn what_the_instances_use_is_worked_out_between_two_reads() -> TestResult 
         assert_eq!(label(newest, "hostname"), "compute1");
         assert_eq!(label(newest, "openstack.instance.source"), "libvirt");
         if name.starts_with("openstack.instance.") {
-            assert_eq!(label(newest, "openstack.instance.id"), instance);
+            assert_eq!(label(newest, "openstack.instance.id"), LISTED_INSTANCE);
             assert_eq!(label(newest, "openstack.project.id"), "p1");
         }
     }
@@ -555,6 +575,37 @@ async fn what_the_instances_use_is_worked_out_between_two_reads() -> TestResult 
     assert!(stored
         .iter()
         .any(|row| text(row, "name") == "libvirt_domain_info_cpu_time_seconds_total"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cloud_that_keeps_no_instance_stores_none_of_their_series() -> TestResult {
+    on_each_server(a_cloud_that_keeps_no_instance).await
+}
+
+async fn a_cloud_that_keeps_no_instance(h: Harness) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloud" ("projectId", "name", "slug", "version", "instanceMetricsOptions")
+           VALUES ($1::uuid, 'lab', $1, 1, '{"mode": "off"}')"#,
+    )
+    .bind(&h.project_id)
+    .execute(&h.pool)
+    .await?;
+    h.one_instance_is_listed().await?;
+    h.libvirt_read(minutes_ago(2), 100.0).await?;
+    h.libvirt_read(minutes_ago(1), 220.0).await?;
+
+    let stored = h.stored("MetricItemV3").await?;
+    let of_an_instance: Vec<&str> = stored
+        .iter()
+        .map(|row| text(row, "name"))
+        .filter(|name| name.starts_with("openstack.instance.") || name.starts_with("libvirt_"))
+        .collect();
+    assert_eq!(of_an_instance, Vec::<&str>::new());
+    // What they use of the hypervisor together is still known.
+    assert!(stored
+        .iter()
+        .any(|row| text(row, "name") == "openstack.hypervisor.instances.cpu.utilization"));
     Ok(())
 }
 

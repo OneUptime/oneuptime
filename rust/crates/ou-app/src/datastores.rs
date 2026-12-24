@@ -22,7 +22,8 @@ use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, DistributedLock,
     FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease, LockWhileAwayToo,
-    PacedAttempt, PubSubBackend, PubSubEvent, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
+    PacedAttempt, PubSubBackend, PubSubEvent, ServerCache, ValkeyCacheBackend, ValkeyTimeouts,
+    ValkeyTls,
 };
 use ou_config::{
     ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
@@ -421,7 +422,10 @@ impl Datastores {
                     max_capacity,
                     "running in single-node in-process cache/pubsub mode (zero Valkey: VALKEY_HOST/REDIS_HOST unset)"
                 );
-                (None, Arc::new(LocalCacheBackend::new(max_capacity)))
+                (
+                    None,
+                    Arc::new(LocalCacheBackend::in_place_of_valkey(max_capacity)),
+                )
             }
             CacheMode::Valkey { url, tls } => (
                 Some(Arc::new(
@@ -448,6 +452,16 @@ impl Datastores {
     pub fn connection_shares(&self, env: &EnvSource) -> ConnectionShares {
         let pool_size = self.postgres.options().get_max_connections();
         ConnectionShares::from_env(env, pool_size, &mut Vec::new())
+    }
+
+    /// The server's cache, whichever it is: Valkey when one is configured, otherwise the
+    /// process's own [`LocalCacheBackend`]. What a part of the server keeps for a while, counts,
+    /// locks or tells other parts goes here, so that it works without Valkey too (#17502).
+    pub fn server_cache(&self) -> Arc<dyn ServerCache> {
+        match &self.cache {
+            Some(valkey) => Arc::clone(valkey) as Arc<dyn ServerCache>,
+            None => Arc::clone(&self.local_cache) as Arc<dyn ServerCache>,
+        }
     }
 
     /// Unified cache/lock/pubsub handle: Valkey when configured, otherwise
