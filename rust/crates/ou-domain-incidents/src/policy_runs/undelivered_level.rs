@@ -156,8 +156,9 @@ impl UndeliveredLevels {
     ) -> Self {
         Self {
             pool,
+            engine: EscalationEngine::new(oncall_store, dispatcher, Arc::new(SystemClock))
+                .with_cache(Arc::clone(&cache)),
             cache,
-            engine: EscalationEngine::new(oncall_store, dispatcher, Arc::new(SystemClock)),
             run_messages,
         }
     }

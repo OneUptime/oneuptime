@@ -203,6 +203,10 @@ impl EscalationEngine {
         execution_log_id: &str,
         options: AdvanceOptions<'_>,
     ) -> Result<AdvanceOutcome, DomainError> {
+        let options = AdvanceOptions {
+            cache: options.cache.or(self.cache.as_deref()),
+            ..options
+        };
         let AdvanceOptions {
             immediate,
             not_delivered,

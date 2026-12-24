@@ -648,6 +648,7 @@ async fn wave4_ai_holds_review_release_and_classify_pg() -> TestResult {
         ReviewAiHoldsDeps {
             pool: &pool,
             service: &service,
+            cache: &LocalCacheBackend::new(16),
             oncall_store: Arc::clone(&oncall_store),
             dispatcher: Arc::clone(&dispatcher),
             run_message_config: &run_msg_cfg,
@@ -777,9 +778,11 @@ async fn a_held_page_is_handed_over_however_many_others_are_held() -> TestResult
     let dispatcher: Arc<dyn NotificationDispatcher> =
         Arc::new(RecordingNotificationDispatcher::default());
     let run_msg_cfg = RunMessageConfig::default();
+    let cache = LocalCacheBackend::new(16);
     let deps = || ReviewAiHoldsDeps {
         pool: &pool,
         service: &service,
+        cache: &cache,
         oncall_store: Arc::clone(&oncall_store),
         dispatcher: Arc::clone(&dispatcher),
         run_message_config: &run_msg_cfg,
