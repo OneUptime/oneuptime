@@ -451,6 +451,33 @@ impl RegistrationSurface {
     }
 }
 
+/// What an agent registers with.
+pub(super) struct RegistrationAuth {
+    pub(super) project_id: Uuid,
+    /// The key of a cloud account's agent, when it came with one.
+    pub(super) own_key: Option<CloudAiAgentAuthResult>,
+    /// Else the project's ingestion key; none for one that only this server's memory knows.
+    pub(super) ingestion_key_id: Option<Uuid>,
+}
+
+impl RegistrationAuth {
+    fn with_own_key(key: CloudAiAgentAuthResult) -> Self {
+        Self {
+            project_id: key.project_id,
+            own_key: Some(key),
+            ingestion_key_id: None,
+        }
+    }
+
+    fn with_ingestion_key(project_id: Uuid, ingestion_key_id: Option<Uuid>) -> Self {
+        Self {
+            project_id,
+            own_key: None,
+            ingestion_key_id,
+        }
+    }
+}
+
 /// Telemetry ingestion key mapping to a project for k8s/resource agent registration.
 #[derive(Clone)]
 pub struct TelemetryIngestKeyRecord {
@@ -973,7 +1000,7 @@ impl RunbookServerState {
         &self,
         headers: &HeaderMap,
         surface: RegistrationSurface,
-    ) -> Result<(Uuid, Option<CloudAiAgentAuthResult>), Response> {
+    ) -> Result<RegistrationAuth, Response> {
         let presented = [
             "x-oneuptime-token",
             "x-oneuptime-service-token",
@@ -1011,7 +1038,7 @@ impl RunbookServerState {
                 .find(|(k, _)| timing_safe_equal(presented.trim(), k.trim()))
                 .map(|(_, auth)| auth.clone())
             {
-                return Ok((found.project_id, Some(found)));
+                return Ok(RegistrationAuth::with_own_key(found));
             }
             if let Some(ref store) = self.pg_store {
                 let now = Utc::now();
@@ -1025,7 +1052,7 @@ impl RunbookServerState {
                         .consume_registration_budget(found.cloud_account_id, limit, now)
                         .await
                     {
-                        Ok(()) => Ok((found.project_id, Some(found))),
+                        Ok(()) => Ok(RegistrationAuth::with_own_key(found)),
                         Err(retry_after) => Err(json_error_with_retry_after(
                             StatusCode::TOO_MANY_REQUESTS,
                             json!({ "message": format!("This Cloud AI agent registered more than {limit} times in the last minute, so OneUptime refuses it for now. Wait for the time in the Retry-After header; if it lasts, check that only one agent runs for the account.") }),
@@ -1047,7 +1074,7 @@ impl RunbookServerState {
             .find(|rec| timing_safe_equal(&presented, &rec.key))
             .map(|rec| rec.project_id)
         {
-            return Ok((project_id, None));
+            return Ok(RegistrationAuth::with_ingestion_key(project_id, None));
         }
         if let Some(ref store) = self.pg_store {
             let key = store
@@ -1079,7 +1106,7 @@ impl RunbookServerState {
                         ));
                     }
                 }
-                return Ok((key.project_id, None));
+                return Ok(RegistrationAuth::with_ingestion_key(key.project_id, key.id));
             }
         }
         Err(json_error(
@@ -1098,7 +1125,7 @@ impl RunbookServerState {
     ) -> Result<Uuid, Response> {
         self.resolve_registration_auth(headers, RegistrationSurface::KubernetesAgentRunner)
             .await
-            .map(|(project_id, _)| project_id)
+            .map(|auth| auth.project_id)
     }
 
     /// Reads a runbook from PostgreSQL (if configured) and hydrates the engine, falling back to
