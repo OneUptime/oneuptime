@@ -14,11 +14,12 @@ mod tests;
 pub use storage_map::*;
 
 use crate::json::{js_number_text, parse_int};
-use ou_config::{TextRoom, MAX_FILLED_MB};
+use ou_config::{each_key_once, TextRoom, MAX_FILLED_MB};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 
 /// Maximum `{{#each}}` blocks expanded per expansion (`MAX_EACH_BLOCKS_PER_EXPANSION`).
@@ -68,15 +69,9 @@ pub(super) fn is_index_key(key: &str) -> bool {
 /// An object's entries in JavaScript's order; a key written twice keeps its
 /// first place and its last value, as `JSON.parse` keeps it.
 pub(super) fn object(entries: Vec<(String, Json)>) -> Json {
-    let mut kept: Vec<(String, Json)> = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
-        match kept.iter_mut().find(|(existing, _)| *existing == key) {
-            Some(entry) => entry.1 = value,
-            None => kept.push((key, value)),
-        }
-    }
-    let (mut indexes, rest): (Vec<_>, Vec<_>) =
-        kept.into_iter().partition(|(key, _)| is_index_key(key));
+    let (mut indexes, rest): (Vec<_>, Vec<_>) = each_key_once(entries)
+        .into_iter()
+        .partition(|(key, _)| is_index_key(key));
     indexes.sort_by_key(|(key, _)| key.parse::<u64>().unwrap_or(u64::MAX));
     indexes.extend(rest);
     Json::Object(indexes)
@@ -826,15 +821,13 @@ pub(super) fn neutralize_json_value(value: &Json) -> Json {
         Json::String(s) => Json::String(neutralize_reported_value(s)),
         Json::Array(items) => Json::Array(items.iter().map(neutralize_json_value).collect()),
         Json::Object(entries) => {
-            let mut kept: Vec<(String, Json)> = Vec::with_capacity(entries.len());
-            for (k, v) in entries {
-                let nk = neutralize_reported_value(k);
-                if kept.iter().any(|(existing, _)| *existing == nk) {
-                    continue;
-                }
-                kept.push((nk, neutralize_json_value(v)));
-            }
-            Json::Object(kept)
+            let mut names = HashSet::with_capacity(entries.len());
+            let kept = entries.iter().filter_map(|(key, value)| {
+                let name = neutralize_reported_value(key);
+                let is_new = names.insert(name.clone());
+                is_new.then(|| (name, neutralize_json_value(value)))
+            });
+            Json::Object(kept.collect())
         }
         other => other.clone(),
     }
