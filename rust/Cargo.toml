@@ -138,6 +138,7 @@ jiff = { version = "1.1", default-features = false, features = ["std", "tz-fat",
 jiff-tzdb = "1.0"
 ruzstd = "0.8"
 md-5 = "0.10"
+memchr = "2"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }

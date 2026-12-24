@@ -36,7 +36,6 @@ ou-tz.workspace = true
 ou-wire.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
-percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
