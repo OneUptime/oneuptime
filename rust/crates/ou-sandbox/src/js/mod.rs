@@ -15,6 +15,7 @@ pub mod regexp_backtrack;
 mod regexp_case;
 mod regexp_class;
 mod regexp_linear;
+pub mod source;
 pub mod utf16;
 pub mod value;
 
@@ -140,11 +141,11 @@ async fn run_script(
     host: Arc<HostRuntime>,
 ) -> Result<Option<js_json::JsValue>, SandboxError> {
     let _tracking = heap::track_on_this_thread(Arc::clone(&host.memory));
-    let stmts = parse_program(code)?;
+    let code = parse_program(code)?;
     let evaluator = Evaluator::new(Arc::clone(&host));
     let root_env = evaluator.create_root_env(args)?;
 
-    let program = evaluator.run_program(&stmts, root_env);
+    let program = evaluator.run_program(&code.body, root_env);
     let res = by_deadline(|| host.deadline(), program).await;
     evaluator.cancel_all_timers();
 

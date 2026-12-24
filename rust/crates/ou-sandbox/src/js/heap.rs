@@ -18,6 +18,7 @@
 //! [`TrackerScope`] breaks any reference cycles (such as `a.push(a)` or
 //! `o.self = o`) before releasing the tracker.
 
+use crate::error::SandboxError;
 use crate::host::MemoryTracker;
 use crate::js::value::{
     AsyncGenerator, Code, EntryTable, Generator, JsClass, JsFunction, JsPromise, JsValue,
@@ -257,7 +258,7 @@ pub fn let_go_of_values(values: Vec<JsValue>) {
 
 /// Bytes a script holds outside of its values, given back when this is
 /// dropped.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Charged(usize);
 
 impl Charged {
@@ -265,6 +266,12 @@ impl Charged {
     pub fn new(bytes: usize) -> Self {
         charge(bytes);
         Self(bytes)
+    }
+
+    /// Charges `bytes` more.
+    pub fn add(&mut self, bytes: usize) {
+        charge(bytes);
+        self.0 = self.0.saturating_add(bytes);
     }
 
     /// Charges `bytes` in place of what it charged before.
@@ -290,6 +297,9 @@ impl Drop for Charged {
 /// Bytes an object entry costs besides its key's characters: the key's
 /// `String`, the value's slot and map overhead.
 pub const OBJECT_ENTRY_BYTES: usize = size_of::<String>() + size_of::<JsValue>() + 16;
+
+/// Bytes a getter, a setter, or both of one name cost besides the name's characters.
+pub const ACCESSOR_BYTES: usize = size_of::<String>() + size_of::<AccessorPair>() + 16;
 
 /// Bytes an environment binding costs besides its name's characters.
 pub const BINDING_BYTES: usize = OBJECT_ENTRY_BYTES;
@@ -358,6 +368,15 @@ pub fn room() -> usize {
         slot.borrow()
             .as_ref()
             .map_or(usize::MAX, |tracker| tracker.room())
+    })
+}
+
+/// Fails unless the script of this thread has room for `bytes` more
+/// ([`MemoryTracker::ensure_room`]).
+pub fn ensure_room(bytes: usize) -> Result<(), SandboxError> {
+    TRACKER.with(|slot| match slot.borrow().as_ref() {
+        Some(tracker) => tracker.ensure_room(bytes),
+        None => Ok(()),
     })
 }
 
@@ -890,20 +909,18 @@ impl JsObjectData {
         }
     }
 
-    /// Registers a getter function for `key`.
-    pub fn define_getter(&mut self, key: String, func: Arc<JsFunction>) {
-        let acc = self
-            .accessors
-            .get_or_insert_with(|| Box::new(HashMap::new()));
-        acc.entry(key).or_default().getter = Some(func);
-    }
-
-    /// Registers a setter function for `key`.
-    pub fn define_setter(&mut self, key: String, func: Arc<JsFunction>) {
-        let acc = self
-            .accessors
-            .get_or_insert_with(|| Box::new(HashMap::new()));
-        acc.entry(key).or_default().setter = Some(func);
+    /// Sets the getter or the setter of `key`, or both, and gives the bytes that adds.
+    fn define_accessor(&mut self, key: String, accessor: AccessorPair) -> usize {
+        let accessors = self.accessors.get_or_insert_default();
+        let added = if accessors.contains_key(&key) {
+            0
+        } else {
+            ACCESSOR_BYTES.saturating_add(key.capacity())
+        };
+        let known = accessors.entry(key).or_default();
+        known.getter = accessor.getter.or(known.getter.take());
+        known.setter = accessor.setter.or(known.setter.take());
+        added
     }
 
     /// Returns an own getter for `key`, if defined.
@@ -935,7 +952,15 @@ impl Footprint for JsObjectData {
             .flatten()
             .map(|(key, _)| OBJECT_ENTRY_BYTES.saturating_add(key.capacity()))
             .fold(0, usize::saturating_add);
-        idx_bytes.saturating_add(str_bytes)
+        let accessor_bytes = self
+            .accessors
+            .iter()
+            .flat_map(|accessors| accessors.keys())
+            .map(|key| ACCESSOR_BYTES.saturating_add(key.capacity()))
+            .fold(0, usize::saturating_add);
+        idx_bytes
+            .saturating_add(str_bytes)
+            .saturating_add(accessor_bytes)
     }
 
     fn let_go_of_cells(&mut self) {
@@ -1077,6 +1102,20 @@ impl Tracked<Vec<u8>> {
 }
 
 impl Tracked<JsObjectData> {
+    fn charge_more(&mut self, bytes: usize) {
+        if bytes > 0 {
+            charge(bytes);
+            self.charged = self.charged.saturating_add(bytes);
+        }
+    }
+
+    /// Sets the getter or the setter of `key`, or both, charging only what that adds.
+    pub fn define_accessor(&mut self, key: String, accessor: AccessorPair) {
+        self.forget_nesting();
+        let added = self.value.define_accessor(key, accessor);
+        self.charge_more(added);
+    }
+
     /// Mutable reference to an own property value (used for in-place string `+=`).
     pub fn entry_mut(&mut self, key: &str) -> Option<&mut JsValue> {
         let entry = self.value.get_mut(key);
@@ -1096,10 +1135,7 @@ impl Tracked<JsObjectData> {
     pub fn insert_with_enumerable(&mut self, key: String, value: JsValue, enumerable: bool) {
         let added_container = is_container(&value);
         let (prev, added_bytes) = self.value.insert_entry_with_delta(key, value, enumerable);
-        if added_bytes > 0 {
-            charge(added_bytes);
-            self.charged = self.charged.saturating_add(added_bytes);
-        }
+        self.charge_more(added_bytes);
         if added_container || prev.as_ref().is_some_and(is_container) {
             self.forget_nesting();
             bump_nesting_epoch();

@@ -3,7 +3,7 @@
 pub(super) use crate::crypto_host::Hasher;
 pub(super) use crate::error::SandboxError;
 pub(super) use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
-pub(super) use crate::js::ast::{ClassField, Param, Stmt};
+pub(super) use crate::js::ast::{ClassField, FunctionCode};
 pub(super) use crate::js::date;
 pub(super) use crate::js::heap::{
     self, ArrayBufferCell, Charged, JsArrayData, JsObjectData, MapCell, ObjectProto, SetCell,
@@ -11,6 +11,7 @@ pub(super) use crate::js::heap::{
 };
 pub(super) use crate::js::json;
 pub(super) use crate::js::regexp::JsRegExp;
+pub(super) use crate::js::source::SourceText;
 pub(super) use ou_config::js_json::{JsObject as JsonObject, JsValue as Json};
 pub(super) use parking_lot::Mutex;
 pub(super) use std::cell::RefCell;
@@ -387,6 +388,8 @@ pub enum IntlFormatter {
         date_style: Option<String>,
         time_style: Option<String>,
         options: BTreeMap<String, String>,
+        /// What the formatter and its texts take.
+        charged: Charged,
     },
     /// `new Intl.NumberFormat(locale, options)`
     NumberFormat {
@@ -396,6 +399,8 @@ pub enum IntlFormatter {
         minimum_fraction_digits: Option<usize>,
         maximum_fraction_digits: Option<usize>,
         use_grouping: bool,
+        /// What the formatter and its texts take.
+        charged: Charged,
     },
 }
 
@@ -931,14 +936,14 @@ pub struct JsClass {
     /// Static properties/methods/getters/setters stored on a shared object cell.
     pub static_obj: SharedCell<JsObjectData>,
     /// Instance fields evaluated on construction.
-    pub instance_fields: Vec<ClassField>,
+    pub instance_fields: Vec<Arc<ClassField>>,
     /// Closure where the class was declared (used to evaluate field initializers).
     pub closure: Arc<Mutex<EnvFrame>>,
-    /// Original source text slice for `String(MyClass)`.
-    pub source: Option<Arc<String>>,
+    /// The class as it is written, for `String(MyClass)`.
+    pub text: SourceText,
     /// How many classes it goes back to its first ancestor.
     pub levels: usize,
-    /// What the class costs beside its functions.
+    /// What the class and the names in it cost, beside its functions.
     pub charged: Charged,
 }
 
@@ -1029,10 +1034,8 @@ impl JsClass {
 pub struct JsFunction {
     /// Optional function name (`fn.name`).
     pub name: Option<String>,
-    /// Parameter list with optional default expressions and rest parameters.
-    pub params: Arc<Vec<Param>>,
-    /// Function body statements, shared by every copy of the function.
-    pub body: Arc<Vec<Stmt>>,
+    /// Its parameters and its body, shared by every copy of the function.
+    pub code: Arc<FunctionCode>,
     /// Captured lexical closure environment.
     pub closure: Arc<Mutex<EnvFrame>>,
     /// `true` for arrow functions (lexical `this`, cannot be called with `new`).
@@ -1041,8 +1044,6 @@ pub struct JsFunction {
     pub is_async: bool,
     /// `true` for generator functions (`function*`).
     pub is_generator: bool,
-    /// Original source text slice for `Function.prototype.toString()`.
-    pub source: Option<Arc<String>>,
     /// Bound `this` from `fn.bind(thisArg, ...)`.
     pub bound_this: Option<JsValue>,
     /// Bound leading arguments from `fn.bind(thisArg, ...args)`.
@@ -1077,19 +1078,16 @@ impl JsFunction {
     /// A function of the engine's own, written in JavaScript.
     pub fn of_the_engine(
         name: &str,
-        params: Arc<Vec<Param>>,
-        body: Arc<Vec<Stmt>>,
+        code: Arc<FunctionCode>,
         closure: Arc<Mutex<EnvFrame>>,
     ) -> Self {
         Self {
             name: Some(name.to_string()),
-            params,
-            body,
+            code,
             closure,
             is_arrow: false,
             is_async: false,
             is_generator: false,
-            source: None,
             bound_this: None,
             bound_args: Vec::new(),
             super_class: None,
@@ -1097,6 +1095,17 @@ impl JsFunction {
             props: Arc::new(OnceLock::new()),
             charged: Self::charge(name.len()),
         }
+    }
+
+    /// The function as it is written, or that it is the engine's own or a bound one.
+    pub fn text(&self) -> String {
+        let text = self.code.text.as_str();
+        let name = match (&self.bound_this, &self.name) {
+            (Some(_), _) => "",
+            _ if !text.is_empty() => return text.to_string(),
+            (None, name) => name.as_deref().unwrap_or_default(),
+        };
+        format!("function {name}() {{ [native code] }}")
     }
 
     /// This function as a value of the script.
