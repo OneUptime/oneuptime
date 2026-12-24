@@ -71,7 +71,7 @@ impl Tables {
 
 /// Whether `record`, a row of the table of incidents or of alerts, is resolved, as a condition in
 /// SQL: what [`Subject::is_resolved`] asks about one.
-pub(crate) fn resolved_in_sql(entity: RuleEntity) -> String {
+pub fn resolved_in_sql(entity: RuleEntity) -> String {
     let tables = match entity {
         RuleEntity::Incident => &INCIDENT,
         RuleEntity::Alert => &ALERT,

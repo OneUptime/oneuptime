@@ -13,8 +13,8 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
-use ou_ai::ai_rules::{postmortem_plan, PostmortemPlan};
+use ou_ai::ai_rules::{postmortem_plan, PostmortemPlan, RuleEntity};
+use ou_ai::auto_remediation::subject::resolved_in_sql;
 use ou_ai::llm_provider_choice::{
     LlmProviderFallbackReason, LlmProviderSource, RuleLlmProviderChoice,
 };
@@ -34,15 +34,24 @@ use uuid::Uuid;
 use crate::live_ai::LiveAiDraftProvider;
 use crate::state::{AiDraftProvider, DraftKind, DraftRequest};
 
-/// How many wanted drafts one run looks at (`MAX_WAITING_DRAFTS_PER_RUN`).
+/// The most drafts one run writes (`MAX_WAITING_DRAFTS_PER_RUN`).
 const MAX_DRAFTS_PER_RUN: i64 = 20;
-/// How long a draft waits for a transcript its provider says it is preparing
-/// (`POSTMORTEM_WAITS_FOR_PREPARING_TRANSCRIPT_MS`), and for one nothing is known of.
-const WAITS_FOR_PREPARING_TRANSCRIPT_HOURS: i64 = 6;
-const WAITS_FOR_UNSEEN_TRANSCRIPT_HOURS: i64 = 1;
-/// How long a call's summary may be in the making before it is given up on
-/// (`isCallSummaryStale`).
-const CALL_SUMMARY_STALE_MINUTES: i64 = 15;
+/// Whether the draft of `record`, an incident, waits for one of its calls, as a condition in SQL
+/// (`isPostmortemWaitingForCalls`): six hours at most for a transcript its provider says it is
+/// preparing, an hour for one nothing is known of, and for the summary of a call that OneUptime AI
+/// is reading, which is given up on after 15 minutes (`isCallSummaryStale`).
+const WAITS_FOR_A_CALL: &str = r#"EXISTS (
+    SELECT 1 FROM "IncidentVideoCall" video_call
+    WHERE video_call."incidentId" = record."_id" AND video_call."deletedAt" IS NULL
+      AND CASE
+          WHEN video_call."transcriptAddedAt" IS NOT NULL THEN
+              video_call."callSummaryStatus" = 'Pending'
+              AND video_call."callSummaryUpdatedAt" > now() - interval '15 minutes'
+          WHEN video_call."transcriptFetchStatus" = 'Waiting' THEN
+              record."postmortemDraftWaitingSince" > now() - CASE
+                  WHEN video_call."transcriptFetchReason" = 'NotReady' THEN interval '6 hours'
+                  ELSE interval '1 hour' END
+          ELSE FALSE END)"#;
 /// How much of the draft the incident's feed holds (`MAX_FEED_PREVIEW_CHARS`).
 const MAX_FEED_PREVIEW_CHARS: usize = 6_000;
 /// What the template pick's log entry names (`POSTMORTEM_TEMPLATE_PICK_FEATURE`).
@@ -78,53 +87,40 @@ pub(crate) async fn want_draft(
     .bind(project_id)
     .execute(pool)
     .await?;
-    if marked.rows_affected() > 0 && waits_for_calls(pool, incident_id, Utc::now()).await? {
+    if marked.rows_affected() == 0 {
+        return Ok(());
+    }
+    let waits_for_a_call: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {WAITS_FOR_A_CALL} FROM "Incident" record WHERE record."_id" = $1"#
+    )))
+    .bind(incident_id)
+    .fetch_optional(pool)
+    .await?;
+    if waits_for_a_call == Some(true) {
         let columns = ["postmortemDraftWaitingSince"];
         announce_update("Incident", &[incident_id], &columns).await;
     }
     Ok(())
 }
 
-/// Whether a call of the incident still has a transcript or a summary to come for a draft that
-/// waits since `since` (`isPostmortemWaitingForCalls`).
-async fn waits_for_calls(
-    pool: &PgPool,
-    incident_id: Uuid,
-    since: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let waited = Utc::now() - since;
-    sqlx::query_scalar(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "IncidentVideoCall"
-                WHERE "incidentId" = $1 AND "deletedAt" IS NULL
-                  AND CASE
-                      WHEN "transcriptAddedAt" IS NOT NULL THEN
-                          "callSummaryStatus" = 'Pending' AND "callSummaryUpdatedAt" > $2
-                      WHEN "transcriptFetchStatus" = 'Waiting' THEN
-                          CASE WHEN "transcriptFetchReason" = 'NotReady' THEN $3 ELSE $4 END
-                      ELSE FALSE
-                  END)"#,
+/// Whether the wait of `record`, an incident, for its draft is over, as a condition in SQL: no
+/// call is waited for any more, or the incident is open again, whose next resolve decides anew.
+fn wait_is_over() -> String {
+    let is_resolved = resolved_in_sql(RuleEntity::Incident);
+    format!(
+        r#"record."postmortemDraftWaitingSince" IS NOT NULL AND record."deletedAt" IS NULL
+           AND NOT ({is_resolved} AND {WAITS_FOR_A_CALL})"#
     )
-    .bind(incident_id)
-    .bind(Utc::now() - Duration::minutes(CALL_SUMMARY_STALE_MINUTES))
-    .bind(waited < Duration::hours(WAITS_FOR_PREPARING_TRANSCRIPT_HOURS))
-    .bind(waited < Duration::hours(WAITS_FOR_UNSEEN_TRANSCRIPT_HOURS))
-    .fetch_one(pool)
-    .await
 }
 
-/// An incident that waits for its draft.
+/// An incident whose wait for its draft was ended, as it was at that moment.
 struct Wanted {
     id: Uuid,
     project_id: Uuid,
-    since: DateTime<Utc>,
     number: Option<i32>,
     title: String,
-    is_resolved: bool,
-    /// Whether it still has no postmortem of its own, and none is on its status page.
-    is_draftable: bool,
-    /// Whether the project still drafts postmortems.
-    is_drafting_on: bool,
+    /// What it had as its postmortem: nothing, or blanks.
+    postmortem: Option<String>,
 }
 
 /// A postmortem template a rule names.
@@ -173,81 +169,81 @@ impl PostmortemDrafter {
     /// Writes the drafts whose wait is over, the longest waiting first
     /// (`draftWaitingPostmortems`). How many were written.
     pub async fn write_wanted(&self) -> Result<u64, String> {
-        let wanted = self
-            .wanted()
+        let due = self
+            .due()
             .await
             .map_err(|error| format!("could not read the postmortem drafts wanted: {error}"))?;
         let mut written = 0;
-        for incident in wanted {
-            match self.write_one(&incident).await {
+        for incident_id in due {
+            match self.write_one(incident_id).await {
                 Ok(true) => written += 1,
                 Ok(false) => {}
                 Err(error) => {
-                    tracing::error!(incident_id = %incident.id, "AI: failed to draft the postmortem of an incident: {error}");
+                    tracing::error!(%incident_id, "AI: failed to draft the postmortem of an incident: {error}");
                 }
             }
         }
         Ok(written)
     }
 
-    async fn wanted(&self) -> Result<Vec<Wanted>, sqlx::Error> {
-        sqlx::query(
-            r#"SELECT i."_id", i."projectId", i."postmortemDraftWaitingSince", i."incidentNumber",
-                      i.title, COALESCE(s."isResolvedState", FALSE) AS "isResolved",
-                      COALESCE(btrim(i."postmortemNote"), '') = ''
-                          AND i."showPostmortemOnStatusPage" = FALSE AS "isDraftable",
-                      COALESCE(p."enableAi", TRUE)
-                          AND p."enableAutomaticPostmortemDraft" = TRUE AS "isDraftingOn"
-                 FROM "Incident" i
-                 JOIN "Project" p ON p."_id" = i."projectId" AND p."deletedAt" IS NULL
-                 LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-                WHERE i."postmortemDraftWaitingSince" IS NOT NULL AND i."deletedAt" IS NULL
-                ORDER BY i."postmortemDraftWaitingSince" ASC, i."_id" ASC LIMIT $1"#,
-        )
+    /// The incidents whose wait is over. Those that wait for a call are none of them, so however
+    /// many they are, they hold up no other's draft.
+    async fn due(&self) -> Result<Vec<Uuid>, sqlx::Error> {
+        let is_over = wait_is_over();
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT record."_id" FROM "Incident" record
+                 JOIN "Project" project
+                   ON project."_id" = record."projectId" AND project."deletedAt" IS NULL
+                WHERE {is_over}
+                ORDER BY record."postmortemDraftWaitingSince" ASC, record."_id" ASC LIMIT $1"#
+        )))
         .bind(MAX_DRAFTS_PER_RUN)
         .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(|row| {
-            Ok(Wanted {
-                id: row.try_get("_id")?,
-                project_id: row.try_get("projectId")?,
-                since: row.try_get("postmortemDraftWaitingSince")?,
-                number: row.try_get("incidentNumber")?,
-                title: row
-                    .try_get::<Option<String>, _>("title")?
-                    .unwrap_or_default(),
-                is_resolved: row.try_get("isResolved")?,
-                is_draftable: row.try_get("isDraftable")?,
-                is_drafting_on: row.try_get("isDraftingOn")?,
-            })
-        })
-        .collect()
+        .await
+    }
+
+    /// Ends the wait of one incident: whoever ends it writes the draft. `None` when it is ended
+    /// already or goes on, and for an incident that gets no draft any more: it is open again, it
+    /// has a postmortem or one on its status page, or its project drafts none.
+    async fn end_wait(&self, incident_id: Uuid) -> Result<Option<Wanted>, sqlx::Error> {
+        let is_over = wait_is_over();
+        let is_resolved = resolved_in_sql(RuleEntity::Incident);
+        let ended = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "Incident" record SET "postmortemDraftWaitingSince" = NULL
+                 FROM "Project" project
+                WHERE record."_id" = $1 AND project."_id" = record."projectId" AND {is_over}
+            RETURNING record."projectId", record."incidentNumber", record.title,
+                      record."postmortemNote",
+                      {is_resolved} AND COALESCE(btrim(record."postmortemNote"), '') = ''
+                          AND NOT record."showPostmortemOnStatusPage"
+                          AND COALESCE(project."enableAi", TRUE)
+                          AND project."enableAutomaticPostmortemDraft" AS "isDrafted""#
+        )))
+        .bind(incident_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = ended else {
+            return Ok(None);
+        };
+        if !row.try_get::<bool, _>("isDrafted")? {
+            return Ok(None);
+        }
+        Ok(Some(Wanted {
+            id: incident_id,
+            project_id: row.try_get("projectId")?,
+            number: row.try_get("incidentNumber")?,
+            title: row.try_get("title")?,
+            postmortem: row.try_get("postmortemNote")?,
+        }))
     }
 
     /// One incident's draft (`draftWaitingPostmortem`); whether it was written.
-    async fn write_one(&self, incident: &Wanted) -> Result<bool, String> {
+    async fn write_one(&self, incident_id: Uuid) -> Result<bool, String> {
         let failed = |error: sqlx::Error| error.to_string();
-        if incident.is_resolved
-            && (waits_for_calls(&self.pool, incident.id, incident.since).await).map_err(failed)?
-        {
+        let Some(incident) = self.end_wait(incident_id).await.map_err(failed)? else {
             return Ok(false);
-        }
-        // Whoever ends the wait writes the draft.
-        let ended = sqlx::query(
-            r#"UPDATE "Incident" SET "postmortemDraftWaitingSince" = NULL
-                WHERE "_id" = $1 AND "postmortemDraftWaitingSince" = $2"#,
-        )
-        .bind(incident.id)
-        .bind(incident.since)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        if ended.rows_affected() == 0
-            || !(incident.is_resolved && incident.is_draftable && incident.is_drafting_on)
-        {
-            return Ok(false);
-        }
+        };
+        let incident = &incident;
         // The rules as they are now: one changed during the wait decides.
         let Some(plan) = postmortem_plan(&self.pool, incident.project_id, incident.id)
             .await
@@ -296,10 +292,26 @@ impl PostmortemDrafter {
         let table = find_table("Incident").ok_or("no table Incident")?;
         let mut data = Map::new();
         data.insert("postmortemNote".to_string(), json!(draft));
-        self.service
-            .update_one_by_id(table, incident.id, data, None, &InteractionProps::root())
+        // A postmortem someone wrote while the model did, or put on the status page, stays.
+        let as_it_was = Map::from_iter(
+            [
+                ("_id", json!(incident.id)),
+                (
+                    "postmortemNote",
+                    json!({ "_type": "EqualTo", "value": incident.postmortem }),
+                ),
+                ("showPostmortemOnStatusPage", json!(false)),
+            ]
+            .map(|(column, value)| (column.to_string(), value)),
+        );
+        let saved = self
+            .service
+            .update_one_by(table, as_it_was, data, &InteractionProps::root())
             .await
             .map_err(|error| error.to_string())?;
+        if saved == 0 {
+            return Ok(false);
+        }
         self.tell(incident, &plan, &llm_provider, template.as_ref(), &draft)
             .await?;
         Ok(true)
