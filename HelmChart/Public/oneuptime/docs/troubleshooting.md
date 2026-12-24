@@ -280,9 +280,10 @@ kubectl logs deployment/<release>-ingest -n <namespace> | grep "ClickHouse at"
 An error that OneUptime's code does not handle (a panic) ends the request, the
 job or the monitor's check it happened in, and the pod keeps running: the
 request is answered with an error, and the job is tried again like any job that
-failed. A check that a probe could not run is listed in the monitor's logs as
-not evaluated, with the reason, and changes nothing. Two things restart the
-container:
+failed. A check has failed when the probe's code cannot read what its target
+answered: the probe tries it again as often as the monitor says, then reports
+that it could not read the answer, and its log says where in the code that was.
+Two things restart the container:
 
 - **A server pod** (app, worker, telemetry) or **a probe** exits with code 1
   when the error ends a part it cannot do without, such as what takes the

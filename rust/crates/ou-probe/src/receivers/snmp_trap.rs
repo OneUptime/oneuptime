@@ -16,8 +16,8 @@ use crate::receivers::snmp_v3::{
 };
 use crate::receivers::waiting::{Forwarder, Forwards, Sent, Waiting};
 use crate::receivers::{
-    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, ForwardFailure,
-    RateLimiter,
+    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, take_one,
+    ForwardFailure, RateLimiter,
 };
 use crate::wire::{SnmpTrap, SnmpTrapVarbind};
 use chrono::{DateTime, Utc};
@@ -462,7 +462,8 @@ impl SnmpTrapReceiver {
     }
 
     async fn answer(&self, socket: &UdpSocket, datagram: &[u8], peer: SocketAddr) {
-        if let Some(answer) = self.ingest_datagram(datagram, peer) {
+        let take = || self.ingest_datagram(datagram, peer);
+        if let Some(answer) = take_one("An SNMP message", peer, take).await.flatten() {
             if let Err(error) = socket.send_to(&answer, peer).await {
                 tracing::debug!("Could not answer the SNMP message from {peer}: {error}");
             }

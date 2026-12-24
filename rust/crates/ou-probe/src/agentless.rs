@@ -15,6 +15,7 @@
 //! Every poller respects [`ProbePendingWorkGate`] and [`ServerBusyTracker`], and refuses
 //! customer-credential work on multi-tenant billing-enabled global probes.
 
+mod unread;
 mod virtualization_and_storage;
 
 use crate::client::{ProbeApiClient, ProbeClientError};
@@ -57,6 +58,7 @@ use crate::storage_array::{
     StorageArrayCollectionJob, StorageArrayConnectionTestJob, StorageArrayPollerDeps,
     StorageArrayPollerState, STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY,
 };
+use crate::unreadable;
 use crate::vmware::{
     parse_collection_job as parse_vmware_collection_job,
     parse_connection_test_job as parse_vmware_connection_test_job, soap::VSphereSessionCache,
@@ -68,7 +70,6 @@ use crate::xcp_ng::{
 };
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
-use ou_runtime::faults;
 use parking_lot::Mutex;
 #[cfg(test)]
 use serde_json::json;
@@ -117,14 +118,13 @@ impl Drop for RunningSetGuard {
     }
 }
 
-/// Starts `work`, the collection or the test that `what` names. An error in the probe's own code
-/// ends it alone, and the log says which it was.
+/// Starts `work`, the collection or the test that `what` names in the log. An error in the
+/// probe's own code ends nothing else.
 fn start(what: String, work: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        if let Err(panicked) = faults::caught(work).await {
-            tracing::error!("{what} was ended by {}", panicked.with_place());
-        }
-    })
+    let work = unreadable::part(work);
+    tokio::spawn(unreadable::checking(what, async move {
+        work.await;
+    }))
 }
 
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
@@ -417,7 +417,10 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let host_id = job.host_id.clone();
                 let _running_guard = RunningSetGuard::new(running_set, host_id.clone());
-                let report = HostCollectorRouter::collect_with_deps(&job, &state, &deps).await;
+                let collection = HostCollectorRouter::collect_with_deps(&job, &state, &deps);
+                let report = unreadable::part(collection)
+                    .await
+                    .unwrap_or_else(|| unread::host_collection(&job));
                 let label = if job.host_name.is_empty() {
                     host_id.as_str()
                 } else {
@@ -485,7 +488,9 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let test_id = job.host_connection_test_id.clone();
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
-                let report = HostCollectorRouter::test_with_deps(&job, &deps).await;
+                let report = unreadable::part(HostCollectorRouter::test_with_deps(&job, &deps))
+                    .await
+                    .unwrap_or_else(|| unread::host_test(&job));
                 match serde_json::to_value(&report) {
                     Ok(payload) => match client.ingest_host_test(payload).await {
                         Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
@@ -821,13 +826,18 @@ impl AgentlessCoordinator {
                         } else {
                             job.cloud_name.clone()
                         };
-                        let rep = collect_openstack(&job, &deps).await;
+                        let rep = unreadable::part(collect_openstack(&job, &deps))
+                            .await
+                            .unwrap_or_else(|| {
+                                failed_openstack_collection(&raw_job, &cloud_id, unread_cloud())
+                            });
                         (lbl, rep)
                     }
-                    Err(reason) => (
-                        cloud_id.clone(),
-                        invalid_openstack_collection_report(&raw_job, &cloud_id, reason),
-                    ),
+                    Err(reason) => {
+                        let why = classify_invalid_openstack_job(&raw_job, reason);
+                        let report = failed_openstack_collection(&raw_job, &cloud_id, why);
+                        (cloud_id.clone(), report)
+                    }
                 };
                 tracing::debug!(
                     cloud = %label,
@@ -908,8 +918,13 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
                 let report = match parsed {
-                    Ok(job) => test_openstack(&job, &deps).await,
-                    Err(reason) => invalid_openstack_test_report(&raw_job, &test_id, reason),
+                    Ok(job) => unreadable::part(test_openstack(&job, &deps))
+                        .await
+                        .unwrap_or_else(|| failed_openstack_test(&test_id, unread_cloud())),
+                    Err(reason) => failed_openstack_test(
+                        &test_id,
+                        classify_invalid_openstack_job(&raw_job, reason),
+                    ),
                 };
                 match serde_json::to_value(&report) {
                     Ok(payload) => match client.ingest_openstack_test(payload).await {
@@ -1051,17 +1066,24 @@ impl AgentlessCoordinator {
             let handle = start(what, async move {
                 let _running_guard = RunningSetGuard::new(running_set, check_id.clone());
                 let (settings_version, result) = match parsed {
-                    Ok(job) => (
-                        job.settings_version,
-                        execute_openstack_api_check(&job, &deps).await,
-                    ),
-                    Err(reason) => (
-                        raw_job
-                            .get("settingsVersion")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0),
-                        invalid_openstack_api_check_result(&raw_job, reason),
-                    ),
+                    Ok(job) => {
+                        let result = unreadable::part(execute_openstack_api_check(&job, &deps))
+                            .await
+                            .unwrap_or_else(|| {
+                                failed_openstack_api_check(job.regions.clone(), unread_cloud())
+                            });
+                        (job.settings_version, result)
+                    }
+                    Err(reason) => {
+                        let why = classify_invalid_openstack_job(&raw_job, reason);
+                        (
+                            raw_job
+                                .get("settingsVersion")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0),
+                            failed_openstack_api_check(Vec::new(), why),
+                        )
+                    }
                 };
                 let report = OpenStackCheckReport {
                     open_stack_cloud_check_id: check_id.clone(),
@@ -1112,7 +1134,11 @@ impl AgentlessCoordinator {
                 let _running_guard = RunningSetGuard::new(running_set, check_id.clone());
                 let (settings_version, runs) = match parsed {
                     Ok(job) => {
-                        let runs = execute_openstack_lifecycle_check(&job, &deps).await;
+                        let runs = unreadable::part(execute_openstack_lifecycle_check(&job, &deps))
+                            .await
+                            .unwrap_or_else(|| {
+                                failed_openstack_lifecycle_runs(&raw_job, unread_cloud().1)
+                            });
                         let summary: Vec<String> = runs
                             .iter()
                             .map(|r| match r.failed_step.as_deref() {
@@ -1132,7 +1158,10 @@ impl AgentlessCoordinator {
                             .get("settingsVersion")
                             .and_then(Value::as_i64)
                             .unwrap_or(0),
-                        invalid_openstack_lifecycle_runs(&raw_job, reason),
+                        failed_openstack_lifecycle_runs(
+                            &raw_job,
+                            classify_invalid_openstack_job(&raw_job, reason).1,
+                        ),
                     ),
                 };
                 let report = OpenStackCheckReport {
@@ -1209,12 +1238,17 @@ fn classify_invalid_openstack_job(
     )
 }
 
-fn invalid_openstack_collection_report(
+/// Why nothing is known of a cloud when the probe's own code failed on what it answered.
+fn unread_cloud() -> (OpenStackCollectionErrorCode, String) {
+    let why = unreadable::not_read("this cloud");
+    (OpenStackCollectionErrorCode::Internal, why)
+}
+
+fn failed_openstack_collection(
     raw_job: &Value,
     cloud_id: &str,
-    parse_reason: String,
+    (code, message): (OpenStackCollectionErrorCode, String),
 ) -> OpenStackCollectionReport {
-    let (code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
     let settings_version = raw_job
         .get("settingsVersion")
         .or_else(|| raw_job.get("collectionSettingsVersion"))
@@ -1235,12 +1269,10 @@ fn invalid_openstack_collection_report(
     }
 }
 
-fn invalid_openstack_test_report(
-    raw_job: &Value,
+fn failed_openstack_test(
     test_id: &str,
-    parse_reason: String,
+    (code, message): (OpenStackCollectionErrorCode, String),
 ) -> OpenStackConnectionTestReport {
-    let (code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
     OpenStackConnectionTestReport {
         open_stack_cloud_connection_test_id: test_id.to_string(),
         status: "Failed".to_string(),
@@ -1252,15 +1284,14 @@ fn invalid_openstack_test_report(
     }
 }
 
-fn invalid_openstack_api_check_result(
-    raw_job: &Value,
-    parse_reason: String,
+fn failed_openstack_api_check(
+    region_names: Vec<String>,
+    (code, message): (OpenStackCollectionErrorCode, String),
 ) -> OpenStackApiCheckResult {
-    let (code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
     OpenStackApiCheckResult {
         started_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         duration_in_ms: 0,
-        region_names: Vec::new(),
+        region_names,
         token: OpenStackApiTokenResult {
             status: "Failed".to_string(),
             duration_in_ms: 0,
@@ -1273,11 +1304,7 @@ fn invalid_openstack_api_check_result(
     }
 }
 
-fn invalid_openstack_lifecycle_runs(
-    raw_job: &Value,
-    parse_reason: String,
-) -> Vec<OpenStackLifecycleRun> {
-    let (_code, message) = classify_invalid_openstack_job(raw_job, parse_reason);
+fn failed_openstack_lifecycle_runs(raw_job: &Value, message: String) -> Vec<OpenStackLifecycleRun> {
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let regions: Vec<String> = raw_job
         .get("regions")
@@ -2175,8 +2202,8 @@ mod tests {
         assert_eq!(coord.poll_data_security_once(1_000, &connections).await?, 2);
         let collected = coord.poll_data_observability_once(1_000, &connections);
         assert_eq!(collected.await?, 2);
-        let not_read = "The probe could not read this store because of an error in OneUptime's \
-                        own code. The error is in the probe's log: please report it.";
+        let not_read =
+            "The probe could not read what this store answered. The probe's log says why.";
         let reports = reports.lock().clone();
         let said: Vec<_> = reports
             .iter()
@@ -2195,8 +2222,8 @@ mod tests {
             std::panic::resume_unwind(Box::new("index out of bounds"))
         })
         .await?;
-        let said = "The collection of host host-1 was ended by an error in OneUptime's code: \
-                    index out of bounds";
+        let said =
+            "The collection of host host-1: an error in OneUptime's code: index out of bounds";
         assert_eq!(logs.count(said), 1, "{logs:?}");
         Ok(())
     }

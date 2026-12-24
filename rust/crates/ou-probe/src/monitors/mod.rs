@@ -69,6 +69,7 @@ use crate::monitors::website_api::{
 use crate::network_device::DeviceReachabilityCheck;
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
+use crate::unreadable;
 use crate::wire::{
     BrowserType, DatabaseMonitorResponse, DnsMonitorResponse, DnsRecordType, DnssecMonitorResponse,
     DomainLookupMethod, DomainMonitorResponse, ExternalStatusPageProviderType, NetworkPathTrace,
@@ -80,7 +81,6 @@ use chrono::Utc;
 use http::Method;
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::probe as metrics;
-use ou_runtime::faults::{self, Panicked};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -102,9 +102,12 @@ const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 /// usable count (`DEFAULT_RETRIES_WHEN_UNSET` of each).
 const DEFAULT_LOOKUP_RETRIES: u32 = 2;
 
-/// What is said of a check that an error in the probe's own code ended.
-const CHECK_NOT_RUN: &str = "The probe could not run this check because of an error in \
-    OneUptime's own code. The error is in the probe's log: please report it.";
+/// Why a check failed that the probe's own code failed in, outside of an attempt at it: an
+/// attempt says more ([`unreadable`]).
+const CHECK_NOT_READ: &str = "The probe could not read the answer to this check.";
+
+/// What a path trace says that the probe's own code failed in.
+const PATH_NOT_READ: &str = "The probe could not read the network path to this host.";
 
 /// Unified monitor step executor dispatching every OneUptime monitor type.
 #[derive(Debug, Clone)]
@@ -632,13 +635,14 @@ impl MonitorExecutor {
         destination: &str,
         approved_ips: Option<&[IpAddr]>,
     ) -> NetworkPathTrace {
-        match check_budget::path_trace_timeout() {
-            Some(left) => {
-                self.trace_network_path_pinned(destination, approved_ips, left)
-                    .await
-            }
-            None => path_trace_skipped(destination),
-        }
+        let Some(left) = check_budget::path_trace_timeout() else {
+            return path_trace_skipped(destination);
+        };
+        // It explains a check that has failed, and never takes the place of its result.
+        let trace = self.trace_network_path_pinned(destination, approved_ips, left);
+        unreadable::part(trace)
+            .await
+            .unwrap_or_else(|| path_trace_refused(destination, PATH_NOT_READ.to_string()))
     }
 
     /// Overrides the traceroute binary used by `NetworkPathMonitor` (in tests).
@@ -779,12 +783,13 @@ impl MonitorExecutor {
                 probe_id,
                 default_monitor_status_id: default_monitor_status_id.as_deref(),
             };
-            // An error in the code of one check ends that check, and no other.
-            let resp = faults::caught(self.execute_step_with_meta(meta, step_val))
-                .await
-                .unwrap_or_else(|panicked| Some(not_run(meta, &panicked)));
-            record_check(type_attribute, resp.as_ref(), started.elapsed());
-            results.extend(resp);
+            // An error in the code of one check fails that check, and ends no other.
+            let checked = unreadable::part(self.execute_step_with_meta(meta, step_val));
+            let what = format!("Monitor {monitor_id} ({monitor_type}), step {step_id}");
+            let checked = unreadable::checking(what, checked).await;
+            let outcome = checked.as_ref().map_or("error", outcome_of);
+            record_check(type_attribute, outcome, started.elapsed());
+            results.extend(checked.unwrap_or_else(|| Some(not_read(meta))));
         }
         results
     }
@@ -1554,21 +1559,13 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
     (dest.to_string(), default_port)
 }
 
-/// The result of a step whose check `panicked`, an error in the probe's own code, ended. What it
-/// says is said of the probe, not of the monitor. A server from before `is_not_run` reads a
-/// failed check with its cause in it, as the TS probe reported one (`getStepThrewResult`).
-fn not_run(step: StepMeta<'_>, panicked: &Panicked) -> ProbeMonitorResponse {
-    tracing::error!(
-        "Monitor {} ({}) step {} was not checked: {}",
-        step.monitor_id,
-        step.monitor_type,
-        step.step_id,
-        panicked.with_place()
-    );
+/// The result of a step whose check the probe's own code failed in: a failed check, as the TS
+/// probe reported one that threw (`getStepThrewResult`). A monitor that kept its status while
+/// none of its checks came to an end would look healthy.
+fn not_read(step: StepMeta<'_>) -> ProbeMonitorResponse {
     ProbeMonitorResponse {
         is_online: Some(false),
-        is_not_run: Some(true),
-        failure_cause: CHECK_NOT_RUN.to_string(),
+        failure_cause: CHECK_NOT_READ.to_string(),
         ..ProbeMonitorResponse::new(
             step.project_id,
             step.monitor_id,
@@ -1578,18 +1575,21 @@ fn not_run(step: StepMeta<'_>, panicked: &Panicked) -> ProbeMonitorResponse {
     }
 }
 
-/// Records a step's check as the TS probe's `MonitorUtil.probeMonitorStep` does: `skipped`
-/// when it reports nothing, `error` when the probe could not run it, else `timeout`, `offline`
-/// or `online` (a step that says neither online nor offline, such as a synthetic one's, is
-/// `online`).
-fn record_check(monitor_type: &str, response: Option<&ProbeMonitorResponse>, took: Duration) {
-    let outcome = match response {
+/// What came of a step's check, as the TS probe's `MonitorUtil.probeMonitorStep` counts it:
+/// `skipped` when it reports nothing, else `timeout`, `offline` or `online` (a step that says
+/// neither online nor offline, such as a synthetic one's, is `online`). One that the probe's own
+/// code failed in is an `error`.
+fn outcome_of(response: &Option<ProbeMonitorResponse>) -> &'static str {
+    match response {
         None => "skipped",
-        Some(response) if response.is_not_run == Some(true) => "error",
         Some(response) if response.is_timeout == Some(true) => "timeout",
         Some(response) if response.is_online == Some(false) => "offline",
         Some(_) => "online",
-    };
+    }
+}
+
+/// Counts a step's check and how long it took.
+fn record_check(monitor_type: &str, outcome: &str, took: Duration) {
     let attributes = [("monitor.type", monitor_type), ("outcome", outcome)];
     metrics::MONITOR_CHECK_COUNT.add(1.0, &attributes);
     metrics::MONITOR_CHECK_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
@@ -1628,6 +1628,7 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     mod private_networks;
+    mod unreadable_answers;
 
     type TestResult = Result<(), crate::test_support::BoxError>;
 

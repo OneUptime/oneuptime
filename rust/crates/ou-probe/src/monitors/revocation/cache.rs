@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use ou_runtime::app_metrics::probe;
-use ou_runtime::faults::{self, Panicked};
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use super::answer::RevocationAnswer;
 use super::crl::VerifiedCrl;
+use crate::unreadable;
 
 /// The most an answer is reused: a certificate revoked while it is in service is caught
 /// within an hour.
@@ -374,9 +374,7 @@ impl RevocationCaches {
                 let caches = Arc::clone(self);
                 let asked = ask();
                 tokio::spawn(async move {
-                    let answer = faults::caught(asked)
-                        .await
-                        .unwrap_or_else(|panicked| RevocationAnswer::NoAnswer(not_read(&panicked)));
+                    let answer = read(asked, RevocationAnswer::NoAnswer).await;
                     let keep_for =
                         cache_time(answer.next_update(), answer.is_answer(), caches.now_utc());
                     {
@@ -436,9 +434,7 @@ impl RevocationCaches {
                     let caches = Arc::clone(self);
                     let answer = download(to_revalidate.as_ref().map(|(_, named)| named.clone()));
                     tokio::spawn(async move {
-                        let answer = faults::caught(answer)
-                            .await
-                            .unwrap_or_else(|panicked| CrlDownload::Failed(not_read(&panicked)));
+                        let answer = read(answer, CrlDownload::Failed).await;
                         let (next, result) = match (answer, to_revalidate) {
                             (CrlDownload::Verified(crl, validators), _) => {
                                 let crl = Arc::new(crl);
@@ -526,13 +522,13 @@ async fn waited_for<T: Clone>(mut answer: watch::Receiver<Option<T>>, wait: Dura
     }
 }
 
-/// The problem of a lookup that `panicked`, an error in the probe's own code, ended: worded to
-/// follow the source's name.
-fn not_read(panicked: &Panicked) -> String {
-    let why = panicked.with_place();
-    tracing::error!("Certificate revocation: a lookup was ended by {why}");
-    "could not be read because of an error in OneUptime's own code, which is in the probe's log"
-        .to_string()
+/// What `lookup` gives, or its problem when the probe's own code failed in it, worded to follow
+/// the source's name.
+async fn read<T>(lookup: impl Future<Output = T>, failed: impl FnOnce(String) -> T) -> T {
+    let what = "A certificate revocation lookup".to_string();
+    unreadable::checking(what, unreadable::part(lookup))
+        .await
+        .unwrap_or_else(|| failed("could not be read (the probe's log says why)".to_string()))
 }
 
 /// Counts a lookup in `probe.certificate_revocation.cache.lookup.count`.
@@ -634,8 +630,7 @@ mod tests {
     async fn a_lookup_that_an_error_in_the_probe_s_code_ended_is_asked_again_later() {
         let caches = RevocationCaches::new(1);
         let wait = Duration::from_secs(5);
-        let not_read = "could not be read because of an error in OneUptime's own code, which is \
-                        in the probe's log";
+        let not_read = "could not be read (the probe's log says why)";
         let not_revoked = RevocationAnswer::NotRevoked { next_update: None };
         let ocsp = |answer: Option<RevocationAnswer>| {
             let ask = move || async move { answer.unwrap_or_else(panics) };

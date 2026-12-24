@@ -129,6 +129,11 @@ fn xapi_metrics_covers_all_rrd_metrics_helpers_fallbacks_and_power_split() {
     assert!(parsed_rrd.is_some());
     assert!(parse_rrd_text("not json").is_none());
     assert!(parse_rrd_text("[]").is_none());
+    assert!(parse_rrd_text(r#"{"data": [NaN], "note": "\é"}"#).is_none());
+    let updates =
+        r#"{"meta": {"legend": ["AVERAGE:sr:\"диск\"\\"]}, "data": [{"t": 1, "values": [NaN]}]}"#;
+    let legend = parse_rrd_text(updates).map(|updates| updates.legend);
+    assert_eq!(legend, Some(vec![r#"AVERAGE:sr:"диск"\"#.to_string()]));
 
     // SR UUID truncation collisions & short UUIDs
     let mut trunc_idx = HashMap::new();
@@ -140,6 +145,11 @@ fn xapi_metrics_covers_all_rrd_metrics_helpers_fallbacks_and_power_split() {
         trunc_idx.get("00000001"),
         Some(&Some("12345678-aaaa-bbbb-cccc-000000000001".to_string()))
     );
+    // A truncation that would cut a letter in two names nothing.
+    let mut trunc_idx = HashMap::new();
+    index_sr_uuid_truncations("1234567é90123456789é", &mut trunc_idx);
+    assert!(trunc_idx.contains_key("456789é"));
+    assert_eq!(trunc_idx.len(), 7);
 
     // DateTime parsers
     assert_eq!(to_unix_seconds(None), None);
@@ -151,6 +161,7 @@ fn xapi_metrics_covers_all_rrd_metrics_helpers_fallbacks_and_power_split() {
     assert!(parse_xapi_datetime_str("20261126T04:20:30+0200").is_some());
     assert!(parse_xapi_datetime_str("20261126T04:20:30+02:00").is_some());
     assert!(parse_xapi_datetime_str("20261126T04:20:30").is_some());
+    assert!(parse_xapi_datetime_str("20261126T04:20:30+0é0").is_none());
     assert!(parse_xapi_datetime_str("2026-11-26T04:20:30Z").is_some());
     assert!(parse_xapi_datetime_str("1970-01-01T00:00:00Z").is_none());
 

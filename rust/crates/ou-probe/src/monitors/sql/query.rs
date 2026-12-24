@@ -8,6 +8,7 @@ use crate::monitors::sql::{
     JsRow, SqlConnectionConfig, SqlDatabaseType, DEFAULT_STATEMENT_TIMEOUT_MS,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
+use crate::unreadable;
 use crate::wire::{ProbeAttempt, SqlMonitorResponse};
 use chrono::Utc;
 use serde_json::Value;
@@ -94,7 +95,7 @@ pub(crate) async fn execute_sql_query(
     loop {
         let attempted_at = Utc::now();
         let started = Instant::now();
-        let outcome = run_query(config).await;
+        let outcome = unreadable::attempt("The database server", run_query(config)).await;
         let response_time_in_ms = (started.elapsed().as_secs_f64() * 1000.0).ceil();
         let mut attempt = ProbeAttempt {
             attempt_number: attempts.len() as u32 + 1,

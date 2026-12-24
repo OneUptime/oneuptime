@@ -590,16 +590,6 @@ fn criteria_has_silence_filter(criteria: &Map<String, Value>) -> bool {
         })
 }
 
-/// Why its probe could not run the check that `response` reports, if it could not
-/// (`isNotRun`): an error of the probe's, which says nothing of the monitor.
-fn why_not_run(response: &Value) -> Option<&str> {
-    if response.get("isNotRun") != Some(&Value::Bool(true)) {
-        return None;
-    }
-    let why = response.get("failureCause").and_then(Value::as_str);
-    Some(why.unwrap_or("The probe does not say why."))
-}
-
 pub(crate) fn id_in(response: &Value, key: &str) -> Option<Uuid> {
     stored_id(response.get(key)).and_then(|id| Uuid::parse_str(&id).ok())
 }
@@ -1321,22 +1311,16 @@ impl PgMonitorEvaluator {
         response: &Value,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
-        let nothing_judged = |summary: MonitorEvaluationSummary| {
-            json!({
+        let mut monitor_steps = monitor_steps.clone();
+        read_criteria_values(&mut monitor_steps);
+        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
+            return Ok(json!({
                 "criteriaMetId": Value::Null,
                 "rootCause": Value::Null,
                 "monitorStatusId": Value::Null,
                 "perSeriesMode": false,
-                "evaluationSummary": summary.to_json_value(),
-            })
-        };
-        if let Some(why) = why_not_run(response) {
-            return Ok(nothing_judged(MonitorEvaluationSummary::not_run(now, why)));
-        }
-        let mut monitor_steps = monitor_steps.clone();
-        read_criteria_values(&mut monitor_steps);
-        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
-            return Ok(nothing_judged(MonitorEvaluationSummary::new(now)));
+                "evaluationSummary": MonitorEvaluationSummary::new(now).to_json_value(),
+            }));
         };
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {

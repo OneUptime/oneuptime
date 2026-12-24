@@ -4,9 +4,9 @@
 //! ([`keep_running_as`]). The panic ends the work it interrupted and nothing else, as an error
 //! thrown in an async function did in Node's server (`ProcessFaults.ts`, #12922): a request is
 //! answered 500 ([`crate::requests`]), a queue job or scheduled run fails and is tried again as
-//! any failed one is ([`caught`]), a monitor's check says that the probe could not run it, a
-//! connection closes. One request can therefore never take down what every other one uses, nor
-//! one monitor the checks of all.
+//! any failed one is ([`caught`]), a monitor's check fails and says whose answer the probe could
+//! not read, a connection closes. One request can therefore never take down what every other one
+//! uses, nor one monitor the checks of all.
 //!
 //! The tasks it cannot do without ([`essential`]: the loops that take jobs, write what was
 //! ingested, hear of changes, hand out checks) are the exception. A program that went on
