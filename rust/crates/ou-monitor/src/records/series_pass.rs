@@ -40,6 +40,16 @@ pub(super) fn fingerprint_of_a_series(fingerprint: Option<&str>) -> Option<&str>
         .filter(|fingerprint| !fingerprint.is_empty() && *fingerprint != WHOLE_MONITOR_FINGERPRINT)
 }
 
+/// Which of the series that meet a criteria at once get a record of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnRecords {
+    /// The first [`MAX_SERIES_RECORDS_PER_EVALUATION`] of them; one more stands for the rest.
+    OfTheFirst,
+    /// None of them: nothing the monitor watches sends data any more. A network or a gateway that
+    /// takes a whole fleet with it is one outage, and so is the way of the data to this server.
+    AllAreSilent,
+}
+
 /// What a record a criteria opens is about.
 #[derive(Debug, Clone)]
 pub(super) enum About<'a> {
@@ -47,6 +57,8 @@ pub(super) enum About<'a> {
     One(SeriesToOpen<'a>),
     /// Every series past the ones that get a record of their own, in their order.
     Rest(Vec<SeriesToOpen<'a>>),
+    /// Every series of a monitor that gets no data any more, in their order.
+    AllSilent(Vec<SeriesToOpen<'a>>),
 }
 
 /// A record a criteria opens, from one of its templates.
@@ -62,7 +74,7 @@ impl<'a> RecordToOpen<'a> {
     fn series(&self) -> Option<&SeriesToOpen<'a>> {
         match &self.about {
             About::One(series) if series.fingerprint.is_some() => Some(series),
-            About::One(_) | About::Rest(_) => None,
+            About::One(_) | About::Rest(_) | About::AllSilent(_) => None,
         }
     }
 
@@ -155,14 +167,18 @@ pub(super) fn after_recoveries(
 
 /// The records of `kind` the templates of a criteria open for `series`, in the order they are
 /// opened: from each template one for each series that has none open - `open` are the records
-/// still open - and, past [`MAX_SERIES_RECORDS_PER_EVALUATION`], one more that stands for the
-/// rest of them.
+/// still open - and one more that stands for all that get none of their own ([`OwnRecords`]).
 fn plan_records<'a>(
     kind: RecordKind,
     criteria: &'a Map<String, Value>,
     open: &[OpenRecord],
     series: &[SeriesToOpen<'a>],
+    own_records: OwnRecords,
 ) -> Vec<RecordToOpen<'a>> {
+    let limit = match own_records {
+        OwnRecords::OfTheFirst => MAX_SERIES_RECORDS_PER_EVALUATION,
+        OwnRecords::AllAreSilent => 0,
+    };
     let criteria_id = stored_id(criteria.get("id"));
     let open = OpenRecordsBySeries::of_criteria(open, criteria_id.as_deref());
     let mut records = Vec::new();
@@ -191,7 +207,7 @@ fn plan_records<'a>(
                 continue;
             }
             if one.fingerprint.is_some() {
-                if of_series == MAX_SERIES_RECORDS_PER_EVALUATION {
+                if of_series == limit {
                     rest.push(*one);
                     continue;
                 }
@@ -199,8 +215,11 @@ fn plan_records<'a>(
             }
             records.push(record(About::One(*one)));
         }
-        if !rest.is_empty() {
-            records.push(record(About::Rest(rest)));
+        match (own_records, rest.as_slice()) {
+            (_, []) => {}
+            (OwnRecords::OfTheFirst, _) => records.push(record(About::Rest(rest))),
+            (OwnRecords::AllAreSilent, [only]) => records.push(record(About::One(*only))),
+            (OwnRecords::AllAreSilent, _) => records.push(record(About::AllSilent(rest))),
         }
     }
     records
@@ -217,6 +236,7 @@ impl MonitorRecords {
         open: &[OpenRecord],
         suppression: &DependencySuppression,
         series: &[SeriesToOpen<'a>],
+        own_records: OwnRecords,
     ) -> Vec<RecordToOpen<'a>> {
         if !truthy(criteria.get(kind.creates_key())) || self.is_disabled(kind) {
             return Vec::new();
@@ -227,7 +247,7 @@ impl MonitorRecords {
             let (noun, reason) = (kind.noun(), suppression.reason());
             tracing::debug!("Skipping {noun} creation: {reason}.");
         }
-        plan_records(kind, criteria, open, &told)
+        plan_records(kind, criteria, open, &told, own_records)
     }
 
     /// Opens a record [`Self::records_to_open`] listed: its id, or `None` when it could not be
@@ -303,9 +323,30 @@ mod tests {
         }
     }
 
+    /// The incidents of a criteria while something the monitor watches sends data.
+    fn plan<'a>(
+        criteria: &'a Map<String, Value>,
+        open: &[OpenRecord],
+        series: &[SeriesToOpen<'a>],
+    ) -> Vec<RecordToOpen<'a>> {
+        let own_records = OwnRecords::OfTheFirst;
+        plan_records(RecordKind::Incident, criteria, open, series, own_records)
+    }
+
+    /// What opens for the series `fp-<number>` while others send data.
+    fn opened(kind: RecordKind, templates: &[&str], open: &[OpenRecord], series: usize) -> String {
+        opened_with(OwnRecords::OfTheFirst, kind, templates, open, series)
+    }
+
     /// What opens for the series `fp-<number>`: how many records of their own from the first to
     /// the last, then what the record for the rest stands for, for each template.
-    fn opened(kind: RecordKind, templates: &[&str], open: &[OpenRecord], series: usize) -> String {
+    fn opened_with(
+        own_records: OwnRecords,
+        kind: RecordKind,
+        templates: &[&str],
+        open: &[OpenRecord],
+        series: usize,
+    ) -> String {
         let fingerprints: Vec<String> = (0..series).map(|number| format!("fp-{number}")).collect();
         let series: Vec<SeriesToOpen<'_>> = fingerprints
             .iter()
@@ -314,7 +355,7 @@ mod tests {
         let criteria = criteria(templates);
         let mut words: Vec<String> = Vec::new();
         let mut own: Vec<&str> = Vec::new();
-        for record in plan_records(kind, &criteria, open, &series) {
+        for record in plan_records(kind, &criteria, open, &series, own_records) {
             let id = record.template_id.clone().unwrap_or_default();
             match &record.about {
                 About::One(one) => {
@@ -326,7 +367,7 @@ mod tests {
                     }
                     words.push(format!("{id}: {} from {first} to {last}", own.len()));
                 }
-                About::Rest(rest) => {
+                About::Rest(rest) | About::AllSilent(rest) => {
                     let name = |one: Option<&SeriesToOpen<'_>>| {
                         one.and_then(|one| one.fingerprint)
                             .unwrap_or_default()
@@ -362,6 +403,26 @@ mod tests {
                 ),
             ] {
                 assert_eq!(opened(kind, &["page"], &[], series), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fleet_that_is_silent_as_a_whole_has_one_record() {
+        let silent_before = [open_record(Some("page"), Some("fp-0"))];
+        for (open, series, expected) in [
+            (&[][..], 0, ""),
+            // The only host of a project is called by its name.
+            (&[], 1, "page: 1 from fp-0 to fp-0"),
+            (&[], 2, "page: 1 for 2 from fp-0 to fp-1"),
+            (&[], 5_000, "page: 1 for 5000 from fp-0 to fp-4999"),
+            (&silent_before, 2, "page: 1 from fp-1 to fp-1"),
+            (&silent_before, 60, "page: 1 for 59 from fp-1 to fp-59"),
+        ] {
+            for kind in [RecordKind::Incident, RecordKind::Alert] {
+                let all_silent = OwnRecords::AllAreSilent;
+                let opened = opened_with(all_silent, kind, &["page"], open, series);
+                assert_eq!(opened, expected);
             }
         }
     }
@@ -455,7 +516,7 @@ mod tests {
             .collect();
         series.push(SeriesToOpen::new(None, None, None, ""));
         let criteria = criteria(&["page"]);
-        let records = plan_records(RecordKind::Incident, &criteria, &[], &series);
+        let records = plan(&criteria, &[], &series);
         assert_eq!(records.len(), 52);
         let of_the_monitor = records
             .iter()
@@ -465,7 +526,7 @@ mod tests {
         for own in [None, Some(WHOLE_MONITOR_FINGERPRINT)] {
             let open = [open_record(Some("page"), own)];
             let whole = [SeriesToOpen::new(None, None, None, "")];
-            assert!(plan_records(RecordKind::Incident, &criteria, &open, &whole).is_empty());
+            assert!(plan(&criteria, &open, &whole).is_empty());
         }
     }
 
@@ -477,11 +538,11 @@ mod tests {
             json!(["not a template", { "title": "Down" }]),
         );
         let whole = [SeriesToOpen::new(None, None, None, "")];
-        let records = plan_records(RecordKind::Incident, &criteria, &[], &whole);
+        let records = plan(&criteria, &[], &whole);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].template_id, None);
         criteria.remove("incidents");
-        assert!(plan_records(RecordKind::Incident, &criteria, &[], &whole).is_empty());
+        assert!(plan(&criteria, &[], &whole).is_empty());
     }
 
     /// `MonitorSeriesRollup.seriesLeftAfterRecoveries`.

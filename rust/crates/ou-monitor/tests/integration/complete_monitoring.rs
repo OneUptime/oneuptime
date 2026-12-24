@@ -1467,6 +1467,20 @@ async fn telemetry_monitor_evaluator_live_clickhouse_and_worker_job() -> TestRes
             .to_string(),
         );
         ex_ndjson.push('\n');
+        // The ingest keeps each exception beside its occurrences.
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" (
+                   "_id", "version", "projectId", "primaryEntityId", "fingerprint",
+                   "exceptionType", "message", "firstSeenAt", "lastSeenAt"
+               ) VALUES ($1, 1, $2, $3, $4, 'NullPointerException', 'deref null', $5, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(seeded.project_id)
+        .bind(Uuid::parse_str(&svc_id)?)
+        .bind(fp)
+        .bind(recent)
+        .execute(&pool)
+        .await?;
     }
     ch_client
         .insert_json_each_row_bytes("ExceptionItemV3", ex_ndjson.as_bytes())
@@ -1597,7 +1611,7 @@ async fn telemetry_monitor_evaluator_live_clickhouse_and_worker_job() -> TestRes
                 "exceptionMonitor",
                 json!({
                     "lastXSecondsOfExceptions": 300,
-                    "exceptionType": "NullPointer"
+                    "exceptionTypes": ["NullPointerException"]
                 }),
             ),
         ),

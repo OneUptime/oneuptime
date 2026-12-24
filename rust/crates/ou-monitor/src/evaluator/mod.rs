@@ -1037,40 +1037,70 @@ impl PgMonitorEvaluator {
             }
         }
 
+        let summary = MonitorEvaluationSummary::not_evaluated_for_pause(now, reason);
+        let check = (check_payload, keep_response_content);
+        self.log_not_evaluated((project_id, monitor_id), monitor_type_str, check, summary)
+            .await;
+    }
+
+    /// Lists a check that cannot be judged as its monitor is set up in the log of the monitor,
+    /// where somebody finds what to correct.
+    pub(crate) async fn record_not_judged(
+        &self,
+        (project_id, monitor_id): (Uuid, Uuid),
+        monitor_type: &str,
+        reason: &NotJudged,
+        now: DateTime<Utc>,
+    ) {
+        tracing::warn!(monitor = %monitor_id, %reason, "a monitor cannot be judged as it is set up");
+        let summary = MonitorEvaluationSummary::not_judged(now, reason);
+        let nothing_read = json!({});
+        let check = (&nothing_read, true);
+        self.log_not_evaluated((project_id, monitor_id), monitor_type, check, summary)
+            .await;
+    }
+
+    /// Writes the log entry of a check that judged nothing, whose content may be kept or not.
+    async fn log_not_evaluated(
+        &self,
+        (project_id, monitor_id): (Uuid, Uuid),
+        monitor_type: &str,
+        (check, keep_response_content): (&Value, bool),
+        summary: MonitorEvaluationSummary,
+    ) {
         let Some(writer) = &self.monitor_log else {
             return;
         };
-        let retention_days = read_monitor_log_retention_days(&self.pool).await;
-        let evaluation_summary = MonitorEvaluationSummary::not_evaluated_for_pause(now, reason);
+        let evaluated_at = summary.evaluated_at;
         let monitor_summary = json!({
             "monitorId": monitor_id.to_string(),
-            "monitorType": monitor_type_str,
+            "monitorType": monitor_type,
             "projectId": project_id.to_string(),
-            "evaluatedAt": now.to_rfc3339(),
+            "evaluatedAt": evaluated_at.to_rfc3339(),
             "isNotEvaluated": true,
         });
-        let evaluation_details = json!({
-            "notEvaluatedReason": reason.as_str(),
-            "isNotEvaluated": true,
-        });
+        let reason = summary
+            .events
+            .iter()
+            .find_map(|event| event.not_evaluated_reason.as_deref());
+        let evaluation_details = json!({ "notEvaluatedReason": reason, "isNotEvaluated": true });
         let record = MonitorLogRecord {
             project_id,
             monitor_id,
-            evaluated_at: now,
+            evaluated_at,
             keep_response_content,
-            retention_days,
-            check_payload: check_payload.clone(),
+            retention_days: read_monitor_log_retention_days(&self.pool).await,
+            check_payload: check.clone(),
             monitor_summary,
             evaluation_details,
-            evaluation_summary: Some(evaluation_summary),
-            monitor_type: Some(monitor_type_str.to_string()),
+            evaluation_summary: Some(summary),
+            monitor_type: Some(monitor_type.to_string()),
             configured_destination: None,
             is_not_evaluated: true,
         };
         if let Err(err) = writer.write_log(&record).await {
             tracing::warn!(
                 monitor_id = %monitor_id,
-                reason = reason.as_str(),
                 error = %err,
                 "failed to write not-evaluated MonitorLogV4 row"
             );

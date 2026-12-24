@@ -12,10 +12,10 @@ use ou_monitor::history::{
     CRITERIA_FILTER_MATCH_METRIC_NAME, MONITOR_METRIC_TABLE,
 };
 use ou_monitor::infra_scoping::{
-    aggregation_bucket_seconds, build_scalar_metric_sql, compile_security_watchlist_clauses,
-    convert_value_for_legend, default_metric_lookback_seconds, extract_group_by_keys,
-    extract_lookback_seconds_with_default, fetch_kubernetes_finished_pod_uids,
-    metric_config_for_step, parse_rolling_time_seconds, resolve_infra_scope, string_list,
+    aggregation_bucket_seconds, build_scalar_metric_sql, convert_value_for_legend,
+    default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
+    fetch_kubernetes_finished_pod_uids, metric_config_for_step, parse_rolling_time_seconds,
+    resolve_infra_scope, string_list,
 };
 use ou_monitor::metric_eval::{
     convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, MetricForecastInput,
@@ -600,7 +600,7 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
     assert!(!pts_ps.is_empty());
 
     // 5. Live PG: resolve_infra_metric_scope (all 12 infra types + resource filters + storage systems),
-    // compile_security_watchlist_clauses, CriteriaInEffect::load_for_monitor
+    // CriteriaInEffect::load_for_monitor
     if let Some(pg) = TestPg::open().await? {
         for (mt, cfg_json, mname) in [
             (
@@ -697,19 +697,6 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             );
         }
 
-        // Security watchlist compilation: bad fields + valid fields with exact/glob/ipv4/ipv6/observables/isNotOnList
-        let wl_clauses = compile_security_watchlist_clauses(
-            &pg.pool,
-            pid,
-            Some(&json!([
-                "not-obj",
-                {"field": "invalidField", "watchlistIds": [Uuid::now_v7().to_string()]},
-                {"field": "principalIp", "watchlistIds": [Uuid::now_v7().to_string()], "isNotOnList": true},
-                {"field": "observables", "watchlistIds": [Uuid::now_v7().to_string()]}
-            ])),
-        )
-        .await;
-        assert!(wl_clauses.is_empty());
         let loaded_cie =
             CriteriaInEffect::load_for_monitor(&pg.pool, pid, mid, Some("st".to_string())).await?;
         assert!(!loaded_cie.is_in_effect(&as_obj(json!({"id": "none", "createAlerts": true}))));

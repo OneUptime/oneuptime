@@ -495,6 +495,7 @@ impl TestClickHouse {
                         message Nullable(String),
                         fingerprint String,
                         sessionId String,
+                        duplicateOf String,
                         attributes Map(String, String),
                         attributeKeys Array(String),
                         retentionDate DateTime

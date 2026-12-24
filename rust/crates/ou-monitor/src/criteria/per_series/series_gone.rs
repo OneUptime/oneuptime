@@ -11,7 +11,8 @@
 //!
 //! A monitor grouped by host, cluster or database knows who should have reported. When all of
 //! them are silent - the only host of a project is down - each is judged as one that is silent
-//! beside others is: Node finds no series to alert on then, and tells nobody.
+//! beside others is, and one record tells of all (`OwnRecords::AllAreSilent`). Node finds no
+//! series to alert on then, and tells nobody.
 
 use super::grouped::{judge_each_series, GroupedCheck};
 use super::*;

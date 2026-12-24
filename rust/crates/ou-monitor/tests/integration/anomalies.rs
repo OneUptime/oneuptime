@@ -31,7 +31,7 @@ type TestResult = Result<(), TestError>;
 pub(super) struct Project {
     _databases: (TestPgDatabase, TestClickHouseDatabase),
     pub(super) pool: PgPool,
-    clickhouse: ClickHouseClient,
+    pub(super) clickhouse: ClickHouseClient,
     pub(super) seeded: SeededProject,
     store: Arc<InMemoryCoreStore>,
     telemetry: TelemetryMonitorEvaluator,

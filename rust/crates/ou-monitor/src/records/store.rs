@@ -579,8 +579,9 @@ impl MonitorRecords {
         series_fingerprint: Option<&str>,
     ) -> bool {
         let series = SeriesToOpen::new(series_fingerprint, None, None, "");
+        let own_records = OwnRecords::OfTheFirst;
         !self
-            .records_to_open(kind, criteria, open, suppression, &[series])
+            .records_to_open(kind, criteria, open, suppression, &[series], own_records)
             .is_empty()
     }
 
@@ -601,7 +602,10 @@ impl MonitorRecords {
     ) -> Vec<Uuid> {
         let series = SeriesToOpen::new(series_fingerprint, series_labels, series_context, "");
         let mut opened = Vec::new();
-        for record in self.records_to_open(kind, opening.criteria, open, suppression, &[series]) {
+        let (criteria, own_records) = (opening.criteria, OwnRecords::OfTheFirst);
+        for record in
+            self.records_to_open(kind, criteria, open, suppression, &[series], own_records)
+        {
             let id = self
                 .open_planned_record(kind, &opening, &record, evidence)
                 .await;
@@ -635,7 +639,7 @@ impl MonitorRecords {
         };
         let (series_fingerprint, series_labels) = match about {
             About::One(series) => (series.fingerprint, series.labels),
-            About::Rest(_) => (None, None),
+            About::Rest(_) | About::AllSilent(_) => (None, None),
         };
 
         let mut data = Map::new();
@@ -660,8 +664,8 @@ impl MonitorRecords {
                     data.insert("seriesFingerprint".to_string(), json!(series));
                 }
             }
-            About::Rest(rest) => {
-                let stands_for: Vec<&str> = rest.iter().filter_map(|one| one.fingerprint).collect();
+            About::Rest(many) | About::AllSilent(many) => {
+                let stands_for: Vec<&str> = many.iter().filter_map(|one| one.fingerprint).collect();
                 data.insert(
                     "seriesFingerprint".to_string(),
                     json!(new_rollup_fingerprint()),
@@ -686,7 +690,9 @@ impl MonitorRecords {
             };
             let first = match about {
                 About::One(_) => HashSet::new(),
-                About::Rest(rest) => rest.iter().filter_map(|one| one.fingerprint).collect(),
+                About::Rest(many) | About::AllSilent(many) => {
+                    many.iter().filter_map(|one| one.fingerprint).collect()
+                }
             };
             let stored_check =
                 strip_screenshots_from_state_log(check.copy_for(series_fingerprint, &first));

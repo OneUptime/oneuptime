@@ -1,4 +1,4 @@
-//! ClickHouse queries for profiles, security events, LLM, and metric/infrastructure monitors.
+//! ClickHouse queries for profiles, LLM, and metric/infrastructure monitors.
 
 use super::metric_arrivals::{slot_arrivals, step_judges_freshness, ArrivalQuery, QueryArrivals};
 use super::metric_baselines::{hours_of, BaselinesAsked, JudgedQuery, StepBaselines};
@@ -11,13 +11,12 @@ use crate::evaluator::EvaluationError;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{
     aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
-    ch_quote, ch_ts, compile_security_watchlist_clauses, convert_value_for_legend,
-    default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
+    ch_quote, ch_ts, convert_value_for_legend, default_metric_lookback_seconds,
+    extract_group_by_keys, extract_lookback_seconds_with_default,
     fetch_kubernetes_finished_pod_uids, load_metric_catalog, longest_bucket_ms,
     metric_config_for_step, names_services, non_empty_str, of_services, resolve_infra_scope,
     string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
-    DEFAULT_PROFILES_LOOKBACK_SECONDS, DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
-    MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
+    DEFAULT_PROFILES_LOOKBACK_SECONDS, MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
 };
 use crate::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
@@ -275,27 +274,24 @@ impl TelemetryMonitorEvaluator {
                      LIMIT 100",
                     activity_clauses.join(" AND ")
                 );
-                let narrowed_types = if let Ok(rows) = self.query_rows(&activity_sql).await {
-                    let activity: Vec<ProfileTypeActivityRow> = rows
-                        .iter()
-                        .filter_map(|r| {
-                            let pt = r.get("profileType").and_then(Value::as_str)?.to_string();
-                            let unit = r
-                                .get("unit")
-                                .and_then(Value::as_str)
-                                .map(ToString::to_string);
-                            let sc = json_f64(r.get("totalSampleCount")).unwrap_or(0.0);
-                            Some(ProfileTypeActivityRow {
-                                profile_type: pt,
-                                unit,
-                                sample_count: sc,
-                            })
+                let rows = self.query_rows(&activity_sql).await?;
+                let activity: Vec<ProfileTypeActivityRow> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        let pt = r.get("profileType").and_then(Value::as_str)?.to_string();
+                        let unit = r
+                            .get("unit")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        let sc = json_f64(r.get("totalSampleCount")).unwrap_or(0.0);
+                        Some(ProfileTypeActivityRow {
+                            profile_type: pt,
+                            unit,
+                            sample_count: sc,
                         })
-                        .collect();
-                    narrow_profile_types_to_one_unit(&profile_types, &activity)
-                } else {
-                    profile_types.clone()
-                };
+                    })
+                    .collect();
+                let narrowed_types = narrow_profile_types_to_one_unit(&profile_types, &activity);
                 share_profile_clauses
                     .push(format!("profileType IN ({})", ch_in_list(&narrowed_types)));
             }
@@ -336,109 +332,32 @@ impl TelemetryMonitorEvaluator {
                  WHERE {samples_where} \
                    AND profileId GLOBAL IN (SELECT profileId FROM ProfileItemV3 WHERE {share_profile_where})"
             );
-            if let Ok(rows) = self.query_rows(&sample_sql).await {
-                if let Some(r) = rows.first() {
-                    let total = json_f64(r.get("totalVal")).unwrap_or(0.0);
-                    let matched = json_f64(r.get("matchedVal")).unwrap_or(0.0);
-                    let samples = json_u64(r.get("sampleCnt")).unwrap_or(0);
-                    let share = if total > 0.0 {
-                        ((matched / total) * 10_000.0).round() / 100.0
-                    } else {
-                        0.0
-                    };
-                    if let Some(obj) = payload.as_object_mut() {
-                        obj.insert(
-                            "functionShare".to_string(),
-                            json!({
-                                "functionName": func_name,
-                                "windowSampleCount": samples,
-                                "sharePercent": share,
-                            }),
-                        );
-                    }
+            // A read that fails, fails the check: without its share the check would end the incident
+            // of a function that is as hot as before.
+            let rows = self.query_rows(&sample_sql).await?;
+            if let Some(r) = rows.first() {
+                let total = json_f64(r.get("totalVal")).unwrap_or(0.0);
+                let matched = json_f64(r.get("matchedVal")).unwrap_or(0.0);
+                let samples = json_u64(r.get("sampleCnt")).unwrap_or(0);
+                let share = if total > 0.0 {
+                    ((matched / total) * 10_000.0).round() / 100.0
+                } else {
+                    0.0
+                };
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "functionShare".to_string(),
+                        json!({
+                            "functionName": func_name,
+                            "windowSampleCount": samples,
+                            "sharePercent": share,
+                        }),
+                    );
                 }
             }
         }
 
         Ok(payload)
-    }
-
-    pub(super) async fn query_security_events(
-        &self,
-        project_id: Uuid,
-        step: &Map<String, Value>,
-        now: DateTime<Utc>,
-    ) -> Result<Value, EvaluationError> {
-        let cfg = step
-            .get("securityEventsMonitor")
-            .or_else(|| step.get("securityEventMonitor"))
-            .and_then(Value::as_object);
-        let lookback = extract_lookback_seconds_with_default(
-            cfg,
-            "lastXSecondsOfEvents",
-            None,
-            DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
-        );
-        let start = now - ChronoDuration::seconds(lookback);
-
-        let mut clauses = vec![
-            format!("projectId = {}", ch_quote(&project_id.to_string())),
-            format!("time >= {}", ch_ts(start)),
-            format!("time < {}", ch_ts(now)),
-        ];
-        if let Some(cfg) = cfg {
-            let service_ids = string_list(cfg.get("telemetryServiceIds"));
-            if !service_ids.is_empty() {
-                clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
-            }
-            let severities = string_list(cfg.get("severityNames"));
-            if !severities.is_empty() {
-                clauses.push(format!("severityName IN ({})", ch_in_list(&severities)));
-            }
-            let categories = string_list(cfg.get("categoryNames"));
-            if !categories.is_empty() {
-                clauses.push(format!("categoryName IN ({})", ch_in_list(&categories)));
-            }
-            let classes = string_list(cfg.get("classNames"));
-            if !classes.is_empty() {
-                clauses.push(format!("className IN ({})", ch_in_list(&classes)));
-            }
-            let vendors = string_list(cfg.get("vendorNames"));
-            if !vendors.is_empty() {
-                clauses.push(format!("vendorName IN ({})", ch_in_list(&vendors)));
-            }
-            if let Some(rule_id) = non_empty_str(cfg.get("ruleId")) {
-                clauses.push(format!("ruleId = {}", ch_quote(rule_id)));
-            }
-            // Dashboard saves `messageContains`; fall back to legacy `message`.
-            if let Some(msg) = non_empty_str(cfg.get("messageContains"))
-                .or_else(|| non_empty_str(cfg.get("message")))
-            {
-                clauses.push(format!(
-                    "positionCaseInsensitiveUTF8(ifNull(message, ''), {}) > 0",
-                    ch_quote(msg)
-                ));
-            }
-            push_attribute_clauses(&mut clauses, cfg.get("attributes"));
-
-            let wl_clauses = compile_security_watchlist_clauses(
-                &self.pool,
-                project_id,
-                cfg.get("watchlistFilters"),
-            )
-            .await;
-            clauses.extend(wl_clauses);
-        }
-
-        let sql = format!(
-            "SELECT count() AS cnt FROM SecurityEventItemV1 WHERE {}",
-            clauses.join(" AND ")
-        );
-        let count = self.query_single_u64(&sql, "cnt").await?;
-        Ok(json!({
-            "securityEventCount": count,
-            "evaluatedAt": now.to_rfc3339(),
-        }))
     }
 
     pub(super) async fn query_llm(

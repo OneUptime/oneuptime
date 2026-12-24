@@ -2841,7 +2841,8 @@ impl TestClickHouse {
                         _id String, createdAt DateTime, projectId String, primaryEntityId String,
                         time DateTime64(9), fingerprint String, exceptionType String,
                         message String, environment String, escaped Bool, sessionId String,
-                        attributes Map(String, String), entityKeys Array(String),
+                        duplicateOf String, attributes Map(String, String),
+                        entityKeys Array(String),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
                     "CREATE TABLE ProfileItemV3 (
@@ -2866,6 +2867,7 @@ impl TestClickHouse {
                         time DateTime64(9), severityName String, categoryName String,
                         className String, vendorName String, ruleId String, message String,
                         attributes Map(String, String),
+                        attributeKeys Array(String) DEFAULT mapKeys(attributes),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
                 ] {
@@ -3213,7 +3215,7 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
                 "telemetryServiceIds": [svc_id.to_string()],
                 "entityKeys": ["ek-1"],
                 "environments": ["prod"],
-                "handling": "unhandled",
+                "unhandledOnly": true,
                 "excludedExceptionTypes": ["SyntaxError"],
                 "message": "bad",
                 "includeResolved": false,
@@ -3823,6 +3825,12 @@ async fn profile_monitor_hydrates_profile_stack_enforces_retention_and_narrows_u
         Some("c-prof-hot"),
         "expected deduplicated ProfileStackV1 share (75%) to trip >70% criteria: {eval:?}"
     );
+
+    // The samples cannot be read: the check fails. Without its share it would find the function no
+    // longer hot, and bring the monitor back.
+    let drop = "DROP TABLE ProfileSampleItemV3";
+    ch.client.execute(drop).await?;
+    assert!(tel.evaluate_monitor(m_prof, now).await.is_err());
     Ok(())
 }
 

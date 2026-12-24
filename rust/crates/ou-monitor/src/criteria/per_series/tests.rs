@@ -577,6 +577,79 @@ async fn a_check_without_a_series_is_judged_as_node_judges_it() -> TestResult {
     Ok(())
 }
 
+/// The Series card shows what the criteria compare: the error rate that is too high, and not the
+/// number of errors it is computed from.
+#[tokio::test]
+async fn the_series_card_shows_the_value_that_is_compared() -> TestResult {
+    let compares = |alias: &str| {
+        json!([{
+            "checkOn": "Metric Value",
+            "filterType": "Greater Than",
+            "value": 0,
+            "metricMonitorOptions": { "metricAlias": alias }
+        }])
+    };
+    let query = |alias: &str, metric: &str, unit: &str| {
+        json!({
+            "metricAliasData": { "metricVariable": alias, "legendUnit": unit },
+            "metricQueryData": { "filterData": { "metricName": metric } }
+        })
+    };
+    let points = |values: [f64; 2]| {
+        let points = values.map(|value| json!({ "value": value }));
+        json!({ "data": points })
+    };
+    let response = json!({
+        "metricViewConfig": {
+            "queryConfigs": [query("a", "http.errors", ""), query("b", "http.requests", "req")],
+            "formulaConfigs": [{ "metricAliasData": { "metricVariable": "c", "legendUnit": "%" } }]
+        },
+        "metricResult": [],
+        "seriesBreakdown": [{
+            "labels": { "host": "web" },
+            "aggregatedResults": [points([3.0, 4.0]), points([100.0, 200.0]), points([3.0, 2.0])]
+        }]
+    });
+    let of_errors = above(1_000);
+    for (criteria, value, unit, metric_name) in [
+        // The criteria that finds a problem, though another one is before it.
+        (
+            vec![
+                ("fine", "online", compares("b")),
+                ("failing", "offline", compares("c")),
+            ],
+            2.0,
+            Some("%"),
+            None,
+        ),
+        (
+            vec![("fine", "online", compares("$B"))],
+            200.0,
+            Some("req"),
+            Some("http.requests"),
+        ),
+        (
+            vec![("fine", "online", compares("a"))],
+            4.0,
+            None,
+            Some("http.errors"),
+        ),
+        // One that names none of them, and one that is not there: the formula.
+        (vec![("failing", "offline", of_errors)], 2.0, None, None),
+        (vec![("failing", "offline", compares("d"))], 2.0, None, None),
+    ] {
+        let (_, summary) = judge("Metrics", &step_with(&criteria), &response).await?;
+        let card = summary.series.ok_or("a Series card")?;
+        let row = card.rows.first().ok_or("a series")?;
+        assert_eq!(
+            (row.value, row.unit.as_deref(), row.metric_name.as_deref()),
+            (Some(value), unit, metric_name),
+            "{criteria:?}"
+        );
+    }
+    Ok(())
+}
+
 /// What the series share is in the view of each, and nothing of one is left in the next one's.
 #[test]
 fn a_series_sees_what_is_shared_and_what_is_its_own() -> TestResult {

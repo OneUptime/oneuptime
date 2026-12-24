@@ -1691,7 +1691,7 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
     let wl_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "SecurityWatchlist" ("_id", "version", "projectId", "name", "entityType", "source")
-           VALUES ($1, 1, $2, 'Blocked IPs', 'ip', 'manual')"#,
+           VALUES ($1, 1, $2, 'blocked_addresses', 'IP Address', 'Manual')"#,
     )
     .bind(wl_id)
     .bind(env.project_id)
@@ -1737,7 +1737,7 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
         json!({
             "telemetryServiceIds": ["svc-billing"],
             "messageContains": "admin login",
-            "watchlistFilters": [{ "field": "principalIp", "watchlist": wl_id.to_string(), "isNotOnList": false }],
+            "watchlistFilters": [{ "field": "principalIp", "watchlist": "blocked_addresses", "isNotOnList": false }],
             "lastXSecondsOfEvents": 60
         }),
         json!([{ "checkOn": "Security Event Count", "filterType": "Greater Than", "value": 0 }]),
@@ -1753,7 +1753,7 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
         json!({
             "telemetryServiceIds": ["svc-other"],
             "messageContains": "admin login",
-            "watchlistFilters": [{ "field": "principalIp", "watchlist": wl_id.to_string(), "isNotOnList": false }],
+            "watchlistFilters": [{ "field": "principalIp", "watchlist": "blocked_addresses", "isNotOnList": false }],
             "lastXSecondsOfEvents": 60
         }),
         json!([{ "checkOn": "Security Event Count", "filterType": "Greater Than", "value": 0 }]),
