@@ -7,6 +7,7 @@
 //! ceiling; whatever is cut says so (`isTruncated`), so a partial prompt is never shown as
 //! complete. Lengths are counted as Node counts them, in UTF-16 code units.
 
+use crate::llm::{LLMMessage, MessageRole};
 use serde_json::{json, Map, Value};
 
 /// The most of one request message kept (`MAX_MESSAGE_CONTENT_CHARS`).
@@ -81,6 +82,32 @@ fn serialized_length(payload: &Map<String, Value>) -> usize {
     utf16_len(&Value::Object(payload.clone()).to_string())
 }
 
+/// The messages of a model call that no call before it sent (`getNewMessagesForTranscript`): what
+/// follows the model's last answer. Each call sends the conversation whole, so the step of each
+/// keeps its own messages only; the answer before them is in the step of the call that got it.
+pub fn new_messages(messages: &[LLMMessage]) -> Vec<Value> {
+    let answered = messages
+        .iter()
+        .rposition(|message| message.role == MessageRole::Assistant)
+        .map_or(0, |last| last + 1);
+    messages
+        .iter()
+        .skip(answered)
+        .map(|message| json!({ "role": message.role, "content": message.content }))
+        .collect()
+}
+
+/// PostgreSQL keeps no NUL character in JSON, and a tool that read a binary file puts them out:
+/// each is kept as the replacement character, so the step is not lost for them.
+fn replace_nul(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{FFFD}"),
+        Value::Array(items) => items.iter_mut().for_each(replace_nul),
+        Value::Object(fields) => fields.values_mut().for_each(replace_nul),
+        _ => {}
+    }
+}
+
 /// `payload` with every cap applied (`clampPayload`), stamped `isTruncated` when anything was
 /// cut. A payload still past [`MAX_PAYLOAD_CHARS`] gives up whole fields, the cheapest to lose
 /// first, checking again after each: the request messages, the tool calls' arguments, the
@@ -148,6 +175,8 @@ pub fn clamp_payload(payload: Map<String, Value>) -> Map<String, Value> {
             .collect();
         clamped.insert("responseToolCalls".to_string(), Value::Array(calls));
     }
+
+    clamped.values_mut().for_each(replace_nul);
 
     let mut step = 0;
     while serialized_length(&clamped) > MAX_PAYLOAD_CHARS && step < 5 {
@@ -275,6 +304,52 @@ mod tests {
             Some(2_000)
         );
         assert_eq!(clamped["isTruncated"], json!(true));
+    }
+
+    #[test]
+    fn a_call_keeps_only_the_messages_that_no_call_before_it_sent() {
+        let mut conversation = vec![
+            LLMMessage::system("You fix code."),
+            LLMMessage::user("Fix the login."),
+        ];
+        assert_eq!(
+            new_messages(&conversation),
+            vec![
+                json!({ "role": "system", "content": "You fix code." }),
+                json!({ "role": "user", "content": "Fix the login." }),
+            ]
+        );
+        conversation.extend([
+            LLMMessage::assistant("Let me read it.", None),
+            LLMMessage::tool("call_1", "fn login() {}"),
+            LLMMessage::user("Finish within 2 calls."),
+        ]);
+        assert_eq!(
+            new_messages(&conversation),
+            vec![
+                json!({ "role": "tool", "content": "fn login() {}" }),
+                json!({ "role": "user", "content": "Finish within 2 calls." }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_nul_character_which_postgresql_does_not_keep_is_replaced() {
+        let clamped = clamp_payload(payload(json!({
+            "requestMessages": [{ "role": "tool", "content": "PNG\0\0" }],
+            "toolResult": "a\0b",
+            "responseToolCalls": [{ "name": "write_file", "arguments": { "content": "\0" } }],
+        })));
+        assert_eq!(
+            Value::Object(clamped),
+            json!({
+                "requestMessages": [{ "role": "tool", "content": "PNG\u{FFFD}\u{FFFD}" }],
+                "toolResult": "a\u{FFFD}b",
+                "responseToolCalls": [
+                    { "name": "write_file", "arguments": { "content": "\u{FFFD}" } }
+                ],
+            })
+        );
     }
 
     #[test]
