@@ -52,7 +52,9 @@ use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
 use crate::monitors::ssl::{check_certificate_with_resolver, SslCheckRequest};
-use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
+use crate::monitors::status_page::{
+    check_external_status_page, ExternalStatusPageConfig, PageScope,
+};
 use crate::monitors::step_limits::{
     can_retry, resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS,
     LOOKUP_REQUEST_TIMEOUT_MS, RETRY_PAUSE, SHORT_REQUEST_TIMEOUT_MS,
@@ -3343,6 +3345,48 @@ mod tests {
             .ok_or("missing status page response")?;
         assert_eq!(page.component_names, Some(vec!["API".to_string()]));
         assert_eq!(page.component_group_name.as_deref(), Some("Core"));
+        Ok(())
+    }
+
+    /// A monitor saved before it could watch several components has one filter: every component
+    /// whose name contains it (#17127).
+    #[tokio::test]
+    async fn an_old_monitor_watches_the_components_whose_names_contain_its_filter() -> TestResult {
+        let app = Router::new().route(
+            "/summary.json",
+            get(|| async {
+                Json(json!({
+                    "components": [
+                        { "id": "1", "name": "Git Operations", "status": "major_outage" },
+                        { "id": "2", "name": "Copilot", "status": "operational" }
+                    ],
+                    "incidents": [{ "name": "Copilot is slow", "components": [{ "id": "2" }] }]
+                }))
+            }),
+        );
+        let addr = serve(app).await?;
+        let res = run_step(
+            &executor()?,
+            "External Status Page",
+            json!({ "externalStatusPageMonitor": {
+                "statusPageUrl": format!("http://{addr}/summary.json"),
+                "provider": "Auto",
+                "componentName": "Operations",
+                "timeout": 10000,
+                "retries": 3
+            } }),
+        )
+        .await?;
+        let page = res
+            .external_status_page_response
+            .ok_or("missing status page response")?;
+        assert_eq!(page.component_names, Some(vec!["*Operations*".to_string()]));
+        assert_eq!(page.component_name.as_deref(), Some("Operations"));
+        assert_eq!(page.component_statuses.len(), 1);
+        assert_eq!(page.component_statuses[0].name, "Git Operations");
+        assert_eq!(page.overall_status, "major_outage");
+        assert_eq!(page.active_incident_count, 0);
+        assert_eq!(page.incidents_outside_scope_count, Some(1));
         Ok(())
     }
 
