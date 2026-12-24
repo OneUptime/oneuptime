@@ -97,6 +97,7 @@ pub mod security_case_values;
 pub mod security_cloud_waf;
 pub mod security_connections;
 pub mod security_data;
+pub mod security_data_arrivals;
 pub mod security_data_hooks;
 pub mod security_detection;
 pub mod security_entity_links;
