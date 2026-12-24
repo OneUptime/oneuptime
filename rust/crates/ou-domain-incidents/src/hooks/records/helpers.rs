@@ -4,6 +4,9 @@ use std::collections::HashMap;
 
 use super::*;
 use ou_config::each_once;
+use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_model_hooks::feed::user_markdown;
+use ou_model_hooks::DashboardUrl;
 
 impl RecordHooks {
     /// `IncidentService.onBeforeUpdate` (`StatusPageVisibility.normalizeWrite` +
@@ -1137,6 +1140,36 @@ pub(super) fn first_state_row(record: Record, created: &PgRow, is_first: bool) -
         }
     }
     row
+}
+
+/// Gives a state change that a person makes, and that says no cause, the one that names them:
+/// `said` and their name, linked (`IncidentStateTimelineService.onBeforeCreate` and its kin). The
+/// timeline, the feed and the email to an alert's owners show it.
+pub(super) async fn name_who_changed_state(
+    ctx: HookContext<'_>,
+    dashboard_url: &DashboardUrl,
+    create_by: &mut CreateBy,
+    project_id: &str,
+    said: &str,
+) -> Result<(), DbError> {
+    let data = &mut create_by.data;
+    if is_set(data, "rootCause") {
+        return Ok(());
+    }
+    let changed_by = read_consistent(
+        data,
+        &["createdByUserId", "createdByUser"],
+        "Created By User",
+    )?
+    .or_else(|| create_by.props.user_id.clone())
+    .filter(|user_id| !user_id.is_empty());
+    let Some(user_id) = changed_by else {
+        return Ok(());
+    };
+    let person = user_markdown(ctx.service, dashboard_url, &user_id, Some(project_id)).await?;
+    let cause = FeedMarkdown::template(&[said, ""], &[MarkdownArg::Markdown(&person)]);
+    data.insert("rootCause".to_string(), json!(cause.into_string()));
+    Ok(())
 }
 
 /// Node's `FeedApiKeyActorUtil`: a write made with an API key by no person is OneUptime's, made
