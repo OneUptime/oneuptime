@@ -33,7 +33,7 @@ const KEPT_EXTENSION_MAX_LENGTH: usize = 10;
 
 /// The answer to a request that passed every check and could not be carried out
 /// (`FORM_SUBMIT_FAILED_MESSAGE`).
-const FORM_SUBMIT_FAILED_MESSAGE: &str =
+pub(crate) const FORM_SUBMIT_FAILED_MESSAGE: &str =
     "Your response could not be submitted. Please try again in a few minutes.";
 
 /// Standard base64, padded to a whole number of four characters (`decodeBase64`). As Node reads
