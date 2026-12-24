@@ -42,8 +42,8 @@ use ou_notifications::aws_credentials::{
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
-    send_private_user_invitation, send_subscribed_to_status_page, send_team_member_invitation,
-    PrivateUserInvitationEmail, StatusPageSubscriptionEmail, TeamInvitationEmail,
+    send_private_user_invitation, send_subscribed_to_status_page, PrivateUserInvitationEmail,
+    StatusPageSubscriptionEmail,
 };
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, MailTransports,
@@ -57,6 +57,9 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_notifications::router::{
     is_valid_aws_sns_cert_url, EmailEventSecrets, NotificationRouterState,
+};
+use ou_notifications::team_invitation_email::{
+    send_team_member_invitation, InvitationAction, InvitationInviter, TeamInvitationEmail,
 };
 use ou_notifications::voice_sms::{AlternativeTelephonyDispatcher, TwilioClient};
 use parking_lot::Mutex;
@@ -1287,9 +1290,12 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         &TeamInvitationEmail {
             to_email: "invitee@example.test",
             project_name: "Acme",
-            register_link: "https://oneuptime.test/register",
+            inviter: InvitationInviter::new("Alice", "alice@example.test", None).as_ref(),
+            language: None,
+            is_accepted: false,
+            action: InvitationAction::CreateAccount("https://oneuptime.test/register"),
             home_url: PUBLIC_BASE,
-            invited_by_name: Some("Alice"),
+            is_self_hosted: true,
         },
         &opts,
     )
