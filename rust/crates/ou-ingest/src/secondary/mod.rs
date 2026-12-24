@@ -62,8 +62,9 @@ pub(super) use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
     map_wire_codec_error, parse_multipart_form, read_body_within, unexplained_refusal_response,
-    verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows, write_rows_http, BodyReadRefusal,
-    ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows, write_own_rows_http,
+    write_rows_http, BodyReadRefusal, ProtoReader, WireCodecError,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 pub(super) use axum::body::{Body, Bytes};
 pub(super) use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};

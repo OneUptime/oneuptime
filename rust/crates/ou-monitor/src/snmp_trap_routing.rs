@@ -925,7 +925,7 @@ pub async fn file_snmp_trap(
             .collect::<Vec<_>>()
             .join("\n");
         match clickhouse
-            .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
+            .insert_received_telemetry("LogItemV3", ndjson.as_bytes())
             .await
         {
             Ok(_) => filed.log_rows_written = log_rows.len(),
