@@ -30,7 +30,7 @@ flowchart TB
 | Où cela apparaît | **Surveillance des utilisateurs réels**, **Traces** et **Exceptions** | **Hôtes**, **Inventaire**, **Journaux** et **Exceptions** |
 | Comment l'installer | Dans le code de votre application | Comme une application, via votre gestionnaire d'appareils |
 
-Sur les appareils qui vous appartiennent, utilisez les deux, et donnez à l'appareil le même nom des deux côtés : dans le paramètre `device_name` de l'agent et dans le `host.name` que définit votre application. L'appareil forme alors un seul élément dans **Inventaire**, qui réunit la télémétrie de l'application et celle de l'appareil.
+Sur les appareils qui vous appartiennent, utilisez les deux, et donnez à l'appareil le même nom des deux côtés : dans le paramètre `device_name` de l'agent et dans le `host.name` que définit votre application. L'appareil forme alors un seul élément dans **Inventaire**, qui réunit la télémétrie de l'application et celle de l'appareil. Pour cela, l'application envoie avec une clé **Serveur** : voir [Nommer chaque appareil](/docs/rum/android-setup#nommer-chaque-appareil).
 
 ## Avant de commencer
 
