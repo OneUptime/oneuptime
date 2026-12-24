@@ -1,0 +1,25 @@
+name: Lane Test
+on:
+  push:
+    branches: ["lane-test/**"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+jobs:
+  workspace:
+    name: workspace ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [macos-15-intel, macos-latest]
+    env:
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - working-directory: rust
+        run: cargo check --locked --workspace --all-targets --keep-going
