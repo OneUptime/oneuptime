@@ -1,10 +1,10 @@
-//! Valkey-backed RPM limiter, queue/backpressure shedder, and ClickHouse
+//! RPM limiter, queue/backpressure shedder, and ClickHouse
 //! insert-backpressure recorder (`valkey_gates.rs`).
 //!
 //! - [`ValkeyRpmLimiter`]: implements [`RpmRateLimiter`] using Node's exact
 //!   atomic Lua script (`INCRBY` + `EXPIRE 120`) under
-//!   `telemetry:ingestkey:rate:<ingestionKeyId>:<minuteBucket>`. Fails OPEN when
-//!   Valkey is unreachable (`RpmDecision::CounterUnavailable`).
+//!   `telemetry:ingestkey:rate:<ingestionKeyId>:<minuteBucket>`. Fails OPEN while
+//!   the cache is unreachable (`RpmDecision::CounterUnavailable`).
 //! - [`ValkeyQueueShedder`]: implements [`QueueShedder`] by periodically
 //!   refreshing an in-memory snapshot from Valkey's `INFO memory`, as Node's
 //!   `TelemetryIngestShedding` decided; and on each request from the local

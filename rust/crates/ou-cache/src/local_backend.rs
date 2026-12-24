@@ -55,7 +55,7 @@ impl TimedEntry {
     }
 
     /// The whole number it counts.
-    fn count(&self) -> Result<i64, CacheError> {
+    pub(crate) fn count(&self) -> Result<i64, CacheError> {
         let text = self.value.text()?;
         text.trim().parse().map_err(|_| not_an_integer())
     }
