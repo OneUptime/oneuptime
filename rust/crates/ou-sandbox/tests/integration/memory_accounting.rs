@@ -32,8 +32,7 @@ const FOUR_MIB: usize = 4 * 1024 * 1024;
 async fn copies_of_a_value_share_what_it_holds() {
     // V8 holds a string once, however many variables and slots refer to it,
     // and so does the interpreter: twenty copies of 4 MiB are 4 MiB, where
-    // each copy used to be a string of its own, 80 MiB past the 64 MiB limit
-    // (#14098).
+    // each copy used to be a string of its own (#14098).
     let copies = run(&format!(
         "const s = 'x'.repeat(4 * 1024 * 1024); const copies = [{}]; return copies.length;",
         vec!["s"; 20].join(", ")
@@ -59,6 +58,23 @@ async fn copies_of_a_value_share_what_it_holds() {
         "{}",
         closures.peak_memory_bytes
     );
+}
+
+/// The guides to monitors and runbooks say 128 MB, which is what Node's isolate had.
+#[tokio::test]
+async fn a_script_may_hold_as_much_as_the_guides_say() {
+    let hold = |mib: usize| {
+        format!(
+            "const held = [];
+             for (let i = 0; i < {mib}; i++) {{ held.push('x'.repeat(1024 * 1024)); }}
+             return held.length;"
+        )
+    };
+    let fits = run(&hold(100)).await;
+    assert_eq!(fits.script_error, None);
+    assert_eq!(fits.return_value, json!(100));
+    let too_much = run(&hold(130)).await;
+    assert!(ran_out_of_memory(&too_much), "{:?}", too_much.script_error);
 }
 
 #[tokio::test]

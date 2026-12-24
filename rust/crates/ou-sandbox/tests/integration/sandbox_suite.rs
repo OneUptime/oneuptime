@@ -379,7 +379,7 @@ async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
 async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
     let runner = SandboxRunner::new();
 
-    // ADR-004 memory limit validator (32..=64 MiB)
+    // ADR-004 memory limit validator (32..=128 MiB)
     assert!(SandboxOptions::default()
         .with_adr004_memory_limit(MIN_MEMORY_LIMIT_BYTES)
         .is_ok());

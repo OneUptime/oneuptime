@@ -38,11 +38,12 @@ use std::sync::Arc;
 
 /// Default script wall-clock timeout (`5,000 ms`).
 pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 5_000;
-/// ADR-004 minimum production memory budget (`32 MiB`).
+/// The least memory a script can be given (`32 MiB`, ADR-004).
 pub const MIN_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
-/// ADR-004 maximum production memory budget (`64 MiB`).
-pub const MAX_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
-/// Default memory budget (`64 MiB`).
+/// The most memory a script can be given (`128 MiB`, ADR-004): what Node's isolate had
+/// (`VMRunner.ts`), and what the guides to monitors and runbooks say.
+pub const MAX_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
+/// The memory a script has unless its caller says otherwise (`128 MiB`).
 pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = MAX_MEMORY_LIMIT_BYTES;
 /// Default instruction/step fuel ceiling (`100,000,000` operations, #13959).
 pub const DEFAULT_FUEL_LIMIT: u64 = 100_000_000;
@@ -58,9 +59,8 @@ pub struct SandboxOptions {
     pub remaining_workflow_ms: Option<u64>,
     /// Maximum interpreter instruction/step fuel budget (`u64::MAX`: none).
     pub fuel_limit: u64,
-    /// Per-invocation heap memory ceiling in bytes: `32..=64 MiB` for a
-    /// workflow's or a monitor's script (ADR-004); a Runner's JavaScript
-    /// step has Node's 128 MiB.
+    /// Per-invocation heap memory ceiling in bytes: `128 MiB` for a
+    /// workflow's, a monitor's and a Runner's script alike (ADR-004).
     pub memory_limit_bytes: usize,
     /// SSRF policy applied by the default `PinnedHttpBridge`.
     pub http_policy: SsrfPolicy,
@@ -106,7 +106,7 @@ impl SandboxOptions {
         self
     }
 
-    /// Validates and sets a production ADR-004 memory budget within `32 MiB..=64 MiB`.
+    /// Validates and sets a production ADR-004 memory budget within `32 MiB..=128 MiB`.
     pub fn with_adr004_memory_limit(mut self, bytes: usize) -> Result<Self, SandboxError> {
         if !(MIN_MEMORY_LIMIT_BYTES..=MAX_MEMORY_LIMIT_BYTES).contains(&bytes) {
             return Err(SandboxError::InvalidConfiguration(format!(
