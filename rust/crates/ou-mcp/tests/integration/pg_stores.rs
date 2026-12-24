@@ -62,7 +62,7 @@ fn test_pg_service(pool: &PgPool) -> Arc<PgService> {
     ))
 }
 
-async fn seed_project_and_user(
+pub(crate) async fn seed_project_and_user(
     pool: &PgPool,
     project_name: &str,
     slug: &str,
@@ -943,7 +943,7 @@ async fn pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_cr
 }
 
 /// A state, severity or other row of an ordered list, seeded for the workflow tools.
-async fn seed_list_row(
+pub(crate) async fn seed_list_row(
     pool: &PgPool,
     table: &str,
     project_id: Uuid,
@@ -1538,10 +1538,10 @@ async fn pg_mcp_public_status_page_tools_read_the_pages_own_routes() -> TestResu
 
 /// One permission an API key is given: its name, the label it is limited to, and whether it is a
 /// block.
-type KeyGrant<'a> = (&'a str, Option<&'a str>, bool);
+pub(crate) type KeyGrant<'a> = (&'a str, Option<&'a str>, bool);
 
 /// An API key of `project` that holds `grants`: what it is sent as.
-async fn seed_api_key(
+pub(crate) async fn seed_api_key(
     pool: &PgPool,
     project: Uuid,
     grants: &[KeyGrant<'_>],
@@ -1590,7 +1590,7 @@ fn mcp_server(pool: &PgPool) -> axum::Router {
 }
 
 /// The MCP server on `pool`, whose tools read and write through `service`.
-fn mcp_server_writing_through(service: Arc<PgService>, pool: &PgPool) -> axum::Router {
+pub(crate) fn mcp_server_writing_through(service: Arc<PgService>, pool: &PgPool) -> axum::Router {
     let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
         pool.clone(),
         PgAuthSettings::default(),
@@ -1610,7 +1610,7 @@ fn mcp_server_writing_through(service: Arc<PgService>, pool: &PgPool) -> axum::R
 }
 
 /// What `key` is answered when it calls `tool` over `POST /mcp`.
-async fn call_tool(
+pub(crate) async fn call_tool(
     app: &axum::Router,
     key: &str,
     tool: &str,
