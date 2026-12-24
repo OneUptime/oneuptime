@@ -44,7 +44,9 @@ use ou_jobs::PgJobQueue;
 use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, CriteriaReplacedBecause,
 };
-use rule_move::{point_auto_import_rule, RuleMove};
+use rule_move::{
+    monitors_made_meanwhile, point_auto_import_rule, RuleMove, MAX_MONITORS_PER_CHANGE,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -66,6 +68,9 @@ pub(super) const TEMPLATE_CHANGE_STALE_QUEUED_MINUTES: i64 = 2;
 pub(super) const TEMPLATE_CHANGE_MAX_QUEUED_HOURS: i64 = 6;
 /// How often a change left behind is picked up again (`MAX_MONITOR_TEMPLATE_CHANGE_RESUMES`).
 pub(super) const MAX_TEMPLATE_CHANGE_RESUMES: i32 = 3;
+/// How often a change looks for monitors its auto import rule made while it ran
+/// (`MAX_AUTO_IMPORT_RULE_APPEND_ROUNDS`).
+const MAX_RULE_APPEND_ROUNDS: u32 = 3;
 /// Why a monitor was not reached when the change failed (`MONITOR_NOT_REACHED_FAILED`).
 pub(super) const MONITOR_NOT_REACHED_FAILED: &str = "The change stopped before it finished.";
 /// Why an alert policy's change leaves a monitor as it is (`MONITOR_NO_LONGER_THE_POLICYS`).
@@ -500,6 +505,9 @@ struct ClaimedTemplateChange {
     clear_template_settings: bool,
     delete_template_when_done: bool,
     target_ids: Vec<String>,
+    /// How many of `target_ids` were handed out to be changed.
+    position: usize,
+    rule_append_rounds: u32,
     lines: Vec<Value>,
     processed_ids: HashSet<String>,
     resolved_incidents: u64,
@@ -517,6 +525,60 @@ impl ClaimedTemplateChange {
             matches!(outcome, Some("changed" | "unchanged"))
         };
         self.lines.iter().filter(is_on_it).count() >= self.target_ids.len()
+    }
+
+    /// The next monitor to change. After the last one come those that the auto import rule of
+    /// the change made meanwhile, so that none is left behind when the rule is moved.
+    async fn next_monitor(
+        &mut self,
+        deps: &ExecutorDeps,
+        actor: &TemplateChangeActor,
+    ) -> Result<Option<String>, HandlerError> {
+        if self.position == self.target_ids.len() {
+            self.add_monitors_made_meanwhile(deps, actor).await?;
+        }
+        let next = self.target_ids.get(self.position).cloned();
+        self.position += usize::from(next.is_some());
+        Ok(next)
+    }
+
+    async fn add_monitors_made_meanwhile(
+        &mut self,
+        deps: &ExecutorDeps,
+        actor: &TemplateChangeActor,
+    ) -> Result<(), HandlerError> {
+        let (Some(rule_id), Some(template_id)) = (self.auto_import_rule_id, self.template_id)
+        else {
+            return Ok(());
+        };
+        if self.stopped || self.kind != "link" || self.rule_append_rounds >= MAX_RULE_APPEND_ROUNDS
+        {
+            return Ok(());
+        }
+        self.rule_append_rounds += 1;
+        let made = monitors_made_meanwhile(
+            deps,
+            actor,
+            (self.project_id, rule_id),
+            template_id,
+            &self.target_ids,
+        )
+        .await?;
+        if made.is_empty() || self.target_ids.len() + made.len() > MAX_MONITORS_PER_CHANGE {
+            return Ok(());
+        }
+        self.target_ids.extend(made);
+        // Kept, so a run that goes on after this one knows them.
+        sqlx::query(
+            r#"UPDATE "MonitorTemplateChange" SET "monitorIds" = $2, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(self.change_id)
+        .bind(json!(self.target_ids))
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 
     async fn fail(
@@ -663,6 +725,8 @@ async fn claim_template_change_row(
         clear_template_settings,
         delete_template_when_done,
         target_ids,
+        position: 0,
+        rule_append_rounds: 0,
         lines,
         processed_ids,
         resolved_incidents,
@@ -740,8 +804,7 @@ async fn run_claimed_template_change(
     };
     let mut since_flush = 0usize;
 
-    let target_ids_snapshot = run.target_ids.clone();
-    for mid in &target_ids_snapshot {
+    while let Some(mid) = run.next_monitor(deps, &actor).await? {
         if run.processed_ids.contains(&mid.to_ascii_lowercase()) {
             continue;
         }
@@ -795,7 +858,7 @@ async fn run_claimed_template_change(
             &actor,
             &TemplateMonitorChangeInput {
                 project_id: run.project_id,
-                monitor_id_str: mid,
+                monitor_id_str: &mid,
                 kind: &run.kind,
                 target_template_id: run.template_id,
                 template: loaded_template.as_ref(),
