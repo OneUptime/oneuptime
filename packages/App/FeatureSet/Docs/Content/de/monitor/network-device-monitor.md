@@ -200,18 +200,19 @@ Jede Stelle, die ein Gerät zeigt — die Geräteliste, die Geräte-Seite eines 
 | --- | --- |
 | **Up** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor hat das Gerät erreicht. |
 | **Ausgefallen** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor konnte das Gerät nicht erreichen. |
-| **Ausstehend** | Noch kein Urteil: nie abgefragt, keine Sonde zugewiesen, kein Monitor gebunden, oder der gebundene Monitor ist ausgeschaltet oder archiviert. |
+| **Ausstehend** | Kein Urteil: nie abgefragt, Abfrage ausgeschaltet, keine Sonde zugewiesen, kein Monitor gebunden, oder der gebundene Monitor ist ausgeschaltet oder archiviert. |
 
 | Zusatz | Erscheint, wenn | Was zu tun ist |
 | --- | --- | --- |
 | **Veraltet** | Seit deutlich mehr als dem Intervall des Geräts keine Abfrage versucht wurde. | Prüfen Sie, ob die Sonde des Geräts online ist und mit ihrer Flotte Schritt hält. Solange seine Sonde im Rückstand ist, behalten die Monitore des Geräts ihren Status, bis seine Abfrage kommt. |
-| **Keine Sonde** | Das Gerät wird von einer Sonde abgefragt, hat aber keine, oder seine Abfrage ist aus. | Weisen Sie eine Sonde zu, die es erreicht; bis dahin fragt nichts es ab. |
+| **Abfrage aus** | Die Abfrage des Geräts ist ausgeschaltet, daher prüft es nichts: Es hat keinen Status, und sein Standort lässt es außen vor. | Schalten Sie **Abfrage aktiviert** wieder ein; nach seiner nächsten Abfrage hat das Gerät wieder einen Status. |
+| **Keine Sonde** | Das Gerät wird von einer Sonde abgefragt, hat aber keine. | Weisen Sie eine Sonde zu, die es erreicht; bis dahin fragt nichts es ab. |
 | **Kein Monitor** | Das Gerät nutzt die [Überschreibung mit gebundenem Monitor](#die-überschreibung-mit-gebundenem-monitor), und nichts ist gebunden. | Binden Sie einen Monitor oder stellen Sie es wieder auf Sondenabfrage um. |
 | **SNMP schlägt fehl** | Per Ping erreichbar, aber der letzte SNMP-Walk ist fehlgeschlagen. | Prüfen Sie die Anmeldedaten, den SNMP-Agenten oder eine ACL. |
 | **Überwachung aus** | Die Überwachung des gebundenen Monitors ist ausgeschaltet, daher zeigt das Gerät **Ausstehend** statt des Status, bei dem der Monitor stehen blieb. | Schalten Sie die Überwachung des Monitors wieder ein, oder binden Sie einen anderen Monitor. |
 | **Monitor archiviert** | Der gebundene Monitor ist archiviert, daher zeigt das Gerät **Ausstehend** statt des Status, bei dem der Monitor stehen blieb. | Heben Sie die Archivierung des Monitors auf, oder binden Sie einen anderen Monitor. |
 
-Die Liste **Geräte** hat einen Filter **SNMP** mit drei Werten: **OK** (der letzte Walk war erfolgreich), **Fehlerhaft** (der letzte Walk ist fehlgeschlagen) und **Nicht konfiguriert** (nur angepingt, keine Anmeldedaten oder nie abgefragt). „Bei welchen Geräten funktionieren die Anmeldedaten nicht mehr“ ist damit ein Klick. Die Spalte **Schnittstellen (aktiv / ausgefallen)** der Liste zeigt **Kein SNMP** statt `0 / 0` für ein Gerät, das angepingt und nie abgefragt wird: Null funktionierende Ports wären eine andere Aussage, und eine falsche.
+Die Liste **Geräte** hat einen Filter **SNMP** mit drei Werten: **OK** (der letzte Walk war erfolgreich), **Fehlerhaft** (der letzte Walk ist fehlgeschlagen) und **Nicht konfiguriert** (nur angepingt, keine Anmeldedaten oder nie abgefragt). „Bei welchen Geräten funktionieren die Anmeldedaten nicht mehr“ ist damit ein Klick. Die Spalte **Schnittstellen (aktiv / ausgefallen)** der Liste zeigt **Kein SNMP** statt `0 / 0` für ein Gerät, das angepingt und nie abgefragt wird: Null funktionierende Ports wären eine andere Aussage, und eine falsche. Sie zeigt **Nicht gelesen**, wenn **Schnittstellen abfragen** ausgeschaltet ist, und einen Strich, wenn niemand das Gerät abfragt.
 
 ## SNMP-Anmeldedaten und Anmeldedatenprofile
 
@@ -292,9 +293,9 @@ Die Abfrage befindet sich auf der **Einstellungen**-Seite des Geräts, in der Ka
 | Einstellung | Beschreibung | Standard |
 | --- | --- | --- |
 | Sonde | Die Sonde, die das Gerät abfragt. | Beim Hinzufügen des Geräts festgelegt |
-| Abfrage aktiviert | Die Sonde fragt das Gerät nach dem Zeitplan unten ab. Schalten Sie sie aus, um die Abfrage anzuhalten, ohne das Gerät zu löschen. | An |
+| Abfrage aktiviert | Die Sonde fragt das Gerät nach dem Zeitplan unten ab. Schalten Sie sie aus, um die Abfrage anzuhalten, ohne das Gerät zu löschen. Solange sie aus ist, hat das Gerät keinen Status, und sein Standort lässt es außen vor. | An |
 | Abfrageintervall (Minuten) | Wie oft die Sonde das Gerät abfragt. Mindestens 1 Minute. | 5 |
-| Schnittstellen abfragen | Bei jeder Abfrage die Schnittstellentabellen (IF-MIB) abfragen: Status, Bandbreite, Auslastung und Fehler jedes Ports, dazu die LLDP- und CDP-Nachbarn für die Karte. | An |
+| Schnittstellen abfragen | Bei jeder Abfrage die Schnittstellentabellen (IF-MIB) abfragen: Status, Bandbreite, Auslastung und Fehler jedes Ports, dazu die LLDP- und CDP-Nachbarn für die Karte. Solange es aus ist, hat das Gerät keine Schnittstellenzahlen. | An |
 | Verbundene Endpunkte erfassen | Zusätzlich die ARP- und Bridge-Forwarding-Tabellen abfragen, um zu finden, was am Gerät angeschlossen ist: POS-Terminals, Drucker, Telefone, Laptops. Aus einer ARP-Tabelle ergänzt es außerdem die MAC-Adresse von Geräten, die unter diesen Adressen registriert sind. Kostet zusätzliche Walks pro Abfrage. | Aus |
 | OID-Erfassungsvorlage | Eine gemeinsame, benannte OID-Liste, die das Gerät erfasst. Eine Änderung der Vorlage ändert jedes verknüpfte Gerät bei seiner nächsten Abfrage. | Keine |
 | Gerätespezifische Integritäts-OIDs | Zusätzliche OIDs, die nur dieses Gerät erfasst, zusätzlich zu denen seiner Vorlage. | Keine |
@@ -1240,7 +1241,8 @@ Die Übersicht des Geräts hat eine Karte **Verbunden mit**, die Switch, Port un
 :::details Ein Gerät bleibt auf Ausstehend
 Ein Gerät zeigt **Ausstehend**, solange noch nichts über es berichtet hat. Lesen Sie den Zusatz neben dem Status:
 
-- **Keine Sonde**: Weisen Sie eine Sonde zu oder schalten Sie **Abfrage aktiviert** wieder ein. Bis dahin fragt nichts das Gerät ab.
+- **Abfrage aus**: Schalten Sie **Abfrage aktiviert** wieder ein. Bis dahin fragt nichts das Gerät ab.
+- **Keine Sonde**: Weisen Sie eine Sonde zu. Bis dahin fragt nichts das Gerät ab.
 - **Kein Monitor**: Das Gerät nutzt die [Überschreibung mit gebundenem Monitor](#die-überschreibung-mit-gebundenem-monitor), und nichts ist gebunden. Binden Sie einen Monitor oder verwenden Sie **Switch to Probe Polling**, damit seine Sonde es anpingt.
 - Gar kein Zusatz: Das Gerät hat eine Sonde und wartet auf seine erste Abfrage. In einer großen Flotte verteilt eine Sonde pro Zyklus eine begrenzte Zahl von Geräten, die erste Abfrage kann also länger dauern als das Intervall des Geräts.
 

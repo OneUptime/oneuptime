@@ -1972,7 +1972,7 @@ export default class NetworkDevice extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Polling Enabled",
     description:
-      "Whether the assigned probe polls this device on a schedule. Disable to pause SNMP polling without deleting the device.",
+      "Whether the assigned probe polls this device on a schedule. Disable to pause polling without deleting the device: nothing checks it then, so it has no status and its site leaves it out until it is polled again.",
     defaultValue: true,
   })
   public isPollingEnabled?: boolean = undefined;
@@ -2049,7 +2049,7 @@ export default class NetworkDevice extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Walk Interfaces",
     description:
-      "Walk the IF-MIB interface tables on each poll to inventory interfaces, bandwidth, and errors. Also collects LLDP/CDP neighbors for the topology graph.",
+      "Walk the IF-MIB interface tables on each poll to inventory interfaces, bandwidth, and errors. Also collects LLDP/CDP neighbors for the topology graph. The interface counts are empty while it is disabled.",
     defaultValue: true,
   })
   public walkInterfaces?: boolean = undefined;
@@ -2901,7 +2901,7 @@ export default class NetworkDevice extends BaseModel {
     type: TableColumnType.Date,
     title: "Last Poll Received At",
     description:
-      "When OneUptime received the poll whose result this device shows (isReachable, isSnmpReachable, the interface counts, the SNMP table and transceiver snapshots). A poll received earlier never overwrites that result: a retried poll, or one that waited longer in the queue than the poll after it. Managed by OneUptime.",
+      "When OneUptime received the poll whose result this device shows (isReachable, isSnmpReachable, the interface counts, the SNMP table and transceiver snapshots). A poll received earlier never overwrites that result: a retried poll, or one that waited longer in the queue than the poll after it. Enabling polling sets it too, so that only polls after that count. Managed by OneUptime.",
   })
   public lastPollReceivedAt?: Date = undefined;
 
@@ -2930,7 +2930,7 @@ export default class NetworkDevice extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Is Reachable",
     description:
-      "Whether the most recent SNMP walk reached this device. NULL means it has never been polled. This — not the age of lastSeenAt — is what the device list, the topology graph and the site rollup read, so a device whose last poll succeeded is never shown as down just because the probe is behind schedule. Managed by the probe.",
+      "Whether the most recent poll reached this device, by ping or by an SNMP walk. NULL means that no poll has reported it yet, or that nobody polls it: its polling is disabled, or it has no probe. This — not the age of lastSeenAt — is what the device list, the topology graph and the site rollup read, so a device whose last poll succeeded is never shown as down just because the probe is behind schedule. Managed by the probe.",
     serverOwned: ServerOwned.Always,
   })
   public isReachable?: boolean = undefined;
@@ -2960,7 +2960,7 @@ export default class NetworkDevice extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Is SNMP Reachable",
     description:
-      "Whether the most recent SNMP walk of this device succeeded. Separate from isReachable, which is the ping verdict: a device that answers ping but not SNMP is Up with a failing SNMP walk, which almost always means wrong credentials or SNMP disabled on the device. NULL means no walk was attempted — the device has no usable SNMP credentials (it is pinged only) or has never been polled. Managed by the probe.",
+      "Whether the most recent SNMP walk of this device succeeded. Separate from isReachable, which is the ping verdict: a device that answers ping but not SNMP is Up with a failing SNMP walk, which almost always means wrong credentials or SNMP disabled on the device. NULL means no walk was attempted — the device has no usable SNMP credentials (it is pinged only), no poll has reported it yet, or nobody polls it. Managed by the probe.",
     serverOwned: ServerOwned.Always,
   })
   public isSnmpReachable?: boolean = undefined;
@@ -3049,7 +3049,8 @@ export default class NetworkDevice extends BaseModel {
   @TableColumn({
     type: TableColumnType.Number,
     title: "Interfaces Total",
-    description: "Cached total count of interfaces on this device",
+    description:
+      "Total count of interfaces on this device, from the last SNMP walk that read them. NULL when nothing reads them.",
     serverOwned: ServerOwned.Always,
   })
   public interfacesTotal?: number = undefined;
@@ -3075,7 +3076,8 @@ export default class NetworkDevice extends BaseModel {
   @TableColumn({
     type: TableColumnType.Number,
     title: "Interfaces Up",
-    description: "Cached count of operationally up interfaces on this device",
+    description:
+      "Count of operationally up interfaces on this device, from the last SNMP walk that read them. NULL when nothing reads them.",
     serverOwned: ServerOwned.Always,
   })
   public interfacesUp?: number = undefined;
@@ -3101,7 +3103,8 @@ export default class NetworkDevice extends BaseModel {
   @TableColumn({
     type: TableColumnType.Number,
     title: "Interfaces Down",
-    description: "Cached count of operationally down interfaces on this device",
+    description:
+      "Count of operationally down interfaces on this device, from the last SNMP walk that read them. NULL when nothing reads them.",
     serverOwned: ServerOwned.Always,
   })
   public interfacesDown?: number = undefined;

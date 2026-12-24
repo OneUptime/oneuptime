@@ -18,7 +18,8 @@ pub(super) use ou_db_pg::{
     OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
 pub(super) use ou_model_hooks::network_device_status::{
-    request_site_rollups, restamp_monitor_backed_devices, roll_up_sites, MonitorBacked,
+    forget_polls_nobody_renews, request_site_rollups, restamp_monitor_backed_devices,
+    roll_up_sites, MonitorBacked,
 };
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row as _};

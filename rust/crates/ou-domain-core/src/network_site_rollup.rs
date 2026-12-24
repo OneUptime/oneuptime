@@ -1,25 +1,24 @@
-//! A network site's health rollup, as Node's `NetworkSiteService.recomputeRollupForSite` works
-//! it out (`SiteStatusRollupUtil`, `DeviceHealthAggregation`, `NetworkSiteRollupDue`,
-//! `NetworkSiteMaintenanceSuppression`).
+//! A network site's health rollup.
 //!
 //! A site's status is rolled up from every device at the site and every site below it: the
 //! devices read as health buckets over the whole subtree (however large), a device that
-//! reports through a monitor by its monitor's status, any other by whether its probe reaches
-//! it and how fresh its last contact is. A site under an ongoing maintenance window rolls up
+//! reports through a monitor by its monitor's status, any other by what its last poll found. A
+//! device that nothing speaks for has no vote: no poll has reported it yet, nobody polls it any
+//! more, or its monitor is not checked. A site under an ongoing maintenance window rolls up
 //! as it is; a site above one leaves the maintained part out of its vote, but counts it in a
 //! share's denominator. The site's policy reads the votes: the worst status wins, or the share
 //! of devices down picks the offline, degraded or operational status of the project's ladder.
 //!
 //! What changes is written in one transaction: the site's status and when its rollup is next
-//! due (the moment a device on the freshness fallback goes stale, or the site's safety net),
-//! its status timeline, and what the change owes its alert (`alerts`) - opened through the
-//! alert's own pipeline, with the site's owners, when the site turns unhealthy and alerting is
-//! on; resolved when it recovers, or when nothing at the site reports any more.
+//! due (the site's safety net), its status timeline, and what the change owes its alert
+//! (`alerts`) - opened through the alert's own pipeline, with the site's owners, when the site
+//! turns unhealthy and alerting is on; resolved when it recovers, or when nothing at the site
+//! reports any more.
 
 pub(crate) mod alerts;
 
 use alerts::{next_alert, settle_now, Found, NextAlert};
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use ou_db_pg::{AuditEvent, AuditUpdate, DbError, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgExecutor, PgPool, Row};
@@ -30,14 +29,6 @@ use uuid::Uuid;
 /// (`NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS`).
 pub const NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS: i64 = 12;
 
-/// A device's polling interval when it names none (`DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES`).
-const DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES: i64 = 5;
-/// Polls a device may miss before its last contact is stale (`DEVICE_MISSED_POLL_ALLOWANCE`).
-const DEVICE_MISSED_POLL_ALLOWANCE: i64 = 3;
-/// The shortest stale window (`DEVICE_MIN_STALE_WINDOW_IN_MINUTES`).
-const DEVICE_MIN_STALE_WINDOW_IN_MINUTES: i64 = 10;
-/// How old a stale bucket's synthetic contact is (`SYNTHETIC_STALE_AGE_IN_MINUTES`).
-const SYNTHETIC_STALE_AGE_IN_MINUTES: i64 = 365 * 24 * 60;
 /// A share's threshold when a site names none (`DefaultSiteOfflineThresholdPercent`).
 const DEFAULT_SITE_OFFLINE_THRESHOLD_PERCENT: f64 = 50.0;
 /// Statuses read of a project (`LIMIT_PER_PROJECT`).
@@ -80,33 +71,6 @@ pub fn next_safety_net_at(site_id: &str, now: DateTime<Utc>) -> DateTime<Utc> {
     at_ms(now_ms + period - into_period)
 }
 
-/// Whether a bucket's devices are on the freshness fallback (`isOnFreshnessFallback`): polled
-/// by a probe that has no verdict yet, seen, and not stale, so only time changes their answer.
-pub fn is_on_freshness_fallback(group: &DeviceHealthGroup) -> bool {
-    !is_monitor_backed(group.monitoring_method.as_deref())
-        && group.is_reachable.is_none()
-        && group.has_been_seen
-        && !group.is_stale
-}
-
-/// When a site's rollup is next due (`nextRollupDueAt`): the first moment one of its voting
-/// devices on the freshness fallback goes stale, or its safety net, never before `now`.
-pub fn next_rollup_due_at(
-    site_id: &str,
-    groups: &[DeviceHealthGroup],
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let mut due = next_safety_net_at(site_id, now);
-    for group in groups {
-        if let Some(fresh_until) = group.fresh_until {
-            if is_on_freshness_fallback(group) && fresh_until < due {
-                due = fresh_until;
-            }
-        }
-    }
-    due.max(now)
-}
-
 // ---------------------------------------------------------------------------
 // Devices as health buckets (`DeviceHealthAggregation`).
 // ---------------------------------------------------------------------------
@@ -118,39 +82,18 @@ pub struct DeviceHealthGroup {
     pub monitor_status_id: Option<Uuid>,
     /// How they are monitored (`Probe`, `Monitor`).
     pub monitoring_method: Option<String>,
-    /// Their probe's verdict.
+    /// What their last poll found, while somebody polls them.
     pub is_reachable: Option<bool>,
-    /// Whether they were ever polled.
-    pub has_been_polled: bool,
-    /// Whether they were ever seen.
-    pub has_been_seen: bool,
-    /// Whether, with no verdict, their last contact is older than their stale window.
-    pub is_stale: bool,
     /// Whether any of them has an interface down.
     pub has_down_interfaces: bool,
     /// How many devices the bucket holds.
     pub device_count: i64,
-    /// When the first of them on the freshness fallback goes stale.
-    pub fresh_until: Option<DateTime<Utc>>,
 }
 
-/// The stale window of a device, in minutes, as SQL over the devices as `d`
-/// (`STALE_WINDOW_IN_MINUTES_SQL`).
-fn stale_window_sql(d: &str) -> String {
-    format!(
-        r#"GREATEST((CASE WHEN {d}."pollingIntervalInMinutes" IS NULL OR {d}."pollingIntervalInMinutes" <= 0
-             THEN {DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES}
-             ELSE GREATEST({d}."pollingIntervalInMinutes", 1) END)::numeric * {DEVICE_MISSED_POLL_ALLOWANCE},
-           {DEVICE_MIN_STALE_WINDOW_IN_MINUTES})"#
-    )
-}
-
-/// What judges a device's health, as SQL over the devices as `d` at the moment `now`, each with
-/// its name in a [`DeviceHealthGroup`] (`DEVICE_HEALTH_DISCRIMINATOR_COLUMNS`): devices alike in
-/// all of it are one bucket.
-pub(crate) fn health_columns(d: &str, now: &str) -> [(String, &'static str); 7] {
-    let window = stale_window_sql(d);
-    let contact = format!(r#"GREATEST({d}."lastPolledAt", {d}."lastSeenAt")"#);
+/// What judges a device's health, as SQL over the devices as `d`, each with its name in a
+/// [`DeviceHealthGroup`] (`DEVICE_HEALTH_DISCRIMINATOR_COLUMNS`): devices alike in all of it are
+/// one bucket.
+pub(crate) fn health_columns(d: &str) -> [(String, &'static str); 4] {
     [
         (
             format!(r#"{d}."currentMonitorStatusId""#),
@@ -159,87 +102,56 @@ pub(crate) fn health_columns(d: &str, now: &str) -> [(String, &'static str); 7] 
         (format!(r#"{d}."monitoringMethod""#), "monitoringMethod"),
         (format!(r#"{d}."isReachable""#), "isReachable"),
         (
-            format!(r#"({d}."lastPolledAt" IS NOT NULL)"#),
-            "hasBeenPolled",
-        ),
-        (format!(r#"({d}."lastSeenAt" IS NOT NULL)"#), "hasBeenSeen"),
-        (
-            format!(
-                r#"(CASE WHEN {d}."isReachable" IS NULL AND {d}."lastSeenAt" IS NOT NULL
-                     THEN ({contact} IS NOT NULL
-                       AND EXTRACT(EPOCH FROM ({now} - {contact})) / 60 > {window})
-                     ELSE false END)"#
-            ),
-            "isStale",
-        ),
-        (
             format!(r#"(COALESCE({d}."interfacesDown", 0) > 0)"#),
             "hasDownInterfaces",
         ),
     ]
 }
 
-/// The devices of `site_ids` (unarchived, of `project_id`) as health buckets, as of `now`
-/// (`getHealthGroupsForSites`, with the fresh-until aggregate).
+/// The devices of `site_ids` (unarchived, of `project_id`) as health buckets
+/// (`getHealthGroupsForSites`).
 pub async fn health_groups_for_sites(
     pool: &PgPool,
     project_id: Uuid,
     site_ids: &[Uuid],
-    now: DateTime<Utc>,
 ) -> Result<Vec<DeviceHealthGroup>, DbError> {
     if site_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let window = stale_window_sql("d");
-    let contact = r#"GREATEST(d."lastPolledAt", d."lastSeenAt")"#;
-    let columns = health_columns("d", "$3::timestamptz")
+    let columns = health_columns("d")
         .map(|(sql, name)| format!(r#"{sql} AS "{name}""#))
         .join(", ");
     let sql = format!(
-        r#"SELECT {columns},
-                  COUNT(*)::bigint AS "deviceCount",
-                  MIN(CASE WHEN d."isReachable" IS NULL AND d."lastSeenAt" IS NOT NULL
-                        AND {contact} IS NOT NULL
-                        AND EXTRACT(EPOCH FROM ($3::timestamptz - {contact})) / 60 <= {window}
-                      THEN EXTRACT(EPOCH FROM {contact}) * 1000 + {window} * 60000 END)::float8
-                    AS "freshUntilInMs"
+        r#"SELECT {columns}, COUNT(*)::bigint AS "deviceCount"
            FROM "NetworkDevice" d
            WHERE d."projectId" = $1
              AND d."siteId" = ANY($2)
              AND d."isArchived" = false
              AND d."deletedAt" IS NULL
-           GROUP BY 1, 2, 3, 4, 5, 6, 7
-           ORDER BY 1 ASC, 8 DESC"#
+           GROUP BY 1, 2, 3, 4
+           ORDER BY 1 ASC, 5 DESC"#
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(site_ids)
-        .bind(now)
         .fetch_all(pool)
         .await
         .map_err(db)?;
     rows.iter()
         .map(|row| {
-            let fresh_until_ms: Option<f64> = row.try_get("freshUntilInMs").map_err(db)?;
             Ok(DeviceHealthGroup {
                 monitor_status_id: row.try_get("monitorStatusId").map_err(db)?,
                 monitoring_method: row.try_get("monitoringMethod").map_err(db)?,
                 is_reachable: row.try_get("isReachable").map_err(db)?,
-                has_been_polled: row.try_get("hasBeenPolled").map_err(db)?,
-                has_been_seen: row.try_get("hasBeenSeen").map_err(db)?,
-                is_stale: row.try_get("isStale").map_err(db)?,
                 has_down_interfaces: row.try_get("hasDownInterfaces").map_err(db)?,
                 device_count: row.try_get("deviceCount").map_err(db)?,
-                fresh_until: fresh_until_ms
-                    .filter(|ms| ms.is_finite() && *ms >= 0.0 && *ms <= 8.64e15)
-                    .map(|ms| at_ms(ms.ceil() as i64)),
             })
         })
         .collect()
 }
 
 // ---------------------------------------------------------------------------
-// Voting (`SiteStatusRollupUtil`, `DeviceReachabilityUtil`).
+// Voting.
 // ---------------------------------------------------------------------------
 
 /// Whether a device reports through its monitor (`NetworkDeviceMonitoringMethodUtil.isMonitorBacked`).
@@ -247,15 +159,28 @@ pub fn is_monitor_backed(method: Option<&str>) -> bool {
     method.is_some_and(|method| method.trim().eq_ignore_ascii_case("monitor"))
 }
 
-/// What a probe-polled device's last contact says (`NetworkDeviceReachability`).
+/// Whether a device answers (`NetworkDeviceReachability`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reachability {
     /// It answers.
     Up,
-    /// It does not, or has gone stale.
+    /// It does not.
     Down,
-    /// Nothing is known yet.
+    /// Nothing says.
     Pending,
+}
+
+impl Reachability {
+    /// Of a device that a probe polls: as its last poll found it (`NetworkDevice.isReachable`),
+    /// however long ago that was. There is nothing to go by before its first poll, and once
+    /// nobody polls it any more (`ou_model_hooks::network_device_status`).
+    pub(crate) fn found_by_polls(is_reachable: Option<bool>) -> Self {
+        match is_reachable {
+            Some(true) => Self::Up,
+            Some(false) => Self::Down,
+            None => Self::Pending,
+        }
+    }
 }
 
 /// One bucket as the rollup reads it (`DeviceHealthState`, `deviceRollupStateForGroup`).
@@ -267,103 +192,37 @@ pub struct DeviceHealthState {
     pub monitor_status_priority: Option<i64>,
     /// Whether that status is operational.
     pub monitor_status_is_operational: Option<bool>,
-    /// The probe's verdict.
+    /// What the last poll found.
     pub is_reachable: Option<bool>,
-    /// Last polled, if ever.
-    pub last_polled_at: Option<DateTime<Utc>>,
-    /// Last seen, if ever.
-    pub last_seen_at: Option<DateTime<Utc>>,
     /// How the bucket's devices are monitored.
     pub monitoring_method: Option<String>,
     /// How many devices it stands for.
     pub device_count: i64,
 }
 
-/// A bucket as a vote (`deviceRollupStateForGroup`): a stale bucket's contact a year ago, any
-/// other's now.
-pub fn rollup_state_for_group(
+/// A bucket as a vote (`deviceRollupStateForGroup`).
+fn rollup_state_for_group(
     group: &DeviceHealthGroup,
     priority: Option<i64>,
     is_operational: Option<bool>,
-    now: DateTime<Utc>,
 ) -> DeviceHealthState {
-    let contact = if group.is_stale {
-        now - Duration::minutes(SYNTHETIC_STALE_AGE_IN_MINUTES)
-    } else {
-        now
-    };
     DeviceHealthState {
         monitor_status_id: group.monitor_status_id,
         monitor_status_priority: priority,
         monitor_status_is_operational: is_operational,
         is_reachable: group.is_reachable,
-        last_polled_at: group.has_been_polled.then_some(contact),
-        last_seen_at: group.has_been_seen.then_some(contact),
         monitoring_method: group.monitoring_method.clone(),
         device_count: group.device_count,
     }
 }
 
-/// What a device's own polls say of it: the last verdict, and when it was last asked and last
-/// answered.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct LastPolls {
-    /// The last verdict, if a probe gave one.
-    pub is_reachable: Option<bool>,
-    /// When it was last polled, whatever came of it.
-    pub polled_at: Option<DateTime<Utc>>,
-    /// When it last answered.
-    pub seen_at: Option<DateTime<Utc>>,
-    /// How often it is polled; every five minutes when nothing says.
-    pub interval_in_minutes: Option<f64>,
-}
-
-/// Whether a device its probe polls answers (`DeviceReachabilityUtil.getReachability`): as the
-/// last verdict says; without one, as long as its last contact is no older than three polls, or
-/// ten minutes.
-pub(crate) fn reachability_by_polls(polls: LastPolls, now: DateTime<Utc>) -> Reachability {
-    match polls.is_reachable {
-        Some(false) => return Reachability::Down,
-        Some(true) => return Reachability::Up,
-        None => {}
-    }
-    let Some(seen) = polls.seen_at else {
-        return if polls.polled_at.is_some() {
-            Reachability::Down
-        } else {
-            Reachability::Pending
-        };
-    };
-    let contact = polls.polled_at.map_or(seen, |polled| polled.max(seen));
-    let interval = polls
-        .interval_in_minutes
-        .filter(|minutes| minutes.is_finite() && *minutes > 0.0)
-        .map_or(
-            DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES as f64,
-            |minutes| minutes.max(1.0),
-        );
-    let window = (interval * DEVICE_MISSED_POLL_ALLOWANCE as f64)
-        .max(DEVICE_MIN_STALE_WINDOW_IN_MINUTES as f64);
-    if (now - contact).num_milliseconds() as f64 > window * 60_000.0 {
-        Reachability::Down
-    } else {
-        Reachability::Up
-    }
-}
-
-/// `DeviceReachabilityUtil.getStatus` of a vote (its polling interval unknown: the default).
-pub fn reachability_of(state: &DeviceHealthState, now: DateTime<Utc>) -> Reachability {
+/// `DeviceReachabilityUtil.getStatus` of a vote.
+fn reachability_of(state: &DeviceHealthState) -> Reachability {
     if is_monitor_backed(state.monitoring_method.as_deref()) {
         // A vote's monitor-backed stamp is read before reachability; none here is Pending.
         return Reachability::Pending;
     }
-    let polls = LastPolls {
-        is_reachable: state.is_reachable,
-        polled_at: state.last_polled_at,
-        seen_at: state.last_seen_at,
-        interval_in_minutes: None,
-    };
-    reachability_by_polls(polls, now)
+    Reachability::found_by_polls(state.is_reachable)
 }
 
 /// One rung of the project's status ladder (`RollupStatusOption`).
@@ -423,7 +282,6 @@ pub fn worst_status(
     states: &[DeviceHealthState],
     ladder: &RollupStatusLadder,
     suppressed_device_count: i64,
-    now: DateTime<Utc>,
 ) -> Option<Uuid> {
     let mut winner: Option<RollupStatusOption> = None;
     for state in states {
@@ -436,7 +294,7 @@ pub fn worst_status(
                 monitor_status_id: id,
                 priority,
             }),
-            _ => match reachability_of(state, now) {
+            _ => match reachability_of(state) {
                 Reachability::Pending => continue,
                 Reachability::Up => ladder.operational,
                 Reachability::Down => ladder.offline,
@@ -470,7 +328,6 @@ pub struct DeviceHealthShare {
 pub fn device_health_share(
     states: &[DeviceHealthState],
     suppressed_device_count: i64,
-    now: DateTime<Utc>,
 ) -> DeviceHealthShare {
     let mut reporting = positive_count(suppressed_device_count);
     let mut non_operational = 0;
@@ -487,7 +344,7 @@ pub fn device_health_share(
                 continue;
             }
         }
-        match reachability_of(state, now) {
+        match reachability_of(state) {
             Reachability::Pending => {}
             Reachability::Up => reporting += count,
             Reachability::Down => {
@@ -508,8 +365,8 @@ pub fn device_health_share(
 }
 
 /// The devices with a verdict (`reportingDeviceCount`).
-pub fn reporting_device_count(states: &[DeviceHealthState], now: DateTime<Utc>) -> i64 {
-    device_health_share(states, 0, now).reporting_device_count
+pub fn reporting_device_count(states: &[DeviceHealthState]) -> i64 {
+    device_health_share(states, 0).reporting_device_count
 }
 
 /// `normalizeThresholdPercent`.
@@ -525,9 +382,8 @@ pub fn percent_threshold_status(
     ladder: &RollupStatusLadder,
     offline_threshold_percent: Option<i64>,
     suppressed_device_count: i64,
-    now: DateTime<Utc>,
 ) -> Option<Uuid> {
-    let share = device_health_share(states, suppressed_device_count, now);
+    let share = device_health_share(states, suppressed_device_count);
     let id = |rung: Option<RollupStatusOption>| rung.map(|rung| rung.monitor_status_id);
     if share.reporting_device_count == 0 {
         return None;
@@ -552,7 +408,6 @@ pub fn rollup_status(
     ladder: &RollupStatusLadder,
     offline_threshold_percent: Option<i64>,
     suppressed_device_count: i64,
-    now: DateTime<Utc>,
 ) -> Option<Uuid> {
     match policy {
         SiteHealthRollupPolicy::PercentThreshold => percent_threshold_status(
@@ -560,10 +415,9 @@ pub fn rollup_status(
             ladder,
             offline_threshold_percent,
             suppressed_device_count,
-            now,
         ),
         SiteHealthRollupPolicy::WorstStatus => {
-            worst_status(states, ladder, suppressed_device_count, now)
+            worst_status(states, ladder, suppressed_device_count)
         }
     }
 }
@@ -1019,12 +873,11 @@ pub async fn recompute_rollup_for_site(
     } else {
         (subtree.clone(), Vec::new())
     };
-    let groups = health_groups_for_sites(pool, site.project_id, &contributing, now).await?;
-    let due_at = next_rollup_due_at(&site.id.to_string(), &groups, now);
+    let groups = health_groups_for_sites(pool, site.project_id, &contributing).await?;
     let suppressed_groups = if suppressed.is_empty() {
         Vec::new()
     } else {
-        health_groups_for_sites(pool, site.project_id, &suppressed, now).await?
+        health_groups_for_sites(pool, site.project_id, &suppressed).await?
     };
     let statuses = project_statuses(pool, site.project_id).await?;
     let by_id: HashMap<Uuid, &ProjectStatus> =
@@ -1036,19 +889,17 @@ pub async fn recompute_rollup_for_site(
             group,
             status.map(|status| status.priority),
             status.map(|status| status.is_operational),
-            now,
         )
     };
     let states: Vec<DeviceHealthState> = groups.iter().map(vote).collect();
     let suppressed_states: Vec<DeviceHealthState> = suppressed_groups.iter().map(vote).collect();
-    let suppressed_count = reporting_device_count(&suppressed_states, now);
+    let suppressed_count = reporting_device_count(&suppressed_states);
     let rolled_up = rollup_status(
         site.policy,
         &states,
         &ladder,
         site.offline_threshold_percent,
         suppressed_count,
-        now,
     );
 
     // Devices, and not one reports anything: the status they last rolled up to is frozen.
@@ -1056,7 +907,7 @@ pub async fn recompute_rollup_for_site(
         && !states.is_empty()
         && !statuses.is_empty()
         && suppressed_count == 0
-        && reporting_device_count(&states, now) == 0;
+        && reporting_device_count(&states) == 0;
     let status = if is_silent {
         None
     } else {
@@ -1078,7 +929,7 @@ pub async fn recompute_rollup_for_site(
         status,
         alert_id,
         rolled_up_at: now,
-        due_at,
+        due_at: next_safety_net_at(&site.id.to_string(), now),
     };
     if !moved && owed.is_empty() {
         write_site_columns(pool, &site, &columns).await?;
@@ -1274,6 +1125,7 @@ pub async fn recompute_rollups(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
     fn now() -> DateTime<Utc> {
         at_ms(1_800_000_000_000)
@@ -1293,21 +1145,15 @@ mod tests {
         }
     }
 
-    fn probe_group(
-        reachable: Option<bool>,
-        seen: bool,
-        stale: bool,
-        count: i64,
-    ) -> DeviceHealthGroup {
-        DeviceHealthGroup {
+    /// How `count` devices of a probe vote whose last poll found this, if it still counts.
+    fn polled(is_reachable: Option<bool>, count: i64) -> DeviceHealthState {
+        let group = DeviceHealthGroup {
             monitoring_method: Some("Probe".to_string()),
-            is_reachable: reachable,
-            has_been_polled: seen,
-            has_been_seen: seen,
-            is_stale: stale,
+            is_reachable,
             device_count: count,
             ..DeviceHealthGroup::default()
-        }
+        };
+        rollup_state_for_group(&group, None, None)
     }
 
     #[test]
@@ -1322,27 +1168,6 @@ mod tests {
             (next.timestamp_millis() - safety_net_phase_ms(site)).rem_euclid(safety_net_ms()),
             0
         );
-    }
-
-    #[test]
-    fn a_device_on_the_freshness_fallback_makes_the_site_due_when_it_goes_stale() {
-        let fresh_until = now() + Duration::minutes(7);
-        let mut fallback = probe_group(None, true, false, 3);
-        fallback.fresh_until = Some(fresh_until);
-        assert_eq!(
-            next_rollup_due_at("s", &[fallback.clone()], now()),
-            fresh_until
-        );
-        // A verdict, or a monitor's stamp, changes only with an event.
-        let mut answered = fallback.clone();
-        answered.is_reachable = Some(true);
-        assert_eq!(
-            next_rollup_due_at("s", &[answered], now()),
-            next_safety_net_at("s", now())
-        );
-        let mut past = fallback;
-        past.fresh_until = Some(now() - Duration::minutes(1));
-        assert_eq!(next_rollup_due_at("s", &[past], now()), now());
     }
 
     #[test]
@@ -1363,39 +1188,32 @@ mod tests {
     #[test]
     fn worst_status_reads_monitor_stamps_and_probe_verdicts() {
         let ladder = ladder_of(&[status(1, 1, true, false), status(3, 3, false, true)]);
-        let up =
-            rollup_state_for_group(&probe_group(Some(true), true, false, 5), None, None, now());
-        let down =
-            rollup_state_for_group(&probe_group(Some(false), true, false, 1), None, None, now());
-        let pending =
-            rollup_state_for_group(&probe_group(None, false, false, 9), None, None, now());
-        let stale = rollup_state_for_group(&probe_group(None, true, true, 1), None, None, now());
+        let (up, down) = (polled(Some(true), 5), polled(Some(false), 1));
+        let unheard = polled(None, 9);
         assert_eq!(
-            worst_status(std::slice::from_ref(&up), &ladder, 0, now()),
+            worst_status(std::slice::from_ref(&up), &ladder, 0),
+            Some(id(1))
+        );
+        assert_eq!(worst_status(&[up.clone(), down], &ladder, 0), Some(id(3)));
+        // Devices that nothing speaks for have no vote, alone or beside others.
+        assert_eq!(
+            worst_status(&[up.clone(), unheard.clone()], &ladder, 0),
             Some(id(1))
         );
         assert_eq!(
-            worst_status(&[up.clone(), down], &ladder, 0, now()),
-            Some(id(3))
-        );
-        assert_eq!(
-            worst_status(&[up.clone(), stale], &ladder, 0, now()),
-            Some(id(3))
-        );
-        assert_eq!(
-            worst_status(std::slice::from_ref(&pending), &ladder, 0, now()),
+            worst_status(std::slice::from_ref(&unheard), &ladder, 0),
             None
         );
         // Nothing votes, but devices are held back by maintenance: operational.
-        assert_eq!(worst_status(&[pending], &ladder, 2, now()), Some(id(1)));
+        assert_eq!(worst_status(&[unheard], &ladder, 2), Some(id(1)));
         let stamped = DeviceHealthGroup {
             monitor_status_id: Some(id(7)),
             monitoring_method: Some("Monitor".to_string()),
             device_count: 1,
             ..DeviceHealthGroup::default()
         };
-        let stamped = rollup_state_for_group(&stamped, Some(7), Some(false), now());
-        assert_eq!(worst_status(&[up, stamped], &ladder, 0, now()), Some(id(7)));
+        let stamped = rollup_state_for_group(&stamped, Some(7), Some(false));
+        assert_eq!(worst_status(&[up, stamped], &ladder, 0), Some(id(7)));
     }
 
     #[test]
@@ -1405,42 +1223,118 @@ mod tests {
             status(2, 2, false, false),
             status(3, 3, false, true),
         ]);
-        let up =
-            rollup_state_for_group(&probe_group(Some(true), true, false, 6), None, None, now());
-        let down =
-            rollup_state_for_group(&probe_group(Some(false), true, false, 4), None, None, now());
+        let (up, down) = (polled(Some(true), 6), polled(Some(false), 4));
         let policy = SiteHealthRollupPolicy::parse(Some("PercentThreshold"));
         assert_eq!(policy, SiteHealthRollupPolicy::PercentThreshold);
-        let states = [up.clone(), down.clone()];
+        // Those that nothing speaks for are no part of the share.
+        let states = [up.clone(), down, polled(None, 90)];
         // 40% down: degraded under the default 50%, offline at 40%.
         assert_eq!(
-            rollup_status(policy, &states, &ladder, None, 0, now()),
+            rollup_status(policy, &states, &ladder, None, 0),
             Some(id(2))
         );
         assert_eq!(
-            rollup_status(policy, &states, &ladder, Some(40), 0, now()),
+            rollup_status(policy, &states, &ladder, Some(40), 0),
             Some(id(3))
         );
         assert_eq!(
-            rollup_status(policy, &[up], &ladder, Some(40), 0, now()),
+            rollup_status(policy, &[up], &ladder, Some(40), 0),
             Some(id(1))
         );
         // Maintained devices pad the denominator: 4 of 14 is under 40%.
         assert_eq!(
-            rollup_status(policy, &states, &ladder, Some(40), 4, now()),
+            rollup_status(policy, &states, &ladder, Some(40), 4),
             Some(id(2))
         );
         assert_eq!(
             SiteHealthRollupPolicy::parse(Some("ThresholdPercent")),
             SiteHealthRollupPolicy::WorstStatus
         );
-        let _ = down;
+    }
+
+    #[test]
+    fn a_threshold_is_a_percentage_and_the_ladder_may_lack_rungs() {
+        let (operational, middle, offline) = (
+            status(1, 1, true, false),
+            status(2, 2, false, false),
+            status(3, 3, false, true),
+        );
+        // One device of ten is down.
+        let states = [polled(Some(true), 9), polled(Some(false), 1)];
+        let given = |statuses: &[ProjectStatus], threshold: Option<i64>| {
+            percent_threshold_status(&states, &ladder_of(statuses), threshold, 0)
+        };
+        let all = [operational.clone(), middle, offline.clone()];
+        // At zero any device down is an outage; what is no percentage reads as the nearest one.
+        for (threshold, expected) in [(0, 3), (-5, 3), (10, 3), (11, 2), (100, 2), (500, 2)] {
+            assert_eq!(given(&all, Some(threshold)), Some(id(expected)));
+        }
+        assert_eq!(given(&[operational.clone(), offline], None), Some(id(3)));
+        assert_eq!(given(&[operational], None), Some(id(1)));
+        assert_eq!(given(&[], None), None);
+    }
+
+    #[test]
+    fn devices_under_maintenance_never_vote_and_hide_no_outage() {
+        let ladder = ladder_of(&[status(1, 1, true, false), status(3, 3, false, true)]);
+        for policy in [
+            SiteHealthRollupPolicy::WorstStatus,
+            SiteHealthRollupPolicy::PercentThreshold,
+        ] {
+            let rolled = |states: &[DeviceHealthState], maintained: i64| {
+                rollup_status(policy, states, &ladder, Some(10), maintained)
+            };
+            // All of the site is under maintenance: operational. Nothing is there: no status.
+            assert_eq!(rolled(&[], 3), Some(id(1)));
+            assert_eq!(rolled(&[], 0), None);
+            assert_eq!(rolled(&[], -3), None);
+            assert_eq!(rolled(&[polled(Some(false), 1)], 5), Some(id(3)));
+        }
+    }
+
+    #[test]
+    fn a_monitor_speaks_only_for_a_device_that_reports_through_it() {
+        let ladder = ladder_of(&[status(1, 1, true, false), status(3, 3, false, true)]);
+        let stamped = |method: &str, priority: Option<i64>| {
+            let group = DeviceHealthGroup {
+                monitor_status_id: Some(id(3)),
+                monitoring_method: Some(method.to_string()),
+                is_reachable: Some(true),
+                device_count: 2,
+                ..DeviceHealthGroup::default()
+            };
+            [rollup_state_for_group(
+                &group,
+                priority,
+                priority.map(|_| false),
+            )]
+        };
+        for (method, priority, voted, devices, down) in [
+            ("Monitor", Some(3), Some(id(3)), 2, 2),
+            // Its last poll answered, whatever a monitor that reads its walk stamped on it.
+            ("Probe", Some(3), Some(id(1)), 2, 0),
+            // A status that the project has no more says nothing, nor does a leftover poll.
+            ("Monitor", None, None, 0, 0),
+        ] {
+            let states = stamped(method, priority);
+            let share = device_health_share(&states, 0);
+            assert_eq!(worst_status(&states, &ladder, 0), voted, "{method}");
+            assert_eq!(
+                (
+                    share.reporting_device_count,
+                    share.non_operational_device_count
+                ),
+                (devices, down),
+                "{method}"
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
+    use chrono::Duration;
     use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
     use std::sync::Arc;
 
@@ -1624,8 +1518,6 @@ mod coverage_push_tests {
                 monitor_status_priority: Some(1),
                 monitor_status_is_operational: Some(true),
                 is_reachable: None,
-                last_polled_at: None,
-                last_seen_at: None,
                 device_count: 2,
             },
             DeviceHealthState {
@@ -1634,12 +1526,10 @@ mod coverage_push_tests {
                 monitor_status_priority: Some(2),
                 monitor_status_is_operational: Some(false),
                 is_reachable: None,
-                last_polled_at: None,
-                last_seen_at: None,
                 device_count: 1,
             },
         ];
-        let share = device_health_share(&mb_states, 0, now);
+        let share = device_health_share(&mb_states, 0);
         assert_eq!(share.reporting_device_count, 3);
         assert_eq!(share.non_operational_device_count, 1);
 

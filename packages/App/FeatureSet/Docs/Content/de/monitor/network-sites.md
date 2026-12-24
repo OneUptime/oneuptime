@@ -156,6 +156,7 @@ Hier sind sich beide Richtlinien einig, und es zählt mehr, als es klingt:
 
 - Archivierte Geräte stimmen nie ab. Sie sind außer Betrieb genommen: Sie behalten ihren Standort, werden aber ausgelassen.
 - Geräte, die noch nie etwas gemeldet haben, stimmen nie ab. Ein Gerät, das auf seine erste Abfrage wartet, ist kein Beleg für einen Ausfall, es fällt also aus beiden Seiten des Anteils heraus, und eine Region, die zur Hälfte eingebunden ist, wird nach der Hälfte bewertet, die geantwortet hat.
+- Ein Gerät, das niemand abfragt, weil seine Abfrage ausgeschaltet ist oder es keine Sonde hat, stimmt ebenfalls nicht ab: Was seine letzte Abfrage gesehen hat, sagt nichts über jetzt. Es stimmt nach seiner ersten Abfrage wieder ab, sobald es wieder abgefragt wird.
 - Ein sondenabgefragtes Gerät, die normale Art, stimmt mit dem Ergebnis seiner letzten Abfrage ab: erreichbar per Ping oder SNMP, nicht danach, wie lange sein letzter Erfolg her ist. Ein Gerät, das auf Ping antwortet, während sein SNMP-Walk fehlschlägt, ist erreichbar und stimmt so ab; der Standort sagt, dass er erreichbar ist, und die Zeile des Geräts sagt **SNMP schlägt fehl**, damit jemand die Anmeldedaten in Ordnung bringt.
 - Ein monitorgestütztes Gerät, eines, das auf seiner Einstellungen-Seite auf die Überschreibung mit gebundenem Monitor umgestellt ist, stimmt mit dem Status des daran gebundenen Monitors ab, weil nichts es abfragt. Ohne gebundenen Monitor hat es nie etwas gemeldet und stimmt also gar nicht ab.
 - Ein monitorgestütztes Gerät, dessen Monitor nicht geprüft wird, weil seine Überwachung ausgeschaltet oder er archiviert ist, stimmt ebenfalls nicht ab: Der Status dieses Monitors ist nur das, was seine letzte Prüfung gesehen hat. Das Gerät steht auf **Ausstehend**, mit **Überwachung aus** oder **Monitor archiviert** daneben, bis die Überwachung des Monitors wieder eingeschaltet oder er aus dem Archiv geholt wird.
@@ -232,7 +233,7 @@ Die Karte **Alarmierung** auf der **Einstellungen**-Seite eines Standorts hat **
 
 Sie warnt nur bei der Änderung: Wenn Sie sie für einen Standort einschalten, der schon fehlerhaft ist, wird die nächste Änderung scharfgeschaltet, statt über die Vergangenheit zu warnen. Degraded ist nicht betriebsbereit, ein Standort mit der Anteilsrichtlinie warnt also, sobald eines seiner berichtenden Geräte ausgefallen ist, genau wie ein Standort mit der Richtlinie des schlechtesten Status; die Warnung bleibt offen, ohne eine zweite, während der Standort zwischen Degraded und Offline wechselt, und ihr Titel nennt den Status, den der Standort zuerst erreicht hat.
 
-Wenn an einem Standort nichts mehr einen Status meldet, weil bei den Monitoren hinter seinen Geräten die Überwachung ausgeschaltet ist, sie archiviert oder gelöscht wurden, kehrt der Standort zu keinem Status zurück, statt seinen letzten zu behalten, und seine offene Warnung löst sich mit diesem Grund als Ursache auf. Ein Gerät, das wieder ein Problem meldet, öffnet eine neue Warnung. Wird ein Standort gelöscht, löst sich seine offene Warnung ebenfalls auf.
+Wenn an einem Standort nichts mehr einen Status meldet, weil die Abfrage seiner Geräte ausgeschaltet ist, sie keine Sonde haben oder bei den Monitoren dahinter die Überwachung ausgeschaltet ist oder diese archiviert oder gelöscht wurden, kehrt der Standort zu keinem Status zurück, statt seinen letzten zu behalten, und seine offene Warnung löst sich mit diesem Grund als Ursache auf. Ein Gerät, das wieder ein Problem meldet, öffnet eine neue Warnung. Wird ein Standort gelöscht, löst sich seine offene Warnung ebenfalls auf.
 
 ## Fehlerbehebung
 
@@ -245,15 +246,15 @@ Für den Standort lief nie eine Zusammenfassung, er hat also keine Zeilen in der
 :::
 
 :::details Ein Gerät zählt nicht für seinen Standort
-Archivierte Geräte und Geräte, die noch nichts gemeldet haben, stimmen nie ab. Ein monitorgestütztes Gerät ohne gebundenen Monitor hat ebenfalls nie etwas gemeldet. Prüfen Sie den Status des Geräts: Ein Gerät mit **Ausstehend** stimmt nach seiner ersten Abfrage ab. Eines mit **Überwachung aus** oder **Monitor archiviert** daneben stimmt wieder ab, sobald die Überwachung seines Monitors wieder eingeschaltet oder er aus dem Archiv geholt ist.
+Archivierte Geräte und Geräte, die noch nichts gemeldet haben, stimmen nie ab. Ein monitorgestütztes Gerät ohne gebundenen Monitor hat ebenfalls nie etwas gemeldet. Prüfen Sie den Status des Geräts: Ein Gerät mit **Ausstehend** stimmt nach seiner ersten Abfrage ab. Eines mit **Überwachung aus** oder **Monitor archiviert** daneben stimmt wieder ab, sobald die Überwachung seines Monitors wieder eingeschaltet oder er aus dem Archiv geholt ist. Eines mit **Abfrage aus** oder **Keine Sonde** daneben stimmt nach seiner ersten Abfrage wieder ab, sobald seine Abfrage wieder eingeschaltet ist oder es eine Sonde hat.
 :::
 
 :::details Ein Standort hat keinen Status mehr
-Nichts an dem Standort meldet einen Status: Bei den Monitoren hinter seinen Geräten ist die Überwachung ausgeschaltet, sie sind archiviert oder wurden gelöscht, daher wurde der letzte Status des Standorts entfernt und seine Warnung aufgelöst. Schalten Sie die Überwachung dieser Monitore wieder ein oder holen Sie sie aus dem Archiv, dann ergibt sich der Status des Standorts wieder aus seinen Geräten.
+Nichts an dem Standort meldet einen Status: Bei seinen Geräten ist die Abfrage ausgeschaltet oder sie haben keine Sonde, oder bei den Monitoren dahinter ist die Überwachung ausgeschaltet, sie sind archiviert oder wurden gelöscht, daher wurde der letzte Status des Standorts entfernt und seine Warnung aufgelöst. Schalten Sie die Abfrage dieser Geräte wieder ein, weisen Sie ihnen eine Sonde zu, oder schalten Sie die Überwachung dieser Monitore wieder ein oder holen Sie sie aus dem Archiv, dann ergibt sich der Status des Standorts wieder aus seinen Geräten.
 :::
 
 :::details Die Warnung eines Standorts hat nicht ausgelöst
-**Bei fehlerhaftem Zustand warnen** löst bei einem Wechsel von einem betriebsbereiten Status in einen anderen aus, ein Standort, der beim Einschalten schon fehlerhaft war, warnt also bei seiner nächsten Änderung, nachdem er sich erholt hat. Prüfen Sie auch, ob seine Geräte abstimmen: Archivierte Geräte und Geräte, die auf ihre erste Abfrage warten, tun es nie, und die Geräte eines Standorts in Wartung stimmen in den Zusammenfassungen darüber nicht ab.
+**Bei fehlerhaftem Zustand warnen** löst bei einem Wechsel von einem betriebsbereiten Status in einen anderen aus, ein Standort, der beim Einschalten schon fehlerhaft war, warnt also bei seiner nächsten Änderung, nachdem er sich erholt hat. Prüfen Sie auch, ob seine Geräte abstimmen: Archivierte Geräte, Geräte, die auf ihre erste Abfrage warten, und Geräte, die niemand abfragt, tun es nie, und die Geräte eines Standorts in Wartung stimmen in den Zusammenfassungen darüber nicht ab.
 :::
 
 ## Nächste Schritte

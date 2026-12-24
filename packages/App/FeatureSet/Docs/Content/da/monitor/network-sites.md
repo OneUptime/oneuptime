@@ -156,6 +156,7 @@ Begge politikker er enige her, og det betyder mere, end det lyder:
 
 - Arkiverede enheder stemmer aldrig. De er taget ud af drift: de beholder deres lokation, men holdes udenfor.
 - Enheder, der aldrig har rapporteret noget, stemmer aldrig. En enhed, der venter på sin første polling, er ikke bevis på et nedbrud, så den holdes uden for begge sider af andelen, og en region, der er halvvejs gennem onboarding, vurderes på den halvdel, der har svaret.
+- En enhed, som ingen poller, fordi dens polling er slået fra, eller den ingen sonde har, stemmer heller ikke: det, dens seneste polling så, siger intet om nu. Den stemmer igen efter sin første polling, når noget poller den igen.
 - En sonde-pollet enhed, den normale slags, stemmer med udfaldet af sin seneste polling: tilgængelig via ping eller SNMP, ikke hvor længe siden den sidst lykkedes. En enhed, der svarer på ping, mens dens SNMP-walk fejler, er tilgængelig og stemmer derefter; lokationen siger, at den er oppe, og enhedens række siger **SNMP failing**, så nogen retter loginoplysningerne.
 - En enhed med bundet monitor, en der er skiftet til tilsidesættelsen med bundet monitor på sin side Indstillinger, stemmer med status på den monitor, der er bundet til den, fordi intet poller den. Uden noget bundet har den aldrig rapporteret, så den stemmer slet ikke.
 - En enhed med bundet monitor, hvis monitor ikke kontrolleres, fordi dens overvågning er slået fra, eller den er arkiveret, stemmer heller ikke: den status, monitoren har, er kun det, dens seneste kontrol så. Enheden står som **Afventer**, med **Overvågning slået fra** eller **Monitor arkiveret** ved siden af, indtil monitorens overvågning slås til igen, eller den fjernes fra arkivet.
@@ -232,7 +233,7 @@ Kortet **Alerting** på en lokations side **Indstillinger** har **Alert When Unh
 
 Den advarer kun om ændringen: at slå den til for en lokation, der allerede er usund, gør klar til den næste ændring i stedet for at advare om fortiden. Degraded er ikke driftsklar, så en lokation på procentpolitikken advarer, så snart en af dens rapporterende enheder er nede, ligesom en lokation på politikken for værste status; advarslen forbliver åben, uden en ekstra, mens lokationen skifter mellem Degraded og Offline, og dens titel nævner den status, lokationen nåede først.
 
-Når intet på en lokation længere rapporterer en status, fordi monitorerne bag dens enheder har overvågningen slået fra, er arkiveret eller er slettet, går lokationen tilbage til ingen status i stedet for at beholde den sidste, og dens åbne advarsel løses med den grund som årsag. En enhed, der igen rapporterer et problem, åbner en ny advarsel. Når en lokation slettes, løses dens åbne advarsel også.
+Når intet på en lokation længere rapporterer en status, fordi pollingen af dens enheder er slået fra, de ingen sonde har, eller monitorerne bag dem har overvågningen slået fra, er arkiveret eller er slettet, går lokationen tilbage til ingen status i stedet for at beholde den sidste, og dens åbne advarsel løses med den grund som årsag. En enhed, der igen rapporterer et problem, åbner en ny advarsel. Når en lokation slettes, løses dens åbne advarsel også.
 
 ## Fejlfinding
 
@@ -245,15 +246,15 @@ Der har aldrig kørt en opsummering for lokationen, så den har ingen tidslinjer
 :::
 
 :::details En enhed tæller ikke med i sin lokation
-Arkiverede enheder, og enheder, der endnu ikke har rapporteret, stemmer aldrig. En enhed med bundet monitor uden nogen monitor bundet har heller aldrig rapporteret. Tjek enhedens status: en enhed, der står som **Afventer**, begynder at stemme efter sin første polling. En enhed med **Overvågning slået fra** eller **Monitor arkiveret** ved siden af stemmer igen, så snart dens monitors overvågning slås til igen, eller monitoren fjernes fra arkivet.
+Arkiverede enheder, og enheder, der endnu ikke har rapporteret, stemmer aldrig. En enhed med bundet monitor uden nogen monitor bundet har heller aldrig rapporteret. Tjek enhedens status: en enhed, der står som **Afventer**, begynder at stemme efter sin første polling. En enhed med **Overvågning slået fra** eller **Monitor arkiveret** ved siden af stemmer igen, så snart dens monitors overvågning slås til igen, eller monitoren fjernes fra arkivet. En enhed med **Forespørgsler slået fra** eller **Ingen sonde** ved siden af stemmer igen efter sin første polling, når dens polling er slået til igen, eller den har fået en sonde.
 :::
 
 :::details En lokation har ikke længere en status
-Intet på lokationen rapporterer en status: monitorerne bag dens enheder har overvågningen slået fra, er arkiveret eller er slettet, så lokationens sidste status er fjernet og dens advarsel løst. Slå overvågningen til igen for de monitorer, eller fjern dem fra arkivet, så beregnes lokationens status igen ud fra dens enheder.
+Intet på lokationen rapporterer en status: dens enheder har pollingen slået fra eller ingen sonde, eller monitorerne bag dem har overvågningen slået fra, er arkiveret eller er slettet, så lokationens sidste status er fjernet og dens advarsel løst. Slå pollingen til igen for de enheder, giv dem en sonde, eller slå overvågningen til igen for de monitorer eller fjern dem fra arkivet, så beregnes lokationens status igen ud fra dens enheder.
 :::
 
 :::details En lokations advarsel blev ikke udløst
-**Alert When Unhealthy** udløses ved et skift fra en driftsklar status til en hvilken som helst anden, så en lokation, der allerede var usund, da du slog den til, advarer ved sin næste ændring, efter den er kommet sig. Tjek også, at dens enheder stemmer: arkiverede enheder og enheder, der venter på deres første polling, gør det aldrig, og enhederne i en lokation i vedligeholdelse stemmer ikke i opsummeringerne over den.
+**Alert When Unhealthy** udløses ved et skift fra en driftsklar status til en hvilken som helst anden, så en lokation, der allerede var usund, da du slog den til, advarer ved sin næste ændring, efter den er kommet sig. Tjek også, at dens enheder stemmer: arkiverede enheder, enheder, der venter på deres første polling, og enheder, som ingen poller, gør det aldrig, og enhederne i en lokation i vedligeholdelse stemmer ikke i opsummeringerne over den.
 :::
 
 ## Næste trin

@@ -175,7 +175,8 @@ fn device_of(report: &Value) -> Option<Uuid> {
 ///
 /// It can wait for a worker behind many others, and be taken after a report that came in later.
 /// So what the poll saw is timed by `received_at`, and nothing is put back over a later one
-/// (#7194, #7389).
+/// (#7194, #7389). One of a device whose polling was turned off meanwhile is dropped: nobody asks
+/// how the device is any more, and no later poll would correct what it says.
 pub async fn process_network_device_poll(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
@@ -198,7 +199,7 @@ pub async fn process_network_device_poll(
                   "oidTemplateId", "snmpTableSnapshot", "transceiverSnapshot",
                   "lldpNeighbors", "cdpNeighbors", "discoveredDetails", "lastRebootedAt"
            FROM "NetworkDevice"
-           WHERE "_id" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL
+           WHERE "_id" = $1 AND "probeId" = $2 AND "isPollingEnabled" AND "deletedAt" IS NULL
            LIMIT 1"#,
     )
     .bind(device_id)
@@ -695,6 +696,7 @@ async fn sync_network_device_inventory(
     // Its site, whether this is another verdict than the one before, or its first, its name, and
     // whether it takes its maker's OIDs and tables.
     type Written = (Option<Uuid>, bool, Option<String>, bool, bool);
+    // Its ports are counted as long as they are walked: a walk that failed leaves the last count.
     let written: Option<Written> = sqlx::query_as(
         r#"WITH "before" AS (
              SELECT "_id", "isReachable" FROM "NetworkDevice" WHERE "_id" = $1
@@ -706,9 +708,9 @@ async fn sync_network_device_inventory(
                "isSnmpReachable" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($6, "isSnmpReachable") END,
                "lastSeenAt" = GREATEST("lastSeenAt", $7),
                "lastSnmpSeenAt" = GREATEST("lastSnmpSeenAt", $8),
-               "interfacesTotal" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($9, "interfacesTotal") END,
-               "interfacesUp" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($10, "interfacesUp") END,
-               "interfacesDown" = CASE WHEN $5::boolean THEN NULL ELSE COALESCE($11, "interfacesDown") END,
+               "interfacesTotal" = CASE WHEN $5::boolean OR NOT "walkInterfaces" THEN NULL ELSE COALESCE($9, "interfacesTotal") END,
+               "interfacesUp" = CASE WHEN $5::boolean OR NOT "walkInterfaces" THEN NULL ELSE COALESCE($10, "interfacesUp") END,
+               "interfacesDown" = CASE WHEN $5::boolean OR NOT "walkInterfaces" THEN NULL ELSE COALESCE($11, "interfacesDown") END,
                "sysDescr" = COALESCE($12, "sysDescr"),
                "sysObjectId" = COALESCE($13, "sysObjectId"),
                "sysLocation" = COALESCE($14, "sysLocation"),
@@ -728,6 +730,7 @@ async fn sync_network_device_inventory(
                "updatedAt" = CURRENT_TIMESTAMP
            WHERE "_id" = $1
              AND "probeId" = $2
+             AND "isPollingEnabled"
              AND "deletedAt" IS NULL
              AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)
              AND lower(btrim(COALESCE("monitoringMethod", ''))) <> 'monitor'

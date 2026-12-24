@@ -32,7 +32,7 @@ describe("NetworkTopologyUtil.buildTopology", () => {
     return {
       id,
       name,
-      lastSeenAt: fresh,
+      isReachable: true,
       ...overrides,
     };
   };
@@ -128,28 +128,24 @@ describe("NetworkTopologyUtil.buildTopology", () => {
       expect(unmanaged!.deviceModel).toBe("cisco WS-C2960");
     });
 
-    it("prefers a stamped monitor status over lastSeenAt freshness", () => {
+    it("prefers a stamped monitor status over what the last poll found", () => {
       /*
-       * The precedence SiteStatusRollupUtil already applies when it rolls
-       * devices into a site — otherwise a device could read "up" on the map
-       * and "down" on the site card directly above it.
+       * The order the server reads them in when it rolls devices into a
+       * site — otherwise a device could read "up" on the map and "down" on
+       * the site card directly above it.
        *
        * d3 is the case this exists for: a monitor-backed device is never
-       * polled, so its lastSeenAt is permanently absent and freshness alone
-       * would leave it "unknown" forever.
+       * polled, so it would stay "unknown" forever.
        */
       const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
         [
-          makeDevice("d1", "monitor-says-down", {
-            lastSeenAt: fresh,
-            monitorStatus: "down",
-          }),
+          makeDevice("d1", "monitor-says-down", { monitorStatus: "down" }),
           makeDevice("d2", "monitor-says-up", {
-            lastSeenAt: stale,
+            isReachable: false,
             monitorStatus: "up",
           }),
           makeDevice("d3", "never-polled", {
-            lastSeenAt: undefined,
+            isReachable: undefined,
             monitorStatus: "up",
           }),
         ],
@@ -164,21 +160,10 @@ describe("NetworkTopologyUtil.buildTopology", () => {
     it("derives device status from the outcome of the last poll", () => {
       const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
         [
-          makeDevice("d1", "answered", {
-            isReachable: true,
-            lastPolledAt: fresh,
-            lastSeenAt: fresh,
-          }),
-          makeDevice("d2", "did-not-answer", {
-            isReachable: false,
-            lastPolledAt: fresh,
-            lastSeenAt: outOfContact,
-          }),
-          makeDevice("d3", "never-polled", {
-            isReachable: undefined,
-            lastPolledAt: undefined,
-            lastSeenAt: undefined,
-          }),
+          makeDevice("d1", "answered", { isReachable: true }),
+          makeDevice("d2", "did-not-answer", { isReachable: false }),
+          // Not polled yet, or nobody polls it any more (issue #20642).
+          makeDevice("d3", "never-polled", { isReachable: undefined }),
         ],
         now,
       );
@@ -189,32 +174,20 @@ describe("NetworkTopologyUtil.buildTopology", () => {
     });
 
     /*
-     * Issue #3562: a monitor-backed device is never polled, so its poll
-     * columns are either NULL or whatever a probe last found before it
-     * stopped asking. With nothing stamped yet it is drawn "unknown" — the
-     * device list says the same about the row — rather than red off a
-     * lastSeenAt from before it was switched over from SNMP.
+     * Issue #3562: a monitor-backed device is never polled, so what a last
+     * poll found is a leftover. With nothing stamped yet it is drawn
+     * "unknown" — the device list says the same about the row.
      */
-    it("a monitor-backed device with nothing stamped is unknown, whatever its leftover poll columns say", () => {
+    it("a monitor-backed device with nothing stamped is unknown, whatever its last poll left", () => {
       const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
         [
           makeDevice("d1", "switched-from-snmp", {
-            isReachable: undefined,
-            lastPolledAt: undefined,
-            lastSeenAt: outOfContact,
+            isReachable: false,
             monitoringMethod: "Monitor",
           }),
-          // The same leftovers on a device that IS polled: freshness decides.
-          makeDevice("d2", "still-walked", {
-            isReachable: undefined,
-            lastPolledAt: undefined,
-            lastSeenAt: outOfContact,
-          }),
-          // A mirrored outcome without a stamp is not a verdict either.
+          makeDevice("d2", "still-walked", { isReachable: false }),
           makeDevice("d3", "mirrored-but-unstamped", {
             isReachable: true,
-            lastPolledAt: undefined,
-            lastSeenAt: undefined,
             monitoringMethod: "Monitor",
           }),
         ],
@@ -224,75 +197,6 @@ describe("NetworkTopologyUtil.buildTopology", () => {
       expect(nodeById(result, "d1")!.status).toBe("unknown");
       expect(nodeById(result, "d2")!.status).toBe("down");
       expect(nodeById(result, "d3")!.status).toBe("unknown");
-    });
-
-    /*
-     * Issue #3220: the map drew a whole fleet red because its probe could
-     * not get round every device inside the old fixed 15-minute freshness
-     * window. A device that answered its last poll is up on the map however
-     * far behind the schedule has fallen.
-     */
-    it("issue #3220: a device that answered 30 minutes ago is still up on the map", () => {
-      const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-        [
-          makeDevice("d1", "behind-schedule", {
-            isReachable: true,
-            lastPolledAt: stale,
-            lastSeenAt: stale,
-          }),
-        ],
-        now,
-      );
-
-      expect(nodeById(result, "d1")!.status).toBe("up");
-    });
-
-    /*
-     * A device nothing has polled for hours keeps its last known colour
-     * rather than being drawn as an outage. Repainting a whole map red
-     * because its probe stopped is the false-positive storm this change
-     * exists to remove; the staleness signal belongs on the device page,
-     * not in the graph's only three colours.
-     */
-    it("a device nothing has polled for hours keeps its last known colour", () => {
-      const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-        [
-          makeDevice("d1", "out-of-contact", {
-            isReachable: true,
-            lastPolledAt: outOfContact,
-            lastSeenAt: outOfContact,
-          }),
-          makeDevice("d2", "out-of-contact-and-failing", {
-            isReachable: false,
-            lastPolledAt: outOfContact,
-            lastSeenAt: outOfContact,
-          }),
-        ],
-        now,
-      );
-
-      expect(nodeById(result, "d1")!.status).toBe("up");
-      expect(nodeById(result, "d2")!.status).toBe("down");
-    });
-
-    /*
-     * Rows written before the reachability columns existed carry only
-     * lastSeenAt; the map must keep drawing them from that until their next
-     * walk fills the rest in.
-     */
-    it("falls back to lastSeenAt for rows with no recorded poll outcome", () => {
-      const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-        [
-          makeDevice("d1", "legacy-fresh", { lastSeenAt: fresh }),
-          makeDevice("d2", "legacy-out-of-contact", {
-            lastSeenAt: outOfContact,
-          }),
-        ],
-        now,
-      );
-
-      expect(nodeById(result, "d1")!.status).toBe("up");
-      expect(nodeById(result, "d2")!.status).toBe("down");
     });
 
     it("merges the same link reported from both ends by both protocols", () => {
@@ -1885,19 +1789,19 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
         {
           id: "d1",
           name: "core-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           deviceModel: "Catalyst 9300-48P",
         },
         {
           id: "d2",
           name: "edge-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           sysDescr: "FortiGate-60F v7.2.5",
         },
         {
           id: "d3",
           name: "dmz-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           sysObjectId: "1.3.6.1.4.1.3375.2.1.3.4.10",
         },
       ],
@@ -1911,7 +1815,7 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
 
   test("a device with no identity at all still carries an explicit role", () => {
     const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-      [{ id: "d1", name: "device-42", lastSeenAt: fresh }],
+      [{ id: "d1", name: "device-42", isReachable: true }],
       now,
     );
     /*
@@ -1924,12 +1828,12 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
   test("the hostname is read as a last resort, sysName ahead of name", () => {
     const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
       [
-        { id: "d1", name: "idf2-sw-3", lastSeenAt: fresh },
+        { id: "d1", name: "idf2-sw-3", isReachable: true },
         {
           id: "d2",
           name: "unhelpful",
           sysName: "core-rtr-1",
-          lastSeenAt: fresh,
+          isReachable: true,
         },
       ],
       now,
@@ -1944,7 +1848,7 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
         {
           id: "d1",
           name: "edge-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           cdpNeighbors: [
             {
               localInterfaceIndex: 1,
@@ -1967,7 +1871,7 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
         {
           id: "d1",
           name: "edge-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           lldpNeighbors: [
             { localInterfaceIndex: 1, remoteSysName: "dist-sw-9" },
           ],
@@ -1984,7 +1888,7 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
         {
           id: "d1",
           name: "edge-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           lldpNeighbors: [{ localInterfaceIndex: 1, remoteSysName: "peer-a" }],
         },
       ],
@@ -2005,7 +1909,7 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
         {
           id: "d1",
           name: "edge-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           lldpNeighbors: [{ localInterfaceIndex: 1, remoteSysName: "peer-a" }],
           cdpNeighbors: [
             {
@@ -2028,7 +1932,7 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
 
   test("endpoints are hosts unless their classification says otherwise", () => {
     const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-      [{ id: "d1", name: "edge-1", lastSeenAt: fresh }],
+      [{ id: "d1", name: "edge-1", isReachable: true }],
       now,
       [],
       [
@@ -2074,7 +1978,7 @@ describe("NetworkTopologyUtil.buildTopology — device roles", () => {
         {
           id: "d1",
           name: "edge-1",
-          lastSeenAt: fresh,
+          isReachable: true,
           lldpNeighbors: [{ localInterfaceIndex: 1, remoteSysName: "peer-a" }],
         },
       ],

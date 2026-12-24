@@ -4,11 +4,9 @@
 
 use super::reads::{any_of, flag_in, id_in, text_in, total_in, MonitorStatus, ProjectReads};
 use crate::network_site_rollup::{
-    health_columns, is_monitor_backed, reachability_of, rollup_state_for_group, DeviceHealthGroup,
-    Reachability,
+    health_columns, is_monitor_backed, DeviceHealthGroup, Reachability,
 };
 use crate::DomainError;
-use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::{NamedSql, PgRow};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -48,7 +46,6 @@ pub(super) struct Bucket {
 
 impl Bucket {
     fn of(row: &PgRow) -> Result<Self, DomainError> {
-        let is = |name: &str| flag_in(row, name) == Some(true);
         Ok(Self {
             site_id: id_in(row, "siteId"),
             devices: DeviceHealthGroup {
@@ -56,12 +53,8 @@ impl Bucket {
                     .and_then(|id| Uuid::parse_str(&id).ok()),
                 monitoring_method: text_in(row, "monitoringMethod"),
                 is_reachable: flag_in(row, "isReachable"),
-                has_been_polled: is("hasBeenPolled"),
-                has_been_seen: is("hasBeenSeen"),
-                is_stale: is("isStale"),
-                has_down_interfaces: is("hasDownInterfaces"),
+                has_down_interfaces: flag_in(row, "hasDownInterfaces") == Some(true),
                 device_count: total_in(row, DEVICE_COUNT.1)?,
-                fresh_until: None,
             },
         })
     }
@@ -71,12 +64,8 @@ impl Bucket {
     }
 
     /// Whether the devices answer: those that take their status from a monitor unless it is the
-    /// offline one, any other as its last polls say.
-    pub(super) fn reachability(
-        &self,
-        statuses: &HashMap<String, MonitorStatus>,
-        now: DateTime<Utc>,
-    ) -> Reachability {
+    /// offline one, any other as its last poll found it.
+    pub(super) fn reachability(&self, statuses: &HashMap<String, MonitorStatus>) -> Reachability {
         if is_monitor_backed(self.devices.monitoring_method.as_deref()) {
             let status = self.devices.monitor_status_id;
             return match status.and_then(|id| statuses.get(&id.to_string())) {
@@ -85,20 +74,16 @@ impl Bucket {
                 None => Reachability::Pending,
             };
         }
-        reachability_of(&rollup_state_for_group(&self.devices, None, None, now), now)
+        Reachability::found_by_polls(self.devices.is_reachable)
     }
 
-    /// The devices by how they are (`deviceHealthState`).
-    pub(super) fn health(
-        &self,
-        statuses: &HashMap<String, MonitorStatus>,
-        now: DateTime<Utc>,
-    ) -> HealthCounts {
+    /// The devices by how they are: those that answer with a port down are degraded.
+    pub(super) fn health(&self, statuses: &HashMap<String, MonitorStatus>) -> HealthCounts {
         let mut counts = HealthCounts {
             total: self.count(),
             ..HealthCounts::default()
         };
-        let state = match self.reachability(statuses, now) {
+        let state = match self.reachability(statuses) {
             Reachability::Pending => &mut counts.unknown,
             Reachability::Down => &mut counts.down,
             Reachability::Up if self.devices.has_down_interfaces => &mut counts.degraded,
@@ -116,15 +101,10 @@ async fn grouped(
     mut query: Value,
     also_by: NamedSql<'_>,
     also: &[NamedSql<'_>],
-    now: DateTime<Utc>,
 ) -> Result<Vec<PgRow>, DomainError> {
     // Archived devices are out of service: they keep their site, and count nowhere.
     query["isArchived"] = Value::Bool(false);
-    let now = format!(
-        "'{}'::timestamptz",
-        now.to_rfc3339_opts(SecondsFormat::Millis, true)
-    );
-    let judged_by = health_columns("t0", &now);
+    let judged_by = health_columns("t0");
     let mut group_by: Vec<NamedSql<'_>> = judged_by
         .iter()
         .map(|(sql, name)| (sql.as_str(), *name))
@@ -141,14 +121,13 @@ async fn grouped(
 pub(super) async fn devices_by_site(
     reads: &ProjectReads,
     sites: Option<&[String]>,
-    now: DateTime<Utc>,
 ) -> Result<Vec<Bucket>, DomainError> {
     let sites = match sites {
         Some(sites) => any_of(sites.iter().cloned()),
         None => json!({ "_type": "NotNull" }),
     };
     let by_site = (r#"t0."siteId""#, "siteId");
-    grouped(reads, json!({ "siteId": sites }), by_site, &[], now)
+    grouped(reads, json!({ "siteId": sites }), by_site, &[])
         .await?
         .iter()
         .map(Bucket::of)
@@ -178,7 +157,7 @@ impl Fleet {
     }
 }
 
-pub(super) async fn fleet(reads: &ProjectReads, now: DateTime<Utc>) -> Result<Fleet, DomainError> {
+pub(super) async fn fleet(reads: &ProjectReads) -> Result<Fleet, DomainError> {
     let vendor = (r#"COALESCE(NULLIF(TRIM(t0."vendor"), ''), '')"#, "vendor");
     let also = [
         (
@@ -195,7 +174,7 @@ pub(super) async fn fleet(reads: &ProjectReads, now: DateTime<Utc>) -> Result<Fl
         ),
     ];
     let mut fleet = Fleet::default();
-    for row in grouped(reads, json!({}), vendor, &also, now).await? {
+    for row in grouped(reads, json!({}), vendor, &also).await? {
         let bucket = Bucket::of(&row)?;
         let count = bucket.count();
         match bucket.devices.is_reachable {

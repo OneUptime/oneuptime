@@ -100,8 +100,9 @@ async fn insert_device(
 ) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
         r#"INSERT INTO "NetworkDevice" ("projectId", "name", "slug", "hostname", "siteId",
-             "isReachable", "lastPolledAt", "lastSeenAt", "version")
-           VALUES ($1, $2, $2 || '-' || gen_random_uuid(), '10.0.0.1', $3, $4, now(), now(), 1)
+             "probeId", "isReachable", "lastPolledAt", "lastSeenAt", "version")
+           VALUES ($1, $2, $2 || '-' || gen_random_uuid(), '10.0.0.1', $3, gen_random_uuid(), $4,
+                   now(), now(), 1)
            RETURNING "_id""#,
     )
     .bind(project)

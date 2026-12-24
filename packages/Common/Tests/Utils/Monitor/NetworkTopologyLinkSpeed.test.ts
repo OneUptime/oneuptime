@@ -30,7 +30,7 @@ function device(
   id: string,
   extra: Partial<TopologyDeviceInput> = {},
 ): TopologyDeviceInput {
-  return { id, name: id, sysName: id, lastSeenAt: FRESH, ...extra };
+  return { id, name: id, sysName: id, isReachable: true, ...extra };
 }
 
 function port(

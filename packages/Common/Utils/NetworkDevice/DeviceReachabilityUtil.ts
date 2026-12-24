@@ -21,12 +21,15 @@ import ObjectID from "../../Types/ObjectID";
  * permanently "Down" for the same reason: it can never satisfy a 15-minute
  * window.
  *
- * So reachability is now the OUTCOME of the most recent poll —
+ * So reachability is the OUTCOME of the most recent poll —
  * NetworkDevice.isReachable, stamped by the poll pipeline on every ingested
  * poll (a ping, plus the SNMP walk on a device that has credentials; the
- * device is reachable when either answers) — and freshness is only a
- * backstop for "the polling pipeline itself stopped", measured generously
- * against the device's own interval.
+ * device is reachable when either answers) — and no time moves it. A device
+ * without an outcome is "Pending": it has not been polled yet, or nobody
+ * polls it any more (its polling is off, or it has no probe) and the server
+ * has taken the last one away (issue #20642). Freshness only says that an
+ * outcome is an old one, measured generously against the device's own
+ * interval.
  *
  * All of which is about a device that gets POLLED. A monitor-backed device
  * (monitoringMethod "Monitor") is never polled at all: no probe, no ping,
@@ -76,8 +79,7 @@ export interface DeviceReachabilityInput {
   /*
    * Outcome of the most recent poll: true = the device answered (ping, or
    * the SNMP walk — either is enough), false = the probe could not reach it
-   * by any means, null/undefined = never polled, or a row written before
-   * this column existed.
+   * by any means, null/undefined = not polled yet, or nobody polls it.
    */
   isReachable?: boolean | null | undefined;
   // When the probe last ATTEMPTED a poll, whatever the outcome.
@@ -104,13 +106,12 @@ export interface DeviceReachabilityInput {
    * offline, and the device map already resolves that ladder with
    * `isOfflineState ? down : up`. Reading the operational flag here instead
    * would paint every degraded-but-reachable device red on one surface and
-   * green on the other. See DeviceHealthStateUtil, which reads it the same
-   * way for the same reason.
+   * green on the other.
    */
   monitorStatusIsOffline?: boolean | null | undefined;
 
   /*
-   * QUALIFIER inputs. None of the four below moves the Up / Down / Pending
+   * QUALIFIER inputs. None of the five below moves the Up / Down / Pending
    * verdict — the rule above is deliberately decided by `isReachable` alone,
    * so the pill, the summary tiles and the Status chip (all SQL over that one
    * column) can never disagree. They ride on the same input so a surface can
@@ -128,11 +129,13 @@ export interface DeviceReachabilityInput {
   lastSnmpSeenAt?: Date | string | null | undefined;
   /*
    * Which probe polls the device, and whether it is allowed to. A probe-polled
-   * device with no probe, or with polling switched off, can never be polled
-   * and is Pending for as long as that stays true.
+   * device with no probe, or with polling switched off, is not polled, and is
+   * Pending for as long as that stays true.
    */
   probeId?: ObjectID | string | null | undefined;
   isPollingEnabled?: boolean | null | undefined;
+  // Whether a walk reads the device's ports. Off, it has no interface counts.
+  walkInterfaces?: boolean | null | undefined;
 }
 
 export interface DeviceReachabilityResult {
@@ -140,9 +143,10 @@ export interface DeviceReachabilityResult {
   /*
    * True when the last poll ATTEMPT is older than the staleness window —
    * i.e. this verdict is being read off data nothing has refreshed for a
-   * long time. Strictly independent of `status`: it qualifies the verdict
-   * ("and nobody has checked lately") rather than changing it, and either
-   * an Up or a Down device can be stale.
+   * long time. It qualifies the verdict ("and nobody has checked lately")
+   * rather than changing it, and either an Up or a Down device can be
+   * stale. A device with no verdict of a poll has none to go stale: a
+   * Pending one, and one judged by its monitor.
    */
   isStale: boolean;
   // The window `isStale` was measured against, so the UI can name it.
@@ -201,13 +205,18 @@ export default class DeviceReachabilityUtil {
   ): DeviceReachabilityResult {
     const currentDate: Date = now || OneUptimeDate.getCurrentDate();
 
+    const status: NetworkDeviceReachability =
+      DeviceReachabilityUtil.getStatus(device);
+
+    const isMonitorBacked: boolean =
+      NetworkDeviceMonitoringMethodUtil.isMonitorBacked(
+        device.monitoringMethod,
+      );
+
     const staleWindowInMinutes: number =
       DeviceReachabilityUtil.getStaleWindowInMinutes(
         device.pollingIntervalInMinutes,
       );
-
-    const lastPolledAt: Date | null = toDate(device.lastPolledAt);
-    const lastSeenAt: Date | null = toDate(device.lastSeenAt);
 
     /*
      * Newest of the two. lastPolledAt alone would be wrong for rows written
@@ -215,121 +224,59 @@ export default class DeviceReachabilityUtil {
      * would call a device that is being polled and failing "out of contact"
      * — it is very much in contact, it is just down.
      */
-    const lastContactAt: Date | null = newerOf(lastPolledAt, lastSeenAt);
-
-    const isStale: boolean = lastContactAt
-      ? currentDate.getTime() - lastContactAt.getTime() >
-        staleWindowInMinutes * MS_PER_MINUTE
-      : false;
-
-    const isMonitorBacked: boolean =
-      NetworkDeviceMonitoringMethodUtil.isMonitorBacked(
-        device.monitoringMethod,
-      );
-
-    const result: (
-      status: NetworkDeviceReachability,
-    ) => DeviceReachabilityResult = (
-      status: NetworkDeviceReachability,
-    ): DeviceReachabilityResult => {
-      return {
-        status: status,
-        /*
-         * Staleness is "nothing has polled this device lately", so it can
-         * only ever be false for a device nothing polls BY DESIGN. Letting
-         * it through would put an amber "check this device's probe" pill on
-         * every monitor-backed device forever — and it has no probe.
-         */
-        isStale: isMonitorBacked ? false : isStale,
-        staleWindowInMinutes: staleWindowInMinutes,
-        lastContactAt: lastContactAt,
-        isMonitorBacked: isMonitorBacked,
-      };
-    };
-
-    /*
-     * Monitor-backed: the bound Monitor's verdict IS the device's, and the
-     * poll columns below are meaningless for it (they are NULL forever, and
-     * on a device switched over from SNMP they are worse than meaningless —
-     * they are the last thing a probe found before it stopped asking).
-     *
-     * No stamped status means Pending, and it is honest in both of the ways
-     * it happens: no monitor is bound yet (discovery import creates devices
-     * that way on purpose), or one is bound and has not been evaluated yet.
-     */
-    if (isMonitorBacked) {
-      if (device.monitorStatusIsOffline === true) {
-        return result(NetworkDeviceReachability.Down);
-      }
-
-      if (device.monitorStatusIsOffline === false) {
-        return result(NetworkDeviceReachability.Up);
-      }
-
-      return result(NetworkDeviceReachability.Pending);
-    }
-
-    /*
-     * The probe asked and got nothing. Authoritative however long ago it
-     * was — nothing since has said otherwise.
-     */
-    if (device.isReachable === false) {
-      return result(NetworkDeviceReachability.Down);
-    }
-
-    /*
-     * The probe asked and the device answered. The answer stands until a
-     * later poll contradicts it.
-     *
-     * Staleness deliberately does NOT override this. Turning "we have not
-     * asked in a while" into "the device is down" is the exact move this
-     * whole change exists to undo — doing it again at a longer timescale
-     * would just relocate the bug. It is also not expressible as a database
-     * filter (the window is per-device, derived from each row's own
-     * interval), so a status that depended on it could never agree with the
-     * summary counts or the Status filter, which have to run in SQL over
-     * `isReachable`. A verdict the list cannot count or filter by is a
-     * verdict that contradicts itself on screen.
-     *
-     * `isStale` still comes back in the result, and the UI shows it as what
-     * it is — "nothing has polled this device in N minutes, check its
-     * probe" — which is a different and more actionable statement than
-     * "this device is down".
-     */
-    if (device.isReachable === true) {
-      return result(NetworkDeviceReachability.Up);
-    }
-
-    /*
-     * No recorded outcome. Either the device has genuinely never been polled
-     * (Pending), or the row predates the column — in which case lastSeenAt
-     * is all we have and freshness is the only rule available. The upgrade
-     * migration backfills these, so this is a short-lived path.
-     */
-    if (!lastSeenAt) {
-      /*
-       * Polled but never once answered — the probe has been trying and
-       * failing, which is Down, not "not set up yet".
-       */
-      if (lastPolledAt) {
-        return result(NetworkDeviceReachability.Down);
-      }
-
-      return result(NetworkDeviceReachability.Pending);
-    }
-
-    return result(
-      isStale ? NetworkDeviceReachability.Down : NetworkDeviceReachability.Up,
+    const lastContactAt: Date | null = newerOf(
+      toDate(device.lastPolledAt),
+      toDate(device.lastSeenAt),
     );
+
+    return {
+      status: status,
+      isStale:
+        !isMonitorBacked &&
+        status !== NetworkDeviceReachability.Pending &&
+        lastContactAt !== null &&
+        currentDate.getTime() - lastContactAt.getTime() >
+          staleWindowInMinutes * MS_PER_MINUTE,
+      staleWindowInMinutes: staleWindowInMinutes,
+      lastContactAt: lastContactAt,
+      isMonitorBacked: isMonitorBacked,
+    };
   }
 
-  // Shorthand for callers that only render the pill.
+  /*
+   * The verdict alone: what the bound monitor says of a monitor-backed
+   * device, and what the last poll found of every other.
+   *
+   * Neither has said anything: Pending, and it is honest in every way it
+   * happens - no monitor is bound yet (discovery import creates devices that
+   * way on purpose), or the bound one has not been evaluated; the device has
+   * not been polled yet, or nobody polls it.
+   *
+   * No time is read. Turning "we have not asked in a while" into "the device
+   * is down" is the exact move this rule exists to undo, and it is not
+   * expressible as a database filter (the window is per-device), so such a
+   * status could never agree with the summary counts or the Status filter,
+   * which run in SQL over `isReachable`. How old a verdict is comes back
+   * beside it (isStale).
+   */
   public static getStatus(
     device: DeviceReachabilityInput,
-    now?: Date | undefined,
   ): NetworkDeviceReachability {
-    return DeviceReachabilityUtil.getReachability(device, now).status;
+    const isUp: boolean | null =
+      NetworkDeviceMonitoringMethodUtil.isMonitorBacked(device.monitoringMethod)
+        ? negated(device.monitorStatusIsOffline)
+        : device.isReachable ?? null;
+
+    if (isUp === null) {
+      return NetworkDeviceReachability.Pending;
+    }
+
+    return isUp ? NetworkDeviceReachability.Up : NetworkDeviceReachability.Down;
   }
+}
+
+function negated(value: boolean | null | undefined): boolean | null {
+  return value === null || value === undefined ? null : !value;
 }
 
 /*

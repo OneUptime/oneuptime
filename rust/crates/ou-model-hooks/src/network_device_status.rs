@@ -10,7 +10,9 @@
 //!   that status is an offline one.
 //! - A device its probe polls has the status of the Network Device monitors that name it in
 //!   their steps (`MonitorNetworkDevice`), and of the monitor it is bound to. Whether it is
-//!   reachable is for its polls to say.
+//!   reachable is for its polls to say, and only as long as they come: one that nobody polls, as
+//!   its polling is turned off or it has no probe, is neither up nor down
+//!   ([`forget_polls_nobody_renews`]). It reads Pending until its next poll.
 //!
 //! The status of a monitor that is not checked - its monitoring turned off, or archived - is no
 //! verdict on anything (#6965): a monitor-backed device bound to one has no status and reads
@@ -76,6 +78,20 @@ const RESTAMP_SQL: &str = r#"
         RETURNING d."_id"
     )
     SELECT w."projectId", w."siteId", w."_id" IN (SELECT "_id" FROM "written") FROM "wanted" w"#;
+
+/// What the last poll of a device found, on those of the devices `$1`, or of all, that no probe
+/// polls. When it was last polled and seen stays, as that is no verdict.
+const FORGET_POLLS_NOBODY_RENEWS_SQL: &str = r#"
+    UPDATE "NetworkDevice"
+    SET "isReachable" = NULL, "isSnmpReachable" = NULL,
+        "interfacesTotal" = NULL, "interfacesUp" = NULL, "interfacesDown" = NULL,
+        "updatedAt" = now(), "version" = "version" + 1
+    WHERE ($1::uuid[] IS NULL OR "_id" = ANY($1)) AND "deletedAt" IS NULL
+      AND (NOT "isPollingEnabled" OR "probeId" IS NULL)
+      AND lower(btrim(COALESCE("monitoringMethod", ''))) <> 'monitor'
+      AND num_nonnulls("isReachable", "isSnmpReachable",
+                       "interfacesTotal", "interfacesUp", "interfacesDown") > 0
+    RETURNING "projectId", "siteId""#;
 
 /// The status of the checked monitors among `$1`, on the devices they watch that a probe polls.
 const STAMP_POLLED_DEVICES_SQL: &str = r#"
@@ -206,6 +222,22 @@ pub async fn restamp_monitor_backed_devices(
     let sites = devices.iter().map(|(project, site, _)| (*project, *site));
     roll_up_sites(pool, sites).await;
     Ok(devices.len())
+}
+
+/// Takes what their last poll found from those of `devices`, or of all devices, that no probe
+/// polls: nothing would ever correct it. Their sites are rolled up without them. Answers how many
+/// there were.
+pub async fn forget_polls_nobody_renews(
+    pool: &PgPool,
+    devices: Option<&[Uuid]>,
+) -> Result<usize, sqlx::Error> {
+    let sites: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(FORGET_POLLS_NOBODY_RENEWS_SQL)
+        .bind(devices)
+        .fetch_all(pool)
+        .await?;
+    let count = sites.len();
+    roll_up_sites(pool, sites).await;
+    Ok(count)
 }
 
 /// Has every device these monitors watch take their status, once it changed, and its site rolled

@@ -741,6 +741,7 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         probe_id: Some(Uuid::new_v4()),
         polling_interval_in_minutes: Some(5),
         last_polled_at: Some(now - ChronoDuration::minutes(30)),
+        last_poll_received_at: None,
         created_at: now - ChronoDuration::days(1),
     };
     assert_eq!(stale_after_in_minutes(Some(1)), 10);

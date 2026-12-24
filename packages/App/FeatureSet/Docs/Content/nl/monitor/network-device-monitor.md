@@ -200,18 +200,19 @@ Elke plek die een apparaat toont — de lijst Apparaten, de Apparaten-pagina van
 | --- | --- |
 | **Online** | De laatste poll (ping of SNMP), of de gekoppelde monitor, heeft het apparaat bereikt. |
 | **Offline** | De laatste poll (ping of SNMP), of de gekoppelde monitor, kon het apparaat niet bereiken. |
-| **In behandeling** | Nog geen oordeel: nooit gepolld, geen sonde toegewezen, geen monitor gekoppeld, of de gekoppelde monitor staat uit of is gearchiveerd. |
+| **In behandeling** | Geen oordeel: nooit gepolld, pollen uit, geen sonde toegewezen, geen monitor gekoppeld, of de gekoppelde monitor staat uit of is gearchiveerd. |
 
 | Toevoeging | Verschijnt wanneer | Wat te doen |
 | --- | --- | --- |
 | **Verouderd** | Er is al ruim langer dan het interval van het apparaat geen poll geprobeerd. | Controleer of de sonde van het apparaat online is en haar vloot bijhoudt. Zolang zijn sonde achterloopt, houden de monitors van het apparaat hun status tot zijn poll komt. |
-| **Geen sonde** | Het apparaat wordt door een sonde gepolld maar heeft er geen, of het pollen staat uit. | Wijs een sonde toe die het kan bereiken; tot dan pollt niets het. |
+| **Pollen uit** | Het pollen van het apparaat staat uit, dus niets controleert het: het heeft geen status, en zijn locatie laat het buiten beschouwing. | Zet **Polling Enabled** weer aan; na zijn volgende poll heeft het apparaat weer een status. |
+| **Geen sonde** | Het apparaat wordt door een sonde gepolld maar heeft er geen. | Wijs een sonde toe die het kan bereiken; tot dan pollt niets het. |
 | **Geen monitor** | Het apparaat gebruikt de [override met gekoppelde monitor](#de-override-met-gekoppelde-monitor) en er is niets gekoppeld. | Koppel een monitor, of zet het terug op pollen door de sonde. |
 | **SNMP failing** | Bereikbaar via ping, maar de laatste SNMP-walk is mislukt. | Controleer de inloggegevens, de SNMP-agent of een ACL. |
 | **Bewaking uit** | De bewaking van de gekoppelde monitor staat uit, dus het apparaat toont **In behandeling** in plaats van de status waarin de monitor is blijven staan. | Zet de bewaking van de monitor weer aan, of koppel een andere monitor. |
 | **Monitor gearchiveerd** | De gekoppelde monitor is gearchiveerd, dus het apparaat toont **In behandeling** in plaats van de status waarin de monitor is blijven staan. | Haal de monitor uit het archief, of koppel een andere monitor. |
 
-De lijst **Apparaten** heeft een filter **SNMP** met drie waarden: **OK** (de laatste walk is gelukt), **Mislukt** (de laatste walk is mislukt) en **Not configured** (alleen ping, geen inloggegevens, of nooit gepolld). "Welke apparaten hebben inloggegevens die niet meer werken" is één klik. De kolom **Interfaces (Up / Down)** van de lijst toont **Geen SNMP** in plaats van `0 / 0` voor een apparaat dat gepingd en nooit gewalkt wordt: nul werkende poorten zou een andere bewering zijn, en een onjuiste.
+De lijst **Apparaten** heeft een filter **SNMP** met drie waarden: **OK** (de laatste walk is gelukt), **Mislukt** (de laatste walk is mislukt) en **Not configured** (alleen ping, geen inloggegevens, of nooit gepolld). "Welke apparaten hebben inloggegevens die niet meer werken" is één klik. De kolom **Interfaces (Up / Down)** van de lijst toont **Geen SNMP** in plaats van `0 / 0` voor een apparaat dat gepingd en nooit gewalkt wordt: nul werkende poorten zou een andere bewering zijn, en een onjuiste. De kolom toont **Niet gelezen** als **Walk Interfaces** uit staat, en een streepje als niemand het apparaat pollt.
 
 ## SNMP-inloggegevens en inloggegevensprofielen
 
@@ -292,9 +293,9 @@ Pollen staat op de pagina **Instellingen** van het apparaat, op de kaart **Polli
 | Instelling | Beschrijving | Standaard |
 | --- | --- | --- |
 | Sonde | De sonde die het apparaat pollt. | Ingesteld bij het toevoegen van het apparaat |
-| Polling Enabled | De sonde pollt het apparaat volgens het schema hieronder. Zet het uit om het pollen te pauzeren zonder het apparaat te verwijderen. | Aan |
+| Polling Enabled | De sonde pollt het apparaat volgens het schema hieronder. Zet het uit om het pollen te pauzeren zonder het apparaat te verwijderen. Zolang het uit staat, heeft het apparaat geen status en laat zijn locatie het buiten beschouwing. | Aan |
 | Polling Interval (Minutes) | Hoe vaak de sonde het apparaat pollt. Minimaal 1 minuut. | 5 |
-| Walk Interfaces | Walkt bij elke poll de interfacetabellen (IF-MIB): status, bandbreedte, benutting en fouten van elke poort, plus LLDP- en CDP-buren voor de kaart. | Aan |
+| Walk Interfaces | Walkt bij elke poll de interfacetabellen (IF-MIB): status, bandbreedte, benutting en fouten van elke poort, plus LLDP- en CDP-buren voor de kaart. Zolang het uit staat, heeft het apparaat geen interfacetellingen. | Aan |
 | Collect Connected Endpoints | Walkt ook de ARP- en bridge-forwardingtabellen om te vinden wat op het apparaat is aangesloten: pinautomaten, printers, telefoons, laptops. Vanuit een ARP-tabel vult het ook het MAC-adres in van apparaten die op die adressen zijn geregistreerd. Kost extra walks per poll. | Uit |
 | OID Collection Template | Een gedeelde, benoemde OID-lijst die het apparaat verzamelt. Het sjabloon bewerken wijzigt elk gekoppeld apparaat bij zijn volgende poll. | Geen |
 | Device-Specific Health OIDs | Extra OID's die alleen dit apparaat verzamelt, bovenop die van zijn sjabloon. | Geen |
@@ -1240,7 +1241,8 @@ Het overzicht van het apparaat heeft een kaart **Verbonden met** die de switch, 
 :::details Een apparaat blijft In behandeling
 Een apparaat toont **In behandeling** zolang er nog niets over is gerapporteerd. Lees de toevoeging naast de status:
 
-- **Geen sonde**: wijs een sonde toe, of zet **Polling Enabled** weer aan. Tot je dat doet, pollt niets het apparaat.
+- **Pollen uit**: zet **Polling Enabled** weer aan. Tot je dat doet, pollt niets het apparaat.
+- **Geen sonde**: wijs een sonde toe. Tot je dat doet, pollt niets het apparaat.
 - **Geen monitor**: het apparaat staat op de [override met gekoppelde monitor](#de-override-met-gekoppelde-monitor) zonder dat er iets is gekoppeld. Koppel een monitor, of gebruik **Switch to Probe Polling** om zijn sonde het te laten pingen.
 - Helemaal geen toevoeging: het apparaat heeft een sonde en wacht op zijn eerste poll. Bij een grote vloot deelt een sonde per cyclus een beperkt aantal apparaten uit, dus de eerste poll kan langer duren dan het interval van het apparaat.
 

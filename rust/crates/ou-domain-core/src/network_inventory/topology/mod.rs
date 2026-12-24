@@ -144,9 +144,6 @@ fn device_columns() -> Value {
         "macAddress": true,
         "sysName": true,
         "isReachable": true,
-        "lastPolledAt": true,
-        "lastSeenAt": true,
-        "pollingIntervalInMinutes": true,
         "currentMonitorStatusId": true,
         "monitoringMethod": true,
         "monitorId": true,
@@ -240,9 +237,6 @@ fn device_of(
         hostname: text_in(row, "hostname"),
         sys_name: text_in(row, "sysName"),
         is_reachable: flag_in(row, "isReachable"),
-        last_polled_at: read_date(row.get("lastPolledAt")),
-        last_seen_at: read_date(row.get("lastSeenAt")),
-        polling_interval_in_minutes: row.get("pollingIntervalInMinutes").and_then(Value::as_f64),
         // A device its probe polls is as its poll says, whatever a monitor of its ports makes
         // of it.
         monitor_status: id_in(row, "currentMonitorStatusId")

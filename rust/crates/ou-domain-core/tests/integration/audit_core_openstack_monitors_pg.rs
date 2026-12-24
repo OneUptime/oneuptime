@@ -5569,8 +5569,7 @@ async fn network_import_routes_runner_naming_and_site_rollups_work_end_to_end_on
     let _maint = sites_under_ongoing_maintenance(&pool, project_id).await;
     let statuses = project_statuses(&pool, project_id).await?;
     assert_eq!(statuses.len(), 2);
-    let groups =
-        health_groups_for_sites(&pool, project_id, &[child_site, parent_site], Utc::now()).await?;
+    let groups = health_groups_for_sites(&pool, project_id, &[child_site, parent_site]).await?;
     assert!(!groups.is_empty());
 
     let due = find_sites_due_for_rollup(&pool, 50, Utc::now()).await?;

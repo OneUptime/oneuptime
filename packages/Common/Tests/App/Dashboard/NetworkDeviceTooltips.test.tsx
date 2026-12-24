@@ -146,6 +146,7 @@ import {
   NetworkDeviceMetric,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MetricDescriptions/NetworkDeviceMetricDescriptions";
 import { InventoryUptimeValue } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceInventoryCard";
+import { INTERFACES_NOT_READ } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceStatusUtil";
 import NetworkOverview from "../../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/Overview";
 import NetworkDeviceLatencyMatrix from "../../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/LatencyMatrix";
 import NetworkDeviceInterfaces from "../../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/View/Interfaces";
@@ -671,7 +672,7 @@ type CapturedColumn = {
 
 describe("the Interfaces tab", () => {
   function deviceCounts(): NetworkDevice {
-    const row: NetworkDevice = new NetworkDevice();
+    const row: NetworkDevice = probeDevice();
     row.interfacesTotal = 52;
     row.interfacesUp = 40;
     row.interfacesDown = 4;
@@ -710,6 +711,29 @@ describe("the Interfaces tab", () => {
       await expectExplained(title, DESCRIPTIONS[key]);
     },
   );
+
+  test("the cards of a device whose interfaces nothing reads say so, and count nothing (issue #20642)", async () => {
+    const row: NetworkDevice = probeDevice();
+    row.walkInterfaces = false;
+    row.interfacesTotal = null!;
+    row.interfacesUp = null!;
+    row.interfacesDown = null!;
+    getItemMock.mockResolvedValue(row);
+    countMock.mockResolvedValue(50);
+
+    await renderAndSettle(<NetworkDeviceInterfaces {...PAGE_PROPS} />);
+
+    // Total, Up and Down; how many are monitored is known without a walk.
+    expect(
+      screen
+        .getAllByTitle(INTERFACES_NOT_READ.tooltip)
+        .map((value: HTMLElement): string | null => {
+          return value.textContent;
+        }),
+    ).toEqual(["Not read", "Not read", "Not read"]);
+    expect(screen.queryByText("0")).not.toBeInTheDocument();
+    expect(screen.getByText("50")).toBeInTheDocument();
+  });
 
   test("the metric columns carry their header tooltip; the rest carry none", async () => {
     getItemMock.mockResolvedValue(deviceCounts());

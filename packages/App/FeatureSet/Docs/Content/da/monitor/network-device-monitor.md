@@ -200,18 +200,19 @@ Hvert sted, der viser en enhed — listen Enheder, en lokations Enheder-side, ov
 | --- | --- |
 | **Oppe** | Den seneste polling (ping eller SNMP), eller den bundne monitor, nåede enheden. |
 | **Nede** | Den seneste polling (ping eller SNMP), eller den bundne monitor, kunne ikke nå enheden. |
-| **Afventer** | Endnu ingen afgørelse: aldrig pollet, ingen sonde tildelt, ingen monitor bundet, eller den bundne monitor er slået fra eller arkiveret. |
+| **Afventer** | Ingen afgørelse: aldrig pollet, polling slået fra, ingen sonde tildelt, ingen monitor bundet, eller den bundne monitor er slået fra eller arkiveret. |
 
 | Tilføjelse | Vises når | Hvad du gør |
 | --- | --- | --- |
 | **Forældet** | Der er ikke forsøgt nogen polling i et godt stykke længere end enhedens interval. | Kontrollér, at enhedens sonde er online og følger med sin flåde. Mens dens sonde er bagud, beholder enhedens monitorer deres status, indtil dens polling kommer. |
-| **Ingen sonde** | Enheden polles af en sonde, men har ingen, eller dens polling er slået fra. | Tildel en sonde, der kan nå den; indtil da poller intet den. |
+| **Forespørgsler slået fra** | Enhedens polling er slået fra, så intet kontrollerer den: den har ingen status, og dens lokation ser bort fra den. | Slå **Polling Enabled** til igen; enheden har en status igen efter sin næste polling. |
+| **Ingen sonde** | Enheden polles af en sonde, men har ingen. | Tildel en sonde, der kan nå den; indtil da poller intet den. |
 | **Ingen monitor** | Enheden bruger [tilsidesættelsen med bundet monitor](#tilsidesættelsen-med-bundet-monitor), og intet er bundet. | Bind en monitor, eller skift den tilbage til polling med sonde. |
 | **SNMP failing** | Oppe på ping, men det seneste SNMP-walk fejlede. | Kontrollér loginoplysningerne, SNMP-agenten eller en ACL. |
 | **Overvågning slået fra** | Overvågningen af den bundne monitor er slået fra, så enheden viser **Afventer** i stedet for den status, monitoren blev efterladt med. | Slå overvågningen af monitoren til igen, eller bind en anden monitor. |
 | **Monitor arkiveret** | Den bundne monitor er arkiveret, så enheden viser **Afventer** i stedet for den status, monitoren blev efterladt med. | Gendan monitoren fra arkivet, eller bind en anden monitor. |
 
-Listen **Enheder** har et filter **SNMP** med tre værdier: **OK** (det seneste walk lykkedes), **Fejler** (det seneste walk fejlede) og **Not configured** (kun ping, ingen loginoplysninger eller aldrig pollet). "Hvilke enheder har loginoplysninger, der er holdt op med at virke" er ét klik væk. Listens kolonne **Interfaces (Up / Down)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhed, der pinges og aldrig walkes: nul fungerende porte ville være en anden påstand, og en forkert.
+Listen **Enheder** har et filter **SNMP** med tre værdier: **OK** (det seneste walk lykkedes), **Fejler** (det seneste walk fejlede) og **Not configured** (kun ping, ingen loginoplysninger eller aldrig pollet). "Hvilke enheder har loginoplysninger, der er holdt op med at virke" er ét klik væk. Listens kolonne **Interfaces (Up / Down)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhed, der pinges og aldrig walkes: nul fungerende porte ville være en anden påstand, og en forkert. Den viser **Ikke læst**, når **Walk Interfaces** er slået fra, og en streg, når ingen poller enheden.
 
 ## SNMP-loginoplysninger og loginprofiler
 
@@ -292,9 +293,9 @@ Polling ligger på enhedens side **Indstillinger**, på kortet **Polling & Data 
 | Indstilling | Beskrivelse | Standard |
 | --- | --- | --- |
 | Sonde | Den sonde, der poller enheden. | Sat, når enheden tilføjes |
-| Polling Enabled | Sonden poller enheden efter tidsplanen nedenfor. Slå den fra for at sætte pollingen på pause uden at slette enheden. | Til |
+| Polling Enabled | Sonden poller enheden efter tidsplanen nedenfor. Slå den fra for at sætte pollingen på pause uden at slette enheden. Mens det er slået fra, har enheden ingen status, og dens lokation ser bort fra den. | Til |
 | Polling Interval (Minutes) | Hvor ofte sonden poller enheden. Mindst 1 minut. | 5 |
-| Walk Interfaces | Walker interfacetabellerne (IF-MIB) ved hver polling: status, båndbredde, udnyttelse og fejl for hver port, plus LLDP- og CDP-naboer til kortet. | Til |
+| Walk Interfaces | Walker interfacetabellerne (IF-MIB) ved hver polling: status, båndbredde, udnyttelse og fejl for hver port, plus LLDP- og CDP-naboer til kortet. Mens det er slået fra, har enheden ingen interfacetal. | Til |
 | Collect Connected Endpoints | Walker også ARP- og bridge-forwardingtabellerne for at finde det, der er sat i enheden: betalingsterminaler, printere, telefoner, bærbare. Ud fra en ARP-tabel udfylder den også MAC-adressen på enheder, der er registreret på de adresser. Koster ekstra walks pr. polling. | Fra |
 | OID Collection Template | En delt, navngivet OID-liste, som enheden indsamler. Redigering af skabelonen ændrer hver tilknyttet enhed ved dens næste polling. | Ingen |
 | Device-Specific Health OIDs | Ekstra OID'er, som kun denne enhed indsamler, oven i dem fra dens skabelon. | Ingen |
@@ -1240,7 +1241,8 @@ Enhedens oversigt har et kort **Forbundet til**, der nævner switchen, porten og
 :::details En enhed bliver ved med at stå som Afventer
 En enhed viser **Afventer**, så længe intet har rapporteret om den endnu. Læs tilføjelsen ved siden af statussen:
 
-- **Ingen sonde**: tildel en sonde, eller slå **Polling Enabled** til igen. Intet poller enheden, før du gør det.
+- **Forespørgsler slået fra**: slå **Polling Enabled** til igen. Intet poller enheden, før du gør det.
+- **Ingen sonde**: tildel en sonde. Intet poller enheden, før du gør det.
 - **Ingen monitor**: enheden er på [tilsidesættelsen med bundet monitor](#tilsidesættelsen-med-bundet-monitor) uden noget bundet. Bind en monitor, eller brug **Switch to Probe Polling** for at få dens sonde til at pinge den.
 - Ingen tilføjelse overhovedet: enheden har en sonde og venter på sin første polling. På en stor flåde deler en sonde et begrænset antal enheder ud pr. cyklus, så den første polling kan tage længere tid end enhedens interval.
 

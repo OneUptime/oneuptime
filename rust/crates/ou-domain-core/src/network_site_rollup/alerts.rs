@@ -501,7 +501,7 @@ fn nothing_reports_root_cause(site_name: &str) -> String {
     FeedMarkdown::builder()
         .lit("No device at network site **")
         .text(site_name)
-        .lit("** reports a status any more: the monitors behind its devices have their monitoring turned off, are archived or were deleted. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device at the site reports a problem again, a new alert is opened.")
+        .lit("** reports a status any more: their polling is turned off, they have no probe, or the monitors behind them have their monitoring turned off, are archived or were deleted. This alert was set to resolve on its own once the site recovered, and nothing checks the site now, so it was resolved now. If a device at the site reports a problem again, a new alert is opened.")
         .build()
         .into_string()
 }

@@ -18,9 +18,7 @@ use super::roles::{
     Signals,
 };
 use crate::network_controller::meraki::normalize_mac;
-use crate::network_site_rollup::{
-    is_monitor_backed, reachability_by_polls, LastPolls, Reachability,
-};
+use crate::network_site_rollup::{is_monitor_backed, Reachability};
 use chrono::{DateTime, Duration, Utc};
 use ou_model_hooks::js;
 use ou_network_events::device_text::{name_in_former_writing, readable_name};
@@ -118,9 +116,6 @@ pub(super) struct Device {
     pub hostname: Option<String>,
     pub sys_name: Option<String>,
     pub is_reachable: Option<bool>,
-    pub last_polled_at: Option<DateTime<Utc>>,
-    pub last_seen_at: Option<DateTime<Utc>>,
-    pub polling_interval_in_minutes: Option<f64>,
     pub monitoring_method: Option<String>,
     pub interfaces_up: Option<i64>,
     pub interfaces_down: Option<i64>,
@@ -1067,27 +1062,21 @@ fn draw_links(edges: &mut Edges, links: &[Link], devices: &HashMap<&str, usize>)
 
 /// How a device is, by its last poll or by the monitor it takes its status from
 /// (`deviceStatus`).
-fn status_of(device: &Device, now: DateTime<Utc>) -> Status {
+fn status_of(device: &Device) -> Status {
     if let Some(status) = device.monitor_status {
         return status;
     }
     if is_monitor_backed(device.monitoring_method.as_deref()) {
         return Status::Unknown;
     }
-    let polls = LastPolls {
-        is_reachable: device.is_reachable,
-        polled_at: device.last_polled_at,
-        seen_at: device.last_seen_at,
-        interval_in_minutes: device.polling_interval_in_minutes,
-    };
-    match reachability_by_polls(polls, now) {
+    match Reachability::found_by_polls(device.is_reachable) {
         Reachability::Up => Status::Up,
         Reachability::Down => Status::Down,
         Reachability::Pending => Status::Unknown,
     }
 }
 
-fn node_of_device(device: &Device, roles: &RoleIndex<'_>, now: DateTime<Utc>) -> Node {
+fn node_of_device(device: &Device, roles: &RoleIndex<'_>) -> Node {
     let role = role_given_or_seen(
         device.device_role.as_deref(),
         Signals {
@@ -1119,7 +1108,7 @@ fn node_of_device(device: &Device, roles: &RoleIndex<'_>, now: DateTime<Utc>) ->
             device.name.clone(),
             Kind::Device,
             role,
-            status_of(device, now),
+            status_of(device),
         )
     }
 }
@@ -1591,7 +1580,7 @@ pub(super) fn build(sources: &Sources, now: DateTime<Utc>) -> Graph {
     let mut graph = Graph {
         nodes: devices
             .iter()
-            .map(|device| node_of_device(device, &roles, now))
+            .map(|device| node_of_device(device, &roles))
             .collect(),
         ..Graph::default()
     };

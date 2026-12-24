@@ -48,7 +48,7 @@ describe("NetworkTopologyUtil.buildTopology — endpoints that are managed devic
     return {
       id,
       name,
-      lastSeenAt: fresh,
+      isReachable: true,
       ...overrides,
     };
   };

@@ -200,18 +200,19 @@ Varje ställe som visar en enhet — listan Enheter, en plats Enheter-sida, öve
 | --- | --- |
 | **Uppe** | Den senaste avsökningen (ping eller SNMP), eller den bundna monitorn, nådde enheten. |
 | **Nere** | Den senaste avsökningen (ping eller SNMP), eller den bundna monitorn, kunde inte nå enheten. |
-| **Väntar** | Inget utslag än: aldrig avsökt, ingen sond tilldelad, ingen monitor bunden, eller så är den bundna monitorn avstängd eller arkiverad. |
+| **Väntar** | Inget utslag: aldrig avsökt, avsökning avstängd, ingen sond tilldelad, ingen monitor bunden, eller så är den bundna monitorn avstängd eller arkiverad. |
 
 | Tillägg | Visas när | Vad du gör |
 | --- | --- | --- |
 | **Inaktuell** | Ingen avsökning har försökts på betydligt längre tid än enhetens intervall. | Kontrollera att enhetens sond är online och hinner med sin flotta. Medan dess sond ligger efter behåller enhetens monitorer sin status tills dess avsökning kommer. |
-| **Ingen sond** | Enheten avsöks av en sond men har ingen, eller dess avsökning är avstängd. | Tilldela en sond som kan nå den; inget avsöker den förrän dess. |
+| **Avfrågning avstängd** | Enhetens avsökning är avstängd, så inget kontrollerar den: den har ingen status, och dess plats räknar inte med den. | Slå på **Polling Enabled** igen; enheten har en status igen efter sin nästa avsökning. |
+| **Ingen sond** | Enheten avsöks av en sond men har ingen. | Tilldela en sond som kan nå den; inget avsöker den förrän dess. |
 | **Ingen övervakning** | Enheten använder [åsidosättningen med bunden monitor](#åsidosättningen-med-bunden-monitor) och inget är bundet. | Bind en monitor, eller byt tillbaka den till avsökning via sond. |
 | **SNMP failing** | Uppe på ping, men den senaste SNMP-walken misslyckades. | Kontrollera autentiseringsuppgifterna, SNMP-agenten eller en ACL. |
 | **Övervakning avstängd** | Övervakningen av den bundna monitorn är avstängd, så enheten visar **Väntar** i stället för den status monitorn lämnades i. | Slå på övervakningen av monitorn igen, eller bind en annan monitor. |
 | **Övervakning arkiverad** | Den bundna monitorn är arkiverad, så enheten visar **Väntar** i stället för den status monitorn lämnades i. | Återställ monitorn från arkivet, eller bind en annan monitor. |
 
-Listan **Enheter** har ett filter **SNMP** med tre värden: **OK** (den senaste walken lyckades), **Misslyckas** (den senaste walken misslyckades) och **Not configured** (bara ping, inga autentiseringsuppgifter eller aldrig avsökt). "Vilka enheter har autentiseringsuppgifter som har slutat fungera" är ett klick bort. Listans kolumn **Interfaces (Up / Down)** visar **Ingen SNMP** i stället för `0 / 0` för en enhet som pingas och aldrig walkas: noll fungerande portar vore ett annat påstående, och ett felaktigt.
+Listan **Enheter** har ett filter **SNMP** med tre värden: **OK** (den senaste walken lyckades), **Misslyckas** (den senaste walken misslyckades) och **Not configured** (bara ping, inga autentiseringsuppgifter eller aldrig avsökt). "Vilka enheter har autentiseringsuppgifter som har slutat fungera" är ett klick bort. Listans kolumn **Interfaces (Up / Down)** visar **Ingen SNMP** i stället för `0 / 0` för en enhet som pingas och aldrig walkas: noll fungerande portar vore ett annat påstående, och ett felaktigt. Den visar **Inte läst** när **Walk Interfaces** är avstängt, och ett streck när ingen avsöker enheten.
 
 ## SNMP-autentiseringsuppgifter och autentiseringsprofiler
 
@@ -292,9 +293,9 @@ Avsökningen finns på enhetens sida **Inställningar**, på kortet **Polling & 
 | Inställning | Beskrivning | Standard |
 | --- | --- | --- |
 | Sond | Sonden som avsöker enheten. | Sätts när enheten läggs till |
-| Polling Enabled | Sonden avsöker enheten enligt schemat nedan. Stäng av det för att pausa avsökningen utan att ta bort enheten. | På |
+| Polling Enabled | Sonden avsöker enheten enligt schemat nedan. Stäng av det för att pausa avsökningen utan att ta bort enheten. Medan det är av har enheten ingen status, och dess plats räknar inte med den. | På |
 | Polling Interval (Minutes) | Hur ofta sonden avsöker enheten. Minst 1 minut. | 5 |
-| Walk Interfaces | Walkar gränssnittstabellerna (IF-MIB) vid varje avsökning: status, bandbredd, utnyttjande och fel för varje port, plus LLDP- och CDP-grannar för kartan. | På |
+| Walk Interfaces | Walkar gränssnittstabellerna (IF-MIB) vid varje avsökning: status, bandbredd, utnyttjande och fel för varje port, plus LLDP- och CDP-grannar för kartan. Medan det är av har enheten inga gränssnittsantal. | På |
 | Collect Connected Endpoints | Walkar även ARP- och bridge-vidarebefordringstabellerna för att hitta det som är anslutet till enheten: kortterminaler, skrivare, telefoner, bärbara datorer. Från en ARP-tabell fyller den också i MAC-adressen för enheter som är registrerade på de adresserna. Kostar extra walks per avsökning. | Av |
 | OID Collection Template | En delad, namngiven OID-lista som enheten samlar in. Att redigera mallen ändrar varje kopplad enhet vid dess nästa avsökning. | Ingen |
 | Device-Specific Health OIDs | Extra OID:er som bara den här enheten samlar in, utöver mallens. | Inga |
@@ -1240,7 +1241,8 @@ Enhetens översikt har ett kort **Ansluten till** som namnger switchen, porten o
 :::details En enhet står kvar som Väntar
 En enhet visar **Väntar** så länge inget har rapporterat om den ännu. Läs tillägget bredvid statusen:
 
-- **Ingen sond**: tilldela en sond, eller slå på **Polling Enabled** igen. Inget avsöker enheten förrän du gör det.
+- **Avfrågning avstängd**: slå på **Polling Enabled** igen. Inget avsöker enheten förrän du gör det.
+- **Ingen sond**: tilldela en sond. Inget avsöker enheten förrän du gör det.
 - **Ingen övervakning**: enheten har [åsidosättningen med bunden monitor](#åsidosättningen-med-bunden-monitor) utan något bundet. Bind en monitor, eller använd **Switch to Probe Polling** så att dess sond pingar den.
 - Inget tillägg alls: enheten har en sond och väntar på sin första avsökning. I en stor flotta delar en sond ut ett begränsat antal enheter per cykel, så den första avsökningen kan ta längre tid än enhetens intervall.
 

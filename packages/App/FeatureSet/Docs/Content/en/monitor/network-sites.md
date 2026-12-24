@@ -156,6 +156,7 @@ Both policies agree here, and it matters more than it sounds:
 
 - Archived devices never vote. They are decommissioned: they keep their site but are left out.
 - Devices that have never reported anything never vote. A device waiting for its first poll is no evidence of an outage, so it is left out of both sides of the share, and a region half-way through onboarding is scored on the half that has answered.
+- A device that nobody polls, because its polling is turned off or it has no probe, does not vote either: what its last poll saw says nothing about now. It votes again after its first poll once something polls it again.
 - A probe-polled device, the normal kind, votes with the outcome of its last poll: reachable by ping or SNMP, not how long ago it last succeeded. A device that answers ping while its SNMP walk fails is reachable and votes that way; the site says it is up, and the device's row says **SNMP failing** so somebody fixes the credentials.
 - A monitor-backed device, one switched to the bound-monitor override on its Settings page, votes with the status of the monitor bound to it, because nothing polls it. With nothing bound it has never reported, so it does not vote at all.
 - A monitor-backed device whose monitor is not checked, because its monitoring is turned off or it is archived, does not vote either: the status that monitor holds is only what its last check saw. The device reads **Pending**, with **Monitoring off** or **Monitor archived** beside it, until the monitor is turned back on or unarchived.
@@ -232,7 +233,7 @@ The **Alerting** card on a site's **Settings** page has **Alert When Unhealthy**
 
 It alerts on the change only: turning it on for a site that is already unhealthy arms the next change rather than alerting about the past. Degraded is not operational, so a site on the percentage policy alerts as soon as one of its reporting devices is down, as a site on the worst-status policy does; the alert stays open, with no second one, while the site moves between Degraded and Offline, and its title names the status the site reached first.
 
-When nothing at a site reports a status any more, because the monitors behind its devices have their monitoring turned off, are archived or were deleted, the site goes back to no status rather than keeping its last one, and its open alert resolves with that as its root cause. A device that reports a problem again opens a new alert. Deleting a site resolves its open alert too.
+When nothing at a site reports a status any more, because the polling of its devices is turned off, they have no probe, or the monitors behind them have their monitoring turned off, are archived or were deleted, the site goes back to no status rather than keeping its last one, and its open alert resolves with that as its root cause. A device that reports a problem again opens a new alert. Deleting a site resolves its open alert too.
 
 ## Troubleshooting
 
@@ -245,15 +246,15 @@ No rollup has ever run for the site, so it has no timeline rows: it is unmonitor
 :::
 
 :::details A device does not count towards its site
-Archived devices, and devices that have not reported yet, never vote. A monitor-backed device with no monitor bound has never reported either. Check the device's status: a **Pending** device starts voting after its first poll. One with **Monitoring off** or **Monitor archived** beside it votes again once its monitor is turned back on or unarchived.
+Archived devices, and devices that have not reported yet, never vote. A monitor-backed device with no monitor bound has never reported either. Check the device's status: a **Pending** device starts voting after its first poll. One with **Monitoring off** or **Monitor archived** beside it votes again once its monitor is turned back on or unarchived. One with **Polling off** or **No probe** beside it votes again after its first poll once its polling is turned back on or it has a probe.
 :::
 
 :::details A site has no status any more
-Nothing at the site reports a status: the monitors behind its devices have their monitoring turned off, are archived or were deleted, so the site's last status was cleared and its alert resolved. Turn monitoring back on for those monitors, or unarchive them, and the site's status is worked out from its devices again.
+Nothing at the site reports a status: its devices have their polling turned off or no probe, or the monitors behind them have their monitoring turned off, are archived or were deleted, so the site's last status was cleared and its alert resolved. Turn polling back on for those devices, give them a probe, or turn monitoring back on for those monitors or unarchive them, and the site's status is worked out from its devices again.
 :::
 
 :::details A site's alert did not fire
-**Alert When Unhealthy** fires on a change from an operational status to any other, so a site that was already unhealthy when you turned it on alerts on its next change, after it recovers. Check too that its devices vote: archived devices and devices waiting for their first poll never do, and the devices of a site under maintenance do not vote in the rollups above it.
+**Alert When Unhealthy** fires on a change from an operational status to any other, so a site that was already unhealthy when you turned it on alerts on its next change, after it recovers. Check too that its devices vote: archived devices, devices waiting for their first poll and devices that nobody polls never do, and the devices of a site under maintenance do not vote in the rollups above it.
 :::
 
 ## Next steps

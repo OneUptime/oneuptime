@@ -33,7 +33,7 @@ import {
   monitorNotCheckedForNode,
 } from "./NetworkTopologyMeta";
 import {
-  MonitorNotCheckedQualifier,
+  NotCheckedQualifier,
   getMonitorNotCheckedQualifier,
 } from "../NetworkDevice/DeviceStatusUtil";
 import { DeviceMonitorNotCheckedActions } from "../NetworkDevice/DeviceStatusHero";
@@ -197,10 +197,9 @@ const NetworkDeviceDetailPanel: FunctionComponent<ComponentProps> = (
    */
   const monitorNotChecked: NetworkTopologyMonitorNotChecked | undefined =
     monitorNotCheckedForNode(node);
-  const notCheckedQualifier: MonitorNotCheckedQualifier | null =
-    monitorNotChecked
-      ? getMonitorNotCheckedQualifier(monitorNotChecked.reason)
-      : null;
+  const notCheckedQualifier: NotCheckedQualifier | null = monitorNotChecked
+    ? getMonitorNotCheckedQualifier(monitorNotChecked.reason)
+    : null;
   const isBoundMonitorArchived: boolean =
     monitorNotChecked?.reason === MonitorNotCheckedReason.MonitorArchived;
 
