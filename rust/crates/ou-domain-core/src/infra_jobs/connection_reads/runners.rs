@@ -165,7 +165,7 @@ pub(super) async fn run_aws_read(
     pool: &PgPool,
     clouds: &Clouds,
     clickhouse: Option<&ClickHouseClient>,
-    valkey: Option<&ValkeyCacheBackend>,
+    cache: &dyn CacheBackend,
     importer: &dyn ou_workers::TelemetryImporter,
     connection: CloudReadConnection<'_>,
     settings: &ConnectionSettings,
@@ -208,18 +208,12 @@ pub(super) async fn run_aws_read(
     } else {
         AwsStreamCoverage::new()
     };
-    // For a streaming AWS account, load its settled five-minute readings and fresh sources from
-    // Valkey (`CloudStreamReadings.load`) so health metrics are judged from the stream when fresh
-    // and fall back to CloudWatch (with a warning) when not.
+    // For a streaming AWS account, load its settled five-minute readings and fresh sources
+    // (`CloudStreamReadings.load`) so health metrics are judged from the stream when fresh and
+    // fall back to CloudWatch (with a warning) when not.
     let aws_streamed: Option<LoadedStreamedReadings> =
         if provider == Some("aws") && !aws_coverage.is_empty() {
-            Some(match valkey {
-                Some(valkey) => {
-                    let store = ValkeyStreamReadingsStore::new(valkey.client().clone());
-                    load_streamed_readings(&store, &connection_key, now).await
-                }
-                None => LoadedStreamedReadings::default(),
-            })
+            Some(load_streamed_readings(cache, &connection_key, now).await)
         } else {
             None
         };
@@ -395,7 +389,7 @@ pub(super) async fn read_resources_connection(
                 pool,
                 clouds,
                 reading.deps.clickhouse.as_ref(),
-                reading.deps.valkey.as_deref(),
+                reading.deps.cache.as_ref(),
                 importer,
                 connection,
                 settings,

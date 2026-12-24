@@ -1,4 +1,4 @@
-//! Live PostgreSQL + ClickHouse + Valkey integration tests for AWS CloudWatch Metric Streams
+//! Live PostgreSQL + ClickHouse integration tests for AWS CloudWatch Metric Streams
 //! Firehose delivery shaping (#15723):
 //! - OTLP 1.0 binary and JSON-format Firehose deliveries are stored in ClickHouse `MetricItemV3`
 //!   in the exact shape `CloudConnection:Read` writes (`amazonaws.com/<ns>/<metric>`, Gauge for
@@ -8,8 +8,8 @@
 //!   preserved).
 //! - `X-Amz-Firehose-Common-Attributes` persists `templateVersion` and `everyMetric` onto
 //!   `CloudConnection.streamSummary` in PostgreSQL.
-//! - Per-minute summaries and source freshness land in Valkey `cloud-stream-readings-*` and load
-//!   back identically to a five-minute CloudWatch read.
+//! - Per-minute summaries and source freshness are kept in the server's cache, also when it has no
+//!   Valkey (#17583), and load back identically to a five-minute CloudWatch read.
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -17,9 +17,8 @@ use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use fred::interfaces::{ClientLike, KeysInterface};
 use http_body_util::BodyExt;
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::LocalCacheBackend;
 use ou_db_ch::{
     apply_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient, ClickHouseConfig,
     ClusterTarget, IngestBuffer, LocalDiskWal, WalConfig,
@@ -37,10 +36,7 @@ use ou_security::{
 use ou_telemetry::aws_stream_stack::{
     CLOUD_STREAM_METRICS_ATTRIBUTE, CLOUD_STREAM_TEMPLATE_ATTRIBUTE,
 };
-use ou_telemetry::cloud_stream_readings::{
-    load as load_streamed_readings, streamed_readings_period_key, streamed_readings_sources_key,
-    StreamedReadingValue, ValkeyStreamReadingsStore,
-};
+use ou_telemetry::cloud_stream_readings::{load as load_streamed_readings, StreamedReadingValue};
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use ou_telemetry::ingestion_keys::{KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission};
 use ou_telemetry::otlp_codec::{
@@ -97,7 +93,7 @@ async fn send(
 }
 
 #[tokio::test]
-async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valkey_readings(
+async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_keep_their_readings(
 ) -> TestResult {
     let (_pg_db, pool) = or_skip!(fresh_pool().await?);
     let ch_url = match std::env::var("OU_TEST_CLICKHOUSE_URL") {
@@ -106,17 +102,6 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valk
             if std::env::var("OU_TEST_REQUIRE_SERVICES").is_ok() {
                 return Err(
                     "OU_TEST_CLICKHOUSE_URL must be set when OU_TEST_REQUIRE_SERVICES=1".into(),
-                );
-            }
-            return Ok(());
-        }
-    };
-    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
-        Ok(u) if !u.trim().is_empty() => u,
-        _ => {
-            if std::env::var("OU_TEST_REQUIRE_SERVICES").is_ok() {
-                return Err(
-                    "OU_TEST_VALKEY_URL must be set when OU_TEST_REQUIRE_SERVICES=1".into(),
                 );
             }
             return Ok(());
@@ -137,8 +122,7 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valk
     let wal_dir = tempdir()?;
     let wal = Arc::new(LocalDiskWal::open(WalConfig::new(wal_dir.path()))?);
 
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
-    let valkey_client = valkey.client().clone();
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
 
     // Seed project + AWS CloudConnection with stream key hash in real Postgres.
     let project_id = Uuid::new_v4();
@@ -200,7 +184,7 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valk
         pg_key_store.clone(),
         Arc::clone(&wal) as Arc<dyn IngestBuffer>,
         pool.clone(),
-        valkey,
+        cache.clone(),
         Arc::new(BasicJwtOidcVerifier::new()),
         Arc::new(SheddingController::new()),
     );
@@ -564,19 +548,11 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valk
             .fetch_one(&pool)
             .await?;
 
-    let valkey_store = ValkeyStreamReadingsStore::new(valkey_client.clone());
     let settled_now =
         DateTime::<Utc>::from_timestamp_millis(period_ms + 10 * 60_000).ok_or("bad ts")?;
-    let loaded = load_streamed_readings(&valkey_store, &conn_id.to_string(), settled_now).await;
+    let loaded = load_streamed_readings(cache.as_ref(), &conn_id.to_string(), settled_now).await;
 
-    // Clean up external state (Valkey keys + temporary ClickHouse DB) before asserting.
-    let _: i64 = valkey_client
-        .del(vec![
-            streamed_readings_period_key(&conn_id.to_string(), period_ms),
-            streamed_readings_sources_key(&conn_id.to_string()),
-        ])
-        .await?;
-    valkey_client.quit().await?;
+    // Clean up the temporary ClickHouse DB before asserting.
     let _ = admin_client
         .execute_on_server(&format!("DROP DATABASE IF EXISTS {db_name}"))
         .await;
@@ -656,7 +632,7 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_record_valk
     prov_sums.sort_by(|a, b| a.total_cmp(b));
     assert_eq!(prov_sums, vec![8.0, 9.0]);
 
-    // 3. Valkey CloudStreamReadings assertions
+    // 3. CloudStreamReadings assertions
     assert!(loaded
         .fresh_sources
         .contains(&format!("{account_id}|{region}")));
