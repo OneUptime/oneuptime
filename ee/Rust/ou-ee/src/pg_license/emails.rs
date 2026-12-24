@@ -14,6 +14,7 @@ use crate::license::{
 use crate::license_hooks::mask_license_key;
 use crate::marketplace::{classify_marketplace_license, SelfHostedUsageState};
 use crate::pg_billing::BillingMailer;
+use crate::server::or_logged;
 use async_trait::async_trait;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use axum::http::StatusCode;
@@ -194,7 +195,7 @@ impl PgLicenseStore {
         }
         let delivery = classify_delivery_status(sent, recipients.len());
         // How it went; a status that cannot be written stays Sending, and what was sent was sent.
-        let _ = sqlx::query(
+        let written = sqlx::query(
             r#"UPDATE "EnterpriseLicenseActivity" SET "deliveryStatus" = $2, "updatedAt" = NOW()
                WHERE _id = $1"#,
         )
@@ -202,6 +203,13 @@ impl PgLicenseStore {
         .bind(delivery)
         .execute(&self.pool)
         .await;
+        or_logged(
+            written,
+            format_args!(
+                "Enterprise license server: could not record how the {} email for license {} went",
+                email.activity_type, license.id
+            ),
+        );
         Ok(LicenseEmailOutcome {
             claimed: true,
             delivery,
