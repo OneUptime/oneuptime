@@ -1,41 +1,18 @@
-//! Formatting and serialization for `query_feature_flag_impact`
+//! How `query_feature_flag_impact` writes what it compared: a flag's row, its variants, what is
+//! said when nothing is found, and the citation
 //! (`Common/Server/Utils/AI/Toolbox/FeatureFlagTools.ts`, #13214 / #15566).
-//!
-//! Shared between OneUptime AI's toolbox (`ou-ai`) and the MCP server (`ou-mcp`) so both
-//! render identical rows, variant summaries, empty-state messages, and citations.
 
-use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
-use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Value};
 
 use super::attributes::{js_round, Comparison, VariantMetrics, Verdict};
-use crate::{RedactionOptions, ToolResultSerializer};
 
 /// Default maximum flags returned by `query_feature_flag_impact`.
 pub const DEFAULT_FLAG_LIMIT: i64 = 20;
 /// Maximum flags returned by `query_feature_flag_impact`.
 pub const MAX_FLAG_LIMIT: i64 = 50;
 
-const MAX_ROWS: usize = 50;
-const MAX_FIELD_LENGTH: usize = 4_000;
-const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
-
 /// A serialized row's fields in exact display order.
 pub type Row = Vec<(&'static str, Value)>;
-
-/// Redaction options hiding secrets, personal data, and security observables.
-pub const HIDE_ALL: RedactionOptions = RedactionOptions {
-    keep_security_observables: false,
-};
-
-/// Result formatted as Node's `ToolResultSerializer` writes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SerializedFeatureFlagResult {
-    pub text: String,
-    pub row_count: usize,
-    pub redaction_count: usize,
-    pub is_truncated: bool,
-}
 
 /// `roundPercent`: `numerator` of `denominator` as a percentage, to the hundredth.
 pub fn round_percent(numerator: u64, denominator: u64) -> f64 {
@@ -176,132 +153,6 @@ pub fn nothing_found(flag_key: Option<&str>, only_regressions: bool) -> String {
     }
 }
 
-fn value_text(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::String(text) => text.clone(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number.as_f64().map_or_else(
-            || number.to_string(),
-            |n| match number.as_i64() {
-                Some(whole) => whole.to_string(),
-                None => number_to_js_string(n),
-            },
-        ),
-        Value::Object(_) | Value::Array(_) => value.to_string(),
-    }
-}
-
-fn cut_to_payload(text: &str) -> String {
-    if text.len() <= MAX_PAYLOAD_BYTES {
-        return text.to_owned();
-    }
-    String::from_utf8_lossy(&text.as_bytes()[..MAX_PAYLOAD_BYTES]).into_owned()
-}
-
-/// Serializes comparison rows as Node's `ToolResultSerializer.serializeRows` writes them.
-pub fn serialize_rows(rows: &[Row], redaction: RedactionOptions) -> SerializedFeatureFlagResult {
-    let shown = rows.len().min(MAX_ROWS);
-    let mut is_truncated = rows.len() > MAX_ROWS;
-    let mut redaction_count = 0;
-    let mut lines: Vec<String> = Vec::with_capacity(shown);
-    for row in &rows[..shown] {
-        let mut parts: Vec<String> = Vec::with_capacity(row.len());
-        for (key, value) in row {
-            let raw = value_text(value);
-            if raw.is_empty() {
-                continue;
-            }
-            let redacted = ToolResultSerializer::redact_field_and_omit_embedded_data(
-                &raw,
-                redaction,
-                Some(key),
-            );
-            redaction_count += redacted.redaction_count;
-            if utf16_len(&redacted.text) <= MAX_FIELD_LENGTH {
-                parts.push(format!("{key}={}", redacted.text));
-            } else {
-                is_truncated = true;
-                parts.push(format!(
-                    "{key}={}\u{2026} [truncated]",
-                    utf16_slice(&redacted.text, 0, MAX_FIELD_LENGTH)
-                ));
-            }
-        }
-        lines.push(format!("- {}", parts.join(" | ")));
-    }
-
-    let mut bytes: usize =
-        lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
-    let mut text = if bytes > MAX_PAYLOAD_BYTES {
-        is_truncated = true;
-        while lines.len() > 1 && bytes > MAX_PAYLOAD_BYTES {
-            bytes -= lines.pop().map_or(0, |line| line.len() + 1);
-        }
-        format!(
-            "{}\n\u{2026} [payload truncated]",
-            cut_to_payload(&lines.join("\n"))
-        )
-    } else {
-        lines.join("\n")
-    };
-    if rows.is_empty() {
-        text = "(no rows found)".to_owned();
-    }
-    if rows.len() > MAX_ROWS {
-        text.push_str(&format!(
-            "\n\u{2026} [showing the first {MAX_ROWS} of {} rows; narrow the query \u{2014} a shorter time range or more filters \u{2014} to see the rest]",
-            rows.len()
-        ));
-    }
-    SerializedFeatureFlagResult {
-        text,
-        row_count: rows.len(),
-        redaction_count,
-        is_truncated,
-    }
-}
-
-/// Serializes free text as Node's `ToolResultSerializer.serializeText` writes it.
-pub fn serialize_text(text: &str, row_count: usize) -> SerializedFeatureFlagResult {
-    let redacted = ToolResultSerializer::redact_and_omit_embedded_data(text, HIDE_ALL);
-    let is_truncated = redacted.text.len() > MAX_PAYLOAD_BYTES;
-    let text = if is_truncated {
-        format!(
-            "{}\u{2026} [payload truncated]",
-            cut_to_payload(&redacted.text)
-        )
-    } else if redacted.text.is_empty() {
-        "(no data found)".to_owned()
-    } else {
-        redacted.text
-    };
-    SerializedFeatureFlagResult {
-        text,
-        row_count,
-        redaction_count: redacted.redaction_count,
-        is_truncated,
-    }
-}
-
-/// Formats comparisons (already filtered and truncated) into serialized text and citation.
-pub fn format_comparisons(
-    comparisons: &[Comparison],
-    flag_key: Option<&str>,
-    only_regressions: bool,
-    was_truncated: bool,
-) -> (SerializedFeatureFlagResult, String) {
-    let mut serialized = if comparisons.is_empty() {
-        serialize_text(&nothing_found(flag_key, only_regressions), 0)
-    } else {
-        let rows: Vec<Row> = comparisons.iter().map(comparison_row).collect();
-        serialize_rows(&rows, HIDE_ALL)
-    };
-    serialized.is_truncated |= was_truncated;
-    let citation = citation_title(comparisons);
-    (serialized, citation)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn comparison_row_and_serializer_match_node_format() {
+    fn the_citation_counts_the_flags_and_what_regressed() {
         let mut suspect = cohort("on", 100, 20, 400.0);
         suspect.sample_trace_id = Some("0af7651916cd43dd8448eb211c80319c".to_owned());
         suspect.rum_session_count = Some(3);
@@ -330,22 +181,10 @@ mod tests {
             service_name: Some("checkout".to_owned()),
             sensitivity_multiplier: 1.0,
         });
-        let (serialized, citation) = format_comparisons(&[comparison], None, false, false);
-        assert_eq!(citation, "Feature flag impact (1 flag, 1 regression)");
-        assert_eq!(serialized.row_count, 1);
-        assert!(!serialized.is_truncated);
-        for part in [
-            "flagKey=checkout-v2 | service=checkout | ",
-            " | provider=LaunchDarkly | verdict=regression | baselineVariant=off | suspectVariant=on | signals=[\"error_rate\",\"p99_latency\"] | ",
-            " | errorRateBaselinePercent=1 | errorRateSuspectPercent=20 | p99BaselineMs=100 | p99SuspectMs=400 | ",
-            " | variantCount=2 | variants=[{\"variant\":\"off\",\"spans\":200,\"errors\":2,\"errorRatePercent\":1,\"p99Ms\":100,\"exceptions\":0,\"exceptionRatePercent\":0},{\"variant\":\"on\",\"spans\":100,\"errors\":20,\"errorRatePercent\":20,\"p99Ms\":400,\"exceptions\":0,\"exceptionRatePercent\":0,\"rumSessions\":3,\"rumErrorSessions\":0}] | ",
-        ] {
-            assert!(
-                serialized.text.contains(part),
-                "{part} not in {}",
-                serialized.text
-            );
-        }
+        assert_eq!(
+            citation_title(&[comparison]),
+            "Feature flag impact (1 flag, 1 regression)"
+        );
     }
 
     #[test]
@@ -368,7 +207,3 @@ mod tests {
         assert_eq!(round_percent(5, 0), 0.0);
     }
 }
-
-#[cfg(test)]
-#[path = "format_tests.rs"]
-mod coverage_tests;

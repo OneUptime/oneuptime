@@ -41,6 +41,7 @@ async fn the_docs_and_a_security_case_are_read_with_their_addresses() -> TestRes
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     crate::shared_reads::install();
     install_docs_tool_reader(Arc::new(AddressesToAllow));
+    crate::shared_reads::install();
     let script = vec![
         Reply::Call("search_docs", r#"{"query":"IP addresses to allow"}"#),
         Reply::Call("read_docs", r#"{"page":"configuration/ip-addresses"}"#),

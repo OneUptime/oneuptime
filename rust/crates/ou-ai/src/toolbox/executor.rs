@@ -131,9 +131,6 @@ pub struct ChSelectQuery {
     pub select: String,
     /// ClickHouse table queried after `FROM `.
     pub table: &'static str,
-    /// Optional table name used to look up `telemetry_scopes` when it differs from `table`
-    /// (for example, `MetricBaselineHourly` is authorized under `MetricItemV3`).
-    pub scope_table: Option<&'static str>,
     /// Additional `WHERE` predicates (AND-ed after `projectId`, telemetry scopes, and company AI
     /// chat exclusions). Any predicate containing `OR` is parenthesized automatically.
     pub conditions: Vec<String>,
@@ -152,17 +149,9 @@ impl ChSelectQuery {
         Self {
             select: select.into(),
             table,
-            scope_table: None,
             conditions,
             suffix: suffix.into(),
         }
-    }
-
-    /// Sets an alternate table name for `telemetry_scopes` authorization.
-    #[must_use]
-    pub fn with_scope_table(mut self, scope_table: &'static str) -> Self {
-        self.scope_table = Some(scope_table);
-        self
     }
 }
 
@@ -252,9 +241,8 @@ impl PgClickHouseToolExecutor {
         }
         let mut all_conds = vec![format!("projectId = '{}'", self.caller.project_id)];
         if let Some(scopes) = &self.telemetry_scopes {
-            let auth_table = query.scope_table.unwrap_or(query.table);
             let scope = scopes
-                .get(auth_table)
+                .get(query.table)
                 .ok_or_else(|| TELEMETRY_NOT_HELD_MESSAGE.to_string())?;
             if !scope.is_project_wide() {
                 all_conds.extend(scope.conditions());
@@ -551,8 +539,8 @@ impl PgClickHouseToolExecutor {
         args: &Value,
     ) -> Option<Result<ToolExecutionOutcome, String>> {
         Some(match tool_name {
-            "lookup_context" => self.tool_lookup_context(args).await,
-            "query_incidents"
+            "lookup_context"
+            | "query_incidents"
             | "search_incidents"
             | "get_incident_timeline"
             | "query_alerts"
@@ -575,12 +563,12 @@ impl PgClickHouseToolExecutor {
             | "query_security_playbooks"
             | "query_data_stores"
             | "query_data_security_issues"
-            | "query_data_store_access" => self.tool_shared_read(tool_name, args).await,
-            "query_telemetry_resources" => self.tool_query_telemetry_resources_full(args).await,
-            "query_rum_applications" => self.tool_query_rum_applications(args).await,
-            "query_on_call_policies" => self.tool_query_on_call_policies(args).await,
-            "get_on_call_status" => self.tool_get_on_call_status(args).await,
-            "query_runbooks" => self.tool_query_runbooks(args).await,
+            | "query_data_store_access"
+            | "query_telemetry_resources"
+            | "query_rum_applications"
+            | "query_on_call_policies"
+            | "get_on_call_status"
+            | "query_runbooks" => self.tool_shared_read(tool_name, args).await,
             "query_workflows" => self.tool_query_workflows(args).await,
             "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
             "query_data_security_proposals" | "draft_data_security_rule" => {
@@ -611,8 +599,10 @@ impl PgClickHouseToolExecutor {
             "search_logs"
             | "log_histogram"
             | "query_metrics"
+            | "baseline_anomaly"
             | "query_traces"
             | "get_trace"
+            | "query_feature_flag_impact"
             | "recent_changes"
             | "get_change_details"
             | "query_resource_telemetry"
@@ -620,12 +610,10 @@ impl PgClickHouseToolExecutor {
             | "query_containers"
             | "search_security_events"
             | "security_event_summary" => self.tool_shared_read(tool_name, args).await,
+            "query_network_transceivers" => self.tool_query_network_transceivers(args).await,
             "get_profile_hotspots" | "compare_profiles" | "get_profile_function" => {
                 self.tool_ch_profiles(tool_name, args).await
             }
-            "baseline_anomaly" => self.tool_ch_baseline_anomaly(args).await,
-            "query_network_transceivers" => self.tool_query_network_transceivers(args).await,
-            "query_feature_flag_impact" => self.tool_ch_feature_flag_impact(args).await,
             "security_entity_activity" => self.tool_security_entity_activity(args).await,
             "lookup_threat_intel" => self.tool_ch_threat_intel(args).await,
             _ => return None,

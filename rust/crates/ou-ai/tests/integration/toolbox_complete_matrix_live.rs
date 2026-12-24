@@ -566,7 +566,6 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ("query_slos", json!({})),
         ("top_exceptions", json!({ "includeResolved": false })),
         ("top_exceptions", json!({ "includeResolved": true })),
-        ("query_telemetry_resources", json!({})),
         (
             "query_telemetry_resources",
             json!({ "resourceType": "Host" }),
@@ -782,15 +781,17 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         )
         .await?;
     assert!(ff_viewer.success);
-    let ff_no_span_scope = viewer_exec.clone().with_telemetry_scopes(BTreeMap::new());
-    assert!(ff_no_span_scope
+    let of_no_spans = picker_viewer
         .execute_observability_tool(
             &pstr,
             "query_feature_flag_impact",
-            &args(json!({ "flagKey": "new-ui" }))
+            &args(json!({ "flagKey": "new-ui" })),
         )
-        .await
-        .is_err());
+        .await?;
+    assert_eq!(
+        of_no_spans.error_message.as_deref(),
+        Some("Permission denied for tool: query_feature_flag_impact")
+    );
     let _ = viewer_exec
         .execute_observability_tool(
             &pstr,

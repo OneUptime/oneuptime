@@ -119,7 +119,6 @@ pub mod llm;
 pub mod llm_connections;
 pub mod llm_context_window;
 pub mod llm_provider_choice;
-mod lookup_context;
 pub mod meaning;
 pub mod notifications;
 pub mod pipelines;

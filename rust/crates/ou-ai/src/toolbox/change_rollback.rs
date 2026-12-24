@@ -10,7 +10,7 @@ use crate::insight_scan::change_rollback::{
 };
 use crate::recent_changes::{ChangeFields, RecordedChange};
 use chrono::{DateTime, NaiveDateTime, Utc};
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub(super) fn parse_ch_timestamp(raw: &str) -> Option<DateTime<Utc>> {

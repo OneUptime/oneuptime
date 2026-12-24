@@ -591,6 +591,9 @@ pub(crate) struct Toolbox<'a> {
     pub(crate) analytics: Option<&'a AnalyticsApiState>,
     /// The database a resource's telemetry is looked up in.
     pub(crate) pool: Option<&'a PgPool>,
+    /// Whom the store is read for, when the server has told them apart already; else the caller's
+    /// credential says it.
+    pub(crate) asker: Option<&'a InteractionProps>,
     /// The products this server switches off; all are on without it.
     pub(crate) products: Option<&'a ServerProducts>,
     /// The dashboard's address (`DashboardClientUrl`), which an answer links what it read to.
@@ -671,6 +674,7 @@ impl Toolbox<'_> {
             analytics: self.analytics,
             pool: self.pool,
             status_pages: self.status_pages,
+            asker: self.asker,
             code_commits: self.code_commits,
             code_readers: self.code_readers,
             caller,

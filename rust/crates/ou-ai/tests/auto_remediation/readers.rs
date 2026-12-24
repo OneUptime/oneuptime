@@ -740,7 +740,7 @@ async fn what_the_incident_names_itself_is_read_whatever_label_it_carries() -> T
         }
         // It names no other of the payments team's.
         for (tool, kept) in [
-            ("lookup_context", r#""name":"payroll""#),
+            ("lookup_context", "name=payroll"),
             ("query_incidents", "payroll export late"),
             ("top_exceptions", "payroll export failed"),
         ] {
