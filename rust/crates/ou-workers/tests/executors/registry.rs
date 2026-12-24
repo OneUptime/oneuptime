@@ -192,7 +192,7 @@ impl Internet {
 /// Every `run_on_startup` core job completes cleanly on an empty baseline
 /// PostgreSQL database, within [`STARTUP_JOB_LIMIT`], with ZERO outbound
 /// internet calls (every client of this process is sent to a stand-in for
-/// the internet, which notes what each asks), and all 354 core jobs execute
+/// the internet, which notes what each asks), and all core jobs execute
 /// against the live baseline schema without SQL errors or `NoRustExecutor`
 /// fallbacks, but those not run that refuse, naming their issue. The update
 /// check, which asks GitHub on startup as Node's did, is switched off here

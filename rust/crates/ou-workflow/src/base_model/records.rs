@@ -4,6 +4,7 @@ use super::*;
 use crate::components::{CustomFieldMergeUpdate, NamedMembers, TEMPLATE_COLUMN};
 use crate::domain_steps::{quoted_entries, read_id_list, PageIdList, MAX_QUOTED_ENTRIES};
 use crate::step_log::StepLog;
+use ou_db_pg::left_undone::heard;
 
 pub(super) async fn find(
     many: bool,
@@ -206,17 +207,13 @@ pub(super) async fn create_one(
     }
 
     let record_data = record_to_create(fields, table, project_id, "", logs);
-    let created = if misc.is_empty() {
-        store
-            .create_one(table.name(), principal, record_data)
-            .await
-            .map_err(store_failed)?
+    let (created, left_undone) = if misc.is_empty() {
+        heard(store.create_one(table.name(), principal, record_data)).await
     } else {
-        store
-            .create_one_with_misc(table.name(), principal, record_data, misc)
-            .await
-            .map_err(store_failed)?
+        heard(store.create_one_with_misc(table.name(), principal, record_data, misc)).await
     };
+    logs.extend(left_undone);
+    let created = created.map_err(store_failed)?;
     Ok(json!({ "model": table.model(created, None) }))
 }
 
@@ -247,15 +244,10 @@ pub(super) async fn create_many(
         assert_ids_are_resolved(&fields, table)?;
         let prefix = format!("Item {}: ", index + 1);
         log_unknown_columns(&fields, table, &prefix, logs);
-        let created = store
-            .create_one(
-                table.name(),
-                principal,
-                record_to_create(fields, table, project_id, &prefix, logs),
-            )
-            .await
-            .map_err(store_failed)?;
-        models.push(table.model(created, None));
+        let record = record_to_create(fields, table, project_id, &prefix, logs);
+        let (created, left_undone) = heard(store.create_one(table.name(), principal, record)).await;
+        logs.extend(left_undone);
+        models.push(table.model(created.map_err(store_failed)?, None));
     }
     Ok(json!({ "models": models }))
 }
@@ -287,7 +279,12 @@ pub(super) async fn update(
     } else {
         Page::FIRST
     };
-    let updated = if let Some(written_cf) = custom_fields_to_merge {
+    let write = async {
+        let Some(written_cf) = custom_fields_to_merge else {
+            return store
+                .update_many(table.name(), principal, &query, &data, skip, limit)
+                .await;
+        };
         let merged = CustomFieldMergeUpdate {
             table_name: table.name(),
             principal,
@@ -298,12 +295,10 @@ pub(super) async fn update(
             limit,
         };
         store.update_many_merging_custom_fields(merged, logs).await
-    } else {
-        store
-            .update_many(table.name(), principal, &query, &data, skip, limit)
-            .await
-    }
-    .map_err(store_failed)?;
+    };
+    let (updated, left_undone) = heard(write).await;
+    logs.extend(left_undone);
+    let updated = updated.map_err(store_failed)?;
     logs.push(format!(
         "Updated {updated} {}(s).",
         table.singular_or("record")

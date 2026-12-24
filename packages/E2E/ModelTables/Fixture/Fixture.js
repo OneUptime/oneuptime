@@ -1091,6 +1091,10 @@ function dataCheck(index, data) {
   record.lastValue = data.lastValue;
   record.alertCondition = data.alertCondition || null;
   record.alertThreshold = null;
+  // What saving a check with an alert makes for it.
+  record.monitorId = data.alertCondition
+    ? new ObjectID(uuid("77000000", index))
+    : undefined;
   return record;
 }
 
@@ -1182,6 +1186,10 @@ function reconciliation(index, data) {
       : ((data.targetValue - data.sourceValue) / data.sourceValue) * 100;
   record.status = data.status;
   record.statusMessage = data.statusMessage;
+  // What saving a reconciliation makes for it: a check of each side, and its monitor.
+  record.sourceDataCheckId = new ObjectID(uuid("78000000", index));
+  record.targetDataCheckId = new ObjectID(uuid("79000000", index));
+  record.monitorId = new ObjectID(uuid("7a000000", index));
   record.comparedAt = new Date("2026-10-16T05:30:00.000Z");
   return record;
 }

@@ -45,7 +45,7 @@ Both work with a read-only sign-in, and answer as the person or API key that sig
 | `POST /api/data-observability/checks/apply` | Make the project's checks match a file, as `oneuptime data-checks apply` does, with `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | An API key |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | A data product's "data as of" badge | The badge's own token |
 
-Tables, checks, reconciliations, pipelines, data products, BI connections and warehouse jobs are also ordinary resources of the [API](/docs/api-reference/api-reference), read and changed with an API key that has the matching permissions, and of the MCP server and workflows.
+Tables, checks, reconciliations, pipelines, data products, BI connections and warehouse jobs are also ordinary resources of the [API](/docs/api-reference/api-reference), read and changed with an API key that has the matching permissions, and of the MCP server and workflows. Saving a check, a reconciliation or a data product there also makes what goes with it, as saving it in the Dashboard does: a monitor, the two checks of a reconciliation, the SLO of a data product. They are made with the permissions of whoever saves it. When one cannot be made, the record is saved all the same: the answer carries the reason in an `X-OneUptime-Write-Warning` header, and a workflow writes it into its log.
 
 ## Metrics
 

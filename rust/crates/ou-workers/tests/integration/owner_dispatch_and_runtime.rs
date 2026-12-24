@@ -50,15 +50,14 @@ fn not_run_core_jobs(filter: impl Fn(&JobSpec) -> bool) -> usize {
 }
 
 #[test]
-fn complete_catalog_inventory_invariants_354_core_jobs_without_ee_specs() -> Result<(), String> {
+fn complete_catalog_inventory_invariants_without_ee_specs() -> Result<(), String> {
     let core = core_job_catalog();
 
     assert_eq!(core.len(), CORE_JOB_COUNT);
-    assert_eq!(CORE_JOB_COUNT, 354);
     assert_eq!(ENTERPRISE_SCHEDULED_JOB_COUNT, 20);
     assert_eq!(ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES.len(), 20);
-    assert_eq!(all_jobs(false).len(), 354);
-    assert_eq!(all_jobs(true).len(), 354);
+    assert_eq!(all_jobs(false).len(), CORE_JOB_COUNT);
+    assert_eq!(all_jobs(true).len(), CORE_JOB_COUNT);
 
     // Zero duplicate names and zero Enterprise specs in the Community core catalog (#13991).
     let mut seen_names = BTreeSet::new();
@@ -415,7 +414,7 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     // The register's jobs that are not run are neither registered nor dispatched.
     assert_eq!(
         init_report.catalog.catalog_jobs_registered,
-        354 - not_run_core_jobs(|_| true)
+        CORE_JOB_COUNT - not_run_core_jobs(|_| true)
     );
     assert_eq!(
         init_report.catalog.dispatched_owner_jobs,
@@ -867,7 +866,7 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     let ee_init = ee_rt.init_catalog(ee_reg).await?;
     assert_eq!(
         ee_init.catalog.catalog_jobs_registered,
-        352 - not_run_core_jobs(|_| true)
+        CORE_JOB_COUNT + EXTRA_TEST_SPECS.len() - not_run_core_jobs(|_| true)
     );
     assert_eq!(ee_init.catalog.enterprise_placeholders, 0);
     // critical-worker only schedules the 20 WorkerCritical crons, but those not run!

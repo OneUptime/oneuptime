@@ -134,6 +134,7 @@ VALKEY_ITSELF: Dict[str, Dict[str, int]] = {
         "rust/crates/ou-domain-core/src/network_inventory/openstack_status_pages.rs": 1,
         "rust/crates/ou-domain-platform/src/cloud_audit_security_events.rs": 1,
         "rust/crates/ou-domain-platform/src/data_security/change_signals/mod.rs": 1,
+        "rust/crates/ou-domain-platform/src/security_data_hooks/mod.rs": 1,
         "rust/crates/ou-domain-platform/src/security_log_scan.rs": 1,
         "rust/crates/ou-workers/src/executors/workspace_user_groups.rs": 1,
     },

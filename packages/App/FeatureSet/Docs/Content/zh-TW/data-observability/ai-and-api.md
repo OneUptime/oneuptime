@@ -45,7 +45,7 @@ AI 代理應該在使用資料之前，先檢查資料是否新鮮，並在變�
 | `POST /api/data-observability/checks/apply` | 讓專案的檢查與一個檔案一致，如同 `oneuptime data-checks apply` 所做的，要求內容為 `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | API 金鑰 |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | 資料產品的「data as of」徽章 | 徽章本身的權杖 |
 
-資料表、檢查、對帳、管線、資料產品、BI 連線和倉儲作業也是 [API](/docs/api-reference/api-reference) 中的一般資源，可以使用具有相應權限的 API 金鑰讀取和變更，也屬於 MCP 伺服器和工作流程。
+資料表、檢查、對帳、管線、資料產品、BI 連線和倉儲作業也是 [API](/docs/api-reference/api-reference) 中的一般資源，可以使用具有相應權限的 API 金鑰讀取和變更，也屬於 MCP 伺服器和工作流程。在那裡儲存檢查、對帳或資料產品時，也會像在儀表板中儲存一樣建立與之配套的內容：監測器、對帳的兩個檢查、資料產品的 SLO，並使用儲存者的權限。如果其中某項無法建立，記錄仍會儲存：回應在 `X-OneUptime-Write-Warning` 標頭中說明原因，工作流程則將其寫入日誌。
 
 ## 指標
 

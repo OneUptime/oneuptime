@@ -1,4 +1,4 @@
-//! Auto-generated exact OneUptime job catalog data (354 core + 21 enterprise jobs).
+//! Auto-generated exact OneUptime job catalog data (core and enterprise jobs).
 //! Kept separate from `catalog.rs` for readability; included via `mod catalog_data;`.
 //!
 //! # Why this file exceeds 2,000 lines (`#14410`)
@@ -11,7 +11,7 @@
 use crate::catalog::{JobDomain, JobKind, JobSpec};
 use crate::queues::QueueName;
 
-pub(crate) static CORE_JOBS: [JobSpec; 355] = [
+pub(crate) static CORE_JOBS: [JobSpec; 356] = [
     JobSpec {
         name: "AI:EvaluateAdaptiveAutonomy",
         domain: JobDomain::Ai,
@@ -832,6 +832,15 @@ pub(crate) static CORE_JOBS: [JobSpec; 355] = [
         },
         queue: QueueName::Worker,
         timeout_ms: 240000,
+        allow_overlap: false,
+        is_enterprise: false,
+    },
+    JobSpec {
+        name: "DataObservability:SetUpSavedRecords",
+        domain: JobDomain::DataObservability,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 600000,
         allow_overlap: false,
         is_enterprise: false,
     },
