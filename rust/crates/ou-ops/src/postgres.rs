@@ -15,6 +15,20 @@ use crate::settings::Environment;
 /// Where a dump is, in the container.
 pub const CONTAINER_FOLDER: &str = "/var/lib/postgresql/data";
 
+/// What waits or runs in OneUptime's own queue, and what a server without Valkey keeps of its
+/// work under way. backup.sh and the Enterprise Edition's backups leave out the same tables.
+const QUEUE_TABLES: [&str; 9] = [
+    "ou_jobs",
+    "ou_job_dead_letters",
+    "ou_job_list_items",
+    "ou_cron_leases",
+    "ou_incoming_request_lists",
+    "ou_incoming_requests",
+    "ou_kept_values",
+    "ou_kept_members",
+    "ou_copied_values",
+];
+
 /// The network a tool's container runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Network {
@@ -216,13 +230,23 @@ impl PgTools {
         }
     }
 
-    /// pg_dump of `target` into `folder/partial`, as backup.sh runs it.
-    pub fn dump(&self, target: &PgTarget, folder: &Path, partial: &str) -> Command {
-        let args = vec![
-            "--format=custom".to_string(),
-            format!("--dbname={}", target.url()),
-            format!("--file={}", self.path_of(folder, partial)),
-        ];
+    /// pg_dump of `target` into `folder/partial`, as backup.sh runs it. `is_running` says whether
+    /// OneUptime runs: what waits in its queue has run then by the time the backup is restored,
+    /// and is left out, as it would run again (#17692).
+    pub fn dump(
+        &self,
+        target: &PgTarget,
+        folder: &Path,
+        partial: &str,
+        is_running: bool,
+    ) -> Command {
+        let mut args = vec!["--format=custom".to_string()];
+        if is_running {
+            let left_out = QUEUE_TABLES.iter();
+            args.extend(left_out.map(|table| format!("--exclude-table-data=public.{table}")));
+        }
+        args.push(format!("--dbname={}", target.url()));
+        args.push(format!("--file={}", self.path_of(folder, partial)));
         self.command(
             "pg_dump",
             args,
