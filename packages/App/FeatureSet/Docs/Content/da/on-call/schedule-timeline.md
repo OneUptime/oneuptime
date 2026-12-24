@@ -32,6 +32,7 @@ Et team ejer en vagtplan, når det står på vagtplanens side **Ejere**. Vagtpla
 | En bjælke | En vagt: hvem der har vagt, fra hvornår til hvornår. En person har samme farve på alle vagtplaner. |
 | En falmet bjælke | En vagt i fortiden. |
 | En bjælke mærket **⇄** | En override: nogen dækker en vagt. Den smalle bane under den nævner den person, hvis vagt dækkes, overstreget. |
+| En tynd bjælke med navnet på en politik | Flere vagtpolitikker bruger denne vagtplan, og den politik har en override, der kun gælder den selv: Den tilkalder denne person, mens de andre tilkalder den, der har vagt på rækken. |
 | En skraveret ravgul blok | Et hul i dækningen: ingen har vagt. En advarsel, der eskalerer til den vagtplan, tilkalder så ingen. En vagtplan, der kun dækker sine lags aktive timer, har kun huller inden for de timer. |
 | Den røde linje | Nu. |
 | Linjen under en vagtplans navn | Hvem der har vagt nu, eller **Ingen på vagt nu**. En vagtplan uden for sine [vagttider](/docs/on-call/schedules#vagttider) viser **Uden for vagttid**. |
@@ -61,7 +62,7 @@ Under gitteret viser **På vagt denne uge** (**På vagt denne måned** i måneds
 | Gælder | Regel |
 | --- | --- |
 | Tilladelser | De samme tilladelser og etiketbegrænsninger som **Vagtplaner** plus tilladelse til at læse vagtplanernes lag. |
-| Overrides | Hvis vagt en override dækker, vises kun for dem, der må læse brugeroverrides. Alle andre ser stadig, hvem der tilkaldes. |
+| Overrides | Hvis vagt en override dækker, vises kun for dem, der må læse brugeroverrides. En politiks tynde bjælke kræver også tilladelse til at læse den politik. Alle andre ser stadig, hvem der har vagt. |
 | Antal vagtplaner | Op til 250 vagtplaner ad gangen, sorteret efter navn. Et teams side **Vagtplaner** indsnævrer det til de vagtplaner, teamet ejer. |
 | Plan | På OneUptime Cloud kræver tidslinjen planen **Growth**, ligesom vagtplaner. |
 
