@@ -21,7 +21,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_delivery_ledger::reason::{self, ReasonSource};
 
+use crate::email_events::EmailEvent;
 use crate::messaging_push::WhatsAppDeliveryStatus;
+use crate::router::EmailDeliveryEventKind;
 use crate::whatsapp_store::WhatsAppStatusMoved;
 use ou_delivery_ledger::{
     count_complaint, count_delivery, DeliveryChannel, DeliveryConfig, DeliveryProvider,
@@ -216,16 +218,6 @@ pub fn smtp_reply_code(text: &str) -> Option<&str> {
     })
 }
 
-/// Why an email bounced, as a reason (`EmailEventRecorder.getReason`): the mail
-/// server's reply code in the event's code, else in its words.
-pub fn bounce_reason(code: Option<&str>, detail: Option<&str>) -> Option<String> {
-    [code, detail]
-        .into_iter()
-        .flatten()
-        .find_map(smtp_reply_code)
-        .and_then(|reply| reason::of(ReasonSource::Smtp, reply))
-}
-
 /// The mail service an email event's route is named for, as `notification.delivery.count`
 /// names it (`EmailEventProvider`'s): none for a route it does not know.
 pub fn email_event_provider(route: &str) -> DeliveryProvider {
@@ -239,42 +231,31 @@ pub fn email_event_provider(route: &str) -> DeliveryProvider {
     }
 }
 
-/// How the mail service said an email of the server's own settings ended, as
-/// OneUptime Health counts it (`EmailEventRecorder.count`): delivered, bounced
-/// for good (never arrived, with the reply code), or marked as spam (a
-/// complaint: it arrived, and has no final status of its own). `message` is
-/// the email's log, its provider the mail service the event came from; the
-/// time is the event's arrival less the log's writing.
-pub fn count_email_event(
-    is_delivered: bool,
-    is_complaint: bool,
-    message: ReportedMessage<'_>,
-    failure_reason: Option<String>,
-) {
-    if is_complaint {
-        count_complaint(
-            DeliveryChannel::Email,
-            DeliveryConfig::Server,
-            message.is_on_call_page,
-            message.project_id.map(str::to_string),
-        );
-        return;
-    }
-    let status = if is_delivered {
-        DeliveryStatus::Delivered
-    } else {
-        DeliveryStatus::Undelivered
+/// How the mail service said an email ended, as OneUptime Health counts it
+/// (`EmailEventRecorder.count`): delivered, bounced for good (never arrived, with the reply
+/// code), or marked as spam (a complaint: it arrived, and has no final status of its own).
+/// `message` is the email's log.
+pub fn count_email_event(event: &EmailEvent, message: ReportedMessage<'_>) {
+    let status = match event.kind {
+        EmailDeliveryEventKind::Delivered => DeliveryStatus::Delivered,
+        EmailDeliveryEventKind::Bounced => DeliveryStatus::Undelivered,
+        EmailDeliveryEventKind::Spam => {
+            count_complaint(
+                DeliveryChannel::Email,
+                message.config,
+                message.is_on_call_page,
+                message.project_id.map(str::to_string),
+            );
+            return;
+        }
     };
-    let took = time_since(message.written_at);
+    let took = message.written_at.map(|sent| event.time_since(sent));
     count_delivery(report_of(
         DeliveryChannel::Email,
-        ReportedMessage {
-            config: DeliveryConfig::Server,
-            ..message
-        },
+        message,
         status,
         took,
-        if is_delivered { None } else { failure_reason },
+        event.reason(),
     ));
 }
 
@@ -455,11 +436,6 @@ mod tests {
         assert_eq!(smtp_reply_code("5.1.1"), None);
         assert_eq!(smtp_reply_code("host 10.250.1.2"), None);
         assert_eq!(smtp_reply_code("user5501@example.com"), None);
-        assert_eq!(
-            bounce_reason(Some("5.1.1"), Some("550 5.1.1 no such user")).as_deref(),
-            Some("smtp:550")
-        );
-        assert_eq!(bounce_reason(None, Some("no code here")), None);
         assert_eq!(
             twilio_reason(Some("30003")).as_deref(),
             Some("twilio:30003")
