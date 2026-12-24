@@ -6,7 +6,13 @@
 //! done. A Runner killed mid-step never removes its step's directory: what
 //! is left there goes when the Runner next starts, and all there is when it
 //! stops (Node's `KubectlExecutor.initialize` and `removeAllKubeconfigs`).
+//!
+//! The workspace of a code fix, where its repositories are cloned, is made
+//! and removed the same way (Node's `WorkspaceManager`). What a killed Runner
+//! left goes after a day, for another Runner of this user can be at work in a
+//! younger one.
 
+use chrono::{DateTime, TimeDelta, Utc};
 use ou_config::EnvSource;
 use std::io::Write as _;
 use std::os::unix::fs::{
@@ -18,16 +24,16 @@ use uuid::Uuid;
 /// How a step's directory is named (Node's `KUBECONFIG_DIR_PREFIX`).
 const STEP_DIR_PREFIX: &str = "job-";
 
-/// One kind of step directory: the parent each is made under, and how the
-/// Runner's messages name the secret in it.
+/// One kind of directory: the parent each is made under, and how the
+/// Runner's messages name what is in it.
 #[derive(Debug)]
 pub(crate) struct StepDirs {
     /// The parent's name in the temporary directory.
     parent: &'static str,
-    /// The secret, as the refusal to write one names it.
+    /// What is in it, as the refusal to write one names it.
     secret: &'static str,
-    /// The secret, as the sweep's log lines name it.
-    kind: &'static str,
+    /// One of them, and several, as the sweep's log lines name them.
+    names: [&'static str; 2],
 }
 
 /// A kubectl command's or a kubectl script's kubeconfig (Node's
@@ -35,7 +41,10 @@ pub(crate) struct StepDirs {
 pub(crate) const KUBECONFIG_DIRS: StepDirs = StepDirs {
     parent: "oneuptime-kubectl",
     secret: "a cluster credential",
-    kind: "kubectl",
+    names: [
+        "kubectl credential directory",
+        "kubectl credential directories",
+    ],
 };
 
 /// An SSH step's key, password and known hosts. Node's Runner signs in
@@ -44,8 +53,24 @@ pub(crate) const KUBECONFIG_DIRS: StepDirs = StepDirs {
 pub(crate) const SSH_DIRS: StepDirs = StepDirs {
     parent: "oneuptime-ssh",
     secret: "an SSH credential",
-    kind: "SSH",
+    names: ["SSH credential directory", "SSH credential directories"],
 };
+
+/// The workspace of a code fix: the clones of its repositories, and what the
+/// Runner's git needs beside them (Node's `WorkspaceManager`).
+const WORKSPACES: StepDirs = StepDirs {
+    parent: "oneuptime-ai-agent",
+    secret: "a repository",
+    names: ["code-fix workspace", "code-fix workspaces"],
+};
+
+/// How a workspace's name begins. The time it was made follows, in
+/// milliseconds (Node's `WORKSPACE_NAME_PREFIX`).
+const WORKSPACE_PREFIX: &str = "task-";
+
+/// How old a workspace is when no code fix can be at work in it any more
+/// (Node's `WORKSPACE_MAX_AGE_HOURS`).
+const WORKSPACE_MAX_AGE: TimeDelta = TimeDelta::hours(24);
 
 /// The Runner's temporary directory, as Node's `os.tmpdir()` reads it:
 /// `TMPDIR`, else `TMP`, else `TEMP` (the first that is set and not empty),
@@ -135,14 +160,43 @@ pub(crate) fn step_dir(temp_dir: &Path, kind: &StepDirs) -> std::io::Result<Priv
     PrivateDir::create_in(&ready_parent(temp_dir, kind, own_uid())?, STEP_DIR_PREFIX)
 }
 
+/// A new workspace for a code fix, under its parent in `temp_dir` (Node's
+/// `createWorkspace`).
+pub(crate) fn workspace(temp_dir: &Path) -> std::io::Result<PrivateDir> {
+    let parent = ready_parent(temp_dir, &WORKSPACES, own_uid())?;
+    let made = Utc::now().timestamp_millis();
+    PrivateDir::create_in(&parent, &format!("{WORKSPACE_PREFIX}{made}-"))
+}
+
+/// Whether the workspace `name` is over [`WORKSPACE_MAX_AGE`] old. What has
+/// another name is no workspace (Node's `timestampFromWorkspaceName`).
+fn is_left_behind(name: &str, now: DateTime<Utc>) -> bool {
+    name.strip_prefix(WORKSPACE_PREFIX)
+        .and_then(|name| name.split_once('-'))
+        .and_then(|(made, _)| made.parse().ok())
+        .and_then(DateTime::from_timestamp_millis)
+        .is_some_and(|made| now - made > WORKSPACE_MAX_AGE)
+}
+
 /// Removes everything in `kind`'s parent in `temp_dir`, where nothing but
-/// the Runner's step directories belongs (Node's `sweepOrphanedKubeconfigs`),
-/// and returns how many it removed; one it cannot remove is logged and left.
+/// the Runner's step directories belongs (Node's `sweepOrphanedKubeconfigs`).
+fn sweep(temp_dir: &Path, kind: &StepDirs, own_uid: Option<u32>) -> usize {
+    sweep_named(temp_dir, kind, own_uid, |_| true)
+}
+
+/// Removes what is in `kind`'s parent in `temp_dir` with a name that
+/// `is_to_go`, and returns how many it removed; one it cannot remove is
+/// logged and left.
 /// A parent that is not a real directory of the Runner's own user is not
 /// entered: the Runner writes under no other, and a link in its place could
 /// lead anywhere (Node's sweep follows one, and empties the directory it
 /// names).
-fn sweep(temp_dir: &Path, kind: &StepDirs, own_uid: Option<u32>) -> usize {
+fn sweep_named(
+    temp_dir: &Path,
+    kind: &StepDirs,
+    own_uid: Option<u32>,
+    is_to_go: impl Fn(&str) -> bool,
+) -> usize {
     let parent = node_path_join(temp_dir, kind.parent);
     let runners_own = std::fs::symlink_metadata(&parent)
         .is_ok_and(|stat| stat.is_dir() && own_uid.is_none_or(|uid| uid == stat.uid()));
@@ -151,6 +205,9 @@ fn sweep(temp_dir: &Path, kind: &StepDirs, own_uid: Option<u32>) -> usize {
     }
     let mut removed = 0;
     for entry in std::fs::read_dir(&parent).into_iter().flatten().flatten() {
+        if !is_to_go(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let path = entry.path();
         let gone = if entry.file_type().is_ok_and(|entry| entry.is_dir()) {
             std::fs::remove_dir_all(&path)
@@ -161,8 +218,8 @@ fn sweep(temp_dir: &Path, kind: &StepDirs, own_uid: Option<u32>) -> usize {
             Ok(()) => removed += 1,
             Err(err) => {
                 let warning = format!(
-                    "Could not remove abandoned {} credential directory {}: {err}",
-                    kind.kind,
+                    "Could not remove abandoned {} {}: {err}",
+                    kind.names[0],
                     path.display()
                 );
                 tracing::warn!("{warning}");
@@ -177,15 +234,31 @@ fn sweep(temp_dir: &Path, kind: &StepDirs, own_uid: Option<u32>) -> usize {
 /// life of it left in its step directories, and says how many it took back.
 pub(crate) fn reclaim_step_dirs(temp_dir: &Path) {
     for kind in [&KUBECONFIG_DIRS, &SSH_DIRS] {
-        let count = sweep(temp_dir, kind, own_uid());
-        if count > 0 {
-            let plural = if count == 1 { "y" } else { "ies" };
-            let note = format!(
-                "Reclaimed {count} abandoned {} credential director{plural} from a previous run.",
-                kind.kind
-            );
-            tracing::info!("{note}");
-        }
+        note_reclaimed(kind, sweep(temp_dir, kind, own_uid()));
+    }
+}
+
+/// Says that `count` directories of `kind` were taken back, if any were.
+fn note_reclaimed(kind: &StepDirs, count: usize) {
+    if count > 0 {
+        let name = kind.names[usize::from(count > 1)];
+        tracing::info!("Reclaimed {count} abandoned {name} from a previous run.");
+    }
+}
+
+/// Removes the workspaces that a Runner left behind which was killed in the
+/// middle of a code fix, and says how many (Node's `cleanupOldWorkspaces`).
+pub(crate) async fn reclaim_workspaces(temp_dir: PathBuf) {
+    let now = Utc::now();
+    let sweep = move || {
+        sweep_named(&temp_dir, &WORKSPACES, own_uid(), |name| {
+            is_left_behind(name, now)
+        })
+    };
+    // The clone of a repository can have very many files.
+    match tokio::task::spawn_blocking(sweep).await {
+        Ok(count) => note_reclaimed(&WORKSPACES, count),
+        Err(error) => tracing::error!(%error, "Could not look for abandoned code-fix workspaces"),
     }
 }
 
@@ -294,6 +367,64 @@ mod tests {
             ))
         );
         Ok(())
+    }
+
+    /// A workspace is the Runner's alone, and made under no folder but the Runner's own.
+    #[test]
+    fn a_workspace_is_private_under_a_parent_that_is_checked_each_time() -> TestResult {
+        let temp = tempfile::TempDir::new()?;
+        let parent = temp.path().join("oneuptime-ai-agent");
+        // As an older Runner left it.
+        std::fs::create_dir(&parent)?;
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))?;
+        let made = workspace(temp.path())?;
+        let path = made.path().to_path_buf();
+        assert_eq!(path.parent(), Some(parent.as_path()));
+        for folder in [&parent, &path] {
+            assert_eq!(std::fs::metadata(folder)?.mode() & 0o777, 0o700);
+        }
+        drop(made);
+        assert!(!path.exists());
+
+        // A link in the parent's place, and another user's folder.
+        let linked = temp.path().join("linked");
+        std::fs::create_dir(&linked)?;
+        std::os::unix::fs::symlink(&parent, linked.join("oneuptime-ai-agent"))?;
+        assert!(workspace(&linked).is_err());
+        assert_eq!(std::fs::read_dir(&parent)?.count(), 0);
+        let owner = std::fs::metadata(&parent)?.uid();
+        let someone_else = Some(owner.wrapping_add(1));
+        assert_eq!(
+            ready_parent(temp.path(), &WORKSPACES, someone_else).map_err(|err| err.to_string()),
+            Err(format!(
+                "{} is owned by another user (uid {owner}); refusing to write a repository under it.",
+                parent.display()
+            ))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_workspace_is_left_behind_after_a_day() {
+        let now = DateTime::UNIX_EPOCH + TimeDelta::days(20_000);
+        let a_day_ago = (now - TimeDelta::hours(24)).timestamp_millis();
+        let before = a_day_ago - 1;
+        for (name, is_left) in [
+            (format!("task-{before}-1a2b3c4d"), true),
+            // As 18.7.6 named them, with the task's id.
+            (
+                format!("task-{before}-0f8fad5b-d9cb-469f-a165-70867728950e-1a2b3c4d"),
+                true,
+            ),
+            (format!("task-{a_day_ago}-1a2b3c4d"), false),
+            (format!("task-{}-1a2b3c4d", now.timestamp_millis()), false),
+            (format!("task-{before}"), false),
+            (format!("job-{before}-1a2b3c4d"), false),
+            ("task-some-notes".to_string(), false),
+            ("notes".to_string(), false),
+        ] {
+            assert_eq!(is_left_behind(&name, now), is_left, "{name}");
+        }
     }
 
     /// Another user's parent: no test can make one without being root, so
