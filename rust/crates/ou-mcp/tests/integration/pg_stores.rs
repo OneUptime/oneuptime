@@ -881,6 +881,23 @@ async fn pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_cr
         .await?;
     assert_eq!(name, "Staging-EU");
 
+    // An agent is answered nothing of what it made that nobody may read.
+    let create_tool = catalog
+        .find_tool("create_bi_tool")
+        .ok_or("create_bi_tool")?;
+    let connected = backend
+        .execute_tool(
+            &catalog,
+            create_tool,
+            &args(json!({
+                "name": "Reports", "tool": "Metabase", "credentials": "{\"apiKey\":\"not-read-again\"}",
+            }))?,
+            &ctx,
+        )
+        .await?;
+    assert_eq!(connected["name"], "Reports");
+    assert_eq!(connected.get("credentials"), None);
+
     // An incident's create takes its owners beside its fields and hands them to the create as
     // its misc data, where the incident's hooks add them; they are not written as columns.
     let create_incident = catalog

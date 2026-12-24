@@ -27,6 +27,7 @@ use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
+use ou_db_pg::rbac::answer_of_create;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
@@ -1013,7 +1014,7 @@ impl PgMcpBackend {
             .create_with(table, create_by)
             .await
             .map_err(|error| McpToolFailure::of_refusal(&error))?;
-        Ok(Value::Object(created.record))
+        Ok(Value::Object(answer_of_create(table, created.record)))
     }
 
     async fn run_read_operation(
