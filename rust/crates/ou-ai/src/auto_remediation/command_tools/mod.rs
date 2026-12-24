@@ -10,10 +10,12 @@
 //!   GitOps ownership, Cloud IaC tags, OpenStack reach, two-approvals policy, per-cluster /
 //!   per-resource hourly breakers and holds, persists before enqueue, runs via the target agent,
 //!   keeps the run heartbeat alive while waiting, captures `revertWatch` and Cloud undo commands,
-//!   and records approval-only commands when an individual change cannot run unattended;
+//!   and records approval-only commands when an individual change cannot run unattended. A change
+//!   whose rollback could not run unattended does not run either ([`rollback_rules`]);
 //! - `roll_back_change` (cluster rounds with ClickHouse): builds and proposes or runs a
 //!   deterministic `kubectl rollout undo` from a recorded `ChangeEventV1` row.
 
+mod rollback_rules;
 mod validation_and_exec;
 
 use std::collections::{HashMap, HashSet};
@@ -49,11 +51,18 @@ use super::command_plan::{
 };
 use super::command_policy::is_riskier_change_now;
 use super::git_ops_inspector;
+use super::mcp_fix_runner::asks_two_people_to_approve;
 use super::resource_type::AiResourceType;
 use super::suggestion::Suggestion;
 use super::target_access::{
     KubernetesAgentPosture, LinkedCloudResourceInfo, ResourceAiAgentPosture, TargetRemediationMode,
 };
+use rollback_rules::{
+    has_riskier_rollback, RISKIER_ROLLBACK_NEEDS_TWO_PEOPLE, ROLLBACK_ON_A_RESOURCE,
+    ROLLBACK_ON_RUNNERS_AND_CLUSTERS,
+};
+
+pub(super) use rollback_rules::undo_of_cloud_change;
 
 /// Heartbeat touch interval while waiting for a command job to finish.
 pub(super) const HEARTBEAT_TOUCH_EVERY: Duration = Duration::from_secs(25);
@@ -148,8 +157,6 @@ pub struct CommandToolkitConfig {
     pub held_resources: Vec<(String, String)>,
     /// Resources skipped because their hourly breaker tripped.
     pub breaker_tripped_resources: Vec<String>,
-    /// Whether `Project.requireTwoApprovalsForRiskierFixes` is enabled.
-    pub require_two_approvals_for_riskier_fixes: bool,
     /// Whether this is a cluster-level round (enables `roll_back_change`).
     pub is_cluster_round: bool,
 }
@@ -222,6 +229,16 @@ impl RemediationCommandToolkit {
             }));
         }
         tools
+    }
+
+    /// What the model is told of `rollbackCommand`: a round on an infrastructure resource changes
+    /// nothing but that resource.
+    fn about_rollbacks(&self) -> &'static str {
+        if self.config.allow_bash || !self.config.clusters.is_empty() {
+            ROLLBACK_ON_RUNNERS_AND_CLUSTERS
+        } else {
+            ROLLBACK_ON_A_RESOURCE
+        }
     }
 
     /// Snapshot of proposed commands (in `Suggest` mode).
@@ -614,15 +631,6 @@ impl RemediationCommandToolkit {
             ));
         }
 
-        // Two-approvals check for riskier fixes.
-        if self.config.require_two_approvals_for_riskier_fixes && is_riskier_change_now(&cmd) {
-            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
-            self.record_needing_approval(cmd).await;
-            return tool_error(
-                "Cannot run unattended: this project requires two approvals for riskier fixes. The command has been recorded for human approval instead.".to_string(),
-            );
-        }
-
         // Policy auto-execution verdict check.
         if cmd.policy_verdict != PolicyVerdict::AutoApproved {
             let text = cmd.command.clone();
@@ -630,6 +638,29 @@ impl RemediationCommandToolkit {
             return tool_error(format!(
                 "Cannot run \"{text}\" unattended under the current mode/allowlist: human approval is required. The command has been recorded for human approval instead."
             ));
+        }
+
+        // Its rollback would run with nobody watching. A change held for its rollback alone is not
+        // recorded for approval: the model is told to bring a rollback that may run, or none.
+        if let Some(refusal) = self.refuse_unattended_rollback(&cmd).await {
+            return tool_error(refusal);
+        }
+
+        // Two-approvals check for riskier fixes, read before each change: turned on during a fix,
+        // it holds the next one.
+        let is_riskier = is_riskier_change_now(&cmd);
+        if (is_riskier || has_riskier_rollback(&cmd))
+            && asks_two_people_to_approve(&self.config.pool, self.config.suggestion.project_id)
+                .await
+        {
+            if !is_riskier {
+                return tool_error(RISKIER_ROLLBACK_NEEDS_TWO_PEOPLE.to_string());
+            }
+            cmd.policy_verdict = PolicyVerdict::RequiresApproval;
+            self.record_needing_approval(cmd).await;
+            return tool_error(
+                "Cannot run unattended: this project requires two approvals for riskier fixes. The command has been recorded for human approval instead.".to_string(),
+            );
         }
 
         // Execute with target slot lock, persist-before-enqueue, heartbeat wait, revertWatch & cloud undo.
@@ -1064,7 +1095,7 @@ impl RunTool for ProposeRemediationCommandsTool {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": MAX_PLAN_COMMANDS,
-                        "items": command_item_schema()
+                        "items": command_item_schema(self.toolkit.about_rollbacks())
                     }
                 },
                 "required": ["commands"]
@@ -1088,7 +1119,7 @@ impl RunTool for ExecuteRemediationCommandTool {
         LLMToolDefinition {
             name: "execute_remediation_command".to_string(),
             description: "Execute one remediation command immediately on an eligible Runner, Kubernetes cluster, or infrastructure resource. Commands that require human approval under policy/GitOps/IaC/two-approvals are recorded for approval instead of running unattended.".to_string(),
-            input_schema: command_item_schema(),
+            input_schema: command_item_schema(self.toolkit.about_rollbacks()),
         }
     }
 
@@ -1130,7 +1161,8 @@ impl RunTool for RollBackChangeTool {
     }
 }
 
-fn command_item_schema() -> Value {
+/// What the model is told of a command, `about_rollbacks` being what it is told of its rollback.
+fn command_item_schema(about_rollbacks: &str) -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -1168,7 +1200,7 @@ fn command_item_schema() -> Value {
             },
             "rollbackCommand": {
                 "type": "string",
-                "description": "Optional command that reverses this change if verification fails."
+                "description": about_rollbacks
             },
             "timeoutInMs": {
                 "type": "integer",

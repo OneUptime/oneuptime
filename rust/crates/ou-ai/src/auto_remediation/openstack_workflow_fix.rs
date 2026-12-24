@@ -341,7 +341,6 @@ async fn build_workflow_command_plan(
         resources: vec![resource_target],
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        require_two_approvals_for_riskier_fixes: false,
         is_cluster_round: false,
     });
 
