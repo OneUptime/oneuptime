@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **नाम ही सेवा की पहचान है।** इसकी तुलना बड़े-छोटे अक्षरों का भेद किए बिना होती है, इसलिए `Checkout-API` और `checkout-api` एक ही सेवा हैं। नया `service.name` एक नई सेवा शुरू करता है।
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **कंटेनर अपना नाम ख़ुद रखते हैं।** Docker और Podman एजेंट से आई टेलीमेट्री में `service.name` न हो, तो सेवा का नाम उसके कंटेनर पर रखा जाता है।
 - **इंजेशन कुंजी सेवा तय कर सकती है।** जिस कुंजी में **पिन किया गया सेवा नाम** हो, उससे भेजा गया OpenTelemetry डेटा उसी नाम के तहत दर्ज होता है, चाहे उसका `service.name` कुछ भी कहे। देखें [इंजेशन कुंजियाँ](/docs/telemetry/ingestion-keys#ब्राउज़र-कुंजी-को-सुरक्षित-करें)।
 - **ब्राउज़र और फ़ोन सेवाएं नहीं हैं।** ब्राउज़र या मोबाइल ऐप से आई टेलीमेट्री, और Browser या मोबाइल कुंजी से भेजी गई हर चीज़, इसके बजाय किसी [RUM एप्लिकेशन](/docs/rum/applications) की होती है।
