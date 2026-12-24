@@ -10,8 +10,8 @@ use ou_db_pg::{
     is_sorted_by_through_a_relation, DatabaseRequestType,
 };
 use ou_schema_ir::{
-    api_singular_name, is_api_excluded_permissions, ChColumnDescriptor, PgColumnDescriptor,
-    PgRelationDescriptor, PgTableDescriptor, QueryOperatorFamily,
+    api_singular_name, is_api_excluded_permissions, PgColumnDescriptor, PgRelationDescriptor,
+    PgTableDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,6 +20,7 @@ use std::io::{Read, Write};
 use thiserror::Error;
 
 mod columns;
+mod filters;
 mod generator;
 mod http;
 #[cfg(test)]
@@ -387,81 +388,6 @@ pub fn count_by_group_columns(table: &PgTableDescriptor) -> Vec<&'static str> {
         .collect()
 }
 
-fn pg_query_filter_ref(col: &PgColumnDescriptor) -> &'static str {
-    match col.column_type {
-        Some("Boolean") => "#/components/schemas/QueryFilterBoolean",
-        Some("Date") => "#/components/schemas/QueryFilterDate",
-        Some(
-            "Number"
-            | "Positive Number"
-            | "Small Number"
-            | "Small Positive Number"
-            | "Big Number"
-            | "Big Positive Number",
-        ) => "#/components/schemas/QueryFilterNumber",
-        _ => match QueryOperatorFamily::for_column_type(col.column_type) {
-            QueryOperatorFamily::Presence => "#/components/schemas/QueryFilterPresence",
-            QueryOperatorFamily::Common => "#/components/schemas/QueryFilterCommon",
-            QueryOperatorFamily::Id => "#/components/schemas/QueryFilterId",
-            QueryOperatorFamily::Text => "#/components/schemas/QueryFilterText",
-            QueryOperatorFamily::Range => "#/components/schemas/QueryFilterNumber",
-            QueryOperatorFamily::Json => "#/components/schemas/QueryFilterJson",
-            QueryOperatorFamily::EntityArray => "#/components/schemas/QueryFilterEntityArray",
-        },
-    }
-}
-
-fn ch_query_filter_ref(col: &ChColumnDescriptor) -> &'static str {
-    match col.column_type {
-        "Object ID" => "#/components/schemas/QueryFilterId",
-        "Boolean" => "#/components/schemas/QueryFilterBoolean",
-        "Date" | "DateTime64" => "#/components/schemas/QueryFilterDate",
-        "Number" | "Long Number" | "Big Number" | "Decimal" | "UInt8" | "UInt64" => {
-            "#/components/schemas/QueryFilterNumber"
-        }
-        "JSON" | "Map(String, String)" => "#/components/schemas/QueryFilterJson",
-        _ => "#/components/schemas/QueryFilterText",
-    }
-}
-
-fn build_query_filter_schema(
-    direct_value: Option<serde_json::Value>,
-    family: QueryOperatorFamily,
-    description: &str,
-) -> serde_json::Value {
-    let operator_object = serde_json::json!({
-        "type": "object",
-        "required": ["_type"],
-        "properties": {
-            "_type": {
-                "type": "string",
-                "enum": family.operators()
-            },
-            "value": {
-                "description": "Operand value for the query operator (omitted for IsNull/NotNull)."
-            }
-        }
-    });
-    if let Some(direct) = direct_value {
-        serde_json::json!({
-            "description": description,
-            "oneOf": [direct, operator_object]
-        })
-    } else {
-        serde_json::json!({
-            "description": description,
-            "type": "object",
-            "required": ["_type"],
-            "properties": {
-                "_type": {
-                    "type": "string",
-                    "enum": family.operators()
-                }
-            }
-        })
-    }
-}
-
 fn delete_choices_request_body(table_name: &str) -> Option<serde_json::Value> {
     if table_name != "CustomRole" {
         return None;
@@ -552,7 +478,7 @@ fn ensure_relation_sort_schema(
         if is_sorted_by_through_a_relation(target, col) {
             props.insert(
                 col.name.to_string(),
-                serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
+                serde_json::json!({ "$ref": "#/components/schemas/SortFieldOrder" }),
             );
         }
     }
