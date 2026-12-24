@@ -57,6 +57,7 @@ use ou_domain_platform::security_case_pull_request_follower::{
 use ou_domain_platform::security_case_step_checks::{
     SecurityCaseStepCheckExecutor, CHECK_RESPONSE_STEPS_JOB, CHECK_RESPONSE_STEPS_NOW_JOB,
 };
+use ou_domain_security::playbook::run_hooks::EngineOneStepRunStarter;
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -871,6 +872,7 @@ pub(crate) async fn start_with(
                     .ai_investigation_recording_sample_percent,
             },
             deps: deps.clone(),
+            starter: Arc::new(EngineOneStepRunStarter::new(composition.database.service())),
         },
         Some(server_products),
     );

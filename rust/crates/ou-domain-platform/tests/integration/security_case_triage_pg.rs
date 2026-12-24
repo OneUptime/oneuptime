@@ -6,12 +6,12 @@
 use crate::common;
 use crate::detection_rules_pg_ch::hooked_service;
 use crate::hooked_platform::HookedPlatform;
+use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use ou_ai::governance::AI_SECURITY_CASE_TRIAGE_FEATURE;
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
-use ou_domain_platform::security_case_ai_response::start_due_looks;
-use ou_domain_platform::security_case_ai_runs::run_security_case;
+use ou_domain_platform::security_case_ai_runs::{run_security_case, AiStep, AiStepStarter};
 use ou_domain_platform::security_case_ingest::SecurityDetectionSignal;
 use ou_domain_platform::security_case_triage::{start_triage, TriageStartResult};
 use ou_domain_platform::security_setup::SETUP_TEST_SOURCE_IP;
@@ -21,6 +21,7 @@ use ou_workers::consumers::ai_investigation::hand_back_ai_run;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::future::Future;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A run of a triage.
@@ -62,7 +63,18 @@ fn looks_then_writes(report: String) -> [Answer; 2] {
 
 /// A project whose cases OneUptime AI triages, with the hooks of its records.
 pub(crate) async fn ai_project(pool: &PgPool) -> TestResult<AiProject> {
-    AiProject::over(pool, hooked_service(pool)?).await
+    AiProject::over(pool, hooked_service(pool)?, Arc::new(NoEngine)).await
+}
+
+/// The playbook engine is built on this crate: the tests over several looks are beside it.
+#[derive(Debug)]
+struct NoEngine;
+
+#[async_trait]
+impl AiStepStarter for NoEngine {
+    async fn start(&self, _step: AiStep) -> Result<(), String> {
+        Err("a triage has no step taken".to_string())
+    }
 }
 
 /// What the case's page shows of `card` - `ai-triage` or `ai-response` - to the project's owner.
@@ -878,40 +890,5 @@ async fn a_case_that_is_gone_is_not_triaged_again() -> TestResult {
     let runs = shop.runs(gone, TRIAGE).await?;
     assert_eq!(runs[0]["status"], "Error", "{runs:?}");
     assert_eq!(shop.model.asked().len(), asked);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_case_oneuptime_ai_works_without_a_step_it_may_take_goes_to_people_and_is_not_looked_at_again(
-) -> TestResult {
-    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
-    let shop = ai_project(&pool).await?;
-    let case = shop.open_case("Failed sign-ins", "High", ADDRESS).await?;
-    shop.triage(case, writes(malicious(None))).await?;
-    let asked = shop.model.asked().len();
-    shop.work(case, LOOK).await?;
-
-    let left = shop.case(case).await?;
-    assert_eq!(left["aiResponseState"], "HandedToPeople");
-    assert_eq!(left["aiHandOffReason"], "OnlyPeopleCanDo");
-    assert_eq!(left["aiNextLookAt"], Value::Null);
-    let look = &shop.runs(case, LOOK).await?[0];
-    assert_eq!(look["status"], "Completed");
-    assert_eq!(shop.model.asked().len(), asked, "a look asks no model");
-
-    // Hours later nothing is due.
-    let deps = &shop.services.deps;
-    let later = chrono::Utc::now() + chrono::Duration::hours(6);
-    let started = start_due_looks(
-        &pool,
-        &deps.service,
-        &deps.env,
-        Some(shop.model.as_ref()),
-        "OneUptime AI",
-        later,
-    )
-    .await?;
-    assert_eq!(started, 0);
-    assert_eq!(shop.runs(case, LOOK).await?.len(), 1);
     Ok(())
 }

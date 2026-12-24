@@ -82,6 +82,7 @@ pub mod security_blocklist_reconciler;
 pub mod security_campaign_containment;
 pub mod security_case_ai_hold;
 pub mod security_case_ai_hold_words;
+mod security_case_ai_look;
 pub mod security_case_ai_response;
 pub mod security_case_ai_runs;
 mod security_case_ai_triage;
