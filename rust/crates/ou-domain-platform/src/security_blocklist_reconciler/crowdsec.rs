@@ -7,6 +7,7 @@ use super::types::{
     provider_name, BlockEntry, DestinationAdapter, DestinationCapacity, DestinationError, EndMove,
     HeldItem, SupportVerdict, WriteResult,
 };
+use super::unusable::UnusableDestination;
 use crate::security_cloud_waf::types::SecurityBlockReason;
 use crate::security_data_hooks::network_address_block::{
     parse as parse_block, NetworkAddressBlock,
@@ -232,7 +233,7 @@ impl std::fmt::Debug for CrowdSecLapiClient {
 }
 
 impl CrowdSecLapiClient {
-    /// Creates a new LAPI client.
+    /// Creates a new LAPI client; else says what its settings lack.
     pub fn new(
         lapi_url: &str,
         machine_id: String,
@@ -241,6 +242,9 @@ impl CrowdSecLapiClient {
         transport: Arc<dyn ConnectorTransport>,
     ) -> Result<Self, String> {
         let base_url = normalize_lapi_url(lapi_url)?;
+        if !tls.uses_client_certificate() && (machine_id.is_empty() || password.is_empty()) {
+            return Err("CrowdSec's Local API needs a machine to sign in as: a machine ID with its password, or a client certificate with its key.".to_string());
+        }
         let version = env!("CARGO_PKG_VERSION");
         Ok(Self {
             base_url,
@@ -1048,14 +1052,8 @@ pub async fn find_crowdsec_destinations(
             client_key: sec_str("clientKey"),
         };
 
-        if lapi_url.is_empty()
-            || (!tls.uses_client_certificate() && (machine_id.is_empty() || password.is_empty()))
-        {
-            continue;
-        }
-
         let client =
-            CrowdSecLapiClient::new(&lapi_url, machine_id, password, tls, Arc::clone(transport))?;
+            CrowdSecLapiClient::new(&lapi_url, machine_id, password, tls, Arc::clone(transport));
         let can_challenge =
             config.get("challengeWithCaptcha").and_then(Value::as_bool) == Some(true);
         let display = if count > 1 && !conn_name.is_empty() {
@@ -1063,13 +1061,21 @@ pub async fn find_crowdsec_destinations(
         } else {
             "CrowdSec".to_string()
         };
-        out.push(Box::new(CrowdSecDestination::new(
-            conn_id,
-            display,
-            can_challenge,
-            client,
-            now,
-        )));
+        out.push(match client {
+            Ok(client) => Box::new(CrowdSecDestination::new(
+                conn_id,
+                display,
+                can_challenge,
+                client,
+                now,
+            )),
+            Err(why) => Box::new(UnusableDestination::new(
+                provider_name::CROWDSEC,
+                conn_id,
+                display,
+                why,
+            )),
+        });
     }
     Ok(out)
 }

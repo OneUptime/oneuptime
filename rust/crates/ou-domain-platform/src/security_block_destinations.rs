@@ -10,7 +10,10 @@
 //! - the blocklist feeds the project made, which its firewalls read;
 //! - every machine: each Microsoft Defender XDR and CrowdStrike Falcon connection whose blocking
 //!   switch is on;
-//! - CrowdSec: each CrowdSec connection whose blocking switch is on and that holds its Local API.
+//! - CrowdSec: each CrowdSec connection whose blocking switch is on.
+//!
+//! A connection whose settings cannot be used is one of them: its blocks say why it does not hold
+//! them.
 //!
 //! Each says what it can hold ([`Destination::supports`]): the kinds of value it blocks, whether it
 //! challenges, quarantines files, and enforces on every machine rather than at the edge.
@@ -370,27 +373,9 @@ fn id(row: &PgRow, column: &str) -> Option<Uuid> {
         .and_then(|id| Uuid::try_parse(id.trim()).ok())
 }
 
-/// A setting of a connection's `config` (or, decrypted, its `secrets`), as text.
-fn setting(record: Option<&Value>, key: &str) -> String {
-    record
-        .and_then(|record| record.get(key))
-        .and_then(Value::as_str)
-        .map(|text| text.trim().to_string())
-        .unwrap_or_default()
-}
-
 /// Whether a connection's settings let OneUptime block through it (`isBlockingTurnedOn`).
 fn is_blocking_turned_on(config: Option<&Value>) -> bool {
     config.and_then(|config| config.get(BLOCK_INDICATORS_KEY)) == Some(&Value::Bool(true))
-}
-
-/// The secrets a connection keeps, decrypted, as a JSON object.
-fn secrets_of(row: &PgRow) -> Option<Value> {
-    match row.get("secrets")? {
-        Value::String(text) => serde_json::from_str::<Value>(text).ok(),
-        Value::Object(map) => Some(Value::Object(map.clone())),
-        _ => None,
-    }
 }
 
 /// "Product", or "Product (connection)" when the project blocks through more than one
@@ -437,14 +422,7 @@ fn query(pairs: &[(&str, Value)]) -> Map<String, Value> {
         .collect()
 }
 
-const CONNECTION_SELECT: [&str; 6] = [
-    "_id",
-    "name",
-    "provider",
-    "config",
-    "secrets",
-    "blockingSettings",
-];
+const CONNECTION_SELECT: [&str; 5] = ["_id", "name", "provider", "config", "blockingSettings"];
 
 async fn connections(
     service: &PgService,
@@ -718,54 +696,7 @@ async fn endpoints(
         .collect())
 }
 
-/// Whether a CrowdSec connection holds its Local API and a machine to sign in as
-/// (`CrowdSecConnector.readLapiSettings`): `Ok(false)` for one that holds nothing of it, and why
-/// not for one that holds part of it while its blocking is on.
-fn crowdsec_lapi(row: &PgRow) -> Result<bool, String> {
-    let config = row.get("config");
-    let secrets = secrets_of(row);
-    let lapi_url = setting(config, "lapiUrl");
-    let machine_id = setting(config, "machineId");
-    let password = setting(secrets.as_ref(), "password");
-    let ca = setting(secrets.as_ref(), "caCertificate");
-    let certificate = setting(secrets.as_ref(), "clientCertificate");
-    let key = setting(secrets.as_ref(), "clientKey");
-    let has_certificate = !certificate.is_empty() || !key.is_empty();
-    if lapi_url.is_empty()
-        && machine_id.is_empty()
-        && password.is_empty()
-        && !has_certificate
-        && ca.is_empty()
-    {
-        if is_blocking_turned_on(config) {
-            return Err("To block addresses with CrowdSec, give its Local API URL, and a machine with its password or a client certificate with its key.".to_string());
-        }
-        return Ok(false);
-    }
-    if lapi_url.is_empty() {
-        return Err(
-            "CrowdSec's Local API needs its URL beside the machine OneUptime signs in as."
-                .to_string(),
-        );
-    }
-    if !password.is_empty() && has_certificate {
-        return Err(
-            "A machine signs in with its password or with a client certificate, not both."
-                .to_string(),
-        );
-    }
-    // A TLS machine is named by its certificate.
-    if !certificate.is_empty() && !key.is_empty() {
-        return Ok(true);
-    }
-    if machine_id.is_empty() || password.is_empty() {
-        return Err("CrowdSec's Local API needs a machine to sign in as: a machine ID with its password, or a client certificate with its key.".to_string());
-    }
-    Ok(true)
-}
-
-/// CrowdSec: each connection whose blocking switch is on and that holds its Local API
-/// (`CrowdSecBlockDestinationSource`).
+/// CrowdSec: each connection whose blocking switch is on (`CrowdSecBlockDestinationSource`).
 async fn crowdsec(service: &PgService, project_id: Uuid) -> Result<Vec<Destination>, String> {
     let on: Vec<PgRow> = connections(service, project_id, "crowdsec")
         .await?
@@ -773,30 +704,26 @@ async fn crowdsec(service: &PgService, project_id: Uuid) -> Result<Vec<Destinati
         .filter(|row| is_blocking_turned_on(row.get("config")))
         .collect();
     let count = on.len();
-    let mut destinations = Vec::new();
-    for row in &on {
-        if !crowdsec_lapi(row)? {
-            continue;
-        }
-        let Some(connection_id) = id(row, "_id") else {
-            continue;
-        };
-        let can_challenge = row
-            .get("config")
-            .and_then(|config| config.get(CHALLENGE_WITH_CAPTCHA_KEY))
-            == Some(&Value::Bool(true));
-        destinations.push(Destination {
-            key: format!("CrowdSec:{connection_id}"),
-            provider: Provider::CrowdSec,
-            name: product_name("CrowdSec", row, count),
-            connection_id: Some(connection_id),
-            can_challenge,
-            enforces_on_every_machine: false,
-            quarantines_files: false,
-            holds: Holds::CrowdSec,
-        });
-    }
-    Ok(destinations)
+    Ok(on
+        .iter()
+        .filter_map(|row| {
+            let connection_id = id(row, "_id")?;
+            let can_challenge = row
+                .get("config")
+                .and_then(|config| config.get(CHALLENGE_WITH_CAPTCHA_KEY))
+                == Some(&Value::Bool(true));
+            Some(Destination {
+                key: format!("CrowdSec:{connection_id}"),
+                provider: Provider::CrowdSec,
+                name: product_name("CrowdSec", row, count),
+                connection_id: Some(connection_id),
+                can_challenge,
+                enforces_on_every_machine: false,
+                quarantines_files: false,
+                holds: Holds::CrowdSec,
+            })
+        })
+        .collect())
 }
 
 /// Every destination the project has, of every kind, each once by its key (the first to name a

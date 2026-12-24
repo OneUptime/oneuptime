@@ -7,6 +7,7 @@ use super::types::{
     provider_name, BlockEntry, DestinationAdapter, DestinationCapacity, DestinationError, EndMove,
     HeldItem, SupportVerdict, WriteResult,
 };
+use super::unusable::UnusableDestination;
 use crate::security_data_hooks::security_block_rules::{value_key, Action, IndicatorType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, TimeZone, Utc};
@@ -777,20 +778,26 @@ pub async fn find_crowdstrike_destinations(
                 c
             }
         };
-        let client = CrowdStrikeIocClient::new(
-            &cloud,
-            cfg_str("clientId"),
-            sec_str("clientSecret"),
-            Arc::clone(transport),
-        )?;
         let display = if count > 1 && !conn_name.is_empty() {
             format!("CrowdStrike Falcon ({conn_name})")
         } else {
             "CrowdStrike Falcon".to_string()
         };
-        out.push(Box::new(CrowdStrikeDestination::new(
-            conn_id, display, client,
-        )));
+        let client = CrowdStrikeIocClient::new(
+            &cloud,
+            cfg_str("clientId"),
+            sec_str("clientSecret"),
+            Arc::clone(transport),
+        );
+        out.push(match client {
+            Ok(client) => Box::new(CrowdStrikeDestination::new(conn_id, display, client)),
+            Err(why) => Box::new(UnusableDestination::new(
+                provider_name::CROWDSTRIKE,
+                conn_id,
+                display,
+                why,
+            )),
+        });
     }
     Ok(out)
 }
