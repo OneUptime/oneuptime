@@ -469,12 +469,17 @@ impl LinearRegex {
         })
     }
 
-    /// Where every match is, in bytes, as JavaScript's `replace` finds them with the `g` flag.
-    pub(super) fn match_ranges(&self, text: &str) -> Result<Vec<(usize, usize)>, SandboxError> {
+    /// Where the first `most` matches are, in bytes, as JavaScript's `replace` finds them with the
+    /// `g` flag.
+    pub(super) fn match_ranges(
+        &self,
+        text: &str,
+        most: usize,
+    ) -> Result<Vec<(usize, usize)>, SandboxError> {
         let mut ranges = Vec::new();
         self.each_match(text, 0..0, |start, end, _| {
             ranges.push((start, end));
-            true
+            ranges.len() < most
         })?;
         Ok(ranges)
     }

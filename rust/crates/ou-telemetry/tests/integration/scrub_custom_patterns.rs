@@ -211,3 +211,32 @@ fn a_span_of_many_events_keeps_every_mark() {
     let marked = span.events.iter().filter(|event| is_marked(event)).count();
     assert_eq!(marked, 5_000);
 }
+
+/// What `rules` leave of the body of a log.
+fn left_of_a_body(text: &str, rules: &[CompiledScrubRule]) -> String {
+    let mut log = make_log(text, "INFO", 9, &[]);
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, rules, "secret", Utc::now(), &mut sidecars);
+    log.body.unwrap_or_default()
+}
+
+/// A body with an escape is read both as it is written and as the escape reads.
+#[test]
+fn many_matches_are_hidden_in_a_time_in_line_with_their_number() {
+    const MANY: usize = 100_000;
+    let text = format!("a%20b {}é 7", "7 ".repeat(MANY));
+    let left = left_of_a_body(&text, &rules("one", "7"));
+    let expected = text.replace('7', SCRUB_REDACTED_TEXT);
+    assert!(
+        left == expected,
+        "{} bytes, not {}",
+        left.len(),
+        expected.len()
+    );
+}
+
+#[test]
+fn a_body_of_more_matches_than_are_hidden_one_by_one_is_hidden_whole() {
+    let left = left_of_a_body(&"7".repeat(1_000_001), &rules("one", "7"));
+    assert_eq!(left, SCRUB_REDACTED_TEXT);
+}
