@@ -914,7 +914,8 @@ impl PrivateUserTableKind {
 #[derive(Debug, Clone)]
 pub(super) struct PrivateUserUpdateCarry {
     pub(super) password_changed: bool,
-    /// The private users of status pages whose address the write changes, each told at the old one.
+    /// The private users of status pages whose address the write changes, each told at the old one
+    /// once it is written: those whom no job of the write tells.
     pub(super) address_changes: Vec<PrivateUserAddressChange>,
 }
 
@@ -923,10 +924,11 @@ pub(super) struct PrivateUserUpdateCarry {
 /// - Normalizes `email` to lowercase and rejects duplicate emails per parent resource.
 /// - Enforces `NewPasswordRule` when a plaintext password is provided.
 /// - Stamps `hasPassword` on `DashboardPrivateUser` / `FormPrivateUser`.
-/// - On create success (when `!isSsoUser` and parent does not require SSO), generates a
+/// - On create (when `!isSsoUser` and parent does not require SSO), generates a
 ///   CSPRNG invite/set-password token, hashes it with `legacy_hash_bare` (matching
-///   `ou-auth::account_links::hash_link_token`), and persists `resetPasswordToken` &
-///   `resetPasswordExpires` (+1 day).
+///   `ou-auth::account_links::hash_link_token`), and writes the user with it as
+///   `resetPasswordToken` & `resetPasswordExpires` (+1 day), together with the job that emails
+///   the invitation.
 /// - Clears reset/magic tokens when email or password changes, and revokes active
 ///   private sessions on password change or user deletion.
 /// - Tells a status page's private user, at the address they had, that it was changed (#10156).
@@ -1017,23 +1019,46 @@ impl PrivateUserHooks {
         }
     }
 
-    /// Tells each private user whose address a write of `updated_ids` changed, at the address they
-    /// had. The write does not wait for the emails.
-    async fn tell_previous_addresses(
+    /// Has the job that tells each private user in `changes`, at the address they had, that it was
+    /// changed go with the write of the change. Answers those that no job tells.
+    async fn owe_previous_addresses(
         &self,
         ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+        changes: Vec<PrivateUserAddressChange>,
+    ) -> Result<Vec<PrivateUserAddressChange>, DbError> {
+        let mut told_later = Vec::new();
+        let Some(invitations) = self.invitations.get() else {
+            return Ok(told_later);
+        };
+        for mut change in changes {
+            change.language = self.page_language(ctx, &change.status_page_id).await;
+            let job = invitations.job_of_address_change(&change).await?;
+            match (Uuid::parse_str(change.private_user_id.trim()), job) {
+                (Ok(user), Some(job)) => {
+                    update_by.jobs.insert(user, job);
+                }
+                _ => told_later.push(change),
+            }
+        }
+        Ok(told_later)
+    }
+
+    /// Tells each private user whose address a write of `updated_ids` changed, at the address they
+    /// had, where no job does. The write does not wait for the emails.
+    fn tell_previous_addresses(
+        &self,
         changes: Vec<PrivateUserAddressChange>,
         updated_ids: &[Uuid],
     ) {
         let Some(invitations) = self.invitations.get() else {
             return;
         };
-        for mut change in changes {
+        for change in changes {
             let id = Uuid::parse_str(change.private_user_id.trim());
             if !id.is_ok_and(|id| updated_ids.contains(&id)) {
                 continue;
             }
-            change.language = self.page_language(ctx, &change.status_page_id).await;
             let invitations = Arc::clone(invitations);
             tokio::spawn(async move { invitations.tell_previous_address(change).await });
         }
@@ -1138,37 +1163,71 @@ impl ModelHooks for PrivateUserHooks {
                 .insert("hasPassword".to_string(), Value::Bool(has_pw));
         }
 
-        // The invitation the create emails, counted in the resource's project before anything
-        // is written (`assertTeamMaySend`, #10179): none for a user single sign-on adds, or of a
-        // resource that takes only single sign-on.
-        let Some(invitations) = self.invitations.get() else {
-            return Ok(());
-        };
+        // The link that sets their first password, and the invitation that emails it, counted in
+        // the resource's project before anything is written (`assertTeamMaySend`, #10179): none
+        // for a user single sign-on adds, or of a resource that takes only single sign-on.
         let data = &on_create.create_by.data;
         let is_sso = data
             .get("isSsoUser")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let email = extract_str(data.get("email")).map(|email| email.trim().to_string());
+        let has_link = !is_missing_str(data.get("resetPasswordToken"));
         let (id_key, _, _) = self.kind.parent_keys();
         let parent_id = data.get(id_key).and_then(ou_db_pg::relation_id::read);
-        let (Some(email), Some(parent_id), false) = (email, parent_id, is_sso) else {
+        let (Some(parent_id), false) = (parent_id, is_sso) else {
             return Ok(());
         };
-        if email.is_empty() {
-            return Ok(());
-        }
         let Some((project_id, false)) = self.invitation_resource(ctx, &parent_id).await? else {
             return Ok(());
         };
-        let decision = invitations
-            .decide(self.kind.invited_to(), &project_id, &parent_id, &email)
-            .await?;
-        on_create.carry_forward = CarryForward::new(InvitationCarry {
-            decision: Some(decision),
+        let email = email.filter(|email| !email.is_empty());
+        let invited = self.invitations.get().zip(email);
+        if let Some((invitations, email)) = &invited {
+            let decision = invitations
+                .decide(self.kind.invited_to(), &project_id, &parent_id, email)
+                .await?;
+            // Emailed for this status page within the window (#10259): the user is kept, with no
+            // link minted and no invitation sent.
+            let is_sent_already = matches!(decision, InvitationDecision::AlreadySent);
+            on_create.carry_forward = CarryForward::new(InvitationCarry {
+                decision: Some(decision),
+                resource_id: parent_id.clone(),
+                is_sending: false,
+                unsent: None,
+            });
+            if is_sent_already {
+                return Ok(());
+            }
+        }
+        // Only mint a fresh token if the create did not already supply one.
+        if has_link {
+            return Ok(());
+        }
+        let token = Uuid::new_v4().to_string();
+        let token_hash = legacy_hash_bare(&token, ctx.service.encryption_secret());
+        let expires = (Utc::now() + ChronoDuration::days(PRIVATE_USER_RESET_LINK_LIFETIME_DAYS))
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        on_create.create_by.data.extend([
+            ("resetPasswordToken".to_string(), Value::String(token_hash)),
+            ("resetPasswordExpires".to_string(), Value::String(expires)),
+        ]);
+        let Some((invitations, email)) = invited else {
+            return Ok(());
+        };
+        // The token itself is only ever in the email.
+        let invitation = PrivateUserInvitation {
+            kind: self.kind.invited_to(),
             resource_id: parent_id,
-            is_sending: false,
-        });
+            email,
+            token,
+        };
+        on_create.job = invitations.job_of(&invitation).await?;
+        if on_create.job.is_none() {
+            if let Some(carry) = on_create.carry_forward.get_mut::<InvitationCarry>() {
+                carry.unsent = Some(invitation);
+            }
+        }
         Ok(())
     }
 
@@ -1200,134 +1259,20 @@ impl ModelHooks for PrivateUserHooks {
 
     async fn on_create_success(
         &self,
-        ctx: HookContext<'_>,
+        _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        // From here on the invitation may have gone out (`onCreateError`).
-        let mut sends_invitation = false;
         if let Some(carry) = on_create.carry_forward.get_mut::<InvitationCarry>() {
+            // From here on the invitation may have gone out (`onCreateError`).
             carry.is_sending = true;
-            match carry.decision {
-                // Emailed for this status page within the window (#10259): the user is kept,
-                // with no link minted and no invitation sent.
-                Some(InvitationDecision::AlreadySent) => return Ok(created),
-                Some(InvitationDecision::Send(_)) => sends_invitation = true,
-                None => {}
-            }
-        }
-        let is_sso = created
-            .get("isSsoUser")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                on_create
-                    .create_by
-                    .data
-                    .get("isSsoUser")
-                    .and_then(Value::as_bool)
-            })
-            .unwrap_or(false);
-        if is_sso {
-            return Ok(created);
-        }
-        let Some(user_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
-            return Ok(created);
-        };
-        let (id_key, _, _) = self.kind.parent_keys();
-        let Some(parent_id) = created
-            .get(id_key)
-            .and_then(ou_db_pg::relation_id::read)
-            .or_else(|| {
-                on_create
-                    .create_by
-                    .data
-                    .get(id_key)
-                    .and_then(ou_db_pg::relation_id::read)
-            })
-        else {
-            return Ok(created);
-        };
-
-        // Only mint an invite/set-password token when the parent resource allows password login.
-        let mut require_sso = false;
-        if let Some(parent_table) = find_table(self.kind.parent_table()) {
-            let mut pq = Map::new();
-            pq.insert("_id".to_string(), Value::String(parent_id.clone()));
-            let mut psel = Map::new();
-            psel.insert("requireSsoForLogin".to_string(), Value::Bool(true));
-            if let Some(parent_row) = ctx
-                .service
-                .find_by(
-                    parent_table,
-                    pq,
-                    Some(&psel),
-                    None,
-                    0,
-                    1,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?
-                .rows
-                .into_iter()
-                .next()
+            if let (Some(invitation), Some(invitations)) =
+                (carry.unsent.take(), self.invitations.get())
             {
-                require_sso = parent_row
-                    .get("requireSsoForLogin")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let invitations = Arc::clone(invitations);
+                ou_runtime::requests::spawn(async move { invitations.send(invitation).await });
             }
         }
-        if require_sso {
-            return Ok(created);
-        }
-
-        // Only mint a fresh invite token if the create did not already supply one.
-        if is_missing_str(created.get("resetPasswordToken"))
-            && is_missing_str(on_create.create_by.data.get("resetPasswordToken"))
-        {
-            let raw_token = Uuid::new_v4().to_string();
-            let token_hash = legacy_hash_bare(&raw_token, ctx.service.encryption_secret());
-            let expires_iso = (Utc::now()
-                + ChronoDuration::days(PRIVATE_USER_RESET_LINK_LIFETIME_DAYS))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
-
-            let mut uq = Map::new();
-            uq.insert("_id".to_string(), Value::String(user_id));
-            let mut upd = PgRow::new();
-            upd.insert("resetPasswordToken".to_string(), Value::String(token_hash));
-            upd.insert(
-                "resetPasswordExpires".to_string(),
-                Value::String(expires_iso),
-            );
-            if ctx
-                .service
-                .update_by(
-                    ctx.table,
-                    UpdateBy::new(uq, upd, InteractionProps::root_no_hooks()),
-                )
-                .await
-                .is_ok()
-            {
-                // The invitation, with the link's token, which only the email ever holds.
-                let email = extract_str(created.get("email"))
-                    .or_else(|| extract_str(on_create.create_by.data.get("email")))
-                    .map(|email| email.trim().to_string());
-                if let (true, Some(invitations), Some(email)) =
-                    (sends_invitation, self.invitations.get(), email)
-                {
-                    let invitations = Arc::clone(invitations);
-                    let invitation = PrivateUserInvitation {
-                        kind: self.kind.invited_to(),
-                        resource_id: parent_id.clone(),
-                        email,
-                        token: raw_token,
-                    };
-                    ou_runtime::requests::spawn(async move { invitations.send(invitation).await });
-                }
-            }
-        }
-
         Ok(created)
     }
 
@@ -1429,6 +1374,9 @@ impl ModelHooks for PrivateUserHooks {
             }
         }
 
+        let address_changes = self
+            .owe_previous_addresses(ctx, &mut update_by, address_changes)
+            .await?;
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(PrivateUserUpdateCarry {
@@ -1476,8 +1424,7 @@ impl ModelHooks for PrivateUserHooks {
         let Some(carry) = on_update.carry_forward.take::<PrivateUserUpdateCarry>() else {
             return Ok(());
         };
-        self.tell_previous_addresses(ctx, carry.address_changes, updated_ids)
-            .await;
+        self.tell_previous_addresses(carry.address_changes, updated_ids);
         if carry.password_changed {
             self.revoke_sessions_for_users(ctx, updated_ids, "Password changed")
                 .await?;
