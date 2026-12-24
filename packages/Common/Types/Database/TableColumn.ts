@@ -145,7 +145,9 @@ export interface TableColumnMetadata {
    * them, MCP's tool schemas offer them, and the Terraform and OpenTofu
    * provider refuses any other value at plan time and lists them where the
    * attribute is documented. An example with no value of its own shows the
-   * first of them. Saying them changes nothing the server accepts.
+   * first of them. The server refuses any other word that a create or an
+   * update gives the field (rust/crates/ou-db-pg/src/unknown_choices.rs), so
+   * a value missing here is one nobody can save.
    * Tests/Models/ColumnAllowedValues holds every text column typed with a
    * string enum to saying them.
    */

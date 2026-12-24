@@ -7,10 +7,12 @@
 //! gives the same. One that lets in fewer, that names roles alone or that stands for no table
 //! says so, with the reason, in [`OF_ITS_OWN`].
 
+mod sources;
+
 use ou_schema_ir::{ch_tables, find_pg_table, permission_titles, pg_tables};
+use sources::{server_files, without_tests};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
-use std::path::{Path, PathBuf};
 use Says::{AllBut, Is, NoTable};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -369,30 +371,6 @@ fn name_before(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// The source without its test modules: `#[cfg(test)]`, `mod tests {`, and on to a `}` that
-/// starts a line.
-fn without_tests(source: &str) -> String {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut kept: Vec<&str> = Vec::new();
-    let mut at = 0;
-    while at < lines.len() {
-        let module = lines[at..].iter().position(|line| !line.starts_with("#["));
-        let opens_tests = lines[at] == "#[cfg(test)]"
-            && module.is_some_and(|after| {
-                let line = lines[at + after];
-                line.starts_with("mod ") && line.ends_with('{')
-            });
-        if opens_tests {
-            let closes = lines[at..].iter().position(|line| *line == "}");
-            at += closes.unwrap_or(lines.len()) + 1;
-        } else {
-            kept.push(lines[at]);
-            at += 1;
-        }
-    }
-    kept.join("\n")
-}
-
 /// The lists of permission names in a source: what each is in, and its names.
 fn lists_in(source: &str, permissions: &HashSet<&str>) -> Vec<(String, BTreeSet<String>)> {
     let code = without_tests(source);
@@ -483,50 +461,8 @@ fn problem_of(
     }
 }
 
-fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            rust_files(&path, found)?;
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            found.push(path);
-        }
-    }
-    Ok(())
-}
-
-/// Whether a file, named from its crate on, holds tests alone.
-fn is_of_tests(file: &str) -> bool {
-    file.split('/').any(|part| {
-        ["tests", "testing", "tests.rs", "testing.rs"].contains(&part)
-            || part.ends_with("_tests.rs")
-    })
-}
-
 #[test]
 fn a_list_of_permissions_lets_in_everybody_its_table_lets_in() -> TestResult {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()?;
-    let mut files = Vec::new();
-    for crates in ["rust/crates", "ee/Rust"].map(|crates| repository.join(crates)) {
-        // Not every checkout has the Enterprise Edition's.
-        let Ok(folders) = std::fs::read_dir(&crates) else {
-            continue;
-        };
-        for folder in folders {
-            let sources = folder?.path().join("src");
-            let mut found = Vec::new();
-            if sources.is_dir() {
-                rust_files(&sources, &mut found)?;
-            }
-            for path in found {
-                let file = path.strip_prefix(&crates)?.to_string_lossy().into_owned();
-                files.push((file, path));
-            }
-        }
-    }
-    files.sort();
     let permissions: HashSet<&str> = permission_titles().iter().map(|&(name, _)| name).collect();
     let tables = lists_of_the_tables()?;
     let own: HashMap<&str, Says> = OF_ITS_OWN
@@ -535,10 +471,7 @@ fn a_list_of_permissions_lets_in_everybody_its_table_lets_in() -> TestResult {
         .collect();
     let mut problems = Vec::new();
     let mut lists = 0;
-    for (file, path) in &files {
-        if is_of_tests(file) {
-            continue;
-        }
+    for (file, path) in &server_files()? {
         for (list, names) in lists_in(&std::fs::read_to_string(path)?, &permissions) {
             lists += 1;
             let list = format!("{file} {list}");

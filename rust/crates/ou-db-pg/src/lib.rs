@@ -105,6 +105,7 @@ pub mod trial_features;
 mod typed_columns;
 pub mod typed_values;
 pub mod unique_constraints;
+mod unknown_choices;
 pub mod unused_code_connections;
 mod update_scope;
 pub mod workspace_messaging;

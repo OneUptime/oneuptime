@@ -29,6 +29,7 @@ use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::{
     is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
 };
+use crate::unknown_choices::{refuse_unknown_choices, unknown_choices_sent};
 use chrono::Utc;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -359,6 +360,7 @@ impl PgService {
         let mut data = rbac_res.data;
         // Read off what the caller sent, before anything is added to it.
         let picks = archived_picks::picks_of(table, &data, &props);
+        let unknown_choices = unknown_choices_sent(table, &data, &props);
         // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
         // caller's own columns are checked - a column of the table only.
         for (column, value) in &server_set_columns {
@@ -465,6 +467,7 @@ impl PgService {
             hooks.on_create_permitted(ctx, on_create).await?;
         }
         let create_by = &mut on_create.create_by;
+        refuse_unknown_choices(&unknown_choices, &create_by.data)?;
         refuse_longer_texts(table, &create_by.data, &create_by.props)?;
         store_typed_values(table, &mut create_by.data, false)?;
 
@@ -961,6 +964,8 @@ impl PgService {
                 .check_create_permission(table, &data, props, fields_left_out)?;
         refuse_values_no_switch_stores(table, &data)?;
         refuse_unknown_time_zones(table, &data)?;
+        let unknown_choices = unknown_choices_sent(table, &checked.data, props);
+        refuse_unknown_choices(&unknown_choices, &checked.data)?;
         let server_only_sent = server_only_columns_sent(table, &checked.data, props);
         refuse_values_that_are_no_id(table, &checked.data, &server_only_sent)?;
         let mut create_by = CreateBy {

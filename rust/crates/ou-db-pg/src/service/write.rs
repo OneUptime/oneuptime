@@ -39,6 +39,7 @@ use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::{
     is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
 };
+use crate::unknown_choices::unknown_choices_sent;
 use crate::writes_with_record::WritesWithRecord;
 use chrono::{SecondsFormat, Utc};
 use ou_schema_ir::PgTableDescriptor;
@@ -328,6 +329,7 @@ impl PgService {
         };
         // Read off what the caller sent, before a hook adds to it.
         let picks = archived_picks::picks_of(table, &update_by.data, &update_by.props);
+        let unknown_choices = unknown_choices_sent(table, &update_by.data, &update_by.props);
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
@@ -473,6 +475,9 @@ impl PgService {
                 .data
                 .extend(on_update.update_by.server_set_columns.clone());
         }
+        let update_by = &on_update.update_by;
+        boxed(|| self.refuse_new_unknown_choices(table, &unknown_choices, update_by, &branches))
+            .await?;
         let update_by = &mut on_update.update_by;
         refuse_longer_texts(table, &update_by.data, &update_by.props)?;
         store_typed_values(table, &mut update_by.data, true)?;

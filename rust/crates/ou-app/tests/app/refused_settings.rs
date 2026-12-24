@@ -442,6 +442,66 @@ async fn no_rule_is_saved_with_conditions_that_are_none() -> TestResult {
     Ok(())
 }
 
+/// Whoever checks what else is in a record: no field with a list of choices is saved with a word
+/// that is none of them, and a record that has one from before can still be changed (#20558).
+#[tokio::test]
+async fn no_field_is_saved_with_a_word_outside_its_list() -> TestResult {
+    const WORD: &str = "Nobody's Word";
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let root = InteractionProps::root();
+    let (mut sent, mut by_its_list) = (0, 0);
+    let mut wrong = Vec::new();
+    for record in world.ids.keys() {
+        let table = find_table(record).ok_or_else(|| format!("no table {record}"))?;
+        for column in table.columns() {
+            let Some(choice) = column.values_it_takes().first() else {
+                continue;
+            };
+            let field = column.name;
+            let written = object(json!({ (field): WORD }));
+            let refusal = format!("\"{WORD}\" is not a value of {field}. Use ");
+            let mut answers = Vec::new();
+            if !column.create_permissions().is_empty() {
+                answers.push(world.create(record, written.clone()).await?);
+            }
+            let is_updated = !column.update_permissions().is_empty();
+            if is_updated {
+                let before = PgRow::new();
+                let changed = world.update(record, &before, written.clone()).await?;
+                answers.push(changed);
+            }
+            sent += answers.len();
+            by_its_list += (answers.iter())
+                .filter(|answer| answer.starts_with(&refusal))
+                .count();
+            // A hook may write a word of its own over the one sent.
+            let saved = world
+                .svc
+                .count_by(table, written.clone(), None, &root, true);
+            let saved = saved.await?.count;
+            if saved > 0 {
+                wrong.push(format!("{record} {field}: {saved} saved, {answers:?}"));
+            }
+            if is_updated {
+                world.give(record, written.clone()).await?;
+                let again = world.update(record, &PgRow::new(), written).await?;
+                if again.starts_with(&refusal) {
+                    wrong.push(format!("{record} {field}, as it was: {again}"));
+                }
+                world
+                    .give(record, object(json!({ (field): choice })))
+                    .await?;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        sent >= 300 && by_its_list * 4 > sent,
+        "{sent} were sent, and {by_its_list} of them met their list"
+    );
+    Ok(())
+}
+
 /// The field that `answer` says may not be written.
 fn refused_field(answer: &str) -> Option<&str> {
     let (_, named) = answer.split_once("olumn '")?;

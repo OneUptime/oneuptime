@@ -121,12 +121,13 @@ async fn r3_t9_02_inventory_item_forces_manual_validates_type_and_computes_canon
         "InventoryItem",
         json!({
             "projectId": project_id,
-            "entityType": "external.service",
+            "entityType": " external.service ",
             "displayName": "  Stripe Billing API  ",
         }),
         &owner,
     )
     .await?;
+    assert_eq!(created.get("entityType"), Some(&json!("external.service")));
     let expected_preimage =
         format!("{project_id}|external.service|oneuptime.entity.name=stripe billing api");
     let expected_key = hex::encode(Sha256::digest(expected_preimage.as_bytes()))[..16].to_string();

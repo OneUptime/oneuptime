@@ -1184,10 +1184,12 @@ async fn backfill_sequence_number(
 // #40 RenameRuleTypeInUserNotificationRule
 // ============================================================================
 
+/// The kind is written as it is called now, not as this migration once called it: the change of the
+/// schema that renamed that name in its turn has run by now, and no page asks for it.
 async fn rename_rule_type_in_user_notification_rule(pool: &PgPool) -> Result<(), String> {
     sqlx::query(
         r#"UPDATE "UserNotificationRule" AS r
-           SET "ruleType" = 'When on-call policy is executed',
+           SET "ruleType" = 'When incident on-call policy is executed',
                "version" = r."version" + 1,
                "updatedAt" = NOW()
            FROM "Project" p
