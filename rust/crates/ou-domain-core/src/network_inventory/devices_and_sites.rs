@@ -2,6 +2,9 @@
 
 use super::device_refresh::refresh;
 use super::latency_matrix::network_device_latency_matrix;
+use super::monitors_of_a_device::{
+    network_device_untied_monitors, network_device_watching_monitors,
+};
 use super::overview::{
     network_device_overview, network_device_summary, network_site_device_counts,
     network_site_summary,
@@ -107,86 +110,6 @@ pub(super) async fn network_device_refresh(
         "networkDeviceId": device.id,
         "status": device.status,
     })))
-}
-
-pub(super) async fn network_device_untied_monitors(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(device_id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_see(
-        &state,
-        "NetworkDevice",
-        &did,
-        &project_id,
-        &props,
-        "This network device does not exist.",
-    )
-    .await?;
-    let visible_monitors =
-        rbac::visible_ids_for_caller(&state, "Monitor", &project_id, &props, None, 20_000).await?;
-    let _device = state
-        .store
-        .get_network_device(&project_id, &did)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Network device not found.".to_string()))?;
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    let untied: Vec<Value> = monitors
-        .into_iter()
-        .filter(|m| {
-            m.network_device_id.is_none()
-                && visible_monitors.as_ref().is_none_or(|allowed| {
-                    Uuid::parse_str(&m.id).is_ok_and(|u| allowed.contains(&u))
-                })
-        })
-        .map(|m| json!({ "id": m.id, "name": m.name }))
-        .collect();
-    Ok(Json(json!({ "monitors": untied })))
-}
-
-pub(super) async fn network_device_watching_monitors(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(device_id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_see(
-        &state,
-        "NetworkDevice",
-        &did,
-        &project_id,
-        &props,
-        "This network device does not exist.",
-    )
-    .await?;
-    let visible_monitors =
-        rbac::visible_ids_for_caller(&state, "Monitor", &project_id, &props, None, 20_000).await?;
-    let _device = state
-        .store
-        .get_network_device(&project_id, &did)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Network device not found.".to_string()))?;
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    let watching: Vec<Value> = monitors
-        .into_iter()
-        .filter(|m| {
-            m.network_device_id
-                .as_deref()
-                .is_some_and(|nd| nd.eq_ignore_ascii_case(&did))
-                && visible_monitors.as_ref().is_none_or(|allowed| {
-                    Uuid::parse_str(&m.id).is_ok_and(|u| allowed.contains(&u))
-                })
-        })
-        .map(|m| json!({ "id": m.id, "name": m.name }))
-        .collect();
-    Ok(Json(json!({ "monitors": watching })))
 }
 
 pub(super) async fn network_site_empty_sites(
