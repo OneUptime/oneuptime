@@ -12,9 +12,10 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_workflow::{
     ApprovalDecision, ApprovalStatus, ApprovalStore, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
     InMemoryWorkflowStore, LiveIntegrationBackend, OnCallPageAbout, OnCallPageBackend,
-    OnCallPageRequest, OnCallPageResult, PagedPerson, WorkflowDefinition, WorkflowEdge,
-    WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowJobExecutor, WorkflowLogRecord,
-    WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTrace, WorkflowStore,
+    OnCallPageRequest, OnCallPageResult, PagedPerson, RunPrincipal, WorkflowDefinition,
+    WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowJobExecutor,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTrace,
+    WorkflowStore,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -48,7 +49,11 @@ pub(crate) struct Pager {
 
 #[async_trait]
 impl OnCallPageBackend for Pager {
-    async fn page(&self, request: OnCallPageRequest) -> Result<OnCallPageResult, WorkflowError> {
+    async fn page(
+        &self,
+        request: OnCallPageRequest,
+        _principal: &RunPrincipal,
+    ) -> Result<OnCallPageResult, WorkflowError> {
         let OnCallPageAbout::Incident { incident_id } = request.about else {
             return Err(WorkflowError::BadData("not about an incident".to_string()));
         };

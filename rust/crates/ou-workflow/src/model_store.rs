@@ -39,6 +39,9 @@ use crate::types::{IncidentSeveritySummary, WorkflowError};
 
 /// The most rows one read takes (`LIMIT_MAX`).
 const PAGE_MAX: usize = 10_000;
+/// What a step says when OneUptime could not read whether it may do what it was to do.
+const NOT_READ: &str =
+    "OneUptime could not check whether this step may do this, so it did nothing. Run the workflow again.";
 /// How many times a record's merged custom fields are written guarded by the version it was read
 /// at, each try after the first over a fresh read (`MAX_GUARDED_MERGE_WRITES`).
 const MAX_GUARDED_MERGE_WRITES: usize = 5;
@@ -782,6 +785,36 @@ fn stored_db(error: DbError) -> WorkflowError {
         // The product is switched off on this server, or the project is blocked.
         DbError::Forbidden(refusal) => WorkflowError::StepRefused(refusal),
         other => WorkflowError::BadData(other.to_string()),
+    }
+}
+
+/// Whether a step of a run that acts as `caller` ([`RunPrincipal::caller_in`]) finds the record
+/// `id` of `table_name`. For a step whose record OneUptime then reads and writes to as itself, as
+/// the run of a runbook for an incident is written: it does so only for a record the run finds.
+/// No run finds a private incident, alert or episode: it is answered as one that is not there.
+pub async fn finds_record(
+    service: &PgService,
+    caller: &InteractionProps,
+    table_name: &str,
+    id: Uuid,
+) -> Result<bool, WorkflowError> {
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let found = service
+        .find_one_by_id(table_of(table_name)?, id, Some(&select), caller)
+        .await
+        .map_err(refused_or_failed)?;
+    Ok(found.is_some())
+}
+
+/// What the database said to a check made for a step: a refusal in its own words, and a fault of
+/// OneUptime's in the server's log.
+pub fn refused_or_failed(error: DbError) -> WorkflowError {
+    match error {
+        DbError::Database(_) | DbError::QueryTimeout(_) | DbError::ServiceUnavailable(_) => {
+            tracing::error!(%error, "What a workflow's step may do could not be read");
+            WorkflowError::Internal(NOT_READ.to_string())
+        }
+        refusal => stored_db(refusal),
     }
 }
 

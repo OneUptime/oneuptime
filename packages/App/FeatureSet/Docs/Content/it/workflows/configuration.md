@@ -214,7 +214,7 @@ Per impostazione predefinita, un flusso di lavoro viene eseguito con i permessi 
 
 - Predefinito: i permessi descritti sopra.
 - Proprietario del progetto: quello che un **Proprietario del progetto** può fare in questo progetto, compreso cambiare chi fa parte di un team e cosa può fare un team. Solo un Proprietario del progetto può sceglierlo.
-- Un ruolo personalizzato: esattamente quello che consente uno dei ruoli personalizzati del progetto. Solo chi potrebbe dare quel ruolo a un team può sceglierlo.
+- Un ruolo personalizzato: esattamente quello che consente uno dei ruoli personalizzati del progetto. Solo chi potrebbe dare quel ruolo a un team può sceglierlo. Un passaggio **Esegui Runbook** avvia allora solo i runbook che quel ruolo può eseguire, e un passaggio **Proponi una correzione OpenStack** richiede ciò che richiede approvare una correzione: il permesso di avviare esecuzioni di runbook nel progetto.
 
 Con qualunque permesso venga eseguito, un passaggio non legge mai le impostazioni che contengono credenziali, non vede mai incidenti, avvisi o episodi privati e non modifica mai le chiavi API, il single sign-on o le impostazioni SCIM. Quando dà a un team un permesso o un ruolo, può dare solo quello che ha esso stesso, e se gli manca qualcosa, il log dell'esecuzione nomina il permesso.
 

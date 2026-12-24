@@ -214,7 +214,7 @@ By default a workflow runs with the permissions above, and most workflows never 
 
 - Default: the permissions above.
 - Project Owner: what a **Project Owner** can do in this project, including changing who is on a team and what a team may do. Only a Project Owner can choose it.
-- A custom role: exactly what one of the project's custom roles allows. Only someone who could give that role to a team can choose it.
+- A custom role: exactly what one of the project's custom roles allows. Only someone who could give that role to a team can choose it. A **Run Runbook** step then starts only the runbooks that role may run, and a **Propose an OpenStack fix** step needs what approving a fix does: permission to start runbook executions in the project.
 
 Whatever it runs as, a step never reads settings that hold credentials, never sees private incidents, alerts or episodes, and never changes API keys, single sign-on or SCIM settings. When it gives a team a permission or a role, it can give only what it has itself, and if it lacks something, the run log names the permission.
 

@@ -2,6 +2,7 @@
 //! run says it in Node's words, its script is told it, and working the run changes nothing of it.
 //! The audit log is told of each start once, and whose doing it was (#17318).
 
+use super::test_support::run_in;
 use super::PgWorkflowRunbookBackend;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -247,14 +248,17 @@ impl World {
             "Workflow" => {
                 let workflow = Uuid::new_v4().to_string();
                 let asked = PgWorkflowRunbookBackend::new(pool.clone(), Arc::clone(&self.service))
-                    .start_runbook(RunbookStartRequest {
-                        project_id: project.to_string(),
-                        runbook_id: runbook.to_string(),
-                        workflow_id: workflow.clone(),
-                        inputs: None,
-                        incident_id: None,
-                        alert_id: None,
-                    })
+                    .start_runbook(
+                        RunbookStartRequest {
+                            project_id: project.to_string(),
+                            runbook_id: runbook.to_string(),
+                            workflow_id: workflow.clone(),
+                            inputs: None,
+                            incident_id: None,
+                            alert_id: None,
+                        },
+                        &run_in(project),
+                    )
                     .await?;
                 assert!(asked.started, "{asked:?}");
                 Ok(Some(json!({ "workflowId": workflow })))

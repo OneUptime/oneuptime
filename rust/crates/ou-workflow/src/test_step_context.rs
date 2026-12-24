@@ -16,10 +16,10 @@ use crate::components::{
     ApprovalStore, ChildWorkflowInvoker, ComponentRunContext, InMemoryBaseModelStore,
     IntegrationBackend, RecordingIntegrationBackend,
 };
-use crate::principal::RunPrincipal;
+use crate::principal::{RunAsGrant, RunAsKind, RunPrincipal};
 use crate::run_memory::RunMemory;
 use crate::step_log::StepLog;
-use crate::types::WorkflowError;
+use crate::types::{WorkflowError, WorkflowRunAs};
 
 /// The name the tests' local servers are reached by.
 pub(crate) const TEST_HOST: &str = "wf-api.test";
@@ -94,6 +94,23 @@ impl StepHarness {
             logs: StepLog::default(),
             memory: RunMemory::default(),
         }
+    }
+
+    /// The same, where the workflow runs as the custom role `name`, which allows nothing.
+    pub(crate) fn as_role(name: &str) -> Self {
+        let mut harness = Self::new();
+        harness.principal.run_as = WorkflowRunAs::CustomRole {
+            role_id: "role-1".to_string(),
+            role_name: Some(name.to_string()),
+            permissions: Vec::new(),
+        };
+        harness.principal.grant = Some(RunAsGrant {
+            run_as: RunAsKind::CustomRole,
+            custom_role_id: Some("role-1".to_string()),
+            custom_role_name: Some(name.to_string()),
+            ..RunAsGrant::default()
+        });
+        harness
     }
 
     /// The context a step of the workflow runs with.

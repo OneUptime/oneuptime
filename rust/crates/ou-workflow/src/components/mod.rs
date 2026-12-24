@@ -32,6 +32,8 @@ pub use crate::base_model::base_model_descriptors_for_table;
 mod descriptors;
 #[cfg(any(test, feature = "testkit"))]
 mod in_memory_store;
+#[cfg(test)]
+mod run_as_tests;
 
 pub use descriptors::static_builtin_descriptors;
 #[cfg(any(test, feature = "testkit"))]

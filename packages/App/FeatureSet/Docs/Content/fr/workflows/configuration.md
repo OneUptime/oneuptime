@@ -214,7 +214,7 @@ Par défaut, un flux de travail s'exécute avec les autorisations ci-dessus, et 
 
 - Par défaut : les autorisations ci-dessus.
 - Propriétaire du projet : ce qu'un **Propriétaire du projet** peut faire dans ce projet, y compris changer qui fait partie d'une équipe et ce qu'une équipe peut faire. Seul un Propriétaire du projet peut le choisir.
-- Un rôle personnalisé : exactement ce que permet l'un des rôles personnalisés du projet. Seule une personne qui pourrait donner ce rôle à une équipe peut le choisir.
+- Un rôle personnalisé : exactement ce que permet l'un des rôles personnalisés du projet. Seule une personne qui pourrait donner ce rôle à une équipe peut le choisir. Une étape **Exécuter le Runbook** ne démarre alors que les runbooks que ce rôle peut exécuter, et une étape **Proposer un correctif OpenStack** demande la même chose qu'approuver un correctif : le droit de démarrer des exécutions de runbook dans le projet.
 
 Quelle que soit l'identité sous laquelle il s'exécute, une étape ne lit jamais les paramètres qui contiennent des identifiants, ne voit jamais les incidents, alertes ou épisodes privés et ne modifie jamais les clés d'API, l'authentification unique ou les paramètres SCIM. Quand elle donne une autorisation ou un rôle à une équipe, elle ne peut donner que ce qu'elle a elle-même, et s'il lui manque quelque chose, le journal de l'exécution nomme l'autorisation.
 

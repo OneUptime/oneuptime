@@ -27,6 +27,7 @@ use ou_domain_security::playbook::respond::{
 };
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::runbook_access::check_may_start;
 use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher};
@@ -34,13 +35,14 @@ use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
 use ou_workers::ExecutorDeps;
+use ou_workflow::model_store::{finds_record, refused_or_failed};
 use ou_workflow::oauth2_token::{
     outbound_user_agent, PgOAuth2TokenRefresher, PinnedTokenTransport,
 };
 use ou_workflow::{
     ApprovalStorage, ApprovalStore, BaseModelStore, IrcTlsConnector, KitIrcTlsConnector,
     LiveIntegrationBackend, PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
-    RunbookStartBackend, RunbookStartRequest, RunbookStartResult, WorkflowEngine,
+    RunPrincipal, RunbookStartBackend, RunbookStartRequest, RunbookStartResult, WorkflowEngine,
     WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue, WorkflowState,
     WorkflowStore,
 };
@@ -56,6 +58,8 @@ use crate::left_in_valkey::Approvals;
 
 mod ai_text;
 mod on_call_page;
+#[cfg(test)]
+mod runbook_run_as_tests;
 #[cfg(test)]
 mod test_support;
 
@@ -427,25 +431,56 @@ impl PgWorkflowRunbookBackend {
         self.server_products = Some(server_products);
         self
     }
+
+    /// Why the runbook is run for no record, when `request` names an incident or an alert that
+    /// `caller`, the step's run, does not find.
+    async fn missing_record(
+        &self,
+        request: &RunbookStartRequest,
+        caller: &InteractionProps,
+    ) -> Result<Option<String>, WorkflowError> {
+        for (table, noun, named) in [
+            ("Incident", "incident", &request.incident_id),
+            ("Alert", "alert", &request.alert_id),
+        ] {
+            let Some(named) = named else { continue };
+            let is_found = match Uuid::parse_str(named.trim()) {
+                Ok(id) => finds_record(&self.service, caller, table, id).await?,
+                Err(_) => false,
+            };
+            if !is_found {
+                return Ok(Some(format!("There is no such {noun} in this project.")));
+            }
+        }
+        Ok(None)
+    }
 }
 
 const WORKFLOW_RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
 
-/// A runbook that was not started, and why, in the words a playbook says it in too.
-fn runbook_not_started(refusal: RunbookStartRefusal, runbook_id: &str) -> RunbookStartResult {
+/// A runbook that was not started, and why.
+fn not_started(why: String) -> RunbookStartResult {
     RunbookStartResult {
         started: false,
         execution_id: String::new(),
         status: String::new(),
-        error: Some(describe_runbook_refusal(refusal, runbook_id)),
+        error: Some(why),
     }
+}
+
+/// A runbook that was not started, and why, in the words a playbook says it in too.
+fn runbook_not_started(refusal: RunbookStartRefusal, runbook_id: &str) -> RunbookStartResult {
+    not_started(describe_runbook_refusal(refusal, runbook_id))
 }
 
 #[async_trait]
 impl RunbookStartBackend for PgWorkflowRunbookBackend {
+    /// The run is written as OneUptime's own, so what the workflow runs as is asked first: whether
+    /// it may start this runbook, and whether it finds the incident or the alert it is for.
     async fn start_runbook(
         &self,
         request: RunbookStartRequest,
+        principal: &RunPrincipal,
     ) -> Result<RunbookStartResult, WorkflowError> {
         let project_uuid = Uuid::parse_str(request.project_id.trim()).map_err(|_| {
             WorkflowError::BadData(format!("Invalid projectId: {}", request.project_id))
@@ -453,6 +488,7 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         let runbook_uuid = Uuid::parse_str(request.runbook_id.trim()).map_err(|_| {
             WorkflowError::BadData(format!("Invalid runbookId: {}", request.runbook_id))
         })?;
+        let caller = principal.caller_in(project_uuid)?;
 
         if let Some(products) = &self.server_products {
             if products
@@ -477,14 +513,9 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
         .await
         .map_err(|e| WorkflowError::Internal(format!("Project lookup failed: {e}")))?;
         if project_blocked != Some(false) {
-            return Ok(RunbookStartResult {
-                started: false,
-                execution_id: String::new(),
-                status: String::new(),
-                error: Some(
-                    "This project has been blocked. Please contact your administrator.".to_string(),
-                ),
-            });
+            return Ok(not_started(
+                "This project has been blocked. Please contact your administrator.".to_string(),
+            ));
         }
 
         let row: Option<(bool, String, Option<Value>)> = sqlx::query_as(
@@ -503,6 +534,12 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
                 &request.runbook_id,
             ));
         };
+        check_may_start(&self.service, project_uuid, runbook_uuid, &caller)
+            .await
+            .map_err(refused_or_failed)?;
+        if let Some(missing) = self.missing_record(&request, &caller).await? {
+            return Ok(not_started(missing));
+        }
         if !is_enabled {
             return Ok(runbook_not_started(
                 RunbookStartRefusal::TurnedOff,
@@ -630,7 +667,7 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{seed, TestResult, ALERT, PROJECT, WORKFLOW};
+    use super::test_support::{run_by_default, seed, TestResult, ALERT, PROJECT, WORKFLOW};
     use super::{
         build_irc_tls_connector, build_smtp_ssrf_policy, webhook_ssrf_policy,
         PgWorkflowRunbookBackend, WorkflowEngineConfig,
@@ -731,43 +768,53 @@ mod tests {
         ));
 
         // 1. PgWorkflowRunbookBackend
+        let run = run_by_default();
         let rb_backend = PgWorkflowRunbookBackend::new(pool.clone(), Arc::clone(&service));
         assert!(format!("{rb_backend:?}").contains("PgWorkflowRunbookBackend"));
         assert!(matches!(
             rb_backend
-                .start_runbook(RunbookStartRequest {
-                    project_id: "bad".into(),
+                .start_runbook(
+                    RunbookStartRequest {
+                        project_id: "bad".into(),
+                        runbook_id: Uuid::new_v4().to_string(),
+                        workflow_id: WORKFLOW.into(),
+                        inputs: None,
+                        incident_id: None,
+                        alert_id: None,
+                    },
+                    &run
+                )
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+        assert!(matches!(
+            rb_backend
+                .start_runbook(
+                    RunbookStartRequest {
+                        project_id: PROJECT.into(),
+                        runbook_id: "bad".into(),
+                        workflow_id: WORKFLOW.into(),
+                        inputs: None,
+                        incident_id: None,
+                        alert_id: None,
+                    },
+                    &run
+                )
+                .await,
+            Err(WorkflowError::BadData(_))
+        ));
+        let missing_rb = rb_backend
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: PROJECT.into(),
                     runbook_id: Uuid::new_v4().to_string(),
                     workflow_id: WORKFLOW.into(),
                     inputs: None,
                     incident_id: None,
                     alert_id: None,
-                })
-                .await,
-            Err(WorkflowError::BadData(_))
-        ));
-        assert!(matches!(
-            rb_backend
-                .start_runbook(RunbookStartRequest {
-                    project_id: PROJECT.into(),
-                    runbook_id: "bad".into(),
-                    workflow_id: WORKFLOW.into(),
-                    inputs: None,
-                    incident_id: None,
-                    alert_id: None,
-                })
-                .await,
-            Err(WorkflowError::BadData(_))
-        ));
-        let missing_rb = rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: PROJECT.into(),
-                runbook_id: Uuid::new_v4().to_string(),
-                workflow_id: WORKFLOW.into(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+                },
+                &run,
+            )
             .await?;
         assert!(!missing_rb.started);
         assert_eq!(
@@ -803,14 +850,17 @@ mod tests {
         .await?;
 
         let dis_res = rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: PROJECT.into(),
-                runbook_id: rb_disabled.to_string(),
-                workflow_id: WORKFLOW.into(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: PROJECT.into(),
+                    runbook_id: rb_disabled.to_string(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                },
+                &run,
+            )
             .await?;
         assert!(!dis_res.started);
         assert_eq!(
@@ -820,14 +870,17 @@ mod tests {
 
         // #16599: empty-steps runbook must be refused rather than creating NULL stepExecutions.
         let empty_res = rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: PROJECT.into(),
-                runbook_id: rb_empty.to_string(),
-                workflow_id: WORKFLOW.into(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: PROJECT.into(),
+                    runbook_id: rb_empty.to_string(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                },
+                &run,
+            )
             .await?;
         assert!(!empty_res.started);
         assert_eq!(
@@ -841,14 +894,17 @@ mod tests {
             .execute(&pool)
             .await?;
         let blocked_res = rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: PROJECT.into(),
-                runbook_id: rb_enabled.to_string(),
-                workflow_id: WORKFLOW.into(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: PROJECT.into(),
+                    runbook_id: rb_enabled.to_string(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                },
+                &run,
+            )
             .await?;
         assert!(!blocked_res.started);
         assert!(blocked_res
@@ -863,14 +919,17 @@ mod tests {
         let mut inputs = Map::new();
         inputs.insert("env".into(), json!("prod"));
         let ok_rb = rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: PROJECT.into(),
-                runbook_id: rb_enabled.to_string(),
-                workflow_id: WORKFLOW.into(),
-                inputs: Some(inputs),
-                incident_id: None,
-                alert_id: Some(ALERT.into()),
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: PROJECT.into(),
+                    runbook_id: rb_enabled.to_string(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: Some(inputs),
+                    incident_id: None,
+                    alert_id: Some(ALERT.into()),
+                },
+                &run,
+            )
             .await?;
         assert!(ok_rb.started, "{ok_rb:?}");
         assert_eq!(ok_rb.status, "Scheduled");
@@ -907,36 +966,45 @@ mod tests {
         assert!(queued_jobs >= 1);
 
         assert!(rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: "not-a-uuid".into(),
-                runbook_id: rb_enabled.to_string(),
-                workflow_id: WORKFLOW.into(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: "not-a-uuid".into(),
+                    runbook_id: rb_enabled.to_string(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                },
+                &run
+            )
             .await
             .is_err());
         assert!(rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: PROJECT.into(),
-                runbook_id: "not-a-uuid".into(),
-                workflow_id: WORKFLOW.into(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: PROJECT.into(),
+                    runbook_id: "not-a-uuid".into(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                },
+                &run
+            )
             .await
             .is_err());
         let missing_rb = rb_backend
-            .start_runbook(RunbookStartRequest {
-                project_id: PROJECT.into(),
-                runbook_id: Uuid::new_v4().to_string(),
-                workflow_id: WORKFLOW.into(),
-                inputs: None,
-                incident_id: None,
-                alert_id: None,
-            })
+            .start_runbook(
+                RunbookStartRequest {
+                    project_id: PROJECT.into(),
+                    runbook_id: Uuid::new_v4().to_string(),
+                    workflow_id: WORKFLOW.into(),
+                    inputs: None,
+                    incident_id: None,
+                    alert_id: None,
+                },
+                &run,
+            )
             .await?;
         assert!(!missing_rb.started);
         Ok(())
