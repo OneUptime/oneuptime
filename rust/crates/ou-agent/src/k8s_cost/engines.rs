@@ -10,8 +10,8 @@ use super::services::{
     ENGINE_SERVICE_QUERIES,
 };
 use super::{
-    floor_to_window_ms, AgentResult, CostEngineClient, EngineAllocation, K8sCostConfig,
-    KubernetesCostEngineInfo,
+    floor_to_window_ms, map_allocation_to_row, AgentResult, CostEngineClient, EngineAllocation,
+    K8sCostConfig, KubernetesCostAllocationIngestRow, KubernetesCostEngineInfo, IDLE,
 };
 use crate::k8s_logs::api::{answer_to, KubernetesApi};
 use chrono::{DateTime, Utc};
@@ -152,6 +152,21 @@ impl Engine {
             Err(_) => self.failures = self.failures.saturating_add(1),
         }
         answer
+    }
+
+    /// The rows that OneUptime gets of `answer`, the costs from `start` to `end`. A Kubecost tells
+    /// the idle costs also when nobody asks for them.
+    pub(super) fn rows(
+        &self,
+        answer: &[EngineAllocation],
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Vec<KubernetesCostAllocationIngestRow> {
+        answer
+            .iter()
+            .map(|allocation| map_allocation_to_row(allocation, start, end))
+            .filter(|row| self.client.include_idle || row.namespace != IDLE)
+            .collect()
     }
 
     /// Asks the engine where its prices come from, once an hour, or with every hour's costs until

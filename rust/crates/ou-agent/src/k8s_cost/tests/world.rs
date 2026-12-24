@@ -45,6 +45,9 @@ pub(super) struct Cluster {
     /// The programs that answer about costs: their Service, what stands before their paths, and
     /// the cluster that each of their rows names. The rows are parts of one container's costs.
     pub(super) engines: Vec<(&'static str, &'static str, Vec<&'static str>)>,
+    /// Whether there are costs of idle nodes. An OpenCost tells them when it is asked to, and a
+    /// Kubecost always.
+    pub(super) has_idle: bool,
     /// How many minutes of an hour they have figures of, when not all of it.
     pub(super) minutes: Option<i64>,
     /// What they answer about anything else: the path and the question, below what stands before.
@@ -189,7 +192,7 @@ impl Cluster {
             let start = DateTime::parse_from_rfc3339(start).ok()?;
             Some((start + chrono::Duration::minutes(minutes)).to_rfc3339())
         });
-        let rows: BTreeMap<String, Value> = clusters
+        let mut rows: BTreeMap<String, Value> = clusters
             .iter()
             .enumerate()
             .map(|(at, cluster)| {
@@ -211,6 +214,17 @@ impl Cluster {
                 (format!("{cluster}/shop/{at}"), row)
             })
             .collect();
+        let is_opencost = before.is_empty();
+        if self.has_idle && (!is_opencost || query.contains("includeIdle=true")) {
+            let properties = if is_opencost {
+                json!({ "cluster": clusters.first() })
+            } else {
+                json!({ "cluster": IDLE, "namespace": IDLE, "pod": IDLE, "container": IDLE })
+            };
+            let window = json!({ "start": start, "end": end });
+            let row = json!({ "name": IDLE, "properties": properties, "window": window, "end": end, "cpuCost": 4.0 });
+            rows.insert(IDLE.to_string(), row);
+        }
         Json(json!({ "code": 200, "data": [rows] })).into_response()
     }
 }
