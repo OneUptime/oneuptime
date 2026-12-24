@@ -133,7 +133,7 @@ impl World {
         secrets: &Value,
     ) -> TestResult {
         let account = json!({
-            "projectId": project, "name": provider, "providerType": provider,
+            "projectId": project, "name": provider, "slug": provider, "providerType": provider,
             "usedFor": "Calls and SMS", "isProjectDefaultForSms": true,
             "isProjectDefaultForCalls": true,
             "providerConfig": settings, "providerSecrets": secrets.to_string(),
