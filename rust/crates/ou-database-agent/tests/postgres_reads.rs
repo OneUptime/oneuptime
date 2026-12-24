@@ -10,7 +10,7 @@ use ou_database_agent::rows::{
 use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
 use ou_database_agent::statements::{build_check_statement, build_freshness_statement};
 use ou_database_agent::work::{DatabaseAgentCheck, DatabaseAgentEngine};
-use ou_testkit::{block_on_a_server_thread, or_skip, CancelledOrders, TestPgDatabase};
+use ou_testkit::{block_on_a_server_thread, or_skip, CancelledOrders, Deliveries, TestPgDatabase};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use std::collections::{HashMap, HashSet};
 use std::io::Error;
@@ -242,6 +242,65 @@ async fn a_persons_check_counts_minutes_in_the_time_zone_of_its_login() -> TestR
     };
     let apart = (chrono::Utc::now() - moment).num_seconds().abs();
     assert!(apart < 600, "{apart}");
+    session.close().await;
+    Ok(())
+}
+
+/// A person's query may give values of any type. A failing row shows each, and a segment is named
+/// after it, as PostgreSQL writes it.
+#[tokio::test]
+async fn a_value_of_any_type_is_read_as_postgresql_writes_it() -> TestResult {
+    let database = or_skip!(TestPgDatabase::create_empty().await?);
+    Deliveries::create_in(&database).await?;
+    let options = PgConnectOptions::from_str(database.url())?;
+    let mut session = ReadOnlySession::open_postgres(options, None, SessionError::from).await?;
+
+    let every_column = "SELECT * FROM deliveries";
+    let rows = session.rows_of_check("Failing Rows", every_column, &[]);
+    let rows = rows.await?;
+    assert_eq!(rows.len(), 1);
+    let read: Vec<(&str, Option<String>)> = rows[0]
+        .cells
+        .iter()
+        .map(|(column, cell)| (column.as_str(), cell.as_text()))
+        .collect();
+    let written = Deliveries::WRITTEN.map(|(column, text)| (column, Some(text.to_string())));
+    assert_eq!(read, written);
+
+    // Numbers are still numbers, and dates and times are written as those of every other database.
+    let sql =
+        "SELECT 7 AS whole, 2.50 AS part, 0.1::real AS real, true AS paid, NULL::uuid AS none,
+                      '2026-06-15 10:20:30+02'::timestamptz AS at, '2026-06-15'::date AS day";
+    let rows = session.rows_of_check("Failing Rows", sql, &[]).await?;
+    let cell = |column: &str| rows[0].get(column);
+    assert_eq!(cell("whole"), &Cell::Int(7));
+    assert_eq!(cell("part"), &Cell::Decimal("2.50".to_string()));
+    assert_eq!(cell("real"), &Cell::Float(0.1));
+    assert_eq!(cell("paid"), &Cell::Bool(true));
+    assert_eq!(cell("none"), &Cell::Null);
+    for (column, time) in [
+        ("at", "2026-06-15T08:20:30.000Z"),
+        ("day", "2026-06-15T00:00:00.000Z"),
+    ] {
+        assert_eq!(cell(column).as_text().as_deref(), Some(time));
+    }
+
+    let mut by_id = check("Custom SQL", None);
+    by_id.custom_sql = Some("SELECT id, COUNT(*) FROM deliveries GROUP BY id".to_string());
+    by_id.segment_column = Some("id".to_string());
+    let counted = run_check(&mut session, &by_id, &HashMap::new(), true, &[]).await;
+    assert_eq!(counted.error, None);
+    let segments: Vec<(Option<&str>, f64)> = counted
+        .values
+        .iter()
+        .map(|value| (value.segment.as_deref(), value.value))
+        .collect();
+    assert_eq!(segments, [(Some(Deliveries::WRITTEN[0].1), 1.0)]);
+
+    // An answer in text is one to a plain query, which could hold a second statement.
+    let two = session.rows_of_check("Custom SQL", "SELECT 1; SELECT 2", &[]);
+    let refused = two.await.err().ok_or("two statements ran")?;
+    assert!(refused.0.contains("multiple commands"), "{refused}");
     session.close().await;
     Ok(())
 }
