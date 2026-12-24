@@ -3,6 +3,7 @@
 use super::attribute_filters::{attribute_clauses, attributes_of};
 use super::metric_arrivals::{slot_arrivals, step_judges_freshness, ArrivalQuery, QueryArrivals};
 use super::metric_baselines::{hours_of, BaselinesAsked, JudgedQuery, StepBaselines};
+use super::promql::PromqlStep;
 use super::*;
 use crate::anomaly::metric_history::HistoryQuery;
 use crate::anomaly::payload::{add_baselines, METRIC_BASELINES};
@@ -527,6 +528,7 @@ impl TelemetryMonitorEvaluator {
         &self,
         (project_id, monitor_id): (Uuid, Uuid),
         mtype: &str,
+        steps: &Value,
         step: &Map<String, Value>,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
@@ -550,10 +552,16 @@ impl TelemetryMonitorEvaluator {
         // The form keeps the PromQL query of a step that is written with the query builder again
         // (`MonitorStepMetricMonitor.ts`).
         let language = cfg.and_then(|cfg| cfg.get("queryLanguage")?.as_str());
-        if let Some(cfg) = cfg.filter(|_| language == Some("PromQL")) {
-            return self
-                .evaluate_promql((project_id, monitor_id), cfg, (start, now))
-                .await;
+        if let Some(config) = cfg.filter(|_| language == Some("PromQL")) {
+            let of = PromqlStep {
+                project_id,
+                monitor_id,
+                monitor_type: mtype,
+                steps,
+                step,
+                config,
+            };
+            return self.evaluate_promql(&of, (start, now)).await;
         }
 
         let aggregates_whole_window = cfg

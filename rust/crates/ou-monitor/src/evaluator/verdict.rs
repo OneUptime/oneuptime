@@ -291,6 +291,14 @@ impl PgMonitorEvaluator {
                 .or_default()
                 .extend(breaching);
         }
+        if !verdict.series_not_judged.is_empty() {
+            // Nobody knows whether these are still what their records were opened for.
+            for criteria_id in &verdict.evaluated_criteria_ids {
+                let breaching = breaching_by_criteria_id.entry(criteria_id.clone());
+                let not_judged = verdict.series_not_judged.iter().cloned();
+                breaching.or_default().extend(not_judged);
+            }
+        }
 
         if let Some(first_met) = verdict
             .first_met
