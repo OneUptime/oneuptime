@@ -242,7 +242,8 @@ pub async fn start_run_by_hand(
         refusal: WORKFLOW_RUN_REFUSED_MESSAGE,
     };
     store.assert_may_run_by_hand(&wf, &access).await?;
-    let data = resolve_run_record_values(store, &wf, &member.project_id, props, ask.data).await?;
+    let data = ask.data.into();
+    let data = resolve_run_record_values(store, &wf, &member.project_id, props, data).await?;
     let started_by_user_id = props.user_id.clone();
     let run = ExecuteWorkflowRequest {
         is_test_run: !wf.is_enabled && started_by_user_id.is_some(),
@@ -276,7 +277,7 @@ pub(super) async fn manual_run(
         .get("data")
         .filter(|data| crate::js::is_truthy(data))
         .cloned()
-        .unwrap_or(json!({}));
+        .unwrap_or_else(|| JsObject::new().into());
     // A record trigger runs with a record, which a person may name by its number - INC-8 -
     // rather than its ID: it is looked up in this project, with their own permissions, before
     // the run is queued (`resolveRunRecordValues`).
@@ -299,13 +300,13 @@ pub(super) async fn manual_run(
 }
 
 /// `req.body?.isDryRun === true`.
-pub(super) fn is_dry_run_asked(body: &Value) -> bool {
-    body.get("isDryRun") == Some(&Value::Bool(true))
+pub(super) fn is_dry_run_asked(body: &JsValue) -> bool {
+    body.get("isDryRun") == Some(&JsValue::Bool(true))
 }
 
 /// `req.body?.failOnUnresolvedReferences === true`.
-pub(super) fn is_fail_on_unresolved_references_asked(body: &Value) -> bool {
-    body.get("failOnUnresolvedReferences") == Some(&Value::Bool(true))
+pub(super) fn is_fail_on_unresolved_references_asked(body: &JsValue) -> bool {
+    body.get("failOnUnresolvedReferences") == Some(&JsValue::Bool(true))
 }
 
 /// `WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE` (Common/Types/Workflow/WorkflowRunAgain.ts).
@@ -317,7 +318,7 @@ pub(super) const WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE: &str = "This run cannot 
 pub(super) fn member_run(
     wf: WorkflowDefinition,
     member: AuthenticatedMember,
-    data: Value,
+    data: JsValue,
 ) -> Result<ExecuteWorkflowRequest, Response> {
     if wf.is_archived {
         return Err(json_err(
@@ -374,7 +375,7 @@ pub(super) async fn run_again(
     assert_may_run_by_hand(state, &request, &member, &wf, false).await?;
     // readTriggerValues: what a run started with is kept as an object, or not at all.
     // (Node also refuses a run with no workflow, which a run here cannot be.)
-    if !run.trigger_values.is_object() {
+    if run.trigger_values.as_object().is_none() {
         return Err(json_err(
             StatusCode::BAD_REQUEST,
             WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE,
@@ -419,7 +420,7 @@ pub(super) async fn run_step(
     let Some(component_id) = request
         .body
         .get("componentId")
-        .and_then(Value::as_str)
+        .and_then(JsValue::as_str)
         .filter(|id| !id.is_empty())
     else {
         return Err(json_err(StatusCode::BAD_REQUEST, "componentId is required"));
@@ -439,7 +440,7 @@ pub(super) async fn run_step(
         fail_on_unresolved_references: is_fail_on_unresolved_references_asked(&request.body),
         run_only_component_id: Some(component_id.to_string()),
         pinned_step_outputs,
-        ..member_run(wf, member, json!({}))?
+        ..member_run(wf, member, JsObject::new().into())?
     };
     enqueue_run(state, step).await?;
     Ok(scheduled())
@@ -458,11 +459,11 @@ pub(super) const MAX_STEP_ID_LENGTH: usize = 200;
 /// from, keyed by step id (trimmed), each an object - or `{ "returnValues": {...} }`, which
 /// is unwrapped - at most [`MAX_PINNED_STEPS`] of them and shorter than 100 KB as JSON.
 pub(super) fn parse_pinned_step_outputs(
-    value: Option<&Value>,
-) -> Result<BTreeMap<String, Value>, Response> {
+    value: Option<&JsValue>,
+) -> Result<BTreeMap<String, JsValue>, Response> {
     let raw = match value {
-        None | Some(Value::Null) => return Ok(BTreeMap::new()),
-        Some(Value::Object(raw)) => raw,
+        None | Some(JsValue::Null) => return Ok(BTreeMap::new()),
+        Some(JsValue::Object(raw)) => raw,
         Some(_) => return Err(bad_request(
             "Pinned step outputs must be a JSON object mapping step IDs to their return values.",
         )),
@@ -472,15 +473,15 @@ pub(super) fn parse_pinned_step_outputs(
             "Pinned step outputs can include at most 50 upstream steps.",
         ));
     }
-    let serialized = crate::js::json_stringify(&Value::Object(raw.clone()));
+    let serialized = js_json::stringify(&raw.clone().into());
     if crate::js::utf16_len(&serialized) > MAX_PINNED_STEP_OUTPUTS_LENGTH {
         return Err(bad_request(
             "Pinned step outputs must be smaller than 100\u{a0}KB.",
         ));
     }
     let mut normalized = BTreeMap::new();
-    for (step_id, entry) in raw {
-        let step_id = crate::js::js_trim(step_id);
+    for (step_id, entry) in raw.iter() {
+        let step_id = crate::js::js_trim(&step_id);
         if step_id.is_empty() || crate::js::utf16_len(step_id) > MAX_STEP_ID_LENGTH {
             return Err(bad_request(
                 "Each key in pinnedStepOutputs must be a valid step ID.",
@@ -492,10 +493,10 @@ pub(super) fn parse_pinned_step_outputs(
             )));
         };
         let output = match entry.get("returnValues") {
-            Some(Value::Object(return_values)) if entry.len() == 1 => return_values,
+            Some(JsValue::Object(return_values)) if entry.len() == 1 => return_values,
             _ => entry,
         };
-        normalized.insert(step_id.to_string(), Value::Object(output.clone()));
+        normalized.insert(step_id.to_string(), output.clone().into());
     }
     Ok(normalized)
 }
@@ -637,11 +638,11 @@ pub(super) fn refused_value(text: &str) -> String {
 pub(super) const STEP_SAMPLES_MAX_COMPONENT_IDS: usize = 200;
 
 /// `StepSamplesAPI.parseComponentIds`: the steps asked for, each named once, in order.
-pub(super) fn parse_component_ids(value: Option<&Value>) -> Result<Vec<String>, Response> {
+pub(super) fn parse_component_ids(value: Option<&JsValue>) -> Result<Vec<String>, Response> {
     const NOT_A_LIST: &str = "componentIds must be a list of step IDs.";
     let ids = match value {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Array(ids)) => ids,
+        None | Some(JsValue::Null) => return Ok(Vec::new()),
+        Some(JsValue::Array(ids)) => ids,
         Some(_) => return Err(bad_request(NOT_A_LIST)),
     };
     if ids.len() > STEP_SAMPLES_MAX_COMPONENT_IDS {
@@ -662,10 +663,10 @@ pub(super) fn parse_component_ids(value: Option<&Value>) -> Result<Vec<String>, 
 }
 
 /// `RunRecordsAPI.parseSearch`.
-pub(super) fn parse_search(value: Option<&Value>) -> Result<String, Response> {
+pub(super) fn parse_search(value: Option<&JsValue>) -> Result<String, Response> {
     let search = match value {
-        None | Some(Value::Null) => return Ok(String::new()),
-        Some(Value::String(search)) => search,
+        None | Some(JsValue::Null) => return Ok(String::new()),
+        Some(JsValue::String(search)) => search,
         Some(_) => return Err(bad_request("search must be text.")),
     };
     if crate::js::utf16_len(search) > RUN_RECORD_SEARCH_MAX_LENGTH {
@@ -863,7 +864,7 @@ pub(super) async fn model_schema(
         )));
     };
     // parseAccess: write only when the query says exactly that.
-    let access = if express_query(raw_query).get("access") == Some(&json!("write")) {
+    let access = if express_query(raw_query).get("access") == Some(&"write".into()) {
         "write"
     } else {
         "read"
