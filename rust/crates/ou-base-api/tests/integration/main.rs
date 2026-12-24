@@ -8,5 +8,6 @@ mod node_error_answers;
 mod notification_method_adds;
 mod numbers_left_empty_pg;
 mod pg_auth_node;
+mod reads_across_projects_pg;
 mod record_ownership_node;
 mod unnamed_and_server_columns;
