@@ -1,7 +1,9 @@
 //! `MoveRunbookSecretsAndCredentialsToVariables` (#173) and
 //! `RemoveRunbookCredentials` (#174) migrations.
 
-use super::{base64_encode, decrypt_maybe_encrypted};
+use super::{
+    base64_encode, decrypt_maybe_encrypted, is_transient_sqlx_error, unwrap_hashed_string_envelope,
+};
 use ou_crypto::encrypt;
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use serde_json::{json, Map, Value};
@@ -198,7 +200,7 @@ fn rewrite_legacy_secret_placeholders(
 async fn filter_non_k8s_agent_runners(
     pool: &PgPool,
     runner_ids: &[Uuid],
-) -> Result<Vec<Uuid>, String> {
+) -> Result<Vec<Uuid>, sqlx::Error> {
     if runner_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -209,10 +211,7 @@ async fn filter_non_k8s_agent_runners(
     )
     .bind(runner_ids)
     .fetch_all(pool)
-    .await
-    .map_err(|err| {
-        format!("failed reading Runner rows while filtering k8s agent runners: {err}")
-    })?;
+    .await?;
 
     let mut allowed = Vec::new();
     for row in rows {
@@ -242,10 +241,10 @@ async fn insert_runbook_variable(
     pool: &PgPool,
     var: &NewRunbookVariable<'_>,
     encryption_secret: &str,
-) -> Result<(), String> {
-    // Resolve runner scope BEFORE inserting RunbookVariable so a Runner query error
-    // never leaves behind an unscoped variable row.
+) -> Result<(), sqlx::Error> {
     let filtered_runners = filter_non_k8s_agent_runners(pool, var.runner_ids).await?;
+    // Saved with its Runners or not at all: a variable that is there is taken as moved.
+    let mut tx = pool.begin().await?;
     let var_id = Uuid::new_v4();
     let encrypted = encrypt(var.secret_plaintext, encryption_secret);
     let desc = var.description.map(|d| truncate_chars(d, 500));
@@ -263,9 +262,8 @@ async fn insert_runbook_variable(
     .bind(&encrypted)
     .bind(var.is_available_to_global_runners)
     .bind(var.created_by_user_id)
-    .execute(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    .execute(&mut *tx)
+    .await?;
 
     for runner_id in filtered_runners {
         sqlx::query(
@@ -274,11 +272,10 @@ async fn insert_runbook_variable(
         )
         .bind(var_id)
         .bind(runner_id)
-        .execute(pool)
-        .await
-        .map_err(|err| err.to_string())?;
+        .execute(&mut *tx)
+        .await?;
     }
-    Ok(())
+    tx.commit().await
 }
 
 struct LegacySecret {
@@ -303,6 +300,36 @@ struct MovedSshCredential {
 #[derive(Debug, Clone)]
 struct MovedK8sCredential {
     kubeconfig_var: String,
+}
+
+/// Why a credential did not become variables.
+enum NotMoved {
+    /// Another try would end the same way: it is kept, and the others are moved.
+    Kept(String),
+    /// The database went away: the upgrade stops, and goes on from here when it is started again.
+    Interrupted(String),
+}
+
+impl NotMoved {
+    fn by(err: &sqlx::Error, what: &str) -> Self {
+        let why = format!("{what}: {err}");
+        if is_transient_sqlx_error(err) {
+            Self::Interrupted(why)
+        } else {
+            Self::Kept(why)
+        }
+    }
+}
+
+/// A credential that a runbook step still signs in with, so that the upgrade did not delete it.
+#[derive(Debug)]
+pub(super) struct KeptCredential {
+    id: Uuid,
+    project_id: Uuid,
+    pub(super) name: String,
+    /// The runbooks with such a step.
+    pub(super) runbook_ids: Vec<Uuid>,
+    pub(super) why: String,
 }
 
 async fn move_project_secrets(
@@ -348,7 +375,13 @@ async fn move_project_secrets(
             },
             encryption_secret,
         )
-        .await?;
+        .await
+        .map_err(|err| {
+            format!(
+                "failed moving a runbook secret of {} to a variable: {err}",
+                sec.project_id
+            )
+        })?;
         if let Some(orig) = sec.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             secret_name_map.insert(orig.to_string(), allocated);
         }
@@ -405,6 +438,7 @@ async fn move_project_credentials(
     cid_vec: &[Uuid],
     has_cred_runner_table: bool,
     names: &mut VariableNameAllocator,
+    why_kept: &mut HashMap<Uuid, String>,
 ) -> Result<
     (
         HashMap<Uuid, MovedSshCredential>,
@@ -480,13 +514,30 @@ async fn move_project_credentials(
             created_by,
             runners,
         };
-        if ctype == "SSH" {
-            if let Some(moved) = move_ssh_credential(ctx, &cred, &meta, names).await {
-                ssh_creds.insert(cid, moved);
+        let moved = match ctype.as_str() {
+            "SSH" => move_ssh_credential(ctx, &cred, &meta, names)
+                .await
+                .map(|moved| {
+                    ssh_creds.insert(cid, moved);
+                }),
+            "Kubernetes" => move_k8s_credential(ctx, &cred, &meta, names)
+                .await
+                .map(|moved| {
+                    k8s_creds.insert(cid, moved);
+                }),
+            _ => Err(NotMoved::Kept(format!(
+                "no step signs in with a credential of its type, \"{ctype}\""
+            ))),
+        };
+        match moved {
+            Ok(()) => {}
+            Err(NotMoved::Kept(why)) => {
+                why_kept.insert(cid, why);
             }
-        } else if ctype == "Kubernetes" {
-            if let Some(moved) = move_k8s_credential(ctx, &cred, &meta, names).await {
-                k8s_creds.insert(cid, moved);
+            Err(NotMoved::Interrupted(why)) => {
+                return Err(format!(
+                    "failed moving runbook credential {cid} to variables: {why}"
+                ));
             }
         }
     }
@@ -494,25 +545,71 @@ async fn move_project_credentials(
     Ok((ssh_creds, k8s_creds))
 }
 
+/// What a credential holds in `column`, in clear: `None` when it holds nothing there.
+fn secret_of(
+    ctx: &ProjectCredentialContext<'_>,
+    cred: &sqlx::postgres::PgRow,
+    column: &str,
+    what: &str,
+) -> Result<Option<String>, NotMoved> {
+    let stored = cred
+        .try_get::<Option<String>, _>(column)
+        .map_err(|err| NotMoved::by(&err, &format!("{what} could not be read")))?
+        .filter(|stored| !unwrap_hashed_string_envelope(stored).trim().is_empty());
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    decrypt_maybe_encrypted(
+        &stored,
+        ctx.encryption_secret,
+        ctx.previous_encryption_secret,
+    )
+    .map(Some)
+    .ok_or_else(|| {
+        NotMoved::Kept(format!(
+            "{what} could not be decrypted with the server's encryption secret"
+        ))
+    })
+}
+
+/// The name of the variable that holds `secret`: the one that `name` names when it is there
+/// already, from a move before, else a new one.
+async fn variable_of_credential(
+    ctx: &ProjectCredentialContext<'_>,
+    meta: &CredentialMigrationMeta<'_>,
+    names: &mut VariableNameAllocator,
+    name: String,
+    secret: &str,
+) -> Result<String, NotMoved> {
+    if names.existed_before(&name) {
+        names.take(&name);
+        return Ok(name);
+    }
+    let allocated = names.allocate(&name);
+    insert_runbook_variable(
+        ctx.pool,
+        &NewRunbookVariable {
+            project_id: ctx.project_id,
+            name: &allocated,
+            description: Some(meta.desc),
+            secret_plaintext: secret,
+            is_available_to_global_runners: false,
+            created_by_user_id: meta.created_by,
+            runner_ids: meta.runners,
+        },
+        ctx.encryption_secret,
+    )
+    .await
+    .map_err(|err| NotMoved::by(&err, "the variable for it could not be saved"))?;
+    Ok(allocated)
+}
+
 async fn move_ssh_credential(
     ctx: &ProjectCredentialContext<'_>,
     cred: &sqlx::postgres::PgRow,
     meta: &CredentialMigrationMeta<'_>,
     names: &mut VariableNameAllocator,
-) -> Option<MovedSshCredential> {
-    let ProjectCredentialContext {
-        pool,
-        project_id,
-        encryption_secret,
-        previous_encryption_secret,
-    } = *ctx;
-    let CredentialMigrationMeta {
-        base,
-        desc,
-        created_by,
-        runners,
-        ..
-    } = *meta;
+) -> Result<MovedSshCredential, NotMoved> {
     let host = cred
         .try_get::<Option<String>, _>("sshHostname")
         .ok()
@@ -523,95 +620,41 @@ async fn move_ssh_credential(
         .ok()
         .flatten()
         .unwrap_or_default();
+    if host.is_empty() || username.is_empty() {
+        return Err(NotMoved::Kept(
+            "it has no host or no username to sign in with".to_string(),
+        ));
+    }
     let port: Option<i64> = cred
         .try_get::<Option<i32>, _>("sshPort")
         .ok()
         .flatten()
         .map(i64::from);
-    let priv_key = cred
-        .try_get::<Option<String>, _>("sshPrivateKey")
-        .ok()
-        .flatten()
-        .and_then(|s| decrypt_maybe_encrypted(&s, encryption_secret, previous_encryption_secret));
-    let password = cred
-        .try_get::<Option<String>, _>("sshPassword")
-        .ok()
-        .flatten()
-        .and_then(|s| decrypt_maybe_encrypted(&s, encryption_secret, previous_encryption_secret));
-    let (sign_in_val, suffix) = match (&priv_key, &password) {
-        (Some(k), _) => (k.as_str(), "ssh-key"),
-        (None, Some(p)) => (p.as_str(), "ssh-password"),
-        (None, None) => return None,
-    };
-    let var_name = format!("{base}-{suffix}");
-    let final_name = if names.existed_before(&var_name) {
-        names.take(&var_name);
-        var_name
-    } else {
-        let alloc = names.allocate(&var_name);
-        if insert_runbook_variable(
-            pool,
-            &NewRunbookVariable {
-                project_id,
-                name: &alloc,
-                description: Some(desc),
-                secret_plaintext: sign_in_val,
-                is_available_to_global_runners: false,
-                created_by_user_id: created_by,
-                runner_ids: runners,
-            },
-            encryption_secret,
-        )
-        .await
-        .is_err()
-        {
-            return None;
+    let base = meta.base;
+    let (name, sign_in, passphrase) =
+        if let Some(key) = secret_of(ctx, cred, "sshPrivateKey", "its private key")? {
+            let passphrase = secret_of(ctx, cred, "sshPassphrase", "the passphrase of its key")?;
+            (format!("{base}-ssh-key"), key, passphrase)
+        } else if let Some(password) = secret_of(ctx, cred, "sshPassword", "its password")? {
+            (format!("{base}-ssh-password"), password, None)
+        } else {
+            return Err(NotMoved::Kept(
+                "it has neither a private key nor a password".to_string(),
+            ));
+        };
+    let sign_in_var = variable_of_credential(ctx, meta, names, name, &sign_in).await?;
+    let passphrase_var = match passphrase {
+        Some(passphrase) => {
+            let name = format!("{base}-ssh-key-passphrase");
+            Some(variable_of_credential(ctx, meta, names, name, &passphrase).await?)
         }
-        alloc
+        None => None,
     };
-
-    let mut passphrase_var = None;
-    if priv_key.is_some() {
-        if let Some(passphrase) = cred
-            .try_get::<Option<String>, _>("sshPassphrase")
-            .ok()
-            .flatten()
-            .and_then(|s| {
-                decrypt_maybe_encrypted(&s, encryption_secret, previous_encryption_secret)
-            })
-        {
-            let p_name = format!("{base}-ssh-key-passphrase");
-            let p_final = if names.existed_before(&p_name) {
-                names.take(&p_name);
-                Some(p_name)
-            } else {
-                let alloc = names.allocate(&p_name);
-                insert_runbook_variable(
-                    pool,
-                    &NewRunbookVariable {
-                        project_id,
-                        name: &alloc,
-                        description: Some(desc),
-                        secret_plaintext: &passphrase,
-                        is_available_to_global_runners: false,
-                        created_by_user_id: created_by,
-                        runner_ids: runners,
-                    },
-                    encryption_secret,
-                )
-                .await
-                .ok()
-                .map(|()| alloc)
-            };
-            passphrase_var = p_final;
-        }
-    }
-
-    Some(MovedSshCredential {
+    Ok(MovedSshCredential {
         host,
         username,
         port,
-        sign_in_var: final_name,
+        sign_in_var,
         passphrase_var,
     })
 }
@@ -621,69 +664,33 @@ async fn move_k8s_credential(
     cred: &sqlx::postgres::PgRow,
     meta: &CredentialMigrationMeta<'_>,
     names: &mut VariableNameAllocator,
-) -> Option<MovedK8sCredential> {
-    let ProjectCredentialContext {
-        pool,
-        project_id,
-        encryption_secret,
-        previous_encryption_secret,
-    } = *ctx;
-    let CredentialMigrationMeta {
-        cname,
-        base,
-        desc,
-        created_by,
-        runners,
-    } = *meta;
+) -> Result<MovedK8sCredential, NotMoved> {
     let api_url = cred
         .try_get::<Option<String>, _>("kubernetesApiServerUrl")
         .ok()
         .flatten()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let token = cred
-        .try_get::<Option<String>, _>("kubernetesServiceAccountToken")
-        .ok()
-        .flatten()
-        .and_then(|s| decrypt_maybe_encrypted(&s, encryption_secret, previous_encryption_secret));
+    let token = secret_of(ctx, cred, "kubernetesServiceAccountToken", "its token")?;
     let (Some(api_url), Some(token)) = (api_url, token) else {
-        return None;
+        return Err(NotMoved::Kept(
+            "it has no address of an API server or no token".to_string(),
+        ));
     };
     let ca: Option<String> = cred.try_get("kubernetesCaCertificate").ok().flatten();
     let kubeconfig = build_service_account_kubeconfig(
-        if cname.is_empty() { "cluster" } else { cname },
+        if meta.cname.is_empty() {
+            "cluster"
+        } else {
+            meta.cname
+        },
         &api_url,
         &token,
         ca.as_deref(),
     );
-    let kc_name = format!("{base}-kubeconfig");
-    let kc_final = if names.existed_before(&kc_name) {
-        names.take(&kc_name);
-        kc_name
-    } else {
-        let alloc = names.allocate(&kc_name);
-        if insert_runbook_variable(
-            pool,
-            &NewRunbookVariable {
-                project_id,
-                name: &alloc,
-                description: Some(desc),
-                secret_plaintext: &kubeconfig,
-                is_available_to_global_runners: false,
-                created_by_user_id: created_by,
-                runner_ids: runners,
-            },
-            encryption_secret,
-        )
-        .await
-        .is_err()
-        {
-            return None;
-        }
-        alloc
-    };
-    Some(MovedK8sCredential {
-        kubeconfig_var: kc_final,
+    let name = format!("{}-kubeconfig", meta.base);
+    Ok(MovedK8sCredential {
+        kubeconfig_var: variable_of_credential(ctx, meta, names, name, &kubeconfig).await?,
     })
 }
 
@@ -721,9 +728,6 @@ fn rewrite_step_config(
             let Some(moved) = ssh_creds.get(&cid) else {
                 return false;
             };
-            if moved.host.is_empty() || moved.username.is_empty() {
-                return false;
-            }
             let mut next_cfg = Map::new();
             next_cfg.insert("host".to_string(), Value::String(moved.host.clone()));
             next_cfg.insert(
@@ -828,9 +832,11 @@ async fn rewrite_project_runbook_steps(
     secret_name_map: &HashMap<String, String>,
     ssh_creds: &HashMap<Uuid, MovedSshCredential>,
     k8s_creds: &HashMap<Uuid, MovedK8sCredential>,
-) -> usize {
+    why_kept: &mut HashMap<Uuid, String>,
+) -> Result<usize, String> {
     let mut moved_runbooks = 0usize;
-    for (runbook_id, steps) in rbs {
+    for runbook in rbs {
+        let (runbook_id, steps) = runbook;
         let mut cloned = steps.clone();
         let mut changed = false;
         if let Some(arr) = cloned.as_array_mut() {
@@ -866,21 +872,63 @@ async fn rewrite_project_runbook_steps(
             .execute(pool)
             .await
             {
+                let why = format!("the steps of runbook {runbook_id} could not be saved: {err}");
+                if is_transient_sqlx_error(&err) {
+                    return Err(why);
+                }
                 tracing::error!(%runbook_id, error = %err, "MoveRunbookSecretsAndCredentials: failed updating Runbook");
+                for credential_id in collect_needed_credential_ids(std::slice::from_ref(runbook)) {
+                    why_kept.entry(credential_id).or_insert_with(|| why.clone());
+                }
             } else {
                 moved_runbooks += 1;
             }
         }
     }
-    moved_runbooks
+    Ok(moved_runbooks)
 }
 
+/// The runbooks, by project, whose steps still name a runbook credential or a runbook secret.
+async fn runbooks_to_move(pool: &PgPool) -> Result<HashMap<Uuid, Vec<(Uuid, Value)>>, String> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "steps"
+           FROM "Runbook"
+           WHERE "deletedAt" IS NULL
+             AND "steps" IS NOT NULL
+             AND ("steps"::text LIKE '%credentialId%' OR "steps"::text LIKE '%runbookSecrets.%')
+           ORDER BY "projectId", "_id""#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let mut runbooks_by_project: HashMap<Uuid, Vec<(Uuid, Value)>> = HashMap::new();
+    for row in rows {
+        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
+            continue;
+        };
+        let Some(steps) = row.try_get::<Option<Value>, _>("steps").ok().flatten() else {
+            continue;
+        };
+        runbooks_by_project
+            .entry(project_id)
+            .or_default()
+            .push((id, steps));
+    }
+    Ok(runbooks_by_project)
+}
+
+/// Moves both, and answers why each credential that a runbook step still names was not moved, or
+/// its runbook not saved.
 pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
     pool: &PgPool,
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
     move_secrets: bool,
-) -> Result<(), String> {
+) -> Result<HashMap<Uuid, String>, String> {
     let mut secrets_by_project: HashMap<Uuid, Vec<LegacySecret>> = HashMap::new();
     let mut secret_runners: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     let mut project_ids: HashSet<Uuid> = HashSet::new();
@@ -953,36 +1001,10 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
     .await
     .map_err(|err| err.to_string())?;
 
-    let runbook_rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "steps"
-           FROM "Runbook"
-           WHERE "deletedAt" IS NULL
-             AND "steps" IS NOT NULL
-             AND ("steps"::text LIKE '%credentialId%' OR "steps"::text LIKE '%runbookSecrets.%')
-           ORDER BY "projectId", "_id""#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let runbooks_by_project = runbooks_to_move(pool).await?;
+    project_ids.extend(runbooks_by_project.keys());
 
-    let mut runbooks_by_project: HashMap<Uuid, Vec<(Uuid, Value)>> = HashMap::new();
-    for row in runbook_rows {
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
-            continue;
-        };
-        let Some(steps) = row.try_get::<Option<Value>, _>("steps").ok().flatten() else {
-            continue;
-        };
-        project_ids.insert(project_id);
-        runbooks_by_project
-            .entry(project_id)
-            .or_default()
-            .push((id, steps));
-    }
-
+    let mut why_kept: HashMap<Uuid, String> = HashMap::new();
     let mut moved_runbooks: usize = 0;
 
     for project_id in project_ids {
@@ -1028,7 +1050,14 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
                 encryption_secret,
                 previous_encryption_secret,
             };
-            move_project_credentials(&ctx, &cid_vec, has_cred_runner_table, &mut names).await?
+            move_project_credentials(
+                &ctx,
+                &cid_vec,
+                has_cred_runner_table,
+                &mut names,
+                &mut why_kept,
+            )
+            .await?
         } else {
             (HashMap::new(), HashMap::new())
         };
@@ -1041,8 +1070,9 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
                 &secret_name_map,
                 &ssh_creds,
                 &k8s_creds,
+                &mut why_kept,
             )
-            .await;
+            .await?;
         }
     }
 
@@ -1051,17 +1081,58 @@ pub(super) async fn move_runbook_secrets_and_credentials_to_variables(
         moved_runbooks,
         "MoveRunbookSecretsAndCredentialsToVariables pass completed."
     );
-    Ok(())
+    Ok(why_kept)
 }
 
+/// Deletes the runbook credentials but for those in `still_named`, and answers with those that are
+/// left, each with its name and its project.
+async fn delete_runbook_credentials(
+    pool: &PgPool,
+    still_named: &[Uuid],
+) -> Result<Vec<(Uuid, String, Uuid)>, sqlx::Error> {
+    let (has_cred, has_cred_runner): (bool, bool) = sqlx::query_as(
+        r#"SELECT to_regclass('"RunbookCredential"') IS NOT NULL,
+                  to_regclass('"RunbookCredentialRunner"') IS NOT NULL"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_cred_runner {
+        sqlx::query(
+            r#"DELETE FROM "RunbookCredentialRunner"
+               WHERE NOT ("runbookCredentialId" = ANY($1::uuid[]))"#,
+        )
+        .bind(still_named)
+        .execute(pool)
+        .await?;
+    }
+    if !has_cred {
+        return Ok(Vec::new());
+    }
+    sqlx::query(
+        r#"DELETE FROM "RunbookCredential"
+           WHERE "deletedAt" IS NOT NULL OR NOT ("_id" = ANY($1::uuid[]))"#,
+    )
+    .bind(still_named)
+    .execute(pool)
+    .await?;
+    sqlx::query_as(
+        r#"SELECT "_id", "name", "projectId" FROM "RunbookCredential"
+           ORDER BY "projectId", "name", "_id""#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Moves the credentials that runbook steps still name, deletes the ones that no step needs any
+/// more, and answers with those it kept.
 pub(super) async fn remove_runbook_credentials(
     pool: &PgPool,
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Vec<KeptCredential>, String> {
     // Step 1: move any remaining credential-referencing steps without touching RunbookSecret.
     // Propagate any failure before destructive credential table deletion so legacy rows stay intact.
-    move_runbook_secrets_and_credentials_to_variables(
+    let mut why_kept = move_runbook_secrets_and_credentials_to_variables(
         pool,
         encryption_secret,
         previous_encryption_secret,
@@ -1109,36 +1180,53 @@ pub(super) async fn remove_runbook_credentials(
         }
     }
 
-    // Step 3: empty legacy RunbookCredentialRunner and RunbookCredential tables if present.
-    match sqlx::query_as::<_, (bool, bool)>(
-        r#"SELECT to_regclass('"RunbookCredential"') IS NOT NULL,
-                  to_regclass('"RunbookCredentialRunner"') IS NOT NULL"#,
-    )
-    .fetch_one(pool)
-    .await
-    {
-        Ok((has_cred, has_cred_runner)) => {
-            if has_cred_runner {
-                if let Err(err) = sqlx::query(r#"DELETE FROM "RunbookCredentialRunner""#)
-                    .execute(pool)
-                    .await
-                {
-                    tracing::error!(error = %err, "RemoveRunbookCredentials: deleting RunbookCredentialRunner failed");
-                }
-            }
-            if has_cred {
-                if let Err(err) = sqlx::query(r#"DELETE FROM "RunbookCredential""#)
-                    .execute(pool)
-                    .await
-                {
-                    tracing::error!(error = %err, "RemoveRunbookCredentials: deleting RunbookCredential failed");
-                }
-            }
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "RemoveRunbookCredentials: table probe failed");
+    // Step 3: delete the credentials, but for those that a step still names: it could not be moved,
+    // or its runbook not be saved, and nothing else holds what it signs in with.
+    let mut still_named: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for runbook in runbooks_to_move(pool).await?.values().flatten() {
+        for credential_id in collect_needed_credential_ids(std::slice::from_ref(runbook)) {
+            still_named
+                .entry(credential_id)
+                .or_default()
+                .push(runbook.0);
         }
     }
-
-    Ok(())
+    let ids: Vec<Uuid> = still_named.keys().copied().collect();
+    let left = match delete_runbook_credentials(pool, &ids).await {
+        Ok(left) => left,
+        Err(err) if is_transient_sqlx_error(&err) => {
+            return Err(format!("failed deleting the runbook credentials: {err}"));
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "RemoveRunbookCredentials: deleting the runbook credentials failed");
+            Vec::new()
+        }
+    };
+    let kept: Vec<KeptCredential> = left
+        .into_iter()
+        .map(|(id, name, project_id)| KeptCredential {
+            id,
+            project_id,
+            name,
+            runbook_ids: still_named.remove(&id).unwrap_or_default(),
+            why: why_kept
+                .remove(&id)
+                .unwrap_or_else(|| "a step of another kind than it is for names it".to_string()),
+        })
+        .collect();
+    for credential in &kept {
+        tracing::error!(
+            project_id = %credential.project_id,
+            credential_id = %credential.id,
+            credential = %credential.name,
+            runbook_ids = ?credential.runbook_ids,
+            why = %credential.why,
+            "RemoveRunbookCredentials: a runbook credential could not be moved to runbook variables and is kept, as a runbook step still names it: add a runbook variable with what it holds, and turn the step into a script step"
+        );
+    }
+    Ok(kept)
 }
+
+#[cfg(test)]
+#[path = "runbook_vars_tests.rs"]
+mod runbook_vars_tests;
