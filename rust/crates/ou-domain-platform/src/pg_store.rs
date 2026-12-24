@@ -501,7 +501,7 @@ impl PgPlatformStore {
 
     /// The custom domains that `table` keeps for the page or the form in its column `owner`, the
     /// newest first.
-    async fn domains_of(
+    pub(crate) async fn domains_of(
         &self,
         table: &str,
         owner: &str,

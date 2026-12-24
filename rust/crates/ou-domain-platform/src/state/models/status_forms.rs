@@ -223,8 +223,9 @@ pub struct StatusPageSubscriberPolicy {
     pub project_id: String,
     /// Page display title (falls back to name).
     pub page_title: String,
-    /// Public base URL of the status page (custom domain or empty to resolve from server config).
-    pub status_page_url: String,
+    /// Its custom domains, the newest first. What its subscribers are sent links to one that is
+    /// live, as `status_page_url` picks it.
+    pub domains: Vec<StatusPageDomainRecord>,
     /// Whether the status page is archived.
     pub is_archived: bool,
     /// Whether the owning project is blocked by a master admin.
@@ -271,7 +272,7 @@ impl Default for StatusPageSubscriberPolicy {
             status_page_id: String::new(),
             project_id: String::new(),
             page_title: String::new(),
-            status_page_url: String::new(),
+            domains: Vec::new(),
             is_archived: false,
             is_project_blocked: false,
             show_subscriber_page_on_status_page: true,

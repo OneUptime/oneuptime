@@ -55,7 +55,7 @@ impl FrenchPage {
             status_page_id: page_id.to_string(),
             project_id: project_id.to_string(),
             page_title: "Acme".to_string(),
-            status_page_url: "https://status.acme.test".to_string(),
+            domains: vec![common::verified_domain("status.acme.test", None)],
             enable_email_subscribers: true,
             enable_sms_subscribers: true,
             enable_slack_subscribers: true,
