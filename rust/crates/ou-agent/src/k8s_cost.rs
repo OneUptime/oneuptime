@@ -14,7 +14,7 @@ use crate::framework::{
     build_http_client_with_proxy, build_in_cluster_http_client, parse_retry_after, AgentError,
     AgentResult, Collector, CollectorContext, MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
 };
-use crate::health::{CostEngineHealth, ScrapeTargetGroup};
+use crate::health::CostEngineHealth;
 use crate::otlp::{compute_retry_delay, gzip_bytes, is_retryable_status};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{debug, warn};
 use url::Url;
@@ -33,6 +33,7 @@ mod collector;
 mod corrections;
 mod engine_pods;
 mod engines;
+mod price_metrics;
 mod pricing;
 mod prometheus;
 mod readings;
