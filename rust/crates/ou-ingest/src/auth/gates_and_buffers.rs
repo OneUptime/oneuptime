@@ -13,12 +13,11 @@ use crate::telemetry_writer::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_cache::ServerCache;
+use ou_cache::{CacheBackend, LocalCacheBackend, ServerCache};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_jobs::{list_job, EnqueueJob, JobError, ListItems, PgJobQueue};
 use ou_monitor::snmp_trap_queue::SNMP_TRAP_LISTS_QUEUE;
 use ou_telemetry::auth::{BudgetSignal, IngestionBudgetGate, QueueShedder};
-use ou_telemetry::cloud_stream_readings::{CloudStreamReadingsStore, ValkeyStreamReadingsStore};
 use ou_telemetry::ingest_refusals::{
     count_key_refusal, queue_refusal_surface, TelemetryIngestRefusalReason,
 };
@@ -728,9 +727,9 @@ pub struct TelemetryState {
     /// Per-process memory of each connection's resources' fewest streamed AWS dimensions
     /// (`StreamedSeriesMemory`, 1h TTL, 20,000 entries).
     pub aws_stream_series_memory: Arc<Mutex<StreamedSeriesMemory>>,
-    /// Optional Valkey/in-memory store for AWS metric stream reading minutes
-    /// (`CloudStreamReadings`).
-    pub stream_readings: Option<Arc<dyn CloudStreamReadingsStore>>,
+    /// The server's cache, which keeps the readings that AWS metric streams deliver until the
+    /// connection is read (`CloudStreamReadings`).
+    pub stream_readings: Arc<dyn CacheBackend>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -792,14 +791,13 @@ impl TelemetryState {
             pushed_alerts: None,
             threat_stamps: None,
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
-            stream_readings: None,
+            stream_readings: Arc::new(LocalCacheBackend::new(1_000)),
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
 
     /// Constructs a `TelemetryState` backed by PostgreSQL (`PgJobEnqueuer`,
-    /// `PgDsymStore`, `PgSecondaryFeedStore`) and the server's `cache`
-    /// (`CacheDedupStore`, `ValkeyStreamReadingsStore`).
+    /// `PgDsymStore`, `PgSecondaryFeedStore`) and the server's `cache`.
     pub fn postgres(
         key_store: Arc<dyn TelemetryKeyStore>,
         ingest_buffer: Arc<dyn IngestBuffer>,
@@ -808,10 +806,7 @@ impl TelemetryState {
         gcp_oidc: Arc<dyn GcpOidcVerifier>,
         shedding: Arc<SheddingController>,
     ) -> Self {
-        let stream_readings = cache.as_valkey().map(|valkey| {
-            let readings = ValkeyStreamReadingsStore::new(valkey.client().clone());
-            Arc::new(readings) as Arc<dyn CloudStreamReadingsStore>
-        });
+        let stream_readings: Arc<dyn CacheBackend> = cache.clone();
         let distributed_dedup: Arc<dyn DedupStore> = Arc::new(CacheDedupStore::new(cache));
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
@@ -843,13 +838,6 @@ impl TelemetryState {
             aws_stream_series_memory: Arc::new(Mutex::new(StreamedSeriesMemory::new())),
             stream_readings,
         }
-    }
-
-    /// Attaches a [`CloudStreamReadingsStore`] (used by tests to inspect or inject AWS streamed
-    /// readings).
-    pub fn with_stream_readings(mut self, store: Arc<dyn CloudStreamReadingsStore>) -> Self {
-        self.stream_readings = Some(store);
-        self
     }
 
     /// Hands each data pipeline the PostgreSQL specialized-feed store records for the first
