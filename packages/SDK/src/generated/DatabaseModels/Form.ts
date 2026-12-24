@@ -35,7 +35,7 @@ export interface Form {
   logoFileId?: string | null;
   name?: string;
   projectId?: string;
-  requireSignIn?: boolean | null;
+  requireSignIn?: boolean;
   requireSsoForLogin?: boolean;
   shareKey?: string;
   successMessage?: string | null;
@@ -146,7 +146,7 @@ export const FormDescriptor: DatabaseModelDescriptor<
     logoFileId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    requireSignIn: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    requireSignIn: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     requireSsoForLogin: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     shareKey: { type: "Object ID", sqlType: "uuid", tsType: "string", unique: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     successMessage: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

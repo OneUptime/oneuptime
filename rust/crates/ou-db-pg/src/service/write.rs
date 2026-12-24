@@ -4,6 +4,7 @@ use super::audit_changes::{audit_log_include_columns, AuditedChange};
 use super::list_entries::EntryWrites;
 use super::*;
 use crate::archived_picks;
+use crate::empty_values::{read_emptied_settings, read_empty_lists};
 use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{
@@ -244,6 +245,7 @@ impl PgService {
         // or hook reads one.
         make_switches_booleans(table, &mut update_by.data);
         read_typed_values(table, &mut update_by.data)?;
+        read_empty_lists(table, &mut update_by.data);
         RbacEngine::assert_credential_can_write(&update_by.props, DatabaseRequestType::Update)?;
         boxed(|| self.assert_product_is_on_for_write(table, &update_by.props)).await?;
         let privacy = privacy_narrowing(table, &update_by.props, ServiceRequest::Update);
@@ -333,6 +335,8 @@ impl PgService {
             };
             // What a hook set, too, for everything that reads the write from here on.
             make_switches_booleans(table, &mut on_update.update_by.data);
+            read_empty_lists(table, &mut on_update.update_by.data);
+            read_emptied_settings(table, &mut on_update.update_by.data);
             // Node's checkUpdateQueryPermissions: the update as the hooks leave it, including
             // column-level update permissions and `@OwnerOnlyColumn`.
             let update_by = &on_update.update_by;
@@ -357,6 +361,7 @@ impl PgService {
             boxed(|| self.check_parts_named_by_update(table, update_by, &checked.branches)).await?;
             (on_update, checked)
         } else {
+            read_emptied_settings(table, &mut update_by.data);
             let checked = self.config.rbac.check_update_permission(
                 table,
                 &update_by.query,
@@ -417,6 +422,9 @@ impl PgService {
                 .extend(on_update.update_by.server_set_columns.clone());
         }
         store_typed_values(table, &mut on_update.update_by.data, true)?;
+        if self.executor.enforces_required_fields() {
+            check_emptied_fields(table, &on_update.update_by.data)?;
+        }
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
         // A record OneUptime renames for the person takes the next free numbered name when its

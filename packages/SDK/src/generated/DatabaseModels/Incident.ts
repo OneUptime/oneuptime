@@ -72,7 +72,7 @@ export interface Incident {
   incidentNumber?: number | null;
   incidentNumberWithPrefix?: string | null;
   incidentSeverityId?: string;
-  isCreatedAutomatically?: boolean | null;
+  isCreatedAutomatically?: boolean;
   isOwnerNotifiedOfResourceCreation?: boolean;
   isPrivate?: boolean | null;
   isScopedToStatusPages?: boolean;
@@ -85,7 +85,7 @@ export interface Incident {
   linkedAlertCount?: number;
   monitorSummary?: JSONValue | null;
   nextReminderNotificationAt?: Date | null;
-  notifySubscribersOnPostmortemPublished?: boolean | null;
+  notifySubscribersOnPostmortemPublished?: boolean;
   pauseMonitoring?: boolean;
   postmortemDraftWaitingSince?: Date | null;
   postmortemNote?: string | null;
@@ -98,14 +98,14 @@ export interface Incident {
   rootCause?: string | null;
   seriesFingerprint?: string | null;
   seriesLabels?: JSONValue | null;
-  shouldStatusPageSubscribersBeNotifiedOnIncidentCreated?: boolean | null;
-  showPostmortemOnStatusPage?: boolean | null;
+  shouldStatusPageSubscribersBeNotifiedOnIncidentCreated?: boolean;
+  showPostmortemOnStatusPage?: boolean;
   slug?: string;
   statusPagesNotifiedOnCreation?: JSONValue | null;
   subscriberNotificationStatusMessage?: string | null;
   subscriberNotificationStatusMessageOnPostmortemPublished?: string | null;
-  subscriberNotificationStatusOnIncidentCreated?: string | null;
-  subscriberNotificationStatusOnPostmortemPublished?: string | null;
+  subscriberNotificationStatusOnIncidentCreated?: string;
+  subscriberNotificationStatusOnPostmortemPublished?: string;
   telemetryQuery?: JSONValue | null;
   title?: string;
   updatedAt?: Date | null;
@@ -313,7 +313,7 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     incidentNumber: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     incidentNumberWithPrefix: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     incidentSeverityId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isCreatedAutomatically: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
+    isCreatedAutomatically: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     isOwnerNotifiedOfResourceCreation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
     isPrivate: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isScopedToStatusPages: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
@@ -326,7 +326,7 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     linkedAlertCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, computed: true, access: { read: TABLE_READ } },
     monitorSummary: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     nextReminderNotificationAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    notifySubscribersOnPostmortemPublished: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    notifySubscribersOnPostmortemPublished: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     pauseMonitoring: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     postmortemDraftWaitingSince: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     postmortemNote: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -339,14 +339,14 @@ export const IncidentDescriptor: DatabaseModelDescriptor<
     rootCause: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     seriesFingerprint: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     seriesLabels: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    showPostmortemOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    showPostmortemOnStatusPage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     statusPagesNotifiedOnCreation: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessageOnPostmortemPublished: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberNotificationStatusOnIncidentCreated: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberNotificationStatusOnPostmortemPublished: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
+    subscriberNotificationStatusOnIncidentCreated: { type: "Text", sqlType: "varchar", tsType: "string", computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
+    subscriberNotificationStatusOnPostmortemPublished: { type: "Text", sqlType: "varchar", tsType: "string", computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     telemetryQuery: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     title: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
