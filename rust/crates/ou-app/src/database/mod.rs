@@ -675,6 +675,7 @@ pub(super) fn register_model_hooks_inner(
     }
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry, &deps.server_products)?;
+    ou_analytics_api::exception_search_hooks::register_model_hooks(registry)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
     ou_domain_core::hooks::register_model_hooks_with_deps(
         registry,
