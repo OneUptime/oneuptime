@@ -517,6 +517,7 @@ async fn record_scan_with_kind(
     }
     if let Some(ref posture) = result.posture {
         columns.insert("posture".to_string(), Value::Object(posture.clone()));
+        columns.insert("configurationReadAt".to_string(), json!(iso(now)));
     }
     if has_unplaced_fields {
         let prev_state: Option<Option<Value>> = sqlx::query_scalar(
