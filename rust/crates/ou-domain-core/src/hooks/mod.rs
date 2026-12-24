@@ -332,8 +332,10 @@ pub struct CoreHookDeps {
     pub billing: ProjectBillingConfig,
     /// How many invitations a project, and this server, may email.
     pub message_limits: Option<Arc<MessageLimits>>,
-    /// Which Enterprise features work now: SCIM Push Groups holds the members of a project's teams
-    /// only while SCIM works. A server that does not say holds them wherever it is set up.
+    /// The server's edition, and which Enterprise features work now: SCIM Push Groups holds the
+    /// members of a project's teams only while SCIM works, and a new project's audit log is
+    /// watched for security events only where the edition records one. A server that does not say
+    /// holds the members wherever that is set up, and starts as the Community Edition does.
     pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     /// Works out who is on call in the schedules somebody who left a project was in, and tells
     /// them: the one [`ou_model_hooks::ModelHookDeps`] holds.
@@ -379,7 +381,8 @@ pub fn register_model_hooks_with_deps(
         Arc::new(
             ProjectHooks::with_billing_config(deps.billing)
                 .with_permissions(deps.permissions.clone())
-                .with_access_changes(deps.access_changes),
+                .with_access_changes(deps.access_changes)
+                .with_enterprise_features(deps.enterprise_features.clone()),
         ),
     )?;
     registry.register("TableView", Arc::new(TableViewHooks))?;
