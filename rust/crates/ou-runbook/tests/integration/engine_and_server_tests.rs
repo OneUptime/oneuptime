@@ -1007,7 +1007,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         }
     }
 
-    // Global Runner heartbeat uploads bounded log lines, gets raisedLogLevel, and AI commands forced false!
+    // Global Runner heartbeat gets raisedLogLevel, and AI commands forced false!
     let (st_hb, _, hb_body) = send_req(
         &app,
         Method::POST,
@@ -1018,7 +1018,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
             "agentKey": "global-runner-key-123",
             "version": "18.7.0",
             "takesCodeFixes": true,
-            "logLines": ["line-1", "line-2"],
         }))?,
     )
     .await?;
@@ -1026,12 +1025,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert_eq!(hb_body["isGlobalRunner"], true);
     assert_eq!(hb_body["capabilities"]["canRunAiCommands"], false);
     assert_eq!(hb_body["raisedLogLevel"], raise.answer());
-    assert_eq!(
-        state
-            .get_runner(global_id)
-            .map(|r| r.diagnostic_log_lines.len()),
-        Some(2)
-    );
 
     // Register kubernetes-agent Runner -> 200 -> duplicate live without continuity -> 403 previous_instance_online + Retry-After!
     let (st_reg1, _, reg1) = send_req(

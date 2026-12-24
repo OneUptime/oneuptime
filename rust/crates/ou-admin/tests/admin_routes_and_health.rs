@@ -2116,7 +2116,9 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     sqlx::query(
         r#"
         INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "agentVersion", "lastAlive", "isGlobalRunner", "connectionStatus")
-        VALUES ($1, NOW(), NOW(), 1, 'rk-1', 'Global-Runner-1', 'global-runner-1', '18.8.0', NOW(), true, 'connected')
+        VALUES ($1, NOW(), NOW(), 1, 'rk-1', 'Global-Runner-1', 'global-runner-1', '18.8.0', NOW(), true, 'connected'),
+               (gen_random_uuid(), NOW(), NOW(), 1, 'rk-2', 'Global-Runner-2', 'global-runner-2', '18.7.6', NOW() - INTERVAL '1 hour', true, 'disconnected'),
+               (gen_random_uuid(), NOW(), NOW(), 1, 'rk-3', 'Global-Runner-3', 'global-runner-3', NULL, NULL, true, NULL)
         "#,
     )
     .bind(runner_id)
@@ -2301,6 +2303,25 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(st, StatusCode::OK);
     assert_eq!(fleet["globalProbes"][0]["name"], "Global-US");
     assert_eq!(fleet["globalRunners"][0]["name"], "Global-Runner-1");
+
+    // The Versions page marks a global Runner that is not connected.
+    let path = "/api/admin/health/versions";
+    let (st, _, versions) = send(&router, Method::GET, path, &auth_hdr, None).await?;
+    assert_eq!(st, StatusCode::OK);
+    let runners: Vec<[&Value; 3]> = versions["globalRunners"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|runner| ["name", "version", "isConnected"].map(|key| &runner[key]))
+        .collect();
+    assert_eq!(
+        json!(runners),
+        json!([
+            ["Global-Runner-1", "18.8.0", true],
+            ["Global-Runner-2", "18.7.6", false],
+            ["Global-Runner-3", null, false],
+        ])
+    );
 
     let (st, _, replicas) = send(
         &router,

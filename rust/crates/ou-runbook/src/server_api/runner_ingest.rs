@@ -521,18 +521,6 @@ pub(super) async fn handle_runner_heartbeat(
             rec.host_info = hi.clone();
         }
         rec.takes_code_fixes = takes_code_fixes;
-
-        // Global runners may upload bounded diagnostic log lines.
-        if rec.is_global_runner {
-            if let Some(lines) = body.get("logLines").and_then(Value::as_array) {
-                rec.diagnostic_log_lines = lines
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .take(MAX_GLOBAL_RUNNER_LOG_LINES)
-                    .map(ToOwned::to_owned)
-                    .collect();
-            }
-        }
     });
 
     if let Some(ref store) = state.pg_store {
@@ -553,6 +541,11 @@ pub(super) async fn handle_runner_heartbeat(
     state
         .engine
         .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Connected);
+
+    // What a project's own Runner logs is its project's, and is not kept, whatever it sends.
+    if runner.is_global_runner {
+        state.keep_lines_of_global_runner(&body, now);
+    }
 
     // Answered from the Runner as it was authenticated, as Node's
     // getHeartbeatAnswer answers from the authenticated row: a heartbeat
