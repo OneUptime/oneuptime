@@ -1672,6 +1672,44 @@ async fn others_that_are_switched_off_keep_no_machine_stopped() -> TestResult {
 
 /// A stop that cannot be started again stays stopped, says why, and its owners are emailed:
 /// once a day, however often the schedule tries.
+/// The stops of the months before hide none of this month's (#17561).
+#[tokio::test]
+async fn a_schedule_counts_its_hours_of_this_month_after_thousands_of_stops() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, _connection, account) = aws_world(pool).await?;
+    let schedule = w.schedule(true, None).await?;
+    let stop = async |count: i32, applied_at: &str, ended_at: Option<&str>| {
+        sqlx::query(
+            r#"INSERT INTO "CloudSavingsAction" ("version", "projectId", "cloudAccountId",
+                   "cloudOffHoursScheduleId", "provider", "kind", "status", "origin",
+                   "environment", "resourceId", "undo", "monthlySavings", "currency", "appliedAt",
+                   "endedAt")
+               SELECT 1, $1, $2, $3, 'aws', 'StopInstance',
+                      CASE WHEN $6::timestamptz IS NULL THEN 'Applied' ELSE 'Ended' END,
+                      'Schedule', 'NonProduction', 'i-' || n, 'Undoable', 0, 'USD', $5, $6
+               FROM generate_series(1, $4) AS n"#,
+        )
+        .bind(w.project_id)
+        .bind(account)
+        .bind(schedule)
+        .bind(count)
+        .bind(at(applied_at))
+        .bind(ended_at.map(at))
+        .execute(&w.pool)
+        .await
+    };
+    stop(5_000, "2026-11-10T19:00:00Z", Some("2026-11-11T08:00:00Z")).await?;
+    // The night into this month: eight hours of it. And one that stands since fifteen hours.
+    stop(1, "2026-11-30T19:00:00Z", Some("2026-12-01T08:00:00Z")).await?;
+    stop(1, "2026-12-17T19:00:00Z", None).await?;
+    let hours = w
+        .engine
+        .hours_this_month(schedule, at("2026-12-18T10:00:00Z"))
+        .await?;
+    assert_eq!(hours, 23.0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_stop_that_cannot_be_started_again_is_told_to_its_owners() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
