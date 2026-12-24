@@ -202,7 +202,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: LIST_CODE_TASKS_TOOL_NAME.to_owned(),
@@ -221,7 +220,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME.to_owned(),
@@ -240,7 +238,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: GET_AI_OUTCOMES_TOOL_NAME.to_owned(),
@@ -259,7 +256,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: GET_PULL_REQUEST_PRODUCTION_VERDICT_TOOL_NAME.to_owned(),
@@ -278,7 +274,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: RECORD_DEPLOYMENT_TOOL_NAME.to_owned(),
@@ -297,7 +292,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: TRIGGER_RUNBOOK_TOOL_NAME.to_owned(),
@@ -316,7 +310,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: TRIGGER_WORKFLOW_TOOL_NAME.to_owned(),
@@ -335,7 +328,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME.to_owned(),
@@ -354,7 +346,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: START_CODE_TASK_TOOL_NAME.to_owned(),
@@ -373,7 +364,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
         name: WATCH_PULL_REQUEST_IN_PRODUCTION_TOOL_NAME.to_owned(),
@@ -392,7 +382,6 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         table_name: None,
         crud_api_path: None,
         required_permissions: Vec::new(),
-        readable_columns: Vec::new(),
         is_analytics: false,
     }]
 }

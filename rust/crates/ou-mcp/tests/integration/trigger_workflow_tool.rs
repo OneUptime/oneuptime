@@ -17,8 +17,8 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_jobs::PgJobQueue;
+use ou_mcp::api_calls::suggestion_for_status;
 use ou_mcp::closed_loop_tools::TRIGGER_WORKFLOW_TOOL_NAME;
-use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
 use ou_workflow::{
     start_run_by_hand, PgWorkflowQueue, PgWorkflowStore, RunByHandAsk, WorkflowQueue, WorkflowStore,

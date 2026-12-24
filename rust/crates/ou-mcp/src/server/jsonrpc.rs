@@ -1,6 +1,7 @@
 //! MCP Streamable HTTP JSON-RPC handlers (`/mcp`, `/mcp/tools`, `/mcp/health`).
 
 use crate::always_ask::{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION};
+use crate::api_calls::suggestion_for_failure;
 use crate::catalog::{
     McpToolAccess, McpToolDescriptor, McpToolFailure, ToolCallRefusal, CALL_READ_TOOL_NAME,
     NOT_OFFERED_YET_SUGGESTION,
@@ -569,18 +570,11 @@ async fn call_tool_uncounted(
             let asks = is_asks_in_every_mode_failure(&failure.message);
             let suggestion = if asks {
                 Some(ASKS_IN_EVERY_MODE_SUGGESTION)
-            } else if tool.is_analytics {
-                // A filter to write again, or what the status the API answered with means.
-                crate::telemetry_tools::suggestion_for_failure(&failure, ctx.is_oauth)
             } else if crate::docs_tools::is_docs_tool(&tool.name) {
                 // The docs this server could not read are read where OneUptime publishes them.
                 Some(crate::docs_tools::NO_DOCS_SUGGESTION)
             } else {
-                // What a refusal's status code means (`buildErrorResult`'s
-                // `getSuggestionForStatusCode`, for every `OneUptimeApiError`).
-                failure.status_code.map(|status| {
-                    crate::telemetry_tools::suggestion_for_status(status, ctx.is_oauth)
-                })
+                suggestion_for_failure(&failure, ctx.is_oauth)
             };
             api_error_result(name, &failure, suggestion)
         }
