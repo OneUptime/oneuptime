@@ -189,7 +189,7 @@ impl PgMonitorEvaluator {
         let started = Instant::now();
         let configured_dest = configured_destination_of_step(step);
         let criteria_in_effect = self
-            .load_criteria_in_effect_if_needed(&monitor, monitor_id, step)
+            .load_criteria_in_effect_if_needed(&monitor, monitor_id, step, now)
             .await?;
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {
@@ -1036,7 +1036,7 @@ impl PgMonitorEvaluator {
         let started = Instant::now();
         let configured_dest = configured_destination_of_step(step);
         let mut criteria_in_effect = self
-            .load_criteria_in_effect_if_needed(monitor, monitor_id, step)
+            .load_criteria_in_effect_if_needed(monitor, monitor_id, step, now)
             .await?;
         if let Some(window) = &judged_window {
             let of = WindowOfStep {
@@ -1164,6 +1164,7 @@ impl PgMonitorEvaluator {
         monitor: &CheckedMonitor,
         monitor_id: Uuid,
         step: &Map<String, Value>,
+        now: DateTime<Utc>,
     ) -> Result<Option<CriteriaInEffect>, EvaluationError> {
         let default = stored_id(monitor.steps.pointer("/value/defaultMonitorStatusId"));
         let default = default.as_deref();
@@ -1173,6 +1174,10 @@ impl PgMonitorEvaluator {
             return Ok(None);
         }
         let current = self.read_current_status(monitor, monitor_id).await?;
+        let steps = self
+            .read_status_of_steps(monitor, monitor_id, step, current.as_deref(), now)
+            .await?;
+        let current = steps.of_judged_step().map(str::to_string).or(current);
         let is_off_default = current.is_some()
             && default.is_some_and(|default| !same_id(current.as_deref(), default));
         let mut in_effect = if reads_records {
