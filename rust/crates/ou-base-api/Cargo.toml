@@ -8,7 +8,7 @@ license.workspace = true
 workspace = true
 
 [features]
-# Test doubles (`InMemoryAuthResolver`, `NoopMarkdownFilesResolver`) excluded from production binaries.
+# Test doubles (`InMemoryAuthResolver`) excluded from production binaries.
 testkit = []
 
 [dependencies]

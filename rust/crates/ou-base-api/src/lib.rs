@@ -28,7 +28,9 @@ pub use auth::{
     HEADER_PROJECT_ID, MASTER_API_KEY_AUDIT_NAME,
 };
 pub use markdown_files::{
-    PgMarkdownFilesResolver, MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
+    read_record_files, MarkdownFile, MarkdownFileLeftOut, MarkdownFileLeftOutReason,
+    MarkdownFileReference, MarkdownFiles, MarkdownFilesResolver, PgMarkdownFilesResolver,
+    MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
     MARKDOWN_FILES_MAX_TOTAL_SIZE_IN_BYTES, MARKDOWN_FILE_MAX_SIZE_IN_BYTES,
 };
 pub use method_adds::{NotificationMethodAddLimit, TABLES_WHOSE_ADDS_ARE_COUNTED};
@@ -41,9 +43,7 @@ pub use pg_auth::{
     AccessChange, AccessChangeAnnouncer, AuthClock, PgAuthResolver, PgAuthSettings,
     SubscriptionPlan, SystemClock, ACCESS_CHANGES_CHANNEL,
 };
-#[cfg(any(test, feature = "testkit"))]
-pub use router::NoopMarkdownFilesResolver;
 pub use router::{
     model_named_with_capitals, render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState,
-    CreateGate, CreateRefusal, MarkdownFileEntry, MarkdownFilesResolver, MountedRouteSummary,
+    CreateGate, CreateRefusal, MountedRouteSummary,
 };
