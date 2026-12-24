@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Chamados de plantão, últimos {{days}} dias ({{count}} de {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Chamados de plantão, últimas {{hours}} h ({{count}} encontrados)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Chamados de plantão, últimas {{hours}} h ({{count}} de {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Chamados de plantão, {{start}} – {{end}} ({{count}} encontrados)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Chamados de plantão, {{start}} – {{end}} ({{count}} de {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "O plantão será acionado às {{time}}, a menos que a OneUptime AI resolva este alerta antes.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "O plantão será acionado às {{time}}, a menos que a OneUptime AI resolva este incidente antes.",
   "On-call policies": "Políticas de plantão",

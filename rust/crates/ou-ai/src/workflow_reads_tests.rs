@@ -138,15 +138,12 @@ async fn the_list_says_how_the_last_runs_of_each_workflow_ended() -> TestResult 
     // An archived workflow never runs, so it is not in the list.
     let read = project.read(json!({})).await?;
     assert_eq!(
-        read,
-        WorkflowsRead {
-            text: format!(
-                "- id={tell} | name=Tell Slack | enabled=true | lastRunStatus=Success | lastRunAt=2026-06-20T11:00:00.000Z | recentRuns=3 | recentFailures=2\n- id={idle} | name=Idle | enabled=false | recentRuns=0 | recentFailures=0"
-            ),
-            row_count: 2,
-            steps_shown: None,
-        }
+        read.text,
+        format!(
+            "- id={tell} | name=Tell Slack | enabled=true | lastRunStatus=Success | lastRunAt=2026-06-20T11:00:00.000Z | recentRuns=3 | recentFailures=2\n- id={idle} | name=Idle | enabled=false | recentRuns=0 | recentFailures=0"
+        )
     );
+    assert_eq!((read.row_count, &read.steps_shown), (2, &None));
 
     // A page of it says that there is more.
     let first = project.read(json!({ "limit": 1 })).await?;
@@ -236,15 +233,120 @@ async fn a_workflow_is_read_with_its_last_runs_and_the_end_of_a_failed_ones_log(
         let read = project
             .read(json!({ "workflowId": nobodys, "includeSteps": true }))
             .await?;
-        assert_eq!(
-            read,
-            WorkflowsRead {
-                text: "(no rows found)".to_string(),
-                row_count: 0,
-                steps_shown: None,
-            }
-        );
+        assert_eq!(read.text, "(no rows found)");
+        assert_eq!((read.row_count, &read.steps_shown), (0, &None));
     }
+    Ok(())
+}
+
+/// What a read's source is called, in words, and what the answer shows of it.
+fn shown(read: &WorkflowsRead) -> (&str, Value, Value) {
+    let details = &read.details;
+    let mut widget = details.widget.clone().unwrap_or_default();
+    // The page it opens is its source's.
+    assert_eq!(widget["data"]["link"], json!(details.target));
+    if let Some(data) = widget["data"].as_object_mut() {
+        data.remove("link");
+        data.remove("columns");
+    }
+    let words = details.words.clone().unwrap_or_default();
+    (&details.label, words, widget["data"].take())
+}
+
+#[tokio::test]
+async fn an_answer_shows_the_workflows_that_were_read_and_how_they_ran() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::on(pool).await?;
+    let tell = project.workflow("Tell Slack", 2, &graph(&["Hi"])).await?;
+    let idle = project.workflow("Idle", 1, &graph(&["Hi"])).await?;
+    sqlx::query(
+        r#"UPDATE "Workflow" SET "isEnabled" = FALSE, "description" = 'Nightly' WHERE "_id" = $1"#,
+    )
+    .bind(idle)
+    .execute(&project.pool)
+    .await?;
+    project.run(tell, 10, "Success", "").await?;
+
+    let list = project.read(json!({})).await?;
+    let title =
+        json!({ "template": "Workflows ({{count}})", "values": { "count": { "figure": 2 } } });
+    let word = |term: &str| json!({ "term": term });
+    let ran = json!({
+        "name": "Tell Slack", "enabled": "Yes", "lastRunStatus": "Executed",
+        "lastRunAt": "2026-06-20T10:00:00.000Z", "recentFailures": 0,
+    });
+    assert_eq!(
+        shown(&list),
+        (
+            "Workflows (2 found)",
+            json!({
+                "template": "Workflows ({{count}} found)", "values": { "count": { "figure": 2 } },
+            }),
+            json!({
+                "rows": [ran, { "name": "Idle", "enabled": "No", "recentFailures": 0 }],
+                "tableWords": {
+                    "title": title,
+                    "description": {
+                        "template": "Run outcomes from the last {{count}} runs across these workflows",
+                        "values": { "count": { "figure": 50 } },
+                    },
+                    "cells": [
+                        { "enabled": word("Yes"), "lastRunStatus": word("Executed") },
+                        { "enabled": word("No") },
+                    ],
+                },
+            })
+        )
+    );
+    let page = project.read(json!({ "limit": 1 })).await?;
+    assert_eq!(shown(&page).0, "Workflows (showing 1 of 2)");
+
+    let one = project
+        .read(json!({ "workflowId": tell.to_string() }))
+        .await?;
+    let (label, words, table) = shown(&one);
+    assert_eq!(label, "Workflow \"Tell Slack\" (1 recent run)");
+    assert_eq!(words["count"], 1);
+    assert_eq!(
+        table,
+        json!({
+            "rows": [{
+                "status": "Executed", "startedAt": "2026-06-20T10:00:00.000Z",
+                "completedAt": "2026-06-20T10:01:30.000Z", "durationSeconds": 90,
+            }],
+            "tableWords": {
+                "title": {
+                    "template": "Workflow \"{{name}}\" — recent runs",
+                    "values": { "name": "Tell Slack" },
+                },
+                "cells": [{ "status": word("Executed") }],
+            },
+        })
+    );
+
+    // One that has not run is its card, and so is one whose runs are not the reader's to read:
+    // that it has none is not said of it.
+    let of_idle = json!({ "workflowId": idle.to_string() });
+    let idle = project.read(of_idle.clone()).await?;
+    let (label, _, card) = shown(&idle);
+    assert_eq!(label, "Workflow \"Idle\" (0 recent runs)");
+    assert_eq!(card["subheading"], "Nightly");
+    let enabled = json!({ "label": "Enabled", "value": "No" });
+    assert_eq!(
+        card["fields"],
+        json!([enabled, { "label": "Recent runs", "value": "0" }])
+    );
+    let unread = project.read_as("ReadWorkflow", of_idle).await?;
+    let (label, _, card) = shown(&unread);
+    assert_eq!(
+        (label, &card["fields"]),
+        ("Workflow Idle", &json!([enabled]))
+    );
+    let list = project.read_as("ReadWorkflow", json!({})).await?;
+    assert_eq!(
+        shown(&list).2["rows"],
+        json!([{ "name": "Tell Slack", "enabled": "Yes" }, { "name": "Idle", "enabled": "No" }])
+    );
     Ok(())
 }
 

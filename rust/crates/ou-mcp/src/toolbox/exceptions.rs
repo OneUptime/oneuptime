@@ -6,6 +6,8 @@ use std::time::Duration as StdDuration;
 
 use chrono::Duration;
 use futures::{stream, StreamExt as _};
+use ou_ai::read_widgets::{ReadWidget, RecordList};
+use ou_ai::setup_actions::words::Sentence;
 use ou_ai::ToolResultSerializer;
 use ou_db_pg::PgRow;
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
@@ -18,6 +20,7 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{moment_text, plain, text, wire_date, Page, Reader};
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::shown::{figure, item};
 use super::ToolOutput;
 
 /// How long all the stack traces of one answer may take to resolve: what is not by then is shown
@@ -366,11 +369,32 @@ pub(super) async fn top_exceptions(
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
     result.text = page.saying_which_rows(rows.len(), total, &result.text);
+    let within = ("hours", figure(hours));
+    let list = (!rows.is_empty()).then(|| {
+        let drawn = ["type", "message", "occurrences", "isResolved", "lastSeenAt"];
+        let title = Sentence::of(
+            "Top exceptions ({{count}})",
+            vec![("count", figure(rows.len()))],
+        );
+        ReadWidget::records(
+            RecordList::Exceptions,
+            &title,
+            rows.iter().map(|row| item(row, &drawn)).collect(),
+        )
+        .saying(&Sentence::of(
+            "Last {{hours}}h, by occurrence count",
+            vec![within.clone()],
+        ))
+    });
     Ok(ToolOutput::of(
         result,
-        format!("Top exceptions, last {hours}h ({total} found)"),
+        Sentence::of(
+            "Top exceptions, last {{hours}}h ({{count}} found)",
+            vec![within.clone(), ("count", figure(total))],
+        ),
         CitationTarget::page("Exceptions"),
-    ))
+    )
+    .showing(list))
 }
 
 fn exception_row(exception: &PgRow, frames: &[Frame]) -> Row {

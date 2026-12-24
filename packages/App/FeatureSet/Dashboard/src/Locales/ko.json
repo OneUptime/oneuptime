@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "온콜 호출, 최근 {{days}}일({{total}}개 중 {{count}}개)",
   "On-call pages, last {{hours}}h ({{count}} found)": "온콜 호출, 최근 {{hours}}시간({{count}}개 찾음)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "온콜 호출, 최근 {{hours}}시간({{total}}개 중 {{count}}개)",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "온콜 호출, {{start}} – {{end}}({{count}}개 찾음)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "온콜 호출, {{start}} – {{end}}({{total}}개 중 {{count}}개)",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "OneUptime AI가 이 경고를 먼저 해결하지 않으면 {{time}}에 온콜 호출이 시작됩니다.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "OneUptime AI가 이 인시던트를 먼저 해결하지 않으면 {{time}}에 온콜 호출이 시작됩니다.",
   "On-call policies": "온콜 정책",

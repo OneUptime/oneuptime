@@ -8,15 +8,18 @@
 //! bytes are a number of nothing.
 
 use super::*;
-use crate::agentic::ToolExecutionOutcome;
-use crate::code_fix::profile_evidence::{resolve_kind, ProfileKind, Unit};
-use crate::tool_serialize::{parse_js_date, TimeRange};
+use crate::agentic::{ReadDetails, ToolExecutionOutcome};
+use crate::code_fix::profile_evidence::{format_share, resolve_kind, ProfileKind, Unit};
+use crate::read_widgets::shown::{moment, window as ends_of};
+use crate::read_widgets::{Column, ReadWidget, Shown};
+use crate::setup_actions::words::{term, text as said, Sentence, SentenceValue};
+use crate::tool_serialize::{iso, parse_js_date, TimeRange};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{ClickHouseError, ParamOptions};
 use ou_telemetry::profile_frames::{frame_origin, FrameOrigin, ProfileFrame};
 use ou_telemetry::profile_functions::{
     are_comparable, compare_functions, share_of, ComparedPart, Direction, FunctionChange,
-    ProfileFunctions,
+    FunctionPart, ProfileFunctions,
 };
 use ou_telemetry::profile_stacks::{NamedFunction, ProfileStack, ProfileWindow, WindowTotals};
 use serde_json::{json, Map, Value};
@@ -47,6 +50,109 @@ fn percent(value: u64, total: u64) -> f64 {
 /// A share or a change of one, to two decimals.
 fn points(share: f64) -> f64 {
     (share * 100.0).round() / 100.0
+}
+
+/// How much of `total` a `value` is, as a person reads it.
+fn share(value: u64, total: u64) -> String {
+    format_share(share_of(value, total))
+}
+
+/// The Profiler's page of a window (`profilerCitationTarget`).
+fn profiler_page(args: &Value, kind: Option<&ProfileKind>, window: &TimeRange) -> Value {
+    let mut params = json!({ "startTime": iso(window.start), "endTime": iso(window.end) });
+    if let Some(service_id) = arg_str(args, "serviceId") {
+        params["serviceId"] = json!(service_id);
+    }
+    if let Some(kind) = kind {
+        params["profileType"] = json!(kind.selection);
+    }
+    json!({ "type": "Profiles", "params": params })
+}
+
+/// An answer with what a person is shown of it.
+fn answered(answer: Value, count: usize, details: ReadDetails) -> ToolExecutionOutcome {
+    ToolExecutionOutcome {
+        details: Some(details),
+        ..json_outcome(answer, count)
+    }
+}
+
+/// The functions a window's time went to, as a table.
+fn hotspots_table(
+    functions: &[FunctionPart],
+    total: u64,
+    kind: &ProfileKind,
+    window: &TimeRange,
+) -> ReadWidget {
+    let columns = [
+        Column::text("function", "Function"),
+        Column::text("file", "File"),
+        Column::text("code", "Code"),
+        Column::text("self", "Self"),
+        Column::text("total", "Total"),
+    ];
+    let cells: Vec<Vec<Shown>> = functions
+        .iter()
+        .map(|part| {
+            vec![
+                json!(shown_name(&part.function)).into(),
+                json!(part.file).into(),
+                json!(part.origin.describe()).into(),
+                json!(share(part.self_value, total)).into(),
+                json!(share(part.total_value, total)).into(),
+            ]
+        })
+        .collect();
+    let title = Sentence::plain("Where the time goes");
+    let table = ReadWidget::table(&title, &columns, cells);
+    // A raw type is named by the profiler that wrote it, so it is data and not a word.
+    let Some(category) = kind.category else {
+        let (start, end) = (iso(window.start), iso(window.end));
+        return table.noting(Some(format!("{} · {start} to {end}", kind.describe())));
+    };
+    let mut values = ends_of(window.start, window.end);
+    values.push(("kind", term(category.noun())));
+    table.saying(&Sentence::of("{{kind}} · {{start}} to {{end}}", values))
+}
+
+/// The functions that took more after a change, as a table.
+fn slower_table(slower: &[&FunctionChange], windows: &[TimeRange; 2]) -> ReadWidget {
+    let columns = [
+        Column::text("function", "Function"),
+        Column::text("code", "Code"),
+        Column::text("selfBefore", "Before"),
+        Column::text("selfAfter", "After"),
+        Column::text("change", "Change"),
+    ];
+    let self_share =
+        |part: Option<ComparedPart>| format_share(part.map_or(0.0, |part| part.self_share));
+    let cells: Vec<Vec<Shown>> = slower
+        .iter()
+        .map(|change| {
+            vec![
+                json!(shown_name(&change.function)).into(),
+                json!(change.origin.describe()).into(),
+                json!(self_share(change.before)).into(),
+                json!(self_share(change.after)).into(),
+                json!(format!("{:+.1} points", change.self_share_change)).into(),
+            ]
+        })
+        .collect();
+    let title = Sentence::plain("What got slower");
+    ReadWidget::table(&title, &columns, cells).saying(&Sentence::of(
+        "{{beforeStart}} to {{beforeEnd}} → {{afterStart}} to {{afterEnd}}",
+        both_ends_of(windows),
+    ))
+}
+
+/// The ends of the two windows of a comparison.
+fn both_ends_of([before, after]: &[TimeRange; 2]) -> Vec<(&'static str, SentenceValue)> {
+    vec![
+        ("beforeStart", moment(before.start)),
+        ("beforeEnd", moment(before.end)),
+        ("afterStart", moment(after.start)),
+        ("afterEnd", moment(after.end)),
+    ]
 }
 
 /// A function's name as an answer writes it.
@@ -191,17 +297,20 @@ fn change_json(change: &FunctionChange) -> Value {
 }
 
 /// The first `limit` of the changes that `is_listed` holds for.
-fn changes_json(
+fn first_changes(
     changes: &[FunctionChange],
     limit: usize,
     is_listed: impl Fn(&FunctionChange) -> bool,
-) -> Vec<Value> {
+) -> Vec<&FunctionChange> {
     changes
         .iter()
         .filter(|change| is_listed(change))
         .take(limit)
-        .map(change_json)
         .collect()
+}
+
+fn changes_json(changes: &[&FunctionChange]) -> Vec<Value> {
+    changes.iter().map(|change| change_json(change)).collect()
 }
 
 /// The functions next to one in its stacks, each by its name and file with the value of those
@@ -420,6 +529,10 @@ impl PgClickHouseToolExecutor {
         let only_own_code = args.get("onlyOwnCode").and_then(Value::as_bool) == Some(true);
         let hour = ChronoDuration::hours(1);
         let range = window_arg(args, ["startTime", "endTime"], Utc::now(), hour)?;
+        let label = Sentence::of(
+            "Profile hotspots, {{start}} to {{end}}",
+            ends_of(range.start, range.end),
+        );
         let project_id = self.caller.project_id.to_string();
         let mut window = self.profile_window(&project_id, args, &range)?;
 
@@ -435,7 +548,7 @@ impl PgClickHouseToolExecutor {
         let Some((kind, (functions, window))) = read else {
             let (profiles, note) = self.profiles_there_are(args, &range).await?;
             let count = profiles.len();
-            return Ok(json_outcome(
+            return Ok(answered(
                 json!({
                     "tool": "get_profile_hotspots",
                     "windowTotal": 0,
@@ -445,6 +558,7 @@ impl PgClickHouseToolExecutor {
                     "count": count,
                 }),
                 count,
+                ReadDetails::of(label, Some(profiler_page(args, None, &range))),
             ));
         };
 
@@ -457,9 +571,9 @@ impl PgClickHouseToolExecutor {
         } else {
             functions.sort_by_key(|part| Reverse((part.self_value, part.total_value)));
         }
+        functions.truncate(limit);
         let hotspots: Vec<Value> = functions
             .iter()
-            .take(limit)
             .enumerate()
             .map(|(at, part)| {
                 json!({
@@ -479,6 +593,7 @@ impl PgClickHouseToolExecutor {
             })
             .collect();
         let count = hotspots.len();
+        let table = (count > 0).then(|| hotspots_table(&functions, window.value, kind, &range));
         let mut answer = json!({
             "tool": "get_profile_hotspots",
             "windowTotal": window.value,
@@ -493,11 +608,18 @@ impl PgClickHouseToolExecutor {
         for (name, value) in kind_fields(kind) {
             answer[name] = value;
         }
-        Ok(json_outcome(answer, count))
+        let page = profiler_page(args, Some(kind), &range);
+        let details = ReadDetails::of(label, Some(page)).showing(table);
+        Ok(answered(answer, count, details))
     }
 
     async fn tool_compare_profiles(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let [before, after] = comparison_windows(args, Utc::now())?;
+        let windows = comparison_windows(args, Utc::now())?;
+        let [before, after] = &windows;
+        let label = Sentence::of(
+            "Profile comparison, {{beforeStart}} to {{beforeEnd}} vs {{afterStart}} to {{afterEnd}}",
+            both_ends_of(&windows),
+        );
         let limit = arg_limit(args, 8, 20) as usize;
         let project_id = self.caller.project_id.to_string();
         let both = TimeRange {
@@ -509,11 +631,11 @@ impl PgClickHouseToolExecutor {
         let Some(kind) = Self::profile_kind(&both_windows, args).await? else {
             let (profiles, note) = self.profiles_there_are(args, &both).await?;
             let nothing = WindowTotals::default();
-            return Ok(json_outcome(
+            return Ok(answered(
                 json!({
                     "tool": "compare_profiles",
-                    "beforeWindow": compared_window(&before, &nothing),
-                    "afterWindow": compared_window(&after, &nothing),
+                    "beforeWindow": compared_window(before, &nothing),
+                    "afterWindow": compared_window(after, &nothing),
                     "slower": [],
                     "faster": [],
                     "ownCodeGrowth": [],
@@ -522,11 +644,12 @@ impl PgClickHouseToolExecutor {
                     "count": 0,
                 }),
                 0,
+                ReadDetails::of(label, Some(profiler_page(args, None, &both))),
             ));
         };
 
-        let mut earlier = self.profile_window(&project_id, args, &before)?;
-        let mut later = self.profile_window(&project_id, args, &after)?;
+        let mut earlier = self.profile_window(&project_id, args, before)?;
+        let mut later = self.profile_window(&project_id, args, after)?;
         earlier.of_types(&kind.types);
         later.of_types(&kind.types);
         let ((earlier, earlier_window), (later, later_window)) = tokio::try_join!(
@@ -536,26 +659,28 @@ impl PgClickHouseToolExecutor {
         .map_err(read_error)?;
         let mut changes = compare_functions((&earlier, &earlier_window), (&later, &later_window));
 
-        let slower = changes_json(&changes, limit, |change| {
+        let slower = first_changes(&changes, limit, |change| {
             matches!(change.direction, Direction::Slower | Direction::New)
         });
-        let faster = changes_json(&changes, limit, |change| {
+        let table = (!slower.is_empty()).then(|| slower_table(&slower, &windows));
+        let slower = changes_json(&slower);
+        let faster = changes_json(&first_changes(&changes, limit, |change| {
             matches!(change.direction, Direction::Faster | Direction::Gone)
-        });
+        }));
         // A parser whose time went to the runtime's own JSON code shows no growth of its own, but
         // it is the code to change.
         changes.sort_by(|one, other| other.own_share_change.total_cmp(&one.own_share_change));
-        let own_growth = changes_json(&changes, limit, |change| {
+        let own_growth = changes_json(&first_changes(&changes, limit, |change| {
             change.moved_own_code() && change.own_share_change > 0.0
-        });
+        }));
 
         let is_truncated = earlier_window.truncated || later_window.truncated;
         let is_comparable = are_comparable(&earlier_window, &later_window);
         let count = slower.len() + faster.len();
         let mut answer = json!({
             "tool": "compare_profiles",
-            "beforeWindow": compared_window(&before, &earlier_window),
-            "afterWindow": compared_window(&after, &later_window),
+            "beforeWindow": compared_window(before, &earlier_window),
+            "afterWindow": compared_window(after, &later_window),
             "slower": slower,
             "faster": faster,
             "ownCodeGrowth": own_growth,
@@ -569,7 +694,9 @@ impl PgClickHouseToolExecutor {
         for (name, value) in kind_fields(&kind) {
             answer[name] = value;
         }
-        Ok(json_outcome(answer, count))
+        let page = profiler_page(args, Some(&kind), after);
+        let details = ReadDetails::of(label, Some(page)).showing(table);
+        Ok(answered(answer, count, details))
     }
 
     async fn tool_profile_function(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
@@ -583,10 +710,16 @@ impl PgClickHouseToolExecutor {
             .all(|key| arg_str(args, key).is_some())
             .then(|| window_arg(args, before_keys, range.start, hour))
             .transpose()?;
+        let details = |kind: Option<&ProfileKind>| {
+            let mut values = ends_of(range.start, range.end);
+            values.push(("function", said(name)));
+            let label = Sentence::of("Profile of {{function}}, {{start}} to {{end}}", values);
+            ReadDetails::of(label, Some(profiler_page(args, kind, &range)))
+        };
         let project_id = self.caller.project_id.to_string();
         let mut window = self.profile_window(&project_id, args, &range)?;
-        let not_found = |note: String| {
-            json_outcome(
+        let not_found = |kind: Option<&ProfileKind>, note: String| {
+            answered(
                 json!({
                     "tool": "get_profile_function",
                     "functionName": name,
@@ -595,20 +728,22 @@ impl PgClickHouseToolExecutor {
                     "count": 0,
                 }),
                 0,
+                details(kind),
             )
         };
 
         let Some(kind) = Self::profile_kind(&window, args).await? else {
             let (_, note) = self.profiles_there_are(args, &range).await?;
-            return Ok(not_found(note));
+            return Ok(not_found(None, note));
         };
         window.of_types(&kind.types);
         let not_in_window = || {
-            not_found(format!(
+            let note = format!(
                 "{name} took no {} in this window. Check its name against get_profile_hotspots, \
                  or try a wider window.",
                 kind.describe()
-            ))
+            );
+            not_found(Some(&kind), note)
         };
         let file = match arg_str(args, "fileName") {
             Some(file) => file.to_owned(),
@@ -676,7 +811,7 @@ impl PgClickHouseToolExecutor {
         for (name, value) in kind_fields(&kind) {
             answer[name] = value;
         }
-        Ok(json_outcome(answer, 1))
+        Ok(answered(answer, 1, details(Some(&kind))))
     }
 }
 

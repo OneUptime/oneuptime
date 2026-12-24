@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Vakttilkallinger, siste {{days}} dager ({{count}} av {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Vakttilkallinger, siste {{hours}} timer ({{count}} funnet)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Vakttilkallinger, siste {{hours}} timer ({{count}} av {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Vakttilkallinger, {{start}} – {{end}} ({{count}} funnet)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Vakttilkallinger, {{start}} – {{end}} ({{count}} av {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "Vakten tilkalles kl. {{time}} med mindre OneUptime AI løser dette varselet først.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "Vakten tilkalles kl. {{time}} med mindre OneUptime AI løser denne hendelsen først.",
   "On-call policies": "Vaktpolicyer",

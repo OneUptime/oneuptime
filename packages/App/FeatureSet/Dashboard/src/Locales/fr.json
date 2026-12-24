@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Appels d'astreinte, {{days}} derniers jours ({{count}} sur {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Appels d'astreinte, {{hours}} dernières heures ({{count}} trouvés)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Appels d'astreinte, {{hours}} dernières heures ({{count}} sur {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Appels d'astreinte, {{start}} – {{end}} ({{count}} trouvés)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Appels d'astreinte, {{start}} – {{end}} ({{count}} sur {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "L'astreinte sera alertée à {{time}}, sauf si OneUptime AI résout cette alerte avant.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "L'astreinte sera alertée à {{time}}, sauf si OneUptime AI résout cet incident avant.",
   "On-call policies": "Politiques d'astreinte",

@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Chiamate di reperibilità, ultimi {{days}} giorni ({{count}} di {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Chiamate di reperibilità, ultime {{hours}} ore ({{count}} trovate)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Chiamate di reperibilità, ultime {{hours}} ore ({{count}} di {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Chiamate di reperibilità, {{start}} – {{end}} ({{count}} trovate)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Chiamate di reperibilità, {{start}} – {{end}} ({{count}} di {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "La chiamata ai reperibili parte alle {{time}}, a meno che OneUptime AI non risolva prima questo avviso.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "La chiamata ai reperibili parte alle {{time}}, a meno che OneUptime AI non risolva prima questo incidente.",
   "On-call policies": "Policy di reperibilità",

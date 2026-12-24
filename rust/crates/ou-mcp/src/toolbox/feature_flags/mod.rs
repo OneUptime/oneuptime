@@ -7,19 +7,22 @@
 
 use std::collections::HashMap;
 
-use ou_ai::feature_flags::attributes::Verdict;
+use ou_ai::feature_flags::attributes::{Comparison, Verdict};
 use ou_ai::feature_flags::cohorts::{self, Request, ServiceFilter};
 use ou_ai::feature_flags::format::{
-    citation_title, comparison_row, nothing_found, DEFAULT_FLAG_LIMIT, MAX_FLAG_LIMIT,
+    comparison_row, nothing_found, DEFAULT_FLAG_LIMIT, MAX_FLAG_LIMIT,
 };
+use ou_ai::read_widgets::{Column, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{PluralTemplate, Sentence};
 use ou_analytics_api::scope::TelemetryServiceFilter;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::args::Args;
 use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{text, Page, Reader};
 use super::serialize::{serialize_rows, serialize_text, Row, HIDE_ALL};
+use super::shown::{counted, field, figure, window_line};
 use super::ToolOutput;
 use crate::caller::parse_node_uuid;
 
@@ -63,6 +66,36 @@ fn filter_of(filter: TelemetryServiceFilter) -> ServiceFilter {
         service_ids: filter.service_ids,
         excluded_service_ids: filter.excluded_service_ids,
     }
+}
+
+const FLAGS: PluralTemplate = PluralTemplate {
+    one: "{{count}} flag",
+    other: "{{count}} flags",
+};
+const REGRESSIONS: PluralTemplate = PluralTemplate {
+    one: "{{count}} regression",
+    other: "{{count}} regressions",
+};
+
+/// A flag's line of the table under an answer.
+fn cells(comparison: &Comparison) -> Vec<Shown> {
+    let row = comparison_row(comparison);
+    let or_dash = |key: &str| match field(&row, key) {
+        Value::Null => json!("-"),
+        value => value,
+    };
+    let impact = comparison.regressions.first().map_or_else(
+        || comparison.explanation.clone(),
+        |regression| regression.reasons.join("; "),
+    );
+    vec![
+        field(&row, "flagKey").into(),
+        field(&row, "service").into(),
+        field(&row, "verdict").into(),
+        or_dash("baselineVariant").into(),
+        or_dash("suspectVariant").into(),
+        json!(impact).into(),
+    ]
 }
 
 /// `query_feature_flag_impact`: each flag of each service the caller may read, its variants
@@ -119,18 +152,41 @@ pub(super) async fn query_feature_flag_impact(
         }
     };
     result.is_truncated |= found > comparisons.len() || compared.truncated_flags;
-    Ok(ToolOutput::of(
-        result,
-        citation_title(&comparisons),
-        CitationTarget::page("Traces"),
-    ))
+    let table = (!comparisons.is_empty()).then(|| {
+        let columns = [
+            Column::text("flagKey", "Flag"),
+            Column::text("service", "Service"),
+            Column::text("verdict", "Status"),
+            Column::text("baseline", "Baseline"),
+            Column::text("suspect", "Suspect"),
+            Column::text("summary", "Impact"),
+        ];
+        let title = Sentence::of(
+            "Feature flag impact ({{count}})",
+            vec![("count", figure(comparisons.len()))],
+        );
+        ReadWidget::table(&title, &columns, comparisons.iter().map(cells).collect())
+            .saying(&window_line(window.start, window.end))
+    });
+    let regressions = comparisons
+        .iter()
+        .filter(|comparison| comparison.verdict == Verdict::Regression)
+        .count();
+    let label = Sentence::of(
+        "Feature flag impact ({{flags}}, {{regressions}})",
+        vec![
+            ("flags", counted(FLAGS, comparisons.len())),
+            ("regressions", counted(REGRESSIONS, regressions)),
+        ],
+    );
+    Ok(ToolOutput::of(result, label, CitationTarget::page("Traces")).showing(table))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ou_ai::feature_flags::attributes::{compare_variants, CompareInput, VariantMetrics};
-    use ou_ai::feature_flags::format::{counted, round_percent};
+    use ou_ai::feature_flags::format::round_percent;
 
     fn cohort(variant: &str, spans: u64, errors: u64, p99: f64) -> VariantMetrics {
         VariantMetrics {
@@ -204,8 +260,6 @@ mod tests {
             nothing_found(None, false),
             "No OpenTelemetry feature_flag.* telemetry found in the selected time range."
         );
-        assert_eq!(counted(1, "flag", "flags"), "1 flag");
-        assert_eq!(counted(0, "regression", "regressions"), "0 regressions");
         assert_eq!(round_percent(1, 3), 33.33);
         assert_eq!(round_percent(5, 0), 0.0);
     }

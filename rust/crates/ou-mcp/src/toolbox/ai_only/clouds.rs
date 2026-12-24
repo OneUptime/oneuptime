@@ -492,11 +492,12 @@ pub(super) async fn query_cloud_accounts(
         _ => page.saying_which_rows(rows.len(), total, &result.text),
     };
     // The accounts have no page the chat links to, as in Node.
-    Ok(ToolOutput {
+    let count = Page::count_words(rows.len(), total);
+    Ok(ToolOutput::of(
         result,
-        label: format!("Cloud accounts ({})", Page::count_words(rows.len(), total)),
-        target: None,
-    })
+        format!("Cloud accounts ({count})"),
+        None,
+    ))
 }
 
 #[cfg(test)]

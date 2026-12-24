@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Bereitschaftsbenachrichtigungen, letzte {{days}} Tage ({{count}} von {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Bereitschaftsbenachrichtigungen, letzte {{hours}} Std. ({{count}} gefunden)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Bereitschaftsbenachrichtigungen, letzte {{hours}} Std. ({{count}} von {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Bereitschaftsbenachrichtigungen, {{start}} – {{end}} ({{count}} gefunden)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Bereitschaftsbenachrichtigungen, {{start}} – {{end}} ({{count}} von {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "Die Bereitschaftsalarmierung beginnt um {{time}}, sofern OneUptime AI diese Warnung nicht vorher auflöst.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "Die Bereitschaftsalarmierung beginnt um {{time}}, sofern OneUptime AI diesen Vorfall nicht vorher auflöst.",
   "On-call policies": "Bereitschaftsrichtlinien",

@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "On-call pages, last {{days}}d ({{count}} of {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "On-call pages, last {{hours}}h ({{count}} found)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "On-call pages, last {{hours}}h ({{count}} of {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "On-call pages, {{start}} – {{end}} ({{count}} found)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.",
   "On-call policies": "On-call policies",

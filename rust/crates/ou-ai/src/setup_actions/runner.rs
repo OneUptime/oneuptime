@@ -241,10 +241,10 @@ async fn run_who_is_told(
             title: None,
             details: Vec::new(),
             message: read.text,
-            record: read.found_monitor.map(|id| {
+            record: read.found_monitor.map(|monitor| {
                 json!({
                     "type": "MonitorView",
-                    "params": { "monitorId": id.to_string() }
+                    "params": { "monitorId": monitor.id.to_string() }
                 })
             }),
         }),

@@ -1,7 +1,11 @@
 //! Runbooks: what each step does, and how the latest runs went
 //! (`Common/Server/Utils/AI/Toolbox/RunbookTools.ts`).
 
-use ou_sandbox::js::value::{number_to_js_string, string_to_number};
+use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{
+    number as plain_number, term, text as said, PluralTemplate, Sentence,
+};
+use ou_sandbox::js::value::string_to_number;
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
@@ -9,6 +13,7 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{moment_text, natural_names, object, plain, related, text, Page, Reader};
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::shown::{cells_with, figure, named, yes_or_no};
 use super::ToolOutput;
 use crate::caller::js_trim;
 
@@ -87,53 +92,135 @@ fn names_a_credential(config: &Step) -> bool {
     has("credentialId") && !has("script")
 }
 
-/// What a step does: its script, command, request or prompt (`describeStepInstructions`). The
+/// What a step does: its script, command, request or prompt (`describeStepInstructionWords`). The
 /// configuration as it is, for a kind of step this server does not know.
-fn instructions(step: &Step) -> String {
+fn instructions(step: &Step) -> Shown {
     let nothing = Step::new();
     let config = step
         .get("config")
         .and_then(Value::as_object)
         .unwrap_or(&nothing);
-    let of = |key: &str| word(config, key);
-    match word(step, "type") {
-        MANUAL => "Manual step \u{2014} a responder performs this by hand (see the step title/description).".to_owned(),
-        "JavaScript" => format!("Runs JavaScript on a runner: {}", of("script")),
-        "Bash" => format!("Runs bash on a runner: {}", of("script")),
-        "HttpRequest" => {
-            let request = format!("HTTP {} {}", of("method"), of("url"));
-            match of("body") {
-                "" => request,
-                body => format!("{request} with body: {body}"),
-            }
+    let of = |key: &'static str| (key, said(word(config, key)));
+    let words = match word(step, "type") {
+        MANUAL => Sentence::plain(
+            "Manual step — a responder performs this by hand (see the step title/description).",
+        ),
+        "JavaScript" => Sentence::of(
+            "Runs JavaScript on a runner: {{script}}",
+            vec![of("script")],
+        ),
+        "Bash" => Sentence::of("Runs bash on a runner: {{script}}", vec![of("script")]),
+        "HttpRequest" if word(config, "body").is_empty() => {
+            Sentence::of("HTTP {{method}} {{url}}", vec![of("method"), of("url")])
         }
-        "AI" => format!("AI step with prompt: {}", of("prompt")),
-        "SSH" if names_a_credential(config) => format!("Runs over SSH: {}", of("command")),
+        "HttpRequest" => Sentence::of(
+            "HTTP {{method}} {{url}} with body: {{body}}",
+            vec![of("method"), of("url"), of("body")],
+        ),
+        "AI" => Sentence::of("AI step with prompt: {{prompt}}", vec![of("prompt")]),
+        "SSH" if names_a_credential(config) => {
+            Sentence::of("Runs over SSH: {{command}}", vec![of("command")])
+        }
         "SSH" => {
-            let target = match of("username") {
-                "" => of("host").to_owned(),
-                user => format!("{user}@{}", of("host")),
+            let host = word(config, "host");
+            let target = match word(config, "username") {
+                "" => host.to_owned(),
+                user => format!("{user}@{host}"),
             };
-            format!("Runs a bash script over SSH on {target}: {}", of("script"))
+            Sentence::of(
+                "Runs a bash script over SSH on {{target}}: {{script}}",
+                vec![("target", said(target)), of("script")],
+            )
         }
         "Kubernetes" if names_a_credential(config) => {
-            let replicas = config
-                .get("replicas")
-                .and_then(Value::as_f64)
-                .map_or_else(String::new, |replicas| {
-                    format!(" (replicas: {})", number_to_js_string(replicas))
-                });
-            format!(
-                "Kubernetes {} on {} {}/{}{replicas}",
+            let mut values = vec![
                 of("action"),
                 of("workloadKind"),
                 of("namespace"),
-                of("workloadName")
-            )
+                of("workloadName"),
+            ];
+            match config.get("replicas").and_then(Value::as_f64) {
+                Some(replicas) => {
+                    values.push(("replicas", plain_number(replicas)));
+                    Sentence::of(
+                        "Kubernetes {{action}} on {{workloadKind}} {{namespace}}/{{workloadName}} (replicas: {{replicas}})",
+                        values,
+                    )
+                }
+                None => Sentence::of(
+                    "Kubernetes {{action}} on {{workloadKind}} {{namespace}}/{{workloadName}}",
+                    values,
+                ),
+            }
         }
-        "Kubernetes" => format!("Runs kubectl commands on a runner: {}", of("script")),
-        _ => Value::Object(config.clone()).to_string(),
+        "Kubernetes" => Sentence::of(
+            "Runs kubectl commands on a runner: {{script}}",
+            vec![of("script")],
+        ),
+        _ => return json!(Value::Object(config.clone()).to_string()).into(),
+    };
+    words.into()
+}
+
+/// A step's type, as the runbook's Steps page names it (`AI_READ_RUNBOOK_STEP_TYPES`).
+const STEP_TYPES: [(&str, &str); 10] = [
+    (MANUAL, "Manual checklist step"),
+    ("JavaScript", "JavaScript"),
+    ("HttpRequest", "HTTP request"),
+    ("Bash", "Bash script"),
+    ("AI", "AI step"),
+    ("SSH", "SSH script"),
+    ("Kubernetes", "kubectl script"),
+    ("Kubectl", "kubectl command"),
+    ("ResourceCommand", "Resource command"),
+    ("McpProxy", "External MCP Server"),
+];
+
+/// What a runbook leaves under an answer: its steps, or its card when it has none.
+fn shown(name: &str, description: Option<String>, is_enabled: bool, steps: &[Step]) -> ReadWidget {
+    if steps.is_empty() {
+        let state = match is_enabled {
+            true => "Enabled",
+            false => "Disabled",
+        };
+        let description = description.unwrap_or_else(|| "—".to_owned());
+        return ReadCard {
+            title: "Runbook".to_owned(),
+            heading: match name {
+                "" => "Runbook".to_owned(),
+                name => name.to_owned(),
+            },
+            kind: "Runbook",
+            line: vec![Sentence::plain(state).into()],
+            facts: vec![
+                (term("Description").into(), json!(description).into()),
+                (term("Steps").into(), figure(0).into()),
+            ],
+            status_color: None,
+        }
+        .into();
     }
+    let cells = steps
+        .iter()
+        .zip(1..)
+        .map(|(step, number)| {
+            let of = |key: &str| step.get(key).cloned().unwrap_or(Value::Null);
+            vec![
+                json!(number).into(),
+                of("title").into(),
+                named(of("type"), &STEP_TYPES),
+                instructions(step),
+            ]
+        })
+        .collect();
+    let columns = [
+        Column::number("stepNumber", "#"),
+        Column::text("title", "Step"),
+        Column::text("type", "Type"),
+        Column::text("instructions", "Instructions"),
+    ];
+    let title = Sentence::of("Runbook: {{name}}", vec![("name", said(name))]);
+    ReadWidget::table(&title, &columns, cells).noting(description)
 }
 
 /// `query_runbooks`: the project's runbooks, the newest first, or one with its steps and its
@@ -177,7 +264,30 @@ pub(super) async fn query_runbooks(
         })
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
-    let label = match !rows.is_empty() && total > rows.len() as u64 {
+    let is_paged = !rows.is_empty() && total > rows.len() as u64;
+    let count = ("count", figure(rows.len()));
+    let table = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::text("name", "Name"),
+            Column::number("stepCount", "Steps"),
+            Column::text("enabled", "Enabled"),
+            Column::text("description", "Description"),
+        ];
+        let cells = cells_with(&rows, &columns, |key, value| match key {
+            "enabled" => yes_or_no(value == json!(true)),
+            _ => value.into(),
+        });
+        let title = Sentence::of("Runbooks ({{count}})", vec![count.clone()]);
+        let table = ReadWidget::table(&title, &columns, cells);
+        match is_paged {
+            true => table.saying(&Sentence::of(
+                "Showing {{shown}} of {{total}} runbooks",
+                vec![("shown", figure(rows.len())), ("total", figure(total))],
+            )),
+            false => table,
+        }
+    });
+    let label = match is_paged {
         true => {
             result.text = format!(
                 "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{}",
@@ -185,15 +295,14 @@ pub(super) async fn query_runbooks(
                 page.skip as usize + rows.len(),
                 result.text
             );
-            format!("Runbooks ({} of {total})", rows.len())
+            Sentence::of(
+                "Runbooks ({{count}} of {{total}})",
+                vec![count, ("total", figure(total))],
+            )
         }
-        false => format!("Runbooks ({} found)", rows.len()),
+        false => Sentence::of("Runbooks ({{count}} found)", vec![count]),
     };
-    Ok(ToolOutput::of(
-        result,
-        label,
-        CitationTarget::page("Runbooks"),
-    ))
+    Ok(ToolOutput::of(result, label, CitationTarget::page("Runbooks")).showing(table))
 }
 
 async fn one_runbook(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> {
@@ -216,7 +325,7 @@ async fn one_runbook(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError
         let nothing: [Row; 0] = [];
         return Ok(ToolOutput::of(
             serialize_rows(&nothing, HIDE_ALL),
-            format!("Runbook {id}"),
+            Sentence::of("Runbook {{id}}", vec![("id", said(id))]),
             target,
         ));
     };
@@ -266,7 +375,7 @@ async fn one_runbook(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError
             ("title", of("title")),
             ("type", of("type")),
             ("description", of("description")),
-            ("instructions", json!(instructions(step))),
+            ("instructions", instructions(step).english()),
             (
                 "noLongerRuns",
                 json!(no_longer_runs.then_some(REMOVED_CREDENTIAL_NOTE)),
@@ -298,15 +407,17 @@ async fn one_runbook(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError
             ("failureReason", value("failureReason")),
         ]
     }));
-    let steps = match steps.len() {
-        1 => "1 step".to_owned(),
-        count => format!("{count} steps"),
-    };
-    Ok(ToolOutput::of(
-        serialize_rows(&rows, HIDE_ALL),
-        format!("Runbook \"{name}\" ({steps})"),
-        target,
-    ))
+    let label = Sentence::counting(
+        PluralTemplate {
+            one: "Runbook \"{{name}}\" ({{count}} step)",
+            other: "Runbook \"{{name}}\" ({{count}} steps)",
+        },
+        i64::try_from(steps.len()).unwrap_or(i64::MAX),
+        vec![("name", said(name.as_str()))],
+    );
+    let is_enabled = value("isEnabled") != json!(false);
+    let shown = shown(&name, text(&runbook, "description"), is_enabled, &steps);
+    Ok(ToolOutput::of(serialize_rows(&rows, HIDE_ALL), label, target).showing(Some(shown)))
 }
 
 #[cfg(test)]
@@ -369,7 +480,7 @@ mod tests {
             ),
             (json!({ "type": "Bash" }), "Runs bash on a runner: "),
         ] {
-            assert_eq!(instructions(&object(step)), wanted);
+            assert_eq!(instructions(&object(step)).english(), wanted);
         }
     }
 }

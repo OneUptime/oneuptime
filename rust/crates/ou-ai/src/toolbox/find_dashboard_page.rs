@@ -13,6 +13,7 @@ use crate::dashboard_record_pages::{
     first_off_product, products_of_dashboard_page, record_kind, record_kinds,
 };
 use crate::docs_tool_reads::{find_dashboard_pages, DashboardPage};
+use crate::setup_actions::words::{text as said, MenuPath, Sentence, SentenceValue};
 use ou_db_pg::server_products::{product_off_message, OffProduct, ServerProductsOff};
 use ou_schema_ir::PgTableDescriptor;
 use ou_workflow::run_records::{format_record_number, run_record_columns};
@@ -31,24 +32,35 @@ fn no_page(query: &str, text: impl Into<String>) -> ToolExecutionOutcome {
         text: text.into(),
         row_count: Some(0),
         error_message: None,
-        details: Some(ReadDetails {
-            label: format!("Dashboard page: {query}"),
-            target: None,
-            redaction_count: 0,
-            is_truncated: false,
-        }),
+        details: Some(ReadDetails::of(
+            Sentence::of("Dashboard page: {{query}}", vec![("query", said(query))]),
+            None,
+        )),
     }
 }
 
 /// The button of an answer (`DashboardPageCitations.ts`): where the menus have the page, and its
 /// route from this server's own catalog, which the Dashboard checks before it opens it.
-fn button(menu_path: &str, params: Value) -> Option<ReadDetails> {
-    Some(ReadDetails {
-        label: format!("Page: {menu_path}"),
-        target: Some(json!({ "type": "DashboardPage", "params": params })),
-        redaction_count: 0,
-        is_truncated: false,
-    })
+fn button(menu_path: MenuPath, params: Value) -> Option<ReadDetails> {
+    let label = Sentence::of(
+        "Page: {{path}}",
+        vec![("path", SentenceValue::MenuPath(menu_path))],
+    );
+    let target = json!({ "type": "DashboardPage", "params": params });
+    Some(ReadDetails::of(label, Some(target)))
+}
+
+/// Where the menus have a page of the project.
+fn menu_path_of(page: &DashboardPage) -> MenuPath {
+    let mut names: Vec<&str> = page.where_path.iter().map(String::as_str).collect();
+    names.push(&page.title);
+    let mut path = MenuPath::of(&names);
+    // The key the Dashboard has for its name, where that is not the name in English.
+    if let (Some(key), Some(name)) = (&page.title_key, path.names.last_mut()) {
+        name.clone_from(key);
+        path.values = page.title_values.clone().unwrap_or_default();
+    }
+    path
 }
 
 /// What opens a page of the project: its route and title, and the key its button is drawn by
@@ -144,7 +156,7 @@ impl PgClickHouseToolExecutor {
                 json!("Call again with its title as query and its where as place.");
         }
         ToolExecutionOutcome {
-            details: button(&opens, page_params(first)),
+            details: button(menu_path_of(first), page_params(first)),
             ..json_outcome(answer, count)
         }
     }
@@ -222,7 +234,7 @@ impl PgClickHouseToolExecutor {
             params["recordTitle"] = json!(utf16_prefix(&name, MAX_CITED_RECORD_TITLE_CHARS));
         }
         ToolExecutionOutcome {
-            details: button(&menu_path.join(" > "), params),
+            details: button(MenuPath::of(&menu_path), params),
             ..json_outcome(answer, count)
         }
     }

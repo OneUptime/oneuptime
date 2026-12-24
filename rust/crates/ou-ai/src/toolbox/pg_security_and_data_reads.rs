@@ -7,7 +7,9 @@ use serde_json::{json, Map, Value};
 use super::action_tools::{format_db_error, pg_table};
 use super::pg_viewer_reads::{pg_select_cols, pg_sort, pg_str};
 use super::*;
-use crate::agentic::ToolExecutionOutcome;
+use crate::agentic::{ReadDetails, ToolExecutionOutcome};
+use crate::read_widgets::shown::figure;
+use crate::setup_actions::words::Sentence;
 
 fn arg_skip(args: &Value) -> u64 {
     args.get("skip")
@@ -111,7 +113,14 @@ impl PgClickHouseToolExecutor {
             })
             .collect();
         let n = rows.len();
-        Ok(json_outcome(json!({ "rows": rows, "count": n }), n))
+        let source = Sentence::of(
+            "Connected code repositories ({{count}})",
+            vec![("count", figure(n))],
+        );
+        Ok(ToolExecutionOutcome {
+            details: Some(ReadDetails::of(source, None)),
+            ..json_outcome(json!({ "rows": rows, "count": n }), n)
+        })
     }
 }
 

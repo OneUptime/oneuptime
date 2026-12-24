@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "Bereikbaarheidsoproepen, laatste {{days}} dagen ({{count}} van {{total}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "Bereikbaarheidsoproepen, laatste {{hours}} uur ({{count}} gevonden)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "Bereikbaarheidsoproepen, laatste {{hours}} uur ({{count}} van {{total}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "Bereikbaarheidsoproepen, {{start}} – {{end}} ({{count}} gevonden)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "Bereikbaarheidsoproepen, {{start}} – {{end}} ({{count}} van {{total}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "Het oproepen begint om {{time}}, tenzij OneUptime AI deze waarschuwing eerder oplost.",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "Het oproepen begint om {{time}}, tenzij OneUptime AI dit incident eerder oplost.",
   "On-call policies": "Bereikbaarheidsbeleid",

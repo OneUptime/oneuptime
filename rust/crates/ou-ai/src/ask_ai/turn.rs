@@ -47,14 +47,16 @@ use crate::llm::{
 use crate::project_llm_backend::{
     completion_response_of, llm_error_of, ProjectLlmBackend, ProjectLlmCallContext,
 };
+use crate::read_widgets::of_source;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::Heartbeat;
 use crate::run_shared::{offer_reader, RunShared};
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
+use crate::setup_actions::words::Sentence;
 use crate::setup_actions::workflow::{
     check_workflow_draft_text, find_workflow_components, is_workflow_read, step_fingerprints,
-    CHECK_WORKFLOW_DRAFT,
+    CHECK_WORKFLOW_DRAFT, WORKFLOW_COMPONENTS_CITATION, WORKFLOW_DRAFT_CITATION,
 };
 use crate::setup_actions::{
     order_for_run, ActionOutcome, ConversationSoFar, PlannedCall, SetupAction, SetupActionContext,
@@ -247,7 +249,8 @@ struct Tally {
     failure: Option<String>,
     /// The actions the turn proposed, ran or refused, as its answer keeps them.
     tool_actions: ToolActions,
-    /// The cards the turn's actions left (`state.widgets`), each tied to its citation.
+    /// What the turn's reads and actions left under the answer (`state.widgets`), each tied to
+    /// its citation.
     widgets: Vec<Value>,
     /// Records (workflows and code files) seen in kept earlier turns of this conversation
     /// (`state.recordsSeenBeforeTurn`).
@@ -719,12 +722,9 @@ impl ObservabilityToolExecutor for TurnTools {
             let citation_id = format!("C{}", tally.citations.len() + 1);
             let (text, is_cut) = fit_to_frame(tool_name, &redacted.text, &citation_id, row_count);
             let bytes_sent = text.len();
-            let details = outcome.details.unwrap_or_else(|| ReadDetails {
-                label: citation_label(tool_name),
-                target: None,
-                redaction_count: 0,
-                is_truncated: false,
-            });
+            let details = outcome
+                .details
+                .unwrap_or_else(|| ReadDetails::of(citation_label(tool_name), None));
             let is_truncated = is_cut || details.is_truncated;
             if let Some((file, fingerprints)) = file_shown {
                 record_seen = file
@@ -738,6 +738,9 @@ impl ObservabilityToolExecutor for TurnTools {
                 "queryArguments": tool_arguments,
                 "rowCount": row_count,
             });
+            if let Some(words) = details.words {
+                citation["words"] = words;
+            }
             if let Some(target) = details.target {
                 citation["target"] = target;
             }
@@ -745,6 +748,11 @@ impl ObservabilityToolExecutor for TurnTools {
                 citation["recordSeen"] = seen;
             }
             tally.citations.push(citation);
+            if let Some(widget) = details.widget {
+                let widget_id = format!("W{}", tally.widgets.len() + 1);
+                let widget = of_source(widget, &widget_id, &citation_id);
+                tally.widgets.push(widget);
+            }
             tally.egress.push(json!({
                 "toolName": tool_name,
                 "rowCount": row_count,
@@ -866,24 +874,26 @@ impl TurnTools {
             };
             query_workflows(&reader, arguments)
                 .await
-                .map(|read| (read.text, read.row_count, read.steps_shown))
+                .map(|read| (read.text, read.row_count, read.details, read.steps_shown))
                 .map_err(|error| failure_text(&error))
         } else if tool_name == CHECK_WORKFLOW_DRAFT {
             let read = check_workflow_draft_text(arguments);
-            Ok((read.text, read.row_count, None))
+            let details = ReadDetails::of(Sentence::plain(WORKFLOW_DRAFT_CITATION), None);
+            Ok((read.text, read.row_count, details, None))
         } else {
+            let details = ReadDetails::of(Sentence::plain(WORKFLOW_COMPONENTS_CITATION), None);
             find_workflow_components(arguments, ctx.as_ref())
                 .await
-                .map(|read| (read.text, read.row_count, None))
+                .map(|read| (read.text, read.row_count, details, None))
         };
         Some(match read {
-            Ok((text, row_count, steps_shown)) => (
+            Ok((text, row_count, details, steps_shown)) => (
                 ToolExecutionOutcome {
                     success: true,
                     text,
                     row_count: Some(row_count),
                     error_message: None,
-                    details: None,
+                    details: Some(details),
                 },
                 steps_shown,
             ),

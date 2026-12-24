@@ -33391,6 +33391,8 @@
   "On-call pages, last {{days}}d ({{count}} of {{total}})": "ऑन-कॉल पेज, पिछले {{days}} दिन ({{total}} में से {{count}})",
   "On-call pages, last {{hours}}h ({{count}} found)": "ऑन-कॉल पेज, पिछले {{hours}} घंटे ({{count}} मिले)",
   "On-call pages, last {{hours}}h ({{count}} of {{total}})": "ऑन-कॉल पेज, पिछले {{hours}} घंटे ({{total}} में से {{count}})",
+  "On-call pages, {{start}} – {{end}} ({{count}} found)": "ऑन-कॉल पेज, {{start}} – {{end}} ({{count}} मिले)",
+  "On-call pages, {{start}} – {{end}} ({{count}} of {{total}})": "ऑन-कॉल पेज, {{start}} – {{end}} ({{total}} में से {{count}})",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this alert first.": "ऑन-कॉल बुलावा {{time}} पर शुरू होगा, जब तक OneUptime AI इस अलर्ट को पहले हल न कर दे।",
   "On-call paging starts at {{time}} unless OneUptime AI resolves this incident first.": "ऑन-कॉल बुलावा {{time}} पर शुरू होगा, जब तक OneUptime AI इस घटना को पहले हल न कर दे।",
   "On-call policies": "ऑन-कॉल नीतियां",
