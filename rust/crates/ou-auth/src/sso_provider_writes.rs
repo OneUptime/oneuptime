@@ -305,7 +305,13 @@ pub struct SignInRulesAnnounceHooks {
 struct ChangedProjects(BTreeSet<String>);
 
 /// The columns of the server's providers and their attachments that decide whom they sign in.
-const SERVER_RULE_COLUMNS: &[&str] = &["isEnabled", "restrictToAttachedProjects"];
+const SERVER_RULE_COLUMNS: &[&str] = &[
+    "isEnabled",
+    "restrictToAttachedProjects",
+    "projectId",
+    "globalSsoId",
+    "globalOidcId",
+];
 
 impl SignInRulesAnnounceHooks {
     async fn announce(&self, project_id: Option<String>) {
