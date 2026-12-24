@@ -39,8 +39,8 @@ use crate::ask_ai::page_context::PageContext;
 use crate::ask_ai::prompt::{build_system_prompt, ChatAppPrompt, PromptInputs};
 use crate::ask_ai::tools::{citation_label, offered_tool_names, ASK_AI_WORKFLOW_READS};
 use crate::external_mcp::toolkit::{
-    may_use_servers, servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpRunToolkit,
-    CALL_MCP_TOOL, LIST_MCP_TOOLS,
+    may_use_servers, servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpChatApp,
+    McpPurpose, McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use crate::governance::{
     AIRunTimeLimitSource, AI_DISABLED_MESSAGE, CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES,
@@ -374,13 +374,6 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
             .resolve_channel_record(project_id, request.channel_id.as_deref(), &request.props)
             .await;
 
-        let mcp: AnswerMcpServers = match &self.external_mcp {
-            Some(access) => {
-                servers_for_answer(access, project_id, may_use_servers(&request.props)).await
-            }
-            None => AnswerMcpServers::default(),
-        };
-
         let mut caller_props = request.props.clone();
         caller_props.tenant_id = Some(project_id.to_string());
 
@@ -389,9 +382,6 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
             .into_iter()
             .filter(|name| !ASK_AI_WORKFLOW_READS.contains(&name.as_str()))
             .collect();
-        if mcp.toolkit.is_some() {
-            offered_tools.extend([LIST_MCP_TOOLS.to_owned(), CALL_MCP_TOOL.to_owned()]);
-        }
 
         let ask_ai_url = self.ask_ai_url(project_id);
         let (app_name, incident_command, page_command, command_note) = match &request.surface {
@@ -431,6 +421,26 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
                 )
             }
         };
+
+        let mcp: AnswerMcpServers = match &self.external_mcp {
+            Some(access) => {
+                let app = McpChatApp {
+                    name: app_name.to_owned(),
+                    ask_ai_url: ask_ai_url.clone(),
+                };
+                servers_for_answer(
+                    access,
+                    project_id,
+                    may_use_servers(&request.props),
+                    McpPurpose::ChatApp(app),
+                )
+                .await
+            }
+            None => AnswerMcpServers::default(),
+        };
+        if mcp.toolkit.is_some() {
+            offered_tools.extend([LIST_MCP_TOOLS.to_owned(), CALL_MCP_TOOL.to_owned()]);
+        }
 
         let mut system_prompt = build_system_prompt(&PromptInputs {
             now: Utc::now(),

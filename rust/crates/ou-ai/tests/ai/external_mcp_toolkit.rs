@@ -8,11 +8,12 @@ use std::sync::Arc;
 use ou_ai::ai_rules::{mcp_server_allowance, RuleEntity};
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::external_mcp::toolkit::{
-    may_use_servers, servers_for_answer, ExternalMcpAccess, McpPurpose, McpRunToolkit,
+    may_use_servers, servers_for_answer, ExternalMcpAccess, McpChanges, McpPurpose, McpRunToolkit,
     McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
+use ou_ai::setup_actions::ToolRefusal;
 use ou_ai::store::memory::InMemoryProject;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, UserPermission};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -369,14 +370,15 @@ async fn an_answer_uses_the_servers_only_for_who_may_read_them() -> TestResult {
         );
     }
 
-    let offered = servers_for_answer(&access, PROJECT, true).await;
+    let chat = || McpPurpose::Chat(McpChanges::WithApproval);
+    let offered = servers_for_answer(&access, PROJECT, true, chat()).await;
     assert!(offered.toolkit.is_some());
     assert!(offered
         .instructions
         .is_some_and(|text| text.contains("- kagent: Kubernetes tools\n")));
 
     // Someone who may not is told so, and not which servers there are.
-    let refused = servers_for_answer(&access, PROJECT, false).await;
+    let refused = servers_for_answer(&access, PROJECT, false, chat()).await;
     assert!(refused.toolkit.is_none());
     let instructions = refused.instructions.ok_or("a section about the servers")?;
     assert!(
@@ -386,7 +388,53 @@ async fn an_answer_uses_the_servers_only_for_who_may_read_them() -> TestResult {
     assert!(!instructions.contains("kagent"), "{instructions}");
 
     // A project without servers is told nothing of them.
-    let none = servers_for_answer(&access, OTHER_PROJECT, true).await;
+    let none = servers_for_answer(&access, OTHER_PROJECT, true, chat()).await;
     assert!(none.toolkit.is_none() && none.instructions.is_none());
     Ok(())
+}
+
+/// `#17136`: a change in a system outside OneUptime takes what starting a runbook takes.
+#[test]
+fn who_may_start_a_runbook_may_change_something_through_an_mcp_server() {
+    for permission in ["ProjectMember", "CreateRunbookExecution", "RunbookMember"] {
+        let person = member(USER, &[permission]);
+        assert_eq!(
+            McpChanges::of(&person, PROJECT, false),
+            McpChanges::WithApproval,
+            "{permission}"
+        );
+        assert_eq!(
+            McpChanges::of(&person, PROJECT, true),
+            McpChanges::ReadOnlyConversation
+        );
+        assert!(matches!(
+            McpChanges::of(&person, OTHER_PROJECT, false),
+            McpChanges::Refused(_, ToolRefusal::Permission)
+        ));
+    }
+
+    let titles = "Project Owner, Project Admin, Create Runbook Execution, Project Member, Runbook Admin, Runbook Member";
+    assert_eq!(
+        McpChanges::of(&member(USER, &["ProjectViewer"]), PROJECT, false),
+        McpChanges::Refused(
+            format!("Refused: the person asking may not make changes through the project's MCP servers - their role does not allow it: a change takes the permission that starts a runbook (one of: {titles}). Nothing was sent. Tell them which permission is missing."),
+            ToolRefusal::Permission
+        )
+    );
+    let mut blocked = member(USER, &["ProjectMember"]);
+    if let Some(access) = blocked
+        .user_tenant_access_permission
+        .get_mut(&PROJECT.to_string())
+    {
+        access
+            .permissions
+            .push(UserPermission::block("CreateRunbookExecution"));
+    }
+    assert_eq!(
+        McpChanges::of(&blocked, PROJECT, false),
+        McpChanges::Refused(
+            format!("Refused: the person asking holds a permission a change through an MCP server takes, but a team they belong to blocks it ({titles}). Nothing was sent. Tell them why."),
+            ToolRefusal::TeamBlock
+        )
+    );
 }
