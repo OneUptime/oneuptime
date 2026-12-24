@@ -2,11 +2,11 @@
 //! judges them on what telemetry is stored then.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_app::features::Composition;
-use ou_cache::LocalCacheBackend;
 use ou_monitor::evaluator::{
     EvaluationError, MonitorStatusWriter, PgMonitorEvaluator, StatusChange, StatusWrite,
 };
@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::support::TestResult;
+use crate::support::{TestResult, LIMIT};
 
 /// Keeps no monitor's status: what is asked here is which alerts were opened.
 #[derive(Debug)]
@@ -34,6 +34,25 @@ impl MonitorStatusWriter for NoStatuses {
 
     async fn change_status(&self, _: StatusChange) -> Result<StatusWrite, EvaluationError> {
         Ok(StatusWrite::Written)
+    }
+}
+
+/// Judges `monitor` as a worker does, on what is stored now. A server that judges it at the same
+/// moment is waited for, as one worker waits for another.
+pub async fn judged(monitor: Uuid, worker: &Composition) -> TestResult {
+    let pool = worker.datastores.postgres.clone();
+    let records = MonitorRecords::new(pool.clone(), worker.database.service(), &worker.env);
+    let lock = worker.datastores.distributed_lock();
+    let evaluator = PgMonitorEvaluator::new(pool.clone(), Arc::new(NoStatuses), records, lock);
+    let clickhouse = worker.datastores.clickhouse.clone();
+    let evaluator = TelemetryMonitorEvaluator::new(pool, clickhouse, evaluator);
+    let started = Instant::now();
+    loop {
+        match evaluator.evaluate_monitor(monitor, Utc::now()).await {
+            Ok(_) => return Ok(()),
+            Err(EvaluationError::Locked(_)) if started.elapsed() < LIMIT => {}
+            Err(error) => return Err(error.into()),
+        }
     }
 }
 
@@ -129,18 +148,7 @@ impl AlertingMonitors {
 
     /// Judges `monitor` as a worker does, and returns the titles of the alerts it has opened.
     pub async fn judge(&self, monitor: Uuid, worker: &Composition) -> TestResult<Vec<String>> {
-        let pool = worker.datastores.postgres.clone();
-        let records = MonitorRecords::new(pool.clone(), worker.database.service(), &worker.env);
-        let evaluator = PgMonitorEvaluator::new(
-            pool.clone(),
-            Arc::new(NoStatuses),
-            records,
-            Arc::new(LocalCacheBackend::new(100)),
-        );
-        let clickhouse = worker.datastores.clickhouse.clone();
-        TelemetryMonitorEvaluator::new(pool, clickhouse, evaluator)
-            .evaluate_monitor(monitor, Utc::now())
-            .await?;
+        judged(monitor, worker).await?;
         let titles =
             sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "monitorId" = $1 ORDER BY 1"#);
         Ok(titles.bind(monitor).fetch_all(&self.pool).await?)

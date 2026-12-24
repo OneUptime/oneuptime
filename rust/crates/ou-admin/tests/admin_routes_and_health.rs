@@ -47,6 +47,10 @@ use tracing::level_filters::LevelFilter;
 use url::Url;
 use uuid::Uuid;
 
+#[path = "admin/record_service.rs"]
+mod record_service;
+use record_service::record_service;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 async fn fresh_pg(
@@ -1103,6 +1107,7 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     );
 
     let state = base_admin_state(pool.clone())
+        .with_record_service(record_service(&pool, "enc-secret")?)
         .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
         .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
         .with_config_snapshot(AdminConfigSnapshot::from_env(&env))
@@ -5950,6 +5955,7 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     })
     .with_app_version("18.8.0")
     .with_health_settings(settings)
+    .with_record_service(record_service(&pool, encryption_secret)?)
     .with_clickhouse(Arc::clone(&ch))
     .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
     .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
@@ -6363,10 +6369,87 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
         SELF_MONITORING_INGESTION_KEY_NAME
     );
     assert_eq!(sm_on["isIngestionKeyUsable"], true);
+    // Its monitors need statuses, which nothing gives the project here. Once it has some, turning
+    // it on again makes them.
+    assert_eq!(sm_on["monitors"], json!([]));
+    let sm_project: Uuid = Uuid::parse_str(sm_on["project"]["id"].as_str().ok_or("project.id")?)?;
+    for (name, priority, up, down) in [
+        ("Operational", 1, true, false),
+        ("Degraded", 2, false, false),
+        ("Offline", 3, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("version", "projectId", "name", "slug", "color",
+                   "priority", "isOperationalState", "isOfflineState")
+               VALUES (1, $1, $2, $2, '#22c55e', $3, $4, $5)"#,
+        )
+        .bind(sm_project)
+        .bind(name)
+        .bind(priority)
+        .bind(up)
+        .bind(down)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("version", "projectId", "name", "slug", "color", "order")
+           VALUES (1, $1, 'High', 'high', '#ef4444', 1), (1, $1, 'Low', 'low', '#f59e0b', 2)"#,
+    )
+    .bind(sm_project)
+    .execute(&pool)
+    .await?;
+    let made_before = sm_on;
+    let (st, _, sm_on) = send(
+        &router,
+        Method::POST,
+        "/api/admin/self-monitoring",
+        &auth_ref,
+        Some(json!({ "enabled": true })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{sm_on}");
+    assert_eq!(sm_on["monitors"].as_array().map(Vec::len), Some(6));
+    for kept in ["project", "dashboard", "ingestionKey"] {
+        assert_eq!(sm_on[kept]["id"], made_before[kept]["id"], "{kept}");
+    }
+    // Each waits as long as the chart's rule does, and its alert says which process, queue or job
+    // it is about (#18001).
+    let (monitor_type, steps): (String, Value) = sqlx::query_as(
+        r#"SELECT "monitorType", "monitorSteps" FROM "Monitor"
+           WHERE "projectId" = $1 AND "name" = 'OneUptimeDatabaseConnectionsWaiting'"#,
+    )
+    .bind(sm_project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(monitor_type, "Metrics");
+    let (operational, degraded, severity): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        r#"SELECT
+               (SELECT "_id" FROM "MonitorStatus" WHERE "projectId" = $1 AND "isOperationalState"),
+               (SELECT "_id" FROM "MonitorStatus" WHERE "projectId" = $1
+                   AND NOT "isOperationalState" AND NOT "isOfflineState" ORDER BY "priority" LIMIT 1),
+               (SELECT "_id" FROM "AlertSeverity" WHERE "projectId" = $1
+                   ORDER BY "order" OFFSET 1 LIMIT 1)"#,
+    )
+    .bind(sm_project)
+    .fetch_one(&pool)
+    .await?;
     assert_eq!(
-        sm_on["monitors"].as_array().map(Vec::len),
-        Some(6),
-        "must provision 6 starter alert monitors"
+        steps["value"]["defaultMonitorStatusId"],
+        operational.to_string()
+    );
+    let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+    assert_eq!(step["metricMonitor"]["rollingTime"], "Past 10 Minutes");
+    let criteria = &step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"];
+    assert_eq!(criteria["monitorStatusId"], degraded.to_string());
+    let every_value = &criteria["filters"][0]["metricMonitorOptions"]["metricAggregationType"];
+    assert_eq!(every_value, "All Values");
+    let alert = &criteria["alerts"][0];
+    assert_eq!(alert["alertSeverityId"]["value"], severity.to_string());
+    let text = alert["description"].as_str().unwrap_or_default();
+    assert!(text.starts_with("Queries in {{pod}} wait"), "{text}");
+    assert!(
+        text.ends_with("monitor-oneuptime#oneuptimedatabaseconnectionswaiting"),
+        "{text}"
     );
 
     // Verify stored TelemetryIngestionKey decrypts cleanly and its secretKeyHash matches.
@@ -6441,7 +6524,11 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     .await?;
     assert_eq!(
         sm_audit,
-        vec!["SelfMonitoringTurnedOn", "SelfMonitoringTurnedOff"]
+        [
+            "SelfMonitoringTurnedOn",
+            "SelfMonitoringTurnedOn",
+            "SelfMonitoringTurnedOff"
+        ]
     );
 
     // Contended distributed lock `self-monitoring:setup` -> 400 SELF_MONITORING_BUSY_MESSAGE.
