@@ -4,7 +4,7 @@
 //! each keeps the same fields and the vendor parsers read the same text.
 
 use crate::text::is_js_whitespace;
-use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -75,8 +75,17 @@ pub struct ParsedSyslogMessage {
     pub structured_data_raw: Option<String>,
 }
 
-/// Parses an RFC 5424, RFC 3164, or fallback raw syslog message.
+/// Parses an RFC 5424, RFC 3164, or fallback raw syslog message that came in just now.
 pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
+    parse_syslog_message_received_at(raw, Utc::now())
+}
+
+/// [`parse_syslog_message`], for a message that came in at `received_at`: an RFC 3164 timestamp
+/// does not say its year ([`time_without_a_year`]).
+pub fn parse_syslog_message_received_at(
+    raw: &str,
+    received_at: DateTime<Utc>,
+) -> Option<ParsedSyslogMessage> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -88,7 +97,7 @@ pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
         return Some(parsed);
     }
 
-    if let Some(parsed) = parse_rfc3164(trimmed, rest, priority, facility, severity) {
+    if let Some(parsed) = parse_rfc3164(trimmed, rest, priority, facility, severity, received_at) {
         return Some(parsed);
     }
 
@@ -303,12 +312,30 @@ fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, Str
     }
 }
 
+/// The time a device wrote as a month, a day and a time of day, read as UTC: it says neither its
+/// year nor its zone. The year is the one that puts the time nearest to `received_at`, so that a
+/// message written just before the new year is not a year ahead when it comes in just after. `None`
+/// for a day that neither the year of `received_at` nor the one before or after it has.
+pub fn time_without_a_year(
+    month: u32,
+    day: u32,
+    time: NaiveTime,
+    received_at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let year = received_at.year();
+    (year - 1..=year + 1)
+        .filter_map(|year| NaiveDate::from_ymd_opt(year, month, day))
+        .map(|date| date.and_time(time).and_utc())
+        .min_by_key(|at| (*at - received_at).abs())
+}
+
 fn parse_rfc3164(
     raw: &str,
     rest: &str,
     priority: Option<u16>,
     facility: Option<u16>,
     severity: Option<u16>,
+    received_at: DateTime<Utc>,
 ) -> Option<ParsedSyslogMessage> {
     let trimmed = rest.trim_start();
     // Expect "Mon DD HH:MM:SS ..." (min 15 chars)
@@ -340,11 +367,9 @@ fn parse_rfc3164(
     if time_tok.len() != 8 || time_tok.as_bytes()[2] != b':' || time_tok.as_bytes()[5] != b':' {
         return None;
     }
-    let year = Utc::now().year();
-    let stamp_str = format!("{year:04}-{month:02}-{day:02} {time_tok}");
-    let timestamp = NaiveDateTime::parse_from_str(&stamp_str, "%Y-%m-%d %H:%M:%S")
+    let timestamp = NaiveTime::parse_from_str(time_tok, "%H:%M:%S")
         .ok()
-        .map(|ndt| Utc.from_utc_datetime(&ndt));
+        .and_then(|time| time_without_a_year(month, day, time, received_at));
 
     let after_time = after_day[time_end..].trim_start();
     let (host_or_tag, remainder) = match after_time.find(char::is_whitespace) {
@@ -566,6 +591,40 @@ mod tests {
         assert_eq!(SyslogHeaderFormat::Rfc5424.as_str(), "rfc5424");
         assert_eq!(SyslogHeaderFormat::Rfc3164.as_str(), "rfc3164");
         assert_eq!(SyslogHeaderFormat::None.as_str(), "none");
+    }
+
+    #[test]
+    fn a_time_without_a_year_is_in_the_year_that_puts_it_nearest_to_when_it_came_in() {
+        let read = |written: &str, received_at: &str| {
+            let line = format!("<14>{written} fw-1 app: text");
+            let received_at = received_at.parse().unwrap_or_default();
+            let read = parse_syslog_message_received_at(&line, received_at)?;
+            Some(read.timestamp?.format("%Y %b %e %H:%M:%S").to_string())
+        };
+        for (written, received_at, year) in [
+            // Written before midnight and in after it, a moment later or in the morning.
+            ("Dec 31 23:59:58", "2026-12-31T23:59:59Z", 2026),
+            ("Dec 31 23:59:58", "2027-01-01T00:00:03Z", 2026),
+            ("Dec 31 23:59:58", "2027-01-01T09:30:00Z", 2026),
+            // A clock that is a little ahead, before midnight and after it.
+            ("Jan  1 00:01:00", "2026-12-31T23:59:30Z", 2027),
+            ("Jan  1 00:01:00", "2027-01-01T00:01:02Z", 2027),
+            // Local times east of UTC in the last hours of a year, and west of it in the first.
+            ("Jan  1 08:15:00", "2026-12-31T23:15:02Z", 2027),
+            ("Dec 31 16:00:05", "2027-01-01T00:00:06Z", 2026),
+            // The day that only a leap year has.
+            ("Feb 29 23:59:59", "2028-02-29T23:59:59Z", 2028),
+            ("Feb 29 23:59:59", "2028-03-01T00:00:01Z", 2028),
+            ("Feb 29 12:00:00", "2029-01-01T00:01:00Z", 2028),
+            // Any other day.
+            ("Feb  5 17:32:18", "2026-06-15T12:00:00Z", 2026),
+        ] {
+            let expected = format!("{year} {written}");
+            assert_eq!(read(written, received_at), Some(expected), "{received_at}");
+        }
+        // No year around this one has the day, or no year at all.
+        assert_eq!(read("Feb 29 12:00:00", "2026-06-15T12:00:00Z"), None);
+        assert_eq!(read("Feb 30 12:00:00", "2028-03-01T12:00:00Z"), None);
     }
 
     #[test]
