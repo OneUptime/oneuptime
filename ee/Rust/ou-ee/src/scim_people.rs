@@ -28,6 +28,7 @@ use crate::scim::{
     ScimUpdateBelowPlan, PROJECT_GROUP_NOT_FOUND, PROJECT_USER_NOT_FOUND, SCIM_GROUP_SCHEMA,
     SCIM_USER_SCHEMA, UNASSIGNED_TEAM_NAME,
 };
+use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps};
@@ -369,10 +370,18 @@ fn nothing_to_read() -> ScimFailure {
     db_fail(sqlx::Error::RowNotFound)
 }
 
-/// A write OneUptime refused, or one that failed, as SCIM answers it: a refusal in its own words.
+/// A write OneUptime refused, or one that failed, as SCIM answers it: a refusal in its own words,
+/// and one for now with the status that says to ask again later.
 pub(crate) fn write_fail(error: DbError) -> ScimFailure {
+    let for_now = |status, detail| ScimFailure {
+        status,
+        scim_type: None,
+        detail,
+    };
     match error {
         DbError::BadData(why) | DbError::NotAuthorized(why) => ScimFailure::bad_request(&why),
+        DbError::TooManyRequests(why) => for_now(StatusCode::TOO_MANY_REQUESTS, why),
+        DbError::ServiceUnavailable(why) => for_now(StatusCode::SERVICE_UNAVAILABLE, why),
         error => {
             tracing::error!(%error, "A SCIM request could not write its change.");
             db_fail(sqlx::Error::RowNotFound)
@@ -907,7 +916,7 @@ impl PgScimStore {
         if let Some(id) = self.unassigned_team(project).await? {
             return Ok(id);
         }
-        self.create_team(json!({
+        self.create("Team", json!({
             "projectId": project,
             "name": UNASSIGNED_TEAM_NAME,
             "description": "Users provisioned via SCIM without a group assignment are placed in this team. This team has no permissions.",
@@ -919,12 +928,13 @@ impl PgScimStore {
         .await
     }
 
-    async fn create_team(&self, team: Value) -> Result<Uuid, ScimFailure> {
-        let team = team.as_object().cloned().unwrap_or_default();
+    /// Makes a row of the table `kind` with every hook of its own, and answers its id.
+    pub(crate) async fn create(&self, kind: &str, row: Value) -> Result<Uuid, ScimFailure> {
+        let row = row.as_object().cloned().unwrap_or_default();
         let root = InteractionProps::root();
         let created = self
             .service()
-            .create(table("Team")?, team, &root, Vec::new())
+            .create(table(kind)?, row, &root, Vec::new())
             .await
             .map_err(write_fail)?;
         let id = created.record.get("_id").and_then(Value::as_str);
@@ -1143,13 +1153,16 @@ impl PgScimStore {
                 team.id
             }
             None => {
-                self.create_team(json!({
-                    "projectId": conn.project_id,
-                    "name": name,
-                    "isTeamEditable": true,
-                    "isTeamDeleteable": true,
-                    "shouldHaveAtLeastOneMember": false,
-                }))
+                self.create(
+                    "Team",
+                    json!({
+                        "projectId": conn.project_id,
+                        "name": name,
+                        "isTeamEditable": true,
+                        "isTeamDeleteable": true,
+                        "shouldHaveAtLeastOneMember": false,
+                    }),
+                )
                 .await?
             }
         };
