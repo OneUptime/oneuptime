@@ -41,6 +41,7 @@ use ou_ee::team_compliance::{
     NotificationRuleInput, ProjectChannelSwitches, TeamComplianceInput, TeamComplianceSeverityJson,
     ALL_CHANNELS,
 };
+use ou_testkit::CapturedLog;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -820,6 +821,61 @@ fn a_refused_picture_is_named_and_says_what_is_taken_instead() {
     assert_eq!(refused.as_deref(), Some(unreadable));
 }
 
+/// What a start with these variables says about them in the server's log.
+async fn said_at_a_start(store: &PgGovernanceStore, variables: &[(&str, &str)]) -> Vec<String> {
+    let log = CapturedLog::default();
+    let listening = log.listen();
+    let env = EnvSource::from_pairs(variables.iter().copied());
+    store.seed_help_and_support_from_env(&env).await;
+    drop(listening);
+    let lines = log.lines().into_iter();
+    lines
+        .filter(|line| line.contains("Help and Support"))
+        .collect()
+}
+
+/// Who runs the server from Helm often never opens the page that lists them.
+#[tokio::test]
+async fn the_log_says_which_configured_help_and_support_values_are_not_used() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = PgGovernanceStore::new(pool.clone(), ch, None);
+    let email = "HELP_AND_SUPPORT_SUPPORT_EMAIL";
+    let chat = "HELP_AND_SUPPORT_CHAT";
+    let git_hub = "HELP_AND_SUPPORT_GITHUB";
+
+    // OneUptime's own default is nothing to save: a value set later is still taken over.
+    let said = said_at_a_start(&store, &[(git_hub, "shown"), (chat, "")]).await;
+    assert!(said.is_empty(), "{said:?}");
+
+    let chosen = (chat, "https://chat.example.com/help");
+    let said = said_at_a_start(&store, &[(email, "the desk"), chosen, (git_hub, "hidden")]).await;
+    assert_eq!(
+        said,
+        [
+            "WARN HELP_AND_SUPPORT_SUPPORT_EMAIL in this server's configuration was not used for Admin Dashboard > Settings > Help and Support: Enter one email address, written as name@example.com, without a name or angle brackets.",
+            "INFO Admin Dashboard > Settings > Help and Support was set from this server's configuration. Changes made on that page are kept from now on.",
+        ]
+    );
+    let said = said_at_a_start(&store, &[(email, ""), chosen, (git_hub, "hidden")]).await;
+    assert!(said.is_empty(), "nothing has changed: {said:?}");
+
+    let changed = [(email, "desk@example.com"), chosen, (git_hub, "shown")];
+    let not_applied = "INFO Not applied from this server's configuration: HELP_AND_SUPPORT_SUPPORT_EMAIL, HELP_AND_SUPPORT_GITHUB. Admin Dashboard > Settings > Help and Support holds other values since it was first saved. Change them on that page.";
+    assert_eq!(said_at_a_start(&store, &changed).await, [not_applied]);
+
+    pool.close().await;
+    let said = said_at_a_start(&store, &changed).await;
+    let failed = "ERROR Could not set Admin Dashboard > Settings > Help and Support from this server's configuration; it is tried again when the server next starts.";
+    assert!(
+        matches!(&said[..], [line] if line.starts_with(failed)),
+        "{said:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
@@ -836,14 +892,14 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
         ("HELP_AND_SUPPORT_CHAT", "https://chat.acme.test/room"),
     ]);
     store.set_backup_env(seed_env.clone());
-    assert!(store.seed_help_and_support_from_env(&seed_env).await?);
-    assert!(!store.seed_help_and_support_from_env(&seed_env).await?);
+    assert!(store.seed_help_and_support_from_env(&seed_env).await);
+    assert!(!store.seed_help_and_support_from_env(&seed_env).await);
 
     // Seed empty env -> false
     assert!(
         !store
             .seed_help_and_support_from_env(&EnvSource::new())
-            .await?
+            .await
     );
 
     let state = Arc::new(PgGovernanceApiState {
