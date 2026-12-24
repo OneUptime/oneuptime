@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { describe, expect, test } from "@jest/globals";
 import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
@@ -25,6 +27,12 @@ import {
 } from "../../../Types/Monitor/OpenStackControlPlaneAlertTemplates";
 import { getAllOpenStackLogAlertTemplates } from "../../../Types/Monitor/OpenStackLogAlertTemplates";
 import { getOpenStackMetricByMetricName } from "../../../Types/Monitor/OpenStackMetricCatalog";
+import MonitorRecommendationCatalog from "../../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import {
+  MonitorRecommendation,
+  MonitorRecommendationResourceType,
+} from "../../../Types/Monitor/Recommendation/MonitorRecommendationTypes";
+import MonitorRecommendationUtil from "../../../Types/Monitor/Recommendation/MonitorRecommendationUtil";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
 import RollingTimeUtil from "../../../Types/RollingTime/RollingTimeUtil";
 import ObjectID from "../../../Types/ObjectID";
@@ -365,6 +373,55 @@ describe("one failure, one incident: who waits for whom", () => {
       expect(getOpenStackTemplateParents(child)).toContain(id);
       expect(getOpenStackTemplateChildren(child)).not.toContain(id);
     }
+  });
+
+  /*
+   * The server links a new monitor to the others of its cloud by a list of its own, which knows
+   * an alert by what its monitor watches. Once a template here changes, the monitors made from it
+   * are linked no more until the list says the same.
+   */
+  test("the server knows the same alerts, by what they watch, and who waits for whom", () => {
+    const recommendations: Array<MonitorRecommendation> =
+      MonitorRecommendationCatalog.getAllPossibleRecommendations(
+        MonitorRecommendationResourceType.OpenStack,
+      );
+    const watches: Record<string, unknown> = {};
+    const waitedForBy: Record<string, ReadonlyArray<string>> = {};
+    const allWatched: Set<string> = new Set<string>();
+
+    for (const recommendation of recommendations) {
+      const id: string = recommendation.templateId;
+      const children: ReadonlyArray<string> = getOpenStackTemplateChildren(id);
+      const [watched]: Array<string> =
+        MonitorRecommendationUtil.getSerializedFingerprintsForRecommendation({
+          recommendation,
+          args: { ...ARGS, resourceIdentifier: "{{cloud}}" },
+        });
+
+      allWatched.add(watched!);
+
+      if (children.length > 0) {
+        waitedForBy[id] = children;
+      }
+
+      if (children.length > 0 || getOpenStackTemplateParents(id).length > 0) {
+        watches[id] = JSON.parse(watched!);
+      }
+    }
+
+    const serverList: unknown = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          __dirname,
+          "../../../../../rust/crates/ou-model-hooks/src/openstack_alerts.json",
+        ),
+        "utf8",
+      ),
+    );
+
+    expect(serverList).toEqual({ watches, waitedForBy });
+    // No two of them watch the same: one could not be told from the other.
+    expect(allWatched.size).toBe(recommendations.length);
   });
 
   test("libvirt going speaks for what nova-compute says of itself, and nothing else waits for it", () => {

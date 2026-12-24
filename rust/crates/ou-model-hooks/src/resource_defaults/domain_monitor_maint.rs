@@ -15,6 +15,7 @@ use crate::monitor_steps::{
     check_create, check_update, judges_update, read_written_steps, JUDGED_COLUMNS,
 };
 use crate::network_device_status::{restamp_monitor_backed_devices, MonitorBacked};
+use crate::openstack_alert_links::link_new_monitor;
 use crate::saved_monitor_steps::{
     complete_steps, hold_active_hours_of_monitor, only_one, project_of, stored_steps_of_one,
     written_steps, WrittenFor,
@@ -198,6 +199,8 @@ impl ModelHooks for DomainHooks {
 /// - Stamps the project's canonical operational `MonitorStatus` onto `currentMonitorStatusId`.
 /// - Generates secret keys for `Server`, `Incoming Request`, and `Incoming Email` monitors.
 /// - Assigns and preserves stable UUIDs and `defaultMonitorStatusId` inside `monitorSteps`.
+/// - Links a new monitor that is one of an OpenStack cloud's recommended alerts to the ones it
+///   waits for, and those that wait for it.
 /// - Writes a new monitor's "Monitor Created" entry, and holds its follow-up job while its create
 ///   runs (`WorkspaceCreatedMessageFirst`): the job opens its Slack, Microsoft Teams, Mattermost
 ///   and Matrix channels, posts "Monitor Created" there, and then what the create said meanwhile
@@ -283,7 +286,8 @@ impl MonitorHooks {
     }
 
     /// What a new monitor's create does once the monitor is written, but for its feed and its
-    /// follow-up job: its probes, its first status, and the owners picked on its create form.
+    /// follow-up job: its probes, the monitors of its cloud that it waits for, its first status,
+    /// and the owners picked on its create form.
     pub(super) async fn after_create(
         &self,
         ctx: HookContext<'_>,
@@ -347,7 +351,23 @@ impl MonitorHooks {
             }
         }
 
-        // 2. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
+        // 2. Link one of an OpenStack cloud's alerts to the ones it waits for.
+        let pool = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool());
+        if let (Some(pool), Some(monitor_type), Some(steps), Ok(project), Ok(monitor)) = (
+            pool,
+            extract_str(created.get("monitorType")),
+            created.get("monitorSteps"),
+            Uuid::try_parse(&project_id),
+            Uuid::try_parse(&monitor_id),
+        ) {
+            let made = (monitor_type.as_str(), steps);
+            link_new_monitor(pool, ctx.service, (project, monitor), made).await;
+        }
+
+        // 3. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
         if let Some(status_id) = created
             .get("currentMonitorStatusId")
             .and_then(ou_db_pg::relation_id::read)
@@ -398,7 +418,7 @@ impl MonitorHooks {
             }
         }
 
-        // 3. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
+        // 4. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
         attach_picked_owners(
             ctx,
             &project_id,

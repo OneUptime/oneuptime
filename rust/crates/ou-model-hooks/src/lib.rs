@@ -70,6 +70,7 @@ pub mod network_device_status;
 pub mod note_entries;
 pub mod notification_logs;
 pub mod off_hours;
+mod openstack_alert_links;
 pub mod openstack_notice_deliveries;
 pub mod openstack_scoped_rules;
 pub mod owner_feeds;
