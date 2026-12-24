@@ -174,6 +174,19 @@ impl World {
         self.svc.update_by(table(table_name)?, update_by).await
     }
 
+    /// Writes `data` to the first of the rows of `ids` alone, as OneUptime.
+    pub async fn update_first(
+        &self,
+        table_name: &str,
+        ids: &[Uuid],
+        data: Value,
+    ) -> Result<u64, DbError> {
+        let root = InteractionProps::root();
+        self.svc
+            .update_one_by(table(table_name)?, rows(ids), object(data)?, &root)
+            .await
+    }
+
     /// Deletes every row of `ids`, by one delete.
     pub async fn delete(
         &self,
