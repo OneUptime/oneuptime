@@ -19,10 +19,15 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
 const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+/// The most names looked up at a time for one caller (`HOSTNAME_RESOLVE_CONCURRENCY`).
+const DNS_LOOKUPS_AT_ONCE: usize = 8;
+/// How long the names of a probe's devices are looked up to find the one a trap came from.
+const DNS_BUDGET_PER_SENDER: Duration = Duration::from_secs(5);
 const DEFAULT_TRAP_LOG_RETENTION_DAYS: i64 = 15;
 
 /// Candidate `NetworkDevice` loaded for trap/flow/syslog attribution.
@@ -188,6 +193,37 @@ async fn resolve_hostname_ips_cached(hostname: &str) -> Vec<String> {
     resolved
 }
 
+/// The addresses that DNS names resolve to, by name in lower case, from the cache a trap's
+/// device is found with (`NetworkDeviceHydrationUtil.resolveHostnames`). A name not answered
+/// within `budget` is left out. What was asked by then still reaches the cache, for the next
+/// caller.
+pub async fn resolve_hostnames<'a>(
+    hostnames: impl Iterator<Item = &'a str>,
+    budget: Duration,
+) -> HashMap<String, Vec<String>> {
+    let names: HashSet<String> = hostnames.map(canonicalize_ip_or_host).collect();
+    let mut names = names.into_iter();
+    let mut lookups = JoinSet::new();
+    let mut resolved = HashMap::new();
+    let deadline = tokio::time::Instant::now() + budget;
+    loop {
+        for name in names.by_ref().take(DNS_LOOKUPS_AT_ONCE - lookups.len()) {
+            lookups.spawn(async move {
+                let addresses = resolve_hostname_ips_cached(&name).await;
+                (name, addresses)
+            });
+        }
+        match tokio::time::timeout_at(deadline, lookups.join_next()).await {
+            Ok(Some(answer)) => resolved.extend(answer.ok()),
+            Ok(None) => return resolved,
+            Err(_) => {
+                lookups.detach_all();
+                return resolved;
+            }
+        }
+    }
+}
+
 /// Performs 3-tier lookup of non-deleted, non-archived `NetworkDevice`s assigned to `probe_id`
 /// matching `source_ip`: Tier 1 `hostname`, Tier 2 `otherAddresses`, Tier 3 cached DNS.
 pub async fn lookup_device_tiers_by_probe_and_source(
@@ -269,11 +305,17 @@ async fn classify_device_tiers(devices: Vec<TrapCandidateDevice>, target_ip: &st
         }
     }
 
-    for dev in dns_candidates {
-        let ips = resolve_hostname_ips_cached(&dev.hostname).await;
-        if ips.iter().any(|ip| ip == target_ip) {
-            tiers.by_dns.push(dev);
-        }
+    // As in Node, a name is only looked up when no device has the address itself.
+    if tiers.is_empty() {
+        let names = dns_candidates.iter().map(|dev| dev.hostname.as_str());
+        let addresses = resolve_hostnames(names, DNS_BUDGET_PER_SENDER).await;
+        tiers.by_dns = dns_candidates
+            .into_iter()
+            .filter(|dev| {
+                let addresses = addresses.get(&canonicalize_ip_or_host(&dev.hostname));
+                addresses.is_some_and(|ips| ips.iter().any(|ip| ip == target_ip))
+            })
+            .collect();
     }
     tiers
 }

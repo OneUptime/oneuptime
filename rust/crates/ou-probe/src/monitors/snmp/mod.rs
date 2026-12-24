@@ -106,7 +106,7 @@ pub enum SnmpVersion {
 }
 
 /// SNMPv3 USM authentication digest algorithm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SnmpV3AuthProtocol {
     /// HMAC-MD5-96.
     Md5,
@@ -130,7 +130,7 @@ impl SnmpV3AuthProtocol {
 }
 
 /// SNMPv3 USM privacy encryption algorithm (`authPriv`, RFC 3414 / RFC 3826 / Blumenthal).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SnmpV3PrivProtocol {
     /// CBC-DES (RFC 3414 §8.1.1.1: 8-byte DES key + 8-byte pre-IV = 16 bytes).
     Des,
