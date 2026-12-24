@@ -308,7 +308,7 @@ pub(super) fn strip_do_not_sync_fields_from_steps(steps: &Value) -> Value {
 }
 
 /// Extracts a trimmed non-empty string from a plain string or `{ value: "..." }` wrapper.
-pub(super) fn read_id_string(val: &Value) -> Option<&str> {
+pub(crate) fn read_id_string(val: &Value) -> Option<&str> {
     val.as_str()
         .or_else(|| val.get("value").and_then(Value::as_str))
         .map(str::trim)
@@ -706,7 +706,7 @@ pub(super) fn write_step_url_text(step_data: &mut Map<String, Value>, new_url: S
 }
 
 /// Returns `true` if a `monitorDestination` JSON value is non-empty.
-pub(super) fn is_non_empty_destination(dest: &Value) -> bool {
+pub(crate) fn is_non_empty_destination(dest: &Value) -> bool {
     match dest {
         Value::String(s) => !s.trim().is_empty(),
         Value::Object(obj) => {
