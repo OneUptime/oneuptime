@@ -130,6 +130,18 @@ impl<V: Clone> TtlCache<V> {
         }
     }
 
+    /// Forgets every key that starts with `prefix`.
+    pub fn delete_prefix(&mut self, prefix: &str) {
+        let entries = &mut self.entries;
+        self.written_order.retain(|_, key| {
+            let is_kept = !key.starts_with(prefix);
+            if !is_kept {
+                entries.remove(key);
+            }
+            is_kept
+        });
+    }
+
     /// Forgets everything.
     pub fn clear(&mut self) {
         self.entries.clear();
