@@ -16,15 +16,10 @@
 //! A confirmation is kept for its session, never for the account, for
 //! `REAUTHENTICATION_WINDOW_IN_MINUTES`, where Node keeps it: in the
 //! [`ReauthenticationStore`] (Valkey). It fails closed: with the store
-//! unreachable nothing is confirmed.
-//!
-//! Where this differs from Node: the server keeps no sign-in record per
-//! session here (Node's `UserSession.additionalInfo`), so an account that
-//! confirms by signing in again (no password, no passkey) is confirmed by no
-//! sign-in, and its prompt offers the sign-in page; and the email Node sends
-//! when a session is signed out is not sent.
+//! unreachable nothing is confirmed. An account with neither a password nor a
+//! passkey confirms by signing in again, which its session's own record says.
 
-use crate::account_emails::tell_owner_of_backup_code_used;
+use crate::account_emails::{tell_owner_of_backup_code_used, tell_owner_of_signed_out_session};
 use crate::state::{CoreDomainState, PasswordRehash, UserRecord};
 use crate::users::{iso_millis, require_user};
 use crate::{DomainError, REFUSAL_CODE_FIELD};
@@ -807,7 +802,8 @@ enum ProofKind<'a> {
 /// confirmed for the window and its attempts are forgotten. Wrong: what was
 /// wrong is said, and the attempt that reaches the allowance ends the
 /// session. Returns until when it is confirmed (epoch ms). `origin` is where
-/// the request came from, for the email about a backup code it spends.
+/// the request came from, for the email about a backup code it spends or a
+/// session it ends.
 pub(crate) async fn confirm(
     state: &Arc<CoreDomainState>,
     session: &Session,
@@ -826,12 +822,12 @@ pub(crate) async fn confirm(
         .await
         .map_err(unavailable)?;
     if attempt > REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT {
-        return Err(end_session(state, session).await?);
+        return Err(end_session(state, session, &user, origin).await?);
     }
     let checked = check_proof(state, session, &user, &methods, kind, proof, origin);
     if let Some(wrong) = checked.await? {
         if attempt >= REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT {
-            return Err(end_session(state, session).await?);
+            return Err(end_session(state, session, &user, origin).await?);
         }
         return Err(DomainError::BadData(wrong));
     }
@@ -1143,16 +1139,22 @@ async fn spend_backup_code(
 
 /// The session that used its allowance up ends, and the browser is signed
 /// out (Node's `endSession`): the refusal to answer with, or why the session
-/// could not be ended.
+/// could not be ended. `user`, whose session it is, is told so by the attempt
+/// that ended it, not by one that finds it over.
 async fn end_session(
-    state: &CoreDomainState,
+    state: &Arc<CoreDomainState>,
     session: &Session,
+    user: &UserRecord,
+    origin: &RequestOrigin,
 ) -> Result<DomainError, DomainError> {
     let store = &state.store;
-    store
+    let is_ended_now = store
         .revoke_live_session(&session.user_id, &session.session_id)
         .await?;
     forget_attempts(state, session).await;
+    if is_ended_now {
+        tell_owner_of_signed_out_session(state, user, origin);
+    }
     tracing::info!(user_id = %session.user_id, "A session was signed out after {REAUTHENTICATION_FAILURES_BEFORE_SIGN_OUT} wrong attempts to confirm it was theirs.");
     Ok(DomainError::NotAuthenticated(
         SIGNED_OUT_MESSAGE.to_string(),

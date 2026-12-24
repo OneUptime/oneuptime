@@ -1324,3 +1324,88 @@ fn the_address_an_account_left_is_told_who_moved_it_and_from_where_when_it_was_t
     }
     Ok(())
 }
+
+/// Whoever had a session that was signed out after too many wrong attempts to confirm it was them
+/// is told what to do if it was not: a new password signs every device out, and without one their
+/// organization's admin has to hear of it.
+#[tokio::test]
+async fn the_owner_of_a_signed_out_session_is_told_what_to_do_about_it() -> TestResult {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let service = MailService::new(
+        Arc::new(StubEmailStore {
+            settings: Some(sendgrid_settings()),
+            ..StubEmailStore::default()
+        }),
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    let reset = "https://oneuptime.test/accounts/forgot-password";
+    let english = "A session of your OneUptime account was signed out";
+    let german = "Eine Sitzung Ihres OneUptime-Kontos wurde abgemeldet";
+    for (has_password, language, subject, words) in [
+        (
+            true,
+            None,
+            english,
+            [
+                "Your account is not locked: you can sign in as usual.",
+                "a new password signs every device out of your account.",
+            ],
+        ),
+        (
+            false,
+            None,
+            english,
+            [
+                "Your account is not locked: you can sign in as usual.",
+                "may still be able to sign in to your account. Tell your organization",
+            ],
+        ),
+        (
+            true,
+            Some("de"),
+            german,
+            [
+                "Ihr Konto ist nicht gesperrt",
+                "Ein neues Passwort meldet alle Geräte von Ihrem Konto ab.",
+            ],
+        ),
+    ] {
+        mailer
+            .send_security(AccountSecurityMail {
+                to: "ada@example.com".to_string(),
+                event: AccountSecurityEvent::SessionSignedOut { has_password },
+                origin: RequestOriginEmailVars {
+                    requested_at: "Dec 15, 2026, 1:00 AM UTC".to_string(),
+                    request_ip_address: "203.0.113.42".to_string(),
+                    request_location: "Austin, Texas, US".to_string(),
+                    request_device: "Chrome 130 on macOS".to_string(),
+                },
+                language: language.map(str::to_string),
+            })
+            .await;
+        let email = sent.lock().pop().ok_or("no email")?;
+        assert_eq!(
+            (email.to.as_str(), email.subject.as_str()),
+            ("ada@example.com", subject)
+        );
+        let html = &email.html;
+        let asked = [
+            "Dec 15, 2026, 1:00 AM UTC",
+            "203.0.113.42",
+            "Austin, Texas, US",
+            "Chrome 130 on macOS",
+        ];
+        for shown in asked.iter().chain(&words) {
+            assert!(html.contains(shown), "{shown} is not in {html}");
+        }
+        assert_eq!(html.contains(reset), has_password, "{html}");
+    }
+    Ok(())
+}
