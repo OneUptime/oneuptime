@@ -1,21 +1,16 @@
 //! Full wire-format decoders & ClickHouse row builders for secondary ingest protocols:
-//! - AWS Firehose (OTLP 1.0 length-delimited metric streams, CloudWatch JSON metrics,
-//!   CloudWatch Logs subscription batches)
+//! - AWS Firehose (OTLP 1.0 length-delimited metric streams, CloudWatch JSON metrics)
 //! - Probe Network Flows (`NetworkFlowV1`)
 
-use crate::otlp_bridge::{datetime_to_unix_nano, format_ch_datetime, format_ch_datetime64, kv_str};
+use crate::otlp_bridge::{format_ch_datetime, format_ch_datetime64, kv_str};
 use chrono::{DateTime, Utc};
 use ou_db_ch::generate_time_ordered_id;
 use ou_telemetry::otlp_codec::{
-    canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
-    InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest,
-    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpResource, ResourceLogs, ResourceMetrics,
-    ScopeLogs, ScopeMetrics,
+    InstrumentationScope, OtlpLogRecord, OtlpLogsRequest, OtlpResource, ResourceLogs, ScopeLogs,
 };
 use serde_json::{json, Map, Value};
 
 mod pyroscope;
-
 pub use pyroscope::*;
 
 /// The time that an epoch number is in nanoseconds: its size says whether it counts seconds, or
@@ -32,86 +27,6 @@ fn epoch_to_ns(num: f64) -> Option<u64> {
         Some((num * 1_000_000.0) as u64)
     } else {
         Some((num * 1_000_000_000.0) as u64)
-    }
-}
-
-fn json_to_finite_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
-        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
-        _ => None,
-    }
-}
-
-// ============================================================================
-// 3. AWS Firehose CloudWatch Logs
-// ============================================================================
-
-/// Builds an `OtlpLogRecord` from a CloudWatch Logs subscription `logEvent`.
-pub fn cloudwatch_log_event_to_otlp(
-    ev: &Value,
-    log_group: &str,
-    log_stream: &str,
-    account_id: &str,
-    region: &str,
-    now_ns: u64,
-) -> OtlpLogRecord {
-    let msg = ev
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let time_ns = ev
-        .get("timestamp")
-        .and_then(Value::as_f64)
-        .and_then(epoch_to_ns)
-        .unwrap_or(now_ns);
-    let first_tok = msg
-        .trim_start()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .find(|w| !w.is_empty())
-        .unwrap_or("");
-    let sev_num = {
-        let n = log_severity_number_from_text(first_tok);
-        if n > 0 {
-            n
-        } else {
-            9
-        }
-    };
-    let mut attrs = vec![kv_str("cloud.provider", "aws")];
-    if !log_group.is_empty() {
-        attrs.push(kv_str("aws.log_group", log_group));
-    }
-    if !log_stream.is_empty() {
-        attrs.push(kv_str("aws.log_stream", log_stream));
-    }
-    if !account_id.is_empty() {
-        attrs.push(kv_str("cloud.account.id", account_id));
-    }
-    if !region.is_empty() {
-        attrs.push(kv_str("cloud.region", region));
-    }
-    if let Some(id) = ev
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        attrs.push(kv_str("aws.log_event_id", id));
-    }
-    OtlpLogRecord {
-        time_unix_nano: time_ns,
-        observed_time_unix_nano: now_ns,
-        severity_number: sev_num,
-        severity_text: canonical_severity_text_for_number(sev_num).to_string(),
-        body: Some(AnyValue::String(msg)),
-        attributes: attrs,
-        dropped_attributes_count: 0,
-        flags: 0,
-        trace_id: String::new(),
-        span_id: String::new(),
-        event_name: String::new(),
     }
 }
 
