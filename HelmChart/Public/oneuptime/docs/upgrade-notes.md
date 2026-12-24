@@ -105,9 +105,11 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `externalValkey.tls`, `externalClickhouse.tls`), the Job asks each of them
   first. When OneUptime refuses a certificate, the Job stops, its log says what
   is wrong and which value to change, and the old pods serve. The certificates
-  that Node.js took are taken, with one exception: a CA in a `BEGIN TRUSTED
-  CERTIFICATE` block is no longer read. Write it anew, with `openssl x509 -in
-  old.pem -out new.pem`. See
+  that Node.js took are taken, with two exceptions. A CA in a `BEGIN TRUSTED
+  CERTIFICATE` block is no longer read: write it anew, with `openssl x509 -in
+  old.pem -out new.pem`. And a certificate for `localhost` is not taken for a
+  PostgreSQL that `externalPostgres.host` names by its IP address: make one
+  that names the address. See
   [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
 - **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
   again.** Where it runs (`medium`, `large` and `petabyte`, or
