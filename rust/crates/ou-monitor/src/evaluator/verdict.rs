@@ -545,11 +545,8 @@ impl PgMonitorEvaluator {
         } else if !is_met && !says_nothing {
             ensure_lock_held(guard)?;
             let cause = default_status_root_causes::NO_CRITERIA_MET;
-            let tells_owners = !evaluation.incidents_resolved.is_empty();
             let because = (cause, StatusChangedBy::Nothing { is_met: false });
-            let back = self
-                .move_to_default(judged, because, tells_owners, summary)
-                .await?;
+            let back = self.move_to_default(judged, because, summary).await?;
             evaluation.status_changed_to = back.changed_to;
             return Ok(back.is_back);
         }
@@ -687,11 +684,8 @@ impl PgMonitorEvaluator {
             if incidents.open.is_empty() && alerts.open.is_empty() {
                 ensure_lock_held(guard)?;
                 let cause = "All grouped incidents resolved. Change to default status.";
-                let tells_owners = !evaluation.incidents_resolved.is_empty();
                 let because = (cause, StatusChangedBy::Nothing { is_met: false });
-                let status = self
-                    .move_to_default(judged, because, tells_owners, summary)
-                    .await?;
+                let status = self.move_to_default(judged, because, summary).await?;
                 evaluation.status_changed_to = status.changed_to;
             }
             return Ok(());
@@ -814,11 +808,8 @@ impl PgMonitorEvaluator {
         if !has_open_grouped {
             ensure_lock_held(guard)?;
             let cause = default_status_root_causes::NO_CRITERIA_MET;
-            let tells_owners = !evaluation.incidents_resolved.is_empty();
             let because = (cause, StatusChangedBy::Nothing { is_met: false });
-            let status = self
-                .move_to_default(judged, because, tells_owners, summary)
-                .await?;
+            let status = self.move_to_default(judged, because, summary).await?;
             evaluation.status_changed_to = status.changed_to;
         }
         Ok(())
@@ -942,7 +933,7 @@ impl PgMonitorEvaluator {
         }
         let cause = default_status_root_causes::NO_STATUS_CRITERIA_MET;
         let because = (cause, StatusChangedBy::Nothing { is_met: true });
-        self.move_to_default(judged, because, false, summary).await
+        self.move_to_default(judged, because, summary).await
     }
 
     /// Node's `MonitorStatusTimelineUtil.updateMonitorStatusTimeline`: the
@@ -985,20 +976,19 @@ impl PgMonitorEvaluator {
         let root_cause = whole.as_deref().unwrap_or(root_cause);
         let id = stored_id(criteria.get("id"));
         let by = StatusChangedBy::Criteria(id.as_deref(), criteria_name(criteria));
-        self.change_status(judged, status, (root_cause, by), true, summary)
+        self.change_status(judged, status, (root_cause, by), summary)
             .await
     }
 
     /// Node's `moveToDefaultStatus`: the monitor takes its default status,
     /// unless it has it, its latest status event does, or its project has no
-    /// such status. That is no news to its owners, unless it ends an incident
-    /// (`tells_owners`). While another step of the monitor is worse, it has the
-    /// status of that.
+    /// such status. Its owners hear of it as of any other status: the monitor
+    /// is back. While another step of the monitor is worse, it has the status
+    /// of that.
     async fn move_to_default(
         &self,
         judged: &Judged<'_>,
         because: (&str, StatusChangedBy<'_>),
-        tells_owners: bool,
         summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
         let default = judged.default_status.as_deref();
@@ -1027,9 +1017,7 @@ impl PgMonitorEvaluator {
             );
             return Ok(StatusOfCheck::default());
         };
-        let status = self
-            .change_status(judged, status, because, tells_owners, summary)
-            .await?;
+        let status = self.change_status(judged, status, because, summary).await?;
         Ok(StatusOfCheck {
             is_back: status.is_decided,
             ..status
@@ -1054,8 +1042,7 @@ impl PgMonitorEvaluator {
         };
         let root_cause = worse.root_cause();
         let because = (root_cause.as_str(), StatusChangedBy::OtherSteps);
-        self.change_status(judged, status, because, true, summary)
-            .await
+        self.change_status(judged, status, because, summary).await
     }
 
     /// Whether the monitor is in `status` as the check found it, or by its latest status event.
@@ -1076,7 +1063,6 @@ impl PgMonitorEvaluator {
         judged: &Judged<'_>,
         status: ProjectStatus,
         (root_cause, by): (&str, StatusChangedBy<'_>),
-        tells_owners: bool,
         summary: &mut MonitorEvaluationSummary,
     ) -> Result<StatusOfCheck, EvaluationError> {
         let monitor_id = judged.monitor_id;
@@ -1090,7 +1076,7 @@ impl PgMonitorEvaluator {
                 is_operational: status.is_operational,
                 starts_at: judged.now,
                 root_cause: root_cause.to_string(),
-                is_owner_notified: !tells_owners,
+                is_owner_notified: false,
                 status_change_log: Some(kept_check),
             })
             .await?;

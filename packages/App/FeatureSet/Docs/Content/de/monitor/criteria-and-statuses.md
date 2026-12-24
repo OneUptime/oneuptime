@@ -338,7 +338,7 @@ Der betriebsbereite und der Offline-Status sind als **Vordefiniert** markiert: S
 
 Jede Statusänderung wird in der **Status-Zeitachse** des Monitors festgehalten: wann sie begann, wie lange sie dauerte, und **Ursache anzeigen** für das Kriterium, das sie gesetzt hat. **Monitor-Statusereignis erstellen** fügt einen Status von Hand hinzu. Bei einem Monitor, den Sonden prüfen, setzt die nächste Prüfung, die ein Kriterium mit einem Status trifft, diesen Status wieder.
 
-Eine Änderung des Monitorstatus benachrichtigt seine Eigentümer nur, wenn sie **Überwachungsstatus geändert** in ihren Benachrichtigungseinstellungen eingeschaltet haben: Es ist zu Beginn aus. Ein Monitor, der in seinen **Standard-Überwachungsstatus** zurückgeht, weil kein Kriterium zutraf, benachrichtigt niemanden. Siehe [Was für ein neues Mitglied eingeschaltet ist](/docs/notifications/notification-settings#was-für-ein-neues-mitglied-eingeschaltet-ist).
+Eine Änderung des Monitorstatus benachrichtigt seine Eigentümer nur, wenn sie **Überwachungsstatus geändert** in ihren Benachrichtigungseinstellungen eingeschaltet haben: Es ist zu Beginn aus. Siehe [Was für ein neues Mitglied eingeschaltet ist](/docs/notifications/notification-settings#was-für-ein-neues-mitglied-eingeschaltet-ist).
 
 ## Einen Monitorstatus archivieren
 

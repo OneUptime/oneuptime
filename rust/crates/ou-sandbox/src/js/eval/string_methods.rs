@@ -250,7 +250,7 @@ impl Evaluator {
             body_failure,
         } = response;
         let refusal = if is_counted {
-            refusal_of(body.len(), body_failure)
+            refusal_of(body_failure)
         } else {
             self.host.http_budget.charge_response(
                 body.len(),
