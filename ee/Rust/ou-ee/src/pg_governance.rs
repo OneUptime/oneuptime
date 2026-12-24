@@ -9,9 +9,9 @@
 
 use crate::audit_export::{
     build_session_audit_changes, build_sign_in_failure_changes, infer_root_resource_column,
-    is_audit_secret_column, is_audit_table_exempt, is_operation_excluded_from_audit,
-    limit_audit_value, looks_like_secret_name, resource_name_columns_for_table,
-    resource_name_relation, AUDIT_NAME_LIKE_COLUMNS,
+    is_audit_secret_column, is_operation_excluded_from_audit, limit_audit_value,
+    looks_like_secret_name, resource_name_columns_for_table, resource_name_relation,
+    AUDIT_NAME_LIKE_COLUMNS,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
@@ -19,7 +19,7 @@ use axum::http::HeaderMap;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::session_audit::{session_events, SessionKind};
 use ou_auth::session_length::{SessionEndReason, SessionLengths};
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner, SignInFailureAuditEvent};
 use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, AuditUpdate, DbError, HookContext, HookRegistryError,
@@ -28,8 +28,7 @@ use ou_db_pg::{
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
-use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
-use ou_workers::queues::QueueName;
+use ou_workers::consumers::audit_log_write::{audit_log_write_job, store_audit_log_entries};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -38,6 +37,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ mod branding_help;
 mod routes;
 mod settings_cache;
 mod store_and_export;
-use audited_fields::{AuditedFields, Held};
+use audited_fields::{is_personal, AuditedFields, Held};
 pub use branding_help::ShownBranding;
 pub use routes::*;
 pub use settings_cache::{
@@ -60,6 +60,13 @@ fn gov_err_str(err: impl fmt::Display) -> String {
 
 /// ClickHouse distributed table storing immutable audit log entries.
 pub const AUDIT_LOG_CH_TABLE: &str = "AuditLogV2";
+
+/// How many entries one job of the audit log's queue holds at most
+/// (`AuditLogWriteQueue.MAX_ENTRIES_PER_JOB`).
+const MAX_ENTRIES_PER_JOB: usize = 100;
+
+/// How long a change waits for ClickHouse to take its entries, when the queue did not.
+const STORED_DIRECTLY_WITHIN: Duration = Duration::from_secs(5);
 
 /// Minimum audit log retention in days (`AuditLogRetention.ts`).
 pub const MIN_AUDIT_RETENTION_DAYS: i64 = 7;
@@ -200,11 +207,28 @@ fn redact_json_value(value: &Value) -> Value {
     }
 }
 
+/// The records `value` names, each by its id and by its name where the change says it, whatever
+/// else a request sent of them (`AuditLogRecorder.serializeRelationReference`).
+fn reference_of(value: &Value) -> Value {
+    let (id, name) = match value {
+        Value::Array(records) => return Value::Array(records.iter().map(reference_of).collect()),
+        Value::Object(record) => {
+            let id = record.get("_id").or(record.get("id"));
+            (id, record.get("name"))
+        }
+        id => (Some(id), None),
+    };
+    let said = [("_id", id), ("name", name)];
+    let said = said.map(|(field, it)| Some((field.to_string(), it?.clone())));
+    Value::Object(said.into_iter().flatten().collect())
+}
+
 /// A field's value as an entry holds it: nothing where there was nothing.
 fn shape_audited_value(held: Held, value: &Value) -> Value {
     match held {
         _ if value.is_null() => Value::Null,
         Held::Marker => Value::String(AUDIT_LOG_REDACTED_VALUE.to_string()),
+        Held::Reference => limit_audit_value(reference_of(value)),
         Held::Value => limit_audit_value(redact_json_value(value)),
     }
 }
@@ -212,7 +236,8 @@ fn shape_audited_value(held: Held, value: &Value) -> Value {
 /// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
 /// schema metadata and a PostgreSQL row snapshot using Node's exact `AUDIT_LOG_ROOT_RESOURCE_TABLES`
 /// and `inferRootResource` rules (`#14481` Finding 3). A row with no name of its own is named
-/// after the person, or the other record, it is about, where `row` holds what its relations name.
+/// after the person, or the other record, it is about, where `row` holds what its relations name;
+/// one that only its own person may read is not named.
 pub fn resolve_audit_resource_metadata(
     table: Option<&PgTableDescriptor>,
     table_name: &str,
@@ -223,7 +248,8 @@ pub fn resolve_audit_resource_metadata(
         .map(|t| t.singular_name.to_string())
         .unwrap_or_else(|| table_name.to_string());
 
-    let resource_name = row.and_then(|map| {
+    let named_row = row.filter(|_| !table.is_some_and(is_personal));
+    let resource_name = named_row.and_then(|map| {
         let mut candidates: Vec<&str> = Vec::new();
         if let Some(display_col) = table.and_then(|t| t.display_name_column) {
             candidates.push(display_col);
@@ -291,25 +317,27 @@ pub fn build_redacted_audit_changes_including(
     let mut changes = Vec::new();
 
     if action == "Update" {
-        if let (Some(old_map), Some(new_map)) = (before, after) {
-            let mut keys: BTreeSet<&str> = old_map.keys().map(String::as_str).collect();
-            keys.extend(new_map.keys().map(String::as_str));
-            for key in keys {
-                let Some(held) = fields.held(key) else {
-                    continue;
-                };
-                let old_raw = old_map.get(key).unwrap_or(&Value::Null);
-                let new_raw = new_map.get(key).unwrap_or(&Value::Null);
-                if old_raw != new_raw {
-                    changes.push(serde_json::json!({
-                        "field": key,
-                        "oldValue": shape_audited_value(held, old_raw),
-                        "newValue": shape_audited_value(held, new_raw),
-                    }));
-                }
-            }
+        // Which of the record's values are new, only both sides can say.
+        let (Some(old_map), Some(new_map)) = (before, after) else {
             return changes;
+        };
+        let mut keys: BTreeSet<&str> = old_map.keys().map(String::as_str).collect();
+        keys.extend(new_map.keys().map(String::as_str));
+        for key in keys {
+            let Some(held) = fields.held(key) else {
+                continue;
+            };
+            let old_raw = old_map.get(key).unwrap_or(&Value::Null);
+            let new_raw = new_map.get(key).unwrap_or(&Value::Null);
+            if old_raw != new_raw {
+                changes.push(serde_json::json!({
+                    "field": key,
+                    "oldValue": shape_audited_value(held, old_raw),
+                    "newValue": shape_audited_value(held, new_raw),
+                }));
+            }
         }
+        return changes;
     }
 
     let (snapshot, value_key) = if action == "Delete" {
@@ -545,7 +573,8 @@ impl<'a> WorkflowRunAsColumns<'a> {
 /// ClickHouse/PostgreSQL-backed Enterprise audit log recorder (`ee/Server/AuditLog/AuditLogRecorder.ts`).
 ///
 /// Implements [`ou_db_pg::AuditEmitter`] so every `PgService` write on `@EnableAuditLog`
-/// tables records redacted, retention-stamped rows into ClickHouse `AuditLogV2`.
+/// tables records redacted, retention-stamped rows, which a worker stores in ClickHouse's
+/// `AuditLogV2`.
 pub struct PgAuditLogRecorder {
     pool: PgPool,
     clickhouse: ClickHouseClient,
@@ -681,41 +710,34 @@ impl PgAuditLogRecorder {
         row.and_then(|v| v.as_object().cloned())
     }
 
+    /// Queues entries for a worker to store, so that the change or the sign-in they tell of does
+    /// not wait for ClickHouse (#17261; Node's `AuditLogWriteQueue.add`). Those the queue does
+    /// not take are stored here and now, as a worker would, within [`STORED_DIRECTLY_WITHIN`].
     async fn write_audit_rows(&self, rows: &[Value]) -> Result<(), String> {
-        if rows.is_empty() {
+        let jobs = rows.chunks(MAX_ENTRIES_PER_JOB).map(audit_log_write_job);
+        let jobs: Vec<EnqueueJob> = jobs.collect();
+        let queue = PgJobQueue::new(self.pool.clone());
+        let Err(refusal) = queue.enqueue_many(&jobs).await else {
             return Ok(());
-        }
-        let mut ndjson = String::new();
-        for row in rows {
-            ndjson.push_str(&row.to_string());
-            ndjson.push('\n');
-        }
-        match self
-            .clickhouse
-            .insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, ndjson.as_bytes())
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(ch_err) => {
-                // ClickHouse hiccuped: enqueue into the durable `AuditLogWrite` queue
-                // so entries are retried instead of lost (`#14481` Finding 5).
-                let queue = PgJobQueue::new(self.pool.clone());
-                let job = EnqueueJob::new(
-                    QueueName::AuditLogWrite.as_str(),
-                    serde_json::json!({
-                        "jobName": AUDIT_LOG_WRITE_JOB_NAME,
-                        "data": { "rows": rows },
-                    }),
-                );
-                queue.enqueue(&job).await.map_err(|q_err| {
-                    format!("ClickHouse insert failed ({ch_err}) and AuditLogWrite queue fallback failed ({q_err})")
-                })?;
-                Ok(())
+        };
+        let storing = async {
+            for job in &jobs {
+                store_audit_log_entries(&self.clickhouse, &job.payload, 1).await?;
             }
-        }
+            Ok::<_, ClickHouseError>(())
+        };
+        let problem = match tokio::time::timeout(STORED_DIRECTLY_WITHIN, storing).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(err)) => err.to_string(),
+            Err(_) => "ClickHouse did not answer in time".to_string(),
+        };
+        Err(format!(
+            "{} entries could be neither queued ({refusal}) nor stored ({problem})",
+            rows.len()
+        ))
     }
 
-    /// Evaluates eligibility and inserts one ClickHouse `AuditLogV2` row for `event`,
+    /// Evaluates eligibility and queues one ClickHouse `AuditLogV2` row for `event`,
     /// enriching `resourceType` (singular display name), `resourceName`, `rootResourceType`,
     /// `rootResourceId`, and redacted `changes` from the schema descriptor and PG row.
     pub async fn record_event(
@@ -726,7 +748,7 @@ impl PgAuditLogRecorder {
         self.record_event_with_before(event, None, now).await
     }
 
-    /// Evaluates eligibility and inserts one ClickHouse `AuditLogV2` row for `event` using
+    /// Evaluates eligibility and queues one ClickHouse `AuditLogV2` row for `event` using
     /// an optional `before` row snapshot to compute exact per-column `oldValue`/`newValue` diffs.
     pub async fn record_event_with_before(
         &self,
@@ -771,8 +793,10 @@ impl PgAuditLogRecorder {
     }
 
     /// Records `event`, its changes the ones given, else those between `before` and the record as
-    /// it is now. An update that comes without its earlier values is recorded as made, with no
-    /// changes: which of the record's values are new, nothing says.
+    /// it is now. Whoever tells of a change decides that it is recorded: the database's writes tell
+    /// of the tables that have an audit log, and a route of what it wants kept of another. An
+    /// update that comes without its earlier values is recorded as made, with no changes: which of
+    /// the record's values are new, nothing says.
     async fn record_event_with_changes(
         &self,
         event: &AuditEvent,
@@ -780,9 +804,6 @@ impl PgAuditLogRecorder {
         given_changes: Option<Vec<Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        if is_audit_table_exempt(&event.table_name) {
-            return Ok(false);
-        }
         let action = normalize_audit_action(&event.operation);
         // A packet capture asked to stop, which its route records itself: the one update of a
         // capture that is told without what it changed (`PacketCaptureService.requestStop`).
@@ -801,6 +822,13 @@ impl PgAuditLogRecorder {
             (Some(t), Some(rid)) if !is_told => self.fetch_row_snapshot(t, rid).await,
             _ => None,
         };
+        // Told of a table without an audit log, for no record it has and with nothing that changed:
+        // a person's paging ladder saved as a whole, told by the person's id.
+        let is_of_nothing = given_changes.is_none() && before.is_none() && current_row.is_none();
+        let has_audit_log = table.is_none_or(|it| it.enable_audit_log);
+        if action == "Update" && is_of_nothing && !has_audit_log {
+            return Ok(false);
+        }
 
         // Resolve project scope from caller tenant_id, else fall back to row's `projectId`
         // (so master-admin / root writes with a project in the row are still audited, #14481).
@@ -816,7 +844,6 @@ impl PgAuditLogRecorder {
         };
         let changes = match given_changes {
             Some(changes) => changes,
-            None if action == "Update" && before.is_none() => Vec::new(),
             None => build_redacted_audit_changes(action, table, before, current_row.as_ref()),
         };
         // Skip empty no-op updates when a `before` snapshot was provided.
@@ -873,7 +900,6 @@ impl PgAuditLogRecorder {
             "workflowRunAsGiverApiKeyId": ran_as.giver_api_key_id,
             "workflowRunAsGiverName": ran_as.giver_name,
             "changes": changes_json,
-            "createdAt": format_ch_datetime(now),
             "retentionDate": format_ch_datetime(retention),
         });
         self.write_audit_rows(&[row]).await?;
@@ -964,7 +990,6 @@ impl PgAuditLogRecorder {
                     "userEmail": actor_email,
                     "userType": "User",
                     "changes": changes,
-                    "createdAt": format_ch_datetime(now),
                     "retentionDate": format_ch_datetime(retention),
                 }));
             }
@@ -1010,7 +1035,6 @@ impl PgAuditLogRecorder {
                     "userEmail": email,
                     "userType": "User",
                     "changes": changes.to_string(),
-                    "createdAt": format_ch_datetime(now),
                     "retentionDate": format_ch_datetime(now + ChronoDuration::days(retention_days)),
                 }));
             }
@@ -1089,7 +1113,6 @@ impl PgAuditLogRecorder {
                     "userEmail": email,
                     "userType": user_type,
                     "changes": changes.to_string(),
-                    "createdAt": format_ch_datetime(now),
                     "retentionDate": format_ch_datetime(now + ChronoDuration::days(retention_days)),
                 })
             })

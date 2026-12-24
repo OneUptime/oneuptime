@@ -237,6 +237,10 @@ pub const DEFAULT_BILLING_STRIPE_MIN_INTERVAL_MS: u64 = 100;
 /// How long a run of the metered report starts projects for (`METERED_REPORT_RUN_BUDGET_MS`).
 const METERED_REPORT_RUN_BUDGET: Duration = Duration::from_secs(45 * 60);
 
+/// How often a run of the metered report keeps how far it got while it works through a page
+/// (`METERED_REPORT_SAVE_EVERY_MS`).
+const METERED_REPORT_SAVE_EVERY: Duration = Duration::from_secs(15);
+
 /// How long a live check that a project may be charged answers for the writes made on it
 /// (`LIVE_AUTHORIZATION_REUSE_WINDOW_IN_MS`).
 const LIVE_AUTHORIZATION_REUSED_FOR_MS: i64 = 60_000;
@@ -253,6 +257,8 @@ pub struct MeteredReportTuning {
     /// How long a run starts projects for: ten minutes less than the job's time limit, so the
     /// ones in flight get to finish.
     pub run_budget: Duration,
+    /// How often a run keeps how far it got while it works through a page.
+    pub save_every: Duration,
 }
 
 impl Default for MeteredReportTuning {
@@ -261,6 +267,7 @@ impl Default for MeteredReportTuning {
             concurrency: DEFAULT_BILLING_METERED_REPORT_CONCURRENCY,
             stripe_min_interval: Duration::from_millis(DEFAULT_BILLING_STRIPE_MIN_INTERVAL_MS),
             run_budget: METERED_REPORT_RUN_BUDGET,
+            save_every: METERED_REPORT_SAVE_EVERY,
         }
     }
 }
@@ -402,6 +409,7 @@ mod claim_release_tests {
                 concurrency: 12,
                 stripe_min_interval: Duration::ZERO,
                 run_budget: Duration::from_secs(45 * 60),
+                save_every: Duration::from_secs(15),
             }
         );
 

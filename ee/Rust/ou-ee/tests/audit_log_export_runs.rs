@@ -1202,7 +1202,6 @@ async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
     };
     let project_id = insert_project(&pool, "Enterprise").await?;
     let now = Utc::now();
-    let settled = now - ChronoDuration::minutes(5);
     let license = Arc::new(LicenseProvider::new(
         Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
             enterprise_edition_first_seen_at: Some(now - ChronoDuration::days(1)),
@@ -1233,7 +1232,7 @@ async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
             given_by_name: Some("Alice Admin".to_string()),
         }),
     };
-    assert!(recorder.record_event(&workflow_event, settled).await?);
+    assert!(recorder.record_event(&workflow_event, now).await?);
 
     let user_event = AuditEvent {
         actor_type: "User".to_string(),
@@ -1242,8 +1241,7 @@ async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
         record_id: Uuid::new_v4().to_string(),
         ..workflow_event.clone()
     };
-    let a_second_later = settled + ChronoDuration::seconds(1);
-    assert!(recorder.record_event(&user_event, a_second_later).await?);
+    assert!(recorder.record_event(&user_event, now).await?);
 
     // Capture raw JSON bodies delivered to a local v3 webhook export destination.
     let captured: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -1274,7 +1272,7 @@ async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
     )
     .bind(export_id)
     .bind(project_id)
-    .bind(settled - ChronoDuration::minutes(1))
+    .bind(now - ChronoDuration::minutes(1))
     .bind(json!({ "url": endpoint, "bodyFormat": "ndjson" }))
     .execute(&pool)
     .await?;
@@ -1295,7 +1293,9 @@ async fn what_a_workflow_ran_as_is_recorded_and_exported() -> TestResult {
         dashboard_url: "https://oneuptime.test",
         host: "oneuptime.test",
     };
-    let stats = store.run_pending_audit_exports(opts, now).await?;
+    // An entry is timed as it is stored, and sent once nothing older can still come.
+    let settled = now + ChronoDuration::minutes(5);
+    let stats = store.run_pending_audit_exports(opts, settled).await?;
     assert_eq!(stats.delivered, 2);
 
     let payloads = captured.lock().clone();

@@ -18,6 +18,8 @@
 //!   `pay_invoice_with_options`, `EnterpriseBillingProvider` (prepaid invoice email + cloud
 //!   marketplace `"AI"` & `"SMS/Call"` recharge recording), and `PgNotificationRechargeService`.
 
+#[path = "support/fake_valkey.rs"]
+mod fake_valkey;
 #[path = "support/identity.rs"]
 mod identity;
 #[allow(dead_code)]
@@ -4091,6 +4093,10 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'O', 'o-ov')"#).bind(t_ov).bind(p_met).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#).bind(Uuid::new_v4()).bind(p_met).bind(t_ov).bind(u_ov).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission, "isBlockPermission") VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#).bind(Uuid::new_v4()).bind(p_met).bind(t_ov).execute(&pool).await?;
+    sqlx::query(r#"UPDATE "Project" SET "paymentProviderMeteredSubscriptionStatus" = 'past_due' WHERE _id = $1"#)
+        .bind(p_met)
+        .execute(&pool)
+        .await?;
     let fail_mailer = RecordingMailer::default();
     *fail_mailer.fail.lock() = true;
     assert!(
@@ -4099,6 +4105,13 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             .await?
             >= 1
     );
+    let told: Option<i16> = sqlx::query_scalar(
+        r#"SELECT "unpaidSubscriptionNotificationCount" FROM "Project" WHERE _id = $1"#,
+    )
+    .bind(p_met)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(told, Some(1));
 
     // 6. Telemetry metered plan failure paths: UsageWriteOutcomeUnknown keeps claim; other error releases claim!
     let p_tel = insert_project(
@@ -6741,9 +6754,10 @@ async fn a_reactivated_project_names_its_new_subscriptions() -> TestResult {
             reply(200, json!({ "id": "sub_new_usage" })),
         ],
     );
+    // At each of the three requests of all five reads it is given.
     mock.on(
         "GET /subscriptions/sub_new_plan",
-        vec![refusal(500, "api_error", None, "try again later"); 3],
+        vec![refusal(500, "api_error", None, "try again later"); 15],
     );
     mock.on(
         "GET /subscriptions/sub_new_usage",
@@ -6792,6 +6806,29 @@ async fn a_reactivated_project_names_its_new_subscriptions() -> TestResult {
     );
     // Its seats are still on their way to Stripe, as another job's to say.
     assert_eq!(kept_seats, None);
+    Ok(())
+}
+
+/// A lock in Valkey keeps two refreshes of a project apart. While Valkey cannot be asked for it, a
+/// project that has paid is served again all the same (`refreshSubscriptionStatus`).
+#[tokio::test]
+async fn a_project_that_has_paid_is_served_again_while_valkey_gives_no_lock() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let plan = Some("price_growth_m");
+    let project_id = insert_ended_project(&pool, "cus_paid", plan, Some(2)).await?;
+    let mock = MockStripe::default();
+    subscriptions_are(&mock, "cus_paid", "active");
+    let stripe = StripeBillingProvider::new("sk_test_paid", Some(mock.serve().await?))?;
+    // It knows no lock: it answers every such command with an error.
+    let valkey = fake_valkey::start(8, fake_valkey::Info::Answered, fake_valkey::Later::Full);
+    let valkey = ValkeyCacheBackend::connect(&valkey.await?).await?;
+    let semaphore = Semaphore::from_backend(Some(&valkey));
+    PgBillingStore::new(pool.clone())
+        .refresh_subscription_status(project_id, &stripe, &semaphore, Utc::now())
+        .await?;
+    let (_, _, plan, usage) = named_subscriptions(&pool, project_id).await?;
+    let active = Some("active");
+    assert_eq!((plan.as_deref(), usage.as_deref()), (active, active));
     Ok(())
 }
 
@@ -6858,6 +6895,9 @@ async fn only_an_ended_subscription_the_project_describes_is_created_again() -> 
             "canceled"
         };
         subscriptions_are(&mock, customer, at_stripe);
+        // It has a card, so nothing at Stripe keeps a guess from being charged.
+        let card = json!([{ "id": "pm_1", "card": { "last4": "4242" } }]);
+        mock.on("GET /payment_methods", vec![list(card, false)]);
         store
             .refresh_subscription_status_with_plans(
                 project_id,

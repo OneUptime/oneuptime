@@ -1,4 +1,5 @@
 use ou_config::EnvSource;
+use ou_jobs::retry_backoff_for_attempt;
 use ou_workers::queues::{
     is_critical_worker_role, metric_job_name, read_critical_worker_queues, read_worker_queues,
     split_delayed_and_scheduled_counts, QueueName, ALL_QUEUES, CLICKHOUSE_INSERT_QUEUES,
@@ -135,6 +136,13 @@ fn all_13_queues_metadata_policies_and_audit_log_retention() {
     assert!(audit.retention.keeps_failed_jobs_on_startup);
     assert_eq!(audit.retention.keep_completed_count, 0);
     assert_eq!(audit.retention.keep_failed_count, 10_000);
+    // Tried for about a day, as the documentation says of an entry ClickHouse refuses.
+    let retry = audit.retry;
+    let waits: Duration = (1..retry.max_attempts)
+        .map(|failed| retry_backoff_for_attempt(retry.base_backoff, retry.max_backoff, failed))
+        .sum();
+    let hours = waits.as_secs() / 3600;
+    assert!((23..25).contains(&hours), "tried for {hours} hours");
 }
 
 #[test]

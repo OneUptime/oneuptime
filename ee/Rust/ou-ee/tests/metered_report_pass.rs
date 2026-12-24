@@ -70,6 +70,8 @@ struct Server {
     semaphore: Semaphore,
     cache: Box<dyn CacheBackend>,
     mailer: Mailbox,
+    /// A project at a time.
+    tuning: MeteredReportTuning,
 }
 
 impl Server {
@@ -94,17 +96,21 @@ impl Server {
             semaphore: Semaphore::in_process(),
             cache: Box::new(LocalCacheBackend::new(16)),
             mailer: Mailbox::default(),
+            tuning: MeteredReportTuning {
+                concurrency: 1,
+                stripe_min_interval: std::time::Duration::from_millis(1),
+                ..MeteredReportTuning::default()
+            },
         })
     }
 
     /// Runs the job at `now` until it is done: how many usage rows it charged.
     async fn run(&self, now: DateTime<Utc>) -> Result<u64, String> {
-        let tuning = MeteredReportTuning::default();
-        self.run_within(now, tuning.run_budget, &JobDeadline::none())
+        self.run_within(now, self.tuning.run_budget, &JobDeadline::none())
             .await
     }
 
-    /// Runs the job at `now`, a project at a time, for as long as it may.
+    /// Runs the job at `now` for as long as it may.
     async fn run_within(
         &self,
         now: DateTime<Utc>,
@@ -112,9 +118,8 @@ impl Server {
         deadline: &JobDeadline,
     ) -> Result<u64, String> {
         let tuning = MeteredReportTuning {
-            concurrency: 1,
-            stripe_min_interval: std::time::Duration::from_millis(1),
             run_budget,
+            ..self.tuning
         };
         self.store
             .report_telemetry_metered_plan_with_tuning(
@@ -386,6 +391,7 @@ async fn a_product_that_is_refused_keeps_no_other_from_being_charged() -> TestRe
 /// knows whether Stripe counted it, nor when the server died before Stripe answered it (#12373).
 #[tokio::test]
 async fn usage_nobody_knows_was_charged_is_not_charged_again() -> TestResult {
+    ou_testkit::trace_everything();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project = insert_project(&pool, "cus_once", "price_growth_m").await?;
     let now = Utc::now();
@@ -420,15 +426,19 @@ async fn usage_nobody_knows_was_charged_is_not_charged_again() -> TestResult {
         () = died.notified() => {}
     }
     assert!(claim(&pool, logs).await?.0);
-    // The lock it held lapses, and another server runs the job.
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(5 * 60)).await;
-    tokio::time::resume();
+    wait_for_the_lock_of_a_dead_run().await;
     let another = Server::new(&pool, None).await?;
     another.meter("cus_once")?;
     assert_eq!(another.run(now + Duration::days(2)).await?, 0);
     assert_eq!(another.written(), no_logs);
     Ok(())
+}
+
+/// The lock of a run whose server died lapses.
+async fn wait_for_the_lock_of_a_dead_run() {
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(5 * 60)).await;
+    tokio::time::resume();
 }
 
 /// Two reports never charge the same usage: one charges the rows it claimed, not the ones it
@@ -532,6 +542,136 @@ async fn the_next_run_goes_on_where_the_last_one_stopped() -> TestResult {
     Ok(())
 }
 
+/// Where the pass is is kept as its projects are done, not only when a run ends (`saveEveryMs`):
+/// when a server dies, the next run goes on with the project it was at.
+#[tokio::test]
+async fn a_server_that_dies_has_kept_where_the_pass_is() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut server = Server::new(&pool, None).await?;
+    server.tuning.save_every = std::time::Duration::ZERO;
+    let mut projects = Vec::new();
+    for customer in ["cus_one", "cus_two"] {
+        let project = insert_project(&pool, customer, "price_growth_m").await?;
+        server.meter(customer)?;
+        owe(&pool, project, ProductType::Logs, 2.0).await?;
+        owe(&pool, project, ProductType::SecurityEvents, 3.0).await?;
+        projects.push((project, customer));
+    }
+    projects.sort_unstable();
+    let [(first, first_customer), (_, last_customer)] = projects[..] else {
+        return Err("two projects".into());
+    };
+
+    // The server dies while it charges the last project's logs.
+    let died = Arc::new(Notify::new());
+    let dying = Arc::clone(&died);
+    let last_logs = item(last_customer, ProductType::Logs);
+    server.mock.listen(move |call| {
+        if call.path.contains(&last_logs) {
+            dying.notify_one();
+        }
+    });
+    let now = Utc::now();
+    tokio::select! {
+        ran = server.run(now) => return Err(format!("{ran:?}").into()),
+        () = died.notified() => {}
+    }
+    let kept = server.pass().await?;
+    let place = (kept.after_project_id, kept.projects_reported);
+    assert_eq!((place, kept.completed_at), ((Some(first), 1), None));
+
+    wait_for_the_lock_of_a_dead_run().await;
+    server.mock.take_calls();
+    server.run(now + Duration::hours(1)).await?;
+    assert!(!server.asked_about(first_customer));
+    let left = [
+        (ProductType::ActiveMonitoring, 0),
+        (ProductType::SecurityEvents, 300),
+    ];
+    assert_eq!(server.written(), usage_of(last_customer, &left));
+    assert!(server.pass().await?.completed_at.is_some());
+    Ok(())
+}
+
+/// Projects are read 500 at a time (`readMeteredReportProjectPage`). A full page is not the end of
+/// the pass, and neither is a page after the last project.
+#[tokio::test]
+async fn a_pass_reads_every_page_of_projects() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool, None).await?;
+    // Free projects that never set anything up, before every other one.
+    let insert_quiet = |from: i32, to: i32| {
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderPlanId")
+               SELECT ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 1, 'Quiet',
+                      'quiet-' || n, 'price_free_m'
+               FROM generate_series($1, $2) AS n"#,
+        )
+        .bind(from)
+        .bind(to)
+    };
+    let last = insert_project(&pool, "cus_last", "price_growth_m").await?;
+    server.meter("cus_last")?;
+    let mut now = Utc::now();
+    // The last project ends the first page, then it is alone on the second.
+    for (from, to) in [(1, 499), (500, 500)] {
+        insert_quiet(from, to).execute(&pool).await?;
+        owe(&pool, last, ProductType::Logs, 2.0).await?;
+        assert_eq!(server.run(now).await?, 1, "{to}");
+        let done = server.pass().await?;
+        assert_eq!(
+            (done.after_project_id, done.projects_reported),
+            (Some(last), 1)
+        );
+        assert!(done.completed_at.is_some(), "{to}");
+        now += Duration::days(1);
+    }
+    Ok(())
+}
+
+/// A cache under which the database goes away once a pass that has begun is kept again.
+#[derive(Debug)]
+struct LastSave(LocalCacheBackend, PgPool);
+
+#[async_trait]
+impl CacheBackend for LastSave {
+    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        self.0.get(key).await
+    }
+
+    async fn set(
+        &self,
+        key: &str,
+        value: String,
+        ttl: std::time::Duration,
+    ) -> Result<(), CacheError> {
+        if self.0.get(key).await?.is_some() {
+            self.1.close().await;
+        }
+        self.0.set(key, value, ttl).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        self.0.delete(key).await
+    }
+}
+
+/// How many projects a pass has left is counted once a run is over, to be watched: a run that
+/// cannot count them did what it could all the same, and the next one goes on where it stopped.
+#[tokio::test]
+async fn a_run_that_cannot_count_the_projects_left_is_no_failed_run() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut server = Server::new(&pool, None).await?;
+    insert_project(&pool, "cus_left", "price_growth_m").await?;
+    server.cache = Box::new(LastSave(LocalCacheBackend::new(16), pool));
+    let (no_time, no_limit) = (std::time::Duration::ZERO, JobDeadline::none());
+    let ran = server.run_within(Utc::now(), no_time, &no_limit).await?;
+    assert_eq!(ran, 0);
+    let kept = server.pass().await?;
+    assert_eq!((kept.after_project_id, kept.completed_at), (None, None));
+    Ok(())
+}
+
 /// A run that is made to stop claims nothing more: it may be gone before it has charged it.
 #[tokio::test]
 async fn a_run_that_must_stop_claims_nothing_more() -> TestResult {
@@ -606,6 +746,7 @@ impl CacheBackend for BrokenCache {
 /// is kept and is no pass, or cannot be kept, only costs a pass that starts again.
 #[tokio::test]
 async fn nothing_is_reported_while_the_pass_cannot_be_read() -> TestResult {
+    ou_testkit::trace_everything();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mut server = Server::new(&pool, None).await?;
     let project = insert_project(&pool, "cus_where", "price_growth_m").await?;
@@ -629,6 +770,7 @@ async fn nothing_is_reported_while_the_pass_cannot_be_read() -> TestResult {
 /// nothing, and says so: two would charge a project's usage at once.
 #[tokio::test]
 async fn a_run_without_the_lock_reports_nothing() -> TestResult {
+    ou_testkit::trace_everything();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mut server = Server::new(&pool, None).await?;
     let project = insert_project(&pool, "cus_lock", "price_growth_m").await?;
@@ -778,6 +920,7 @@ async fn clickhouse_of_too_many_rows(project: Uuid) -> Result<ClickHouseClient, 
 /// at all, every one of them is visited, as one that is passed over is not billed.
 #[tokio::test]
 async fn a_page_whose_telemetry_cannot_be_read_at_once_is_not_passed_over() -> TestResult {
+    ou_testkit::trace_everything();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     insert_quiet_project(&pool, "cus_still").await?;
     let busy = insert_quiet_project(&pool, "cus_busy").await?;
@@ -840,6 +983,84 @@ async fn a_marketplaces_project_is_staged_and_not_charged() -> TestResult {
     Ok(())
 }
 
+/// While Stripe cannot say whether a project may be charged, none of its usage is charged, nor
+/// waived: it waits for the next pass, and keeps no other project waiting
+/// (`MeteredReportAuthorization`).
+#[tokio::test]
+async fn a_project_whose_payment_setup_cannot_be_read_waits_for_the_next_pass() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool, None).await?;
+    let customers = [
+        ("cus_unread", "price_free_m"),
+        ("cus_read", "price_growth_m"),
+    ];
+    for (customer, plan) in customers {
+        let project = insert_project(&pool, customer, plan).await?;
+        server.meter(customer)?;
+        owe(&pool, project, ProductType::Logs, 2.0).await?;
+    }
+    let card = json!([{ "id": "pm_1", "card": { "last4": "4242" } }]);
+    server.mock.on(
+        "GET /payment_methods",
+        vec![
+            refusal(400, "invalid_request_error", None, "no"),
+            list(card, false),
+        ],
+    );
+    let usage = [(ProductType::Logs, 200), (ProductType::ActiveMonitoring, 0)];
+    let now = Utc::now();
+    assert_eq!(server.run(now).await?, 1);
+    assert_eq!(server.written(), usage_of("cus_read", &usage));
+    assert!(server.pass().await?.completed_at.is_some());
+
+    assert_eq!(server.run(now + Duration::days(1)).await?, 1);
+    let mut written = server.written();
+    written.retain(|(item, _)| item.contains("cus_unread"));
+    assert_eq!(written, usage_of("cus_unread", &usage));
+    Ok(())
+}
+
+/// Has `project` pay $75 for its telemetry this month, and names who its bills go to.
+async fn spend_much(pool: &PgPool, project: Uuid, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    let bills_to = r#""financeAccountingEmail" = 'bills@pass.test'"#;
+    set(pool, project, bills_to).await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryUsageBilling"
+           (_id, version, "projectId", day, "productType", "dataIngestedInGB",
+            "totalCostInUSD", "isReportedToBillingProvider", "primaryEntityId", "createdAt")
+           VALUES ($1, 1, $2, $3, 'Logs', 750, 75, true, $1, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(now.format("%Y-%m-%d").to_string())
+    .bind(yesterday_at_noon())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Who is told that a project's telemetry costs much is read once the project is reported. When
+/// that fails nobody is told, and its report stands.
+#[tokio::test]
+async fn an_alert_with_nobody_to_send_it_to_undoes_no_report() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool, None).await?;
+    let now = Utc::now();
+    let project = insert_project(&pool, "cus_spender", "price_growth_m").await?;
+    server.meter("cus_spender")?;
+    spend_much(&pool, project, now).await?;
+    let logs = owe(&pool, project, ProductType::Logs, 2.0).await?;
+    sqlx::query(r#"ALTER TABLE "TeamPermission" RENAME TO "NotNow""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(server.run(now).await?, 1);
+    assert!(claim(&pool, logs).await?.0);
+    assert!(server.pass().await?.completed_at.is_some());
+    assert!(server.mailer.0.lock().is_empty());
+    Ok(())
+}
+
 /// The owners of a project are told that its telemetry costs more than they may expect only when
 /// it was reported: not when each of its products failed, nor when it may not be charged.
 #[tokio::test]
@@ -847,28 +1068,10 @@ async fn nobody_is_alerted_to_usage_that_was_not_reported() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let nowhere = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let now = Utc::now();
-    let expensive = |project: Uuid| {
-        sqlx::query(
-            r#"INSERT INTO "TelemetryUsageBilling"
-               (_id, version, "projectId", day, "productType", "dataIngestedInGB",
-                "totalCostInUSD", "isReportedToBillingProvider", "primaryEntityId", "createdAt")
-               VALUES ($1, 1, $2, $3, 'Logs', 750, 75, true, $1, $4)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project)
-        .bind(now.format("%Y-%m-%d").to_string())
-        .bind(yesterday_at_noon())
-    };
     let paying = insert_project(&pool, "cus_paying", "price_growth_m").await?;
     let free = insert_quiet_project(&pool, "cus_no_card").await?;
     for project in [paying, free] {
-        set(
-            &pool,
-            project,
-            r#""financeAccountingEmail" = 'bills@pass.test'"#,
-        )
-        .await?;
-        expensive(project).execute(&pool).await?;
+        spend_much(&pool, project, now).await?;
     }
     for (clickhouse, alerts) in [
         (Some(nowhere), Vec::new()),
@@ -982,6 +1185,7 @@ async fn a_free_projects_monitors_are_never_written_to_stripe() -> TestResult {
 /// next report tells it once more, which charges nothing twice.
 #[tokio::test]
 async fn a_monitor_count_that_cannot_be_kept_was_told_all_the_same() -> TestResult {
+    ou_testkit::trace_everything();
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let server = Server::new(&pool, None).await?;
     let project = insert_project(&pool, "cus_kept", "price_growth_m").await?;

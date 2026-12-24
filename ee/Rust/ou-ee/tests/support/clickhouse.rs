@@ -43,6 +43,7 @@ ENGINE = MergeTree()
 PARTITION BY (toYYYYMM(createdAt))
 PRIMARY KEY (projectId, createdAt)
 ORDER BY (projectId, createdAt, resourceType, resourceId)
+SETTINGS non_replicated_deduplication_window = 10000
 "#;
 
 pub async fn fresh_audit_clickhouse(

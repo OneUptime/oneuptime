@@ -414,8 +414,10 @@ impl QueueName {
                 lock_duration: Duration::from_secs(60),
                 drain_delay_secs: Some(5),
                 max_stalled_count: 1,
+                // For about a day: the first ten waits double from 5 seconds, and each of the
+                // others is an hour.
                 retry: QueueRetryPolicy {
-                    max_attempts: 20,
+                    max_attempts: 33,
                     base_backoff: Duration::from_secs(5),
                     max_backoff: Duration::from_secs(60 * 60),
                 },
