@@ -1647,7 +1647,7 @@ mod tests {
             false,
             &mut bl2,
         )?;
-        assert!(lsql2.contains("NOT ("));
+        assert!(lsql2.contains(" IS NOT TRUE)"));
         assert!(lsql2.contains("IncidentLabel"));
         assert!(lsql2.contains("t0.\"projectId\" = ANY("));
 
@@ -2234,7 +2234,7 @@ mod tests {
             true,
             &mut bfg,
         )?;
-        assert!(fg_none.starts_with("NOT "));
+        assert!(fg_none.ends_with(" IS NOT TRUE)"), "{fg_none}");
         assert_eq!(
             compile_branches_where(
                 incident,
