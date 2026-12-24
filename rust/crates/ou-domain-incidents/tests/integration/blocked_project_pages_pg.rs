@@ -20,7 +20,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// A server whose license covers every Enterprise feature.
 #[derive(Debug)]
@@ -33,7 +33,7 @@ impl EnterpriseFeatures for EveryFeature {
 }
 
 /// Writes a row of `table`, and answers its id.
-async fn written(pool: &PgPool, table: &str, mut row: Value) -> TestResult<Uuid> {
+pub async fn written(pool: &PgPool, table: &str, mut row: Value) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     row["_id"] = json!(id);
     row["version"] = json!(1);

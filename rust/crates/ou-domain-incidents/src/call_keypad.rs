@@ -10,6 +10,9 @@
 //! nothing, and is logged with why, its tokens left out. And the key is the call's: its
 //! keypad token names the notification in the address. Then 1 acknowledges the page, 2
 //! escalates it, and any other key says so and asks again.
+//!
+//! A key pressed on a call through another provider comes in through `ou-notifications`, which
+//! checks what that provider signed ([`DomainKeypadAnswers`]).
 
 use crate::escalation::{
     PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo, TriggeredRecordKind,
@@ -27,7 +30,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Timelike, Utc};
 use ou_db_pg::DbError;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
-use ou_notifications::on_call_answers::OnCallKeypadAnswers;
+use ou_notifications::on_call_answers::{AfterKey, AskedAgain, KeyPress, OnCallKeypadAnswers};
+use ou_notifications::voice_sms::AlternativeCallGather;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -536,7 +540,8 @@ pub fn ask_again_twiml(
     );
     push_xml_attribute(&mut inside, action);
     inside.push_str(r#"" method="POST" finishOnKey="">"#);
-    push_say(&mut inside, &call_answer_wrong_key_sentence(voice), voice);
+    let wrong_key = call_answer_wrong_key_sentence(&call_translator(voice));
+    push_say(&mut inside, &wrong_key, voice);
     push_say(&mut inside, &prompt.say_message, voice);
     inside.push_str("</Gather>");
     if !prompt.no_input_message.is_empty() {
@@ -565,15 +570,15 @@ fn record_noun(kind: TriggeredRecordKind) -> &'static str {
     }
 }
 
-/// What the call says to a key that does nothing, before it asks again: in the language of
-/// the voice it speaks with (`getCallAnswerWrongKeySentence`).
-pub fn call_answer_wrong_key_sentence(voice: Option<CallVoice>) -> String {
-    call_translator(voice).translate_text(CALL_WRONG_KEY_SENTENCE)
+/// What the call says to a key that does nothing, before it asks again, in its language
+/// (`getCallAnswerWrongKeySentence`).
+pub fn call_answer_wrong_key_sentence(translator: &ServerTranslator) -> String {
+    translator.translate_text(CALL_WRONG_KEY_SENTENCE)
 }
 
 /// What the call says when 1 could not acknowledge the page (`getCallAnswerNotAcknowledged`).
-pub fn call_answer_not_acknowledged(voice: Option<CallVoice>) -> String {
-    call_translator(voice).translate_text(CALL_NOT_ACKNOWLEDGED_SENTENCE)
+pub fn call_answer_not_acknowledged(translator: &ServerTranslator) -> String {
+    translator.translate_text(CALL_NOT_ACKNOWLEDGED_SENTENCE)
 }
 
 /// Joins 1, 2, 3, or more responder names in `translator`'s language (`joinOnCallPassOnNames`).
@@ -728,13 +733,12 @@ pub fn pass_on_result_sentence(result: &PassOnResult, translator: &ServerTransla
 
 /// What the call says when 2 escalated the page (`getCallAnswerEscalated`): that the person
 /// escalated the `noun` ("incident", "alert episode" - or "page"), what came of it, and good
-/// bye, in the language of the voice it speaks with.
+/// bye, in the call's language.
 pub fn call_answer_escalated(
-    voice: Option<CallVoice>,
+    translator: &ServerTranslator,
     noun: &str,
     result: &PassOnResult,
 ) -> String {
-    let translator = call_translator(voice);
     let escalated = match noun {
         "incident" | "alert" | "incident episode" | "alert episode" => {
             format!("You escalated this {noun}.")
@@ -744,7 +748,7 @@ pub fn call_answer_escalated(
     format!(
         "{} {} {}",
         translator.translate_text(&escalated),
-        pass_on_result_sentence(result, &translator),
+        pass_on_result_sentence(result, translator),
         translator.translate_text("Good bye.")
     )
 }
@@ -752,11 +756,10 @@ pub fn call_answer_escalated(
 /// What the call says when 2 did not escalate the page (`getCallAnswerNotEscalated`, the
 /// record named "This incident"): why, and good bye.
 pub fn call_answer_not_escalated(
-    voice: Option<CallVoice>,
+    translator: &ServerTranslator,
     refusal: PassOnRefusal,
     noun: &str,
 ) -> String {
-    let translator = call_translator(voice);
     let sentence = match (refusal, translator.language() == DEFAULT_LANGUAGE) {
         (PassOnRefusal::RecordAcknowledged, true) => {
             format!("This {noun} is already acknowledged, so there is nothing to escalate.")
@@ -772,7 +775,7 @@ pub fn call_answer_not_escalated(
 async fn pass_on_from_call(
     state: &IncidentsDomainState,
     item: &UserOnCallLogTimelineRecord,
-    voice: Option<CallVoice>,
+    translator: &ServerTranslator,
 ) -> Result<String, DomainError> {
     let noun = state
         .oncall_store
@@ -784,9 +787,9 @@ async fn pass_on_from_call(
         .pass_on_execution(&item.execution_log_id, &item.user_id, None)
         .await?;
     Ok(match outcome.result.filter(|_| outcome.passed_on) {
-        Some(result) => call_answer_escalated(voice, noun, &result),
+        Some(result) => call_answer_escalated(translator, noun, &result),
         None => call_answer_not_escalated(
-            voice,
+            translator,
             outcome.refusal.unwrap_or(PassOnRefusal::NotPaged),
             noun,
         ),
@@ -797,8 +800,8 @@ async fn pass_on_from_call(
 /// A value posted that is no key of a keypad - Twilio posts none - is answered so too: Node
 /// read it as the claim of its name, and said nothing, or failed, for a claim that is no
 /// answer.
-fn call_answer<'a>(answers: &'a Map<String, Value>, digit: Option<&str>) -> &'a str {
-    key_answer(answers, digit).unwrap_or_else(|| {
+fn call_answer<'a>(answers: &'a Map<String, Value>, key: &str) -> &'a str {
+    key_answer(answers, Some(key)).unwrap_or_else(|| {
         answers
             .get("default")
             .and_then(|fallback| fallback.get("sayMessage"))
@@ -832,6 +835,50 @@ pub(crate) async fn record_acknowledgement(
         .acknowledge_execution(&item.execution_log_id, &item.user_id)
         .await?;
     Ok(true)
+}
+
+/// Does what the call said `key` does, and gives the words for it. With a prompt, the key did
+/// nothing, and the call asks again.
+async fn after_key<'a>(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+    keypad: &'a KeypadTokenReading,
+    key: &str,
+    wrong_keys: u32,
+    translator: &ServerTranslator,
+) -> Result<(String, Option<&'a CallKeypadPrompt>), DomainError> {
+    match key {
+        PASS_ON_DIGIT => return Ok((pass_on_from_call(state, item, translator).await?, None)),
+        ACKNOWLEDGE_DIGIT => {
+            // Atomically compare-and-set the notification status. If THIS press did not win the
+            // CAS, re-read the row so a press racing an escalation ("Passed On") speaks
+            // not-acknowledged, while a duplicate press after an already-completed ack does not
+            // run ack again (#13929).
+            if !record_acknowledgement(state, item).await? {
+                let latest_ack = state
+                    .oncall_store
+                    .get_user_on_call_log_timeline(&item.id)
+                    .await?
+                    .and_then(|latest| latest.acknowledged_at)
+                    .or(item.acknowledged_at);
+                if latest_ack.is_none() {
+                    return Ok((call_answer_not_acknowledged(translator), None));
+                }
+            }
+        }
+        // Any other key - one the call did not offer, # and * among them - acknowledges nothing
+        // and escalates nothing: the call says so and asks again, as often as it asks when no
+        // key is pressed. Once those are spent, or for a call that carried no prompt to say
+        // again, it says what the call said it would and ends.
+        _ => {
+            let does_nothing = key_answer(&keypad.answers, Some(key)).is_none();
+            let asks_again = does_nothing && should_ask_again_after_wrong_key(wrong_keys);
+            if let Some(prompt) = keypad.prompt.as_ref().filter(|_| asks_again) {
+                return Ok((call_answer_wrong_key_sentence(translator), Some(prompt)));
+            }
+        }
+    }
+    Ok((call_answer(&keypad.answers, key).to_owned(), None))
 }
 
 /// A key pressed on an on-call page's call, as Twilio posted it.
@@ -890,9 +937,8 @@ impl IntoResponse for KeypadAnswer {
     }
 }
 
-/// The query of a URL's path and query, each parameter as sent.
-fn query_params(original_url: &str) -> Vec<(String, String)> {
-    let query = original_url.split_once('?').map_or("", |(_, query)| query);
+/// The parameters of a query, each as sent.
+fn query_params(query: &str) -> Vec<(String, String)> {
     url::form_urlencoded::parse(query.as_bytes())
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect()
@@ -922,7 +968,8 @@ pub async fn answer_keypad_press(
     if matches!(digits.as_slice(), [] | [""]) {
         return Err(DomainError::BadData("Invalid input".to_string()));
     }
-    let query = query_params(&press.original_url);
+    let (_, query) = press.original_url.split_once('?').unwrap_or_default();
+    let query = query_params(query);
     let now = state.clock.now();
     let signing_key = state.token_signing_key();
     let token = single_value(&query, KEYPAD_TOKEN_PARAM).unwrap_or_default();
@@ -982,66 +1029,32 @@ pub async fn answer_keypad_press(
         }
     };
     let voice = keypad.voice;
-    let digit = match digits.as_slice() {
-        [only] => Some(*only),
-        _ => None,
+    // Several keys at once, which Twilio never posts, are none the call offered.
+    let key = match digits.as_slice() {
+        [only] => *only,
+        _ => "",
     };
-
-    if digit == Some(PASS_ON_DIGIT) {
-        let sentence = pass_on_from_call(state, &item, voice).await?;
-        return Ok(KeypadAnswer::twiml(say_twiml(&sentence, voice)));
-    }
-
-    if digit == Some(ACKNOWLEDGE_DIGIT) {
-        // Atomically compare-and-set the notification status. If THIS press did not win the CAS,
-        // re-read the row so a press racing an escalation ("Passed On") speaks not-acknowledged,
-        // while a duplicate press after an already-completed ack does not run ack again (#13929).
-        if !record_acknowledgement(state, &item).await? {
-            let latest_ack = state
-                .oncall_store
-                .get_user_on_call_log_timeline(&item.id)
-                .await?
-                .and_then(|latest| latest.acknowledged_at)
-                .or(item.acknowledged_at);
-            if latest_ack.is_none() {
-                let sentence = call_answer_not_acknowledged(voice);
-                return Ok(KeypadAnswer::twiml(say_twiml(&sentence, voice)));
-            }
-        }
-        return Ok(KeypadAnswer::twiml(say_twiml(
-            call_answer(&keypad.answers, digit),
-            voice,
-        )));
-    }
-
-    // Any other key - one the call did not offer, # and * among them - acknowledges nothing
-    // and escalates nothing: the call says so and asks again, as often as it asks when no
-    // key is pressed. Once those are spent, or for a call that carried no prompt to say
-    // again, it says what the call said it would and ends.
     let wrong_keys = read_wrong_key_count(&values_of(&query, KEYPAD_WRONG_KEYS_PARAM));
-    if let (None, Some(prompt), true) = (
-        key_answer(&keypad.answers, digit),
-        &keypad.prompt,
-        should_ask_again_after_wrong_key(wrong_keys),
-    ) {
-        let action = format!(
-            "{}/api/user-notification-log-timeline/call/gather-input/{item_id}?{KEYPAD_TOKEN_PARAM}={token}&{KEYPAD_WRONG_KEYS_PARAM}={}",
-            public_base_url.as_deref().unwrap_or("http://localhost"),
-            wrong_keys + 1
-        );
-        return Ok(KeypadAnswer::twiml(ask_again_twiml(prompt, voice, &action)));
-    }
-    Ok(KeypadAnswer::twiml(say_twiml(
-        call_answer(&keypad.answers, digit),
-        voice,
-    )))
+    let translator = call_translator(voice);
+    let after = after_key(state, &item, &keypad, key, wrong_keys, &translator).await?;
+    Ok(KeypadAnswer::twiml(match after {
+        (_, Some(prompt)) => {
+            let action = format!(
+                "{}/api/user-notification-log-timeline/call/gather-input/{item_id}?{KEYPAD_TOKEN_PARAM}={token}&{KEYPAD_WRONG_KEYS_PARAM}={}",
+                public_base_url.as_deref().unwrap_or("http://localhost"),
+                wrong_keys + 1
+            );
+            ask_again_twiml(prompt, voice, &action)
+        }
+        (said, None) => say_twiml(&said, voice),
+    }))
 }
 
-/// Answers an on-call page from a key pressed on a call another provider than Twilio placed -
-/// Sinch, Azure Communication Services, a SIP voice gateway - as a key pressed on Twilio's call
-/// is answered: the notification at most once, then the run and the record through the
-/// escalation engine, credited to the person; a pass-on through the engine's own. The server
-/// fills the notification stores' relay with it once the domain is built.
+/// Answers an on-call page from a key pressed on a call another provider than Twilio placed, as
+/// a key pressed on Twilio's call is answered: the notification at most once, then the run and
+/// the record through the escalation engine, credited to the person; a pass-on through the
+/// engine's own. The server fills the notification stores' relay with it once the domain is
+/// built.
 #[derive(Debug)]
 pub struct DomainKeypadAnswers {
     state: Arc<IncidentsDomainState>,
@@ -1114,5 +1127,53 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
             .await
             .map_err(keypad_db_error)?;
         Ok(outcome.passed_on)
+    }
+
+    async fn press(&self, press: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
+        let state = self.state.as_ref();
+        let now = state.clock.now();
+        let query = query_params(press.answers);
+        let signing_key = state.token_signing_key();
+        let token = single_value(&query, KEYPAD_TOKEN_PARAM).unwrap_or_default();
+        let Some(claims) = signing_key.and_then(|key| decode_signed_claims(token, key, now)) else {
+            return Ok(None);
+        };
+        let item_id = press.timeline_id.to_string();
+        let page_token = single_value(&query, PAGE_LINK_TOKEN_PARAM);
+        let keypad = match read_keypad_token(&claims, &item_id, page_token, signing_key, now) {
+            Ok(keypad) => keypad,
+            Err(refusal) => {
+                tracing::warn!("{}", keypad_refusal_line(&item_id, refusal));
+                return Ok(None);
+            }
+        };
+        let Some(item) = self.notification(press.timeline_id).await? else {
+            return Ok(None);
+        };
+        let Some(key) = press.key else {
+            let prompt = keypad.prompt.map(|prompt| prompt.no_input_message);
+            return Ok(Some(AfterKey {
+                said: prompt.unwrap_or_default(),
+                asked_again: None,
+            }));
+        };
+        let wrong_keys = read_wrong_key_count(&values_of(&query, KEYPAD_WRONG_KEYS_PARAM));
+        let translator = ServerTranslator::plain(press.language);
+        let (said, prompt) = after_key(state, &item, &keypad, key, wrong_keys, &translator)
+            .await
+            .map_err(keypad_db_error)?;
+        Ok(Some(AfterKey {
+            said,
+            asked_again: prompt.map(|prompt| AskedAgain {
+                question: AlternativeCallGather {
+                    num_digits: 1,
+                    timeout_seconds: prompt.timeout_in_seconds,
+                    action_url: None,
+                    intro_message: Some(prompt.say_message.clone()),
+                    no_input_message: Some(prompt.no_input_message.clone()),
+                },
+                wrong_keys: wrong_keys + 1,
+            }),
+        }))
     }
 }

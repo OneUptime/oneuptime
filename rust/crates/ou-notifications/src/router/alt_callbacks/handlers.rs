@@ -8,12 +8,12 @@ use crate::secret_messages::{kept_call_words, CALL_NOT_LOGGED};
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::voice_sms::{
     build_plivo_voice_xml, build_plivo_voice_xml_with_steps, plivo_answer_of_log,
-    verify_plivo_v3_signature, verify_sip_voice_gateway_signature, AlternativeCallGather,
-    TelephonyProviderKind, TwimlStep,
+    rewrite_twilio_public_path, verify_plivo_v3_signature, verify_sip_voice_gateway_signature,
+    AlternativeCallGather, TelephonyProviderKind, TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, RawQuery, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
@@ -24,10 +24,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
-
-/// What Plivo is told to do once a key was pressed.
-const HANG_UP_PLIVO_XML: &str =
-    r#"<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>"#;
 
 // ============================================================================
 // What a webhook is checked with
@@ -92,6 +88,69 @@ async fn webhook_secrets(
     };
     read.await
         .map_err(|error: DbError| secrets_unread(headers, provider, &error))
+}
+
+/// A request to a webhook, as far as its signature covers it.
+pub(super) struct ProviderRequest<'a> {
+    pub(super) headers: &'a HeaderMap,
+    pub(super) uri: &'a Uri,
+    pub(super) body: &'a Bytes,
+}
+
+/// Whether Telnyx, Vonage or Plivo made `request` about a message of `project_id` (a call, when
+/// `is_call`). `Err` is the answer to one it did not make, or whose signature cannot be checked.
+pub(super) async fn signed_by_provider(
+    state: &NotificationRouterState,
+    request: &ProviderRequest<'_>,
+    project_id: Option<&str>,
+    provider: TelephonyProviderKind,
+    is_call: bool,
+) -> Result<(), Response> {
+    let ProviderRequest { headers, uri, body } = request;
+    let secrets = webhook_secrets(state, headers, project_id, provider, is_call).await?;
+    let header = |name| header_str(headers, name);
+    let now = Utc::now().timestamp();
+    // Without a key saved for Telnyx or Vonage, the token in the address, which only they were
+    // told, vouches for a request.
+    let (is_signed, refusal) = match provider {
+        TelephonyProviderKind::Telnyx => {
+            let timestamp = header("telnyx-timestamp");
+            let signature = header("telnyx-signature-ed25519");
+            let signs = |key: &String| {
+                verify_telnyx_webhook_signature(key, timestamp, signature, body, now)
+            };
+            (
+                secrets.is_empty() || secrets.iter().any(signs),
+                "invalid telnyx signature",
+            )
+        }
+        TelephonyProviderKind::Vonage => {
+            let authorization = header("authorization");
+            let signs =
+                |secret: &String| verify_vonage_webhook_jwt(authorization, secret, body, now);
+            (
+                secrets.is_empty() || secrets.iter().any(signs),
+                "invalid vonage signature",
+            )
+        }
+        TelephonyProviderKind::Plivo => {
+            let signature = header("x-plivo-signature-v3").unwrap_or_default();
+            let nonce = header("x-plivo-signature-v3-nonce").unwrap_or_default();
+            let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+            let form = parse_form_params(body);
+            let signs = |token: &String| {
+                urls.iter()
+                    .any(|url| verify_plivo_v3_signature(token, url, &form, nonce, signature))
+            };
+            (secrets.iter().any(signs), "invalid plivo signature")
+        }
+        _ => (false, "invalid signature"),
+    };
+    if is_signed {
+        Ok(())
+    } else {
+        Err(json_error(StatusCode::FORBIDDEN, refusal))
+    }
 }
 
 fn secrets_unread(
@@ -541,7 +600,7 @@ pub async fn handle_aws_sms_status_callback(
 pub async fn handle_telnyx_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((sms_log_id, token)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -558,28 +617,14 @@ pub async fn handle_telnyx_sms_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
-        log.project_id.as_deref(),
-        TelephonyProviderKind::Telnyx,
-        false,
-    )
-    .await;
-    let keys = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
     };
-    let ts = header_str(&headers, "telnyx-timestamp");
-    let sig = header_str(&headers, "telnyx-signature-ed25519");
-    let now = Utc::now().timestamp();
-    // Without a key saved, the token in the address, which only Telnyx was told, vouches for it.
-    if !keys.is_empty()
-        && !keys
-            .iter()
-            .any(|k| verify_telnyx_webhook_signature(k, ts, sig, &body, now))
-    {
-        return json_error(StatusCode::FORBIDDEN, "invalid telnyx signature");
+    let (project, telnyx) = (log.project_id.as_deref(), TelephonyProviderKind::Telnyx);
+    if let Err(answer) = signed_by_provider(&state, &request, project, telnyx, false).await {
+        return answer;
     }
 
     let parsed = serde_json::from_slice::<Value>(&body).ok();
@@ -599,7 +644,7 @@ pub async fn handle_telnyx_sms_status_callback(
             next_status,
             None,
             None,
-            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            crate::delivery_reports::provider_config_of_query(uri.query()),
             DeliveryProvider::Telnyx,
         )
         .await;
@@ -611,7 +656,7 @@ pub async fn handle_telnyx_sms_status_callback(
 pub async fn handle_vonage_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((sms_log_id, token)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -628,27 +673,14 @@ pub async fn handle_vonage_sms_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
-        log.project_id.as_deref(),
-        TelephonyProviderKind::Vonage,
-        false,
-    )
-    .await;
-    let secrets = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
     };
-    if !secrets.is_empty() {
-        let auth = header_str(&headers, "authorization");
-        let now = Utc::now().timestamp();
-        if !secrets
-            .iter()
-            .any(|s| verify_vonage_webhook_jwt(auth, s, &body, now))
-        {
-            return json_error(StatusCode::FORBIDDEN, "invalid vonage signature");
-        }
+    let (project, vonage) = (log.project_id.as_deref(), TelephonyProviderKind::Vonage);
+    if let Err(answer) = signed_by_provider(&state, &request, project, vonage, false).await {
+        return answer;
     }
 
     let json_body = serde_json::from_slice::<Value>(&body).ok();
@@ -662,7 +694,7 @@ pub async fn handle_vonage_sms_status_callback(
             next_status,
             None,
             None,
-            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            crate::delivery_reports::provider_config_of_query(uri.query()),
             DeliveryProvider::Vonage,
         )
         .await;
@@ -691,30 +723,16 @@ pub async fn handle_plivo_sms_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
-        log.project_id.as_deref(),
-        TelephonyProviderKind::Plivo,
-        false,
-    )
-    .await;
-    let tokens = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
     };
-    let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
-    let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    let form_body = parse_form_params(&body);
-    let sig_ok = !tokens.is_empty()
-        && tokens.iter().any(|auth_tok| {
-            urls.iter()
-                .any(|url| verify_plivo_v3_signature(auth_tok, url, &form_body, nonce, sig))
-        });
-    if !sig_ok {
-        return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
+    let (project, plivo) = (log.project_id.as_deref(), TelephonyProviderKind::Plivo);
+    if let Err(answer) = signed_by_provider(&state, &request, project, plivo, false).await {
+        return answer;
     }
+    let form_body = parse_form_params(&body);
 
     let json_body = serde_json::from_slice::<Value>(&body).ok();
     let raw_status = form_or_json_str(
@@ -860,7 +878,7 @@ pub async fn handle_sinch_sms_status_callback(
 pub async fn handle_telnyx_call_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -877,28 +895,14 @@ pub async fn handle_telnyx_call_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
-        log.project_id.as_deref(),
-        TelephonyProviderKind::Telnyx,
-        true,
-    )
-    .await;
-    let keys = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
     };
-    let ts = header_str(&headers, "telnyx-timestamp");
-    let sig = header_str(&headers, "telnyx-signature-ed25519");
-    let now = Utc::now().timestamp();
-    // Without a key saved, the token in the address, which only Telnyx was told, vouches for it.
-    if !keys.is_empty()
-        && !keys
-            .iter()
-            .any(|k| verify_telnyx_webhook_signature(k, ts, sig, &body, now))
-    {
-        return json_error(StatusCode::FORBIDDEN, "invalid telnyx signature");
+    let (project, telnyx) = (log.project_id.as_deref(), TelephonyProviderKind::Telnyx);
+    if let Err(answer) = signed_by_provider(&state, &request, project, telnyx, true).await {
+        return answer;
     }
 
     let json_body = serde_json::from_slice::<Value>(&body).ok();
@@ -929,7 +933,7 @@ pub async fn handle_telnyx_call_status_callback(
             next_status,
             None,
             None,
-            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            crate::delivery_reports::provider_config_of_query(uri.query()),
             DeliveryProvider::Telnyx,
         )
         .await;
@@ -941,7 +945,7 @@ pub async fn handle_telnyx_call_status_callback(
 pub async fn handle_vonage_call_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -958,27 +962,14 @@ pub async fn handle_vonage_call_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
-        log.project_id.as_deref(),
-        TelephonyProviderKind::Vonage,
-        true,
-    )
-    .await;
-    let secrets = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
     };
-    if !secrets.is_empty() {
-        let auth = header_str(&headers, "authorization");
-        let now = Utc::now().timestamp();
-        if !secrets
-            .iter()
-            .any(|s| verify_vonage_webhook_jwt(auth, s, &body, now))
-        {
-            return json_error(StatusCode::FORBIDDEN, "invalid vonage signature");
-        }
+    let (project, vonage) = (log.project_id.as_deref(), TelephonyProviderKind::Vonage);
+    if let Err(answer) = signed_by_provider(&state, &request, project, vonage, true).await {
+        return answer;
     }
 
     let parsed = serde_json::from_slice::<Value>(&body).ok();
@@ -993,7 +984,7 @@ pub async fn handle_vonage_call_status_callback(
             next_status,
             None,
             None,
-            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            crate::delivery_reports::provider_config_of_query(uri.query()),
             DeliveryProvider::Vonage,
         )
         .await;
@@ -1002,7 +993,7 @@ pub async fn handle_vonage_call_status_callback(
 }
 
 /// `POST /call/plivo-answer/{call_log_id}/{token}` (`PlivoDeliveryCallback.ts`): somebody
-/// answered a call Plivo placed, and hears what it is to say. The key they press comes here too.
+/// answered a call Plivo placed, and hears what it is to say.
 pub async fn handle_plivo_answer_webhook(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
@@ -1023,46 +1014,19 @@ pub async fn handle_plivo_answer_webhook(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
-        log.project_id.as_deref(),
-        TelephonyProviderKind::Plivo,
-        true,
-    )
-    .await;
-    let tokens = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
     };
-    let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
-    let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    let form_body = parse_form_params(&body);
-    let sig_ok = !tokens.is_empty()
-        && tokens.iter().any(|auth_tok| {
-            urls.iter()
-                .any(|url| verify_plivo_v3_signature(auth_tok, url, &form_body, nonce, sig))
-        });
-    if !sig_ok {
-        return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
+    let (project, plivo) = (log.project_id.as_deref(), TelephonyProviderKind::Plivo);
+    if let Err(answer) = signed_by_provider(&state, &request, project, plivo, true).await {
+        return answer;
     }
 
-    let xml = if let Some(key) = form_or_json_str(None, &form_body, &["Digits"]) {
-        if let Some(page) = log.user_on_call_log_timeline_id.as_deref() {
-            if let Err(error) = store.apply_on_call_keypad_digit(page, &key).await {
-                tracing::error!(%error, call_log_id = %log.id, "The key pressed on a call through Plivo could not be applied");
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "failed to apply keypad action",
-                );
-            }
-        }
-        HANG_UP_PLIVO_XML.to_owned()
-    } else if let Some(kept) = plivo_answer_of_log(&log.id, state.cache.as_deref()).await {
-        kept
-    } else {
-        plivo_xml_of(call_words(&state, store.as_ref(), &log.id).await)
+    let xml = match plivo_answer_of_log(&log.id, state.cache.as_deref()).await {
+        Some(kept) => kept,
+        None => plivo_xml_of(call_words(&state, store.as_ref(), &log.id).await),
     };
     (
         StatusCode::OK,
@@ -1114,30 +1078,16 @@ pub async fn handle_plivo_call_status_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let secrets = webhook_secrets(
-        &state,
-        &headers,
-        log.project_id.as_deref(),
-        TelephonyProviderKind::Plivo,
-        true,
-    )
-    .await;
-    let tokens = match secrets {
-        Ok(secrets) => secrets,
-        Err(answer) => return answer,
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
     };
-    let sig = header_str(&headers, "x-plivo-signature-v3").unwrap_or("");
-    let nonce = header_str(&headers, "x-plivo-signature-v3-nonce").unwrap_or("");
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
-    let form_body = parse_form_params(&body);
-    let sig_ok = !tokens.is_empty()
-        && tokens.iter().any(|auth_tok| {
-            urls.iter()
-                .any(|url| verify_plivo_v3_signature(auth_tok, url, &form_body, nonce, sig))
-        });
-    if !sig_ok {
-        return json_error(StatusCode::FORBIDDEN, "invalid plivo signature");
+    let (project, plivo) = (log.project_id.as_deref(), TelephonyProviderKind::Plivo);
+    if let Err(answer) = signed_by_provider(&state, &request, project, plivo, true).await {
+        return answer;
     }
+    let form_body = parse_form_params(&body);
 
     let json_body = serde_json::from_slice::<Value>(&body).ok();
     let call_status = form_or_json_str(json_body.as_ref(), &form_body, &["CallStatus", "status"])
@@ -1171,6 +1121,82 @@ fn sinch_voice_app(
     })
 }
 
+/// Whose applications of Sinch signed `request`: `None` for the installation's own, and the
+/// project of each project's. `configs` are the projects' that are looked at.
+async fn sinch_apps_that_signed(
+    state: &NotificationRouterState,
+    request: &ProviderRequest<'_>,
+    configs: Vec<ProjectCallSmsConfigRecord>,
+) -> Result<Vec<Option<String>>, DbError> {
+    let mut apps = state.alt_callback_secrets.sinch_voice_apps.clone();
+    if let Some(store) = &state.data_store {
+        let server = store.load_server_telephony_config().await?;
+        let sinch = server
+            .call_alt_provider
+            .filter(|config| config.kind == TelephonyProviderKind::Sinch);
+        apps.extend(sinch.and_then(|config| sinch_voice_app(&config.saved, None)));
+    }
+    for config in configs {
+        let saved = ProviderSettings::of(&config);
+        apps.extend(sinch_voice_app(&saved, Some(config.project_id)));
+    }
+
+    let header = |name| header_str(request.headers, name);
+    let raw_body = String::from_utf8_lossy(request.body);
+    // Sinch signs the path it was given, which a proxy may have written another way.
+    let path = request.uri.path();
+    let public_path = rewrite_twilio_public_path(path);
+    let signs = |app: &SinchVoiceAppSecret, path: &str| {
+        verify_sinch_voice_callback_signature(
+            "POST",
+            path,
+            &raw_body,
+            header("content-type").unwrap_or("application/json"),
+            header("x-timestamp"),
+            header("authorization"),
+            &app.application_key,
+            &app.application_secret,
+        )
+    };
+    Ok(apps
+        .into_iter()
+        .filter(|app| signs(app, path) || (public_path != path && signs(app, &public_path)))
+        .map(|app| app.project_id)
+        .collect())
+}
+
+fn not_signed_by_sinch() -> Response {
+    json_error(StatusCode::FORBIDDEN, "invalid sinch voice signature")
+}
+
+/// Whether an application of Sinch signed `request` that places the calls of `project_id`: one of
+/// the project's, or the installation's own. `Err` is the answer when none did.
+pub(super) async fn signed_by_sinch(
+    state: &NotificationRouterState,
+    request: &ProviderRequest<'_>,
+    project_id: Option<&str>,
+) -> Result<(), Response> {
+    let read = async {
+        let configs = match (&state.data_store, project_id) {
+            (Some(store), Some(project_id)) => {
+                store
+                    .list_call_sms_configs_by_provider(Some(project_id), "Sinch")
+                    .await?
+            }
+            _ => Vec::new(),
+        };
+        sinch_apps_that_signed(state, request, configs).await
+    };
+    let signed_by = read
+        .await
+        .map_err(|error| secrets_unread(request.headers, TelephonyProviderKind::Sinch, &error))?;
+    if signed_by.is_empty() {
+        Err(not_signed_by_sinch())
+    } else {
+        Ok(())
+    }
+}
+
 /// `POST /call/sinch-voice-callback` (`SinchDeliveryCallback.ts`).
 pub async fn handle_sinch_voice_callback(
     State(state): State<Arc<NotificationRouterState>>,
@@ -1178,63 +1204,31 @@ pub async fn handle_sinch_voice_callback(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let mut apps = state.alt_callback_secrets.sinch_voice_apps.clone();
-    if let Some(store) = &state.data_store {
-        if let Ok(server_cfg) = store.load_server_telephony_config().await {
-            if let Some(alt) = server_cfg
-                .call_alt_provider
-                .as_ref()
-                .filter(|c| c.kind == TelephonyProviderKind::Sinch)
-            {
-                apps.extend(sinch_voice_app(&alt.saved, None));
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
+    };
+    let read = async {
+        let configs = match &state.data_store {
+            Some(store) => {
+                store
+                    .list_call_sms_configs_by_provider(None, "Sinch")
+                    .await?
             }
-        }
-        if let Ok(configs) = store.list_call_sms_configs_by_provider(None, "Sinch").await {
-            for cfg in configs {
-                let saved = ProviderSettings::of(&cfg);
-                apps.extend(sinch_voice_app(&saved, Some(cfg.project_id)));
-            }
-        }
-    }
-
-    let raw_body = String::from_utf8_lossy(&body);
-    let content_type = header_str(&headers, "content-type").unwrap_or("application/json");
-    let ts_header = header_str(&headers, "x-timestamp");
-    let auth_header = header_str(&headers, "authorization");
-    let path = uri.path();
-    let rewritten_path = crate::voice_sms::rewrite_twilio_public_path(path);
-
-    let signed_by: Vec<Option<String>> = apps
-        .iter()
-        .filter(|app| {
-            verify_sinch_voice_callback_signature(
-                "POST",
-                path,
-                &raw_body,
-                content_type,
-                ts_header,
-                auth_header,
-                &app.application_key,
-                &app.application_secret,
-            ) || (rewritten_path != path
-                && verify_sinch_voice_callback_signature(
-                    "POST",
-                    &rewritten_path,
-                    &raw_body,
-                    content_type,
-                    ts_header,
-                    auth_header,
-                    &app.application_key,
-                    &app.application_secret,
-                ))
-        })
-        .map(|app| app.project_id.clone())
-        .collect();
+            None => Vec::new(),
+        };
+        sinch_apps_that_signed(&state, &request, configs).await
+    };
+    let signed_by = match read.await {
+        Ok(signed_by) => signed_by,
+        Err(error) => return secrets_unread(&headers, TelephonyProviderKind::Sinch, &error),
+    };
     if signed_by.is_empty() {
-        return json_error(StatusCode::FORBIDDEN, "invalid sinch voice signature");
+        return not_signed_by_sinch();
     }
     // A project's application acts only on its own project's calls.
-    let refused = || json_error(StatusCode::FORBIDDEN, "invalid sinch voice signature");
+    let refused = not_signed_by_sinch;
 
     let Ok(event) = serde_json::from_slice::<Value>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid json");
@@ -1750,6 +1744,7 @@ mod a4_t3_12_tests {
         let call_log = CallLogCallbackRecord {
             id: Uuid::new_v4().to_string(),
             project_id: Some(Uuid::new_v4().to_string()),
+            provider_type: Some("Telnyx".to_owned()),
             status: Some("Calling".to_owned()),
             status_callback_token: Some("tok".to_owned()),
             user_on_call_log_timeline_id: Some(Uuid::new_v4().to_string()),

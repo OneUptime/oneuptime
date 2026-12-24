@@ -62,6 +62,7 @@ use ou_notifications::rules::{
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
+use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use ou_runtime::app_metrics::notification::TriggerType;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout, SendResultObserver};
 use rand::Rng;
@@ -127,6 +128,8 @@ pub struct LiveNotificationDispatcher {
     slack_client: SlackClient,
     teams_client: MicrosoftTeamsClient,
     twilio_base_url: Option<String>,
+    /// What a test sends with through the providers besides Twilio.
+    alternative_dispatcher: Option<AlternativeTelephonyDispatcher>,
     /// The policy a test set for pages to webhooks, custom channels and browsers; `None` for
     /// the server's own ([`Self::effective_webhook_ssrf_policy`]).
     webhook_ssrf_policy: Option<SsrfPolicy>,
@@ -221,6 +224,7 @@ impl LiveNotificationDispatcher {
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
             teams_client: MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, true),
             twilio_base_url: None,
+            alternative_dispatcher: None,
             webhook_ssrf_policy: None,
             calendar_ssrf_policy: SsrfPolicy::default(),
             calendar_ssrf_policy_overridden: false,
@@ -385,6 +389,9 @@ impl LiveNotificationDispatcher {
         .with_teams_client(self.teams_client.clone())
         .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env))
         .with_enterprise_features(Arc::clone(&self.enterprise_features));
+        if let Some(alternative) = &self.alternative_dispatcher {
+            dispatcher = dispatcher.with_alternative_dispatcher(alternative.clone());
+        }
         if self.expo_push_client_overridden {
             dispatcher = dispatcher.with_expo_push_client(self.expo_push_client.clone());
         }
@@ -533,6 +540,16 @@ impl LiveNotificationDispatcher {
     /// Overrides the Twilio API base URL (e.g., for mock servers in tests).
     pub fn with_twilio_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.twilio_base_url = Some(base_url.into());
+        self
+    }
+
+    /// Sends through the providers besides Twilio with `dispatcher` (one that asks a stand-in for
+    /// them, in tests).
+    pub fn with_alternative_dispatcher(
+        mut self,
+        dispatcher: AlternativeTelephonyDispatcher,
+    ) -> Self {
+        self.alternative_dispatcher = Some(dispatcher);
         self
     }
 

@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use ou_http_kit::sign_oneuptime_webhook;
+use ou_notifications::router::verify_sinch_voice_callback_signature;
 use ou_notifications::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
     verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
@@ -293,6 +294,31 @@ fn plivo_v3_trims_and_needs_a_token_nonce_signature_and_url() -> TestResult {
 }
 
 // ---------------------------------------------------------------- gateway callbacks
+
+/// The signed request Sinch's documentation shows, whose scheme it writes in small letters.
+#[test]
+fn a_callback_signed_as_sinch_signs_it_is_taken() {
+    let body = r#"{"event":"ace","callid":"822aa4b7-05b4-4d83-87c7-1f835ee0b6f6_257","timestamp":"2014-09-24T10:59:41Z","version":1}"#;
+    let is_sinch_s = |body: &str, authorization: &str| {
+        verify_sinch_voice_callback_signature(
+            "POST",
+            "/sinch/callback/ace",
+            body,
+            "application/json",
+            Some("2014-09-24T10:59:41Z"),
+            Some(authorization),
+            "669E367E-6BBA-48AB-AF15-266871C28135",
+            "BeIukql3pTKJ8RGL5zo0DA==",
+        )
+    };
+    let signed =
+        "669E367E-6BBA-48AB-AF15-266871C28135:Tg6fMyo8mj9pYfWQ9ssbx3Tc1BNC87IEygAfLbJqZb4=";
+    assert!(is_sinch_s(body, &format!("application {signed}")));
+    assert!(is_sinch_s(body, &format!("Application {signed}")));
+    assert!(!is_sinch_s(body, &format!("Bearer {signed}")));
+    assert!(!is_sinch_s(body, signed));
+    assert!(!is_sinch_s("{}", &format!("application {signed}")));
+}
 
 #[test]
 fn gateway_status_callback_needs_both_the_url_token_and_the_signature() {

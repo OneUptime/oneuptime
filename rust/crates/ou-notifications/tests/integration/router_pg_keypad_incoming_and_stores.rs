@@ -29,7 +29,9 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::EmailRenderSettings;
-use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
+use ou_notifications::on_call_answers::{
+    AfterKey, KeyPress, OnCallKeypadAnswers, OnCallKeypadAnswersRelay,
+};
 use ou_notifications::router::{
     sign_on_call_keypad_token, CallKeypadPrompt, NotificationRouterState, TwilioStatusCallback,
     TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
@@ -1357,6 +1359,10 @@ impl OnCallKeypadAnswers for RecordedAnswers {
     async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {
         self.asked.lock().push(("pass on", timeline_id));
         Ok(true)
+    }
+
+    async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
+        Ok(None)
     }
 }
 

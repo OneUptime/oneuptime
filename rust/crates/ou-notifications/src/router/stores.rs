@@ -160,6 +160,8 @@ pub struct NewCallLog {
 pub struct CallLogCallbackRecord {
     pub id: String,
     pub project_id: Option<String>,
+    /// The provider that placed the call.
+    pub provider_type: Option<String>,
     pub status: Option<String>,
     pub status_callback_token: Option<String>,
     pub user_on_call_log_timeline_id: Option<String>,

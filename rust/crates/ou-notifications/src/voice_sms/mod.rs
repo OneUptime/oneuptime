@@ -180,6 +180,7 @@ pub(crate) use provider_settings::{parse_secrets_object, read_json_str};
 pub(crate) use provider_words::{scrubbed_provider_text, unanswered};
 pub(crate) use providers::azure::{hang_up as hang_up_azure_call, PlacedCall as PlacedAzureCall};
 pub(crate) use providers::plivo::answer_of_log as plivo_answer_of_log;
+pub(crate) use providers::CallScript;
 pub use twilio_client::{
     compute_twilio_signature, mask_twilio_account_sid, rewrite_twilio_public_path,
     verify_twilio_webhook_signature, with_twilio_callback_retry_fragment, AvailableNumberSearch,
