@@ -350,8 +350,11 @@ async fn submit_structured_form(
     let questions =
         get_form_questions_for_template(&built, matched_template.map(|t| t.id.as_str()));
 
-    let mut answers =
+    let written =
         validate_form_submission(&questions.asked, data_val).map_err(PlatformError::BadData)?;
+    let mut answers = neutralize_form_answers(&built, written);
+    // What the template answers is the team's own text and never comes from the request: it is
+    // stored as they wrote it, so a mention in it tells whom they meant.
     let hidden_answers = resolve_hidden_template_answers(
         &built,
         matched_template.map(|t| t.id.as_str()),
@@ -372,7 +375,6 @@ async fn submit_structured_form(
     // Its files, last of all, so that none is kept for a submission that is turned away. From here
     // on its answers name them as they were stored, and hold none of their bytes.
     let (answers, files) = store_submission_files(state, form, &built.all_fields, answers).await?;
-    let answers = neutralize_form_answers(&built, answers);
     let sorted = sort_form_answers(&built, &answers);
 
     let created = match create_form_target_and_submission_with_service(
@@ -397,7 +399,7 @@ async fn submit_structured_form(
     };
 
     emit_structured_form_submission_effects(state, form, &created).await;
-    run_submission_automations(state, form, &created, &sorted, &answers).await;
+    run_submission_automations(state, form, &built, &created, &sorted, &answers).await;
     let follow_up_json = create_structured_form_follow_up(
         state,
         form,

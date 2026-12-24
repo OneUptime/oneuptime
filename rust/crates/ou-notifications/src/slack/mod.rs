@@ -302,7 +302,8 @@ pub(crate) fn trim_trailing_blank_lines_outside_fence(markdown: &str) -> &str {
 }
 
 /// Converts standard Markdown into Slack `mrkdwn` (`#14450` Finding 9):
-/// - fenced code blocks (`` ```...``` ``) and inline code spans (`` `...` ``) are preserved verbatim
+/// - fenced code blocks (`` ```...``` ``) and inline code spans (`` `...` ``) are preserved, but for a
+///   mention in them: Slack reads one in code too, where it is an example and nobody is meant
 /// - headings (`# Heading`) become `*Heading*`
 /// - bold (`**text**` / `__text__`) becomes `*text*`, italic (`*text*`) `_text_`
 /// - strikethrough (`~~text~~`) becomes `~text~`
@@ -326,7 +327,7 @@ pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
             continue;
         }
         if in_fence {
-            out.push_str(line);
+            out.push_str(&ou_markdown::neutralize_chat_control_sequences(line));
             continue;
         }
         // Headings: `# Title` .. `###### Title` -> `*Title*`
@@ -465,11 +466,13 @@ fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
             }
         }
 
-        // Inline code span: `...` -> preserve verbatim
+        // Inline code span: `...` -> preserved, without its mentions
         if bytes[i] == b'`' {
             if let Some(rel_end) = line[i + 1..].find('`') {
                 let end = i + 1 + rel_end + 1;
-                out.push_str(&line[i..end]);
+                out.push_str(&ou_markdown::neutralize_chat_control_sequences(
+                    &line[i..end],
+                ));
                 i = end;
                 continue;
             }
@@ -765,6 +768,14 @@ fn slack_blocks(
 #[cfg(test)]
 mod tests {
     use super::{markdown_to_slack_mrkdwn, trim_trailing_blank_lines_outside_fence};
+
+    #[test]
+    fn a_mention_tells_whom_it_names_and_one_in_code_is_an_example() {
+        assert_eq!(
+            markdown_to_slack_mrkdwn("Tell <!here>, not `<!channel>`\n```\n<@U0123ANA>\n```"),
+            "Tell <!here>, not `<\u{2060}!channel>`\n```\n<\u{2060}@U0123ANA>\n```"
+        );
+    }
 
     #[test]
     fn trailing_blank_lines_are_dropped_outside_fences_and_kept_inside_unclosed_fences() {

@@ -274,11 +274,11 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
     };
     let slack = sent("chat.postMessage")?;
     assert_eq!(slack["channel"], json!("C_ON_CALL"));
-    // Slack mentions her and draws the moment; a typed name is text, and a typed `<!here>` is
-    // broken by a word joiner, so Slack reads no mention in it (`neutralizeChatControlSequences`).
+    // Slack mentions her and draws the moment; a name is text, also one that is `<!here>`: it is
+    // escaped where the line places it.
     assert_eq!(
         slack["blocks"][0]["text"]["text"],
-        json!("📞 <@U0123ANA> is now on call until <!date^1797612607^{date_short_pretty}|2026-12-18> at <!date^1797612607^{time}|16:50 UTC>, then @channel &lt;\u{2060}!here&gt;."),
+        json!("📞 <@U0123ANA> is now on call until <!date^1797612607^{date_short_pretty}|2026-12-18> at <!date^1797612607^{time}|16:50 UTC>, then @channel &lt;!here&gt;."),
         "{slack}"
     );
     // Beside the blocks, for a notification of them (`WorkspaceNotificationText`): her Slack

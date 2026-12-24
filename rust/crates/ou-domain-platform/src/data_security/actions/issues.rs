@@ -15,7 +15,7 @@ use crate::data_security::ai::dossier::read_dossier;
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::ai::fix_request::data_security_fix_request;
 use crate::data_security::checks::{is_telemetry_finding_check, SECRETS_IN_TELEMETRY};
-use crate::data_security::code_task::keep_fix_on_issues;
+use crate::data_security::code_task::{keep_fix_on_issues, telemetry_fix_feed_message};
 use crate::data_security::feed::{write_issue_line, IssueLine};
 use crate::data_security::kinds::{kind, telemetry_store_key, telemetry_store_key_owner};
 use crate::data_security::reconciler::status as issue_status;
@@ -1045,29 +1045,6 @@ async fn choose_repository(
         ),
         repositories: repos,
     })
-}
-
-fn telemetry_fix_feed_message(service_name: &str, issue_count: usize, has_secrets: bool) -> String {
-    let who = if service_name.is_empty() {
-        "the service"
-    } else {
-        service_name
-    };
-    let fix = if issue_count > 1 {
-        format!(
-            "OneUptime AI was asked for one pull request that stops {who} writing sensitive data to its telemetry, for this issue and {} more of the service's.",
-            issue_count - 1
-        )
-    } else {
-        format!("OneUptime AI was asked for a pull request that stops {who} writing this data to its telemetry.")
-    };
-    if has_secrets {
-        format!(
-            "{fix} **Rotate the secret too:** the code fix stops new copies only. Copies already written stay where they went."
-        )
-    } else {
-        fix
-    }
 }
 
 /// Executes `fix_data_security_issue_with_ai` (`DataSecurityButtons.fixIssueWithAi`).

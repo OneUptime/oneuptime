@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use ou_markdown::render_email_markdown;
 use ou_notifications::markdown_to_slack_mrkdwn;
+use ou_notifications::workspace_bot_posts::{slack_blocks_of, PostBlock};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -180,6 +181,69 @@ async fn a_message_to_a_request_is_stored_as_node_stored_it() -> TestResult {
         .fetch_all(&project.pool)
         .await?;
         assert_eq!(json!(messages), json!([node["storedMessage"]]), "{way:?}");
+    }
+    Ok(())
+}
+
+/// What a form's template answers for the visitor is the team's own text: whom a mention in it names
+/// is told, in the record and in its note, and nobody the visitor names beside it is.
+#[tokio::test]
+async fn a_mention_in_a_templates_answer_tells_whom_the_team_meant() -> TestResult {
+    let project = ou_testkit::or_skip!(FormProject::start().await?);
+    let router = router(Arc::new(project.platform()?));
+    let description = "Ask <!subteam^S0SRE> first.";
+    let runbook = "**Runbook:** <!subteam^S0SRE> knows it";
+    let questions = [
+        json!({ "id": "runbook", "source": "Question", "label": "Runbook", "type": "Markdown" }),
+        json!({ "id": "details", "source": "Question", "label": "Details", "type": "Markdown" }),
+    ];
+    for (way, target) in WAYS_AND_TARGETS {
+        let of = format!("{way:?}, {target:?}");
+        let form = project
+            .add_form("Report a problem", target, &questions, json!({}))
+            .await?;
+        let templates = json!([{
+            "id": "outage",
+            "name": "Outage",
+            "fieldSettings": { "description": "Hidden", "runbook": "Hidden" },
+            "answers": { "description": description, "runbook": runbook },
+        }]);
+        sqlx::query(r#"UPDATE "Form" SET "templates" = $2 WHERE "_id" = $1"#)
+            .bind(form.id)
+            .bind(&templates)
+            .execute(&project.pool)
+            .await?;
+        let mut answers = json!({
+            "title": "<!channel> it is down",
+            "name": "Jo <@U0123ANA>",
+            "details": "Tell <!here> **now**",
+        });
+        if target == Target::ScheduledMaintenance {
+            answers["startsAt"] = json!("2041-01-01T10:00:00.000Z");
+            answers["endsAt"] = json!("2041-01-01T11:00:00.000Z");
+        }
+        let body = json!({ "data": { "templateId": "outage", "answers": answers } });
+        let sent = form.post(&router, way, "submit", &body).await?;
+        assert_eq!(sent.status, StatusCode::OK, "{of}: {}", sent.text()?);
+
+        let (record_id, record) = project.record_of(&form, target).await?;
+        assert_eq!(record["description"], description, "{of}");
+        let notes = project.notes_on(target, record_id).await?;
+        assert_eq!(notes.len(), 1, "{of}: {notes:?}");
+        assert!(notes[0].contains(runbook), "{of}: {}", notes[0]);
+        let title = record["title"].as_str().unwrap_or_default();
+        assert_mentions_nobody(title);
+        assert_mentions_nobody(&notes[0]);
+        let blocks = [description, &notes[0]].map(|text| PostBlock::Markdown(text.to_string()));
+        let in_slack = json!(slack_blocks_of(&blocks)).to_string();
+        assert_eq!(
+            in_slack.matches("<!subteam^S0SRE>").count(),
+            2,
+            "{of}: {in_slack}"
+        );
+        for mention in ["<!channel>", "<!here>", "<@U0123ANA>"] {
+            assert!(!in_slack.contains(mention), "{of}: {in_slack}");
+        }
     }
     Ok(())
 }
