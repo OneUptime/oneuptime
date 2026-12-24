@@ -28,6 +28,12 @@ pub const fn is_whitespace_utf16(unit: u16) -> bool {
     }
 }
 
+/// Whether `ch` ends a line to JavaScript: what the `.` of a regular
+/// expression does not match.
+pub const fn is_line_terminator(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 /// `text.trim()`.
 pub fn trim(text: &str) -> &str {
     text.trim_matches(is_whitespace)

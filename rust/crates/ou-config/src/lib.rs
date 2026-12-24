@@ -12,6 +12,7 @@ pub mod limits;
 pub mod oldest_key_map;
 mod once;
 mod password_file;
+pub mod placeholders;
 pub mod settings_list;
 pub mod settings_read;
 pub mod setup;

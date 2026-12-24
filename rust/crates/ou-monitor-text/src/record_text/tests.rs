@@ -155,16 +155,16 @@ fn a_reported_name_is_kept_once_when_it_is_neutralized() {
 #[test]
 fn finds_placeholders_on_their_own_lines() {
     let found = placeholders("a {{b}} {{c\n}} {{d {{e}}");
-    let inner: Vec<&str> = found.iter().map(|found| found.inner).collect();
+    let inner: Vec<&str> = found.map(|found| found.inner).collect();
     assert_eq!(inner, ["b", "d {{e"]);
-    assert!(placeholders("no braces").is_empty());
+    assert!(placeholders("no braces").next().is_none());
 }
 
 /// As Node's search does, it takes a time in line with the text's length. One that read on to the
 /// line's end from each of these would take hours.
 #[test]
 fn a_line_of_many_placeholders_is_read_once() {
-    assert_eq!(placeholders(&"{{a}}".repeat(200_000)).len(), 200_000);
+    assert_eq!(placeholders(&"{{a}}".repeat(200_000)).count(), 200_000);
     assert_eq!(find_each_opening(&"{{#each".repeat(200_000), 0), None);
 }
 

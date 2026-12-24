@@ -17,6 +17,8 @@ pub use series_words::SeriesWords;
 pub use storage_map::*;
 
 use crate::json::{js_number_text, parse_int};
+use ou_config::js::is_line_terminator;
+use ou_config::placeholders::{closing_braces, placeholders, Placeholder};
 use ou_config::{each_key_once, TextRoom, MAX_FILLED_MB};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
@@ -294,60 +296,6 @@ pub fn js_trim(text: &str) -> &str {
     ou_config::js::trim(text)
 }
 
-pub(super) fn is_line_terminator(character: char) -> bool {
-    matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-/// A `{{...}}` in a template: where it is, and what it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Placeholder<'a> {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) text: &'a str,
-    pub(super) inner: &'a str,
-}
-
-/// Where the next `}}` from `from` on is, or else where its line ends. It reads no further than
-/// that, so a line of many placeholders is read once and not once for each.
-fn closing_on_line(text: &str, from: usize) -> Result<usize, usize> {
-    let mut before = ' ';
-    for (offset, character) in text[from..].char_indices() {
-        if is_line_terminator(character) {
-            return Err(from + offset);
-        }
-        if character == '}' && before == '}' {
-            return Ok(from + offset - 1);
-        }
-        before = character;
-    }
-    Err(text.len())
-}
-
-/// `findTemplatePlaceholders`: each `{{...}}` closed on its own line, in
-/// order; a `{{` with no `}}` after it on its line is text to its end.
-pub(super) fn placeholders(text: &str) -> Vec<Placeholder<'_>> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(offset) = text[from..].find("{{") {
-        let start = from + offset;
-        let after = start + 2;
-        match closing_on_line(text, after) {
-            Ok(close) => {
-                let end = close + 2;
-                found.push(Placeholder {
-                    start,
-                    end,
-                    text: &text[start..end],
-                    inner: &text[after..close],
-                });
-                from = end;
-            }
-            Err(line_end) => from = line_end,
-        }
-    }
-    found
-}
-
 /// `VMUtil.findDottedKey`: an object's key holding dots that spells the
 /// path's next segments, the shortest first.
 pub(super) fn dotted_key<'a>(
@@ -559,7 +507,7 @@ pub(super) fn find_each_opening(text: &str, from: usize) -> Option<Placeholder<'
             continue;
         }
         let path_start = after_kw + ws_len;
-        match closing_on_line(text, path_start) {
+        match closing_braces(text, path_start) {
             Ok(close) => {
                 let end = close + 2;
                 return Some(Placeholder {
@@ -586,13 +534,9 @@ pub(super) fn replace_placeholders_in_text<'a>(
     if !text.contains("{{") {
         return text.to_string();
     }
-    let all = placeholders(text);
-    if all.is_empty() {
-        return text.to_string();
-    }
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    for ph in all {
+    for ph in placeholders(text) {
         if skip_loop_tags && is_loop_control_tag(ph.inner) {
             continue;
         }
@@ -734,8 +678,8 @@ pub(super) fn replace_in_place<'a>(template: &str, map: &'a Json, room: &TextRoo
     if !(template.contains("{{") && template.contains("}}")) {
         return Replaced::Text(template.to_string());
     }
-    let all = placeholders(template);
-    if let Some(first) = all.first().filter(|first| first.text == js_trim(template)) {
+    let first = placeholders(template).next();
+    if let Some(first) = first.filter(|first| first.text == js_trim(template)) {
         let value = value_named(map, js_trim(first.inner));
         if let Some(value) = value.filter(|value| value.fits(room)) {
             return Replaced::Whole(value);

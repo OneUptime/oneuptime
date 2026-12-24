@@ -8,7 +8,8 @@
 
 use crate::evidence_redaction::{is_sensitive_name, redact_json, EVIDENCE_REDACTED};
 use crate::record_text::{deep_find, storage_map, value_named, write_text, Json, MonitorIdentity};
-use ou_config::{js, TextRoom, TextTooLong, MAX_FILLED_MB};
+use ou_config::placeholders::{placeholders, ClosingBraces};
+use ou_config::{each_once, js, TextRoom, TextTooLong, MAX_FILLED_MB};
 use ou_sandbox::{
     BoundedJsDriver, SandboxOptions, ScriptEngineDriver, DEFAULT_FUEL_LIMIT,
     DEFAULT_SCRIPT_TIMEOUT_MS,
@@ -348,22 +349,6 @@ enum JsScanContext {
     Regex { in_char_class: bool },
 }
 
-fn is_js_line_terminator(ch: char) -> bool {
-    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-fn find_placeholder_at(text: &str, start: usize) -> Option<(&str, usize)> {
-    if !text.get(start..)?.starts_with("{{") {
-        return None;
-    }
-    let after = start + 2;
-    let line_end = text[after..]
-        .find(is_js_line_terminator)
-        .map_or(text.len(), |offset| after + offset);
-    let close = text[after..line_end].find("}}")?;
-    Some((text[after..after + close].trim(), after + close + 2))
-}
-
 fn is_placeholder_reference(inner: &str) -> bool {
     !inner.is_empty()
         && !inner.starts_with('#')
@@ -439,54 +424,6 @@ impl<'a> Values<'a> {
     }
 }
 
-/// What the placeholder at `start` becomes, where `escape` writes its value, and where it ends.
-fn expand_placeholder(
-    expression: &str,
-    start: usize,
-    values: &Values<'_>,
-    escape: impl Fn(&str) -> String,
-) -> Option<(String, usize)> {
-    let (inner, end) = find_placeholder_at(expression, start)?;
-    let text = match values.named(inner) {
-        Some(found) => escape(&write_text(&found)),
-        None => expression[start..end].to_string(),
-    };
-    Some((text, end))
-}
-
-fn expand_bare_placeholder(
-    expression: &str,
-    start: usize,
-    values: &Values<'_>,
-    bare_values: &mut Vec<Json>,
-    bare_indices: &mut HashMap<String, usize>,
-    out: &mut String,
-) -> Option<usize> {
-    let (inner, end) = find_placeholder_at(expression, start)?;
-    if let Some(index) = bare_indices.get(inner) {
-        out.push_str(&format!("(__ou_placeholders[{index}])"));
-        return Some(end);
-    }
-    let Some(found) = values.named(inner) else {
-        out.push_str(&expression[start..end]);
-        return Some(end);
-    };
-    if let Some(literal) = literal_of(&found) {
-        let digits = write_text(&found);
-        let digits = js::trim(&digits);
-        if is_part_of_a_number(out, digits, &expression[end..]) {
-            out.push_str(digits);
-        } else {
-            out.push_str(&format!("({literal})"));
-        }
-        return Some(end);
-    }
-    out.push_str(&format!("(__ou_placeholders[{}])", bare_values.len()));
-    bare_indices.insert(inner.to_string(), bare_values.len());
-    bare_values.push(found.into_owned());
-    Some(end)
-}
-
 /// What JavaScript reads where `value` stands without quotes, when that is a value and no code:
 /// a number, `true`, `false`, `null` or `undefined`. A header, a form and a database answer
 /// these as texts.
@@ -528,6 +465,7 @@ struct JsExprScanner<'a> {
     stack: Vec<JsScanContext>,
     regex_allowed: bool,
     pos: usize,
+    closing: ClosingBraces,
 }
 
 impl<'a> JsExprScanner<'a> {
@@ -544,7 +482,18 @@ impl<'a> JsExprScanner<'a> {
             stack: vec![JsScanContext::Code],
             regex_allowed: true,
             pos: 0,
+            closing: ClosingBraces::default(),
         }
+    }
+
+    /// The placeholder here: what is in it, and where it ends.
+    fn placeholder(&mut self) -> Option<(&'a str, usize)> {
+        if !self.expression[self.pos..].starts_with("{{") {
+            return None;
+        }
+        let inner = self.pos + 2;
+        let close = self.closing.after(self.expression, inner).ok()?;
+        Some((self.expression[inner..close].trim(), close + 2))
     }
 
     fn advance_char(&mut self) -> Option<char> {
@@ -557,12 +506,46 @@ impl<'a> JsExprScanner<'a> {
     /// Writes what the placeholder here stands for, as `escape` writes it. False where there is
     /// no placeholder.
     fn expands(&mut self, escape: impl Fn(&str) -> String) -> bool {
-        let expanded = expand_placeholder(self.expression, self.pos, &self.values, escape);
-        let Some((text, end)) = expanded else {
+        let Some((inner, end)) = self.placeholder() else {
             return false;
         };
-        self.out.push_str(&text);
+        match self.values.named(inner) {
+            Some(found) => self.out.push_str(&escape(&write_text(&found))),
+            None => self.out.push_str(&self.expression[self.pos..end]),
+        }
         self.pos = end;
+        true
+    }
+
+    /// Writes what the placeholder here stands for, outside any quotes. False where there is no
+    /// placeholder.
+    fn expands_bare(&mut self) -> bool {
+        let Some((inner, end)) = self.placeholder() else {
+            return false;
+        };
+        let start = std::mem::replace(&mut self.pos, end);
+        if let Some(index) = self.bare_indices.get(inner) {
+            self.out.push_str(&format!("(__ou_placeholders[{index}])"));
+            return true;
+        }
+        let Some(found) = self.values.named(inner) else {
+            self.out.push_str(&self.expression[start..end]);
+            return true;
+        };
+        if let Some(literal) = literal_of(&found) {
+            let digits = write_text(&found);
+            let digits = js::trim(&digits);
+            if is_part_of_a_number(&self.out, digits, &self.expression[end..]) {
+                self.out.push_str(digits);
+            } else {
+                self.out.push_str(&format!("({literal})"));
+            }
+            return true;
+        }
+        let index = self.bare_values.len();
+        self.out.push_str(&format!("(__ou_placeholders[{index}])"));
+        self.bare_indices.insert(inner.to_string(), index);
+        self.bare_values.push(found.into_owned());
         true
     }
 
@@ -626,7 +609,7 @@ impl<'a> JsExprScanner<'a> {
             self.stack.pop();
             self.regex_allowed = false;
         } else if !self.expands(|text| escape_js_regex_fragment(text, in_char_class))
-            && self.advance_char().is_some_and(is_js_line_terminator)
+            && self.advance_char().is_some_and(js::is_line_terminator)
         {
             self.stack.pop();
             self.regex_allowed = true;
@@ -663,15 +646,7 @@ impl<'a> JsExprScanner<'a> {
             self.stack.push(JsScanContext::Regex {
                 in_char_class: false,
             });
-        } else if let Some(end) = expand_bare_placeholder(
-            self.expression,
-            self.pos,
-            &self.values,
-            &mut self.bare_values,
-            &mut self.bare_indices,
-            &mut self.out,
-        ) {
-            self.pos = end;
+        } else if self.expands_bare() {
             self.regex_allowed = false;
         } else if b == b'{' {
             if let Some(JsScanContext::TemplateExpr { brace_depth }) = self.stack.last_mut() {
@@ -741,7 +716,7 @@ impl<'a> JsExprScanner<'a> {
             match ctx {
                 JsScanContext::LineComment => {
                     if let Some(ch) = self.advance_char() {
-                        if is_js_line_terminator(ch) {
+                        if js::is_line_terminator(ch) {
                             self.stack.pop();
                         }
                     }
@@ -790,30 +765,9 @@ fn render_safe_js_expression(
 /// Extracts distinct `{{path}}` references from `expression`
 /// (`JavaScriptExpressionValues.getReferences`).
 pub fn extract_expression_references(expression: &str) -> Vec<String> {
-    let mut refs = Vec::new();
-    let mut from = 0;
-    while let Some(offset) = expression[from..].find("{{") {
-        let start = from + offset + 2;
-        let line_end = expression[start..]
-            .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map_or(expression.len(), |o| start + o);
-        match expression[start..line_end].find("}}") {
-            Some(close) => {
-                let inner = expression[start..start + close].trim();
-                if !inner.is_empty()
-                    && !inner.starts_with('#')
-                    && !inner.starts_with('/')
-                    && !inner.starts_with('@')
-                    && !refs.iter().any(|r| r == inner)
-                {
-                    refs.push(inner.to_string());
-                }
-                from = start + close + 2;
-            }
-            None => from = line_end,
-        }
-    }
-    refs
+    let inner = placeholders(expression).map(|placeholder| placeholder.inner.trim());
+    let references = each_once(inner.filter(|inner| is_placeholder_reference(inner)));
+    references.into_iter().map(str::to_string).collect()
 }
 
 /// Formats the root-cause sentence for a met JavaScript expression
@@ -1019,6 +973,28 @@ mod tests {
         };
         assert!(evaluated(1).await.is_some());
         assert_eq!(evaluated(17).await, None);
+    }
+
+    /// A line is read once, and not once for each `{{` on it, closed or not.
+    #[test]
+    fn many_braces_of_an_expression_are_read_in_a_time_in_line_with_their_number() {
+        const MANY: usize = 400_000;
+        let check = Json::from(&json!({"a": 1}));
+        let rendered = |expression: &str| {
+            let rendered = render_safe_js_expression(expression, &check);
+            rendered.map(|(script, _)| script).unwrap_or_default()
+        };
+        let opened = "{".repeat(MANY);
+        assert_eq!(rendered(&opened), opened);
+        let quoted = format!("\"{opened}\"");
+        assert_eq!(rendered(&quoted), quoted);
+
+        let filled = "{{a}}+".repeat(MANY);
+        assert_eq!(rendered(&filled), "(1)+".repeat(MANY));
+        assert_eq!(extract_expression_references(&filled), ["a"]);
+        let names = (0..MANY).map(|n| format!("{{{{v{n}}}}}"));
+        let named = names.collect::<String>();
+        assert_eq!(extract_expression_references(&named).len(), MANY);
     }
 
     #[tokio::test]
