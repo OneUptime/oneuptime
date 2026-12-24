@@ -263,14 +263,14 @@ Every component the agent ships has its own `resources` block in [`values.yaml`]
 | --- | --- | --- | --- | --- |
 | Metrics & events collector (Deployment) | `deployment.resources` | `200m` / `1Gi` | `1000m` / `4Gi` | always on |
 | Pod log collector — DaemonSet | `logs.resources` | `50m` / `256Mi` | `200m` / `512Mi` | when `logs.mode: daemonset` |
-| Pod log tailer — API mode | `logs.api.resources` | `100m` / `256Mi` | `1000m` / `1Gi` | when `logs.mode: api` |
-| eBPF auto-instrumentation (DaemonSet) | `ebpf.resources` | `100m` / `256Mi` | `1000m` / `1Gi` | opt-in (`ebpf.enabled=true`, or `profile=full`), except on the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets |
+| Pod log tailer — API mode | `logs.api.resources` | `50m` / `64Mi` | `500m` / `256Mi` | when `logs.mode: api` |
+| eBPF auto-instrumentation (DaemonSet) | `ebpf.resources` | `100m` / `512Mi` | `2000m` / `2Gi` | opt-in (`ebpf.enabled=true`, or `profile=full`), except on the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets |
 | Continuous profiler (DaemonSet) | `profiling.resources` | `200m` / `512Mi` | `2000m` / `2Gi` | opt-in (`profiling.enabled=true`) |
 | Bundled kube-state-metrics (Deployment) | `kubeStateMetrics.resources` | `50m` / `128Mi` | `200m` / `256Mi` | opt-in (`kubeStateMetrics.enabled=true`) |
-| Cost allocation poller (Deployment) | `cost.agent.resources` | `50m` / `64Mi` | `200m` / `256Mi` | opt-in: `cost.enabled=true` on any preset; `cost.enabled=auto` or `profile=full` except on the `gke-autopilot` and `eks-fargate` presets |
+| Cost allocation poller (Deployment) | `cost.agent.resources` | `25m` / `32Mi` | `200m` / `128Mi` | opt-in: `cost.enabled=true` on any preset; `cost.enabled=auto` or `profile=full` except on the `gke-autopilot` and `eks-fargate` presets |
 | Bundled OpenCost engine (Deployment) | `cost.opencost.resources` | `50m` / `128Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
 | Bundled cost Prometheus (Deployment) | `cost.prometheus.resources` | `50m` / `256Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
-| Kubernetes AI agent (Deployment) | `aiAgent.resources` | `50m` / `64Mi` | `500m` / `256Mi` | opt-in (`aiAgent.enabled=true`, which every install command in this README sets, or `profile=full`) |
+| Kubernetes AI agent (Deployment) | `aiAgent.resources` | `25m` / `32Mi` | `250m` / `128Mi` | opt-in (`aiAgent.enabled=true`, which every install command in this README sets, or `profile=full`) |
 
 CPU is in cores (`500m` = half a core). Memory is in bytes (`Mi` = mebibytes, `Gi` = gibibytes). These map straight to the standard Kubernetes [resource requests and limits](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) on the underlying pods.
 
@@ -808,7 +808,7 @@ Span attributes are OBI's defaults (`error.type`, `network.peer.address`, `db.qu
 | Key | Default | Description |
 | --- | --- | --- |
 | `logs.api.image.repository` | `oneuptime/agent` | Image for the log tailer Deployment. |
-| `logs.api.image.tag` | `""` (tracks chart `appVersion` — the OneUptime product version at release time) | Override to pin to a specific tag. |
+| `logs.api.image.tag` | `""` (the tag `release`, which moves on with every OneUptime version) | Set a OneUptime version, such as `11.6.1`, to stay on it. |
 | `logs.api.replicas` | `1` | How many log tailers share the pods among them. One handles a few thousand containers. Change the number with this setting, not with `kubectl scale`: each tailer is a Deployment of its own. |
 | `logs.api.batchMaxRecords` | `500` | Flush after this many log records. |
 | `logs.api.batchMaxMs` | `5000` | Flush after this many milliseconds. |
@@ -1213,11 +1213,25 @@ attack surface), so **turn it back off** once you're done:
 `--set 'debug.securityContext.capabilities.add[0]=NET_RAW'`. See the `debug.*`
 keys in [`values.yaml`](values.yaml) for all options.
 
-> The `api`-mode log tailer (`logs.mode: api`) runs a Node.js image that already
-> has `bash`, so you can `kubectl exec` into it directly — though it ships no
-> `curl`; use `node -e "fetch('https://…').then(r=>console.log(r.status))"`.
+**The log tailer (`logs.mode: api`).** Its image is OneUptime's own agent and has
+no shell either, and the debug sidecar is not added to its pod. Use an ephemeral
+debug container there:
+
+```bash
+POD=$(kubectl get pod -n oneuptime-agent \
+  -l component=log-collector -o name | head -1)
+
+kubectl debug -it "$POD" -n oneuptime-agent \
+  --image=nicolaka/netshoot --target=log-tailer -- bash
+# then, from the shell:
+curl -v https://oneuptime.example.com/otlp/v1/logs
+```
+
+Any HTTP status in the answer, also `405`, shows that the pod reaches OneUptime.
+What OneUptime says to the logs themselves is in the tailer's own log
+(`kubectl logs "$POD" -n oneuptime-agent`).
 
 ## Source
 
 - Chart: [`HelmChart/Public/kubernetes-agent/`](https://github.com/OneUptime/oneuptime/tree/main/HelmChart/Public/kubernetes-agent)
-- Log-tailer image: [`agents/KubernetesLogTailer/`](https://github.com/OneUptime/oneuptime/tree/main/agents/KubernetesLogTailer)
+- Agent image (log tailer, cost agent and AI agent): [`rust/crates/ou-agent/`](https://github.com/OneUptime/oneuptime/tree/main/rust/crates/ou-agent)
