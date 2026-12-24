@@ -7,7 +7,7 @@
 
 use crate::{ClickHouseConfig, ClickHouseError};
 #[cfg(not(feature = "openssl"))]
-use ou_http_kit::trusting_process_roots;
+use ou_http_kit::with_process_roots;
 #[cfg(feature = "openssl")]
 use ou_tls::{Connector, Identity, Options, Roots, TlsError};
 use reqwest::ClientBuilder;
@@ -72,7 +72,7 @@ pub(crate) fn with_tls(
     config: &ClickHouseConfig,
 ) -> Result<ClientBuilder, ClickHouseError> {
     let Some(ca) = &config.tls_ca_pem else {
-        return Ok(trusting_process_roots(builder));
+        return Ok(with_process_roots(builder));
     };
     let authorities = Certificate::from_pem_bundle(ca.as_bytes())?;
     if authorities.is_empty() {
