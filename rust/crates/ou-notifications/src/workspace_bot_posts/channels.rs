@@ -747,7 +747,7 @@ impl WorkspaceBotPosts {
         match workspace_type {
             WorkspaceType::Slack => {
                 let blocks = build_slack_blocks(
-                    &slack_inputs(blocks, &[]),
+                    &slack_inputs(blocks),
                     &std::collections::HashMap::new(),
                     false,
                 );

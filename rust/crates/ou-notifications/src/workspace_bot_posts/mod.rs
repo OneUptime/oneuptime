@@ -48,9 +48,9 @@ pub(super) use ou_delivery_ledger::{
 };
 pub(super) use ou_http_kit::{pinned_client, trusting_process_roots, SsrfPolicy};
 pub(super) use ou_markdown::{
-    fit_text_to_length, is_teams_inline_image_supported, neutralize_chat_control_sequences,
-    ChatInlineImages, ChatMarkdownPiece, FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize,
-    SLACK_MAX_BLOCKS_PER_MESSAGE, TEAMS_MAX_IMAGES_PER_CARD, TEAMS_MAX_IMAGE_BYTES_PER_CARD,
+    fit_text_to_length, is_teams_inline_image_supported, ChatInlineImages, ChatMarkdownPiece,
+    FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize, SLACK_MAX_BLOCKS_PER_MESSAGE,
+    TEAMS_MAX_IMAGES_PER_CARD, TEAMS_MAX_IMAGE_BYTES_PER_CARD,
 };
 pub(super) use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 pub(super) use reqwest::{redirect, Client, Method};
@@ -194,8 +194,8 @@ pub struct BotPost<'a> {
     pub blocks: &'a [PostBlock],
     /// What a notification shows of it.
     pub text: Option<&'a str>,
-    /// The people its Markdown mentions, as the workspace spells each: anybody else a text names
-    /// is told nothing, whatever a person typed in it.
+    /// The people its Markdown mentions, as the workspace spells each. In Microsoft Teams,
+    /// Mattermost and Matrix nobody else is told; Slack tells whoever a mention in it names.
     pub mentions: &'a [WorkspaceMention],
     /// The message it answers in a channel, by the channel's id: it is posted in that thread.
     pub threads: Option<&'a HashMap<String, String>>,
@@ -949,40 +949,24 @@ fn matrix_message(
     matrix_content(&pieces, mentions, text)
 }
 
-/// Markdown with the words that tell a whole Slack channel something broken, whoever typed them:
-/// only the people the message mentions on purpose are told (`neutralizeChatControlSequences`).
-fn with_mentions_only(markdown: &str, mentions: &[WorkspaceMention]) -> String {
-    let Some((mention, others)) = mentions.split_first() else {
-        return neutralize_chat_control_sequences(markdown);
-    };
-    if mention.text.is_empty() {
-        return with_mentions_only(markdown, others);
-    }
-    markdown
-        .split(mention.text.as_str())
-        .map(|between| with_mentions_only(between, others))
-        .collect::<Vec<_>>()
-        .join(&mention.text)
-}
-
-/// A message's blocks rendered as Slack Block Kit JSON (`buildSlackBlocks`), with no mentions.
+/// A message's blocks rendered as Slack Block Kit JSON (`buildSlackBlocks`).
 pub fn slack_blocks_of(blocks: &[PostBlock]) -> Vec<Value> {
-    let inputs = slack_inputs(blocks, &[]);
-    crate::slack::build_slack_blocks(&inputs, &HashMap::new(), false).blocks
+    crate::slack::build_slack_blocks(&slack_inputs(blocks), &HashMap::new(), false).blocks
 }
 
-/// A message's blocks, as the Slack builder takes them.
-fn slack_inputs(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> Vec<SlackBlockInput> {
+/// A message's blocks, as the Slack builder takes them. A mention in their Markdown tells whom it
+/// names, since the team wrote it: in an incident's description or its template, or in a note.
+/// What a visitor, a monitored system or OneUptime AI wrote is stored with its mentions broken,
+/// and a title or a name is escaped where a message places it.
+fn slack_inputs(blocks: &[PostBlock]) -> Vec<SlackBlockInput> {
     blocks
         .iter()
         .map(|block| match block {
             PostBlock::Header(text) => SlackBlockInput::Header(text.clone()),
-            PostBlock::Markdown(text) => {
-                SlackBlockInput::Markdown(with_mentions_only(text, mentions))
+            PostBlock::Markdown(text) => SlackBlockInput::Markdown(text.clone()),
+            PostBlock::Context(text) => {
+                SlackBlockInput::Context(vec![markdown_to_slack_mrkdwn(text)])
             }
-            PostBlock::Context(text) => SlackBlockInput::Context(vec![markdown_to_slack_mrkdwn(
-                &with_mentions_only(text, mentions),
-            )]),
             PostBlock::Buttons(buttons) => SlackBlockInput::Buttons(
                 buttons
                     .iter()
@@ -1471,7 +1455,7 @@ impl WorkspaceBotPosts {
             channels.push((channel, None));
         }
         channels.retain(|(channel, _)| post.goes_to(channel));
-        let inputs = slack_inputs(post.blocks, post.mentions);
+        let inputs = slack_inputs(post.blocks);
         let without_images = slack_blocks_of_long_message(&inputs, &HashMap::new());
         let images = if channels.is_empty() {
             HashMap::new()
