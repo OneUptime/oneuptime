@@ -309,7 +309,7 @@ La scansione dice perché: «La scansione del contenuto richiede il permesso sul
 :::
 
 :::details Un controllo dice che non può stabilirlo
-Un dato che il lettore non ha potuto leggere - un permesso che il ruolo non ha, un'API non attivata - è sconosciuto, mai ipotizzato. Il suo controllo segnala che non può stabilirlo, e un problema che ha aperto resta aperto: nessuno può concludere che un problema sia risolto perché OneUptime non ha potuto guardare. Le avvertenze della lettura della configurazione dicono cosa non ha potuto leggere. Esegui di nuovo il comando della connessione per concedere ciò che manca.
+Un dato che il lettore non ha potuto leggere - un permesso che il ruolo non ha, un'API non attivata - è sconosciuto, mai ipotizzato. Il suo controllo segnala che non può stabilirlo, e un problema che ha aperto resta aperto: nessuno può concludere che un problema sia risolto perché OneUptime non ha potuto guardare. Le avvertenze della lettura della configurazione dicono cosa non ha potuto leggere, e così la **Cronologia** del problema. Esegui di nuovo il comando della connessione per concedere ciò che manca.
 :::
 
 :::details L'esposizione di un archivio indica Non verificabile

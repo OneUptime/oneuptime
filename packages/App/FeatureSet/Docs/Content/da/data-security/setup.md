@@ -309,7 +309,7 @@ Scanningen siger hvorfor: "Indholdsscanning kræver forbindelsens indholdstillad
 :::
 
 :::details En kontrol siger, at den ikke kan afgøre det
-En oplysning, som læseren ikke kunne læse - en tilladelse, rollen ikke har, et API, der ikke er slået til - er ukendt og gættes aldrig. Dens kontrol rapporterer, at den ikke kan afgøre det, og et problem, den har åbnet, forbliver åbent: ingen må konkludere, at et problem er løst, fordi OneUptime ikke kunne se efter. Konfigurationslæsningens advarsler siger, hvad den ikke kunne læse. Kør forbindelsens kommando igen for at give det, der mangler.
+En oplysning, som læseren ikke kunne læse - en tilladelse, rollen ikke har, et API, der ikke er slået til - er ukendt og gættes aldrig. Dens kontrol rapporterer, at den ikke kan afgøre det, og et problem, den har åbnet, forbliver åbent: ingen må konkludere, at et problem er løst, fordi OneUptime ikke kunne se efter. Konfigurationslæsningens advarsler siger, hvad den ikke kunne læse, og det gør problemets **Tidslinje** også. Kør forbindelsens kommando igen for at give det, der mangler.
 :::
 
 :::details Et datalagers eksponering viser Kan ikke kontrolleres

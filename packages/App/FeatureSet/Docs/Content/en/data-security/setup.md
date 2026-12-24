@@ -309,7 +309,7 @@ The scan says why: "Content scanning needs the connection's content permission, 
 :::
 
 :::details A check says it cannot tell
-A fact the reader could not read - a permission the role does not have, an API that is not turned on - is unknown, never guessed. Its check reports that it cannot tell, and an issue it opened stays open: nobody may conclude a problem is fixed because OneUptime could not look. The configuration read's warnings say what it could not read. Run the connection's command again to grant what is missing.
+A fact the reader could not read - a permission the role does not have, an API that is not turned on - is unknown, never guessed. Its check reports that it cannot tell, and an issue it opened stays open: nobody may conclude a problem is fixed because OneUptime could not look. The configuration read's warnings say what it could not read, and so does the issue's **Timeline**. Run the connection's command again to grant what is missing.
 :::
 
 :::details A store's exposure says Can't be checked

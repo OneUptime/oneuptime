@@ -309,7 +309,7 @@ Skanningen sier hvorfor: «Innholdsskanning krever tilkoblingens innholdstillate
 :::
 
 :::details En kontroll sier at den ikke kan avgjøre det
-En opplysning leseren ikke kunne lese – en tillatelse rollen ikke har, et API som ikke er slått på – er ukjent, aldri gjettet. Kontrollen rapporterer at den ikke kan avgjøre det, og et problem den har åpnet, forblir åpent: ingen kan slutte at et problem er løst fordi OneUptime ikke kunne se. Advarslene fra konfigurasjonslesingen sier hva den ikke kunne lese. Kjør tilkoblingens kommando på nytt for å gi det som mangler.
+En opplysning leseren ikke kunne lese – en tillatelse rollen ikke har, et API som ikke er slått på – er ukjent, aldri gjettet. Kontrollen rapporterer at den ikke kan avgjøre det, og et problem den har åpnet, forblir åpent: ingen kan slutte at et problem er løst fordi OneUptime ikke kunne se. Advarslene fra konfigurasjonslesingen sier hva den ikke kunne lese, og det gjør også problemets **Tidslinje**. Kjør tilkoblingens kommando på nytt for å gi det som mangler.
 :::
 
 :::details Eksponeringen til et datalager viser Kan ikke kontrolleres
