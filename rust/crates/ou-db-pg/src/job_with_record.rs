@@ -2,8 +2,10 @@
 //! once the record is there, so is its job, whatever happens to the server next.
 
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use ou_runtime::own_telemetry::with_queueing_trace;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
+use std::borrow::Cow;
 use std::time::Duration;
 
 /// The job a create queues with its record ([`crate::hooks::OnCreate::job`]), or an update with
@@ -80,7 +82,7 @@ impl JobWithRecord {
     ) -> Result<(), sqlx::Error> {
         let queued = sqlx::query(insert)
             .bind(self.queue)
-            .bind(&self.payload)
+            .bind(&*with_queueing_trace(Cow::Borrowed(&self.payload)))
             .bind(&self.idempotency_key)
             .bind(self.held_for.as_secs_f64())
             .execute(conn)
@@ -117,5 +119,51 @@ impl JobWithRecord {
         .execute(pool)
         .await
         .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_jobs::PgJobQueue;
+    use ou_runtime::own_telemetry::own_telemetry_collector;
+    use ou_testkit::TestPgDatabase;
+    use serde_json::json;
+    use tracing::Instrument;
+
+    /// So that the job's own trace can go back to that of the request which wrote the record.
+    #[tokio::test]
+    async fn a_job_says_which_trace_its_record_was_written_in(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let collector = own_telemetry_collector();
+        collector.configure(false, true, false, 1.0);
+        let tee = collector.tee_subscriber(tracing::Dispatch::none());
+        let _traces = tracing::subscriber::set_default(tee);
+
+        let job = JobWithRecord {
+            queue: "Traced",
+            idempotency_key: "a record".to_string(),
+            payload: json!({ "jobName": "Alone" }),
+            held_for: Duration::ZERO,
+        };
+        let mut conn = pool.acquire().await?;
+        let queued = async {
+            job.queue_on(&mut conn).await?;
+            job.queue_latest_on(&mut conn).await
+        };
+        queued.instrument(tracing::info_span!("request")).await?;
+        let request = collector.drain_spans(100);
+        let request = request.last().ok_or("the request made no span")?;
+        let queued_by = format!("00-{}-{}-01", request.trace_id, request.span_id);
+        let said: Vec<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "payload" #>> '{_oneuptimeTraceContext,traceparent}' FROM "ou_jobs""#,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        assert_eq!(said, [Some(queued_by.clone()), Some(queued_by)]);
+        Ok(())
     }
 }
