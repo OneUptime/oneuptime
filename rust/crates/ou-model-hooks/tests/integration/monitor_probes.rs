@@ -5,11 +5,13 @@
 //! What a probe's last check shows the people who may read it, and how it hears of a
 //! "Test Monitor" run.
 
+use chrono::{DateTime, TimeDelta, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::InteractionProps;
 use ou_model_hooks::probe_pending_work::{feature, key_for, ProbePendingWork};
 use serde_json::{json, Map, Value};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 use super::support::{refusal, TestResult, World};
@@ -142,6 +144,97 @@ async fn a_monitor_no_probe_can_check_says_nothing_of_probes() -> TestResult {
     let row = world.insert(ROW, world.on(monitor, probe)).await?;
     world.delete(ROW, &[row], &world.as_owner()).await?;
     assert_eq!(world.says(monitor).await?, CHECKED);
+    Ok(())
+}
+
+impl World {
+    /// Gives `monitor` the interval `cron`, as the project's owner.
+    async fn check_every(&self, monitor: Uuid, cron: &str) -> Result<u64, ou_db_pg::DbError> {
+        let interval = json!({"monitoringInterval": cron});
+        let owner = self.as_owner();
+        self.update("Monitor", &[monitor], interval, &owner).await
+    }
+
+    /// The interval of `monitor`, and when `column` of the row `id` of `table` has its next check.
+    async fn next_check(
+        &self,
+        monitor: Uuid,
+        (table, column, id): (&str, &str, Uuid),
+    ) -> TestResult<(Value, DateTime<Utc>)> {
+        let interval = self.row("Monitor", monitor).await?["monitoringInterval"].clone();
+        let next = self.row(table, id).await?[column].clone();
+        Ok((interval, serde_json::from_value(next)?))
+    }
+}
+
+/// A new interval counts from the change: it is saved together with the time of the next check,
+/// which a probe makes or, where the monitor reads telemetry, the server. While that time cannot
+/// be written, the monitor keeps its interval, and who changes it is told (#18868).
+#[tokio::test]
+async fn a_new_interval_is_saved_only_together_with_the_next_check() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let (website, logs) = (
+        world.add_monitor("Website").await?,
+        world.add_monitor("Logs").await?,
+    );
+    let probe = world.add_probe("connected", false).await?;
+    let row = world
+        .create(ROW, world.on(website, probe), &world.as_owner())
+        .await?;
+    let (weekly, every_minute) = ("0 0 * * 0", "* * * * *");
+    let in_six_days = Utc::now() + TimeDelta::days(6);
+    for (monitor, check) in [
+        (website, (ROW, "nextPingAt", row)),
+        (logs, ("Monitor", "telemetryMonitorNextMonitorAt", logs)),
+    ] {
+        let (table, column, id) = check;
+        world.check_every(monitor, weekly).await?;
+        let far_off = format!(r#"UPDATE "{table}" SET "{column}" = $1 WHERE "_id" = $2"#);
+        sqlx::query(AssertSqlSafe(far_off))
+            .bind(in_six_days)
+            .bind(id)
+            .execute(&world.pool)
+            .await?;
+        for statement in [
+            format!(
+                "CREATE FUNCTION refuse_{table}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+                 BEGIN RAISE EXCEPTION 'not now'; END; $$"
+            ),
+            format!(
+                r#"CREATE TRIGGER refuse BEFORE UPDATE OF "{column}" ON "{table}"
+                   FOR EACH ROW EXECUTE FUNCTION refuse_{table}()"#
+            ),
+        ] {
+            sqlx::query(AssertSqlSafe(statement))
+                .execute(&world.pool)
+                .await?;
+        }
+
+        match world.check_every(monitor, every_minute).await {
+            Err(ou_db_pg::DbError::ServiceUnavailable(why)) => {
+                assert!(why.contains("still has its old interval"), "{why}");
+            }
+            other => return Err(format!("{table}: {other:?}").into()),
+        }
+        let (interval, next) = world.next_check(monitor, check).await?;
+        assert_eq!(interval, weekly, "{table}");
+        assert!(next > Utc::now() + TimeDelta::days(5), "{table}: {next}");
+
+        let let_it = format!(r#"DROP TRIGGER refuse ON "{table}""#);
+        sqlx::query(AssertSqlSafe(let_it))
+            .execute(&world.pool)
+            .await?;
+        assert_eq!(world.check_every(monitor, every_minute).await?, 1);
+        let (interval, next) = world.next_check(monitor, check).await?;
+        assert_eq!(interval, every_minute, "{table}");
+        assert!(next < Utc::now() + TimeDelta::minutes(3), "{table}: {next}");
+    }
+
+    // The probe hears that it is due sooner than it was told.
+    let hint = world.cache.get(&key_for(&probe.to_string())).await?;
+    let hint = hint.as_deref().and_then(ProbePendingWork::from_json_str);
+    let hint = hint.ok_or("the probe was told nothing")?;
+    assert_eq!(hint.flags.get(feature::MONITORS), Some(&true));
     Ok(())
 }
 
