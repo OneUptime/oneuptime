@@ -26,7 +26,7 @@ flowchart TB
 ## Bevor Sie beginnen
 
 - Eine Android-App, deren `minSdk` 23 oder höher ist, gebaut mit `compileSdk` 34 oder höher. Bei einem `minSdk` unter 26 schalten Sie [Core Library Desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) ein, mit Android Gradle Plugin 8.3.0 oder neuer und `android.useFullClasspathForDexingTransform=true` in `gradle.properties`.
-- Ein **Mobil**-Ingestion-Schlüssel, erstellt unter **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** mit **Ingestion-Schlüssel erstellen**, mit dem `service.name` Ihrer App unter **Festgelegter Dienstname**. Ein **Browser**-Schlüssel wird aus einer App abgelehnt: Er wird gegen den Header `Origin` geprüft, den eine App nicht sendet.
+- Ein **Mobil**-Ingestion-Schlüssel, erstellt unter **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** mit **Ingestion-Schlüssel erstellen**, mit dem `service.name` Ihrer App unter **Festgelegter Dienstname**. Ein **Browser**-Schlüssel wird aus einer App abgelehnt: Er wird gegen den Header `Origin` geprüft, den eine App nicht sendet. Für eine App auf eigenen Geräten, die im **Inventar** stehen sollen, erstellen Sie stattdessen einen **Server**-Schlüssel: siehe [Jedes Gerät benennen](#jedes-gerät-benennen).
 - Diese OTLP-Einstellungen. Wenn Sie OneUptime selbst hosten, ersetzen Sie `https://oneuptime.com` durch Ihren eigenen Host.
 
 | Einstellung | Wert |
@@ -211,7 +211,7 @@ Filtern Sie in **Traces** nach dem Namen eines Schritts, um zu sehen, wie lange 
 
 ### Jedes Gerät benennen
 
-OneUptime ordnet eine mobile App nach Anwendung ein, nie nach Gerät, sodass eine App auf Tausenden von Telefonen nie die Telefone ihrer Benutzer auflistet. Benennen Sie bei Geräten, die Ihnen gehören, jedes einzelne in `host.name`. Jedes Gerät erscheint dann im **Inventar** als Host neben Ihren anderen Maschinen, mit Hersteller, Modell und Betriebssystemversion, die der Agent meldet, mit dem, was Sie unten hinzufügen, und mit dem Zeitpunkt, zu dem es zuletzt gesehen wurde:
+OneUptime ordnet eine mobile App nach Anwendung ein, nie nach Gerät, sodass eine App auf Tausenden von Telefonen nie die Telefone ihrer Benutzer auflistet. Benennen Sie bei Geräten, die Ihnen gehören, jedes einzelne in `host.name`. Ein **Mobil**-Schlüssel ist öffentlich, deshalb behält OneUptime kein `host.name`, das mit ihm gesendet wird. Senden Sie mit einem **Server**-Schlüssel, den die App aus Ihrem MDM liest, wie unter [Die Flotte über Ihr MDM konfigurieren](#die-flotte-über-ihr-mdm-konfigurieren). Jedes Gerät erscheint dann im **Inventar** als Host neben Ihren anderen Maschinen, mit Hersteller, Modell und Betriebssystemversion, die der Agent meldet, mit dem, was Sie unten hinzufügen, und mit dem Zeitpunkt, zu dem es zuletzt gesehen wurde:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -311,7 +311,7 @@ Ein Absturz wird gespeichert, während die App abstürzt, und ein ANR, sobald de
 :::
 
 :::details Ein Gerät fehlt im Inventar
-Nur ein Gerät, dessen App `host.name` setzt, wird aufgeführt. Prüfen Sie den Wert in den Ressourcenattributen eines Spans: Ein leerer Wert benennt kein Gerät, und zwei Geräte mit demselben Namen sind eine Zeile.
+Nur ein Gerät, dessen App `host.name` setzt und mit einem **Server**-Schlüssel sendet, wird aufgeführt. Prüfen Sie den Wert in den Ressourcenattributen eines Spans: Ein leerer Wert benennt kein Gerät, und zwei Geräte mit demselben Namen sind eine Zeile.
 :::
 
 ## Nächste Schritte
