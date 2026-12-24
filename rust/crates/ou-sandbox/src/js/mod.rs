@@ -21,9 +21,12 @@ use crate::host::HostRuntime;
 use crate::js::eval::Evaluator;
 use crate::js::parser::parse_program;
 use ou_config::js_json;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::error::Elapsed;
+use tokio::time::Instant;
 
 /// Native stack of the thread each script runs on (`128 MiB`). The
 /// interpreter recurses on the native stack (statements, expressions, calls,
@@ -38,6 +41,10 @@ pub const INTERPRETER_STACK_BYTES: usize = 128 * 1024 * 1024;
 /// the host (`5,000 ms`, `VMRunner`'s grace before its overall timeout); the
 /// caller waits no longer for the script's thread, whatever it is doing.
 pub const DEADLINE_GRACE_MS: u64 = 5_000;
+
+/// How soon at most a caller looks again whether a script still waits for
+/// memory (`250 ms`).
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
 /// Parses and executes `code` inside `host`, enforcing wall-clock timeout,
 /// instruction fuel, memory budget, and timer cancellation.
@@ -61,7 +68,7 @@ async fn execute_js_on_stack(
     host: Arc<HostRuntime>,
     stack_bytes: usize,
 ) -> Result<Option<js_json::JsValue>, SandboxError> {
-    let (done, outcome) = oneshot::channel();
+    let (done, mut outcome) = oneshot::channel();
     let code = code.to_string();
     let args = args.clone();
     let thread_host = Arc::clone(&host);
@@ -84,10 +91,44 @@ async fn execute_js_on_stack(
             let _ = done.send(result);
         })
         .map_err(interpreter_unavailable)?;
+    let _caller = Caller(Arc::clone(&host));
+    let started = Instant::now();
     let grace = Duration::from_millis(host.timeout_ms.saturating_add(DEADLINE_GRACE_MS));
-    match tokio::time::timeout(grace, outcome).await {
-        Ok(result) => result.unwrap_or_else(interpreter_lost),
-        Err(_) => Err(host.overall_timeout()),
+    loop {
+        let waited = host.memory.waited();
+        let until = (started + grace + waited).max(Instant::now() + LOOK_AGAIN);
+        match tokio::time::timeout_at(until, &mut outcome).await {
+            Ok(result) => return result.unwrap_or_else(interpreter_lost),
+            // Meanwhile it waited for memory, or still does.
+            Err(_) if host.memory.waited() > waited => {}
+            Err(_) => return Err(host.overall_timeout()),
+        }
+    }
+}
+
+/// Does `work` until its `deadline`, which moves on while the script waits for
+/// memory: that is not its time.
+pub(crate) async fn by_deadline<T>(
+    deadline: impl Fn() -> std::time::Instant,
+    work: impl Future<Output = T>,
+) -> Result<T, Elapsed> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        let until = deadline();
+        match tokio::time::timeout_at(until.into(), &mut work).await {
+            Err(_) if deadline() > until => {}
+            done => return done,
+        }
+    }
+}
+
+/// Whoever waits for a script's result. Once gone, the script waits for no
+/// memory any more.
+struct Caller(Arc<HostRuntime>);
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.0.memory.give_up();
     }
 }
 
@@ -100,9 +141,9 @@ async fn run_script(
     let stmts = parse_program(code)?;
     let evaluator = Evaluator::new(Arc::clone(&host));
     let root_env = evaluator.create_root_env(args)?;
-    let deadline = tokio::time::Instant::from_std(host.deadline);
 
-    let res = tokio::time::timeout_at(deadline, evaluator.run_program(&stmts, root_env)).await;
+    let program = evaluator.run_program(&stmts, root_env);
+    let res = by_deadline(|| host.deadline(), program).await;
     evaluator.cancel_all_timers();
 
     let outcome = match res {

@@ -254,6 +254,8 @@ Vinduet glir: hver kjøring prosjektet registrerer, manuelt eller fra en trigger
 
 Kjøreren sjekker fristen før og etter hver blokk, og merker en kjøring som har gått over tiden, som **Tidsavbrudd** så snart kontrollen kommer tilbake. Den kan ikke avbryte en blokk midtveis, så blokker som venter på nettverket, har sine egne tidsgrenser: en forespørsel fra Generate Text with AI gir opp etter høyst 60 sekunder, og en OAuth 2.0-tokenforespørsel etter 20. Ventetid ved en **Pause**-blokk teller ikke med i tiden til en kjøring: kjøringen legges til side og får 2 nye minutter når den våkner.
 
+En **Kjør egen JavaScript**-blokk kan bruke opptil 128 MB minne. Et skript som trenger mer enn 2 MB, tar resten av det serveren har til alle skript, 512 MB. Når andre skript bruker det, venter det til de er ferdige. Ventetiden teller ikke med i blokkens 5 sekunder, men den teller med i kjøringens 2 minutter.
+
 ## Grense for å kalle andre arbeidsflyter
 
 Komponenten **Kjør en annen arbeidsflyt** lar én arbeidsflyt starte en annen. For å hindre løkker der arbeidsflyt A starter B, som starter A igjen, avvises en kjede av arbeidsflyter som starter hverandre, når den ville gått tilbake til en arbeidsflyt som allerede er i den, eller gått dypere enn 10 arbeidsflyter. Blokken **Kjør en annen arbeidsflyt** tar da utgangen **Feil**, og feilen viser kjeden.

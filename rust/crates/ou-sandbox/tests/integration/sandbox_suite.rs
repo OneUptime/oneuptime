@@ -110,6 +110,7 @@ impl ScriptEngineDriver for FakeWasmDriver {
             fuel_consumed: 1,
             peak_memory_bytes: 128,
             elapsed_ms: 0,
+            waited_ms: 0,
         })
     }
 }

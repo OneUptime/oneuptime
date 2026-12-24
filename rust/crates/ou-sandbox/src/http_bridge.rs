@@ -10,8 +10,8 @@ use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    BodyBudget, CertificateCheck, OutboundTarget, PinnedRequest, PinnedRequestError, RetryConfig,
-    SsrfPolicy, TlsOptions, TrustRoots,
+    BodyBudget, BodyMemory, CertificateCheck, OutboundTarget, PinnedRequest, PinnedRequestError,
+    RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -1181,6 +1181,12 @@ impl HttpBudgetTracker {
             answers: BodyBudget::new(max_response_bytes),
             in_flight: AtomicUsize::new(0),
         }
+    }
+
+    /// Has `memory` count the answers while they are read.
+    pub(crate) fn held_in(mut self, memory: Arc<dyn BodyMemory>) -> Self {
+        self.answers = self.answers.held_in(memory);
+        self
     }
 
     /// Counts `call` against the run's limits as VMRunner does, and takes a

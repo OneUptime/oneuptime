@@ -5,7 +5,8 @@ use crate::crypto_host::TotpProvider;
 use crate::error::SandboxError;
 use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
 use crate::js::DEADLINE_GRACE_MS;
-use ou_http_kit::SsrfPolicy;
+use crate::shared_memory::Share;
+use ou_http_kit::{BodyMemory, SsrfPolicy};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -121,17 +122,70 @@ pub struct MemoryTracker {
     peak_bytes: AtomicUsize,
     // What a step needed past the limit, once one did (0 before).
     overrun_bytes: AtomicUsize,
+    // What its requests and their answers brought until now. Each run may only
+    // send and receive so much, so none of it is given back.
+    sent_and_read_bytes: AtomicUsize,
+    // What the script has of the memory all scripts of the process share.
+    share: Share,
+}
+
+impl BodyMemory for MemoryTracker {
+    fn hold(&self, bytes: usize) -> bool {
+        self.send_or_read(bytes).is_ok()
+    }
 }
 
 impl MemoryTracker {
     /// Constructs a tracker bounded at `limit_bytes`.
     pub fn new(limit_bytes: usize) -> Self {
+        Self::with_share(limit_bytes, Share::default())
+    }
+
+    fn with_share(limit_bytes: usize, share: Share) -> Self {
         Self {
             limit_bytes,
             current_bytes: AtomicUsize::new(0),
             peak_bytes: AtomicUsize::new(0),
             overrun_bytes: AtomicUsize::new(0),
+            sent_and_read_bytes: AtomicUsize::new(0),
+            share,
         }
+    }
+
+    /// Accounts for `bytes` of a request's or an answer's body, which is held
+    /// beside what the script holds. Waits for the memory if other scripts
+    /// hold it.
+    pub(crate) fn send_or_read(&self, bytes: usize) -> Result<(), SandboxError> {
+        self.sent_and_read_bytes.fetch_add(bytes, Ordering::SeqCst);
+        self.share_in(self.current_bytes())
+    }
+
+    /// Has the script share in the memory for `bytes` it holds, and for what
+    /// its requests and their answers brought.
+    fn share_in(&self, bytes: usize) -> Result<(), SandboxError> {
+        let sent_and_read = self.sent_and_read_bytes.load(Ordering::SeqCst);
+        self.share.hold(bytes.saturating_add(sent_and_read))
+    }
+
+    /// How long the script waited for memory that other scripts held.
+    pub(crate) fn waited(&self) -> Duration {
+        self.share.waited()
+    }
+
+    /// How long it may wait for some at a time.
+    pub(crate) fn longest_wait(&self) -> Duration {
+        self.share.longest_wait()
+    }
+
+    /// Nobody waits for the script any more ([`Share::give_up`]).
+    pub(crate) fn give_up(&self) {
+        self.share.give_up();
+    }
+
+    /// Whether the script may hold `bytes` beside what it holds: a text a step writes, before it
+    /// is counted. Waits for the memory if other scripts hold it.
+    pub(crate) fn may_hold(&self, bytes: usize) -> bool {
+        self.ensure_room(bytes).is_ok()
     }
 
     /// Notes that a step needed `bytes` more than the script holds, past the
@@ -159,30 +213,23 @@ impl MemoryTracker {
     /// Accounts for an allocation of `bytes`, returning `MemoryLimitExceeded` if it would
     /// exceed `limit_bytes`.
     pub fn allocate(&self, bytes: usize) -> Result<(), SandboxError> {
-        self.overrun()?;
-        let next = self
-            .current_bytes
-            .fetch_add(bytes, Ordering::SeqCst)
-            .saturating_add(bytes);
-        if next > self.limit_bytes {
-            self.current_bytes.fetch_sub(bytes, Ordering::SeqCst);
-            return Err(SandboxError::MemoryLimitExceeded {
-                limit_bytes: self.limit_bytes,
-                attempted_bytes: next,
-            });
-        }
-        self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+        self.ensure_room(bytes)?;
+        self.record(bytes);
         Ok(())
     }
 
-    /// Accounts for `bytes` the script now holds, even past the limit: the
-    /// script's next step fails then (see `HostRuntime::check_budget`).
+    /// Accounts for `bytes` the script now holds, even past the limit, or
+    /// without the memory for it: the script's next step fails then (see
+    /// `HostRuntime::check_budget`).
     pub fn record(&self, bytes: usize) {
         let next = self
             .current_bytes
             .fetch_add(bytes, Ordering::SeqCst)
             .saturating_add(bytes);
         self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+        if next <= self.limit_bytes {
+            let _ = self.share_in(next);
+        }
     }
 
     /// Accounts for `bytes` the script no longer holds.
@@ -205,7 +252,8 @@ impl MemoryTracker {
     }
 
     /// Fails with `MemoryLimitExceeded` unless `bytes` more fit in the limit:
-    /// checked before a host operation builds a result of that size.
+    /// checked before a host operation builds a result of that size. Waits for
+    /// the memory if other scripts hold it.
     pub fn ensure_room(&self, bytes: usize) -> Result<(), SandboxError> {
         self.overrun()?;
         let next = self.current_bytes().saturating_add(bytes);
@@ -215,7 +263,7 @@ impl MemoryTracker {
                 attempted_bytes: next,
             });
         }
-        Ok(())
+        self.share_in(next)
     }
 
     /// Bytes the script may still take before it reaches the limit.
@@ -229,9 +277,12 @@ impl MemoryTracker {
     /// The error for a host operation whose result would need `bytes` more
     /// than the script holds.
     pub fn out_of_room(&self, bytes: usize) -> SandboxError {
-        SandboxError::MemoryLimitExceeded {
-            limit_bytes: self.limit_bytes,
-            attempted_bytes: self.current_bytes().saturating_add(bytes),
+        match self.ensure_room(0) {
+            Err(error @ SandboxError::NoMemoryLeft { .. }) => error,
+            _ => SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes: self.current_bytes().saturating_add(bytes),
+            },
         }
     }
 
@@ -376,11 +427,11 @@ pub struct HostRuntime {
     pub started_at: Instant,
     /// When the script's time is up if it has not yet waited on the host
     /// (a sleep, a request): `VMRunner`'s isolate counts its timeout only
-    /// until the script first does.
-    pub busy_deadline: Instant,
+    /// until the script first does. Later by what it waited for memory.
+    busy_deadline: Instant,
     /// When the run is over whatever it is doing, `DEADLINE_GRACE_MS` past
-    /// its timeout: `VMRunner`'s overall timer.
-    pub deadline: Instant,
+    /// its timeout: `VMRunner`'s overall timer. See [`Self::deadline`].
+    deadline: Instant,
     /// Whether the script has waited on the host.
     waited: AtomicBool,
     /// Console log buffer (`1,000` messages / `1 MiB` bytes).
@@ -434,15 +485,38 @@ impl HostRuntime {
         }
     }
 
+    /// Has the script take its memory from `share`.
+    pub(crate) fn with_share(mut self, share: Share) -> Self {
+        let limit_bytes = self.memory.limit_bytes();
+        self.memory = Arc::new(MemoryTracker::with_share(limit_bytes, share));
+        let bodies = Arc::clone(&self.memory);
+        self.http_budget = Arc::new(HttpBudgetTracker::default().held_in(bodies));
+        self
+    }
+
+    /// When the run is over whatever it is doing: the time it waited for
+    /// memory is not the script's.
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline + self.memory.waited()
+    }
+
+    /// How long the script has run, without what it waited for memory.
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.started_at
+            .elapsed()
+            .saturating_sub(self.memory.waited())
+    }
+
     /// Checks the deadlines and the memory the script holds, and consumes
     /// `cost` fuel units.
     pub fn check_budget(&self, cost: u64) -> Result<(), SandboxError> {
         let now = Instant::now();
-        if now >= self.deadline {
+        let waited = self.memory.waited();
+        if now >= self.deadline + waited {
             self.timers.cancel_all();
             return Err(self.overall_timeout());
         }
-        if now >= self.busy_deadline && !self.waited.load(Ordering::Relaxed) {
+        if now >= self.busy_deadline + waited && !self.waited.load(Ordering::Relaxed) {
             self.timers.cancel_all();
             return Err(SandboxError::Timeout {
                 timeout_ms: self.timeout_ms,
@@ -468,7 +542,7 @@ impl HostRuntime {
     /// Remaining wall-clock duration until the overall deadline
     /// (`Duration::ZERO` if expired).
     pub fn remaining_duration(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+        self.deadline().saturating_duration_since(Instant::now())
     }
 
     /// Records a console message under the `1,000` message and `1 MiB` caps.

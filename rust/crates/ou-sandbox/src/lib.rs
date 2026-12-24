@@ -8,6 +8,7 @@ pub mod error;
 pub mod host;
 pub mod http_bridge;
 pub mod js;
+mod shared_memory;
 
 pub use crypto_host::{
     compute_hash_bytes, compute_hmac_bytes, generate_totp_code, random_bytes,
@@ -33,8 +34,10 @@ use async_trait::async_trait;
 use ou_config::js_json::{JsObject, JsValue};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use serde::{Deserialize, Serialize};
+use shared_memory::Share;
 use std::fmt::Debug;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Default script wall-clock timeout (`5,000 ms`).
 pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 5_000;
@@ -75,6 +78,9 @@ pub struct SandboxOptions {
     /// `privateNetworkHint`, decided by the caller; it starts with a space).
     /// Empty, the refusal ends at "is not allowed."
     pub private_network_hint: String,
+    /// The project whose script it is, if any: what memory there is for the
+    /// scripts of a process goes first to the project that has least of it.
+    pub project_id: Option<String>,
     /// The certificates the default bridge's HTTPS servers must chain to:
     /// this process's (the web PKI's roots and those of the file
     /// `NODE_EXTRA_CA_CERTS` names), or a Runner's, which are Node's Runner's.
@@ -93,6 +99,7 @@ impl Default for SandboxOptions {
             http_bridge: None,
             totp_provider: None,
             private_network_hint: String::new(),
+            project_id: None,
             trust_roots: TrustRoots::of_process(),
         }
     }
@@ -162,8 +169,12 @@ pub struct SandboxResult {
     pub fuel_consumed: u64,
     /// Peak tracked memory footprint in bytes.
     pub peak_memory_bytes: usize,
-    /// Elapsed wall-clock execution duration in milliseconds.
+    /// Elapsed wall-clock execution duration in milliseconds, without
+    /// [`waited_ms`](Self::waited_ms).
     pub elapsed_ms: u64,
+    /// How long the script waited for memory that other scripts held.
+    #[serde(default)]
+    pub waited_ms: u64,
 }
 
 /// Pluggable execution driver boundary (ADR-004 escape hatch).
@@ -200,6 +211,10 @@ impl ScriptEngineDriver for BoundedJsDriver {
         options: SandboxOptions,
     ) -> Result<SandboxResult, SandboxError> {
         let timeout_ms = options.effective_timeout_ms()?;
+        let share = Share::new(
+            options.project_id.unwrap_or_default(),
+            options.remaining_workflow_ms.map(Duration::from_millis),
+        );
         let http_bridge = options.http_bridge.unwrap_or_else(|| {
             Arc::new(
                 PinnedHttpBridge::new(options.http_policy.clone())
@@ -207,16 +222,18 @@ impl ScriptEngineDriver for BoundedJsDriver {
                     .with_trust_roots(options.trust_roots),
             )
         });
-        let host = Arc::new(HostRuntime::new(
+        let host = HostRuntime::new(
             timeout_ms,
             options.fuel_limit,
             options.memory_limit_bytes,
             options.http_policy,
             Some(http_bridge),
             options.totp_provider,
-        ));
+        );
+        let host = Arc::new(host.with_share(share));
         let exec_res = js::execute_js(code, &options.args, Arc::clone(&host)).await;
-        let elapsed_ms = host.started_at.elapsed().as_millis() as u64;
+        let elapsed_ms = host.elapsed().as_millis() as u64;
+        let waited_ms = host.memory.waited().as_millis() as u64;
         let log_messages = host.logs.lock().messages();
         let captured_metrics = host.metrics.lock().clone();
         let fuel_consumed = host.fuel.consumed();
@@ -233,6 +250,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
                 fuel_consumed,
                 peak_memory_bytes,
                 elapsed_ms,
+                waited_ms,
             }),
             Err(err) => Ok(SandboxResult {
                 return_value: JsValue::Null,
@@ -244,6 +262,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
                 fuel_consumed,
                 peak_memory_bytes,
                 elapsed_ms,
+                waited_ms,
             }),
         }
     }
@@ -294,6 +313,7 @@ impl SandboxRunner {
                 fuel_consumed: 0,
                 peak_memory_bytes: 0,
                 elapsed_ms: 0,
+                waited_ms: 0,
             },
         }
     }

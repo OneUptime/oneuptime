@@ -898,6 +898,7 @@ impl MonitorExecutor {
         // failed one, else 60 seconds and the probe's PROBE_MONITOR_RETRY_LIMIT.
         let ctx = dispatch::StepExecCtx {
             monitor_type: meta.monitor_type,
+            project_id: meta.project_id,
             monitor_id: meta.monitor_id,
             step,
             default_monitor_status_id: meta.default_monitor_status_id,

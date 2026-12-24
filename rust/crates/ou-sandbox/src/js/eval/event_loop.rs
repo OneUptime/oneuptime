@@ -193,9 +193,10 @@ impl Evaluator {
             if let Some(event) = self.next_event() {
                 return self.bring(event).await;
             }
+            let deadline = self.host.deadline();
             let until = self
                 .next_timer_instant()
-                .map_or(self.host.deadline, |at| at.min(self.host.deadline));
+                .map_or(deadline, |at| at.min(deadline));
             // An answer that came since `next_event` looked has left a permit,
             // so this wait ends at once.
             let _ = tokio::time::timeout_at(
