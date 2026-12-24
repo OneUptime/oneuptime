@@ -72,6 +72,7 @@ use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use super::code_webhooks_github::started_by_a_rule;
 use super::held_level::{free, hold};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -3171,6 +3172,36 @@ async fn the_runner_is_told_of_a_minified_exception_a_fix_is_about_as_its_source
         "{started}"
     );
     assert!(!started.contains("main.abc123.js"), "{started}");
+    Ok(())
+}
+
+/// A reply in the task of a fix that an AI rule started runs on the LLM provider the rule picked,
+/// and one in any other task on the project's own.
+#[tokio::test]
+async fn a_reply_runs_on_the_llm_provider_of_its_task() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let (provider, _) = started_by_a_rule(&h.pool, FIX_TASK).await?;
+    let asked = h.create(REPO_WEB, "Fix the login").await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = $1::uuid"#)
+        .bind(&asked)
+        .execute(&h.pool)
+        .await?;
+    for (task, expected) in [(FIX_TASK, Some(provider)), (asked.as_str(), None)] {
+        let (status, body) = h
+            .post(
+                &format!("/code-task/reply/{task}"),
+                &h.owner,
+                json!({ "message": "Guard the owner" }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let on: Option<Uuid> =
+            sqlx::query_scalar(r#"SELECT "llmProviderId" FROM "AIRun" WHERE "_id" = $1::uuid"#)
+                .bind(body["runId"].as_str())
+                .fetch_one(&h.pool)
+                .await?;
+        assert_eq!(on, expected, "{task}");
+    }
     Ok(())
 }
 

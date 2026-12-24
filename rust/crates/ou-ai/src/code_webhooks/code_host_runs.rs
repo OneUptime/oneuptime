@@ -15,6 +15,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::github_runs::{Enqueued, ALREADY_WORKING_MESSAGE};
+use crate::code_fix::rule_notes::{name_rules, StartedByRules};
 use crate::code_fix::task_number::next_task_number;
 use crate::code_task::{is_valid_branch_name, MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH};
 
@@ -148,7 +149,7 @@ impl NewCodeHostRun {
 
     /// The run's `taskContext`: the request, the command, and the pull request it was asked
     /// on.
-    fn context(&self) -> Value {
+    fn context(&self) -> Map<String, Value> {
         let mut command = Map::from_iter([
             (
                 "codeRepositoryId".to_string(),
@@ -221,7 +222,7 @@ impl NewCodeHostRun {
             }
             context.insert("codeHostPullRequest".to_string(), Value::Object(asked_on));
         }
-        Value::Object(context)
+        context
     }
 
     /// The task's title: `GitLab !12: Fix the race`, white space run together, held to a
@@ -262,7 +263,8 @@ const OF_CONVERSATION_SQL: &str = r#""projectId" = $1
    )"#;
 
 /// Queues the run of a command (`enqueueCommandRun`): refused while one for the same command
-/// of the same conversation is live.
+/// of the same conversation is live. The revision of a pull request that AI rules had opened goes
+/// on with their LLM provider and their notes.
 pub async fn enqueue(pool: &PgPool, run: &NewCodeHostRun) -> Result<Enqueued, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -292,21 +294,30 @@ pub async fn enqueue(pool: &PgPool, run: &NewCodeHostRun) -> Result<Enqueued, sq
     if is_live {
         return Ok(Enqueued::Refused(ALREADY_WORKING_MESSAGE.to_string()));
     }
+    let rules = if run.is_on_pull_request() && run.command_type == GitHubCommandType::Revise {
+        let (project, repository) = (run.project_id, run.repository_id);
+        StartedByRules::of_pull_request(&mut transaction, project, repository, run.number).await?
+    } else {
+        StartedByRules::default()
+    };
+    let mut context = run.context();
+    name_rules(&mut context, &rules.rule_ids);
     let task_number = next_task_number(pool, run.project_id).await;
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType",
-             "status", "codeRepositoryId", "title", "taskContext", "taskNumber", "createdAt",
-             "updatedAt", "createdByActorType")
-           VALUES ($1, 1, $2, 'CodeFix', 'CodeRequest', 'Queued', $3, $4, $5, $6, now(), now(),
+             "status", "codeRepositoryId", "title", "taskContext", "taskNumber", "llmProviderId",
+             "createdAt", "updatedAt", "createdByActorType")
+           VALUES ($1, 1, $2, 'CodeFix', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, now(), now(),
                    'System')"#,
     )
     .bind(id)
     .bind(run.project_id)
     .bind(run.repository_id)
     .bind(run.title())
-    .bind(run.context())
+    .bind(Value::Object(context))
     .bind(task_number)
+    .bind(rules.llm_provider_id)
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
@@ -546,7 +557,8 @@ mod tests {
         assert_eq!(issue.title(), "Gitea #3 (Implement)");
         assert!(issue.context().get("codeHostPullRequest").is_none());
         // Every later step reads it as a request typed in Code.
-        assert!(crate::code_task::reads_as_request(&issue.context()));
+        let context = Value::Object(issue.context());
+        assert!(crate::code_task::reads_as_request(&context));
     }
 
     #[test]

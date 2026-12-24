@@ -36,6 +36,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::code_webhooks_github::started_by_a_rule;
 use super::held_level::{free, hold};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1437,12 +1438,14 @@ async fn the_sweep_repairs_failing_ci_on_the_hosts_whose_webhooks_say_nothing_of
         .execute(&h.pool)
         .await?;
     let (gitlab, _) = h.connected_repository("GitLab", &base).await?;
-    // An AI rule started the first fix, and none the second.
-    let run = h.run("FixException", None).await?;
-    let started_by = json!({ "aiRuleIds": [Uuid::new_v4()] });
-    sqlx::query(r#"UPDATE "AIRun" SET "taskContext" = $2 WHERE "_id" = $1::uuid"#)
+    // An AI rule started the first fix, whose pull request a reply in its task opened, and none
+    // the second.
+    let fix = h.run("FixException", None).await?;
+    let (provider, rule) = started_by_a_rule(&h.pool, &fix).await?;
+    let run = h.run("CodeRequest", None).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "codeTaskId" = $2::uuid WHERE "_id" = $1::uuid"#)
         .bind(&run)
-        .bind(&started_by)
+        .bind(&fix)
         .execute(&h.pool)
         .await?;
     let merge_request = h.opened(Uuid::new_v4(), &run, gitlab, "api", 8).await?;
@@ -1488,8 +1491,16 @@ async fn the_sweep_repairs_failing_ci_on_the_hosts_whose_webhooks_say_nothing_of
         })
     );
     assert!(queued[0].get("github").is_none());
-    // The repair's agent reads the notes that the fix's read.
-    assert_eq!(queued[0]["aiRuleIds"], started_by["aiRuleIds"]);
+    // The repair's agent reads the notes that the fix's read, on the same LLM provider.
+    assert_eq!(queued[0]["aiRuleIds"], json!([rule]));
+    let on: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "llmProviderId" FROM "AIRun"
+            WHERE "codeRepositoryId" = $1 AND "codeFixTaskType" = 'GitHubPullRequestRevision'"#,
+    )
+    .bind(gitlab)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(on, Some(provider));
     let queued = repairs(forgejo).await?;
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].get("aiRuleIds"), None);

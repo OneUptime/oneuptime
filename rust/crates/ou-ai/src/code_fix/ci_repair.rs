@@ -595,7 +595,7 @@ const CANDIDATE_SQL: &str = r#"SELECT pr."_id", pr."projectId", pr."aiRunId",
         OR p."enableAutomaticIncidentRemediation" OR p."enableAutomaticAlertRemediation"
         OR p."enableAutomaticDataSecurityAi") AS "askedForFixes",
        run."_id" AS "runId", run."codeFixTaskType", run."triggeredByIncidentId", run."triggeredByAlertId",
-       run."llmProviderId",
+       COALESCE(run."llmProviderId", task."llmProviderId") AS "llmProviderId",
        COALESCE(run."taskContext"->'aiRuleIds', task."taskContext"->'aiRuleIds') AS "aiRuleIds",
        (SELECT COALESCE(jsonb_agg(DISTINCT id), '[]'::jsonb) FROM (
            SELECT jsonb_array_elements_text(list) AS id FROM (VALUES

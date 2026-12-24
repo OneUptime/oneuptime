@@ -18,7 +18,7 @@ use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_webhooks::code_host::{CodeHostDelivery, CodeHostProvider};
 use ou_ai::code_webhooks::{CodeWebhooks, WebhookOutcome};
 use ou_ai::production_review::queue::ProductionReviewQueue;
-use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore, PullRequestRecord};
+use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore, PullRequestRecord};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_code_host::hosts::http::UnguardedTransportForTests;
@@ -27,6 +27,8 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+
+use super::code_webhooks_github::{provider_and_rules, started_by_a_rule};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -558,6 +560,43 @@ async fn a_merge_request_comment_starts_a_request_in_code_and_is_answered_when_i
     );
     let report = h.sweep.sweep_once(Utc::now(), &|| true).await?;
     assert_eq!(report.handled(), 0);
+    Ok(())
+}
+
+/// A revision of the merge request that an AI rule had opened runs on the LLM provider the rule
+/// picked and reads the rule's notes. The issue of the same number is another matter.
+#[tokio::test]
+async fn a_revision_goes_on_with_the_ai_rule_behind_the_merge_request() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let fix = Uuid::new_v4();
+    let run = AiRunRecord::new(
+        fix.to_string(),
+        h.project_id.to_string(),
+        "CodeFix",
+        "Completed",
+    );
+    h.store.create_run(run).await?;
+    let (provider, rule) = started_by_a_rule(&h.pool, &fix.to_string()).await?;
+    h.opened(fix, h.gitlab, 12, "fix-race").await?;
+    h.host
+        .merge_requests
+        .lock()
+        .insert("12".to_string(), merge_request(12, "opened", 101));
+
+    let rules = (Some(provider), Some(json!([rule])));
+    for (on, words, expected) in [
+        ("merge_requests", "revise this: back off", rules),
+        ("merge_requests", "review", (None, None)),
+        ("issues", "implement this", (None, None)),
+    ] {
+        let asked = note(4, "octo", on, 12, &format!("@oneuptime {words}"));
+        let outcome = h.on_gitlab(&asked).await?;
+        assert_eq!(outcome.outcome, "queued", "{words}");
+        let started = provider_and_rules(&h.pool, outcome.ai_run_id).await?;
+        assert_eq!(started, expected, "{words}");
+    }
     Ok(())
 }
 

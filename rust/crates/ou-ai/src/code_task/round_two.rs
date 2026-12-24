@@ -884,56 +884,18 @@ pub(crate) async fn trigger_manual_round_two_fix(
             Some(ai_run_id) => read_original_run(state, project_id, ai_run_id).await?,
             None => None,
         };
-        let now = Utc::now();
-        let payload = assemble_round_two(
+        let ai_run_id = start_round_two(
             state,
             project_id,
             &fix,
             &repository,
             original_run.as_ref(),
-            RoundTwoTrigger::Manual,
-            now,
-        )
-        .await;
-        let message = read_message(Some(&Value::String(payload.message)))?;
-        let run = original_run.as_ref();
-        let ai_run_id = start_task(
-            state,
-            project_id,
-            StartedTask {
+            RoundTwoAsk {
                 user_id: Some(user_id),
-                repository_id: readable_repository.id,
-                message: &message,
-                context: payload.context,
-                ai_insight_id: run.and_then(|run| run.triggered_by_ai_insight_id),
-                holds_to: &[],
-                base_branch: payload.base_branch.as_deref(),
-                links: TurnLinks {
-                    telemetry_exception_id: run
-                        .and_then(|run| run.triggered_by_telemetry_exception_id),
-                    incident_id: run.and_then(|run| run.triggered_by_incident_id),
-                    alert_id: run.and_then(|run| run.triggered_by_alert_id),
-                    data_security_issue_id: run
-                        .and_then(|run| run.triggered_by_data_security_issue_id),
-                    carried_incident_ids: payload.carried_incident_ids,
-                    carried_alert_ids: payload.carried_alert_ids,
-                    task_context: follow_up_context(payload.regression_follow_up, run),
-                    ..TurnLinks::default()
-                },
+                at: Utc::now(),
             },
         )
         .await?;
-        persist_round_two_evidence(
-            state,
-            fix.id,
-            json!({
-                "aiRunId": ai_run_id.to_string(),
-                "trigger": RoundTwoTrigger::Manual.as_str(),
-                "triggeredByUserId": user_id.to_string(),
-                "queuedAt": iso(now),
-            }),
-        )
-        .await;
         Ok(ManualRoundTwo {
             ai_run_id,
             already_existed: false,
@@ -942,6 +904,79 @@ pub(crate) async fn trigger_manual_round_two_fix(
     .await;
     release_lock(state, &lock_key).await;
     started
+}
+
+/// Who asks for a second round, and when.
+#[derive(Debug, Clone, Copy)]
+struct RoundTwoAsk {
+    /// The person who clicked. OneUptime starts the rest on its own.
+    user_id: Option<Uuid>,
+    at: DateTime<Utc>,
+}
+
+impl RoundTwoAsk {
+    fn trigger(self) -> RoundTwoTrigger {
+        match self.user_id {
+            Some(_) => RoundTwoTrigger::Manual,
+            None => RoundTwoTrigger::Automatic,
+        }
+    }
+
+    /// What the fix keeps of its second round, the run `ai_run_id`.
+    fn evidence(self, ai_run_id: Uuid) -> Value {
+        let mut evidence = Map::from_iter([
+            ("aiRunId".to_string(), json!(ai_run_id)),
+            ("trigger".to_string(), json!(self.trigger().as_str())),
+            ("queuedAt".to_string(), json!(iso(self.at))),
+        ]);
+        if let Some(user_id) = self.user_id {
+            evidence.insert("triggeredByUserId".to_string(), json!(user_id));
+        }
+        Value::Object(evidence)
+    }
+}
+
+/// Starts the second round of `fix`, for what the run that opened it (`first_round`) was for and
+/// on the LLM provider that run had, and keeps it on the fix.
+async fn start_round_two(
+    state: &CodeTaskApiState,
+    project_id: Uuid,
+    fix: &RevertedFix,
+    repository: &FixRepository,
+    first_round: Option<&OriginalRun>,
+    asked: RoundTwoAsk,
+) -> Result<Uuid, DbError> {
+    let payload = assemble_round_two(state, project_id, fix, repository, first_round, asked).await;
+    let message = read_message(Some(&Value::String(payload.message)))?;
+    let ai_run_id = start_task(
+        state,
+        project_id,
+        StartedTask {
+            user_id: asked.user_id,
+            repository_id: repository.id,
+            message: &message,
+            context: payload.context,
+            ai_insight_id: first_round.and_then(|run| run.triggered_by_ai_insight_id),
+            holds_to: &[],
+            base_branch: payload.base_branch.as_deref(),
+            links: TurnLinks {
+                telemetry_exception_id: first_round
+                    .and_then(|run| run.triggered_by_telemetry_exception_id),
+                incident_id: first_round.and_then(|run| run.triggered_by_incident_id),
+                alert_id: first_round.and_then(|run| run.triggered_by_alert_id),
+                data_security_issue_id: first_round
+                    .and_then(|run| run.triggered_by_data_security_issue_id),
+                llm_provider_id: first_round.and_then(|run| run.llm_provider_id),
+                carried_incident_ids: payload.carried_incident_ids,
+                carried_alert_ids: payload.carried_alert_ids,
+                task_context: follow_up_context(payload.regression_follow_up, first_round),
+                ..TurnLinks::default()
+            },
+        },
+    )
+    .await?;
+    persist_round_two_evidence(state, fix.id, asked.evidence(ai_run_id)).await;
+    Ok(ai_run_id)
 }
 
 /// What a second round is started with (`assembleRound2TaskPayload`).
@@ -964,14 +999,13 @@ async fn assemble_round_two(
     fix: &RevertedFix,
     repository: &FixRepository,
     original_run: Option<&OriginalRun>,
-    trigger: RoundTwoTrigger,
-    now: DateTime<Utc>,
+    asked: RoundTwoAsk,
 ) -> RoundTwoPayload {
     let (carried_incident_ids, carried_alert_ids) = collect_carried_records(fix, original_run);
     let carries_private_records = !carried_incident_ids.is_empty() || !carried_alert_ids.is_empty();
     let (previous_diff_summary, post_deploy_exceptions) = tokio::join!(
         read_previous_pull_request_diff(state, project_id, fix, repository),
-        read_post_deploy_exceptions(state, project_id, fix, original_run, now),
+        read_post_deploy_exceptions(state, project_id, fix, original_run, asked.at),
     );
     let check = FixProductionCheck::from_database_value(fix.production_check.as_deref())
         .unwrap_or(FixProductionCheck::Exception);
@@ -984,7 +1018,7 @@ async fn assemble_round_two(
         deployed_at: fix.deployed_at,
         baseline: fix.production_baseline.as_ref(),
         post_deploy_exceptions: &post_deploy_exceptions,
-        omit_private_details: carries_private_records && trigger == RoundTwoTrigger::Automatic,
+        omit_private_details: carries_private_records && asked.user_id.is_none(),
         max_chars: MAX_TELEMETRY_SUMMARY_CHARS,
     });
     let message = build_round_two_fix_prompt(&RoundTwoPrompt {
@@ -1015,7 +1049,7 @@ async fn assemble_round_two(
         follow_up.insert("originalMergeCommitSha".to_string(), json!(sha));
     }
     follow_up.insert("roundNumber".to_string(), json!(2));
-    follow_up.insert("trigger".to_string(), json!(trigger.as_str()));
+    follow_up.insert("trigger".to_string(), json!(asked.trigger().as_str()));
     follow_up.insert("productionCheck".to_string(), json!(check.as_str()));
     follow_up.insert(
         "regressionSummary".to_string(),
@@ -1823,57 +1857,18 @@ async fn automatic_round_two(
             ),
         }
     }
-    let started = async {
-        let payload = assemble_round_two(
-            state,
-            project_id,
-            &fix,
-            &repository,
-            original_run.as_ref(),
-            RoundTwoTrigger::Automatic,
-            now,
-        )
-        .await;
-        let message = read_message(Some(&Value::String(payload.message)))?;
-        let run = original_run.as_ref();
-        let ai_run_id = start_task(
-            state,
-            project_id,
-            StartedTask {
-                user_id: None,
-                repository_id: repository.id,
-                message: &message,
-                context: payload.context,
-                ai_insight_id: run.and_then(|run| run.triggered_by_ai_insight_id),
-                holds_to: &[],
-                base_branch: payload.base_branch.as_deref(),
-                links: TurnLinks {
-                    telemetry_exception_id: run
-                        .and_then(|run| run.triggered_by_telemetry_exception_id),
-                    incident_id: run.and_then(|run| run.triggered_by_incident_id),
-                    alert_id: run.and_then(|run| run.triggered_by_alert_id),
-                    data_security_issue_id: run
-                        .and_then(|run| run.triggered_by_data_security_issue_id),
-                    carried_incident_ids: payload.carried_incident_ids,
-                    carried_alert_ids: payload.carried_alert_ids,
-                    task_context: follow_up_context(payload.regression_follow_up, run),
-                    ..TurnLinks::default()
-                },
-            },
-        )
-        .await?;
-        persist_round_two_evidence(
-            state,
-            fix.id,
-            json!({
-                "aiRunId": ai_run_id.to_string(),
-                "trigger": RoundTwoTrigger::Automatic.as_str(),
-                "queuedAt": iso(now),
-            }),
-        )
-        .await;
-        Ok::<_, DbError>(ai_run_id)
-    }
+    let asked = RoundTwoAsk {
+        user_id: None,
+        at: now,
+    };
+    let started = start_round_two(
+        state,
+        project_id,
+        &fix,
+        &repository,
+        original_run.as_ref(),
+        asked,
+    )
     .await;
     match started {
         Ok(ai_run_id) => Ok(AutomaticRoundTwo {

@@ -303,6 +303,8 @@ pub(super) struct OriginalRun {
     pub(super) triggered_by_alert_id: Option<Uuid>,
     pub(super) carried_incident_ids: Vec<String>,
     pub(super) carried_alert_ids: Vec<String>,
+    /// The LLM provider it ran on, when one was picked for it.
+    pub(super) llm_provider_id: Option<Uuid>,
     /// The AI rules that started it.
     pub(super) ai_rule_ids: Vec<Uuid>,
     pub(super) task_context: Option<Value>,
@@ -441,7 +443,7 @@ WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
 const ORIGINAL_RUN_SQL: &str = r#"SELECT "_id", "codeTaskId", "taskContext", "triggeredByIncidentId",
        "triggeredByAlertId", "triggeredByAiInsightId", "triggeredByDataSecurityIssueId",
-       "triggeredByTelemetryExceptionId", "carriedIncidentIds", "carriedAlertIds"
+       "triggeredByTelemetryExceptionId", "carriedIncidentIds", "carriedAlertIds", "llmProviderId"
 FROM "AIRun"
 WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
@@ -787,6 +789,7 @@ async fn read_run_row(
         triggered_by_alert_id: row.try_get("triggeredByAlertId").map_err(failed)?,
         carried_incident_ids: ids_at(&row, "carriedIncidentIds")?,
         carried_alert_ids: ids_at(&row, "carriedAlertIds")?,
+        llm_provider_id: row.try_get("llmProviderId").map_err(failed)?,
         ai_rule_ids: rules_named_in(task_context.as_ref()),
         task_context,
     }))
@@ -827,12 +830,13 @@ pub(super) async fn read_run_and_first_turn(
 }
 
 /// What a reply turn takes from its task's first turn (`readOriginalRun`): the insight, the Data
-/// Security issue and the AI rules it does not name, and what that one carries, names in its
-/// request and was started for.
+/// Security issue, the AI rules and the LLM provider it does not name, and what that one carries,
+/// names in its request and was started for.
 pub(super) fn take_from_first_turn(run: &mut OriginalRun, first_turn: &OriginalRun) {
     if run.ai_rule_ids.is_empty() {
         run.ai_rule_ids.clone_from(&first_turn.ai_rule_ids);
     }
+    run.llm_provider_id = run.llm_provider_id.or(first_turn.llm_provider_id);
     if run.triggered_by_ai_insight_id.is_none() {
         run.triggered_by_ai_insight_id = first_turn.triggered_by_ai_insight_id;
     }

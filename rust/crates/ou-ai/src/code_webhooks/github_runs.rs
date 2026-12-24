@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::code_fix::rule_notes::{name_rules, StartedByRules};
 use crate::code_fix::task_number::next_task_number;
 
 /// What a command on a conversation OneUptime still works on is answered.
@@ -168,7 +169,8 @@ pub enum Enqueued {
 }
 
 /// Queues the run of `run`'s command (`enqueueGitHubCodeFixRun`): refused while one for the
-/// same conversation and recipe is live, and when the recipe could not carry it out.
+/// same conversation and recipe is live, and when the recipe could not carry it out. The revision
+/// of a pull request that AI rules had opened goes on with their LLM provider and their notes.
 pub async fn enqueue(
     pool: &PgPool,
     run: &NewGitHubRun,
@@ -207,21 +209,32 @@ pub async fn enqueue(
     if is_live {
         return Ok(Enqueued::Refused(ALREADY_WORKING_MESSAGE.to_string()));
     }
+    let rules = match task_type {
+        CodeFixTaskType::GitHubPullRequestRevision => {
+            let (project, repository) = (run.project_id, run.repository_id);
+            StartedByRules::of_pull_request(&mut transaction, project, repository, run.number)
+                .await?
+        }
+        _ => StartedByRules::default(),
+    };
+    let mut context = Map::from_iter([("github".to_string(), run.context())]);
+    name_rules(&mut context, &rules.rule_ids);
     // A task of the project's, numbered as every one is.
     let task_number = next_task_number(pool, run.project_id).await;
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType",
-             "status", "codeRepositoryId", "taskContext", "taskNumber", "createdAt", "updatedAt",
-             "createdByActorType")
-           VALUES ($1, 1, $2, 'CodeFix', $3, 'Queued', $4, $5, $6, now(), now(), 'System')"#,
+             "status", "codeRepositoryId", "taskContext", "taskNumber", "llmProviderId",
+             "createdAt", "updatedAt", "createdByActorType")
+           VALUES ($1, 1, $2, 'CodeFix', $3, 'Queued', $4, $5, $6, $7, now(), now(), 'System')"#,
     )
     .bind(id)
     .bind(run.project_id)
     .bind(task_type.as_str())
     .bind(run.repository_id)
-    .bind(json!({ "github": run.context() }))
+    .bind(Value::Object(context))
     .bind(task_number)
+    .bind(rules.llm_provider_id)
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
