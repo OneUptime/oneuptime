@@ -61,6 +61,7 @@ pub mod saved_telephony;
 pub mod secret_messages;
 pub mod sending_health;
 pub mod server_aws_identity;
+pub mod server_test_sends;
 pub mod slack;
 pub mod slack_home;
 pub mod smpp_encoding;

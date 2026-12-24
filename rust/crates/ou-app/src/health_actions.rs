@@ -9,7 +9,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_admin::health_actions::{ServerTestEmail, SessionConfirmation, SessionRefusal};
 use ou_domain_core::{CoreDomainState, DomainError};
-use ou_notifications::email_service::{send_server_test_email, MailService};
+use ou_notifications::email_service::MailService;
+use ou_notifications::server_test_sends::send_server_test_email;
 use serde_json::{Map, Value};
 
 /// Whether a master admin's session confirmed it's theirs, as
@@ -76,8 +77,14 @@ impl MailServerTestEmail {
 
 #[async_trait]
 impl ServerTestEmail for MailServerTestEmail {
-    async fn send_test_email(&self, to: &str) -> Value {
-        send_server_test_email(&self.mail, to).await
+    async fn send_test_email(&self, to: &str) -> Result<Value, String> {
+        match send_server_test_email(&self.mail, to).await {
+            Ok(answer) => Ok(answer.to_json()),
+            Err(error) => {
+                tracing::error!(%error, "This server's email settings could not be read");
+                Err("The server's email settings could not be read, so no test email was sent. Try again in a minute.".to_string())
+            }
+        }
     }
 }
 
