@@ -108,7 +108,7 @@ pub struct SubjectBrief {
     /// Whether the record is private.
     pub subject_is_private: bool,
     /// The repository it works in, when one resolved.
-    pub resolution: Option<(Uuid, &'static str, String)>,
+    pub resolution: Option<RepositoryResolution>,
 }
 
 fn refused(message: impl Into<String>) -> DbError {
@@ -204,14 +204,7 @@ pub async fn brief(
         &allowance,
         resolvable_repositories(db, pool, task.project_id).await?,
     );
-    let resolution = resolve_by_name_with_evidence(service_name.as_deref(), &resolvable).map(
-        |RepositoryResolution {
-             id,
-             method,
-             evidence,
-             ..
-         }| (id, method, evidence),
-    );
+    let resolution = resolve_by_name_with_evidence(service_name.as_deref(), &resolvable);
     Ok(SubjectBrief {
         subject_type,
         subject_title,

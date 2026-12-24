@@ -917,6 +917,34 @@ pub(super) struct CodeRequestWords {
     pub(super) started_by: Option<(String, Option<String>)>,
 }
 
+/// Why a pull request was opened, for a task about a problem OneUptime found: the `finding`, as
+/// text, linked to where OneUptime shows it, and whether it started the task on its own.
+pub(super) fn found_section(finding: &str, url: Option<&str>, is_started_alone: bool) -> String {
+    let finding = if finding.is_empty() {
+        String::new()
+    } else {
+        format!(": **{}**", escape_markdown_inline(finding))
+    };
+    let link = url
+        .and_then(link_address)
+        .map(|address| format!(" ([see what it found]({address}))"))
+        .unwrap_or_default();
+    let found = if is_started_alone {
+        "OneUptime found this in your production telemetry and started this task on its own"
+    } else {
+        "OneUptime found this in your production telemetry"
+    };
+    format!("### Why this pull request\n\n{found}{finding}{link}.")
+}
+
+/// `url` as the address of a Markdown link: none unless it is a web address.
+pub(super) fn link_address(url: &str) -> Option<String> {
+    let url = url::Url::parse(url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))?;
+    Some(url.as_str().replace('(', "%28").replace(')', "%29"))
+}
+
 /// The longest title of a request's pull request (`MAX_TITLE_LENGTH`).
 pub(super) const MAX_REQUEST_TITLE_LENGTH: usize = 72;
 
@@ -970,29 +998,13 @@ impl CodeRequestWords {
     /// Why the pull request was opened, for a task about a problem OneUptime found
     /// (`buildStartedBySection`): what it found, as text, linked to where it shows it.
     pub(super) fn started_by_section(&self) -> String {
-        let Some((finding, url)) = &self.started_by else {
-            return String::new();
-        };
-        let finding = if finding.is_empty() {
-            String::new()
-        } else {
-            format!(": **{}**", escape_markdown_inline(finding))
-        };
-        let link = url
-            .as_deref()
-            .and_then(|url| url::Url::parse(url).ok())
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .map(|url| {
-                let address = url.as_str().replace('(', "%28").replace(')', "%29");
-                format!(" ([see what it found]({address}))")
-            })
-            .unwrap_or_default();
-        let found = if self.requested_by.is_some() {
-            "OneUptime found this in your production telemetry"
-        } else {
-            "OneUptime found this in your production telemetry and started this task on its own"
-        };
-        format!("### Why this pull request\n\n{found}{finding}{link}.\n\n")
+        match &self.started_by {
+            Some((finding, url)) => format!(
+                "{}\n\n",
+                found_section(finding, url.as_deref(), self.requested_by.is_none())
+            ),
+            None => String::new(),
+        }
     }
 
     /// What the pull request says: what was asked, what changed, and where to ask for more.

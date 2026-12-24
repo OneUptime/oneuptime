@@ -12,14 +12,19 @@ use crate::code_fix::github_run_reply::with_opened_pull_request_urls;
 use crate::code_fix::pull_request_opener::{self, GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE};
 use crate::code_fix::pull_request_record::{self};
 use crate::code_fix::run_outcome::read_code_task_outcome;
+use crate::code_fix::subject_run::run_repository_allowance;
 use crate::code_fix::subject_task_details;
-use crate::code_task::readiness::ExceptionTrace;
+use crate::code_fix::suggested_fixes::SuggestedFixes;
+use crate::code_task::brief::insight_dashboard_path;
+use crate::code_task::present::{utf16_len, utf16_prefix};
+use crate::code_task::readiness::{ExceptionTrace, RepositoryResolution};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::stack_frame_enricher;
 use crate::store::{
     AiAgentRecord, AiRunRecord, AppendRunEventInput, CodeFixAgentSource, CodeFixClaimer,
-    CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    CodeFixExceptionDetails, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
+    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::AiError;
 use axum::extract::State;
@@ -688,7 +693,12 @@ pub(super) async fn code_fix_get_exception_details(
         "exceptionType": exc.exception_type,
         "fingerprint": exc.fingerprint,
         "aiClassification": exc.ai_classification,
+        // A Runner of an earlier release of this server reads its service here.
         "service": service,
+        "url": state
+            .dashboard_url
+            .as_deref()
+            .map(|dashboard| format!("{}/{}/exceptions/{}", dashboard.trim_end_matches('/'), exc.project_id, exc.id)),
     });
     if let (Some(told), Some(fields)) = (&enriched, exception.as_object_mut()) {
         fields.insert(
@@ -700,7 +710,65 @@ pub(super) async fn code_fix_get_exception_details(
             fields.insert("sourceCodeContext".to_string(), json!(source));
         }
     }
-    Ok(Json(json!({ "exception": exception })))
+    let started_by = match named_run.as_ref() {
+        Some(run) => exception_fix_started_by(&state, run).await?,
+        None => None,
+    };
+    Ok(Json(json!({
+        "exception": exception,
+        "service": exc.primary_entity_id.as_ref().or(exc.service_id.as_ref()).map(|id| json!({
+            "id": id,
+            "name": exc.service_name,
+            "description": exc.service_description,
+        })),
+        "startedBy": started_by,
+    })))
+}
+
+/// The longest a finding is told a Runner at (`MAX_EXCEPTION_FIX_FINDING_LENGTH`).
+const MAX_EXCEPTION_FIX_FINDING_LENGTH: usize = 300;
+
+/// Why an exception's run was started, for its pull request to say (Node's
+/// `ExceptionFixStartedBy.read`): the finding it is the fix of, where the Dashboard shows it, and
+/// whether OneUptime started it on its own. None for one a person started from the exception.
+async fn exception_fix_started_by(
+    state: &AiState,
+    run: &AiRunRecord,
+) -> Result<Option<Value>, AiError> {
+    let Some(insight_id) = run.triggered_by_ai_insight_id.as_deref() else {
+        return Ok(None);
+    };
+    let Some(insight) = state
+        .pipeline_store
+        .get_insight(insight_id)
+        .await?
+        .filter(|insight| insight.project_id.eq_ignore_ascii_case(&run.project_id))
+    else {
+        return Ok(None);
+    };
+    let (Ok(project_id), Ok(insight_id)) = (
+        Uuid::parse_str(&insight.project_id),
+        Uuid::parse_str(&insight.id),
+    ) else {
+        return Ok(None);
+    };
+    let mut finding = sanitize_untrusted_code_fix_text(&insight.title);
+    if utf16_len(&finding) > MAX_EXCEPTION_FIX_FINDING_LENGTH {
+        finding = format!(
+            "{}…",
+            utf16_prefix(&finding, MAX_EXCEPTION_FIX_FINDING_LENGTH - 1)
+        );
+    }
+    let dashboard = state.dashboard_url.as_deref().unwrap_or_default();
+    Ok(Some(json!({
+        "finding": finding,
+        "findingUrl": format!(
+            "{}{}",
+            dashboard.trim_end_matches('/'),
+            insight_dashboard_path(project_id, insight_id, Some(&insight.insight_type))
+        ),
+        "isStartedByOneUptime": run.user_id.is_none(),
+    })))
 }
 
 pub(super) async fn code_fix_get_code_repositories(
@@ -783,7 +851,36 @@ pub(super) async fn code_fix_get_code_repositories(
         (pid, run)
     };
 
-    let repos = if let Some(repo_id) = run.as_ref().and_then(|r| r.code_repository_id.as_deref()) {
+    let exception = match exception_id
+        .map(ToString::to_string)
+        .or_else(|| run.as_ref().and_then(run_exception_id))
+    {
+        Some(id) => state
+            .pipeline_store
+            .get_telemetry_exception_details(&id)
+            .await?
+            .filter(|exception| exception.project_id.eq_ignore_ascii_case(&project_id)),
+        None => None,
+    };
+    let own_repository_id = run
+        .as_ref()
+        .and_then(|run| run.code_repository_id.as_deref());
+    // How the exception's code was found, and where: asked of the server's own readiness checks.
+    let resolution = match (&exception, state.suggested_fixes()) {
+        (Some(exception), Some(fixes)) => {
+            let found = exception_repository(fixes, run.as_ref(), exception).await?;
+            if found.is_none() && own_repository_id.is_none() {
+                return Ok(Json(json!({
+                    "repositories": [],
+                    "resolutionError": NO_REPOSITORY_RESOLVED_FOR_EXCEPTION_MESSAGE,
+                })));
+            }
+            found
+        }
+        _ => None,
+    };
+    let resolved_id = resolution.as_ref().map(|found| found.id.to_string());
+    let repos = if let Some(repo_id) = own_repository_id.or(resolved_id.as_deref()) {
         match state.pipeline_store.get_code_repository(repo_id).await? {
             Some(repo) if repo.project_id.eq_ignore_ascii_case(&project_id) => vec![repo],
             _ => Vec::new(),
@@ -798,56 +895,97 @@ pub(super) async fn code_fix_get_code_repositories(
         .iter()
         .map(|r| serialize_repository_for_agent(r, agent.as_ref()))
         .collect();
-    // The fix of an exception is told what OneUptime remembers of its repository, for the files
-    // its stack trace names and its service (Node's `exceptionMemoryBrief`).
-    if let (Some(run), [repository], Some(Value::Object(fields))) =
-        (run.as_ref(), repos.as_slice(), serialized.first_mut())
+    if let (Some(exception), [repository], Some(Value::Object(fields))) =
+        (&exception, repos.as_slice(), serialized.first_mut())
     {
-        let memory = exception_memory_brief(&state, run, repository).await;
-        if !memory.is_empty() {
-            fields.insert("memoryBrief".to_string(), json!(memory));
+        insert_resolution(fields, repository, resolution.as_ref());
+        // The fix of an exception is told what OneUptime remembers of its repository, for the
+        // files its stack trace names and its service (Node's `exceptionMemoryBrief`).
+        if let Some(run) = run.as_ref() {
+            let folder = resolution.and_then(|found| found.folder);
+            let memory = exception_memory_brief(&state, run, exception, repository, folder).await;
+            if !memory.is_empty() {
+                fields.insert("memoryBrief".to_string(), json!(memory));
+            }
         }
     }
     Ok(Json(json!({ "repositories": serialized })))
 }
 
-/// What OneUptime remembers of `repository`, as the fix of run `run`'s exception is told it
-/// (Node's `exceptionMemoryBrief`): for the files the exception's stack trace names, and its
-/// service. Empty for a run of no exception, or one of another project.
-pub(super) async fn exception_memory_brief(
+/// What a Runner is told when no repository resolves for an exception's fix.
+const NO_REPOSITORY_RESOLVED_FOR_EXCEPTION_MESSAGE: &str = "Could not resolve a repository for this exception: no connected repository contains the files in its stack trace, no repository name matches the service, and the project has more than one repository. Connect the right repository in Code.";
+
+/// The repository `run`, a fix of `exception`, works in - its own, else the one the exception
+/// resolves to - and how it was found: by the files of the stack trace, which name the folder its
+/// service is in too, else by the service's name.
+async fn exception_repository(
+    fixes: &SuggestedFixes,
+    run: Option<&AiRunRecord>,
+    exception: &CodeFixExceptionDetails,
+) -> Result<Option<RepositoryResolution>, AiError> {
+    let id = |value: Option<&String>| value.and_then(|id| Uuid::parse_str(id).ok());
+    let Some(project_id) = id(Some(&exception.project_id)) else {
+        return Ok(None);
+    };
+    Ok(fixes
+        .readiness()
+        .resolution_of_run(
+            project_id,
+            id(run.and_then(|run| run.code_repository_id.as_ref())),
+            ExceptionTrace {
+                stack_trace: Some(&exception.stack_trace),
+                service_id: id(exception.primary_entity_id.as_ref()),
+                last_seen_in_release: exception.last_seen_in_release.as_deref(),
+                first_seen_in_release: exception.first_seen_in_release.as_deref(),
+            },
+            exception.service_name.as_deref(),
+            &run_repository_allowance(run.and_then(|run| run.task_context.as_ref())),
+        )
+        .await?)
+}
+
+/// Writes how `repository` was found into what a Runner is told of it, with the folder of it the
+/// service is in when its files say so.
+fn insert_resolution(
+    fields: &mut Map<String, Value>,
+    repository: &CodeFixRepositoryRecord,
+    resolution: Option<&RepositoryResolution>,
+) {
+    for (key, value) in [
+        (
+            "servicePathInRepository",
+            json!(resolution.and_then(|found| found.folder.as_deref())),
+        ),
+        (
+            "gitHubAppInstallationId",
+            json!(repository.github_app_installation_id),
+        ),
+        (
+            "resolutionMethod",
+            json!(resolution.map(|found| found.method)),
+        ),
+        (
+            "resolutionEvidence",
+            json!(resolution.map(|found| found.evidence.as_str())),
+        ),
+    ] {
+        fields.insert(key.to_string(), value);
+    }
+}
+
+/// What OneUptime remembers of `repository`, as the fix `run` of `exception` is told it (Node's
+/// `exceptionMemoryBrief`): for the files the exception's stack trace names, the `folder` they
+/// are in, and its service.
+async fn exception_memory_brief(
     state: &AiState,
     run: &AiRunRecord,
+    exception: &CodeFixExceptionDetails,
     repository: &CodeFixRepositoryRecord,
+    folder: Option<String>,
 ) -> String {
-    let exception_id = run.triggered_by_telemetry_exception_id.clone().or_else(|| {
-        run.task_context
-            .as_ref()
-            .and_then(|context| {
-                context
-                    .get("exceptionId")
-                    .or_else(|| context.get("sourceId"))
-            })
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-    });
-    let Some(exception_id) = exception_id else {
-        return String::new();
-    };
-    let exception = match state
-        .pipeline_store
-        .get_telemetry_exception_details(&exception_id)
-        .await
-    {
-        Ok(Some(exception)) if exception.project_id.eq_ignore_ascii_case(&run.project_id) => {
-            exception
-        }
-        Ok(_) => return String::new(),
-        Err(error) => {
-            tracing::debug!(run_id = %run.id, "The exception of a fix could not be read for its memory: {error}");
-            return String::new();
-        }
-    };
-    let candidates = crate::code_task::stack_repository::candidate_paths(&exception.stack_trace);
+    let mut candidates =
+        crate::code_task::stack_repository::candidate_paths(&exception.stack_trace);
+    candidates.extend(folder);
     let service_ids: Vec<String> = exception.primary_entity_id.iter().cloned().collect();
     let repository_name = [
         repository.repository_name.as_str(),
@@ -992,7 +1130,21 @@ pub(super) async fn incident_or_alert_task_details(
         "subjectIsPrivate": brief.subject_is_private,
         "projectId": run.project_id,
     });
-    match resolved_repository_for_agent(state, agent, run, brief.resolution.clone()).await? {
+    // The files the analysis names tell the folder of the repository to start in.
+    let resolution = match (brief.resolution, state.suggested_fixes()) {
+        (Some(found), Some(fixes)) => Some(
+            fixes
+                .readiness()
+                .found_by_files(
+                    project_id,
+                    found,
+                    ExceptionTrace::reported(Some(&brief.analysis_markdown)),
+                )
+                .await?,
+        ),
+        (found, _) => found,
+    };
+    match resolved_repository_for_agent(state, agent, run, resolution).await? {
         Some(repository) => {
             let incident_id = id(run.triggered_by_incident_id.as_ref());
             let alert_id = id(run.triggered_by_alert_id.as_ref());
@@ -1022,26 +1174,20 @@ pub(super) async fn resolved_repository_for_agent(
     state: &AiState,
     agent: Option<&AiAgentRecord>,
     run: &AiRunRecord,
-    resolution: Option<(Uuid, &'static str, String)>,
+    resolution: Option<RepositoryResolution>,
 ) -> Result<Option<Value>, AiError> {
-    let Some((repository_id, method, evidence)) = resolution else {
+    let Some(resolution) = resolution else {
         return Ok(None);
     };
     Ok(state
         .pipeline_store
-        .get_code_repository(&repository_id.to_string())
+        .get_code_repository(&resolution.id.to_string())
         .await?
         .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
         .map(|repository| {
             let mut serialized = serialize_repository_for_agent(&repository, agent);
             if let Value::Object(fields) = &mut serialized {
-                fields.insert("servicePathInRepository".to_string(), Value::Null);
-                fields.insert(
-                    "gitHubAppInstallationId".to_string(),
-                    json!(repository.github_app_installation_id),
-                );
-                fields.insert("resolutionMethod".to_string(), json!(method));
-                fields.insert("resolutionEvidence".to_string(), json!(evidence));
+                insert_resolution(fields, &repository, Some(&resolution));
             }
             serialized
         }))
@@ -1059,19 +1205,19 @@ pub(super) async fn trace_task_details(
     let brief = subject_task_details::trace_brief(run.task_context.as_ref())?;
     let project_id = Uuid::parse_str(&run.project_id)
         .map_err(|_| AiError::BadData("Task not found".to_string()))?;
-    let allowance =
-        crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
+    let allowance = run_repository_allowance(run.task_context.as_ref());
     let resolution = match state.suggested_fixes() {
-        Some(fixes) => fixes
-            .readiness()
-            .resolve_for_run_with_evidence(
-                project_id,
-                ExceptionTrace::reported(brief.stack_trace.as_deref()),
-                brief.service_name.as_deref(),
-                &allowance,
-            )
-            .await?
-            .map(|resolved| (resolved.id, resolved.method, resolved.evidence)),
+        Some(fixes) => {
+            fixes
+                .readiness()
+                .resolve_for_run_with_evidence(
+                    project_id,
+                    ExceptionTrace::reported(brief.stack_trace.as_deref()),
+                    brief.service_name.as_deref(),
+                    &allowance,
+                )
+                .await?
+        }
         None => None,
     };
     let mut answer = json!({
@@ -1120,20 +1266,20 @@ pub(super) async fn service_task_details(
     let brief = subject_task_details::service_brief(recipe, run.task_context.as_ref())?;
     let project_id = Uuid::parse_str(&run.project_id)
         .map_err(|_| AiError::BadData("Task not found".to_string()))?;
-    let allowance =
-        crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
+    let allowance = run_repository_allowance(run.task_context.as_ref());
     let service_name = Some(brief.service_name.as_str()).filter(|name| !name.is_empty());
     let resolution = match state.suggested_fixes() {
-        Some(fixes) => fixes
-            .readiness()
-            .resolve_for_run_with_evidence(
-                project_id,
-                ExceptionTrace::default(),
-                service_name,
-                &allowance,
-            )
-            .await?
-            .map(|resolved| (resolved.id, resolved.method, resolved.evidence)),
+        Some(fixes) => {
+            fixes
+                .readiness()
+                .resolve_for_run_with_evidence(
+                    project_id,
+                    ExceptionTrace::default(),
+                    service_name,
+                    &allowance,
+                )
+                .await?
+        }
         None => None,
     };
     let mut answer = json!({
@@ -1184,7 +1330,14 @@ pub(super) async fn data_security_task_details(
         .code_repository_id
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok())
-        .map(|id| (id, "only-repository", fix.evidence.clone()));
+        .map(|id| RepositoryResolution {
+            id,
+            organization_name: String::new(),
+            repository_name: String::new(),
+            method: "only-repository",
+            evidence: fix.evidence.clone(),
+            folder: fix.folder.clone(),
+        });
     let mut answer = json!({
         "subjectType": fix.subject_type,
         "subjectTitle": fix.title,
@@ -1194,8 +1347,7 @@ pub(super) async fn data_security_task_details(
         fix.field: fix.fix,
     });
     match resolved_repository_for_agent(state, agent, run, resolution).await? {
-        Some(mut repository) => {
-            repository["servicePathInRepository"] = json!(fix.folder);
+        Some(repository) => {
             let ask = MemoryAsk {
                 candidates: &fix.paths,
                 service_name: fix.service_name,
@@ -1213,7 +1365,7 @@ pub(super) async fn data_security_task_details(
 }
 
 /// Adds to a Runner's `answer` what OneUptime remembers of the `repository` its fix works in
-/// and of what `ask` names.
+/// and of what `ask` names: the service's folder where it names no file.
 async fn tell_memory(
     state: &AiState,
     run: &AiRunRecord,
@@ -1227,6 +1379,10 @@ async fn tell_memory(
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty())
     };
+    let folder: Vec<String> = text_of("servicePathInRepository")
+        .map(ToString::to_string)
+        .into_iter()
+        .collect();
     let brief = memory_brief_of(
         state,
         MemoryAsk {
@@ -1234,6 +1390,11 @@ async fn tell_memory(
             run_id: &run.id,
             repository_id: text_of("id").unwrap_or_default(),
             repository_name: text_of("repositoryName").or_else(|| text_of("name")),
+            candidates: if ask.candidates.is_empty() {
+                &folder
+            } else {
+                ask.candidates
+            },
             ..ask
         },
     )
