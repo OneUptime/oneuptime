@@ -422,9 +422,12 @@ fn scan(text: &str, data_urls: bool, encoded_runs: bool) -> PromptTextResult<'_>
 }
 
 impl<'a> Scanner<'a> {
-    /// Replaces `text[start..end]` with `note`.
+    /// Replaces `text[start..end]` with `note`. `start` can lie in the file replaced before it:
+    /// in two files back to back, the `data` of the second's `data:` was read as base64 of the
+    /// first, and nothing is left between them to copy.
     fn replace(&mut self, start: usize, end: usize, note: &str) {
-        self.out.push_str(&self.text[self.copied_up_to..start]);
+        self.out
+            .push_str(&self.text[self.copied_up_to.min(start)..start]);
         self.out.push_str(note);
         self.copied_up_to = end;
         self.replaced = true;
