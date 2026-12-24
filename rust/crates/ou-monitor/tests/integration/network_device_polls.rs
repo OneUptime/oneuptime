@@ -11,8 +11,12 @@ use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_core::network_import::details::iso;
 use ou_domain_core::network_naming::plan_existing;
+use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_core::InMemoryCoreStore;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::PgMonitorEvaluator;
@@ -35,6 +39,15 @@ const NODE_PROBE: &str = include_str!("../fixtures/node_probe_device_polls.json"
 
 /// Devices, with what the probe of release 18.8.0 reports of each and reads of it in a scan.
 const NODE_DEVICES: &str = include_str!("../fixtures/node_device_identity.json");
+
+/// Devices by what they answer that they are, each with the health template of its maker that
+/// Node gives it, or none.
+const NODE_HEALTH_DEVICES: &str =
+    include_str!("../../../ou-network-events/tests/fixtures/node_vendor_health_devices.json");
+
+/// The templates, as the server keeps them.
+const HEALTH_TEMPLATES: &str =
+    include_str!("../../../ou-network-events/src/vendor_health_templates.json");
 
 /// A project with a probe that polls its network devices.
 struct Network {
@@ -130,6 +143,24 @@ impl Network {
         .await?;
         assert!(judged.inventory_updated, "{report}");
         Ok(())
+    }
+
+    /// A poll that `device` answers with this system group of its own.
+    async fn answered(&self, device: Uuid, system_info: Value) -> TestResult {
+        let mut report = self.node["polls"]["SNMP and ping answer"].clone();
+        report["snmpResponse"]["systemInfo"] = system_info;
+        self.reported(device, report, Utc::now()).await
+    }
+
+    /// The OIDs and the tables of its own that `device` is polled for.
+    async fn own_lists(&self, device: Uuid) -> Result<Value, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT jsonb_build_object('oids', "snmpOids", 'tables', "snmpTables")
+               FROM "NetworkDevice" WHERE "_id" = $1"#,
+        )
+        .bind(device)
+        .fetch_one(&self.pool)
+        .await
     }
 
     /// Gives `device` these SNMP tables of its own.
@@ -671,5 +702,225 @@ async fn a_poll_records_the_hardware_and_the_addresses_of_its_device() -> TestRe
     let stack = stack.ok_or("the stack")?;
     let plan = plan_existing(&network.pool, project, Some(&[stack])).await?;
     assert_eq!(plan["items"][0]["name"], "sw-001B54C27A01", "{plan}");
+    Ok(())
+}
+
+/// Issue #17424: a device that takes the health template of its maker by itself has it after its
+/// first poll, or after the first one since the switch was turned on.
+#[tokio::test]
+async fn a_poll_gives_a_device_the_health_template_of_its_maker() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let devices: Vec<Value> = serde_json::from_str(NODE_HEALTH_DEVICES)?;
+    let catalog: Value = serde_json::from_str(HEALTH_TEMPLATES)?;
+    let templates = catalog["templates"].as_array().ok_or("no templates")?;
+    for said in &devices {
+        let device = network.device().await?;
+        network.answered(device, said.clone()).await?;
+        let nothing = json!({ "oids": null, "tables": null });
+        assert_eq!(network.own_lists(device).await?, nothing, "{said}");
+        sqlx::query(
+            r#"UPDATE "NetworkDevice"
+               SET "autoApplyVendorHealthTemplate" = TRUE, "nextPollAt" = '2100-01-01'
+               WHERE "_id" = $1"#,
+        )
+        .bind(device)
+        .execute(&network.pool)
+        .await?;
+        network.answered(device, said.clone()).await?;
+
+        let template = templates
+            .iter()
+            .find(|template| template["id"] == said["templateId"]);
+        let given = template.map_or(nothing, |template| {
+            let list = |name: &str| match template[name].as_array().map(Vec::is_empty) {
+                Some(false) => template[name].clone(),
+                _ => Value::Null,
+            };
+            json!({ "oids": list("oids"), "tables": list("tables") })
+        });
+        assert_eq!(network.own_lists(device).await?, given, "{said}");
+        // It is asked for them at once, and not only when its next poll was due.
+        let is_due: bool = sqlx::query_scalar(
+            r#"SELECT "nextPollAt" <= now() FROM "NetworkDevice" WHERE "_id" = $1"#,
+        )
+        .bind(device)
+        .fetch_one(&network.pool)
+        .await?;
+        assert_eq!(is_due, template.is_some(), "{said}");
+    }
+    Ok(())
+}
+
+/// Issue #17424: a poll never edits a list that somebody made, and leaves a device to the OID
+/// Collection Template that it uses.
+#[tokio::test]
+async fn a_poll_leaves_the_lists_of_a_device_that_has_its_own() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let collection: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkDeviceOidTemplate" ("projectId", "name", "slug", "version")
+           VALUES ($1, 'Firewalls', 'firewalls', 1) RETURNING "_id""#,
+    )
+    .bind(network.seeded.project_id)
+    .fetch_one(&network.pool)
+    .await?;
+    let sophos = json!({ "sysObjectId": "1.3.6.1.4.1.2604.5", "sysDescr": "Sophos Firewall" });
+    let oids = json!([{ "oid": "1.3.6.1.4.1.99999.1.0", "name": "Sessions" }]);
+    let tables = json!([{ "key": "own", "name": "Own", "kind": "Generic",
+                          "columns": [{ "oid": "1.3.6.1.4.1.99999.2.1", "name": "State" }] }]);
+    let (none, empty) = (Value::Null, json!([]));
+    // Its switch, its template, its lists, and whether a poll fills each of them.
+    for (is_on, collection, own_oids, own_tables, fills_oids, fills_tables) in [
+        (true, None, &none, &none, true, true),
+        (true, None, &empty, &empty, true, true),
+        (true, None, &oids, &tables, false, false),
+        // What was given the OIDs of its maker before its tables were known.
+        (true, None, &oids, &none, false, true),
+        (true, None, &none, &tables, true, false),
+        (false, None, &none, &none, false, false),
+        (true, Some(collection), &none, &none, false, false),
+    ] {
+        let device = network.device().await?;
+        sqlx::query(
+            r#"UPDATE "NetworkDevice"
+               SET "autoApplyVendorHealthTemplate" = $2, "oidTemplateId" = $3,
+                   "snmpOids" = $4, "snmpTables" = $5
+               WHERE "_id" = $1"#,
+        )
+        .bind(device)
+        .bind(is_on)
+        .bind(collection)
+        .bind(own_oids)
+        .bind(own_tables)
+        .execute(&network.pool)
+        .await?;
+        let before = network.own_lists(device).await?;
+        network.answered(device, sophos.clone()).await?;
+        let after = network.own_lists(device).await?;
+        let case = format!("{is_on} {collection:?} {before}");
+        for (list, is_filled, given) in [("oids", fills_oids, 7), ("tables", fills_tables, 2)] {
+            if is_filled {
+                let len = after[list].as_array().map(Vec::len);
+                assert_eq!(len, Some(given), "{list}: {case}");
+            } else {
+                assert_eq!(after[list], before[list], "{list}: {case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Issue #17424: the name that a poll reads of a device puts it in its site, and the alert
+/// policy of that site watches it. A person's choice holds until the device is renamed.
+#[tokio::test]
+async fn a_device_is_put_in_its_site_by_the_name_its_poll_reads() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let (pool, seeded) = (&network.pool, &network.seeded);
+    let mut sites = Vec::new();
+    for (site, pattern) in [
+        ("Berlin", Some("ber-*")),
+        ("Hamburg", Some("ham-*")),
+        ("Lab", None),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "NetworkSite" ("projectId", "name", "slug", "version")
+               VALUES ($1, $2, $2, 1) RETURNING "_id""#,
+        )
+        .bind(seeded.project_id)
+        .bind(site)
+        .fetch_one(pool)
+        .await?;
+        sites.push(id);
+        if let Some(pattern) = pattern {
+            sqlx::query(
+                r#"INSERT INTO "NetworkSiteAssignmentRule"
+                     ("projectId", "siteId", "hostnamePattern", "version")
+                   VALUES ($1, $2, $3, 1)"#,
+            )
+            .bind(seeded.project_id)
+            .bind(id)
+            .bind(pattern)
+            .execute(pool)
+            .await?;
+        }
+    }
+    let [berlin, hamburg, lab] = sites[..] else {
+        return Err("three sites".into());
+    };
+    let mut health = network.node["monitor"].clone();
+    health["config"] = json!({ "oids": [] });
+    let steps = steps_of_template(seeded, "networkDeviceMonitor", &health)?;
+    let template: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplate"
+             ("projectId", "templateName", "slug", "monitorType", "monitorName", "monitorSteps", "version")
+           VALUES ($1, 'Health', 'health', 'Network Device', 'Health', $2, 1) RETURNING "_id""#,
+    )
+    .bind(seeded.project_id)
+    .bind(steps)
+    .fetch_one(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkAlertPolicy"
+             ("projectId", "name", "isEnabled", "monitorTemplateId", "scope", "version")
+           VALUES ($1, 'Berlin', TRUE, $2, $3, 1)"#,
+    )
+    .bind(seeded.project_id)
+    .bind(template)
+    .bind(json!({ "siteIds": [berlin] }))
+    .execute(pool)
+    .await?;
+
+    let device = network.device().await?;
+    let mut hooks = PgHookRegistry::new();
+    register_network_hooks(&mut hooks)?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let by_hand = PgService::new(executor, config);
+    let devices = find_table("NetworkDevice").ok_or("no such table")?;
+    // The name its poll reads, where a person moved the device just before, and where it is then.
+    for (name, moved_to, site) in [
+        ("core-sw-01", None, None),
+        ("ber-sw-01", None, Some(berlin)),
+        ("ber-sw-01", Some(lab), Some(lab)),
+        ("BER-SW-01", None, Some(lab)),
+        ("ham-sw-01", None, Some(hamburg)),
+        ("ber-sw-01", None, Some(berlin)),
+    ] {
+        if let Some(site) = moved_to {
+            let data = PgRow::from_iter([("siteId".to_string(), json!(site))]);
+            let root = InteractionProps::root();
+            by_hand
+                .update_one_by_id(devices, device, data, None, &root)
+                .await?;
+        }
+        network.answered(device, json!({ "sysName": name })).await?;
+        let kept: (Option<Uuid>, Option<String>) =
+            sqlx::query_as(r#"SELECT "siteId", "sysName" FROM "NetworkDevice" WHERE "_id" = $1"#)
+                .bind(device)
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(kept, (site, Some(name.to_string())), "{name} {moved_to:?}");
+        let watched: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "Monitor"
+               WHERE "autoProvisionedNetworkDeviceId" = $1 AND "deletedAt" IS NULL
+                 AND "disableActiveMonitoring" IS NOT TRUE"#,
+        )
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(
+            watched,
+            i64::from(site == Some(berlin)),
+            "{name} at {site:?}"
+        );
+    }
     Ok(())
 }
