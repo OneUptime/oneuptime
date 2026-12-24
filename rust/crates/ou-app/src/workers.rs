@@ -285,7 +285,7 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         evaluator = evaluator.with_realtime_emitter(emitter);
     }
     if let Some(valkey) = &composition.datastores.cache {
-        evaluator = evaluator.with_valkey(valkey.client().clone());
+        evaluator = evaluator.with_valkey(valkey.as_ref().clone());
     }
     let telemetry_evaluator = Arc::new(TelemetryMonitorEvaluator::new(
         pool.clone(),

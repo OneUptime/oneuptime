@@ -93,6 +93,11 @@ pub(crate) async fn read_project_states(
 }
 
 impl MonitorRecords {
+    /// What writes the records.
+    pub(crate) fn service(&self) -> &Arc<PgService> {
+        &self.service
+    }
+
     /// Whether billing plan enforcement is enabled on the underlying `PgService`.
     pub(crate) fn is_billing_enabled(&self) -> bool {
         self.service.rbac().is_billing_enabled

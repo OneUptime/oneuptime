@@ -7,7 +7,7 @@
 //! written series and over-time criteria queries can never drift apart.
 
 use crate::criteria::{date_at, minutes_between};
-use crate::criteria_types::{compute_disk_usage_percent, monitor_type};
+use crate::criteria_types::{behind_probe_count, compute_disk_usage_percent, monitor_type};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -401,10 +401,6 @@ fn emit_probe_status_metrics(
             names::PROBES_DISCONNECTED,
             &["disconnectedProbesCount", "disconnectedProbeCount"][..],
         ),
-        (
-            names::PROBES_BEHIND,
-            &["probesBehindCount", "behindProbeCount"][..],
-        ),
     ] {
         let val = keys.iter().find_map(|k| {
             finite_f64(probe_status_obj.get(*k)).or_else(|| finite_f64(response.get(*k)))
@@ -412,6 +408,10 @@ fn emit_probe_status_metrics(
         if let Some(v) = val {
             ctx.push(out, metric, "Gauge", v, &[]);
         }
+    }
+    let behind = behind_probe_count(probe_status_obj).or_else(|| behind_probe_count(response));
+    if let Some(behind) = behind {
+        ctx.push(out, names::PROBES_BEHIND, "Gauge", behind, &[]);
     }
 }
 
