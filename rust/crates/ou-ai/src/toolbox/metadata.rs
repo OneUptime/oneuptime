@@ -6,7 +6,7 @@ use crate::data_security_actions::{
 };
 use crate::llm::LLMToolDefinition;
 use crate::record_actions::RECORD_ACTIONS;
-use crate::setup_actions::workflow::{connections_schema, steps_schema};
+use crate::workflow_reads::QUERY_WORKFLOWS;
 use serde_json::json;
 
 /// The files a commit writes (`FileChangesSchema`).
@@ -178,12 +178,12 @@ fn observability_and_ops_read_tools() -> Vec<AiToolMetadata> {
             "limit": {"type": "integer"},
             "skip": {"type": "integer"}
         }), &[]),
-        read_tool("query_workflows", "List automation workflows and recent workflow execution logs.", json!({
-            "workflowId": {"type": "string"},
-            "runsLimit": {"type": "integer"},
-            "includeSteps": {"type": "boolean"},
-            "limit": {"type": "integer"},
-            "skip": {"type": "integer"}
+        read_tool(QUERY_WORKFLOWS, "Query automation workflows in this project. List mode returns each workflow (name, description, enabled) with its recent run outcomes \u{2014} last run status/time and how many of the recent runs failed. Archived workflows are left out of the list, as they never run. Pass workflowId (from the list mode `id` field) to get detail mode: the workflow plus its most recent runs (status, startedAt, completedAt, duration) including the tail of the run log for failed runs \u{2014} use that to answer 'why did this workflow fail?'. A run marked testRun was started by a person from the Builder while the workflow was turned off, not by its trigger. With includeSteps, detail mode also gives the workflow's steps and connections, as update_workflow takes them. A saved secret reads [hidden].", json!({
+            "workflowId": {"type": "string", "description": "Get one workflow by its ID, with its recent runs and failure logs."},
+            "runsLimit": {"type": "number", "description": "Detail mode only: maximum recent runs to return (default 10, max 20)."},
+            "includeSteps": {"type": "boolean", "description": "Detail mode only: also give the workflow's steps and connections, to change them with update_workflow."},
+            "limit": {"type": "number", "description": "Maximum workflows to return (default 10, max 25)."},
+            "skip": {"type": "number", "description": "List mode pagination: how many workflows to skip (default 0, max 500)."}
         }), &[]),
         workflow_read_tool(crate::setup_actions::workflow::FIND_WORKFLOW_COMPONENTS),
         workflow_read_tool(crate::setup_actions::workflow::CHECK_WORKFLOW_DRAFT),
@@ -459,13 +459,7 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
             "repositoryId": {"type": "string"}
         }), &["branchName", "changes"]),
         setup_tool(&crate::setup_actions::workflow::CreateWorkflow),
-        write_tool("update_workflow", "Update an existing OneUptime automation workflow.", false, false, json!({
-            "workflowId": {"type": "string"},
-            "name": {"type": "string"},
-            "description": {"type": "string"},
-            "steps": steps_schema(),
-            "connections": connections_schema()
-        }), &["workflowId"]),
+        setup_tool(&crate::setup_actions::workflow_change::UpdateWorkflow),
         setup_tool(&crate::setup_actions::invite::InvitePeople),
         setup_tool(&crate::setup_actions::paging::SetUpPaging),
         setup_tool(&crate::setup_actions::paging::AddToOnCallPolicy),

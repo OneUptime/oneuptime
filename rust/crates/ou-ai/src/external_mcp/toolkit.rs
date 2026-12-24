@@ -1166,6 +1166,7 @@ impl McpRunToolkit {
                 ..CardWords::default()
             },
             arguments: prepared,
+            not_run_without_approval: None,
         })
     }
 
@@ -1199,6 +1200,7 @@ impl McpRunToolkit {
                         ),
                         citation_target: None,
                         card: None,
+                        record_seen: None,
                     }),
                     error_message: None,
                     refusal: None,

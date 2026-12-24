@@ -1549,6 +1549,7 @@ async fn ask_ai_starts_an_investigation_as_the_card_does() -> TestResult {
             enterprise_features: None,
             page: None,
             project_llm: Some(project_llm),
+            records_seen: None,
         };
         let args = Map::from_iter([("incidentId".to_string(), json!(incident.to_string()))]);
         match ask_ai_action("start_investigation") {

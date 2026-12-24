@@ -15,17 +15,18 @@
 //! asked for in chat either: the setting is left empty, and the Builder's own checks say which
 //! to fill in.
 //!
-//! Changing a workflow (`update_workflow`) is one of the toolbox's operational actions
-//! ([`crate::toolbox`]).
+//! Changing a workflow (`update_workflow`) is [`super::workflow_change`].
 
 use async_trait::async_trait;
+use ou_base_api::signing_key::token_signing_key;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, CreateBy, WriteSource};
+use ou_db_pg::{find_table, CreateBy, DbError, PgService, WriteSource};
 use ou_workflow::builder::{
     build_graph_from_draft, catalog, check_workflow_draft, lint_graph, read_workflow_draft,
     Argument, Component, WorkflowDraft, WorkflowLintIssue, WorkflowLintRule,
 };
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::cards::{ActionCard, CardFact, LinePart};
@@ -36,6 +37,8 @@ use super::{
     SetupActionContext, SetupRefusal,
 };
 use crate::llm::LLMToolDefinition;
+use crate::workflow_draft::seen::see_workflow;
+use crate::workflow_draft::{title_of_step, StepFingerprints};
 
 /// The read that finds what a workflow can be made of.
 pub const FIND_WORKFLOW_COMPONENTS: &str = "find_workflow_components";
@@ -53,7 +56,7 @@ const MAX_ISSUES_TOLD: usize = 30;
 /// The longest a workflow's name is (`MAX_WORKFLOW_NAME_LENGTH`).
 const MAX_WORKFLOW_NAME_LENGTH: usize = 100;
 /// The longest a workflow's description is kept (`MAX_WORKFLOW_DESCRIPTION_LENGTH`).
-const MAX_WORKFLOW_DESCRIPTION_LENGTH: usize = 500;
+pub(super) const MAX_WORKFLOW_DESCRIPTION_LENGTH: usize = 500;
 /// How many custom fields of a kind are read (`limit: 100`).
 const MAX_CUSTOM_FIELDS: u32 = 100;
 
@@ -69,7 +72,7 @@ const WORKFLOW_STARTS_OFF: &str =
     "It starts turned off, so nothing runs until someone turns it on.";
 
 const FIND_DESCRIPTION: &str = "What a workflow can be made of. Pass query to search the triggers and steps by what they do, and trigger=true for triggers only. Then pass componentIds for up to 8 of them to get each one's settings, outputs and return values, and for a record step the columns of its record and the project's custom fields. Do this before writing a draft for create_workflow: a setting's id, an output's id and a return value's id are all read from here.";
-const CHECK_DESCRIPTION: &str = "Check a draft before asking the user to approve create_workflow. It changes nothing. It says what stops the draft being saved, and what the Builder would say of it: settings still to fill in, a reference to a step or value that does not exist, a step nothing leads to. Fix what it finds, except settings only the user can fill in.";
+const CHECK_DESCRIPTION: &str = "Check a draft before asking the user to approve create_workflow or update_workflow. It changes nothing. It says what stops the draft being saved, and what the Builder would say of it: settings still to fill in, a reference to a step or value that does not exist, a step nothing leads to. Fix what it finds, except settings only the user can fill in.";
 const CREATE_DESCRIPTION: &str = "Create a new workflow from a draft of its steps and connections, as the user describes it. It starts turned off, and you cannot turn it on: the user reads it in the Builder and does that. Find its components with find_workflow_components, and check the draft with check_workflow_draft first. Use this when the user asks you to build, make or set up a workflow or an automation.";
 
 /// What a step of a draft is (`STEPS_ARGUMENT_SCHEMA`).
@@ -479,17 +482,9 @@ pub fn check_workflow_draft_text(args: &Map<String, Value>) -> WorkflowRead {
     }
 }
 
-/// A step by the Builder's title for it (`titleOfStep`).
-fn title_of_step(component_id: &str) -> String {
-    catalog().component(component_id).map_or_else(
-        || component_id.to_string(),
-        |component| component.title.clone(),
-    )
-}
-
 /// A draft's steps in the Builder's words: the trigger, then what follows
 /// (`describeStepTitles`).
-fn describe_step_titles(draft: &WorkflowDraft) -> String {
+pub(super) fn describe_step_titles(draft: &WorkflowDraft) -> String {
     draft
         .steps
         .iter()
@@ -499,7 +494,7 @@ fn describe_step_titles(draft: &WorkflowDraft) -> String {
 }
 
 /// The workflow's name, as the model gave it (`readWorkflowName`).
-fn read_workflow_name(args: &Map<String, Value>) -> Result<&str, ActionFailure> {
+pub(super) fn read_workflow_name(args: &Map<String, Value>) -> Result<&str, ActionFailure> {
     let name = arg_string(args, "name").ok_or_else(|| {
         ActionFailure::BadData("name is required to create a workflow.".to_string())
     })?;
@@ -513,7 +508,7 @@ fn read_workflow_name(args: &Map<String, Value>) -> Result<&str, ActionFailure> 
 
 /// The start of `text`, at most `units` UTF-16 units of it, on a whole character
 /// (`slice(0, units)`).
-fn utf16_prefix(text: &str, units: usize) -> &str {
+pub(super) fn utf16_prefix(text: &str, units: usize) -> &str {
     let mut used = 0;
     for (index, c) in text.char_indices() {
         used += c.len_utf16();
@@ -524,11 +519,19 @@ fn utf16_prefix(text: &str, units: usize) -> &str {
     text
 }
 
-/// What the model is told of the workflow it made (`describeSaved`).
-fn describe_saved(name: &str, id: &str, issues: &[WorkflowLintIssue]) -> String {
-    let mut text = format!(
-        "Created workflow \"{name}\". Its id is {id}. It is turned off: nothing starts it until someone turns it on, with the Enabled switch at the top of its Builder. Tell the user to read it there first, and that you cannot turn it on."
-    );
+/// What the model is told of a workflow it made or changed (`describeSaved`), `saved` first.
+pub(super) fn describe_saved(
+    saved: &str,
+    id: &str,
+    is_on: bool,
+    issues: &[WorkflowLintIssue],
+) -> String {
+    let runs = if is_on {
+        "It is turned on, so its next run uses this."
+    } else {
+        "It is turned off: nothing starts it until someone turns it on, with the Enabled switch at the top of its Builder. Tell the user to read it there first, and that you cannot turn it on."
+    };
+    let mut text = format!("{saved} Its id is {id}. {runs}");
     if !issues.is_empty() {
         text.push_str(&format!(
             "\nThe Builder says:\n{}\nTell the user which settings they have to fill in, by step. Do not ask them for a password, token or webhook URL here.",
@@ -542,19 +545,12 @@ fn describe_saved(name: &str, id: &str, issues: &[WorkflowLintIssue]) -> String 
 /// `AI_ACTION_CARD_FACTS`).
 const WORKFLOW_CREATED: &str = "Workflow created";
 const WORKFLOW_KIND: &str = "Workflow";
-const WORKFLOW_TURNED_OFF: &str = "Turned off until someone turns it on";
+pub(super) const WORKFLOW_TURNED_OFF: &str = "Turned off until someone turns it on";
 const WORKFLOW_STEPS_FACT: &str = "Workflow steps";
 const TO_FILL_IN_FACT: &str = "Still to fill in";
 
-/// The card a workflow leaves once it is made (Node's `WidgetBuilder.actionCard` of
-/// `create_workflow`): that it is turned off, its steps, and the settings still to fill in
-/// (`getCardFacts`).
-fn workflow_card(
-    name: &str,
-    id: &str,
-    draft: &WorkflowDraft,
-    issues: &[WorkflowLintIssue],
-) -> ActionCard {
+/// A workflow's steps on its card, and the settings still to fill in (`getCardFacts`).
+pub(super) fn card_facts(draft: &WorkflowDraft, issues: &[WorkflowLintIssue]) -> Vec<CardFact> {
     let mut facts = vec![CardFact::text(
         WORKFLOW_STEPS_FACT,
         describe_step_titles(draft),
@@ -563,12 +559,23 @@ fn workflow_card(
     if !to_fill_in.is_empty() {
         facts.push(CardFact::text(TO_FILL_IN_FACT, to_fill_in.join(" ")));
     }
+    facts
+}
+
+/// The card a workflow leaves once it is made or changed (`WidgetBuilder.actionCard`).
+pub(super) fn workflow_card(
+    title: &'static str,
+    name: &str,
+    id: &str,
+    line: Vec<LinePart>,
+    facts: Option<Vec<CardFact>>,
+) -> ActionCard {
     ActionCard {
-        title: WORKFLOW_CREATED,
+        title,
         heading: name.to_string(),
         kind: WORKFLOW_KIND,
-        line: vec![LinePart::Sentence(Sentence::plain(WORKFLOW_TURNED_OFF))],
-        facts: Some(facts),
+        line,
+        facts,
         link: Some(json!({
             "type": "WorkflowBuilder",
             "params": { "workflowId": id }
@@ -577,13 +584,31 @@ fn workflow_card(
     }
 }
 
+/// The key of the fingerprints that steps are told apart by, of this installation's own.
+pub(crate) async fn step_fingerprints(
+    pool: &PgPool,
+    service: &PgService,
+) -> Result<StepFingerprints, DbError> {
+    let signing_key = token_signing_key(pool, Some(service.encryption_secret())).await?;
+    Ok(StepFingerprints::new(&signing_key))
+}
+
 /// What a person is left to fill in, as opposed to what is wrong with the draft (`isToFillIn`).
-pub fn settings_to_fill_in(issues: &[WorkflowLintIssue]) -> Vec<String> {
+fn settings_to_fill_in(issues: &[WorkflowLintIssue]) -> Vec<String> {
     issues
         .iter()
         .filter(|issue| issue.rule == WorkflowLintRule::MissingRequiredArgument)
         .map(|issue| issue.message.clone())
         .collect()
+}
+
+/// The revision a workflow's graph is at: 0 for one saved before they were counted
+/// (`getGraphRevision`).
+pub(crate) fn graph_revision_of(workflow: &Map<String, Value>) -> i64 {
+    workflow
+        .get("graphRevision")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
 }
 
 /// `create_workflow` (Node's `CreateWorkflowTool`): a new workflow from a draft, turned off.
@@ -661,6 +686,7 @@ impl SetupAction for CreateWorkflow {
                 described_arguments: vec!["steps".to_string(), "connections".to_string()],
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -713,15 +739,37 @@ impl SetupAction for CreateWorkflow {
             .ok_or_else(|| ActionFailure::Failed("the new workflow has no id".to_string()))?
             .to_string();
         let issues = lint_graph(&graph);
+        // It wrote every step itself, so it knows them all. The workflow is made: where no
+        // record of that can be kept, a change of it is only written after reading it again.
+        let record_seen =
+            step_fingerprints(&ctx.pool, &ctx.service)
+                .await
+                .ok()
+                .map(|fingerprints| {
+                    let revision = graph_revision_of(&created.record);
+                    see_workflow(&id, Some(&graph), revision, &fingerprints)
+                });
         Ok(ActionResult {
-            text_for_llm: describe_saved(&name, &id, &issues),
+            text_for_llm: describe_saved(
+                &format!("Created workflow \"{name}\"."),
+                &id,
+                false,
+                &issues,
+            ),
             row_count: 1,
             citation: Sentence::of(CREATED_WORKFLOW_CITATION, vec![("name", text(&name))]),
             citation_target: Some(json!({
                 "type": "WorkflowBuilder",
                 "params": { "workflowId": id }
             })),
-            card: Some(workflow_card(&name, &id, &draft, &issues)),
+            card: Some(workflow_card(
+                WORKFLOW_CREATED,
+                &name,
+                &id,
+                vec![LinePart::Sentence(Sentence::plain(WORKFLOW_TURNED_OFF))],
+                Some(card_facts(&draft, &issues)),
+            )),
+            record_seen,
         })
     }
 }

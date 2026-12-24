@@ -148,6 +148,7 @@ async fn set_up_slo_covers_refusals_planned_monitors_prepare_and_execute() -> Te
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     };
 
     let action = SetUpSlo;

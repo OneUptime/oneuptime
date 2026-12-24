@@ -21,7 +21,7 @@ use super::super::actions::{
     is_action, not_served_told_model, ActionStatus, PermissionMode, READ_ONLY_SUMMARY,
     READ_ONLY_TOLD_MODEL,
 };
-use super::super::records_seen::prepare_record_seen_guard;
+use super::super::records_seen::unseen_files_guard;
 use super::super::store::RunEvent;
 use super::{Turn, TurnTools};
 
@@ -215,22 +215,37 @@ impl ActionGate for TurnActionGate {
         };
         let mut prepared = action.prepare(arguments, &ctx).await;
         call.arguments = prepared.arguments;
-        let records_seen = turn.current_records_seen();
-        let (force_ask_unseen, unseen_note) =
-            prepare_record_seen_guard(&call.name, &mut call.arguments, &ctx, &records_seen).await;
-        if let Some(note) = unseen_note {
+        let records_seen = ctx.records_seen.as_deref().unwrap_or_default();
+        let unseen_files =
+            unseen_files_guard(&call.name, &call.arguments, &ctx, records_seen).await;
+        if let Some(note) = &unseen_files {
             prepared.words.description.push(Sentence::of(
                 "{{note}}",
-                vec![("note", sentence_text(&note))],
+                vec![("note", sentence_text(note))],
             ));
         }
         // Asked for approval: every action in Ask for approval, plus setup actions, high-risk
-        // Data Security actions, and unseen workflow/code edits in every mode. Auto-run runs
+        // Data Security actions, and edits of unseen code files in every mode. Auto-run runs
         // any other at once, recorded as approved just before it runs.
-        let asks_for_approval = force_ask_unseen
+        let asks_for_approval = unseen_files.is_some()
             || turn.request.permission_mode == PermissionMode::AskForApproval
             || action.asks_in_every_mode(&call.arguments, &prepared.words);
         if !asks_for_approval {
+            if let Some(unseen) = prepared.not_run_without_approval {
+                // Nobody would read on a card what it undoes, so it is not made.
+                turn.tally.lock().tool_actions.upsert(
+                    call,
+                    false,
+                    ActionStatus::Skipped,
+                    Some(unseen.summary),
+                    &prepared.words,
+                );
+                self.refused(call, unseen.summary, None).await;
+                return ActionVerdict::Refused {
+                    text: unseen.told_model,
+                    counted: true,
+                };
+            }
             turn.tally.lock().tool_actions.upsert(
                 call,
                 false,

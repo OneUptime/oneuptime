@@ -588,6 +588,7 @@ impl SetupAction for SetUpSlo {
             return Prepared {
                 arguments: args,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         };
         let mut arguments = args;
@@ -612,6 +613,7 @@ impl SetupAction for SetUpSlo {
                 ],
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -708,6 +710,7 @@ impl SetupAction for SetUpSlo {
                 })),
                 test_page: None,
             }),
+            record_seen: None,
         })
     }
 }

@@ -639,7 +639,10 @@ impl PgClickHouseToolExecutor {
         Some(match tool_name {
             "open_code_pull_request" => self.tool_open_code_pull_request(args).await,
             "commit_code_to_branch" => self.tool_commit_code_to_branch(args).await,
-            "update_workflow" => self.tool_update_workflow(args).await,
+            "update_workflow" => {
+                self.run_setup_action(&crate::setup_actions::workflow_change::UpdateWorkflow, args)
+                    .await
+            }
             "invite_people" => {
                 self.run_setup_action(&crate::setup_actions::invite::InvitePeople, args)
                     .await

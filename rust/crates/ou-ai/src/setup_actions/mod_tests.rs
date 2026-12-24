@@ -76,6 +76,7 @@ impl SetupAction for FakeAction {
                 citation: Sentence::plain("Done"),
                 citation_target: None,
                 card: None,
+                record_seen: None,
             }),
             "not_auth" => Err(ActionFailure::NotAuthorized("denied".to_string())),
             "payment" => Err(ActionFailure::PaymentRequired("upgrade".to_string())),
@@ -181,6 +182,7 @@ async fn setup_action_gates_check_before_approval_and_execute_branches() -> Test
         enterprise_features: None,
         page: None,
         project_llm: None,
+        records_seen: None,
     };
 
     let fake_ok = FakeAction { mode: "ok" };

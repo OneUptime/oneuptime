@@ -1384,14 +1384,12 @@ async fn live_pg_write_tools_enforce_rbac_and_persist_real_effects() -> TestResu
     assert!(commit.text.contains("deadbeef0001"), "{}", commit.text);
 
     // 6. update_workflow validates draft & persists through PgService
-    assert!(exec
-        .execute_observability_tool(
-            &pid,
-            "update_workflow",
-            &args_map(json!({ "workflowId": wf_id, "steps": [], "connections": [] })),
-        )
-        .await
-        .is_err());
+    assert!(run(
+        "update_workflow",
+        json!({ "workflowId": wf_id, "steps": [], "connections": [] })
+    )
+    .await
+    .is_err());
     let wf_upd = exec
         .execute_observability_tool(
             &pid,

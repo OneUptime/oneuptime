@@ -761,6 +761,7 @@ impl SetupAction for InvitePeople {
             return Prepared {
                 arguments: args,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         }
 
@@ -773,6 +774,7 @@ impl SetupAction for InvitePeople {
             return Prepared {
                 arguments: args,
                 words: CardWords::default(),
+                not_run_without_approval: None,
             };
         };
 
@@ -842,6 +844,7 @@ impl SetupAction for InvitePeople {
                 ],
                 ..CardWords::default()
             },
+            not_run_without_approval: None,
         }
     }
 
@@ -1004,6 +1007,7 @@ impl SetupAction for InvitePeople {
             citation,
             citation_target: Some(users_page_target()),
             card: Some(card),
+            record_seen: None,
         })
     }
 }

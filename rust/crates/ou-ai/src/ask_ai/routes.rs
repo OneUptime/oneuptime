@@ -1017,6 +1017,7 @@ async fn setup_action_run(
         enterprise_features: deps.enterprise_features,
         page: None,
         project_llm: state.project_llm_service(),
+        records_seen: None,
     };
     // Arguments that are not given are none; ones that are not an object are refused.
     let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
