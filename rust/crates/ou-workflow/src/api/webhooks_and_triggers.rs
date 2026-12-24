@@ -778,7 +778,7 @@ pub(super) async fn deliver_email(
     }
 
     let values = crate::incoming_email::delivered_email_values(email, &secret_key, Utc::now());
-    enqueue_run(state, run_request(wf.id, values)).await?;
+    enqueue_run(state, run_request(wf.id, values.into())).await?;
     Ok(delivery_status("Scheduled"))
 }
 

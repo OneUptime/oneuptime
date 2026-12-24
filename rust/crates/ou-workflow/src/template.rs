@@ -683,7 +683,7 @@ fn without_type(value: &JsValue) -> Cow<'_, JsValue> {
         fields.len() == 2 && fields.contains_key("_type") && fields.contains_key("value")
     };
     let typed = value.as_object().filter(|fields| is_typed(fields));
-    match typed.and_then(|_| unwrap_typed_wire_scalar(&value.clone().into())) {
+    match typed.and_then(|_| unwrap_typed_wire_scalar(&value.clone().into()).ok()) {
         Some(held) => Cow::Owned(held.into()),
         None => Cow::Borrowed(value),
     }

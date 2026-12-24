@@ -136,7 +136,9 @@ fn interpreter_unavailable(err: std::io::Error) -> SandboxError {
 }
 
 /// The script's thread ended without an answer (it can only have panicked).
-fn interpreter_lost(_: oneshot::error::RecvError) -> Result<Option<js_json::JsValue>, SandboxError> {
+fn interpreter_lost(
+    _: oneshot::error::RecvError,
+) -> Result<Option<js_json::JsValue>, SandboxError> {
     Err(SandboxError::RuntimeError(
         "The script stopped without a result".to_string(),
     ))
@@ -161,12 +163,14 @@ mod tests {
     #[tokio::test]
     async fn a_thread_that_cannot_start_fails_the_run() {
         // No system gives a thread a stack of a pebibyte.
-        let refused = execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 50).await;
+        let refused =
+            execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 50).await;
         assert!(matches!(
             refused,
             Err(SandboxError::RuntimeError(ref message)) if message.starts_with("The script could not be started: ")
         ));
-        let started = execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 20).await;
+        let started =
+            execute_js_on_stack("return 1;", &js_json::JsValue::Null, host(1_000), 1 << 20).await;
         assert_eq!(started, Ok(Some(js_json::JsValue::Number(1.0))));
     }
 

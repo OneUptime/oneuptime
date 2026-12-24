@@ -19,7 +19,7 @@ use ou_sandbox::{
     DEFAULT_MEMORY_LIMIT_BYTES, MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES, MAX_RECURSION_DEPTH,
 };
 use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use serde_json::Map;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -206,7 +206,7 @@ mod tests {
     use crate::test_support::{serve, serve_https, TestCa};
     use axum::{http::StatusCode, routing::get, Json, Router};
     use ou_http_kit::AllowlistEntry;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::Arc;
     use tokio::net::TcpListener;
     use tokio::sync::Mutex as AsyncMutex;
