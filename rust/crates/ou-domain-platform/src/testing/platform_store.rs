@@ -245,6 +245,24 @@ impl PlatformStore for TwinStore {
         }
     }
 
+    async fn confirm_subscriber(&self, subscriber_id: &str, code: &str) -> StoreResult<bool> {
+        match &self.postgres {
+            Some(store) => store.confirm_subscriber(subscriber_id, code).await,
+            None => self.memory.confirm_subscriber(subscriber_id, code).await,
+        }
+    }
+
+    async fn give_up_confirmation_code(&self, subscriber_id: &str, code: &str) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.give_up_confirmation_code(subscriber_id, code).await,
+            None => {
+                self.memory
+                    .give_up_confirmation_code(subscriber_id, code)
+                    .await
+            }
+        }
+    }
+
     async fn atomic_unsubscribe_subscriber(
         &self,
         status_page_id: &str,

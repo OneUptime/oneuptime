@@ -951,6 +951,14 @@ impl PlatformStore for PgPlatformStore {
         self.pg_soft_delete_subscriber(subscriber_id).await
     }
 
+    async fn confirm_subscriber(&self, subscriber_id: &str, code: &str) -> StoreResult<bool> {
+        self.pg_confirm_subscriber(subscriber_id, code).await
+    }
+
+    async fn give_up_confirmation_code(&self, subscriber_id: &str, code: &str) -> StoreResult<()> {
+        self.pg_give_up_confirmation_code(subscriber_id, code).await
+    }
+
     async fn atomic_unsubscribe_subscriber(
         &self,
         status_page_id: &str,
