@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **보고 중**은 공급자가 지난 한 시간 안에 그 리소스의 메트릭을 보냈다는 뜻이며, 메트릭 없이 한 시간이 지나면 **보고 없음**이 됩니다. 아무도 호출하지 않은 Key Vault나, CloudWatch가 스토리지 메트릭을 하루에 한 번만 게시하는 버킷처럼 원래 조용한 리소스도 있으며, 이런 리소스는 다음 데이터 포인트와 함께 돌아옵니다.
 - **7일 동안 메트릭을 보내지 않는** 리소스는 자동으로 보관됩니다. Auto Scaling 그룹이 교체한 인스턴스, 삭제된 볼륨, 사라진 버킷 등입니다. 레이블, 소유자, 기록은 **클라우드 → 고급 → 보관됨**에 남고, 다시 보고하는 즉시 저절로 복원됩니다. 직접 보관한 리소스는 보관된 상태로 남고, 조용한 동안 복원한 리소스는 보고할 때까지 목록에 남습니다.
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - 공급자가 아직 보고하는 리소스를 삭제해도 소용이 없습니다. 다음 메트릭으로 다시 발견됩니다. 대신 보관하세요.
 - 프로젝트에 보관되지 않은 활성 리소스가 **5,000**개가 되면 발견 과정이 리소스 만들기를 멈추고 경고를 기록합니다. 보관된 리소스는 세지 않습니다.
 

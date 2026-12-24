@@ -5,6 +5,7 @@
 //!
 //! Pure: [`crate::service_resolution`] finds or creates the rows and keeps them.
 
+pub mod cloud_account_reads;
 pub mod cloud_app_resource;
 pub mod cloud_apps;
 pub mod cloud_catalog;

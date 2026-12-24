@@ -4107,6 +4107,7 @@ dependencies = [
  "ou-security-rules",
  "ou-sqlx",
  "ou-telemetry",
+ "ou-telemetry-jobs",
  "ou-testkit",
  "ou-tz",
  "ou-wire",

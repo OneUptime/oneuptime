@@ -16,6 +16,7 @@ pub(super) use crate::cloud_costs::savings::{run_savings, CLOUD_SAVINGS_MAX_DURA
 pub(super) use crate::cloud_parity::{
     normalize_cloud_provider, read_cloud_added_metrics, CloudAddedMetric,
 };
+pub(super) use crate::cloud_reads::account_reads;
 pub(super) use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };

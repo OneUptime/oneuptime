@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **Reporting** means the provider sent a metric about the resource within the last hour; after an hour without one it reads **Not reporting**. Some resources are quiet by nature, such as a Key Vault nobody called or a bucket whose storage metrics CloudWatch publishes once a day, and come back with their next data point.
 - A resource that sends **no metric for 7 days** is archived automatically: an instance an Auto Scaling group replaced, a deleted volume, a bucket that is gone. It keeps its labels, owners and history under **Cloud → Advanced → Archived**, and is restored by itself the moment it reports again. A resource you archive yourself stays archived; one you restore while it is silent stays in the list until it reports.
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - Deleting a resource the provider still reports does not stick: it is discovered again from its next metrics. Archive it instead.
 - Discovery stops creating resources when a project holds **5,000** live (not archived) ones, and logs a warning; archived resources do not count.
 
