@@ -33,7 +33,7 @@ Which one to use:
 | [Ping](/docs/monitor/ping-monitor) | A host name or an IP address | You know the host by name; the name is resolved on every check, so the monitor follows DNS changes. |
 
 > [!NOTE]
-> Some hosting providers block ICMP on the machines a probe runs on. A probe that cannot send pings at all checks TCP port `80` on the address instead, so the monitor still says whether it is reachable. Packet loss and jitter are not measured then.
+> Some hosting providers block ICMP on the machines a probe runs on. A probe that cannot send pings at all connects to TCP port `80` on the address instead. An address that accepts or refuses the connection is online, and one that stops answering there is offline. Packet loss and jitter are not measured then.
 
 A probe that has lost its own network connection reports no result, so it cannot mark your address offline.
 
@@ -142,6 +142,10 @@ Make the window longer than the monitoring interval, so it holds several checks:
 
 :::details The address is up, but the monitor says offline
 The address, or a firewall in front of it, does not answer ICMP echo requests from the probe. Allow ICMP echo requests from the probes, or watch a service on that address with a [Port monitor](/docs/monitor/port-monitor) instead. **Network Path at Time of Failure**, on the failed check, shows how far the route got.
+:::
+
+:::details No probe can check this monitor
+None of its probes can send pings, and the address does not answer on TCP port `80` either, so nothing says whether it is up. The monitor's status stays the last one recorded, and after 15 minutes its owners are told. The probe's page says under **Self-Checks** why it cannot ping. Run the monitor on a probe that can, or give this one its pings back: see [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details An IPv6 address always fails

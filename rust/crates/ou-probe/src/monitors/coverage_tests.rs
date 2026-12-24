@@ -11,7 +11,7 @@ use crate::monitors::website_api::{
 };
 use crate::network_device::{poll_network_device, run_network_device_diagnostic, DevicePollConfig};
 use crate::outbound_proxy::ProbeProxy;
-use crate::test_support::loopback_ssrf_policy;
+use crate::test_support::{loopback_ssrf_policy, saturated_listener};
 use crate::trusted_ca::TrustedCas;
 use crate::wire::ExternalStatusPageProviderType;
 use async_trait::async_trait;
@@ -131,20 +131,21 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
     assert_eq!(ok_r_dns.resolved_host.as_deref(), Some("localhost"));
     assert!(ok_r_dns.resolved_address.is_some());
 
-    // TCP fallback against closed port
-    let closed_l = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_p = closed_l.local_addr()?.port();
-    drop(closed_l);
-    executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(closed_p);
-    executor.icmp.decide_at_start(&executor.online_check).await;
-    let fail_p = executor
-        .ping_host_for_device("127.0.0.1", Duration::from_millis(500))
-        .await;
-    assert_eq!(fail_p.is_reachable, Some(false));
-    let (fail_r, _) = executor
-        .check_device_reachability("127.0.0.1", Duration::from_millis(500))
-        .await;
-    assert!(!fail_r.is_online);
+    // A device that refuses the connection is there (#17751), one that is silent may not be.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let (silent, _queued) = saturated_listener().await?;
+    for (port, is_there) in [(closed.port(), true), (silent.local_addr()?.port(), false)] {
+        executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
+        executor.icmp.decide_at_start(&executor.online_check).await;
+        let pinged = executor
+            .ping_host_for_device("127.0.0.1", Duration::from_millis(500))
+            .await;
+        assert_eq!(pinged.is_reachable, Some(is_there));
+        let (reached, _) = executor
+            .check_device_reachability("127.0.0.1", Duration::from_millis(500))
+            .await;
+        assert_eq!(reached.is_online, is_there);
+    }
 
     accept_task.abort();
     Ok(())

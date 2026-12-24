@@ -166,7 +166,8 @@ impl MonitorExecutor {
             port,
             ctx.request_timeout,
             ctx.retries,
-            self.smtp_egress_of(port),
+            self.smtp_egress_of(port)
+                .map_or(AlsoAnswers::Nothing, AlsoAnswers::BlockedMail),
         )
         .await;
         // A probe that cannot connect anywhere says nothing about the port.
@@ -243,7 +244,7 @@ impl MonitorExecutor {
                 self.icmp.fallback_port(),
                 ping_timeout,
                 ctx.retries,
-                None,
+                AlsoAnswers::Refusal,
             )
             .await;
             if !out.is_online && !self.online_check.can_probe_port_monitors().await {

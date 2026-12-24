@@ -7,7 +7,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_jobs::EnqueueJob;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use ou_workers::executors::monitors::{checked_again_job, no_probe_can_check_job};
+use ou_workers::executors::monitors::{
+    checked_again_job, no_probe_can_check_job, no_probe_can_ping_job,
+};
 use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -215,6 +217,30 @@ async fn a_monitor_no_probe_can_check_says_why_and_tells_its_owners_once() -> Te
     for part in ["No browser.", "its status is the last one recorded", &link] {
         assert!(format!("{email:?}").contains(part), "{part}: {email:?}");
     }
+    Ok(())
+}
+
+/// One that is pinged is handed to its probe all the while, which says nothing of whether the probe
+/// can check it (#17751).
+#[tokio::test]
+async fn a_monitor_no_probe_can_ping_says_why_while_it_is_handed_out() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Acme::new(&pool, Utc::now()).await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorType" = 'Ping'"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "lastPingAt" = now() + interval '1 minute'"#)
+        .execute(&pool)
+        .await?;
+    let job = no_probe_can_ping_job(acme.unchecked, "It has no CAP_NET_RAW.");
+    assert_eq!(run(&acme.deps, job).await?, 1);
+    let says = says(&pool, acme.unchecked).await?;
+    assert_eq!(says.as_deref(), Some("It has no CAP_NET_RAW."));
+    assert_eq!(acme.sent(), [told("[Monitor Not Checked] Checkout")]);
+    let email = acme.mailbox.sent.lock().first().cloned();
+    let email = format!("{:?}", email.ok_or("an email")?);
+    let why = "Its probes cannot send pings. It has no CAP_NET_RAW.";
+    assert!(email.contains(why), "{email}");
     Ok(())
 }
 

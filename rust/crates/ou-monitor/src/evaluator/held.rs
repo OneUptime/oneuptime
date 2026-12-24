@@ -66,20 +66,31 @@ impl PgMonitorEvaluator {
             return Ok(evaluation);
         }
         let mut probes = read_assigned_probes(&self.pool, monitor_id).await?;
-        let Some(reporting_probe_id) = id_in(response, "probeId")
-            .filter(|reporting| probes.iter().any(|p| p.probe_id == *reporting))
+        let Some(reporting) = id_in(response, "probeId")
+            .and_then(|reporting| probes.iter().find(|p| p.probe_id == reporting))
         else {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         };
-        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        let reporting_probe_id = reporting.probe_id;
 
         let reported_step_id = stored_id(response.get("monitorStepId"));
-        let Some(step) = find_step_to_judge(&monitor.steps, reported_step_id.as_deref()) else {
-            return Ok(evaluation);
-        };
-        let effective_step_id = stored_id(step.get("id"))
+        let step = find_step_to_judge(&monitor.steps, reported_step_id.as_deref());
+        let effective_step_id = step
+            .and_then(|step| stored_id(step.get("id")))
             .or(reported_step_id)
             .unwrap_or_else(|| "default".to_string());
+        let ids = (monitor_id, effective_step_id.as_str());
+        let read = self
+            .heard_of_host(&monitor, ids, (reporting, &probes), response, now)
+            .await;
+        let Some(response) = read.as_deref() else {
+            return Ok(evaluation);
+        };
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        let Some(step) = step else {
+            return Ok(evaluation);
+        };
+        self.note_answer(&monitor, ids, &probes).await;
         let fence = self.last_log_fence.as_ref();
         let left_out = take_out_late(
             &mut probes,

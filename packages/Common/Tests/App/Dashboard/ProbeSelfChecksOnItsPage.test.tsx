@@ -21,6 +21,7 @@ import PingFallbackFacts, {
   PING_FALLBACK_FACTS_TEST_ID,
   PING_FALLBACK_REASON_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/PingFallbackFacts";
+import PingMonitorView from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/SummaryView/PingMonitorView";
 import API from "../../../UI/Utils/API/API";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
@@ -308,7 +309,7 @@ describe("a ping monitor's latest result, checked over TCP port 80", () => {
 
     expect(text).toContain("Checked With");
     expect(text).toContain(
-      "A TCP connection to port 80, not a ping: this probe cannot send ICMP pings. A host that answers pings but has nothing on port 80 reads Offline.",
+      "A TCP connection to port 80, not a ping: this probe cannot send ICMP pings. A host that accepts or refuses it is online. Silence counts as offline only for a host that answered there before.",
     );
     expect(screen.getByTestId(PING_FALLBACK_REASON_TEST_ID)).toHaveTextContent(
       NO_CAP_NET_RAW,
@@ -316,6 +317,30 @@ describe("a ping monitor's latest result, checked over TCP port 80", () => {
     expect(text).toContain(
       PING_FALLBACK_COPY.fix[PingFallbackCause.NoIcmpOnProbe],
     );
+  });
+
+  test("reads Unknown when OneUptime took out that the host is offline (#17751)", () => {
+    for (const [isOnline, status] of [
+      [undefined, "Unknown"],
+      [false, "Offline"],
+      [true, "Online"],
+    ] as Array<[boolean | undefined, string]>) {
+      render(
+        <PingMonitorView
+          probeMonitorResponse={{
+            ...pingResult({
+              port: 80,
+              cause: PingFallbackCause.NoIcmpOnProbe,
+              reason: NO_CAP_NET_RAW,
+            }),
+            isOnline: isOnline,
+          }}
+        />,
+      );
+
+      expect(screen.getByText(status)).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   test("ICMP blocked on the probe's network says that instead", () => {
@@ -352,7 +377,7 @@ describe("a ping monitor's latest result, checked over TCP port 80", () => {
 
     expect(text).toContain("Checked With");
     expect(text).toContain(
-      "A TCP connection to port 80, not a ping: this probe cannot send ICMP pings. A host that answers pings but has nothing on port 80 reads Offline.",
+      "A TCP connection to port 80, not a ping: this probe cannot send ICMP pings. A host that accepts or refuses it is online. Silence counts as offline only for a host that answered there before.",
     );
     expect(text).toContain(
       "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.",
