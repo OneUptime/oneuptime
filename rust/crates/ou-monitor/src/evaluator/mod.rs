@@ -12,7 +12,7 @@
 //! evaluation log is written to ClickHouse `MonitorLogV4`
 //! ([`crate::monitor_log`]).
 
-use crate::check_secret_values::{hide_in_check, secret_values_to_hide, HiddenSecretValues};
+use crate::check_secret_values::{hide_in_check, secret_values_to_hide};
 use crate::criteria::{
     changes_monitor_status, check_on, filter_type, judge_step_async, judge_step_async_read_only,
     stored_id, AsyncJudgeContext, JudgedMonitor, MetCriteria, NotJudged, PerSeriesMatch,
@@ -90,6 +90,7 @@ use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 };
 use ou_domain_core::{CoreDomainState, DomainError};
+use ou_log_redaction::HiddenSecretValues;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
