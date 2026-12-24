@@ -6,6 +6,7 @@
 //! Each test makes a Postgres and a ClickHouse database of its own, which takes a while, so each
 //! goes through several cases.
 
+mod ai_only;
 mod baseline;
 mod change_details;
 mod changes;

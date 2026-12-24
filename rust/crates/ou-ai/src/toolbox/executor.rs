@@ -563,25 +563,23 @@ impl PgClickHouseToolExecutor {
             | "get_alert_timeline"
             | "get_ai_investigation"
             | "query_on_call_pages"
-            | "top_exceptions" => self.tool_shared_read(tool_name, args).await,
-            "query_monitors" => self.tool_query_monitors(args).await,
-            "query_slos" => self.tool_query_slos_full(args).await,
+            | "top_exceptions"
+            | "query_monitors"
+            | "query_slos"
+            | "query_ai_insights"
+            | "query_cloud_accounts"
+            | "query_cloud_resource"
+            | "query_scheduled_maintenance"
+            | "query_status_pages"
+            | "query_status_page_announcements"
+            | "query_probes"
+            | "query_teams" => self.tool_shared_read(tool_name, args).await,
             "query_telemetry_resources" => self.tool_query_telemetry_resources_full(args).await,
-            "query_ai_insights" => self.tool_query_ai_insights_full(args).await,
             "query_rum_applications" => self.tool_query_rum_applications(args).await,
-            "query_cloud_accounts" => self.tool_query_cloud_accounts(args).await,
-            "query_cloud_resource" => self.tool_query_cloud_resource(args).await,
-            "query_scheduled_maintenance" => self.tool_query_scheduled_maintenance(args).await,
             "query_on_call_policies" => self.tool_query_on_call_policies(args).await,
             "get_on_call_status" => self.tool_get_on_call_status(args).await,
-            "query_status_pages" => self.tool_query_status_pages(args).await,
-            "query_status_page_announcements" => {
-                self.tool_query_status_page_announcements(args).await
-            }
             "query_runbooks" => self.tool_query_runbooks(args).await,
             "query_workflows" => self.tool_query_workflows(args).await,
-            "query_probes" => self.tool_query_probes(args).await,
-            "query_teams" => self.tool_query_teams(args).await,
             "who_is_told" | "get_setup_health" => self.tool_incidents_read(tool_name, args).await,
             "query_security_cases" => self.tool_query_security_cases(args).await,
             "query_security_playbooks" => self.tool_query_security_playbooks(args).await,

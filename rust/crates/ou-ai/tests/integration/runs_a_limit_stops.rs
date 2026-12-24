@@ -745,6 +745,7 @@ impl Shop {
         .bind(severity)
         .fetch_one(&pool)
         .await?;
+        crate::shared_reads::install();
         Ok(Self {
             pool,
             project,
@@ -1000,24 +1001,29 @@ async fn an_investigation_that_could_write_nothing_posts_the_note() -> TestResul
     Ok(())
 }
 
-/// Thirty answers of 25,000 characters each are more than a model takes in at once: every
+/// Thirty answers of 15,000 characters each are more than a model takes in at once: every
 /// request stays within its size, and the investigation ends with its report.
 #[tokio::test]
 async fn an_investigation_with_thirty_long_answers_ends_with_a_report() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let shop = Shop::new(pool.clone()).await?;
     sqlx::query(
-        r#"INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType")
-           SELECT 1, $1, 'Area ' || to_char(area, 'FM00') || ' ' || rpad(at || ' ', 80, 'checkout '),
-                  $1 || '-' || area || '-' || at, 'Manual'
-             FROM generate_series(1, 30) area, generate_series(1, 100) at"#,
+        r#"WITH down AS (
+             INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
+             VALUES (1, $1, rpad('No customer can pay, ', 100, 'and '), 'down', '#ef4444', 1)
+             RETURNING "_id"
+           )
+           INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           SELECT 1, $1, 'Area ' || to_char(area, 'FM00') || ' ' || rpad(at || ' ', 90, 'checkout '),
+                  $1 || '-' || area || '-' || at, 'Manual', down."_id"
+             FROM generate_series(1, 30) area, generate_series(1, 50) at, down"#,
     )
     .bind(shop.project)
     .execute(&pool)
     .await?;
     let mut replies: Vec<(Duration, Reply)> = (1..=30)
         .map(|area| {
-            let read = json!({ "query": format!("Area {area:02}"), "limit": 100 });
+            let read = json!({ "nameSearch": format!("Area {area:02}"), "limit": 50 });
             (Duration::ZERO, tool("query_monitors", read))
         })
         .collect();

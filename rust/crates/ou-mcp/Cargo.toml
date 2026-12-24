@@ -32,6 +32,8 @@ ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+# How a cloud names its resources, to say what stands around one.
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
