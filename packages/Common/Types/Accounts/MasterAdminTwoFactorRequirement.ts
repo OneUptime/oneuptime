@@ -21,9 +21,11 @@
  * and the first admin of a new server. Accounts that single sign-on made,
  * with a password OneUptime generated and gave nobody
  * (User.isPasswordGenerated), are left out, as the Health finding leaves
- * them out: their identity provider asks for the second factor. Single
- * sign-on, a passkey, and Sign in with Google or Microsoft (which master
- * admins cannot use) are not asked, as they are not for one user.
+ * them out: their identity provider asks for the second factor. Only a
+ * sign-in with an emailed link, which no provider has a part in, asks them
+ * for a second step too (#17810). Single sign-on, a passkey, and Sign in
+ * with Google or Microsoft (which master admins cannot use) are not asked,
+ * as they are not for one user.
  */
 
 // What the rule reads of an account: the columns of User of these names.

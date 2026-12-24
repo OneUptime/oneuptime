@@ -6,10 +6,12 @@
 //! session, and a sign-in link still unspent.
 
 use crate::client_bodies::SecurityKey;
-use crate::common::{user, App, TestResult, HOST, PROJECT, SECRET, TEAM};
+use crate::common::{user, App, Idp, TestResult, HOST, PROJECT, SECRET, TEAM};
+use crate::sign_in_permissions::attached_global_provider;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, totp_otp_url};
@@ -227,6 +229,70 @@ async fn a_master_admin_the_server_requires_it_of_may_set_one_up_once() -> TestR
     Ok(())
 }
 
+/// The server requires a second step of every master admin who opens a sign-in link, also of one
+/// whose account single sign-on made: no identity provider has a part in that sign-in. Single
+/// sign-on itself signs them in without one.
+async fn a_sign_in_link_asks_a_master_admin_single_sign_on_made_for_a_second_step() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    let (sp, acs) = attached_global_provider(&app, &idp);
+    let requires = |is_required: bool, is_unreadable: bool| GlobalAuthSettings {
+        require_two_factor_for_master_admins: is_required,
+        simulate_config_outage: is_unreadable,
+        ..GlobalAuthSettings::default()
+    };
+    let route = "/api/identity/login-with-magic-link";
+    let link = Uuid::new_v4().to_string();
+    let open = || json!({ "data": credentials(Proof::Link, ADA, &link) });
+    let mut ada = seed_account(&app, ADA, false, &link).await?;
+    (ada.is_master_admin, ada.is_password_generated) = (true, true);
+    app.store.upsert_user(ada).await?;
+
+    app.store.set_global_settings(requires(true, false));
+    let response = STANDARD.encode(idp.response(&sp, ADA)?);
+    let (status, headers, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(headers.contains_key(header::SET_COOKIE), "{headers:?}");
+
+    // While nobody can say whether it is required, the link signs nobody in.
+    app.store.set_global_settings(requires(true, true));
+    let (status, headers, answer) = app.post(route, open()).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+
+    // She sets one up first, and the link signs her in with it.
+    app.store.set_global_settings(requires(true, false));
+    let (status, headers, answer) = app.post(route, open()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(!is_signed_in(&headers, &answer), "{answer}");
+    assert_eq!(
+        answer["_miscData"]["twoFactorEnrolmentRequired"],
+        json!(true)
+    );
+    let (status, _, answer) = app.post(KEY_OPTIONS, open()).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let challenge = answer["options"]["challenge"].as_str().ok_or("challenge")?;
+    let mut data = credentials(Proof::Link, ADA, &link);
+    data["credential"] = SecurityKey::new()?.register(challenge);
+    let (status, headers, answer) = app.post(KEY_ANSWER, json!({ "data": data })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    assert!(app.account(ADA).await?.enable_two_factor_auth);
+
+    // A server that does not require it asks for none.
+    app.store.set_global_settings(requires(false, false));
+    let grace = "grace@example.com";
+    let link = Uuid::new_v4().to_string();
+    let mut account = seed_account(&app, grace, false, &link).await?;
+    (account.is_master_admin, account.is_password_generated) = (true, true);
+    app.store.upsert_user(account).await?;
+    let opened = json!({ "data": credentials(Proof::Link, grace, &link) });
+    let (status, headers, answer) = app.post(route, opened).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&headers, &answer), "{answer}");
+    Ok(())
+}
+
 async fn single_sign_on_that_manages_a_sign_in_sets_up_no_second_step() -> TestResult {
     let app = App::new()?;
     let link = Uuid::new_v4().to_string();
@@ -396,6 +462,7 @@ ou_auth::twin_tests!(
     an_account_with_a_second_step_takes_no_other_while_signing_in,
     an_account_that_needs_no_second_step_is_given_none_while_signing_in,
     a_master_admin_the_server_requires_it_of_may_set_one_up_once,
+    a_sign_in_link_asks_a_master_admin_single_sign_on_made_for_a_second_step,
     single_sign_on_that_manages_a_sign_in_sets_up_no_second_step,
     a_phones_passkey_needs_https,
     the_mobile_app_sets_up_a_passkey_and_is_signed_in,
