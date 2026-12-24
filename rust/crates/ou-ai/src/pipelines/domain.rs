@@ -1255,7 +1255,6 @@ impl AiState {
                 .as_deref()
                 .map(|url| url.strip_suffix("/dashboard").unwrap_or(url).to_string()),
             plan_limits: self.plan_limits.clone(),
-            run_feed: self.run_feed.clone(),
             code_tasks: self.code_tasks.clone(),
             enterprise_features: self.enterprise_features.clone(),
         })

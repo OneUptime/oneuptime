@@ -16,12 +16,11 @@ mod action_gate;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use parking_lot::Mutex;
@@ -145,8 +144,6 @@ pub struct ActionDeps {
     pub public_origin: Option<String>,
     /// What the project's plan holds a setup to before its card is shown.
     pub plan_limits: crate::setup_actions::plan_limits::PlanLimits,
-    /// Relays on-call policy runs into `ou-domain-incidents`' record feed.
-    pub run_feed: OnCallRunFeedRelay,
     /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
     pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// Active Enterprise Edition features (gates SCIM Push Groups locks).
@@ -250,6 +247,8 @@ struct Turn {
     tally: Mutex<Tally>,
     /// Set once the run is no longer being answered (Stop, or the stale-run sweeper).
     aborted: AtomicBool,
+    /// The page it is about, known before its first action runs.
+    page: OnceLock<PageContext>,
 }
 
 /// A failure, in words for the person: the server's own failures stay in its log.
@@ -411,10 +410,17 @@ impl Turn {
             public_origin: deps.public_origin.clone(),
             plan_limits: deps.plan_limits.clone(),
             is_outside_chat: false,
-            run_feed: deps.run_feed.clone(),
             code_tasks: deps.code_tasks.clone(),
             enterprise_features: deps.enterprise_features.clone(),
+            page: self.page.get().cloned(),
+            project_llm: Some(Arc::clone(&self.deps.llm)),
         })
+    }
+
+    /// Settles the page the turn is about, which its actions act from too.
+    async fn settle_page(&self) -> Option<&PageContext> {
+        let page = resolve_page_context(self).await?;
+        Some(self.page.get_or_init(|| page))
     }
 }
 
@@ -1176,13 +1182,13 @@ async fn answer(turn: &Arc<Turn>) -> Result<TurnEnd, String> {
         })
         .await;
     }
-    let page_context = resolve_page_context(turn).await;
-    let page_infra = turn.page_infrastructure(page_context.as_ref()).await;
+    let page_context = turn.settle_page().await;
+    let page_infra = turn.page_infrastructure(page_context).await;
     let mcp = answer_mcp_servers(turn).await;
     let offered_tools = turn_tool_names(turn, &mcp, &page_infra);
     let messages = initial_messages(
         turn,
-        page_context.as_ref(),
+        page_context,
         ai_context.as_ref(),
         &offered_tools,
         page_infra.instructions.as_deref(),
@@ -1545,6 +1551,7 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
         .map_err(|error| failure_text(&error))?;
 
     // Tools are never kept: they are built again, for whoever decided.
+    let page_context = turn.settle_page().await;
     let mcp = answer_mcp_servers(turn).await;
     let tools = TurnTools {
         turn: Arc::clone(turn),
@@ -1602,12 +1609,7 @@ async fn resume(turn: &Arc<Turn>, decisions: &[ActionDecision]) -> Result<TurnEn
         }
     }
     turn.save_progress().await;
-    let page_context = if request.shared_thread.is_none() {
-        resolve_page_context(turn).await
-    } else {
-        None
-    };
-    let page_infra = turn.page_infrastructure(page_context.as_ref()).await;
+    let page_infra = turn.page_infrastructure(page_context).await;
     let offered_tools = turn_tool_names(turn, &mcp, &page_infra);
     run_loop(
         turn,
@@ -1747,6 +1749,7 @@ pub async fn run_turn(deps: TurnDeps, request: TurnRequest) {
         request,
         tally: Mutex::new(Tally::default()),
         aborted: AtomicBool::new(false),
+        page: OnceLock::new(),
     });
     let heartbeat = start_periodic_heartbeat(Arc::clone(&turn));
     let outcome = answer(&turn).await;
@@ -1786,6 +1789,7 @@ pub async fn resume_turn(deps: TurnDeps, request: TurnRequest, decisions: Vec<Ac
         request,
         tally: Mutex::new(Tally::default()),
         aborted: AtomicBool::new(false),
+        page: OnceLock::new(),
     });
     let heartbeat = start_periodic_heartbeat(Arc::clone(&turn));
     let outcome = resume(&turn, &decisions).await;

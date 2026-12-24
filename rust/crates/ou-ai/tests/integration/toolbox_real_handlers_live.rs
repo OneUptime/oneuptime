@@ -38,6 +38,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::record_defaults::told;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// What the hooks of Workflow are told of whose change each update is, which its version history
@@ -1463,66 +1465,54 @@ async fn live_pg_all_14_newly_wired_write_tools_enforce_rbac_and_persist_real_ef
             .with_code_tasks(code_tasks);
 
     // 1 & 2. add_incident_affected_resources + add_alert_affected_resources (blocks cross-tenant host!)
-    let inc_link = exec
-        .execute_observability_tool(
-            &pid,
-            "add_incident_affected_resources",
-            &args_map(json!({
-                "incidentId": inc_id,
-                "affectedResources": [
-                    { "resourceType": "Host", "resourceId": host_id },
-                    { "resourceType": "Host", "resourceId": other_host_id }
-                ]
-            })),
-        )
-        .await?;
-    let inc_link_json: Value = serde_json::from_str(&inc_link.text)?;
-    assert_eq!(inc_link_json["linked"].as_array().map(Vec::len), Some(1));
-    assert_eq!(inc_link_json["notLinked"].as_array().map(Vec::len), Some(1));
-    let linked_hosts: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentHost" WHERE "incidentId" = $1"#)
-            .bind(inc_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(linked_hosts, 1);
-
-    exec.execute_observability_tool(
-        &pid,
-        "add_alert_affected_resources",
-        &args_map(json!({
-            "alertId": alert_id,
-            "affectedResources": [{ "resourceType": "Host", "resourceId": host_id }]
-        })),
+    let run = async |tool: &str, args: Value| told(&exec, project_id, tool, args).await;
+    let linked = run(
+        "add_incident_affected_resources",
+        json!({
+            "incidentId": inc_id,
+            "affectedResources": [
+                { "resourceType": "Host", "resourceId": host_id },
+                { "resourceType": "Host", "resourceId": other_host_id }
+            ]
+        }),
     )
     .await?;
-    let alert_hosts: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AlertHost" WHERE "alertId" = $1"#)
-            .bind(alert_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(alert_hosts, 1);
+    assert!(
+        linked.contains(&format!("Not linked: No host with ID {other_host_id} ")),
+        "{linked}"
+    );
+    run(
+        "add_alert_affected_resources",
+        json!({
+            "alertId": alert_id,
+            "affectedResources": [{ "resourceType": "Host", "resourceId": host_id }]
+        }),
+    )
+    .await?;
+    let links: (Vec<Uuid>, Vec<Uuid>) = sqlx::query_as(
+        r#"SELECT ARRAY(SELECT "hostId" FROM "IncidentHost" WHERE "incidentId" = $1),
+                  ARRAY(SELECT "hostId" FROM "AlertHost" WHERE "alertId" = $2)"#,
+    )
+    .bind(inc_id)
+    .bind(alert_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(links, (vec![host_id], vec![host_id]));
 
     // 3. run_security_playbook (refuses disabled playbook, starts enabled playbook)
-    assert!(exec
-        .execute_observability_tool(
-            &pid,
+    let play = async |playbook: Uuid| {
+        run(
             "run_security_playbook",
-            &args_map(json!({ "securityCaseId": case_id, "securityPlaybookId": pb_off })),
+            json!({ "securityCaseId": case_id, "securityPlaybookId": playbook }),
         )
         .await
-        .is_err());
-    let pb_run = exec
-        .execute_observability_tool(
-            &pid,
-            "run_security_playbook",
-            &args_map(json!({ "securityCaseId": case_id, "securityPlaybookId": pb_on })),
-        )
-        .await?;
-    assert!(
-        pb_run.text.contains("securityPlaybookRunId"),
-        "{}",
-        pb_run.text
+    };
+    assert_eq!(
+        play(pb_off).await.err().as_deref(),
+        Some("Playbook not found, turned off, or you do not have access to it.")
     );
+    let started = play(pb_on).await?;
+    assert!(started.starts_with("Started the playbook "), "{started}");
 
     // 4. scrub_data_security_finding creates LogScrubRule & marks finding scrubbed
     let scrub = exec

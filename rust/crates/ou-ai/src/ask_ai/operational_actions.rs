@@ -1,13 +1,13 @@
-//! Operational write actions offered in Ask AI (`#16117`): all 28 non-setup write tools from
-//! Node's `Toolbox/{IncidentWriteTools,AlertWriteTools,NoteWriteTools,AIActionTools,AIMetaTools,
-//! SecurityCaseTools,DataSecurity*ActionTools,DataSecurityRuleTools,DataSecurityProposalTools,
-//! CodeWriteTools,WorkflowBuilderTools}.ts`.
+//! Ask AI's actions that are no setup action, all 28 of Node's: what it changes in the
+//! project's records ([`crate::record_actions`]), and here what it changes in Data Security, in
+//! connected code repositories and in workflows
+//! (`Toolbox/{DataSecurity*ActionTools,DataSecurityRuleTools,DataSecurityProposalTools,CodeWriteTools,WorkflowBuilderTools}.ts`).
 //!
 //! Each action implements [`SetupAction`] (with `is_setup_action() == false`) so it participates
 //! in Ask AI's `AskForApproval` / `AutoRun` / `ReadOnly` lifecycle, RBAC & product gates,
-//! approval cards, `respond-to-approval`, and `UnifiedApproval` inbox resume flow, executing
-//! exclusively through [`PgClickHouseToolExecutor`] backed by [`ou_db_pg::PgService`] under the
-//! signed-in person's [`ou_db_pg::InteractionProps`].
+//! approval cards, `respond-to-approval`, and `UnifiedApproval` inbox resume flow. The ones here
+//! are run by [`PgClickHouseToolExecutor`] over [`ou_db_pg::PgService`] with the signed-in
+//! person's [`ou_db_pg::InteractionProps`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -18,22 +18,13 @@ use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
 
 use crate::agentic::ObservabilityToolExecutor;
+use crate::record_actions::RECORD_ACTIONS;
 use crate::setup_actions::words::{CardWords, Sentence, SentenceValue};
 use crate::setup_actions::{
     create_permissions, delete_permissions, read_permissions, update_permissions, ActionFailure,
     ActionResult, Prepared, SetupAction, SetupActionContext, SetupRefusal,
 };
 use crate::toolbox::{build_all_tool_metadata, PgClickHouseToolExecutor, ToolCallerContext};
-
-/// Who may start a runbook execution (`RUNBOOK_RUN_PERMISSIONS` in `RunbookRunPermissions.ts`).
-const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "CreateRunbookExecution",
-    "ProjectMember",
-    "RunbookAdmin",
-    "RunbookMember",
-];
 
 /// Who may create a telemetry scrub rule (`DATA_SECURITY_SCRUB_PERMISSIONS`).
 const DATA_SECURITY_SCRUB_PERMISSIONS: &[&str] = &[
@@ -101,37 +92,19 @@ fn union_permissions(groups: &[Vec<&'static str>]) -> Vec<&'static str> {
 /// Permission rule matching Node's `requiredPermissions` / `getRequiredPermissionGroups`.
 #[derive(Debug, Clone, Copy)]
 enum PermissionRule {
-    TableCreate(&'static str),
-    TableCreateWithInitialState {
-        record: &'static str,
-        timeline: &'static str,
-    },
     TableUpdate(&'static str),
     TableRead(&'static str),
     StaticList(&'static [&'static str]),
-    StartInvestigation,
     SetDataStoreOwners,
     SaveDataSecurityRule,
 }
 
 impl PermissionRule {
-    fn groups(self, args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
+    fn groups(self) -> Vec<Vec<&'static str>> {
         match self {
-            Self::TableCreate(table) => vec![create_permissions(table)],
-            Self::TableCreateWithInitialState { record, timeline } => {
-                if non_empty_str(args, "initialState").is_some() {
-                    vec![create_permissions(record), create_permissions(timeline)]
-                } else {
-                    vec![create_permissions(record)]
-                }
-            }
             Self::TableUpdate(table) => vec![update_permissions(table)],
             Self::TableRead(table) => vec![read_permissions(table)],
             Self::StaticList(perms) => vec![perms.to_vec()],
-            Self::StartInvestigation => vec![union_permissions(&[
-                update_permissions("Incident"),
-                update_permissions("Alert"),
-            ])],
             Self::SetDataStoreOwners => vec![union_permissions(&[
                 create_permissions("DataStoreOwnerUser"),
                 create_permissions("DataStoreOwnerTeam"),
@@ -491,7 +464,7 @@ impl AlwaysAskRule {
     }
 }
 
-/// One of Ask AI's 28 operational write actions.
+/// One of Ask AI's actions in Data Security, code repositories and workflows.
 #[derive(Debug)]
 pub(super) struct OperationalAction {
     name: &'static str,
@@ -511,54 +484,6 @@ fn text_sentence(template: &'static str, key: &'static str, value: &str) -> Sent
 
 fn title_for(name: &'static str, args: &Map<String, Value>) -> Sentence {
     match name {
-        "create_incident" => match non_empty_str(args, "title") {
-            Some(title) => text_sentence("Declare incident: {{title}}", "title", title),
-            None => Sentence::plain("Declare incident"),
-        },
-        "acknowledge_incident" => match non_empty_str(args, "incidentId") {
-            Some(id) => text_sentence("Acknowledge incident {{id}}", "id", id),
-            None => Sentence::plain("Acknowledge incident"),
-        },
-        "resolve_incident" => match non_empty_str(args, "incidentId") {
-            Some(id) => text_sentence("Resolve incident {{id}}", "id", id),
-            None => Sentence::plain("Resolve incident"),
-        },
-        "create_alert" => match non_empty_str(args, "title") {
-            Some(title) => text_sentence("Create alert: {{title}}", "title", title),
-            None => Sentence::plain("Create alert"),
-        },
-        "acknowledge_alert" => match non_empty_str(args, "alertId") {
-            Some(id) => text_sentence("Acknowledge alert {{id}}", "id", id),
-            None => Sentence::plain("Acknowledge alert"),
-        },
-        "resolve_alert" => match non_empty_str(args, "alertId") {
-            Some(id) => text_sentence("Resolve alert {{id}}", "id", id),
-            None => Sentence::plain("Resolve alert"),
-        },
-        "add_incident_affected_resources" => Sentence::plain("Link affected resources to incident"),
-        "add_alert_affected_resources" => Sentence::plain("Link affected resources to alert"),
-        "page_on_call_policy" => match non_empty_str(args, "onCallDutyPolicyId") {
-            Some(id) => text_sentence("Page on-call policy {{id}}", "id", id),
-            None => Sentence::plain("Page on-call policy"),
-        },
-        "run_runbook" => match non_empty_str(args, "runbookId") {
-            Some(id) => text_sentence("Run runbook {{id}}", "id", id),
-            None => Sentence::plain("Run runbook"),
-        },
-        "post_incident_status_update" => Sentence::plain("Post incident status update"),
-        "change_incident_severity" => match non_empty_str(args, "severityName") {
-            Some(severity) => text_sentence(
-                "Change incident severity to {{severity}}",
-                "severity",
-                severity,
-            ),
-            None => Sentence::plain("Change incident severity"),
-        },
-        "create_incident_note" => Sentence::plain("Add internal note to incident"),
-        "create_alert_note" => Sentence::plain("Add internal note to alert"),
-        "start_investigation" => Sentence::plain("Start AI investigation"),
-        "add_security_case_note" => Sentence::plain("Add note to security case"),
-        "run_security_playbook" => Sentence::plain("Run security playbook"),
         "scrub_data_security_finding" => Sentence::plain("Scrub Data Security finding"),
         "judge_data_security_finding" => match non_empty_str(args, "decision") {
             Some(decision) => text_sentence(
@@ -641,8 +566,8 @@ impl SetupAction for OperationalAction {
         schema_for(self.name)
     }
 
-    fn required_permission_groups(&self, args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
-        self.permissions.groups(args)
+    fn required_permission_groups(&self, _args: &Map<String, Value>) -> Vec<Vec<&'static str>> {
+        self.permissions.groups()
     }
 
     fn products(&self) -> &'static [ProductKey] {
@@ -710,8 +635,7 @@ impl SetupAction for OperationalAction {
         .with_public_origin(ctx.public_origin.clone())
         .with_plan_limits(ctx.plan_limits.clone())
         .with_enterprise_features(ctx.enterprise_features.clone())
-        .with_viewer_resource_access(Arc::clone(&ctx.service), ctx.props.clone())
-        .with_run_feed(ctx.run_feed.clone());
+        .with_viewer_resource_access(Arc::clone(&ctx.service), ctx.props.clone());
         if let Some(code_tasks) = &ctx.code_tasks {
             executor = executor.with_code_tasks(Arc::clone(code_tasks));
         }
@@ -738,165 +662,6 @@ impl SetupAction for OperationalAction {
         })
     }
 }
-
-static CREATE_INCIDENT: OperationalAction = OperationalAction {
-    name: "create_incident",
-    description: "Declare a new incident in this project.",
-    permissions: PermissionRule::TableCreateWithInitialState {
-        record: "Incident",
-        timeline: "IncidentStateTimeline",
-    },
-    products: &[ProductKey::Incidents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static ACKNOWLEDGE_INCIDENT: OperationalAction = OperationalAction {
-    name: "acknowledge_incident",
-    description: "Move an incident to its Acknowledged state.",
-    permissions: PermissionRule::TableCreate("IncidentStateTimeline"),
-    products: &[ProductKey::Incidents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static RESOLVE_INCIDENT: OperationalAction = OperationalAction {
-    name: "resolve_incident",
-    description: "Move an incident to its Resolved state.",
-    permissions: PermissionRule::TableCreate("IncidentStateTimeline"),
-    products: &[ProductKey::Incidents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static CREATE_ALERT: OperationalAction = OperationalAction {
-    name: "create_alert",
-    description: "Raise a new alert in this project.",
-    permissions: PermissionRule::TableCreateWithInitialState {
-        record: "Alert",
-        timeline: "AlertStateTimeline",
-    },
-    products: &[ProductKey::Alerts],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static ACKNOWLEDGE_ALERT: OperationalAction = OperationalAction {
-    name: "acknowledge_alert",
-    description: "Move an alert to its Acknowledged state.",
-    permissions: PermissionRule::TableCreate("AlertStateTimeline"),
-    products: &[ProductKey::Alerts],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static RESOLVE_ALERT: OperationalAction = OperationalAction {
-    name: "resolve_alert",
-    description: "Move an alert to its Resolved state.",
-    permissions: PermissionRule::TableCreate("AlertStateTimeline"),
-    products: &[ProductKey::Alerts],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static ADD_INCIDENT_AFFECTED_RESOURCES: OperationalAction = OperationalAction {
-    name: "add_incident_affected_resources",
-    description: "Attach affected monitors, hosts, or services to an incident.",
-    permissions: PermissionRule::TableUpdate("Incident"),
-    products: &[ProductKey::Incidents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static ADD_ALERT_AFFECTED_RESOURCES: OperationalAction = OperationalAction {
-    name: "add_alert_affected_resources",
-    description: "Attach affected resources to an alert.",
-    permissions: PermissionRule::TableUpdate("Alert"),
-    products: &[ProductKey::Alerts],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static PAGE_ON_CALL_POLICY: OperationalAction = OperationalAction {
-    name: "page_on_call_policy",
-    description: "Execute an on-call duty policy to page responders for an incident.",
-    permissions: PermissionRule::TableCreate("OnCallDutyPolicyExecutionLog"),
-    products: &[ProductKey::OnCall],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static RUN_RUNBOOK: OperationalAction = OperationalAction {
-    name: "run_runbook",
-    description: "Start a runbook execution optionally linked to an incident.",
-    permissions: PermissionRule::StaticList(RUNBOOK_RUN_PERMISSIONS),
-    products: &[ProductKey::Runbooks],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static POST_INCIDENT_STATUS_UPDATE: OperationalAction = OperationalAction {
-    name: "post_incident_status_update",
-    description: "Post a public status update note on an incident.",
-    permissions: PermissionRule::TableCreate("IncidentPublicNote"),
-    products: &[ProductKey::Incidents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static CHANGE_INCIDENT_SEVERITY: OperationalAction = OperationalAction {
-    name: "change_incident_severity",
-    description: "Change an incident's severity.",
-    permissions: PermissionRule::TableUpdate("Incident"),
-    products: &[ProductKey::Incidents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static CREATE_INCIDENT_NOTE: OperationalAction = OperationalAction {
-    name: "create_incident_note",
-    description: "Add a private internal note to an incident.",
-    permissions: PermissionRule::TableCreate("IncidentInternalNote"),
-    products: &[ProductKey::Incidents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static CREATE_ALERT_NOTE: OperationalAction = OperationalAction {
-    name: "create_alert_note",
-    description: "Add a private internal note to an alert.",
-    permissions: PermissionRule::TableCreate("AlertInternalNote"),
-    products: &[ProductKey::Alerts],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static START_INVESTIGATION: OperationalAction = OperationalAction {
-    name: "start_investigation",
-    description: "Enqueue an autonomous AI investigation for an incident or alert.",
-    permissions: PermissionRule::StartInvestigation,
-    products: &[],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static ADD_SECURITY_CASE_NOTE: OperationalAction = OperationalAction {
-    name: "add_security_case_note",
-    description: "Add an investigator note to a Security Case.",
-    permissions: PermissionRule::TableCreate("SecurityCaseNote"),
-    products: &[ProductKey::SecurityEvents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
-
-static RUN_SECURITY_PLAYBOOK: OperationalAction = OperationalAction {
-    name: "run_security_playbook",
-    description: "Start a security response playbook on a Security Case.",
-    permissions: PermissionRule::TableCreate("SecurityPlaybookRun"),
-    products: &[ProductKey::SecurityEvents],
-    takes_only_its_schema: false,
-    always_ask: AlwaysAskRule::Never,
-};
 
 static SCRUB_DATA_SECURITY_FINDING: OperationalAction = OperationalAction {
     name: "scrub_data_security_finding",
@@ -998,25 +763,8 @@ static UPDATE_WORKFLOW: OperationalAction = OperationalAction {
     always_ask: AlwaysAskRule::Never,
 };
 
-/// All 28 operational write actions offered in Ask AI alongside the 12 setup actions.
-pub(super) static OPERATIONAL_ACTIONS: [&dyn SetupAction; 28] = [
-    &CREATE_INCIDENT,
-    &ACKNOWLEDGE_INCIDENT,
-    &RESOLVE_INCIDENT,
-    &CREATE_ALERT,
-    &ACKNOWLEDGE_ALERT,
-    &RESOLVE_ALERT,
-    &ADD_INCIDENT_AFFECTED_RESOURCES,
-    &ADD_ALERT_AFFECTED_RESOURCES,
-    &PAGE_ON_CALL_POLICY,
-    &RUN_RUNBOOK,
-    &POST_INCIDENT_STATUS_UPDATE,
-    &CHANGE_INCIDENT_SEVERITY,
-    &CREATE_INCIDENT_NOTE,
-    &CREATE_ALERT_NOTE,
-    &START_INVESTIGATION,
-    &ADD_SECURITY_CASE_NOTE,
-    &RUN_SECURITY_PLAYBOOK,
+/// The ones here, in the order the model is offered them.
+static OTHER_ACTIONS: [&dyn SetupAction; 11] = [
     &SCRUB_DATA_SECURITY_FINDING,
     &JUDGE_DATA_SECURITY_FINDING,
     &CHANGE_DATA_SECURITY_ISSUE,
@@ -1030,12 +778,17 @@ pub(super) static OPERATIONAL_ACTIONS: [&dyn SetupAction; 28] = [
     &UPDATE_WORKFLOW,
 ];
 
+/// All 28 actions Ask AI offers beside its setup actions.
+pub(super) fn operational_actions() -> impl Iterator<Item = &'static dyn SetupAction> {
+    RECORD_ACTIONS
+        .iter()
+        .map(|action| action as &'static dyn SetupAction)
+        .chain(OTHER_ACTIONS)
+}
+
 /// Finds an operational action by tool name.
 pub(super) fn operational_action(name: &str) -> Option<&'static dyn SetupAction> {
-    OPERATIONAL_ACTIONS
-        .iter()
-        .copied()
-        .find(|action| action.name() == name)
+    operational_actions().find(|action| action.name() == name)
 }
 
 #[cfg(test)]
@@ -1044,7 +797,6 @@ mod extra_tests;
 
 #[cfg(test)]
 mod tests {
-    use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
     use ou_db_pg::{
         InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
         UserTenantAccessPermission,
@@ -1058,7 +810,7 @@ mod tests {
     #[test]
     fn setup_plus_operational_actions_cover_every_write_tool_without_duplicates() {
         let mut names: HashSet<&str> = HashSet::new();
-        for action in ACTIONS.iter().chain(OPERATIONAL_ACTIONS.iter()) {
+        for action in ACTIONS.into_iter().chain(operational_actions()) {
             assert!(
                 names.insert(action.name()),
                 "duplicate Ask AI action {}",
@@ -1067,12 +819,12 @@ mod tests {
         }
         let expected: HashSet<&str> = ALL_AI_WRITE_TOOL_NAMES.iter().copied().collect();
         assert_eq!(names, expected);
-        assert_eq!(OPERATIONAL_ACTIONS.len(), 28);
+        assert_eq!(operational_actions().count(), 28);
     }
 
     #[test]
     fn every_operational_action_has_permissions_schema_and_non_setup_flag() {
-        for action in OPERATIONAL_ACTIONS {
+        for action in operational_actions() {
             assert!(
                 !action.is_setup_action(),
                 "{} must not be marked as a setup action",
@@ -1092,29 +844,6 @@ mod tests {
                 action.name()
             );
         }
-        // create_incident and create_alert add a second permission group when initialState is set.
-        let mut with_initial = Map::new();
-        with_initial.insert("initialState".to_string(), json!("Resolved"));
-        assert_eq!(
-            CREATE_INCIDENT
-                .required_permission_groups(&Map::new())
-                .len(),
-            1
-        );
-        assert_eq!(
-            CREATE_INCIDENT
-                .required_permission_groups(&with_initial)
-                .len(),
-            2
-        );
-        assert_eq!(
-            CREATE_ALERT.required_permission_groups(&Map::new()).len(),
-            1
-        );
-        assert_eq!(
-            CREATE_ALERT.required_permission_groups(&with_initial).len(),
-            2
-        );
     }
 
     #[test]
@@ -1214,9 +943,10 @@ mod tests {
             public_origin: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             is_outside_chat: false,
-            run_feed: OnCallRunFeedRelay::default(),
             code_tasks: None,
             enterprise_features: None,
+            page: None,
+            project_llm: None,
         };
 
         // Missing or unknown finding -> fail closed to true.
