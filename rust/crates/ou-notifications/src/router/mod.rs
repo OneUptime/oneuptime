@@ -93,12 +93,13 @@ pub use call_keypad::{
 pub use email_handlers::is_valid_aws_sns_cert_url;
 pub use incoming_call::{
     generate_greeting_and_dial_twiml, generate_hangup_twiml, incoming_call_policy_repeats_allowed,
-    incoming_call_ring_seconds, IncomingCallEscalationRuleRecord, IncomingCallLogItemPatch,
-    IncomingCallLogItemRecord, IncomingCallLogPatch, IncomingCallLogRecord,
-    IncomingCallPolicyRecord, IncomingCallResponder, IncomingCallStore, NewIncomingCallLog,
-    NewIncomingCallLogItem, PgIncomingCallStore, DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
-    DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE, DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
-    INCOMING_CALL_NEXT_ENGINEER_MESSAGE, INCOMING_CALL_POLICY_OFF_MESSAGE,
+    incoming_call_ring_seconds, GreetingSpeech, IncomingCallEscalationRuleRecord,
+    IncomingCallLogItemPatch, IncomingCallLogItemRecord, IncomingCallLogPatch,
+    IncomingCallLogRecord, IncomingCallPolicyRecord, IncomingCallResponder, IncomingCallStore,
+    NewIncomingCallLog, NewIncomingCallLogItem, PgIncomingCallStore,
+    DEFAULT_INCOMING_CALL_GREETING_MESSAGE, DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
+    DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE, INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
+    INCOMING_CALL_POLICY_OFF_MESSAGE,
 };
 pub use push_relay::{
     read_push_relay_server_enabled, PushRelayRateLimits, RelayRateLimiter, RelayRouteRateLimit,

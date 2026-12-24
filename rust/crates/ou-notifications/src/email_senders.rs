@@ -495,7 +495,7 @@ pub const REGISTERED_TEMPLATE_SENDERS: &[(&str, &str)] = &[
     ("IncidentOwnerUnresolvedReminder.hbs", "owner_notifications"),
     (
         "IncomingCallPolicyOwnerMissedCall.hbs",
-        "email_senders::send_transactional_template",
+        "owner_notifications",
     ),
     ("MonitorOwnerAdded.hbs", "owner_notifications"),
     ("MonitorOwnerResourceCreated.hbs", "owner_notifications"),
