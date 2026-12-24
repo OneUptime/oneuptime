@@ -366,6 +366,19 @@ fn kill_group(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
 }
 
+/// A program that is ended with whatever it forked when the agent gives it up, as when the agent
+/// stops.
+struct Running(tokio::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // It has no id any more once it has ended.
+        if self.0.id().is_some() {
+            kill_group(&mut self.0);
+        }
+    }
+}
+
 /// Spawn the program in a fresh job directory under `parent` with exactly the environment
 /// `build_env` returns, and collect what it did, unformatted and unredacted (`capture`). Never
 /// fails: whatever goes wrong is in the capture. The job directory is removed before it returns.
@@ -373,6 +386,17 @@ pub async fn capture_in(
     parent: &Path,
     request: &SandboxRequest,
     build_env: impl FnOnce(&JobPaths<'_>) -> Vec<(String, String)>,
+) -> SandboxCapture {
+    let prepare = |paths: &JobPaths<'_>| Ok((request.args.clone(), build_env(paths)));
+    capture_prepared_in(parent, request, prepare).await
+}
+
+/// [`capture_in`] for a program that reads files made for it: `prepare` writes them into the job
+/// directory and returns the arguments, in place of the request's, and the environment.
+pub(crate) async fn capture_prepared_in(
+    parent: &Path,
+    request: &SandboxRequest,
+    prepare: impl FnOnce(&JobPaths<'_>) -> io::Result<(Vec<String>, Vec<(String, String)>)>,
 ) -> SandboxCapture {
     let job = match create_job_dir_in(parent) {
         Ok(job) => job,
@@ -399,15 +423,24 @@ pub async fn capture_in(
         job: &job,
         private_dirs,
     };
+    let (args, env) = match prepare(&paths) {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            return SandboxCapture {
+                setup_error: Some(err.to_string()),
+                ..SandboxCapture::default()
+            }
+        }
+    };
     // Closed: the names a caller built, nothing of the agent's own environment.
-    let env: Vec<(String, String)> = build_env(&paths)
+    let env: Vec<(String, String)> = env
         .into_iter()
         .filter(|(name, _)| !name.is_empty() && !name.contains('='))
         .collect();
 
     let mut command = Command::new(&request.binary);
     command
-        .args(&request.args)
+        .args(&args)
         .env_clear()
         .envs(env)
         .current_dir(job.home())
@@ -419,8 +452,8 @@ pub async fn capture_in(
     #[cfg(unix)]
     command.process_group(0);
 
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    let mut running = match command.spawn() {
+        Ok(child) => Running(child),
         Err(err) => {
             return SandboxCapture {
                 spawn_error: Some((err.kind() == io::ErrorKind::NotFound, err.to_string())),
@@ -428,6 +461,7 @@ pub async fn capture_in(
             }
         }
     };
+    let child = &mut running.0;
     let stdout_reader = child
         .stdout
         .take()
@@ -445,7 +479,7 @@ pub async fn capture_in(
             Ok(status) => status.ok(),
             Err(_) => {
                 timed_out = true;
-                kill_group(&mut child);
+                kill_group(child);
                 tokio::time::timeout(KILL_SETTLE, child.wait())
                     .await
                     .ok()
