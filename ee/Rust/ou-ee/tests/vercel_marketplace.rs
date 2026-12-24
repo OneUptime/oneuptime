@@ -1754,6 +1754,129 @@ async fn projects_left_behind_by_ended_resources_go_with_the_next_run() -> TestR
     Ok(())
 }
 
+/// A plan a team changes in Vercel is told as one changed in the Dashboard is: the project's owners
+/// read what stopped working, and the people who run the server and the product's analytics hear of
+/// the change. All of them once, and nobody of a call that changes no plan (#17620).
+#[tokio::test]
+async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let mut cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+    let project_is = format!("_id = '{}'", project.as_str().ok_or("a project")?);
+    cloud
+        .change(r#"UPDATE "Project" SET "createdOwnerEmail" = 'ada@acme.test'"#)
+        .await?;
+    let path = format!(
+        "installations/{INSTALLATION}/resources/{}",
+        shop["id"].as_str().ok_or("a resource")?
+    );
+    // The access checks remember the plan, and the operator read of the new project.
+    let access = Arc::clone(&cloud.access);
+    let now_on = |plan: PlanType| (plan, false);
+    assert_eq!(standing(&access, &project).await?, now_on(PlanType::Growth));
+    assert_eq!(cloud.slack.slack_texts(1).await.len(), 1);
+    cloud.slack.clear();
+
+    // To a larger plan: nothing of the project stops, so its owners need not be told.
+    let to_scale = json!({ "billingPlanId": "scale" });
+    let (status, moved) = cloud.call(&adas(), Method::PATCH, &path, to_scale).await?;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(standing(&access, &project).await?, now_on(PlanType::Scale));
+    assert_eq!(cloud.slack.slack_texts(1).await.len(), 1);
+    assert_eq!(cloud.analytics.arrived(1).await.len(), 1);
+    assert!(cloud.mailbox.0.lock().is_empty());
+
+    // The project uses what the larger plan sells, at its price for a year. A new name, sent with
+    // the plan the resource has, changes neither the plan nor the price, and tells nobody.
+    cloud
+        .change(r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_scale_yearly'"#)
+        .await?;
+    cloud
+        .change(
+            r#"INSERT INTO "ApiKey" (_id, version, "projectId", name, slug, "apiKey", "expiresAt")
+               SELECT gen_random_uuid(), 1, _id, 'Terraform', 'terraform', gen_random_uuid()::text,
+                   NOW() + INTERVAL '30 days' FROM "Project""#,
+        )
+        .await?;
+    cloud
+        .change(
+            r#"INSERT INTO "ProjectSCIM" (_id, version, "projectId", name, "bearerToken")
+               SELECT gen_random_uuid(), 1, _id, 'Okta', 'token-hash' FROM "Project""#,
+        )
+        .await?;
+    let renamed = json!({ "name": "Acme Store", "billingPlanId": "scale" });
+    let (status, answer) = cloud.call(&adas(), Method::PATCH, &path, renamed).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let row = cloud.row("Project", &project_is).await?;
+    assert_eq!(row["name"], json!("Acme Store"));
+    assert_eq!(row["paymentProviderPlanId"], json!("price_scale_yearly"));
+    assert_eq!(row["planName"], json!("Scale"));
+
+    // Down to Free: API keys and SCIM connections stop, which the owners read once. Vercel sends
+    // the change again when it got no answer, here after the project's part of it was done.
+    let to_free = json!({ "billingPlanId": "free" });
+    for _ in 0..2 {
+        let (status, moved) = cloud
+            .call(&adas(), Method::PATCH, &path, to_free.clone())
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{moved}");
+        assert_eq!(moved["billingPlan"]["id"], json!("free"));
+        assert_eq!(standing(&access, &project).await?, now_on(PlanType::Free));
+        cloud
+            .change(r#"UPDATE "MarketplaceSubscription" SET "externalPlanId" = 'scale'"#)
+            .await?;
+    }
+    let subject = "API keys stopped working and SCIM stopped adding people in Acme Store";
+    let told = vec![("ada@acme.test".to_string(), subject.to_string())];
+    assert_eq!(*cloud.mailbox.0.lock(), told);
+
+    // Back to Growth, which ends the list of what the others heard.
+    let to_growth = json!({ "billingPlanId": "growth" });
+    let (status, moved) = cloud.call(&adas(), Method::PATCH, &path, to_growth).await?;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    let read = cloud.slack.slack_texts(3).await;
+    let plan_in = |text: &String| {
+        let line = text.lines().find(|line| line.starts_with("*Plan:*"));
+        line.unwrap_or_default().to_string()
+    };
+    let mut plans: Vec<String> = read.iter().map(plan_in).collect();
+    plans.sort();
+    assert_eq!(plans, ["*Plan:* Free", "*Plan:* Growth", "*Plan:* Scale"]);
+    let mut moves: Vec<Value> = Vec::new();
+    for seen in cloud.analytics.arrived(3).await {
+        assert_eq!(seen.uri, "/capture/");
+        let event = seen.json();
+        assert_eq!(event["event"], json!("server/subscription_plan_changed"));
+        assert_eq!(event["distinct_id"], json!("ada@acme.test"));
+        let about = &event["properties"];
+        assert_eq!(about["seats"], json!(1));
+        moves.push(json!([about["old_plan"], about["new_plan"]]));
+    }
+    moves.sort_by_key(Value::to_string);
+    let made = [["Free", "Growth"], ["Growth", "Scale"], ["Scale", "Free"]];
+    assert_eq!(json!(moves), json!(made));
+
+    // OneUptime Cloud's own server, put together as it is there, goes by the plan at once and
+    // emails the owners too: this one has no mail server, which the project's email log says.
+    let server = Server::on(&pool).await?;
+    cloud.router = server.router.clone();
+    let checks = &server.resolver;
+    assert_eq!(standing(checks, &project).await?, now_on(PlanType::Growth));
+    let (status, moved) = cloud.call(&adas(), Method::PATCH, &path, to_free).await?;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(standing(checks, &project).await?, now_on(PlanType::Free));
+    let logged = cloud.row("EmailLog", "TRUE").await?;
+    assert_eq!(logged["toEmail"], json!("ada@acme.test"));
+    assert_eq!(logged["projectId"], project);
+    let subject = "API keys stopped working in Acme Store";
+    assert_eq!(logged["subject"], json!(subject));
+    Ok(())
+}
+
 /// A team that does not pay an invoice has its projects suspended until it does, and a server goes
 /// by that from a project's next request, though it remembers each for a minute (#17594).
 #[tokio::test]

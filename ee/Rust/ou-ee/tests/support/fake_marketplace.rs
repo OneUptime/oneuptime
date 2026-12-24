@@ -82,21 +82,26 @@ impl FakeMarketplace {
         self.seen.lock().last().cloned()
     }
 
-    /// The texts it was sent as a Slack webhook, once `count` have arrived (such posts go in the
-    /// background, each on its own), in order.
-    pub async fn slack_texts(&self, count: usize) -> Vec<String> {
+    /// Every request received, once `count` have arrived: for what is sent in the background.
+    pub async fn arrived(&self, count: usize) -> Vec<Seen> {
         for _ in 0..600 {
             if self.seen.lock().len() >= count {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        self.seen()
+    }
+
+    /// The texts it was sent as a Slack webhook, once `count` have arrived (such posts go in the
+    /// background, each on its own), in order.
+    pub async fn slack_texts(&self, count: usize) -> Vec<String> {
         let text = |seen: Seen| {
             let message = seen.json();
             let text = message["blocks"][0]["text"]["text"].as_str();
             text.unwrap_or_default().to_string()
         };
-        let mut texts: Vec<String> = self.seen().into_iter().map(text).collect();
+        let mut texts: Vec<String> = self.arrived(count).await.into_iter().map(text).collect();
         texts.sort();
         texts
     }

@@ -54,6 +54,8 @@ use ou_db_pg::{
     find_table, CreateBy, DbError, DeleteBy, InteractionProps, PermissionRefreshRelay,
     PermissionRefresher, PgService,
 };
+use ou_domain_core::billing_projects::{PlanChanged, ProjectBillingHooks};
+use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_notifications::email_address::is_valid_email_address;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -470,6 +472,9 @@ pub struct VercelProvider {
     cache: Arc<dyn CacheBackend>,
     /// Who hears that a resource, and with it its project's subscription, changed.
     notices: SubscriptionNotices,
+    /// Who hears of a plan changed in Vercel, as of one changed in the Dashboard.
+    plan_changes: Option<Arc<dyn ProjectBillingHooks>>,
+    analytics: Arc<SaasAnalytics>,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     public_origin: String,
@@ -516,6 +521,8 @@ impl VercelProvider {
             plans: crate::pg_billing::subscription_plans_from_env(env),
             semaphore,
             notices: SubscriptionNotices::from_env(env, Some(Arc::clone(&cache))),
+            plan_changes: None,
+            analytics: Arc::default(),
             cache,
             encryption_secret: env
                 .encryption_secret()
@@ -546,11 +553,22 @@ impl VercelProvider {
         self
     }
 
-    /// The same, telling `notices` of every resource that changes a project's subscription
-    /// (tests).
+    /// The same, telling `notices` of every resource that changes a project's subscription.
     #[must_use]
     pub fn telling(mut self, notices: SubscriptionNotices) -> Self {
         self.notices = notices;
+        self
+    }
+
+    /// The same, telling `plan_changes` and `analytics` of every plan changed in Vercel.
+    #[must_use]
+    pub fn telling_plan_changes(
+        mut self,
+        plan_changes: Arc<dyn ProjectBillingHooks>,
+        analytics: Arc<SaasAnalytics>,
+    ) -> Self {
+        self.plan_changes = Some(plan_changes);
+        self.analytics = analytics;
         self
     }
 
@@ -1199,19 +1217,12 @@ impl VercelProvider {
         };
         let were_monitors_on = is_setting_on(&details.metadata, MONITOR_PRODUCTION_DOMAINS);
         details.metadata.extend(read_metadata(&body["metadata"]));
-        sqlx::query(
-            r#"UPDATE "Project"
-               SET name = $2, "paymentProviderPlanId" = COALESCE($3, "paymentProviderPlanId"),
-                   "planName" = COALESCE($4, "planName"), "updatedAt" = NOW(),
-                   version = version + 1
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&details.name)
-        .bind(plan.and_then(SubscriptionPlan::monthly_plan_id))
-        .bind(plan.map(SubscriptionPlan::name))
-        .execute(&self.pool)
-        .await?;
+        // Named as it is: the project keeps its plan, which may be priced by the year.
+        let new_plan = plan.filter(|plan| {
+            purchase.external_plan_id.as_deref() != Some(vercel_plan_id(plan).as_str())
+        });
+        self.change_project(project_id, &details.name, new_plan)
+            .await?;
         self.save(&purchase, &details, plan.map(vercel_plan_id))
             .await?;
         let updated = self.resource(installation, resource).await?;
@@ -1224,6 +1235,64 @@ impl VercelProvider {
             monitors.add_missing_monitors(&updated).await?;
         }
         Ok(self.describe(&updated))
+    }
+
+    /// The project takes the name, and the plan if the team chose another: people hear of that
+    /// as of one changed in the Dashboard (`ProjectService.changePlan`).
+    async fn change_project(
+        &self,
+        project_id: Uuid,
+        name: &str,
+        plan: Option<&SubscriptionPlan>,
+    ) -> Result<(), sqlx::Error> {
+        let new_plan_id = plan.and_then(SubscriptionPlan::monthly_plan_id);
+        let before: Option<(Option<String>, i64)> = sqlx::query_as(
+            r#"WITH before AS (
+                   SELECT _id, "paymentProviderPlanId" FROM "Project"
+                   WHERE _id = $1 AND "deletedAt" IS NULL FOR UPDATE
+               )
+               UPDATE "Project" project
+               SET name = $2,
+                   "paymentProviderPlanId" = COALESCE($3, project."paymentProviderPlanId"),
+                   "planName" = COALESCE($4, project."planName"), "updatedAt" = NOW(),
+                   version = project.version + 1
+               FROM before WHERE project._id = before._id
+               RETURNING before."paymentProviderPlanId",
+                   (SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
+                    WHERE "projectId" = project._id AND "deletedAt" IS NULL)"#,
+        )
+        .bind(project_id)
+        .bind(name)
+        .bind(new_plan_id)
+        .bind(plan.map(SubscriptionPlan::name))
+        .fetch_optional(&self.pool)
+        .await?;
+        let (Some((from_plan_id, seats)), Some(to_plan_id)) = (before, new_plan_id) else {
+            return Ok(());
+        };
+        if from_plan_id.as_deref() == Some(to_plan_id) {
+            return Ok(());
+        }
+        self.analytics
+            .on_plan_changed(
+                &self.pool,
+                &self.plans,
+                project_id,
+                from_plan_id.as_deref(),
+                to_plan_id,
+                seats.unsigned_abs(),
+            )
+            .await;
+        if let Some(plan_changes) = &self.plan_changes {
+            let change = PlanChanged {
+                project_id,
+                from_plan_id,
+                to_plan_id: to_plan_id.to_string(),
+                subscription_ids_pending_cancellation: Vec::new(),
+            };
+            plan_changes.after_plan_change(&change).await;
+        }
+        Ok(())
     }
 
     /// What makes the connected projects' monitors, on a server whose records it can make them
