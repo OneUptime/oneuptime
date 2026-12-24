@@ -10,46 +10,30 @@ use crate::monitors::revocation::{
     DEFAULT_REVOCATION_CHECK_TIMEOUT,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
-use crate::monitors::tls_failures::{
-    first_given, handshake_words, said_by_tls, CertificateFault, CLOSED_IN_HANDSHAKE,
-};
+use crate::monitors::tls_failures::{handshake_words, CertificateFault, CLOSED_IN_HANDSHAKE};
 use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, PinnedTunnel, TunnelError, TunnelErrorKind};
-use crate::trusted_ca::TrustedCas;
+use crate::trusted_ca::{roots_with, TrustedCas};
 use crate::unreadable::{self, Unreadable};
 use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
-use aes::cipher::{BlockDecrypt, KeyInit as AesKeyInit};
-use aes::{Aes128, Aes192, Aes256};
 use async_trait::async_trait;
-use base64::Engine as _;
 use bytes::Bytes;
 use chrono::Utc;
-use hmac::{Hmac, Mac as HmacMac};
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use md5::{Digest as Md5Digest, Md5};
 use ou_config::js_json;
 use ou_http_kit::{
-    classify_ip, header_texts, is_forbidden_hostname, is_private_hostname, pinned_client_direct,
-    AddressTier, SsrfError, SsrfPolicy,
+    causes, classify_ip, given_up_after, header_texts, is_forbidden_hostname, is_private_hostname,
+    most_telling, pinned_client_direct, trusting_process_roots, unanswered_reason, AddressTier,
+    NotConnected, SsrfError, SsrfPolicy,
 };
+use ou_tls::{Check, Connector, Identity, Options, TlsError, Watcher};
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::{Resumption, WebPkiServerVerifier};
-use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{
-    CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
-    ServerName, UnixTime,
-};
-use rustls::{
-    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
-};
+use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha1::Sha1;
-use sha2::{Sha256, Sha512};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error as StdError;
 use std::fmt::Write as _;
@@ -65,6 +49,8 @@ mod tls;
 
 #[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod several_addresses_tests;
 
 pub(crate) use ssrf_and_errors::*;
 use timings::{ConnectClock, FirstAnswer};
@@ -302,6 +288,8 @@ pub struct HttpMonitorRequestConfig {
     pub monitor_id: Option<String>,
     /// Shared cache of targets that refused `HEAD` with `405` or `501` within the last hour.
     pub head_refusals: Option<Arc<HeadRequestRefusals>>,
+    /// What looks the names of the target and its redirects up: the system's resolver.
+    resolver: Arc<dyn HostResolver>,
 }
 
 impl HttpMonitorRequestConfig {
@@ -334,6 +322,7 @@ impl HttpMonitorRequestConfig {
             retry_slow_responses: None,
             monitor_id: None,
             head_refusals: None,
+            resolver: Arc::new(SystemResolver),
         }
     }
 
@@ -373,6 +362,7 @@ impl HttpMonitorRequestConfig {
             retry_slow_responses: None,
             monitor_id: None,
             head_refusals: None,
+            resolver: Arc::new(SystemResolver),
         }
     }
 
@@ -464,7 +454,7 @@ async fn execute_http_monitor_with_identity_loader<F, Fut>(
 ) -> HttpMonitorOutcome
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<Option<ParsedClientIdentity>, String>>,
+    Fut: Future<Output = Result<Option<Identity>, String>>,
 {
     let mut totp = TotpCodeIssuer::new(config.totp_secrets.clone());
     let mut attempts = Vec::new();
@@ -779,7 +769,7 @@ impl PinnedRequest {
                 })?;
                 builder =
                     builder.proxy(reqwest::Proxy::all(tunnel.url().as_str()).map_err(|e| {
-                        classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout, None)
+                        classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout)
                     })?);
                 pinned_tunnel = Some(tunnel);
             } else {
@@ -797,16 +787,17 @@ impl PinnedRequest {
                     );
                 }
                 let _ = request_url.set_ip_host(address);
-                builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| {
-                    classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout, None)
-                })?);
+                builder =
+                    builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| {
+                        classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout)
+                    })?);
             }
         } else if !addresses.is_empty() && bare_host.parse::<IpAddr>().is_err() {
             builder = pinned_client_direct(builder, &bare_host, addresses.to_vec());
         }
         let client = builder
             .build()
-            .map_err(|e| classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout, None))?;
+            .map_err(|e| classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout))?;
         Ok(Self {
             client,
             url: request_url,
@@ -818,25 +809,12 @@ impl PinnedRequest {
         })
     }
 
-    /// Why sending it failed with `error`, given what is wrong with the server's certificate, if
-    /// that is known.
-    fn failure_of(
-        &self,
-        error: &reqwest::Error,
-        timeout: Duration,
-        fault: Option<CertificateFault>,
-    ) -> AttemptFailure {
-        match self.tunnel.as_ref().and_then(PinnedTunnel::refusal_error) {
-            Some(refusal) => classify_tunnel_error(&refusal, &self.destination_authority),
-            None => {
-                classify_reqwest_error(error, &self.bare_host, self.is_ipv6_dest, timeout, fault)
-            }
-        }
-    }
-
     /// Why sending it failed with `error`.
     pub(crate) fn failure(&self, error: &reqwest::Error, timeout: Duration) -> AttemptFailure {
-        self.failure_of(error, timeout, None)
+        match self.tunnel.as_ref().and_then(PinnedTunnel::refusal_error) {
+            Some(refusal) => classify_tunnel_error(&refusal, &self.destination_authority),
+            None => classify_reqwest_error(error, &self.bare_host, self.is_ipv6_dest, timeout),
+        }
     }
 }
 
@@ -1223,7 +1201,7 @@ async fn run_single_http_attempt(
     config: &HttpMonitorRequestConfig,
     timeout: Duration,
     totp: &mut TotpCodeIssuer,
-    parsed_client_identity: Option<&ParsedClientIdentity>,
+    parsed_client_identity: Option<&Identity>,
 ) -> Result<HttpMonitorOutcome, AttemptFailure> {
     let PreparedHttpAttempt {
         expanded_url,
@@ -1261,17 +1239,20 @@ async fn run_single_http_attempt(
     let mut first_dns_lookup: Option<Duration> = None;
     let mut first_answer: Option<FirstAnswer> = None;
     let mut answered_hop_certs: Vec<RecordedHopCert> = Vec::new();
+    // Such a server is reached by a connection that does not ask it for one.
+    let mut gives_unreadable_ocsp = false;
     let attempt_deadline = Instant::now() + timeout;
 
     loop {
         let remaining = remaining_attempt_budget(attempt_deadline)?;
         let (validated_url, resolved_ips, dns_lookup) = tokio::time::timeout(
             remaining,
-            resolve_and_validate_ssrf(
+            resolve_and_validate_ssrf_with_resolver(
                 &hop.url,
                 &config.ssrf_policy,
                 config.private_network_hint.as_deref(),
                 MONITOR_TARGET_LABEL,
+                config.resolver.as_ref(),
             ),
         )
         .await
@@ -1295,17 +1276,16 @@ async fn run_single_http_attempt(
         let record_peer_cert =
             config.check_certificate_revocation && is_https && !hop_allow_self_signed;
 
-        let certificate_fault: Arc<Mutex<Option<CertificateFault>>> = Arc::new(Mutex::new(None));
         let recorded_cert: Arc<Mutex<Option<RecordedHopCert>>> = Arc::new(Mutex::new(None));
         let clock = ConnectClock::default();
-        let mut tls_cfg = build_classifying_tls_config(
-            &config.trusted_cas,
-            Arc::clone(&certificate_fault),
-            hop_allow_self_signed,
-            hop_client_identity,
-            record_peer_cert.then(|| Arc::clone(&recorded_cert)),
-        )
-        .map_err(|err| {
+        let tls = HopTls {
+            allow_self_signed: hop_allow_self_signed,
+            client_identity: hop_client_identity,
+            clock: clock.clone(),
+            recorded_cert: record_peer_cert.then(|| Arc::clone(&recorded_cert)),
+            ask_for_ocsp: record_peer_cert && !gives_unreadable_ocsp,
+        };
+        let tls = tls.connector(&config.trusted_cas).map_err(|err| {
             let msg = format!("TLS setup failed: {err}");
             AttemptFailure {
                 phase: RequestFailedPhase::TlsHandshake,
@@ -1317,10 +1297,10 @@ async fn run_single_http_attempt(
                 refusal: Some(Refusal::InvalidTarget),
             }
         })?;
-        tls_cfg.resumption = Resumption::store(Arc::new(clock.clone()));
         let remaining = remaining_attempt_budget(attempt_deadline)?;
-        let builder = Client::builder()
-            .use_preconfigured_tls(tls_cfg)
+        let through = config.proxy.proxy_for(&validated_url);
+        let builder = trusting_process_roots(Client::builder())
+            .use_preconfigured_tls(tls.through(through.as_slice()))
             .connector_layer(clock.clone())
             .timeout(remaining);
         let pinned = tokio::time::timeout(
@@ -1351,10 +1331,17 @@ async fn run_single_http_attempt(
             }
         }
 
-        let resp = tokio::time::timeout(remaining, req.send())
+        let sent = tokio::time::timeout(remaining, given_up_after(remaining, req.send()))
             .await
-            .map_err(|_| attempt_timeout_failure())?
-            .map_err(|e| pinned.failure_of(&e, remaining, certificate_fault.lock().take()))?;
+            .map_err(|_| attempt_timeout_failure())?;
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(error) if !gives_unreadable_ocsp && is_of_unreadable_ocsp(&error) => {
+                gives_unreadable_ocsp = true;
+                continue;
+            }
+            Err(error) => return Err(pinned.failure(&error, remaining)),
+        };
         if first_answer.is_none() {
             let is_direct = config.proxy.proxy_for(&validated_url).is_none();
             first_answer = Some(FirstAnswer::now(send_start, is_direct.then_some(&clock)));

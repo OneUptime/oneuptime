@@ -268,9 +268,9 @@ async fn a_watcher_sees_what_a_site_showed() -> TestResult {
         .stapled_with(&ocsp_response);
     let server = site(Speaks::Tls13, &shown).await?;
     let (say, heard) = mpsc::channel();
-    let watcher = Watcher::new(move |session: Session<'_>| {
+    let watcher = Watcher::new(move |session: Session<'_>, took| {
         let response = session.ocsp_response();
-        let _ = say.send((session.certificates(), response));
+        let _ = say.send(((session.certificates(), response), !took.is_zero()));
     });
     // A server that is refused is not shown.
     for (authority, is_taken) in [(&root, true), (&shown, true), (&other, false)] {
@@ -286,7 +286,7 @@ async fn a_watcher_sees_what_a_site_showed() -> TestResult {
             vec![shown.der()?, between.der()?],
             Some(ocsp_response.to_vec()),
         );
-        assert_eq!(heard.try_recv().ok(), is_taken.then_some(expected));
+        assert_eq!(heard.try_recv().ok(), is_taken.then_some((expected, true)));
     }
     Ok(())
 }

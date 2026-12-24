@@ -14,6 +14,8 @@ use super::sql_server::{
 };
 use super::*;
 use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
+use crate::monitors::sql::tls_tests::{over_tls, LET_IN};
+use crate::test_support::localhost_policy;
 use axum::{
     extract::Query,
     http::{HeaderMap, StatusCode},
@@ -21,6 +23,7 @@ use axum::{
     Router,
 };
 use ou_data_source_reader::sql_server::tiberius_cell;
+use ou_tls::testing::{Certificate, Speaks, TestError, Wanted};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -871,6 +874,31 @@ async fn redshift_postgres_and_mysql_collectors_cover_fallbacks_checks_and_fresh
     my_work.query_history_lookback_in_seconds = 0;
     let _ = collect_postgres_or_mysql(false, &my_url, &my_work, &[], &policy).await;
 
+    Ok(())
+}
+
+/// The probe connects to the address it approved, and the certificate is for the name.
+#[tokio::test]
+async fn a_mysql_store_s_certificate_is_checked_for_its_name() -> Result<(), TestError> {
+    let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+    let certificate = root.sign(Wanted {
+        names: &["localhost"],
+        ..Wanted::default()
+    })?;
+    let context = Speaks::Tls13.server(&certificate, None)?;
+    let database = over_tls("MySQL", context).await?;
+    let dir = tempfile::tempdir()?;
+    let trusted = dir.path().join("root.pem");
+    std::fs::write(&trusted, root.pem()?)?;
+    let url = format!(
+        "mysql://monitor@localhost:{}/app?ssl-mode=VERIFY_IDENTITY&ssl-ca={}",
+        database.address.port(),
+        trusted.display()
+    );
+    let (work, policy) = (sample_work("mysql"), localhost_policy());
+    let read = collect_postgres_or_mysql(false, &url, &work, &[], &policy).await;
+    let error = read.err().unwrap_or_default();
+    assert!(error.contains(LET_IN), "{error}");
     Ok(())
 }
 

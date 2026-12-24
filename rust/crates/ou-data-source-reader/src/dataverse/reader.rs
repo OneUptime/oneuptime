@@ -11,6 +11,7 @@ use ou_database_agent::session::{APPLICATION_NAME, CONNECT_TIMEOUT};
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::connect_to_one_of;
 use std::net::{IpAddr, SocketAddr};
+use tiberius::error::Error as TdsError;
 use tiberius::{AuthMethod, Client as TdsClient, Config as TdsConfig, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
@@ -797,10 +798,13 @@ impl DataverseReader {
                     TdsClient::connect(config, tcp.compat_write())
                         .await
                         .map_err(|e| {
-                            let msg = e.to_string();
-                            let is_login = matches!(&e, tiberius::error::Error::Server(s) if s.code() == 18456)
+                            let (is_net, msg) = match &e {
+                                TdsError::Io { .. } => (true, e.to_string()),
+                                TdsError::Tls(why) => (true, why.clone()),
+                                _ => (false, e.to_string()),
+                            };
+                            let is_login = matches!(&e, TdsError::Server(s) if s.code() == 18456)
                                 || msg.to_lowercase().contains("login failed");
-                            let is_net = matches!(&e, tiberius::error::Error::Io { .. });
                             (is_net, is_login, msg)
                         })
                 };
@@ -945,7 +949,7 @@ impl DataverseReader {
                 .await?
                 .into_first_result()
                 .await?;
-            Ok::<Vec<Row>, tiberius::error::Error>(rows.iter().map(tiberius_row).collect())
+            Ok::<Vec<Row>, TdsError>(rows.iter().map(tiberius_row).collect())
         };
         match tokio::time::timeout(DATAVERSE_SQL_TIMEOUT, answered).await {
             Ok(Ok(rows)) => Ok(rows),

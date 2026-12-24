@@ -58,6 +58,7 @@ use ou_database_agent::connection_string::{
 };
 use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
 use ou_database_agent::session::connect_mysql;
+use ou_http_kit::connect_to_one_of;
 use ou_sandbox::js::regexp::JsRegExp;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{Certificate, Client};
@@ -68,6 +69,7 @@ use sqlx::postgres::{PgConnection, PgRow};
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::net::SocketAddr;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,7 +77,7 @@ use tiberius::{
     AuthMethod, Client as TdsClient, ColumnData, Config as TdsConfig, EncryptionLevel,
     Query as TdsQuery,
 };
-use tokio::net::TcpStream;
+use tokio::net::{lookup_host, TcpStream};
 use tokio_util::compat::TokioAsyncWriteCompatExt;
 use url::Url;
 

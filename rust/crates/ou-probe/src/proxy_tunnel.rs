@@ -7,22 +7,21 @@
 //!     `PinnedHttpsProxyAgent` opened it. reqwest opens a tunnel to the URL's name only, so it
 //!     is handed a proxy of the probe's own on 127.0.0.1 ([`PinnedTunnel`]) that opens this one.
 
+use crate::trusted_ca::roots_with;
 use axum::serve::Listener;
 use base64::Engine;
+use ou_http_kit::connect_to_one_of;
+use ou_tls::{Connector, Options, TlsStream};
 use parking_lot::Mutex;
 use percent_encoding::percent_decode_str;
-use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::CertificateDer;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{lookup_host, TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio_rustls::client::TlsStream;
-use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -118,29 +117,14 @@ fn basic_credentials(proxy: &Url) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(pair))
 }
 
-/// A TLS client trusting the public certificate authorities and `extra_roots`.
-fn tls_connector(extra_roots: &[CertificateDer<'static>]) -> Result<TlsConnector, rustls::Error> {
-    let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    for root in extra_roots {
-        let _ = roots.add(root.clone());
-    }
-    let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(TlsConnector::from(Arc::new(config)))
-}
-
-/// TLS over `tcp` to the proxy at `host`, trusting `extra_roots` beside the public
-/// certificate authorities.
+/// TLS over `tcp` to the proxy at `host`, trusting `extra_roots` beside what the probe trusts.
 async fn tls_to_proxy(
     host: &str,
     tcp: TcpStream,
     extra_roots: &[CertificateDer<'static>],
-) -> Result<TlsStream<TcpStream>, Box<dyn std::error::Error + Send + Sync>> {
-    let name = ServerName::try_from(host.to_string())?;
-    let connector = tls_connector(extra_roots)?;
-    Ok(connector.connect(name, tcp).await?)
+) -> std::io::Result<TlsStream<TcpStream>> {
+    let connector = Connector::new(&roots_with(extra_roots), Options::default())?;
+    connector.connect(host, tcp).await
 }
 
 /// Reads an HTTP head, to the blank line that ends it, a byte at a time: whatever follows it
@@ -176,12 +160,14 @@ pub async fn open_tunnel(
     let host = proxy.host_str().unwrap_or_default();
     let bare_host = host.trim_start_matches('[').trim_end_matches(']');
     let port = proxy.port_or_known_default().unwrap_or(80);
-    let tcp = TcpStream::connect((bare_host, port))
-        .await
-        .map_err(|e| TunnelError {
-            message: format!("could not connect to the proxy {address}: {e}"),
-            kind: TunnelErrorKind::ConnectFailed { io_kind: e.kind() },
-        })?;
+    let connecting = async {
+        let addresses: Vec<SocketAddr> = lookup_host((bare_host, port)).await?.collect();
+        connect_to_one_of(&addresses).await
+    };
+    let tcp = connecting.await.map_err(|e| TunnelError {
+        message: format!("could not connect to the proxy {address}: {e}"),
+        kind: TunnelErrorKind::ConnectFailed { io_kind: e.kind() },
+    })?;
     let mut stream: Box<dyn Tunnel> = if proxy.scheme() == "https" {
         let tls = tls_to_proxy(bare_host, tcp, extra_roots).await;
         Box::new(tls.map_err(|e| TunnelError {
@@ -394,7 +380,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_support::{localhost_leaf, TestCa};
     use ou_testkit::FailingListener;
-    use rustls::pki_types::PrivateKeyDer;
+    use rustls::crypto::aws_lc_rs;
+    use rustls_pki_types::PrivateKeyDer;
     use std::net::IpAddr;
     use std::time::Duration;
     use tokio::io::AsyncBufReadExt;
@@ -600,7 +587,7 @@ pub(crate) mod tests {
             .ok_or("opened")?;
         assert!(
             error.to_string().starts_with(&format!(
-                "the TLS handshake with the proxy localhost:{port} failed: invalid peer certificate"
+                "the TLS handshake with the proxy localhost:{port} failed: unable to verify the first certificate"
             )),
             "{error}"
         );

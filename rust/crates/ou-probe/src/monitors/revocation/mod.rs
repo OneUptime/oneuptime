@@ -31,6 +31,7 @@ mod tests;
 
 pub(crate) use http_client::RevocationEgress;
 
+use crate::trusted_ca::roots_with;
 use answer::RevocationAnswer;
 use cache::{CrlDownload, KeptCrl, RevocationCaches};
 use certificate::{CertificateInfo, Issuer};
@@ -161,13 +162,8 @@ pub(crate) async fn check_with(
             ))
         }
     };
-    let Some(issuer) = Issuer::of(
-        &certificate,
-        leaf_der,
-        sent_der,
-        egress.trusted_cas.certificates(),
-        webpki_roots::TLS_SERVER_ROOTS,
-    ) else {
+    let trusted = roots_with(egress.trusted_cas.certificates()).issuers_of(leaf_der);
+    let Some(issuer) = Issuer::of(&certificate, leaf_der, sent_der, &trusted) else {
         return RevocationCheckOutcome::unknown(
             "The certificate that issued this one was not available, so its issuer could not be \
              asked.",

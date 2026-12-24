@@ -1,18 +1,17 @@
 //! Microsoft SQL Server for the SQL Query and Database monitors, as the TS probe ran it with
 //! mssql and tedious (`SqlMonitor.runMicrosoftSqlServerQuery`,
 //! `buildMicrosoftSqlServerPoolConfig`, `DatabaseMonitor.openSqlServerSession`). A request
-//! that fails keeps every message SQL Server sent, as mssql did. TLS is rustls's, not
-//! tedious's. Windows Integrated Authentication, which msnodesqlv8 and Microsoft's ODBC driver
-//! did, is tiberius's, with Kerberos's own library (GSSAPI), and only in the builds that link
-//! it: `--cfg ou_mssql_integrated_auth`, which `rust/Dockerfile.probe` sets. The other images
-//! hold this code too, and have no Kerberos.
+//! that fails keeps every message SQL Server sent, as mssql did. Windows Integrated
+//! Authentication, which msnodesqlv8 and Microsoft's ODBC driver did, is tiberius's, with
+//! Kerberos's own library (GSSAPI), and only in the builds that link it: `--cfg
+//! ou_mssql_integrated_auth`, which `rust/Dockerfile.probe` sets. The other images hold this code
+//! too, and have no Kerberos.
 
 use crate::monitors::custom_code::js_number_to_string;
 use crate::monitors::sql::{
-    js_iso_string, js_number_value, socket_error_message, validator::runnable_query, DbError,
-    JsRow, RowsRead, SqlConnectionConfig,
+    connect_tcp, js_iso_string, js_number_value, validator::runnable_query, DbError, JsRow,
+    RowsRead, SqlConnectionConfig,
 };
-use crate::trusted_ca::NODE_EXTRA_CA_CERTS;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt;
 use ou_http_kit::{AnswerSize, CountedAnswers};
@@ -23,7 +22,6 @@ use serde_json::Value;
 #[cfg(ou_mssql_integrated_auth)]
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 use std::task::{Context as TaskContext, Poll};
@@ -330,14 +328,6 @@ pub(crate) struct MsSqlSession {
     request_timeout_ms: f64,
 }
 
-/// Opens a session as mssql's `ConnectionPool.connect` did.
-pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession, DbError> {
-    let extra_ca_pem = std::env::var_os(NODE_EXTRA_CA_CERTS)
-        .and_then(|path| std::fs::read(path).ok())
-        .filter(|bytes| !bytes.is_empty());
-    connect_with_options(config, extra_ca_pem.as_deref()).await
-}
-
 /// How the session signs in: with the step's SQL Server login, or as the domain account whose
 /// Kerberos ticket or keytab the probe holds. Kerberos's library finds either itself
 /// (`KRB5CCNAME`, `KRB5_CLIENT_KTNAME`).
@@ -377,33 +367,8 @@ async fn on_a_blocking_thread<T: Send + 'static>(
     .map_err(|error| stopped(error.to_string()))?
 }
 
-/// Connects TCP directly to one of `pinned_ips` without performing any OS DNS lookup,
-/// falling back to `(host, port)` only when no pinned IPs were supplied. A failure is what the
-/// last address tried said, in the words of the TS probe's sockets.
-async fn connect_tcp_pinned(
-    host: &str,
-    port: u16,
-    pinned_ips: Option<&[IpAddr]>,
-) -> Result<TcpStream, String> {
-    let Some(ips) = pinned_ips.filter(|ips| !ips.is_empty()) else {
-        return TcpStream::connect((host, port))
-            .await
-            .map_err(|error| socket_error_message(&error, host, port));
-    };
-    let mut failure = String::new();
-    for &ip in ips {
-        match TcpStream::connect(SocketAddr::new(ip, port)).await {
-            Ok(stream) => return Ok(stream),
-            Err(error) => failure = socket_error_message(&error, &ip.to_string(), port),
-        }
-    }
-    Err(failure)
-}
-
-async fn connect_with_options(
-    config: &SqlConnectionConfig,
-    extra_ca_pem: Option<&[u8]>,
-) -> Result<MsSqlSession, DbError> {
+/// Opens a session as mssql's `ConnectionPool.connect` did.
+pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession, DbError> {
     let authentication = authentication(config)?;
     let port = config.port()?;
     let mut tds = Config::new();
@@ -419,8 +384,6 @@ async fn connect_with_options(
         tds.encryption(EncryptionLevel::Required);
         if !config.reject_unauthorized_ssl {
             tds.trust_cert();
-        } else if let Some(pem) = extra_ca_pem {
-            tds.trust_cert_ca_bundle(pem.to_vec());
         }
     } else {
         tds.encryption(EncryptionLevel::NotSupported);
@@ -431,14 +394,12 @@ async fn connect_with_options(
     let said = Arc::new(Mutex::new(Vec::new()));
     let size = AnswerSize::of_a_row();
     let open = async {
-        let tcp = connect_tcp_pinned(host, port, config.pinned_ips.as_deref())
-            .await
-            .map_err(|failure| {
-                DbError::coded(
-                    format!("Failed to connect to {host}:{port} - {failure}"),
-                    "ESOCKET",
-                )
-            })?;
+        let tcp = connect_tcp(config, port).await.map_err(|failure| {
+            DbError::coded(
+                format!("Failed to connect to {host}:{port} - {failure}"),
+                "ESOCKET",
+            )
+        })?;
         let inspected =
             PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
         let counted = CountedAnswers::new(inspected, size.clone());
@@ -458,7 +419,7 @@ async fn connect_with_options(
                 if let tiberius::error::Error::Gssapi(said) = &error {
                     return Err(DbError::new(kerberos_error(said, host, port)));
                 }
-                let mapped = mssql_connect_error(error, config.use_ssl);
+                let mapped = mssql_connect_error(error, config);
                 Err(request_error(mapped, said.lock().split_off(0)))
             }
         }
@@ -586,20 +547,27 @@ fn request_error(error: DbError, mut said: Vec<DbError>) -> DbError {
 }
 
 /// Maps a connection-phase driver error into tedious 20 wording (preserving `EENCRYPT`).
-fn mssql_connect_error(error: tiberius::error::Error, use_ssl: bool) -> DbError {
-    if let tiberius::error::Error::Protocol(ref msg) = error {
-        if msg.contains("Server does not allow the requested encryption level") {
-            return DbError::coded(
-                if use_ssl {
-                    EENCRYPT_SERVER_REFUSED
-                } else {
-                    EENCRYPT_SERVER_REQUIRED
-                },
-                "EENCRYPT",
-            );
+fn mssql_connect_error(error: tiberius::error::Error, config: &SqlConnectionConfig) -> DbError {
+    match error {
+        tiberius::error::Error::Protocol(said)
+            if said.contains("Server does not allow the requested encryption level") =>
+        {
+            let why = match config.use_ssl {
+                true => EENCRYPT_SERVER_REFUSED,
+                false => EENCRYPT_SERVER_REQUIRED,
+            };
+            DbError::coded(why, "EENCRYPT")
         }
+        tiberius::error::Error::Tls(why) => DbError::coded(
+            format!(
+                "Failed to connect to {}:{} - {why}",
+                config.host,
+                config.port().unwrap_or_default()
+            ),
+            "ESOCKET",
+        ),
+        other => mssql_error(other),
     }
-    mssql_error(error)
 }
 
 /// Why Kerberos would not sign the probe in to `host`, in its own words, with the service
@@ -699,9 +667,7 @@ fn mssql_cell(data: &ColumnData<'static>) -> Value {
 mod tests {
     use super::*;
     use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn, TdsPreloginConfig};
-    use crate::test_support::TestCa;
-    use rustls::ServerConfig;
-    use rustls_pki_types::CertificateDer;
+    use ou_tls::testing::{Certificate, Wanted, ECDHE_CBC};
     use serde_json::json;
     use std::borrow::Cow;
     use tiberius::numeric::Numeric;
@@ -1106,7 +1072,7 @@ mod tests {
 
     #[tokio::test]
     async fn tls_prelogin_negotiation_and_certificate_validation_match_tedious(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), ou_tls::testing::TestError> {
         // 1. Server requires encryption (REQ or ON), step has use_ssl=false -> EENCRYPT Server requires encryption.
         for enc_byte in [0x01u8, 0x03u8] {
             let server =
@@ -1152,25 +1118,10 @@ mod tests {
             Some(DbError::coded(EENCRYPT_MALFORMED_OPTION, "EENCRYPT"))
         );
 
-        // 4. Real TDS-framed TLS handshake using a custom CA + leaf cert for localhost/127.0.0.1.
-        let ca = TestCa::new().map_err(|e| e.to_string())?;
-        let (leaf_der, priv_key) = ca
-            .issue(
-                "mssql",
-                "/CN=localhost",
-                "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
-            )
-            .map_err(|e| e.to_string())?;
-        let cert_chain = vec![CertificateDer::from(leaf_der), ca.cert.clone()];
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut tls_cfg = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(cert_chain, priv_key)?;
-        // SQL Server does not emit post-handshake TLS 1.3 tickets inside TDS PRELOGIN framing.
-        tls_cfg.send_tls13_tickets = 0;
+        // 4. Real TDS-framed TLS handshake with a certificate nobody signed.
+        let own = Certificate::self_signed(Wanted::default())?;
         let tls_srv = fakes::sql_server_with_prelogin(
-            TdsPreloginConfig::Tls(Arc::new(tls_cfg)),
+            TdsPreloginConfig::Tls(ECDHE_CBC.server(&own, None)?),
             script(vec![(
                 "SELECT 1",
                 Answer::Rows(vec![FakeColumn::tds("n", &INT)], vec![vec![int_cell(42)]]),
@@ -1186,30 +1137,15 @@ mod tests {
             Some(DbError::coded(EENCRYPT_SERVER_REQUIRED, "EENCRYPT"))
         );
 
-        // 4b. use_ssl=true, reject_unauthorized_ssl=true without trusting custom CA -> TLS error.
-        let mut cfg_strict = config_for(tls_srv.addr);
-        cfg_strict.use_ssl = true;
-        cfg_strict.reject_unauthorized_ssl = true;
-        assert!(connect_with_options(&cfg_strict, None).await.is_err());
-
-        // 4c. use_ssl=true, reject_unauthorized_ssl=true WITH custom CA bundle -> succeeds & queries!
-        let ca_pem = ca.pem();
-        let mut session = connect_with_options(&cfg_strict, Some(ca_pem.as_bytes()))
-            .await
-            .map_err(|e| e.message)?;
-        let rows = session.fetch("SELECT 1").await.map_err(|e| e.message)?;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].get("n"), Some(&json!(42)));
-        session.close().await;
-
-        // 4d. use_ssl=true, reject_unauthorized_ssl=false -> skips CA check and succeeds!
+        // 4b. use_ssl=true, reject_unauthorized_ssl=false -> skips the check and succeeds! The
+        // tests of all three engines over TLS are in `tls_tests.rs`.
         let mut cfg_lenient = config_for(tls_srv.addr);
         cfg_lenient.use_ssl = true;
         cfg_lenient.reject_unauthorized_ssl = false;
-        let mut session2 = connect(&cfg_lenient).await.map_err(|e| e.message)?;
-        let rows2 = session2.fetch("SELECT 1").await.map_err(|e| e.message)?;
-        assert_eq!(rows2[0].get("n"), Some(&json!(42)));
-        session2.close().await;
+        let mut session = connect(&cfg_lenient).await.map_err(|e| e.message)?;
+        let rows = session.fetch("SELECT 1").await.map_err(|e| e.message)?;
+        assert_eq!(rows[0].get("n"), Some(&json!(42)));
+        session.close().await;
         Ok(())
     }
 
@@ -1292,11 +1228,19 @@ mod tests {
 
     #[test]
     fn mssql_connect_request_and_kerberos_error_helpers_cover_all_branches() {
+        let config = SqlConnectionConfig::from_json(
+            &json!({ "host": "sql.example.com", "port": 1433, "useSsl": true }),
+            15_000.0,
+        );
+        let without_ssl = SqlConnectionConfig {
+            use_ssl: false,
+            ..config.clone()
+        };
         let refused_ssl = mssql_connect_error(
             tiberius::error::Error::Protocol(
                 "Server does not allow the requested encryption level".into(),
             ),
-            true,
+            &config,
         );
         assert_eq!(refused_ssl.code.as_deref(), Some("EENCRYPT"));
         assert_eq!(refused_ssl.message, EENCRYPT_SERVER_REFUSED);
@@ -1305,12 +1249,15 @@ mod tests {
             tiberius::error::Error::Protocol(
                 "Server does not allow the requested encryption level".into(),
             ),
-            false,
+            &without_ssl,
         );
         assert_eq!(required_ssl.code.as_deref(), Some("EENCRYPT"));
         assert_eq!(required_ssl.message, EENCRYPT_SERVER_REQUIRED);
 
-        let other = mssql_connect_error(tiberius::error::Error::Protocol("other err".into()), true);
+        let other = mssql_connect_error(
+            tiberius::error::Error::Protocol("other err".into()),
+            &config,
+        );
         assert_ne!(other.code.as_deref(), Some("EENCRYPT"));
 
         let req_wrapped = request_error(

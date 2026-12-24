@@ -16,6 +16,7 @@ use openssl::x509::{X509StoreContextRef, X509VerifyResult, X509};
 use parking_lot::Mutex;
 use std::io;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Where a handshake that failed had got to.
 #[derive(Debug)]
@@ -42,6 +43,8 @@ pub(crate) struct Judge {
     check: Check,
     findings: Arc<Mutex<Findings>>,
     watcher: Option<Watcher>,
+    /// When the handshake began.
+    began: Instant,
 }
 
 /// What was found so far.
@@ -123,6 +126,7 @@ impl Judge {
             check,
             findings,
             watcher: options.watcher.clone(),
+            began: Instant::now(),
         }
     }
 
@@ -148,7 +152,7 @@ impl Judge {
             }
         }
         if let Some(watcher) = &self.watcher {
-            watcher.show(Session::of(ssl));
+            watcher.show(Session::of(ssl), self.began.elapsed());
         }
         Ok(problem)
     }

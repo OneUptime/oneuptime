@@ -1812,6 +1812,7 @@ mod tests {
     use tokio::net::{TcpListener, UdpSocket};
     use tokio_rustls::TlsAcceptor;
 
+    mod older_servers;
     mod private_networks;
     mod time_servers;
     mod unreadable_answers;

@@ -6,7 +6,7 @@ use super::der::{self, tag, DerParseError, Element};
 use super::signature::{self, oid};
 use aws_lc_rs::digest;
 use chrono::{DateTime, Utc};
-use rustls::pki_types::{CertificateDer, SignatureVerificationAlgorithm, TrustAnchor};
+use rustls::pki_types::SignatureVerificationAlgorithm;
 
 /// More than any real certificate names; the rest are ignored.
 const MAX_URLS: usize = 4;
@@ -239,14 +239,12 @@ impl Issuer {
         certificate: &CertificateInfo,
         certificate_der: &[u8],
         sent: &[Vec<u8>],
-        trusted: &[CertificateDer<'_>],
-        public: &[TrustAnchor<'_>],
+        trusted: &[Vec<u8>],
     ) -> Option<Self> {
-        let certificates = sent
+        let candidates = sent
             .iter()
-            .map(Vec::as_slice)
-            .chain(trusted.iter().map(AsRef::as_ref))
-            .filter(|der| *der != certificate_der)
+            .chain(trusted)
+            .filter(|der| der.as_slice() != certificate_der)
             .filter_map(|der| {
                 let issuer = CertificateInfo::parse(der).ok()?;
                 (issuer.subject_name_der == certificate.issuer_name_der).then(|| Self {
@@ -254,20 +252,8 @@ impl Issuer {
                     fingerprint: sha256_hex(&[der]),
                 })
             });
-        let anchors = public.iter().filter_map(|anchor| {
-            // A trust anchor holds the content of its name and key, without their headers.
-            let name = der::encode(tag::SEQUENCE, &anchor.subject);
-            if name != certificate.issuer_name_der {
-                return None;
-            }
-            let key = der::encode(tag::SEQUENCE, &anchor.subject_public_key_info);
-            Some(Self {
-                key: PublicKey::read(&der::parse(&key).ok()?).ok()?,
-                fingerprint: sha256_hex(&[&name, &key]),
-            })
-        });
         let mut of_the_name = None;
-        for candidate in certificates.chain(anchors) {
+        for candidate in candidates {
             if certificate.is_signed_by(&candidate.key) {
                 return Some(candidate);
             }
