@@ -53,9 +53,7 @@ pub(super) use crate::secondary_decoders::{
     MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
     PYROSCOPE_TOO_LARGE_MESSAGE,
 };
-pub(super) use crate::secondary_stores::{
-    DedupClaimOutcome, DedupNamespace, DATA_PIPELINE_METRICS,
-};
+pub(super) use crate::secondary_stores::{DedupNamespace, DeliveryClaim, DATA_PIPELINE_METRICS};
 pub(super) use crate::telemetry_writer::{
     telemetry_wal_handoff, telemetry_writer_insert, telemetry_writer_shed_rate,
 };
