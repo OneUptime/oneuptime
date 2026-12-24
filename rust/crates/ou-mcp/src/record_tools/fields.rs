@@ -1,6 +1,8 @@
 //! The fields a create or an update of a record takes, as JSON Schema (Node's `ModelSchema` and
 //! `SchemaConverter.ts`).
 
+use super::select::{is_readable, is_readable_relation};
+use ou_db_pg::{effective_column_permissions, effective_relation_permissions, DatabaseRequestType};
 use ou_schema_ir::{
     is_after_create_column_kept_from_updates, PgColumnDescriptor, PgRelationDescriptor,
     PgTableDescriptor,
@@ -17,6 +19,15 @@ pub(super) struct Fields {
 pub(super) enum Write {
     Create,
     Update,
+}
+
+impl Write {
+    fn operation(self) -> DatabaseRequestType {
+        match self {
+            Self::Create => DatabaseRequestType::Create,
+            Self::Update => DatabaseRequestType::Update,
+        }
+    }
 }
 
 /// The fields a `write` of a record of `table` takes. Only those a create cannot leave out say
@@ -39,7 +50,7 @@ pub(super) fn fields_of(table: &PgTableDescriptor, write: Write) -> Fields {
                 .relations()
                 .iter()
                 .find(|relation| relation.property_name == *name)
-                .filter(|relation| takes_relation(relation, write))
+                .filter(|relation| takes_relation(table, relation, write))
                 .map(|relation| (list_schema(), relation_words(relation), relation.required)),
         };
         let Some((mut schema, words, is_needed)) = described else {
@@ -54,35 +65,65 @@ pub(super) fn fields_of(table: &PgTableDescriptor, write: Write) -> Fields {
     fields
 }
 
-/// Whether anybody may write a field with these permissions: one whose model says nothing about
-/// it is open to who may write the record.
-fn is_open(permissions: Option<&[&str]>) -> bool {
-    permissions.is_none_or(|permissions| !permissions.is_empty())
+/// What the tools of a kind of record do with one of its fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// A read may answer it.
+    Read,
+    /// A create or an update takes it, and nobody may read it.
+    OnlyWritten,
+    None,
 }
 
+impl Access {
+    fn of(is_readable: bool, takes: impl Fn(Write) -> bool) -> Self {
+        match (is_readable, takes(Write::Create) || takes(Write::Update)) {
+            (true, _) => Self::Read,
+            (false, true) => Self::OnlyWritten,
+            (false, false) => Self::None,
+        }
+    }
+}
+
+/// What the tools of `table` do with `column`.
+pub(crate) fn column_access(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> Access {
+    let takes = |write| takes_column(table, column, write);
+    Access::of(is_readable(table, column), takes)
+}
+
+/// What the tools of `table` do with `relation`.
+pub(crate) fn relation_access(
+    table: &PgTableDescriptor,
+    relation: &PgRelationDescriptor,
+) -> Access {
+    let takes = |write| takes_relation(table, relation, write);
+    Access::of(is_readable_relation(table, relation), takes)
+}
+
+/// Whether a `write` takes `column`: somebody may write it.
 fn takes_column(table: &PgTableDescriptor, column: &PgColumnDescriptor, write: Write) -> bool {
     let of_every_record = ["createdAt", "updatedAt", "deletedAt", "version"];
-    let is_open = match write {
-        Write::Create => column.name != "_id" && is_open(column.declared_create_permissions()),
-        Write::Update => {
-            is_open(column.declared_update_permissions())
-                && !is_after_create_column_kept_from_updates(table.table_name, column)
-        }
+    let is_kept = match write {
+        Write::Create => column.name == "_id",
+        Write::Update => is_after_create_column_kept_from_updates(table.table_name, column),
     };
-    is_open
+    !is_kept
         && !of_every_record.contains(&column.name)
         && !column.hide_column_in_documentation
         && !column.is_written_only_by_oneuptime()
+        && !effective_column_permissions(table, column, write.operation()).is_empty()
 }
 
-/// A related record is named by the column that holds its ID; a list of them by the relation.
-fn takes_relation(relation: &PgRelationDescriptor, write: Write) -> bool {
+/// Whether a `write` takes `relation`. A related record is named by the column that holds its
+/// ID; a list of them by the relation.
+fn takes_relation(
+    table: &PgTableDescriptor,
+    relation: &PgRelationDescriptor,
+    write: Write,
+) -> bool {
     relation.relation_type == "many-to-many"
         && relation.server_owned != Some("always")
-        && is_open(match write {
-            Write::Create => relation.declared_create_permissions(),
-            Write::Update => relation.declared_update_permissions(),
-        })
+        && !effective_relation_permissions(table, relation, write.operation()).is_empty()
 }
 
 /// Whether a create cannot leave `column` out. The project comes from the credentials, and a slug

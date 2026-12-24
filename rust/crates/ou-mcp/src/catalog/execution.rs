@@ -216,7 +216,6 @@ pub trait McpToolBackend: Send + Sync + std::fmt::Debug {
     /// Executes `tool` with `arguments` under `ctx`, enforcing tenant/RBAC checks.
     async fn execute_tool(
         &self,
-        catalog: &McpCatalog,
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
@@ -226,12 +225,11 @@ pub trait McpToolBackend: Send + Sync + std::fmt::Debug {
     /// the error result `tools/call` answers with. A backend that calls no route has neither.
     async fn execute_tool_reporting_status(
         &self,
-        catalog: &McpCatalog,
         tool: &McpToolDescriptor,
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, McpToolFailure> {
-        self.execute_tool(catalog, tool, arguments, ctx)
+        self.execute_tool(tool, arguments, ctx)
             .await
             .map_err(McpToolFailure::from)
     }
