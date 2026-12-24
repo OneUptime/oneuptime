@@ -1,8 +1,10 @@
 //! TeamMemberHooks and membership/invitation lifecycle.
 
+use super::invited_name::name_unclaimed_account;
 use super::invited_phone::{add_invited_phone, read_invited_phone, InvitedPhone};
 use super::*;
 use ou_auth::joined_and_left::{joins_with, tell_who_left, Leaver, MemberJoined};
+use ou_model_hooks::state_changes::in_background;
 
 /// Set to `false` in the `miscDataProps` of OneUptime's own create of a pending membership: no
 /// invitation email goes. SCIM invites somebody into several teams, and mails them once
@@ -141,6 +143,8 @@ impl TeamMemberHooks {
 pub(super) struct TeamMemberCreateCarry {
     pub(super) permit: Option<InvitationPermit>,
     pub(super) phone: Option<InvitedPhone>,
+    /// The name typed for an account that was there already.
+    pub(super) name: Option<String>,
 }
 
 pub(super) fn invitation_limit_refusal(error: AuthError) -> DbError {
@@ -644,6 +648,7 @@ impl ModelHooks for TeamMemberHooks {
                     number,
                     is_new_account,
                 }),
+                name: invited_name.filter(|_| invited_email.is_some() && !is_new_account),
             }),
         ))
     }
@@ -671,10 +676,12 @@ impl ModelHooks for TeamMemberHooks {
         on_create: &mut OnCreate,
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let (invitation_permit, invited_phone) = on_create
+        let (invitation_permit, invited_phone, invited_name) = on_create
             .carry_forward
             .take::<TeamMemberCreateCarry>()
-            .map_or((None, None), |carry| (carry.permit, carry.phone));
+            .map_or((None, None, None), |carry| {
+                (carry.permit, carry.phone, carry.name)
+            });
         let project_id = created
             .get("projectId")
             .and_then(ou_db_pg::relation_id::read);
@@ -725,6 +732,9 @@ impl ModelHooks for TeamMemberHooks {
             if let Some(phone) = invited_phone.filter(|it| it.is_new_account || is_accepted) {
                 let inviter = &on_create.create_by.props;
                 add_invited_phone(ctx, &phone, project_id, user_id, inviter).await;
+            }
+            if let (Some(name), Some(pool)) = (invited_name, ctx.service.primary_pool()) {
+                in_background(name_unclaimed_account(pool.clone(), user_id.clone(), name)).await;
             }
         }
 
