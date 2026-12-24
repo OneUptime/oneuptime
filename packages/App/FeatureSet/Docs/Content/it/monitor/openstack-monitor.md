@@ -783,7 +783,7 @@ Un monitor che non costruisci da un template parte con due criteri:
 | 2 | Verifica se _nome del monitor_ è online | La prima query ha dati | Imposta il monitor su **Operativo**. |
 
 > [!IMPORTANT]
-> Un valore pari a `0` è un dato, quindi una metrica che spesso vale zero, come riavvii o errori, non manda il monitor offline. Per ricevere un avviso su un valore, parti da un template o aggiungi un criterio con una soglia. Quando non arrivano affatto dati e nessun criterio corrisponde, il monitor mantiene il suo stato e gli incidenti aperti restano aperti: il silenzio non è un rientro. Il tempo in cui OneUptime stesso non riceveva dati non è mai assenza di dati: un controllo la cui finestra lo contiene aspetta, come spiega [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
+> Un valore pari a `0` è un dato, quindi una metrica che spesso vale zero, come riavvii o errori, non manda il monitor offline. Per ricevere un avviso su un valore, parti da un template o aggiungi un criterio con una soglia. Quando non arrivano affatto dati e nessun criterio corrisponde, il monitor mantiene il suo stato e gli incidenti aperti restano aperti: il silenzio non è un rientro. Lo stesso vale per una risorsa che diventa silenziosa mentre altre inviano dati, finché non ne invia di nuovo, viene archiviata o è rimasta silenziosa per 24 ore. Il tempo in cui OneUptime stesso non riceveva dati non è mai assenza di dati: un controllo la cui finestra lo contiene aspetta, come spiega [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Terraform
 

@@ -56,7 +56,7 @@ fn slow_operations(filter_type: &str, options: Value) -> Value {
 
 /// Adds a criteria to a monitor of one step that brings it back to its default status by a
 /// condition, and opens nothing.
-fn with_recovery(
+pub(super) fn with_recovery(
     mut steps: Value,
     condition: Value,
 ) -> Result<Value, Box<dyn Error + Send + Sync>> {
@@ -144,18 +144,18 @@ async fn an_agent_that_stops_brings_no_monitor_back() -> TestResult {
 }
 
 /// How a monitor of a type watches all resources of a kind.
-struct Fleet {
-    monitor_type: &'static str,
+pub(super) struct Fleet {
+    pub(super) monitor_type: &'static str,
     config_key: &'static str,
     /// The table that lists the resources, and its columns with the name they send and with the
     /// time they last sent something.
-    listed_in: [&'static str; 3],
+    pub(super) listed_in: [&'static str; 3],
     /// The attribute with that name.
-    key: &'static str,
+    pub(super) key: &'static str,
 }
 
 impl Fleet {
-    const fn new(
+    pub(super) const fn new(
         monitor_type: &'static str,
         config_key: &'static str,
         listed_in: [&'static str; 3],
@@ -170,7 +170,12 @@ impl Fleet {
     }
 
     /// The average of a metric for each of the resources, over the ten minutes before a check.
-    fn averages(&self, metric: &str, group_by: &[&str], attributes: Value) -> (&str, Value) {
+    pub(super) fn averages(
+        &self,
+        metric: &str,
+        group_by: &[&str],
+        attributes: Value,
+    ) -> (&str, Value) {
         let config = json!({
             "rollingTime": "Past 10 Minutes",
             "metricViewConfig": {
@@ -193,7 +198,7 @@ impl Fleet {
 
 const SEEN: &str = "lastSeenAt";
 
-const FLEETS: [Fleet; 13] = [
+pub(super) const FLEETS: [Fleet; 13] = [
     Fleet::new(
         monitor_type::HOST,
         "hostMonitor",
@@ -276,7 +281,7 @@ const FLEETS: [Fleet; 13] = [
 
 /// Lists a resource in its table, by the name it sends: since a time, and with the last time it
 /// sent something.
-async fn list(
+pub(super) async fn list(
     project: &Project,
     [table, name_column, seen_column]: [&str; 3],
     name: &str,

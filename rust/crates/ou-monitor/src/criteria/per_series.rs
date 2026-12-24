@@ -8,6 +8,7 @@
 //! - `grouped`: the series and groups of a telemetry query;
 //! - `left_out`: what a check does not carry of what its query found;
 //! - `series_gone`: a metric query that found no series at all;
+//! - `silent`: series that nothing is heard of any more, while others report;
 //! - `standing`: what each series is to its monitor, when there are more than a check carries.
 //!
 //! Whether a monitor is judged so says its configuration, not what one check of it found: a
@@ -22,6 +23,7 @@ mod device_parts;
 mod grouped;
 mod left_out;
 mod series_gone;
+mod silent;
 mod standing;
 
 use behind_status::{wait_for_series_behind_status, JudgedOn};
@@ -32,6 +34,7 @@ use series_gone::NO_SERIES_MET_IT;
 pub(crate) use series_gone::{
     counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES,
 };
+pub(crate) use silent::{series_found, SeriesFound};
 pub(crate) use standing::{standing_of_each_series, SeriesStanding};
 
 /// How many disks one criteria is judged on at most, and how many ports, how many optics and how
@@ -332,6 +335,8 @@ struct CriteriaOverSeries<'a> {
     conditions_met: Vec<Vec<bool>>,
     /// The series it was in effect for until they met its recovery condition on this check.
     recovered: Vec<String>,
+    /// The series that have gone silent and that it is not over for.
+    silent: HashSet<String>,
     /// Why it is met although the check has no series at all, when it is.
     met_without_series: Option<String>,
     /// Which series it waits for, when it would bring the monitor back too soon: it is not met
@@ -359,6 +364,7 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
                 hits: Vec::new(),
                 conditions_met: Vec::new(),
                 recovered: Vec::new(),
+                silent: HashSet::new(),
                 met_without_series: None,
                 waits: None,
                 is_undecided: false,
@@ -409,6 +415,10 @@ impl CriteriaOverSeries<'_> {
         }
         if self.is_undecided {
             verdict.undecided_criteria_ids.push(self.id.clone());
+        }
+        if !self.silent.is_empty() {
+            let silent = verdict.silent_series.entry(self.id.clone());
+            silent.or_default().extend(self.silent);
         }
         let result = self.result;
         let mut result = result.unwrap_or_else(|| not_met_result(self.criteria, NO_SERIES_MET_IT));
@@ -676,6 +686,9 @@ fn write_down_series(
     left_out: LeftOut,
 ) {
     let behind = wait_for_series_behind_status(input, &mut criteria, judged_on);
+    let after = behind.after.as_deref().unwrap_or_default();
+    out.verdict.resources_of_series = silent::resources_to_keep(input, &criteria, after);
+    out.summary.events.extend(silent::event(input, &criteria));
     let default_status = default_status(input);
     out.verdict.per_series_mode = true;
     let carried = rows.as_ref().map(Vec::len);
