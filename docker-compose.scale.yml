@@ -50,13 +50,14 @@
 #       TELEMETRY_WRITER_APP_ROLE=all to have one start everything, as it did
 #       up to 18.3.0 (#12135).
 
+# As the app in docker-compose.yml: they start without Valkey and ClickHouse.
 x-scale-app-depends-on: &scale-app-depends-on
   postgres:
     condition: service_healthy
   valkey:
-    condition: service_healthy
+    condition: service_started
   clickhouse:
-    condition: service_healthy
+    condition: service_started
   app:
     condition: service_healthy
 

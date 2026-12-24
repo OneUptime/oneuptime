@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ou_app::datastores::{
     blob_store, blob_store_with_fallbacks, clickhouse_client, clickhouse_client_with_env,
@@ -183,39 +183,46 @@ fn a_clickhouse_client_is_made_from_the_settings() {
     );
 }
 
-#[tokio::test]
-async fn valkey_is_waited_for_then_given_up_on() -> TestResult {
-    let url = format!("redis://127.0.0.1:{}", closed_port()?);
-    let refused = connect_valkey(
-        &url,
-        &ValkeyTls::default(),
-        ValkeyTimeouts::default(),
-        Duration::from_millis(1200),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err(AppError::Datastore(message)) if message.contains("could not be reached"))
-    );
+/// The Valkey at `url`, which has `wait` to answer.
+async fn plain_valkey(url: &str, wait: Duration) -> Result<ValkeyCacheBackend, AppError> {
+    let (tls, timeouts) = (ValkeyTls::default(), ValkeyTimeouts::default());
+    connect_valkey(url, &tls, timeouts, wait).await
+}
 
+/// A server goes on without a Valkey that is away as it starts, or that takes connections and
+/// answers nothing, once it had its time; one the settings do not lead to is an error (#17777).
+#[tokio::test]
+async fn a_valkey_that_is_away_is_given_its_time_and_then_done_without() -> TestResult {
     let silent = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-    let address = silent.local_addr()?;
+    let silent_address = silent.local_addr()?;
     let held = tokio::spawn(async move {
         let mut open = Vec::new();
         while let Ok((stream, _)) = silent.accept().await {
             open.push(stream);
         }
     });
-    let url = format!("redis://{address}");
-    let unanswered = connect_valkey(
-        &url,
-        &ValkeyTls::default(),
-        ValkeyTimeouts::default(),
-        Duration::from_millis(500),
-    )
-    .await;
+    for address in [
+        format!("127.0.0.1:{}", closed_port()?),
+        silent_address.to_string(),
+    ] {
+        let (started, wait) = (Instant::now(), Duration::from_millis(500));
+        let away = plain_valkey(&format!("redis://{address}"), wait).await?;
+        assert!(started.elapsed() >= wait, "{address}");
+        assert!(away.is_away(), "{address}");
+        let asked = away.get("a key").await;
+        assert!(
+            matches!(&asked, Err(error) if error.is_away()),
+            "{address}: {asked:?}"
+        );
+    }
     held.abort();
+
+    let wrong = plain_valkey("redis://127.0.0.1:6379/300", Duration::ZERO).await;
+    let said = wrong.err().map(|error| error.to_string());
     assert!(
-        matches!(unanswered, Err(AppError::Datastore(message)) if message.contains("did not answer"))
+        said.as_ref()
+            .is_some_and(|said| said.starts_with("Valkey at 127.0.0.1:6379 cannot be used: ")),
+        "{said:?}"
     );
     Ok(())
 }

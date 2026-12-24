@@ -403,7 +403,7 @@ const OwnLogsSettings: SettingGroupDefinition = {
       name: "DATASTORE_BOOT_WAIT_TIMEOUT_MS",
       type: SettingType.Duration,
       description:
-        "How long the server waits for PostgreSQL, Valkey and ClickHouse as it starts before it exits. Unset, as long as they take.",
+        "How long the server waits for PostgreSQL as it starts before it exits. Unset, as long as it takes. It gives Valkey 5 seconds of that time and ClickHouse 15 at most, then starts without the one that does not answer.",
       min: 0,
       isMinExcluded: true,
     },

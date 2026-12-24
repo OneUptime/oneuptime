@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse가 응답하지 않음
 
-ClickHouse에는 로그, 메트릭, 트레이스, 모니터 결과가 저장됩니다. ClickHouse가 응답하지 않는 동안에는 이 중 어느 것도 저장되지 않습니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 디스크가 가득 찬 경우, 메모리가 부족한 경우입니다.
+ClickHouse에는 로그, 메트릭, 트레이스, 모니터 결과가 저장됩니다. ClickHouse가 응답하지 않는 동안에는 이 중 어느 것도 저장되지 않습니다. 로그, 메트릭, 트레이스 모니터는 응답을 기다립니다. 그 밖의 모든 모니터, 인시던트, 온콜 호출은 계속됩니다. OneUptime은 이것이 없어도 시작하고, 응답하는 즉시 사용합니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 디스크가 가득 찬 경우, 메모리가 부족한 경우입니다.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey가 응답하지 않음
 
-Valkey는 OneUptime의 캐시, 요청 제한 카운터, 잠금을 담고 실시간 업데이트를 전달합니다. 응답하지 않는 동안에는 실시간 업데이트가 멈추고, 시도 횟수를 셀 수 없어 아무도 로그인할 수 없습니다. 모니터, 온콜 호출과 그 밖의 백그라운드 작업은 계속됩니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
+Valkey는 OneUptime의 캐시, 요청 제한 카운터, 잠금을 담고 실시간 업데이트를 전달합니다. 응답하지 않는 동안에는 실시간 업데이트가 멈추고, 시도 횟수를 셀 수 없어 아무도 로그인할 수 없습니다. 모니터, 온콜 호출과 그 밖의 백그라운드 작업은 계속됩니다. OneUptime은 이것이 없어도 시작하고, 응답하는 즉시 사용합니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
 
 :::tabs
 @tab Docker Compose

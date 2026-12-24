@@ -1532,7 +1532,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("ClickHouse"),
     guide: ONEUPTIME_HEALTH_GUIDES.clickhouse,
     words: translationKey(
-      "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved.",
+      "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved. Checks, incidents and paging go on without it.",
     ),
     fix: translationKey(
       "Check that ClickHouse is running, and read its log for the reason.",
@@ -1542,7 +1542,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Valkey"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkey,
     words: translationKey(
-      "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.",
+      "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves. Checks, incidents and paging go on without it.",
     ),
     fix: translationKey(
       "Check that Valkey is running, and read its log for the reason.",

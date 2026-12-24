@@ -5,12 +5,14 @@
 
 mod behind;
 mod deserializer;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod wal_flush;
 
 pub use behind::RowsLeft;
 pub use deserializer::*;
+pub use tables::ReleaseTables;
 pub use wal_flush::*;
 
 mod on_cluster;
@@ -849,6 +851,8 @@ pub struct ClickHouseClient {
     pub(super) received_observer: Arc<OnceLock<ClickHouseInsertObserver>>,
     // The rows kept to be written behind whoever made them, if this client does so.
     behind: Option<Arc<behind::RowsBehind>>,
+    // Whether the tables are this release's: nothing is written to them, or read, until they are.
+    tables: ReleaseTables,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -958,6 +962,7 @@ impl ClickHouseClient {
             insert_observer: Arc::new(OnceLock::new()),
             received_observer: Arc::new(OnceLock::new()),
             behind: None,
+            tables: ReleaseTables::default(),
         })
     }
 
@@ -999,21 +1004,27 @@ impl ClickHouseClient {
     /// A client of the same server that waits `timeout` for each answer: a
     /// distributed DDL (`RENAME`, `DROP ... ON CLUSTER`) outlasts a query.
     pub fn with_request_timeout(&self, timeout: Duration) -> Result<Self, ClickHouseError> {
-        Self::new(ClickHouseConfig {
+        let client = Self::new(ClickHouseConfig {
             request_timeout: timeout,
             ..self.config.clone()
-        })
+        })?;
+        Ok(client.needing(self.tables.clone()))
     }
 
-    /// This client's turn for a request other than an insert, waiting while
+    /// This client's turn to send `sql`, which is no insert, waiting while
     /// `max_open_connections` are open.
-    pub(super) async fn request_turn(&self) -> Result<OwnedSemaphorePermit, ClickHouseError> {
+    pub(super) async fn request_turn(
+        &self,
+        sql: &str,
+    ) -> Result<OwnedSemaphorePermit, ClickHouseError> {
+        self.may_run(sql)?;
         next_turn(&self.request_turns).await
     }
 
     /// This client's turn for an insert, waiting while
     /// `ingest_max_open_connections` are open.
     pub(super) async fn insert_turn(&self) -> Result<OwnedSemaphorePermit, ClickHouseError> {
+        self.may_insert()?;
         next_turn(&self.insert_turns).await
     }
 
@@ -1176,7 +1187,7 @@ impl ClickHouseClient {
         let op = db_metrics::summarize_sql_operation(sql);
         let started = Instant::now();
         let result = async {
-            let _turn = self.request_turn().await?;
+            let _turn = self.request_turn(sql).await?;
             let mut req = self
                 .statement_post(path, sql)
                 .query(&self.config.statement_settings)
@@ -1366,7 +1377,7 @@ impl ClickHouseClient {
         let op = db_metrics::summarize_sql_operation(&statement.sql);
         let started = Instant::now();
         let result = async {
-            let turn = self.request_turn().await?;
+            let turn = self.request_turn(&statement.sql).await?;
             let response = self
                 .statement_request(statement, settings, Some("JSONEachRow"), &[])
                 .send()
@@ -1475,7 +1486,7 @@ impl ClickHouseClient {
         let op = db_metrics::summarize_sql_operation(&statement.sql);
         let started = Instant::now();
         let result = async {
-            let _turn = self.request_turn().await?;
+            let _turn = self.request_turn(&statement.sql).await?;
             let request = self.statement_request(statement, settings, format, extra_http_params);
             let response = request.send().outside().await.map_err(no_answer)?;
             whole_answer(response).outside().await
@@ -1514,7 +1525,7 @@ impl ClickHouseClient {
         let op = db_metrics::summarize_sql_operation(clean);
         let started = Instant::now();
         let text_res = async {
-            let _turn = self.request_turn().await?;
+            let _turn = self.request_turn(&query).await?;
             let response = self
                 .statement_post("/", &query)
                 .query(&[
@@ -1562,7 +1573,7 @@ impl ClickHouseClient {
         let op = db_metrics::summarize_sql_operation(sql);
         let started = Instant::now();
         let result = async {
-            let _turn = self.request_turn().await?;
+            let _turn = self.request_turn(sql).await?;
             let resp = self
                 .statement_post("/", sql)
                 .query(&pairs)

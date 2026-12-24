@@ -492,6 +492,7 @@ impl RealServer {
                 longest_retry: Duration::from_millis(100),
             },
             datastore_wait: Duration::from_secs(5),
+            clickhouse_tables: Default::default(),
             health_interval: Duration::from_secs(5),
             enterprise: None,
             // Nothing to migrate, as above.
@@ -509,10 +510,7 @@ impl RealServer {
         ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
-        });
-        Ok(Some(Self {
+        let server = Self {
             pool,
             url,
             home: tempfile::tempdir()?,
@@ -523,8 +521,27 @@ impl RealServer {
             _files: files,
             _wal: wal,
             _db: db,
-            _server: server,
-        }))
+            _server: tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            }),
+        };
+        tokio::time::timeout(Duration::from_secs(120), server.has_opened()).await??;
+        Ok(Some(server))
+    }
+
+    /// Waits until the boot has opened the routes, a moment after it has mounted them.
+    async fn has_opened(&self) -> TestResult {
+        let ready = "/status/ready";
+        while self
+            .ask(reqwest::Method::GET, ready, API_KEY, None)
+            .await?
+            .0
+            == 503
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.forget_sent();
+        Ok(())
     }
 
     /// The ClickHouse database the server writes what it ingests to, for the test to read.

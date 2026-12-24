@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse no responde
 
-ClickHouse guarda los registros, las métricas, las trazas y los resultados de los monitores. Mientras no responde, no se guarda nada de eso. Las causas habituales: su contenedor o su pod se detuvo, su disco está lleno o se quedó sin memoria.
+ClickHouse guarda los registros, las métricas, las trazas y los resultados de los monitores. Mientras no responde, no se guarda nada de eso. Los monitores de registros, métricas y trazas esperan a que responda. Los demás monitores, los incidentes y los avisos de guardia continúan. OneUptime también arranca sin él y lo usa en cuanto responde. Las causas habituales: su contenedor o su pod se detuvo, su disco está lleno o se quedó sin memoria.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey no responde
 
-Valkey guarda la caché de OneUptime, sus contadores de límites de frecuencia y sus bloqueos, y transmite las actualizaciones en vivo. Mientras no responde, se detienen las actualizaciones en vivo y nadie puede iniciar sesión, porque no se pueden contar los intentos. Los monitores, los avisos de guardia y los demás trabajos en segundo plano continúan. Las causas habituales: su contenedor o su pod se detuvo, se quedó sin memoria o la contraseña con la que se conecta OneUptime no es la de Valkey.
+Valkey guarda la caché de OneUptime, sus contadores de límites de frecuencia y sus bloqueos, y transmite las actualizaciones en vivo. Mientras no responde, se detienen las actualizaciones en vivo y nadie puede iniciar sesión, porque no se pueden contar los intentos. Los monitores, los avisos de guardia y los demás trabajos en segundo plano continúan. OneUptime también arranca sin él y lo usa en cuanto responde. Las causas habituales: su contenedor o su pod se detuvo, se quedó sin memoria o la contraseña con la que se conecta OneUptime no es la de Valkey.
 
 :::tabs
 @tab Docker Compose
