@@ -13,9 +13,12 @@
 //! - whoever the step it waits for asks, and was not asked about it yet, is asked (`asks`,
 //!   `requests`).
 //!
+//! Once it is approved by its last step, or rejected, whoever sent it is told (`answers`).
+//!
 //! Nothing here holds up, or fails, the save it follows: it runs in the background once that is
 //! written, and what it cannot do is logged.
 
+mod answers;
 mod asks;
 mod chat_copies;
 mod decisions;
