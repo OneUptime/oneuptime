@@ -110,6 +110,11 @@ const DEFAULT_LOOKUP_RETRIES: u32 = 2;
 /// attempt says more ([`unreadable`]).
 const CHECK_NOT_READ: &str = "The probe could not read the answer to this check.";
 
+/// What a monitor's test says when this probe is itself offline, of which a scheduled check says
+/// nothing.
+const PROBE_OFFLINE: &str = "This probe cannot reach the internet at the moment, so it could not \
+                             check this. Pick another probe, then test again.";
+
 /// What a path trace says that the probe's own code failed in.
 const PATH_NOT_READ: &str = "The probe could not read the network path to this host.";
 
@@ -741,85 +746,70 @@ impl MonitorExecutor {
     }
 
     /// [`Self::execute_monitor_json`] for a check that must end within `limit`: the step that is
-    /// still running then has failed, and the steps after it wait for the next check.
+    /// still running then has failed, and the steps after it wait for the next check. Those of a
+    /// test, which is made once, have failed too.
     pub(crate) async fn execute_monitor_within(
         &self,
         limit: Option<CheckLimit>,
         monitor: &Value,
         probe_id: &str,
     ) -> Vec<ProbeMonitorResponse> {
-        let monitor_id = extract_id(monitor.get("_id").or_else(|| monitor.get("id")))
-            .unwrap_or_else(|| "unknown-monitor".to_string());
-        let project_id =
-            extract_id(monitor.get("projectId")).unwrap_or_else(|| "unknown-project".to_string());
-        // A monitor without a type is one the probe does not check.
-        let monitor_type = monitor
-            .get("monitorType")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-
-        let steps = steps_of(monitor);
-        let default_monitor_status_id = monitor
-            .pointer("/monitorSteps/value/defaultMonitorStatusId")
-            .or_else(|| monitor.pointer("/monitorSteps/defaultMonitorStatusId"))
-            .and_then(|v| extract_id(Some(v)));
-
+        let monitor = MonitorToCheck::of(monitor);
+        let monitor_type = monitor.monitor_type;
         let type_attribute = if monitor_type.is_empty() {
             "unknown"
         } else {
             monitor_type
         };
-        if steps.is_empty() {
+        if monitor.steps.is_empty() {
             metrics::MONITOR_CHECK_COUNT.add(
                 1.0,
                 &[("monitor.type", type_attribute), ("outcome", "no_step")],
             );
         }
 
-        let mut results = Vec::with_capacity(steps.len());
-        for step in steps {
+        let is_test = limit.is_some_and(|limit| limit.is_of_a_test());
+        let mut results = Vec::with_capacity(monitor.steps.len());
+        for step in monitor.steps {
             // The step's time in its check's budget: what is left of it, and at least the
             // step's share, some kept for the traceroute a failed network check may take.
             check_budget::start_step(
-                steps.len(),
+                monitor.steps.len(),
                 PATH_TRACED_MONITOR_TYPES.contains(&monitor_type),
             );
-            let step_val = step.get("value").unwrap_or(step);
+            let (step, step_id) = step_and_id(step);
             // In a scheduled check, what the step checks: a failure of a public address may
             // be held while a self-hosted probe has lost the internet access it had.
-            probe_egress::start_step(|| CheckTarget::of(&monitor_id, monitor_type, step_val));
-            let step_id = extract_id(step_val.get("id")).unwrap_or_else(|| "step-0".to_string());
+            probe_egress::start_step(|| CheckTarget::of(&monitor.id, monitor_type, step));
             let started = Instant::now();
-            let meta = StepMeta {
-                monitor_type,
-                project_id: &project_id,
-                monitor_id: &monitor_id,
-                step_id: &step_id,
-                probe_id,
-                default_monitor_status_id: default_monitor_status_id.as_deref(),
-                limit,
-            };
+            let meta = monitor.step(&step_id, probe_id, limit);
             // An error in the code of one check fails that check, and ends no other.
-            let checked = unreadable::part(self.execute_step_with_meta(meta, step_val));
-            let what = format!("Monitor {monitor_id} ({monitor_type}), step {step_id}");
+            let checked = unreadable::part(self.execute_step_with_meta(meta, step));
+            let what = format!("Monitor {} ({monitor_type}), step {step_id}", monitor.id);
             let checked = unreadable::checking(what, checked);
             let checked = match limit {
                 Some(limit) => limit.wait_for_step(checked).await.ok_or(limit),
                 None => Ok(checked.await),
             };
-            let checked = match checked {
-                Ok(checked) => checked,
+            let has_ended = checked.is_ok();
+            let result = match checked {
+                Ok(checked) => {
+                    let outcome = checked.as_ref().map_or("error", outcome_of);
+                    record_check(type_attribute, outcome, started.elapsed());
+                    checked.unwrap_or_else(|| Some(failed_step(meta, step, CHECK_NOT_READ)))
+                }
                 Err(limit) => {
                     record_check(type_attribute, "timeout", started.elapsed());
-                    results.extend(self.step_not_ended(meta, step_val, limit).await);
-                    break;
+                    self.step_not_ended(meta, step, limit).await
                 }
             };
-            let outcome = checked.as_ref().map_or("error", outcome_of);
-            record_check(type_attribute, outcome, started.elapsed());
-            results.extend(
-                checked.unwrap_or_else(|| Some(failed_step(meta, step_val, CHECK_NOT_READ))),
-            );
+            // A scheduled check says nothing while this probe is itself offline. Whoever waits for
+            // a test is told.
+            results
+                .extend(result.or_else(|| is_test.then(|| failed_step(meta, step, PROBE_OFFLINE))));
+            if !has_ended && !is_test {
+                break;
+            }
         }
         results
     }
@@ -833,12 +823,15 @@ impl MonitorExecutor {
         limit: CheckLimit,
     ) -> Option<ProbeMonitorResponse> {
         let cause = limit.exceeded();
-        tracing::error!(
-            "Monitor {} ({}): {cause} Raise PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor \
-             legitimately needs longer.",
-            meta.monitor_id,
-            meta.monitor_type,
-        );
+        // Whoever waits for a test reads it at the page.
+        if !limit.is_of_a_test() {
+            tracing::error!(
+                "Monitor {} ({}): {cause} Raise PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor \
+                 legitimately needs longer.",
+                meta.monitor_id,
+                meta.monitor_type,
+            );
+        }
         if !self.online_check.can_probe_website_monitors().await {
             return None;
         }
@@ -924,6 +917,75 @@ impl MonitorExecutor {
         }
         Some(resp)
     }
+}
+
+/// A monitor to check, or to test, as the server hands it out.
+struct MonitorToCheck<'a> {
+    id: String,
+    project_id: String,
+    /// Empty for a monitor without a type, which the probe does not check.
+    monitor_type: &'a str,
+    default_monitor_status_id: Option<String>,
+    steps: &'a [Value],
+}
+
+impl<'a> MonitorToCheck<'a> {
+    fn of(monitor: &'a Value) -> Self {
+        let id = monitor.get("_id").or_else(|| monitor.get("id"));
+        let default_monitor_status_id = monitor
+            .pointer("/monitorSteps/value/defaultMonitorStatusId")
+            .or_else(|| monitor.pointer("/monitorSteps/defaultMonitorStatusId"));
+        Self {
+            id: extract_id(id).unwrap_or_else(|| "unknown-monitor".to_string()),
+            project_id: extract_id(monitor.get("projectId"))
+                .unwrap_or_else(|| "unknown-project".to_string()),
+            monitor_type: monitor
+                .get("monitorType")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            default_monitor_status_id: extract_id(default_monitor_status_id),
+            steps: steps_of(monitor),
+        }
+    }
+
+    /// What identifies its step `step_id`.
+    fn step<'b>(
+        &'b self,
+        step_id: &'b str,
+        probe_id: &'b str,
+        limit: Option<CheckLimit>,
+    ) -> StepMeta<'b> {
+        StepMeta {
+            monitor_type: self.monitor_type,
+            project_id: &self.project_id,
+            monitor_id: &self.id,
+            step_id,
+            probe_id,
+            default_monitor_status_id: self.default_monitor_status_id.as_deref(),
+            limit,
+        }
+    }
+}
+
+/// A step of a monitor without its wrapper, and its id.
+fn step_and_id(step: &Value) -> (&Value, String) {
+    let step = step.get("value").unwrap_or(step);
+    let id = extract_id(step.get("id")).unwrap_or_else(|| "step-0".to_string());
+    (step, id)
+}
+
+/// What the steps of `monitor` say when none of them could be checked, because of `cause`.
+pub(crate) fn not_checked(
+    monitor: &Value,
+    probe_id: &str,
+    cause: &str,
+) -> Vec<ProbeMonitorResponse> {
+    let monitor = MonitorToCheck::of(monitor);
+    let failed = |step| {
+        let (step, step_id) = step_and_id(step);
+        failed_step(monitor.step(&step_id, probe_id, None), step, cause)
+    };
+    monitor.steps.iter().map(failed).collect()
 }
 
 /// Metadata identifying the monitor step being executed.
