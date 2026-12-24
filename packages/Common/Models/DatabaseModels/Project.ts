@@ -2517,7 +2517,7 @@ export default class Project extends TenantModel {
     allowedValues: Object.values(SecurityCaseAiMode),
     title: "Security Case AI: Edge",
     description:
-      "Whether OneUptime AI may block a case's address at the edge, for at most 24 hours: Off, Ask or OnItsOwn. OnItsOwn takes effect only once a Security Admin confirms it; until then OneUptime AI asks.",
+      "Whether OneUptime AI may block a case's address at the edge, for at most 24 hours: Off, Ask or OnItsOwn. OnItsOwn takes effect only once a Project Owner or Project Admin confirms it; until then OneUptime AI asks.",
     defaultValue: SecurityCaseAiMode.Ask,
     example: SecurityCaseAiMode.Ask,
   })
