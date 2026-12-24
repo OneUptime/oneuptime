@@ -12,7 +12,7 @@ use ou_db_pg::metadata::{find_column, find_table};
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::{
     CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission,
+    UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
 };
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
@@ -527,6 +527,14 @@ impl Acme {
 
 /// The service every record is created through, with the hooks the server gives it.
 pub(super) fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
+    service_telling(pool, None)
+}
+
+/// [`service_on`], whose writes tell `workflows`.
+pub(super) fn service_telling(
+    pool: &PgPool,
+    workflows: Option<Arc<dyn WorkflowTriggerEmitter>>,
+) -> TestResult<Arc<PgService>> {
     let mut hooks = PgHookRegistry::new();
     register_base_model_hooks(
         &mut hooks,
@@ -545,6 +553,7 @@ pub(super) fn service_on(pool: &PgPool) -> TestResult<Arc<PgService>> {
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             hooks,
+            workflow_emitter: workflows,
             ..PgServiceConfig::default()
         },
     )))

@@ -492,6 +492,18 @@ impl Drop for CreateInProgressGuard {
 pub trait WorkflowTriggerEmitter: Send + Sync {
     /// Enqueues a workflow trigger event.
     async fn emit_workflow(&self, event: WorkflowTriggerEvent);
+
+    /// Starts the workflows that listen for the new record of `event`, each once, however often it
+    /// is asked to: a create asks, and so does whoever goes on with it
+    /// ([`super::PgService::finish_create`]).
+    ///
+    /// # Errors
+    ///
+    /// When the workflows cannot be read, or one of them cannot be started, for now.
+    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
+        self.emit_workflow(event).await;
+        Ok(())
+    }
 }
 
 /// In-memory workflow trigger emitter for tests.

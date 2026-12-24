@@ -5,10 +5,11 @@
 //! The job of an incident, an alert, an episode, a maintenance event and a monitor is queued with
 //! the record itself, in one write ([`job_of_create`]), and holds what its create needs to go on
 //! ([`CreateToGoOnWith`]). While the create's steps run they hold the job back ([`keep`]), so that
-//! the owners and roles they add wait for the Created message; once they are done the create lets
-//! it go ([`let_go_when_done`]). Where the server stops in between, the job runs by itself after
-//! [`HELD_FOR_AT_MOST_SECONDS`] and does first what the create had left to do. So it does, a few
-//! seconds later, where a step of the create failed.
+//! the owners and roles they add wait for the Created message; once they are done, and the workflows
+//! that listen for a new record have started, the create lets it go ([`let_go_when_done`]). Where the
+//! server stops in between, the job runs by itself after [`HELD_FOR_AT_MOST_SECONDS`] and does first
+//! what the create had left to do. So it does, a few seconds later, where a step of the create
+//! failed.
 //!
 //! The job of other records is queued as their create begins its work ([`hold`]).
 
@@ -154,8 +155,8 @@ fn hold_back(pool: &PgPool, queue: &'static str, key: String, held_for: Duration
     })))
 }
 
-/// What a create's `on_create_success` carries to its `after_create_owners` once its steps are
-/// done, for [`let_go_when_done`].
+/// What a create's hooks carry to its `on_create_end` once its steps are done, for
+/// [`let_go_when_done`].
 #[derive(Debug)]
 pub struct StepsDone {
     /// Holds the job back until then.

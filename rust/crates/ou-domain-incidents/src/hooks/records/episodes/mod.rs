@@ -1077,7 +1077,7 @@ impl ModelHooks for EpisodeHooks {
         Ok(created)
     }
 
-    async fn after_create_owners(
+    async fn on_create_end(
         &self,
         _ctx: HookContext<'_>,
         on_create: &mut OnCreate,

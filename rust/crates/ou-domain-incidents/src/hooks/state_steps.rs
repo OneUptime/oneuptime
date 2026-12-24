@@ -5,8 +5,8 @@
 //! The line that the change adds to the record's timeline queues a job in its own write
 //! ([`job_of_line`]). The server that wrote the line does all of it at once: it holds the job back
 //! as long as that takes, and takes it back at the end. Where a step failed, or the server stopped,
-//! the job goes on with the line (`PgService::go_on_with_create`). It does every step once more, and
-//! one that is done already finds nothing left to do.
+//! the job goes on with the line (`PgService::finish_create`). It does every step once more, and one
+//! that is done already finds nothing left to do.
 
 use super::{enqueue_follow_up_job, follow_up_job, moment_of, FormFollowUpStateChangeRelay};
 use crate::paging_feed::PagingFeedDeps;

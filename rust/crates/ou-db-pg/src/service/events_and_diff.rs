@@ -3,7 +3,7 @@
 use super::audit_changes::{AuditedChange, ChangedRow};
 use super::*;
 use crate::heap_future::boxed;
-use crate::hooks::UpdateBy;
+use crate::hooks::{OnCreate, UpdateBy};
 use crate::metadata::{
     find_column, find_relation, is_server_owned_on_create, is_server_owned_on_update,
     join_table_columns,
@@ -165,6 +165,42 @@ impl PgService {
                 .await;
             }
         }
+    }
+
+    /// Starts the workflows that listen for a new record of `table`, unless a hook of its create
+    /// says otherwise: `row` is the record as `on_create` leaves it. Those that cannot be started
+    /// for now are a step left to do.
+    pub(super) async fn start_workflows_of_new(
+        &self,
+        table: &PgTableDescriptor,
+        on_create: &OnCreate,
+        record_id: &str,
+        tenant_id: Option<String>,
+        row: &PgRow,
+    ) {
+        if !table.workflow_create || !on_create.starts_workflows {
+            return;
+        }
+        let Some(emitter) = self.workflow_emitter() else {
+            return;
+        };
+        let started = emitter
+            .emit_create(WorkflowTriggerEvent {
+                table_name: table.table_name.to_string(),
+                trigger: "on-create".to_string(),
+                record_id: record_id.to_string(),
+                tenant_id,
+                data: row.clone(),
+                is_part_of_create: false,
+                heard_only_where_watched: false,
+                updated_custom_fields: None,
+            })
+            .await;
+        let failure = format!(
+            "The workflows that listen for a new {} could not be started for {record_id}",
+            table.singular_name.to_lowercase()
+        );
+        on_create.steps_left.or_left(started, (), &failure);
     }
 
     /// Starts the `on-update` workflows of the row `id` of `table` in `tenant_id` that watch one

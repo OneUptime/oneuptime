@@ -501,8 +501,18 @@ impl ModelHooks for RecordHooks {
         if self.record == Record::Alert && stage != StartingStage::Resolved {
             self.check_incidents_again(&project_id, &record_id).await;
         }
-        let record = self.record.workspace(&project_id, &record_id);
         on_create.carry_forward = CarryForward::new(done);
+    }
+
+    async fn on_create_end(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        let record = self
+            .record
+            .workspace(&id_of(created, "projectId"), &id_of(created, "_id"));
         record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
     }
 

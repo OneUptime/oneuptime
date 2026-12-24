@@ -218,7 +218,7 @@ pub struct RunRequest {
 /// What became of a run the queue was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueuedRun {
-    /// Its log row is `Scheduled` and its job is on the queue.
+    /// It has its log row, and its job is on the queue.
     Scheduled {
         /// The run's log row.
         workflow_log_id: String,
@@ -257,6 +257,17 @@ pub enum RunQueueError {
     /// The job could not be queued; the run's log row stays `Scheduled`, as Node leaves it.
     #[error("Failed to enqueue workflow job: {0}")]
     Queue(String),
+}
+
+impl RunQueueError {
+    /// Whether the run was refused, as it would be at another try. Anything else may pass.
+    pub(crate) fn is_refusal(&self) -> bool {
+        match self {
+            Self::NotFound | Self::Archived | Self::TurnedOff | Self::ProjectBlocked => true,
+            Self::Store(error) => error.is_refusal(),
+            Self::Sql(_) | Self::Queue(_) => false,
+        }
+    }
 }
 
 /// `QueueWorkflow` on Node's tables and the PostgreSQL job queue (see the module).
@@ -307,6 +318,47 @@ impl PgRunQueue {
     /// there, archived or turned off, nor of a blocked project; one its project's plan refuses
     /// is written down as refused; any other is written down as `Scheduled` and queued.
     pub async fn add_workflow_to_queue(&self, run: RunRequest) -> Result<QueuedRun, RunQueueError> {
+        let let_in = self.let_in(&run, None).await?;
+        self.queue_job_of(&run, let_in).await
+    }
+
+    /// [`Self::add_workflow_to_queue`], for the run `run_id` ([`run_id_of`]), which starts once,
+    /// however often it is asked for. When it has its log row by now, whoever asked before may not
+    /// have come to queue its job, so that is queued again: a job leaves a run alone that another
+    /// one has started.
+    pub(crate) async fn add_run_to_queue(
+        &self,
+        run_id: &str,
+        run: RunRequest,
+    ) -> Result<QueuedRun, RunQueueError> {
+        let let_in_before = QueuedRun::Scheduled {
+            workflow_log_id: run_id.to_string(),
+        };
+        let let_in = if self.has_log_row(run_id).await? {
+            let_in_before
+        } else {
+            match self.let_in(&run, Some(run_id)).await {
+                // Somebody asks for it at the same time, and was faster.
+                Err(RunQueueError::Store(DbError::ValueTaken { .. })) => let_in_before,
+                let_in => let_in?,
+            }
+        };
+        self.queue_job_of(&run, let_in).await
+    }
+
+    async fn has_log_row(&self, run_id: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM \"WorkflowLog\" WHERE \"_id\" = $1::uuid)")
+            .bind(run_id)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// Lets `run` in, or refuses it, and writes its log row, of the id `run_id` if it has one.
+    async fn let_in(
+        &self,
+        run: &RunRequest,
+        run_id: Option<&str>,
+    ) -> Result<QueuedRun, RunQueueError> {
         let workflow: Option<(Option<bool>, Option<bool>, String)> = sqlx::query_as(
             "SELECT \"isEnabled\", \"isArchived\", \"projectId\"::text FROM \"Workflow\" \
              WHERE \"_id\" = $1::uuid AND \"deletedAt\" IS NULL",
@@ -325,9 +377,10 @@ impl PgRunQueue {
         if project.is_some_and(|project| project.is_blocked) {
             return Err(RunQueueError::ProjectBlocked);
         }
+        let ids = (run_id, project_id.as_str());
         if let Some(refusal) = self.plan_refusal(&project_id).await? {
             let workflow_log_id = self
-                .write_run_log(&run, &project_id, STATUS_WORKFLOW_COUNT_EXCEEDED, &refusal)
+                .write_run_log(run, ids, STATUS_WORKFLOW_COUNT_EXCEEDED, &refusal)
                 .await?;
             return Ok(QueuedRun::RefusedByPlan {
                 workflow_log_id,
@@ -336,17 +389,28 @@ impl PgRunQueue {
         }
         let scheduled = format!("Workflow {} Scheduled.", run.workflow_id);
         let workflow_log_id = self
-            .write_run_log(&run, &project_id, STATUS_SCHEDULED, &scheduled)
+            .write_run_log(run, ids, STATUS_SCHEDULED, &scheduled)
             .await?;
         if let Some(cache) = &self.quota_cache {
             cache.increment(&project_id).await;
         }
-        let job = workflow_run_job(&run, &workflow_log_id, Utc::now());
-        self.jobs
-            .enqueue(&job)
-            .await
-            .map_err(|error| RunQueueError::Queue(error.to_string()))?;
         Ok(QueuedRun::Scheduled { workflow_log_id })
+    }
+
+    /// Queues the job of `run` when it was let in.
+    async fn queue_job_of(
+        &self,
+        run: &RunRequest,
+        let_in: QueuedRun,
+    ) -> Result<QueuedRun, RunQueueError> {
+        if let QueuedRun::Scheduled { workflow_log_id } = &let_in {
+            let job = workflow_run_job(run, workflow_log_id, Utc::now());
+            self.jobs
+                .enqueue(&job)
+                .await
+                .map_err(|error| RunQueueError::Queue(error.to_string()))?;
+        }
+        Ok(let_in)
     }
 
     /// `checkPlan`: why the project's plan lets no more runs start now, if it does not. A
@@ -383,11 +447,14 @@ impl PgRunQueue {
     async fn write_run_log(
         &self,
         run: &RunRequest,
-        project_id: &str,
+        (run_id, project_id): (Option<&str>, &str),
         status: &str,
         line: &str,
     ) -> Result<String, RunQueueError> {
         let mut row = Map::new();
+        if let Some(run_id) = run_id {
+            row.insert("_id".into(), Value::from(run_id));
+        }
         row.insert("workflowId".into(), Value::from(run.workflow_id.as_str()));
         row.insert("projectId".into(), Value::from(project_id));
         row.insert("isTestRun".into(), Value::Bool(false));

@@ -730,6 +730,19 @@ impl ModelHooks for HandsOn {
     ) {
         self.0.push("after_create_owners");
     }
+
+    async fn on_create_end(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        _created: &PgRow,
+    ) {
+        self.0.push(if on_create.steps_left.are_any() {
+            "create_end: steps left"
+        } else {
+            "create_end"
+        });
+    }
 }
 
 #[tokio::test]
@@ -752,6 +765,7 @@ async fn a_create_that_goes_on_does_what_follows_its_write() -> TestResult {
             "create_success: resumed false, Some(\"carried\"), 1 picked",
             "after_create_owners",
             "workflow:on-create",
+            "create_end",
             "realtime:create",
         ]
     );
@@ -769,6 +783,21 @@ async fn a_create_that_goes_on_does_what_follows_its_write() -> TestResult {
         [
             "create_success: resumed true, Some(\"kept\"), 1 picked",
             "after_create_owners",
+            "create_end",
+            "realtime:create",
+        ]
+    );
+    // The job the record was written with starts the workflows too.
+    service
+        .finish_create(incident, id, create_by("Up"), json!("kept"))
+        .await?;
+    assert_eq!(
+        log.take(),
+        [
+            "create_success: resumed true, Some(\"kept\"), 1 picked",
+            "after_create_owners",
+            "workflow:on-create",
+            "create_end",
             "realtime:create",
         ]
     );
@@ -791,6 +820,74 @@ async fn a_create_that_goes_on_does_what_follows_its_write() -> TestResult {
         .await?;
     assert_eq!(gone, None);
     assert_eq!(log.take(), Vec::<String>::new());
+    Ok(())
+}
+
+/// An emitter that starts no workflow of a new record while it is told to fail.
+struct FailsToStart {
+    log: Arc<Log>,
+    failure: Mutex<Option<DbError>>,
+}
+
+#[async_trait]
+impl WorkflowTriggerEmitter for FailsToStart {
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+        self.log.push(format!("workflow:{}", event.trigger));
+    }
+
+    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
+        let failure = self.failure.lock().clone();
+        if let Some(failure) = failure {
+            self.log.push("no workflow started");
+            return Err(failure);
+        }
+        self.emit_workflow(event).await;
+        Ok(())
+    }
+}
+
+/// Workflows that cannot be started for now are a step their record's create leaves: its last hook
+/// hears of it, and who goes on with the create starts them, or says that it could not either.
+#[tokio::test]
+async fn a_new_records_workflows_that_do_not_start_are_a_step_left() -> TestResult {
+    let incident = table("Incident")?;
+    let log = Arc::new(Log::default());
+    let emitter = Arc::new(FailsToStart {
+        log: log.clone(),
+        failure: Mutex::new(Some(DbError::Database("no connection".to_string()))),
+    });
+    let mut registry = PgHookRegistry::new();
+    registry.register("Incident", Arc::new(HandsOn(log.clone())))?;
+    let config = PgServiceConfig {
+        workflow_emitter: Some(emitter.clone()),
+        hooks: registry,
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(Arc::new(InMemoryPgExecutor::new()), config);
+    let create_by = || CreateBy::new(row(json!({ "title": "Down" })), owner());
+    let created = service.create_with(incident, create_by()).await?;
+    let failed = [
+        "after_create_owners",
+        "no workflow started",
+        "create_end: steps left",
+    ];
+    assert_eq!(log.take()[1..], failed);
+
+    let id = id_of(&created.record)?;
+    let went_on = service
+        .finish_create(incident, id, create_by(), Value::Null)
+        .await;
+    assert!(matches!(went_on, Err(DbError::Database(_))), "{went_on:?}");
+    assert_eq!(log.take()[1..], failed);
+
+    *emitter.failure.lock() = None;
+    service
+        .finish_create(incident, id, create_by(), Value::Null)
+        .await?;
+    assert_eq!(
+        log.take()[1..],
+        ["after_create_owners", "workflow:on-create", "create_end"]
+    );
     Ok(())
 }
 
