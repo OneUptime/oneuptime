@@ -183,7 +183,7 @@ RDAP går gjennom sondens proxyinnstillinger, WHOIS gjør det ikke. Tillat utgå
 :::
 
 :::details Utløpsdatoen er tom, og utløpskriteriene utløses aldri
-Registeret publiserer ingen utløpsdato, eller en i en form som ikke kan tolkes. Utløpskriterier kan ikke avgjøre noe uten en dato, så de holder seg stille. **Er tilkoblet** forteller deg fortsatt om posten kan leses.
+Registeret publiserer ingen utløpsdato, eller en i en form som ikke kan tolkes. Registrene for `.at`, `.be`, `.de` og `.eu` publiserer for eksempel ingen. Utløpskriterier kan ikke avgjøre noe uten en dato, så de holder seg stille. **Er tilkoblet** forteller deg fortsatt om posten kan leses.
 :::
 
 ## Neste steg
