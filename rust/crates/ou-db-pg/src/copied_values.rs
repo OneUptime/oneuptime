@@ -13,6 +13,9 @@ use sqlx::PgPool;
 use crate::kept_values::{refused, CleanUps};
 use crate::seal::Seal;
 
+/// The longest key that always fits in a row of PostgreSQL's index, in bytes.
+const LONGEST_KEY: usize = 2_000;
+
 /// How the keys start under which a server leaves what no copy is kept of, a part under each. No
 /// key that is copied starts so.
 const LEFT_KEYS_START: &str = "left:";
@@ -44,6 +47,11 @@ const TAKE_LEFT_SQL: &str = r#"
 
 /// A row: its key, its value, and the seconds it has left.
 type Copy = (String, String, f64);
+
+/// Whether PostgreSQL can hold `key`. Some keys end with an id as a sender made it up.
+fn can_be_held(key: &str) -> bool {
+    key.len() <= LONGEST_KEY && !key.contains('\0')
+}
 
 fn copied_key((key, text, seconds_left): Copy) -> CopiedKey {
     let left = Duration::try_from_secs_f64(seconds_left).unwrap_or_default();
@@ -87,6 +95,7 @@ impl PgCopiedValues {
     }
 
     /// Brings the copy of these keys up to date, and forgets what has expired when that is due.
+    /// A key PostgreSQL cannot hold is left out: it must not keep the others from being copied.
     pub async fn write(&self, changed: &[CopiedKey]) -> Result<(), sqlx::Error> {
         if changed.is_empty() {
             return Ok(());
@@ -94,6 +103,9 @@ impl PgCopiedValues {
         let (mut gone, mut keys) = (Vec::new(), Vec::new());
         let (mut texts, mut seconds) = (Vec::new(), Vec::new());
         for CopiedKey { key, value } in changed {
+            if !can_be_held(key) {
+                continue;
+            }
             match value {
                 Some(value) => {
                     keys.push(key.as_str());
