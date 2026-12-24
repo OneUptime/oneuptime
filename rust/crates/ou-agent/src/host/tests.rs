@@ -11,6 +11,7 @@ use axum::Router;
 use base64::Engine as _;
 use flate2::read::GzDecoder;
 use ou_config::EnvSource;
+use ou_http_kit::testing::CalledServer;
 use serde_json::Value;
 use std::future::IntoFuture;
 use std::io::Read;
@@ -119,6 +120,41 @@ fn host_ctx(env: EnvSource) -> Result<CollectorContext, Box<dyn std::error::Erro
         health: Arc::new(HealthState::new("test")),
         http: build_http_client(None, Duration::from_secs(5), true)?,
     })
+}
+
+/// A firewall in front of OneUptime, and its access log, know the agent by this name.
+#[tokio::test]
+async fn every_request_to_oneuptime_names_the_agent_and_its_version() -> TestResult {
+    let oneuptime = CalledServer::answering("{}").await?;
+    let telemetry = OtlpExporter::new(OtlpExporterConfig::new(oneuptime.url(), "tok"))?;
+    let metrics = serde_json::json!({ "resourceMetrics": [] });
+    telemetry.export_metrics(&metrics, 1).await?;
+
+    // The version is the one of this process, as the agent reports it.
+    let dir = tempdir()?;
+    let no_file = dir.path().join("config.json");
+    let mut env = EnvSource::from_process_env()?;
+    env.set("ONEUPTIME_AGENT_CONFIG_PATH", no_file.to_string_lossy());
+    env.set("ONEUPTIME_SECRET_KEY", "valid-key");
+    env.set("ONEUPTIME_URL", oneuptime.url());
+    let ctx = host_ctx(env)?;
+    let name = format!("OneUptime-Agent/{}", ctx.config.agent_version);
+    let often = Duration::from_millis(20);
+    let agent = HostCollector::with_intervals(often, Duration::from_secs(60), Duration::ZERO);
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(async move { agent.run(ctx, stopped).await });
+    wait_until(|| oneuptime.callers().len() >= 3).await?;
+    stop.send(true)?;
+    joined(running).await??;
+    assert_eq!(
+        oneuptime.callers()[..3],
+        [
+            format!("POST /otlp/v1/metrics {name}"),
+            format!("GET /server-monitor/secret-key/verify/valid-key {name}"),
+            format!("POST /server-monitor/response/ingest/valid-key {name}"),
+        ]
+    );
+    Ok(())
 }
 
 #[test]

@@ -7,7 +7,11 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use ou_config::EnvSource;
-use ou_runbook::{RunnerConfig, RunnerRuntime};
+use ou_http_kit::testing::CalledServer;
+use ou_runbook::{
+    RunnerCapabilitySet, RunnerConfig, RunnerIngestClient, RunnerMetricsState, RunnerOtlpExporter,
+    RunnerRuntime,
+};
 use ou_runtime::own_telemetry::OwnTelemetryCollector;
 use ou_runtime::{init_tracing_with_collector, LogOutput, LogStream};
 use parking_lot::Mutex;
@@ -145,6 +149,59 @@ async fn run_with(
         .await
         .map_err(|_| "the Runner did not stop")???;
     Ok(calls)
+}
+
+/// A firewall in front of OneUptime, and its access log, know the Runner by this name.
+#[tokio::test]
+async fn every_request_to_oneuptime_names_the_runner_and_its_version() -> TestResult {
+    let answer = json!({"job": null, "capabilities": {"canRunCodeFixTasks": true}});
+    let oneuptime = CalledServer::answering(&answer.to_string()).await?;
+    let url = oneuptime.url();
+    let vars = [
+        ("APP_VERSION", "19.0.0"),
+        ("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", url.as_str()),
+        ("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "x-oneuptime-token=t"),
+    ];
+    let (env, _temp) = runner_env(&url, &vars)?;
+    let config = RunnerConfig::from_env(&env)?;
+    let (roots, _) = config.trust_roots();
+    // The answer holds no Runner for the cluster: the request is what counts here.
+    let version = config.runner_version.as_str();
+    let posture = serde_json::Map::new();
+    let registered = RunnerIngestClient::register_kubernetes_agent(
+        &url, "cluster", "key", version, &posture, None, None,
+    );
+    assert!(registered.await.is_err());
+    let telemetry = RunnerOtlpExporter::from_config(&config, &roots).ok_or("no telemetry")?;
+    let metrics = RunnerMetricsState::new(RunnerCapabilitySet::default(), None);
+    telemetry.export_metrics_once(&metrics, 1.0).await?;
+
+    let runner =
+        RunnerRuntime::from_config(config)?.with_code_fix_poll_interval(Duration::from_millis(25));
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(runner.run_until(stopped));
+    let asked_for = [
+        "POST /runner-ingest/register-kubernetes-agent ",
+        "POST /v1/metrics ",
+        "POST /runner-ingest/heartbeat ",
+        "POST /runner-ingest/claim-next-job ",
+        "POST /api/ai-agent",
+    ];
+    let missing = |callers: &[String]| {
+        let is_missing = |asked: &&str| !callers.iter().any(|call| call.starts_with(*asked));
+        asked_for.into_iter().filter(is_missing).collect::<Vec<_>>()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !missing(&oneuptime.callers()).is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stop.send(true)?;
+    tokio::time::timeout(Duration::from_secs(20), running).await???;
+    let callers = oneuptime.callers();
+    assert_eq!(missing(&callers), [""; 0], "{callers:?}");
+    let unnamed = |call: &&String| !call.ends_with(" OneUptime-Runner/19.0.0");
+    assert_eq!(callers.iter().find(unnamed), None);
+    Ok(())
 }
 
 fn granting(runbooks: bool, ai_commands: bool) -> Value {
