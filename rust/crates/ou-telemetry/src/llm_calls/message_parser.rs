@@ -207,7 +207,7 @@ impl<'a> SpanReader<'a> {
     fn of_row(row: &'a SpanItemV3, max_json_length: usize) -> SpanReader<'a> {
         let attributes = AttributeReader::Row {
             values: &row.attributes,
-            nested: &row.nested_attributes,
+            sent: &row.sent,
         };
         SpanReader::new(attributes, &row.events, max_json_length)
     }

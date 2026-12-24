@@ -311,7 +311,7 @@ fn alone(of: &LogItemV3, attributes: BTreeMap<String, String>, body: Option<Stri
         severity_number: 0,
         attribute_keys: attributes.keys().cloned().collect(),
         attributes,
-        nested_attributes: of.nested_attributes.clone(),
+        sent: of.sent.clone(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         trace_id: None,
@@ -328,6 +328,7 @@ fn alone(of: &LogItemV3, attributes: BTreeMap<String, String>, body: Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::otlp_codec::SentAttributes;
 
     fn blank() -> LogItemV3 {
         LogItemV3 {
@@ -341,7 +342,7 @@ mod tests {
             severity_text: String::new(),
             severity_number: 0,
             attributes: BTreeMap::new(),
-            nested_attributes: BTreeSet::new(),
+            sent: SentAttributes::default(),
             attribute_keys: Vec::new(),
             entity_keys: Vec::new(),
             scalar_entity_keys: ScalarEntityKeys::default(),
