@@ -1520,8 +1520,10 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
     let system = read_system_info_and_engine_id(&mut session, config, &varbinds);
     let (sys, has_sys) = unreadable::part(system).await.unwrap_or_default();
     let oid_responses = build_oid_responses(config, &varbinds, &name_by_oid);
-    let entities = read_cached_entity_info(&mut session, config, &sys, has_sys);
-    let entity_info = unreadable::part(entities).await.flatten();
+    let device = config.inventory_cache_key.as_deref();
+    let mut inventory = GLOBAL_SNMP_INVENTORY_CACHE.plan(device, &sys, Instant::now());
+    let hardware = read_hardware(&mut session, config, &sys, &mut inventory);
+    let entity_info = unreadable::part(hardware).await.flatten();
     let sys_object_id = sys.sys_object_id.as_deref();
 
     let (mut interfaces, interface_walk_failure) = if config.monitor_interfaces {
@@ -1537,15 +1539,27 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         unreadable::part(fibre_channel).await;
     }
 
-    let (lldp_neighbors, cdp_neighbors) = if config.monitor_interfaces {
+    // The server tells an uplink from any other port by the neighbours of the same poll.
+    let reads =
+        |part| config.monitor_interfaces && (config.collect_endpoints || inventory.is_due(part));
+    let reads_lldp = reads(InventoryPart::LldpNeighbors);
+    let reads_cdp = reads(InventoryPart::CdpNeighbors);
+    let mut lldp_neighbors = None;
+    if reads_lldp {
         let lldp = walk_lldp_neighbors(&mut session, config.timeout);
-        let lldp = unreadable::attempt("The device", lldp).await;
+        lldp_neighbors = whole("LLDP", unreadable::attempt("The device", lldp).await);
+    }
+    let mut cdp_neighbors = None;
+    if reads_cdp {
         let cdp = walk_cdp_neighbors(&mut session, config.timeout);
-        let cdp = unreadable::attempt("The device", cdp).await;
-        (whole("LLDP", lldp), whole("CDP", cdp))
-    } else {
-        (None, None)
-    };
+        cdp_neighbors = whole("CDP", unreadable::attempt("The device", cdp).await);
+    }
+    if lldp_neighbors.is_some() {
+        inventory.has_read(InventoryPart::LldpNeighbors);
+    }
+    if cdp_neighbors.is_some() {
+        inventory.has_read(InventoryPart::CdpNeighbors);
+    }
 
     let (arp_entries, fdb_entries) = if config.collect_endpoints {
         let arp = walk_arp_entries(&mut session, config.timeout);
@@ -1574,6 +1588,7 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
 
     let tables = walk_configured_tables(&mut session, config);
     let table_results = unreadable::part(tables).await.flatten();
+    GLOBAL_SNMP_INVENTORY_CACHE.record(device, &sys, inventory);
 
     let total = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
     SnmpMonitorResponse {
@@ -1827,20 +1842,17 @@ fn build_oid_responses(
         .collect()
 }
 
-async fn read_cached_entity_info(
+/// The maker, model, serial number and firmware of a network device: read, when they are due, or
+/// what is kept of them.
+async fn read_hardware(
     session: &mut SnmpSession,
     config: &SnmpPollConfig,
     sys: &SnmpSystemInfo,
-    has_sys: bool,
+    inventory: &mut InventoryOfPoll,
 ) -> Option<Value> {
-    // Cross-poll SNMP inventory cache (`SnmpInventoryCache`, #12307/#13954): caches static
-    // ENTITY-MIB chassis info for 60 minutes, automatically invalidated on sysUpTime reboot or
-    // sysObjectID/sysName/sysDescr identity change.
-    let cache_key = config.inventory_cache_key.as_ref()?;
-    let sys_opt = has_sys.then_some(sys);
-    if let Some(cached) = GLOBAL_SNMP_INVENTORY_CACHE.get_valid(cache_key, sys_opt, Instant::now())
-    {
-        return cached.entity_info;
+    config.inventory_cache_key.as_ref()?;
+    if !inventory.is_due(InventoryPart::Hardware) {
+        return inventory.hardware.clone();
     }
     // What is read is kept for the hour only when the device answered every request.
     let mut has_answered = true;
@@ -1863,11 +1875,12 @@ async fn read_cached_entity_info(
         has_answered &= !is_timeout;
         tracing::debug!(host = %config.hostname, cause, "a device's own objects of its hardware were not read");
     }
-    let parsed_entity = (!info.is_empty()).then_some(Value::Object(info));
-    if has_sys && has_answered {
-        GLOBAL_SNMP_INVENTORY_CACHE.record(cache_key, sys, parsed_entity.clone(), Instant::now());
+    let hardware = (!info.is_empty()).then_some(Value::Object(info));
+    if has_answered {
+        inventory.has_read(InventoryPart::Hardware);
+        inventory.hardware.clone_from(&hardware);
     }
-    parsed_entity
+    hardware
 }
 
 /// Adds what a SAN switch says of its Fibre Channel ports. When it cannot be read the ports go

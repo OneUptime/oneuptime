@@ -175,6 +175,11 @@ impl<T: Clone> ExpiringCache<T> {
         }
     }
 
+    /// Lets go of an entry.
+    pub(crate) fn forget(&mut self, key: &str) {
+        self.remove(key);
+    }
+
     fn remove(&mut self, key: &str) -> Option<Kept<T>> {
         let kept = self.entries.remove(key)?;
         self.by_use.remove(&kept.used);
