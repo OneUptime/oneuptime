@@ -666,6 +666,7 @@ async fn upsert_candidate(
 
         if !is_terminal(&status) {
             let occurrence_count: Option<i32> = row.try_get("occurrenceCount")?;
+            // The owners of its files are its triage's to say, not the detector's: they stay.
             sqlx::query(
                 r#"UPDATE "AIInsight"
                    SET "lastSeenAt" = $2,
@@ -673,7 +674,9 @@ async fn upsert_candidate(
                        "severity" = $4,
                        "title" = $5,
                        "detailMarkdown" = $6,
-                       "evidence" = $7,
+                       "evidence" = CASE WHEN "evidence" ? 'codeOwners'
+                            THEN $7::jsonb || jsonb_build_object('codeOwners', "evidence" -> 'codeOwners')
+                            ELSE $7::jsonb END,
                        "updatedAt" = $2
                    WHERE "_id" = $1"#,
             )

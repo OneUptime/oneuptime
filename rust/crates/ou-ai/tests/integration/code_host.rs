@@ -313,7 +313,7 @@ impl Repository {
                 Some(commit) => (200, json!({ "tree": { "sha": commit.tree } })),
                 None => not_found(),
             },
-            ("GET", ["git", "trees", id]) => match self.trees.get(*id) {
+            ("GET", ["git", "trees", id]) => match self.trees.get(*id).or(self.files_at(id)) {
                 Some(files) => {
                     let entries: Vec<Value> = files
                         .iter()
@@ -424,6 +424,16 @@ impl Repository {
                     false => refused(400, "Branch already exists"),
                 }
             }
+            ("GET", ["repository", "tree"]) => match self.files_at(reference) {
+                Some(files) => {
+                    let paths = files.keys();
+                    let entries: Vec<Value> = paths
+                        .map(|path| json!({ "path": path, "type": "blob" }))
+                        .collect();
+                    (200, json!(entries))
+                }
+                None => not_found(),
+            },
             ("GET", ["repository", "files", path]) => self.read_file(reference, path, |file| {
                 json!({
                     "file_path": path,

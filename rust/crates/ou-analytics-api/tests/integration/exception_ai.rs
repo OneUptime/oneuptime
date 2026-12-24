@@ -8,20 +8,23 @@
 //!
 //! The calls go through the real `AiService` over the project's rows, to a model that answers
 //! as each test says and records what it was sent.
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::common::send_json_with_headers;
 use async_trait::async_trait;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::Router;
+use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::exception_fix::{
     ExceptionFixes, EXCEPTION_ARCHIVED_MESSAGE, EXCEPTION_FIX_NOT_ALLOWED_MESSAGE,
     EXCEPTION_HAS_OPEN_PULL_REQUEST_MESSAGE, EXCEPTION_RESOLVED_MESSAGE,
 };
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_task::readiness::{CodeFixReadiness, REPOSITORY_FILES_NOT_READ_DETAIL};
+use ou_ai::code_task::RepositoryReaders;
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::service::NO_LLM_PROVIDER_MESSAGE;
 use ou_ai::store::pg::PgAiStore;
@@ -41,14 +44,17 @@ use ou_analytics_api::telemetry_exception_ai::{
 };
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
+};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
     ServerProductsSource,
 };
 use ou_db_pg::{
-    PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -73,6 +79,7 @@ const FOREIGN: &str = "e1a10000-0000-4000-8000-0000000000c4";
 const REPO_CHECKOUT: &str = "e1a10000-0000-4000-8000-0000000000d1";
 const REPO_WEB: &str = "e1a10000-0000-4000-8000-0000000000d2";
 const RUNNER: &str = "e1a10000-0000-4000-8000-0000000000e1";
+const CONNECTION: &str = "e1a10000-0000-4000-8000-0000000000f1";
 const SECRET: &str = concat!("exception-ai-", "jwt-", "signing");
 /// What the project tells OneUptime AI about itself.
 const AI_CONTEXT: &str = "The checkout team owns cart.ts; totals are computed in calcTotal.";
@@ -466,6 +473,78 @@ fn owner_resolver() -> Result<(Arc<InMemoryAuthResolver>, String), Box<dyn std::
     Ok((Arc::new(resolver), format!("Bearer {token}")))
 }
 
+/// GitLab, where the checkout's code is in one repository with its code owners.
+#[derive(Debug)]
+struct GitLab;
+
+#[async_trait]
+impl CodeHostTransport for GitLab {
+    async fn send(
+        &self,
+        request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let of_project = request
+            .url
+            .split("/projects/42/")
+            .nth(1)
+            .unwrap_or_default();
+        let (status, body) = match of_project.split('?').next() {
+            Some("repository/tree") => (
+                200,
+                json!([{ "path": "services/api/src/checkout/cart.ts", "type": "blob" }]),
+            ),
+            Some("repository/files/CODEOWNERS") => {
+                let owners = "* @acme/shop\n/services/api/ @acme/payments @alice ops@example.com\n";
+                let content = base64::engine::general_purpose::STANDARD.encode(owners);
+                (200, json!({ "encoding": "base64", "content": content }))
+            }
+            _ => (404, json!({ "message": "404 Not Found" })),
+        };
+        Ok(CodeHostHttpResponse::new(
+            status,
+            body.to_string(),
+            BTreeMap::new(),
+        ))
+    }
+}
+
+/// Connects `acme/services` on GitLab to the project.
+async fn connect_gitlab(pool: &PgPool) -> TestResult {
+    let connection = json!({
+        "_id": CONNECTION,
+        "projectId": PROJECT,
+        "provider": "GitLab",
+        "hostUrl": "https://gitlab.example.com",
+        "credentials": json!({ "token": "a-token" }).to_string(),
+        "isReachableFromServer": true,
+    });
+    // Its token is kept encrypted, as the service keeps it.
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    service
+        .create(
+            find_table("CodeRepositoryConnection").ok_or("CodeRepositoryConnection")?,
+            connection.as_object().cloned().unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "organizationName",
+                  "repositoryName", "repositoryHostedAt", "mainBranchName", "gitLabProjectId",
+                  "codeRepositoryConnectionId")
+           VALUES (1, $1::uuid, 'Services', 'services', 'acme', 'services', 'GitLab', 'main',
+                   '42', $2::uuid)"#,
+    )
+    .bind(PROJECT)
+    .bind(CONNECTION)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The routes over a database of their own, Exceptions switched on unless
 /// `telemetry_ingestion_stopped`, the model answering `answers`.
 async fn harness(
@@ -525,14 +604,21 @@ async fn harness_reading(
         billing.clone(),
         Arc::clone(&model) as Arc<dyn LlmCompletionBackend>,
     ));
-    let readiness = Arc::new(CodeFixReadiness::new(
+    let mut readiness = CodeFixReadiness::new(
         Arc::clone(&service),
         pool.clone(),
         store.clone(),
         store,
         billing,
         false,
-    ));
+    );
+    // What reads telemetry reads the project's code too: here what is on GitLab.
+    if telemetry.is_some() {
+        let hosts = CodeHosts::new(Arc::clone(&service), Arc::new(GitLab));
+        let readers = RepositoryReaders::new(Arc::clone(&service)).with_code_hosts(hosts);
+        readiness = readiness.with_readers(readers);
+    }
+    let readiness = Arc::new(readiness);
     let (resolver, bearer) = owner_resolver()?;
     let callers = Arc::new(AuthenticatedCallers::new(
         Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
@@ -1019,6 +1105,66 @@ async fn the_explanation_is_written_from_the_exception_its_trace_its_logs_and_it
         ])
     );
     assert_eq!(h.model.sent().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_explanation_names_who_owns_the_files_by_the_repositories_its_reader_may_read(
+) -> TestResult {
+    let Some(h) = telemetry_harness(&[EXPLANATION_ANSWER, EXPLANATION_ANSWER]).await? else {
+        return Ok(());
+    };
+    connect_gitlab(&h.pool).await?;
+    let path = format!("/telemetry-exception/ai-explanation/{TARGET}");
+    let reads = |permissions| {
+        let access = UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        };
+        h.resolver
+            .set_user_tenant_permissions(OWNER, PROJECT, access, Vec::new());
+    };
+    let member = UserPermission::allow("ProjectMember");
+    let owners = json!({
+        "repositoryFullName": "acme/services",
+        "codeOwnersPath": "CODEOWNERS",
+        "owners": ["@acme/payments", "@alice", "ops@example.com"],
+        "userHandles": ["@alice"],
+        "teamHandles": ["@acme/payments"],
+        "emails": ["ops@example.com"],
+        "matchedFiles": [{
+            "filePath": "services/api/src/checkout/cart.ts",
+            "owners": ["@acme/payments", "@alice", "ops@example.com"],
+        }],
+    });
+    for (permissions, named) in [
+        (vec![member.clone()], Some(&owners)),
+        (
+            vec![member, UserPermission::block("ReadCodeRepository")],
+            None,
+        ),
+    ] {
+        reads(permissions);
+        let (status, answer) = h.json(Method::POST, &path).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["explanation"].get("codeOwners"), named, "{answer}");
+        // Kept with it, for a workflow or a script.
+        let kept: Value = sqlx::query_scalar(
+            r#"SELECT "aiExplanation" FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(TARGET)
+        .fetch_one(&h.pool)
+        .await?;
+        assert_eq!(kept, answer["explanation"]);
+
+        // The model is told the teams and the people, and no address.
+        let sent = h.model.sent();
+        let prompt = &sent.last().ok_or("no question")?.messages[1].content;
+        let told = "\n\n## Code owners (from CODEOWNERS)\nRepository: acme/services (CODEOWNERS)\nOwning teams: @acme/payments\nOwning individuals: @alice\nMatched files:\n- services/api/src/checkout/cart.ts: @acme/payments, @alice";
+        assert_eq!(prompt.contains(told), named.is_some(), "{prompt}");
+        assert_eq!(prompt.contains("CODEOWNERS"), named.is_some(), "{prompt}");
+        assert!(!prompt.contains("ops@example.com"), "{prompt}");
+    }
     Ok(())
 }
 

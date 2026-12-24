@@ -12,6 +12,8 @@
 //! A run whose readers cannot be worked out has nothing to read with: it is tried again.
 
 use crate::agentic::ObservabilityToolExecutor;
+use crate::code_reads::installed_repository_readers;
+use crate::code_task::RepositoryReaders;
 use crate::command_reach::CommandReach;
 use crate::evidence_for_viewer::ViewerScopedToolExecutor;
 use crate::run_shared::RunShared;
@@ -88,6 +90,13 @@ impl RunReaders {
     pub(crate) fn with_code_repositories(mut self, repositories: CodeRepositoryAllowance) -> Self {
         self.code_repositories = repositories;
         self
+    }
+
+    /// What the run reads the project's connected repositories with, only those its AI rules
+    /// allow; none on a server that reads none.
+    pub(crate) fn repositories(&self) -> Option<RepositoryReaders> {
+        installed_repository_readers()
+            .map(|readers| readers.held_to(self.code_repositories.clone()))
     }
 
     /// What all of them may read.

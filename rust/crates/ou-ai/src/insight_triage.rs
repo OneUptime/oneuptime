@@ -8,6 +8,8 @@
 //! - Its report and its verdict are kept on the insight, and the verdict on the exception the
 //!   insight is about. An expected refusal's exception is archived when the project asked so.
 //! - A triage that did not finish is tried again from the insight's page.
+//! - It is told who owns the finding's files, as their repository's CODEOWNERS file says, and
+//!   the insight keeps them.
 //!
 //! - A new one starts by itself: for what AI Insights looks for, and for what a telemetry
 //!   product's own AI looks for, as that product's AI rules say ([`start_waiting_triages`]) -
@@ -32,7 +34,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule};
+use crate::code_task::file_owners::{owners_of_files, FileOwners, OwnersAsk, TRIAGE_WAITS};
+use crate::code_task::normalize_path;
 use crate::code_task::present::utf16_prefix;
+use crate::code_task::stack_repository::{candidate_paths, merge_candidate_paths};
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
@@ -43,6 +48,7 @@ use crate::pipelines::{accessible_insight, authenticate_user, AiState};
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::redaction::ToolResultSerializer;
 use crate::run_queue::{send_to_workers, INSUFFICIENT_AI_BALANCE, PROVIDER_MISSING};
+use crate::run_readers::RunReaders;
 use crate::telemetry_ai::lanes::{FixVerdict, TelemetryAiLane};
 use crate::AiError;
 
@@ -1060,25 +1066,26 @@ pub(crate) async fn insight_triage_try_again(
     Ok(Json(json!({ "runId": run_id.to_string() })))
 }
 
-/// The finding a triage reads, or `None` when the insight is gone.
+/// The finding a triage reads, with who owns its files, or `None` when the insight is gone.
+/// `readers` are everyone who may read the insight.
 pub(crate) async fn insight_summary(
-    pool: &PgPool,
-    project_id: Uuid,
+    readers: &RunReaders,
     insight_id: Uuid,
-) -> Result<Option<String>, sqlx::Error> {
+) -> Result<Option<(String, Option<FileOwners>)>, sqlx::Error> {
     let Some(insight) = sqlx::query(
         r#"SELECT "insightType", "title", "severity", "serviceName", "metricName", "traceId",
-                  "firstSeenAt", "lastSeenAt", "occurrenceCount", "detailMarkdown", "evidence"
+                  "firstSeenAt", "lastSeenAt", "occurrenceCount", "detailMarkdown", "evidence",
+                  "telemetryExceptionId"
              FROM "AIInsight" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(insight_id)
-    .bind(project_id)
-    .fetch_optional(pool)
+    .bind(readers.audience().project_id)
+    .fetch_optional(readers.pool())
     .await?
     else {
         return Ok(None);
     };
-    Ok(Some(question_of(&Finding {
+    let finding = Finding {
         insight_type: insight.try_get("insightType")?,
         title: insight.try_get("title")?,
         severity: insight.try_get("severity")?,
@@ -1090,7 +1097,81 @@ pub(crate) async fn insight_summary(
         occurrence_count: insight.try_get("occurrenceCount")?,
         detail: insight.try_get("detailMarkdown")?,
         evidence: insight.try_get("evidence")?,
-    })))
+        telemetry_exception_id: insight.try_get("telemetryExceptionId")?,
+    };
+    let owners = owners_of(readers, &finding).await;
+    let question = question_of(&finding, owners.as_ref());
+    Ok(Some((question, owners)))
+}
+
+/// Who owns the files of a finding (`CodeOwnersTriageContext.resolveForInsight`), by the
+/// repositories that all `readers` may read and the AI rules allow.
+async fn owners_of(readers: &RunReaders, finding: &Finding) -> Option<FileOwners> {
+    let repositories = readers.repositories()?;
+    let evidence = finding.evidence.as_ref().unwrap_or(&Value::Null);
+    let mut paths = files_of_evidence(evidence);
+    // An insight filed before an exception's own frames were kept with it names none: they are
+    // in the stack trace of the exception.
+    if paths.is_empty() && evidence.pointer("/exception/ownCodeFrames").is_none() {
+        let id = finding.telemetry_exception_id?;
+        paths = candidate_paths(&stack_trace_of(readers, id).await?);
+    }
+    let props = readers.audience().read_props();
+    let ask = OwnersAsk {
+        project_id: readers.audience().project_id,
+        paths: &paths,
+        service_name: finding.service_name.as_deref(),
+        props: &props,
+        within: TRIAGE_WAITS,
+    };
+    owners_of_files(&repositories, ask).await
+}
+
+/// The stack trace of the exception `id`, when all `readers` may read it.
+async fn stack_trace_of(readers: &RunReaders, id: Uuid) -> Option<String> {
+    let query = Map::from_iter([("_id".to_string(), json!(id.to_string()))]);
+    let found = readers
+        .find("TelemetryException", query, &["stackTrace"], 1)
+        .await;
+    match found {
+        Ok(rows) => rows
+            .first()
+            .and_then(|row| row.get("stackTrace")?.as_str())
+            .map(str::to_string),
+        Err(error) => {
+            tracing::debug!(exception_id = %id, "AI insights: could not read the exception of an insight: {error}");
+            None
+        }
+    }
+}
+
+/// The files the evidence of a finding names, the likeliest first
+/// (`extractCandidatePathsFromInsight`): an exception's own frames, a profile's function, then
+/// the code of a trace, of a slow operation and of a log, with the errors of the first and last.
+fn files_of_evidence(evidence: &Value) -> Vec<String> {
+    let text = |at: &str| evidence.pointer(at).and_then(Value::as_str);
+    let listed = |at: &str, name: &str| -> Vec<String> {
+        let entries = evidence.pointer(at).and_then(Value::as_array);
+        entries
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| normalize_path(entry.get(name)?.as_str()?))
+            .collect()
+    };
+    let thrown = |at: &str| text(at).map(candidate_paths).unwrap_or_default();
+    let files = [
+        listed("/exception/ownCodeFrames", "fileName"),
+        text("/profile/fileName")
+            .and_then(normalize_path)
+            .into_iter()
+            .collect(),
+        listed("/trace/codeLocations", "filePath"),
+        thrown("/trace/error/stackTrace"),
+        listed("/latency/codeLocations", "filePath"),
+        listed("/log/codeLocations", "filePath"),
+        thrown("/log/error/stackTrace"),
+    ];
+    merge_candidate_paths(&files.concat(), &[])
 }
 
 /// An insight, as far as its triage reads it.
@@ -1106,11 +1187,14 @@ struct Finding {
     occurrence_count: i32,
     detail: Option<String>,
     evidence: Option<Value>,
+    /// The exception it is about.
+    telemetry_exception_id: Option<Uuid>,
 }
 
-/// What a triage is asked about a finding (`buildInsightSummary`). A detector quotes the
-/// messages of exceptions and logs, so secrets and personal data are taken out.
-fn question_of(finding: &Finding) -> String {
+/// What a triage is asked about a finding whose files `owners` own (`buildInsightSummary`). A
+/// detector quotes the messages of exceptions and logs, so secrets and personal data are taken
+/// out.
+fn question_of(finding: &Finding, owners: Option<&FileOwners>) -> String {
     fn said(value: &Option<String>) -> Option<&str> {
         value.as_deref().filter(|value| !value.is_empty())
     }
@@ -1156,6 +1240,10 @@ fn question_of(finding: &Finding) -> String {
         lines.push(String::new());
         lines.push("## Raw evidence values".to_string());
         lines.extend(evidence);
+    }
+    if let Some(owners) = owners {
+        lines.push(String::new());
+        lines.extend(owners.section(str::to_string));
     }
     ToolResultSerializer::redact(&lines.join("\n")).text
 }
@@ -1232,18 +1320,23 @@ fn verdict_of(report: &str) -> &'static str {
 /// Keeps a triage on its insight: `posted`, the report with who wrote it and what it is based
 /// on, and the verdict `report` ends with - on the exception the insight is about too
 /// (`postAnalysis`, `actOnClassification`). A class someone gave the exception, or its service
-/// declared, outranks the verdict.
+/// declared, outranks the verdict. The insight keeps `owners`, who own its files, with what
+/// its detector found.
 pub(crate) async fn keep_triage(
     pool: &PgPool,
     insight_id: Uuid,
     report: &str,
     posted: &str,
+    owners: Option<&FileOwners>,
 ) -> Result<(), sqlx::Error> {
     let verdict = verdict_of(report);
     let insight = sqlx::query(
         r#"UPDATE "AIInsight"
               SET "triageSummaryMarkdown" = $2, "triageCompletedAt" = now(),
-                  classification = $3, "updatedAt" = now(), "version" = "version" + 1
+                  classification = $3, "updatedAt" = now(), "version" = "version" + 1,
+                  evidence = CASE WHEN $4::jsonb IS NULL THEN evidence
+                                  ELSE COALESCE(evidence, '{}'::jsonb)
+                                       || jsonb_build_object('codeOwners', $4::jsonb) END
             WHERE "_id" = $1 AND "deletedAt" IS NULL
         RETURNING "projectId", "telemetryExceptionId",
                   status NOT IN ('Resolved', 'Dismissed') AS "isOpen""#,
@@ -1251,6 +1344,7 @@ pub(crate) async fn keep_triage(
     .bind(insight_id)
     .bind(posted)
     .bind(verdict)
+    .bind(owners.map(FileOwners::to_evidence))
     .fetch_optional(pool)
     .await?;
     let Some(insight) = insight else {
@@ -1401,6 +1495,7 @@ mod tests {
                 "impactPriority": { "score": 3 },
                 "trace": null,
             })),
+            telemetry_exception_id: None,
         }
     }
 
@@ -1416,13 +1511,52 @@ mod tests {
         }
         assert_eq!(kinds, 26);
 
-        let question = question_of(&expired_session());
+        let question = question_of(&expired_session(), None);
         let (told, finding) = question
             .split_once("\n\n# Insight finding\n")
             .unwrap_or_default();
         assert_eq!(told, FRAMING);
         assert_eq!(json!(finding), node["question"]);
         Ok(())
+    }
+
+    #[test]
+    fn the_files_of_a_finding_are_those_its_evidence_names() {
+        for (evidence, files) in [
+            // A library's frame is none of the project's files.
+            (
+                json!({ "exception": { "ownCodeFrames": [
+                    { "functionName": "chargeCard", "fileName": "/app/src/payments/charge.ts" },
+                    { "functionName": "handle", "fileName": "/app/node_modules/express/index.js" },
+                ] } }),
+                &["src/payments/charge.ts"][..],
+            ),
+            (
+                json!({ "profile": { "fileName": "/usr/src/app/src/billing/invoice.ts" } }),
+                &["src/billing/invoice.ts"],
+            ),
+            (
+                json!({ "trace": {
+                    "codeLocations": [{ "filePath": "/app/src/orders/submit.ts", "lineNumber": 18 }],
+                    "error": { "stackTrace": "Error: boom\n    at validate (/app/src/orders/validate.ts:9:4)\n    at submit (/app/src/orders/submit.ts:18:2)" },
+                } }),
+                &["src/orders/submit.ts", "src/orders/validate.ts"],
+            ),
+            (
+                json!({
+                    "latency": { "codeLocations": [{ "filePath": "src/list.ts" }] },
+                    "log": {
+                        "codeLocations": [{ "filePath": "src/log.ts" }],
+                        "error": { "stackTrace": "Error: x\n    at y (/app/src/y.ts:1:1)" },
+                    },
+                }),
+                &["src/list.ts", "src/log.ts", "src/y.ts"],
+            ),
+            (json!({ "exception": { "count": 12 } }), &[]),
+            (Value::Null, &[]),
+        ] {
+            assert_eq!(files_of_evidence(&evidence), files, "{evidence}");
+        }
     }
 
     #[test]
