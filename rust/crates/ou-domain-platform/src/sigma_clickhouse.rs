@@ -2,7 +2,7 @@
 //! ask of `SecurityEventItemV1`'s columns and attributes, every value of the rule bound as a
 //! parameter.
 
-use crate::security_value_match::{any_element, ip_in_any_range};
+use crate::security_value_match::{any_element, ip_in_any_range, LIST_ELEMENT};
 use ou_db_ch::{holds_security_scan_word, value_match, ChParamType, ParamOptions, Statement};
 use ou_security::sigma::fields::{resolve_field, SigmaField};
 use ou_security::sigma::rule::matching_selections;
@@ -171,6 +171,19 @@ pub fn on_watchlist(expression: &Statement, watchlist: &SigmaWatchlist) -> State
     value_match::on_watchlist(expression, &watchlist)
 }
 
+/// The modifiers that ask something else of a text than to be the one that is written.
+const NOT_THE_WHOLE_TEXT: [&str; 9] = [
+    "contains",
+    "startswith",
+    "endswith",
+    "re",
+    "cidr",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+];
+
 /// Where a requirement's field is: the column or attribute itself, and the same as text.
 struct Compared {
     field: SigmaField,
@@ -192,6 +205,39 @@ impl Compared {
             _ => raw.clone(),
         };
         Self { field, raw, text }
+    }
+
+    /// One of the values of a list.
+    fn element() -> Self {
+        Self {
+            field: SigmaField::Text(LIST_ELEMENT),
+            raw: sql(LIST_ELEMENT),
+            text: sql(LIST_ELEMENT),
+        }
+    }
+
+    /// Whether any value of the list `column` is what a field of one text would have to be.
+    fn any_value(
+        &self,
+        column: &str,
+        requirement: &SigmaFieldRequirement,
+        value: &SigmaValue,
+    ) -> Result<Statement, String> {
+        let text = value.to_text();
+        let is_whole_text = !NOT_THE_WHOLE_TEXT
+            .iter()
+            .any(|modifier| requirement.has(modifier))
+            && !pattern_to_like(&text).1;
+        // The list's index finds a text by how it is written: enough where the case counts, or
+        // where there is none, as in an address.
+        if is_whole_text && (requirement.has("cased") || !text.chars().any(char::is_alphabetic)) {
+            let mut stmt = sql(format!("has({column}, "));
+            push_text(&mut stmt, &text);
+            stmt.push_sql(")");
+            return Ok(stmt);
+        }
+        let is_met = Self::element().value(requirement, value)?;
+        Ok(any_element(&self.raw, |_| is_met))
     }
 
     /// Whether the event has the attribute.
@@ -246,6 +292,9 @@ impl Compared {
                 }
             });
         }
+        if let SigmaField::Array(column) = self.field {
+            return self.any_value(column, requirement, value);
+        }
         let text = value.to_text();
         if requirement.has("re") {
             let mut stmt = sql("match(");
@@ -283,18 +332,6 @@ impl Compared {
             return Ok(stmt);
         }
         let contains = requirement.has("contains");
-        if let SigmaField::Array(column) = self.field {
-            if contains {
-                let mut stmt = sql("arrayExists(x -> x ILIKE ");
-                push_text(&mut stmt, &format!("%{}%", pattern_to_like(&text).0));
-                stmt.push_sql(&format!(", {column})"));
-                return Ok(stmt);
-            }
-            let mut stmt = sql(format!("has({column}, "));
-            push_text(&mut stmt, &text);
-            stmt.push_sql(")");
-            return Ok(stmt);
-        }
         let (starts_with, ends_with) = (requirement.has("startswith"), requirement.has("endswith"));
         let is_partial = contains || starts_with || ends_with;
         if let (SigmaField::Number(_), SigmaValue::Number(number), false) =
@@ -572,9 +609,43 @@ mod tests {
                 "toFloat64OrNull(attributes['EventID']) < '10'",
             ),
             ("observables: 10.0.0.1", "has(observables, '10.0.0.1'"),
+            ("observables|cased: Ana", "has(observables, 'Ana'"),
+            (
+                "observables: Files.Example.com",
+                "arrayExists(__element -> lowerUTF8(__element) = 'files.example.com', observables",
+            ),
+            (
+                "observables: 10.0.*",
+                "arrayExists(__element -> __element ILIKE '10.0.%', observables",
+            ),
+            (
+                "observables|cased: Svc-*",
+                "arrayExists(__element -> __element LIKE 'Svc-%', observables",
+            ),
             (
                 "observables|contains: evil",
-                "arrayExists(x -> x ILIKE '%evil%', observables",
+                "arrayExists(__element -> __element ILIKE '%evil%', observables",
+            ),
+            (
+                "mitreTechniques|startswith: T1110",
+                "arrayExists(__element -> __element ILIKE 'T1110%', mitreTechniques",
+            ),
+            (
+                "observables|endswith|cased: .Example.com",
+                "arrayExists(__element -> __element LIKE '%.Example.com', observables",
+            ),
+            (
+                "observables|re: '^svc-'",
+                "arrayExists(__element -> match(__element, '^svc-'), observables",
+            ),
+            (
+                "observables|gt: 5",
+                "arrayExists(__element -> toFloat64OrNull(__element) > '5', observables",
+            ),
+            (
+                // The range in hexadecimal, which keeps it out of the query's plan.
+                "observables|cidr: 10.20.0.0/16",
+                "arrayExists(__element -> ((isIPv4String(__element) OR isIPv6String(__element)) AND ((isIPAddressInRange(if((isIPv4String(__element) OR isIPv6String(__element)), __element, '::'), unhex(identity('31302e32302e302e302f3136')))))), observables",
             ),
             ("message|re: '^a.*b$'", "match(message, '^a.*b$'"),
             ("User: null", "principalUser = ''"),
