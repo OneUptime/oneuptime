@@ -1,5 +1,6 @@
 //! Network discovery scans & imports, naming, controllers, traffic appliances, and network rules.
 
+use super::discovery_scan_run::network_discovery_scan_run;
 use super::*;
 
 pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -88,95 +89,6 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
             "/network-device-label-rule/{ruleId}/run",
             post(run_label_rule),
         )
-}
-
-pub(super) async fn network_discovery_scan_run(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(scan_id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    assert_server_product_is_on(&state, ProductKey::Network).await?;
-    // Running a scan edits it, enforced per-record via PgService (#16547).
-    let update = DatabaseRequestType::Update;
-    check_model_permissions(&NETWORK_DEVICE_DISCOVERY_SCAN, &props, update)?;
-    rbac::assert_caller_may_update_row(
-        &state,
-        "NetworkDeviceDiscoveryScan",
-        &sid,
-        &project_id,
-        &props,
-        "Discovery scan not found.",
-        "You do not have permission to run this discovery scan.",
-    )
-    .await?;
-
-    if let (Some(pool), Ok(pid), Ok(scan_uuid)) = (
-        state.store.pg_pool(),
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(&sid),
-    ) {
-        let existing: Option<String> = sqlx::query_scalar(
-            r#"SELECT "status" FROM "NetworkDeviceDiscoveryScan"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(scan_uuid)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DomainError::Internal(format!("Failed reading discovery scan: {e}")))?;
-
-        let Some(current_status) = existing else {
-            return Err(DomainError::NotFound(
-                "Discovery scan not found.".to_string(),
-            ));
-        };
-        if current_status.eq_ignore_ascii_case("Running") {
-            return Err(DomainError::BadData(
-                "This discovery scan is already running.".to_string(),
-            ));
-        }
-
-        let actor_user_id = props
-            .user_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-        let write = async {
-            sqlx::query(
-                r#"UPDATE "NetworkDeviceDiscoveryScan"
-                   SET "status" = 'Pending',
-                       "statusMessage" = NULL,
-                       "startedAt" = NULL,
-                       "completedAt" = NULL,
-                       "runRequestedAt" = NOW(),
-                       "runRequestedByUserId" = $3,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(scan_uuid)
-            .bind(pid)
-            .bind(actor_user_id)
-            .execute(pool)
-            .await
-            .map_err(|e| DomainError::Internal(format!("Failed queueing discovery scan: {e}")))
-        };
-        // Who asked for the run, and when (`DISCOVERY_SCAN_RUN_AUDIT_COLUMNS`).
-        let scan = (
-            "NetworkDeviceDiscoveryScan",
-            sid.as_str(),
-            project_id.as_str(),
-        );
-        told_to_audit_log(&state, &props, scan, &["status", "runRequestedAt"], write).await?;
-    }
-
-    Ok(Json(json!({
-        "projectId": project_id,
-        "scanId": sid,
-        "status": "Pending",
-    })))
 }
 
 pub(super) async fn create_discovery_import(
