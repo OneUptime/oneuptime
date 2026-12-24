@@ -10,11 +10,12 @@
 
 use crate::outbound_proxy::{FirstHop, ProbeProxy};
 use crate::trusted_ca::TrustedCas;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{lookup_host, TcpStream};
@@ -47,6 +48,12 @@ pub const MAX_PROBE_DISCONNECTIONS: usize = 20;
 pub const MAX_PROBE_STARTUP_SETTINGS_LENGTH: usize = 8 * 1024;
 /// Minimum consecutive request failures before a disconnection is recorded.
 pub const PROBE_DISCONNECTION_MIN_FAILED_REQUESTS: u32 = 3;
+/// How long after a connectivity self-test the next one runs while requests keep failing (the docs
+/// say so too).
+const SELF_TEST_AGAIN_AFTER: TimeDelta = TimeDelta::minutes(5);
+/// The log target of what a probe writes about its connection to OneUptime. The probe's page shows
+/// that as a disconnection, so its lines leave their room there to other problems.
+pub(crate) const CONNECTION_LOG: &str = "ou_probe::connection";
 /// Resend interval for startup settings (`PROBE_STARTUP_SETTINGS_RESEND_MS`, 1 hour).
 pub const PROBE_STARTUP_SETTINGS_RESEND_MS: i64 = 60 * 60 * 1000;
 
@@ -64,6 +71,26 @@ pub const STALL_WAITING_FOR_RESPONSE: &str = "WaitingForServerResponse";
 pub const STALL_RESPONSE_BODY: &str = "ResponseBody";
 /// Unclassified stall phase.
 pub const STALL_UNKNOWN: &str = "Unknown";
+
+/// What it means that a request stopped at `stalled_at`, for the probe's log.
+pub(crate) fn what_it_means(stalled_at: &str) -> &'static str {
+    match stalled_at {
+        STALL_SOCKET_ASSIGNMENT => {
+            "Nothing left this machine: the proxy did not open its tunnel. Look at the proxy first."
+        }
+        STALL_TCP_CONNECT => {
+            "This machine got no connection to that address: a firewall drops its packets, the host cannot be reached, or nothing listens on that port."
+        }
+        STALL_TLS_HANDSHAKE => {
+            "TCP connected, but TLS did not finish: often a device in between that looks into TLS, or a certificate that this probe does not trust."
+        }
+        STALL_WAITING_FOR_RESPONSE => {
+            "The request was delivered and nothing came back. The network of this probe is fine: look at the OneUptime server, its load balancer and its reverse proxy."
+        }
+        STALL_RESPONSE_BODY => "The server started to answer and stopped part of the way.",
+        _ => "The probe could not tell where the request stopped. Read the connection test.",
+    }
+}
 
 /// Log severity level included in `recentProblems.lines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +139,27 @@ pub struct ProbeSelfTest {
     pub through_proxy: bool,
     /// Stage results in order (`dns`, `tcp`, `tls`, `http`).
     pub stages: Vec<ProbeSelfTestStage>,
+}
+
+/// The stages in one line, for the probe's log: `dns passed after 2 ms, tcp failed after 5001 ms (TCP
+/// connect timed out), tls skipped, http skipped`.
+impl fmt::Display for ProbeSelfTest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (nth, stage) in self.stages.iter().enumerate() {
+            let comma = if nth == 0 { "" } else { ", " };
+            write!(f, "{comma}{} {}", stage.stage, stage.outcome)?;
+            if let Some(ms) = stage.elapsed_in_ms {
+                write!(f, " after {ms} ms")?;
+            }
+            if let Some(error) = &stage.error {
+                write!(f, " ({error})")?;
+            }
+        }
+        if self.through_proxy {
+            f.write_str(". It tested the way to the proxy, the only connection this probe makes")?;
+        }
+        Ok(())
+    }
 }
 
 /// One global-probe diagnostic log line carried in `recentLogLines.lines` (`CheckInLogLine`
@@ -191,7 +239,7 @@ struct OpenDisconnection {
     last_stalled_at: String,
     error: Option<String>,
     self_test: Option<Value>,
-    self_test_attempted: bool,
+    self_tested_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug)]
@@ -324,9 +372,8 @@ impl ProbeRecentProblemsTracker {
         }
     }
 
-    /// Records a control-plane request transport failure. Returns `true` when this failure
-    /// crosses `PROBE_DISCONNECTION_MIN_FAILED_REQUESTS` and a connectivity self-test has
-    /// not yet been run for this outage window.
+    /// Records a control-plane request transport failure. Returns `true` when a connectivity
+    /// self-test is due: from the third failure in a row on, at most every five minutes.
     pub fn record_request_failure(
         &self,
         started_at: DateTime<Utc>,
@@ -350,7 +397,7 @@ impl ProbeRecentProblemsTracker {
                 last_stalled_at: phase.clone(),
                 error: None,
                 self_test: None,
-                self_test_attempted: false,
+                self_tested_at: None,
             });
         open.failed_request_count = open.failed_request_count.saturating_add(1);
         if started_at < open.from {
@@ -361,14 +408,14 @@ impl ProbeRecentProblemsTracker {
         if let Some(err) = scrubbed_err {
             open.error = Some(err);
         }
-        if open.failed_request_count >= PROBE_DISCONNECTION_MIN_FAILED_REQUESTS
-            && !open.self_test_attempted
-        {
-            open.self_test_attempted = true;
-            true
-        } else {
-            false
+        let is_tested = open
+            .self_tested_at
+            .is_some_and(|at| started_at.signed_duration_since(at) < SELF_TEST_AGAIN_AFTER);
+        if is_tested || open.failed_request_count < PROBE_DISCONNECTION_MIN_FAILED_REQUESTS {
+            return false;
         }
+        open.self_tested_at = Some(started_at);
+        true
     }
 
     /// Attaches a connectivity self-test snapshot to the currently open disconnection.
@@ -579,6 +626,9 @@ impl Subscriber for TeeLogSubscriber {
 }
 
 fn capture_tracing_event(tracker: &ProbeRecentProblemsTracker, event: &Event<'_>) {
+    if event.metadata().target() == CONNECTION_LOG {
+        return;
+    }
     let level = match *event.metadata().level() {
         Level::ERROR => ProbeRecentLogLevel::Error,
         Level::WARN => ProbeRecentLogLevel::Warn,
@@ -1041,6 +1091,8 @@ mod tests {
                 "probe warning with secret-token-xyz"
             );
             tracing::error!("probe error line");
+            // The page shows these as a disconnection.
+            tracing::error!(target: CONNECTION_LOG, "A request to OneUptime failed");
         });
 
         let report = tracker
@@ -1126,15 +1178,30 @@ mod tests {
         let url = format!("http://{addr}/probe-ingest");
         let self_test =
             run_connectivity_self_test(&url, &TrustedCas::default(), &ProbeProxy::default()).await;
+        let told = self_test.to_string();
+        assert!(told.starts_with("dns skipped, tcp passed after "), "{told}");
+        assert!(
+            told.contains(" ms, tls skipped, http passed after "),
+            "{told}"
+        );
         tracker.record_self_test(&self_test);
-        tracker.record_server_contact(now + ChronoDuration::seconds(5));
+        assert!(
+            !tracker.record_request_failure(now + ChronoDuration::seconds(299), "connect", None),
+            "at most every five minutes"
+        );
+        assert!(
+            tracker.record_request_failure(now + ChronoDuration::seconds(300), "connect", None),
+            "while the outage lasts, the test runs again"
+        );
+        let end = now + ChronoDuration::seconds(305);
+        tracker.record_server_contact(end);
 
         let report = tracker
-            .read_for_check_in("inst-st", "host-st", now + ChronoDuration::seconds(5))
+            .read_for_check_in("inst-st", "host-st", end)
             .ok_or("expected recentProblems with disconnection")?;
         assert_eq!(report.disconnections.len(), 1);
         let disc = &report.disconnections[0];
-        assert_eq!(disc.failed_request_count, 4);
+        assert_eq!(disc.failed_request_count, 6);
         assert_eq!(disc.stalled_at, STALL_TCP_CONNECT);
         let st = disc
             .self_test
