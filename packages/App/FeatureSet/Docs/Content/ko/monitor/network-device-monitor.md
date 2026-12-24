@@ -876,7 +876,7 @@ flowchart TB
 | SNMP OID Value | 하나의 OID가 반환한 값입니다. | 평가 안 됨 |
 | SNMP OID Exists | OID가 값을 반환하는지입니다. | 평가 안 됨 |
 | SNMP OID Rate (per second) | 카운터 OID가 이전 폴링 이후 초당 얼마나 빨리 늘었는지입니다. 카운터는 늘어나기만 하므로 값이 아니라 이것으로 경고를 거세요. 두 번 읽기 전까지는 판정하지 않습니다. | 평가 안 됨 |
-| SNMP Interface Is Down | 관리상 활성화된 인터페이스가 운영상 다운일 때 true입니다. | 평가 안 됨 |
+| SNMP Interface Is Down | 관리상 활성화된 인터페이스가 운영상 다운이거나, 기준이 지정한 인터페이스를 디바이스가 더 이상 목록에 표시하지 않을 때 true입니다. | 평가 안 됨 |
 | SNMP Interface Utilization (in %) | 가장 바쁜 인터페이스의 링크 사용률입니다. | 평가 안 됨 |
 | SNMP Interface Errors (per second) | 가장 나쁜 인터페이스의 오류율입니다. | 평가 안 됨 |
 | SNMP Fibre Channel Counter (per second) | SAN 스위치 포트의 Fibre Channel 카운터 하나(CRC 오류, 폐기된 프레임, 크레딧 손실 등)의 초당 값으로, 범위에서 가장 나쁜 포트로 판단합니다. `*`는 포트마다 경고를 하나씩 발생시킵니다. | 평가 안 됨 |
