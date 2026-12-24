@@ -164,8 +164,9 @@ async fn the_vars_follow_the_servers_switches_and_settings() -> TestResult {
 }
 
 /// Projects choose the voice of their calls only on a self-hosted server
-/// whose master admin let them (`ProjectCallVoice.areOffered`): never on
-/// OneUptime Cloud, where billing is on.
+/// whose master admin, or whose environment, let them
+/// (`ProjectCallVoice.areOffered`): never on OneUptime Cloud, where billing is
+/// on.
 #[tokio::test]
 async fn projects_choose_a_call_voice_only_on_a_self_hosted_server_that_lets_them() -> TestResult {
     let cloud = Fixture::new()?;
@@ -179,6 +180,19 @@ async fn projects_choose_a_call_voice_only_on_a_self_hosted_server_that_lets_the
     configure(&fx, |cfg| cfg.let_projects_choose_call_voice = true).await?;
     let reply = fx.get("/api/global-config/vars").send().await?;
     assert_eq!(reply.json["canProjectsChooseCallVoice"], json!(true));
+
+    // The environment wins over the switch; neither yes nor no is no (#17546).
+    for (said, is_on, may_choose) in [
+        ("true", false, true),
+        ("false", true, false),
+        ("maybe", true, false),
+    ] {
+        std::env::set_var("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", said);
+        configure(&fx, |cfg| cfg.let_projects_choose_call_voice = is_on).await?;
+        let reply = fx.get("/api/global-config/vars").send().await?;
+        let answer = &reply.json["canProjectsChooseCallVoice"];
+        assert_eq!(answer, &json!(may_choose), "{said}");
+    }
     Ok(())
 }
 

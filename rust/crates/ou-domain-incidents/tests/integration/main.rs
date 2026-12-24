@@ -59,6 +59,7 @@ mod owner_reminders_pg;
 mod page_again_pg;
 mod page_keys_pg;
 mod page_links_pg;
+mod page_voice_pg;
 mod page_words_pg;
 mod pages_cut_short_pg;
 mod pages_side_by_side_pg;

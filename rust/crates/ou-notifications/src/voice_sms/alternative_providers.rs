@@ -512,7 +512,7 @@ impl AlternativeTelephonyDispatcher {
             is_sensitive: cfg.about.is_sensitive,
             project: cfg.about.project.clone(),
             actions: cfg.about.links.clone(),
-            in_language: None,
+            in_language: cfg.about.in_language.clone(),
             status_callback_url: cfg.status_callback_url.clone(),
         });
         let outcome = gateway.send(event, &payload).await;

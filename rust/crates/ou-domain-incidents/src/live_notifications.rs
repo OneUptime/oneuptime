@@ -1445,8 +1445,6 @@ impl LoadedPageRow {
 
 struct PageContent {
     project_name: String,
-    user_language: String,
-    call_voice: Option<String>,
     record_number: String,
     record_title: String,
     record_description: String,

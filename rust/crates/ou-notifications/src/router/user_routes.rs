@@ -37,7 +37,7 @@ use crate::email::{send_even_without_images, EmailMessage};
 use crate::email_address::new_email;
 use crate::email_service::{EmailSendOptions, OutgoingEmail};
 use crate::email_settings::{js_text, project_smtp_config_to_email_server, MailTransportType};
-use crate::email_templates::EmailEnvelope;
+use crate::email_templates::{EmailEnvelope, ONEUPTIME_PRODUCT_NAME};
 use crate::messaging_push::PushDeliveryLevel;
 use crate::push_support::{
     build_expo_push_client, classify_push_device_type, push_failure_reason, push_provider,
@@ -49,7 +49,9 @@ use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::server_test_sends::{self, with_how_the_sms_ended, ServerTestSendAnswer};
 use crate::telephony_config::ServerTelephonyConfig;
 use crate::twilio_numbers::twilio_refusal;
-use crate::voice_sms::{telephony_failure_reason, OutgoingMessage, Sender, TwimlStep};
+use crate::voice_sms::{
+    telephony_failure_reason, CallWords, MessageAbout, OutgoingMessage, Sender, TwimlStep,
+};
 
 // ============================================================================
 // Constants matching Node's Common/Types
@@ -71,7 +73,7 @@ const SERVER_TEST_PHONE_INVALID: &str =
 const SERVER_TEST_SMS_TEXT: &str =
     "This is a test SMS from your OneUptime server. SMS notifications from this server are working.";
 const SERVER_TEST_CALL_TEXT: &str =
-    "This is a test call from your OneUptime server. Voice calls from this server are working.";
+    "This is a test call from {{product}}. Calls from this server work.";
 const SERVER_TEST_PUSH_TITLE: &str = "Test push from OneUptime";
 const SERVER_TEST_PUSH_TEXT: &str =
     "This is a test push from your OneUptime server. Push notifications from this server reach this device.";
@@ -533,18 +535,10 @@ async fn send_server_test(
     language: &str,
     request_id: &str,
 ) -> Response {
-    let (measured, sending, text) = if is_call {
-        (
-            DeliveryChannel::Call,
-            ServerSendingChannel::Call,
-            SERVER_TEST_CALL_TEXT,
-        )
+    let (measured, sending) = if is_call {
+        (DeliveryChannel::Call, ServerSendingChannel::Call)
     } else {
-        (
-            DeliveryChannel::Sms,
-            ServerSendingChannel::Sms,
-            SERVER_TEST_SMS_TEXT,
-        )
+        (DeliveryChannel::Sms, ServerSendingChannel::Sms)
     };
     let server = match &state.data_store {
         Some(store) => match store.load_server_telephony_config().await {
@@ -565,9 +559,21 @@ async fn send_server_test(
         }
     };
 
-    let say = TwimlStep::Say {
-        message: text.to_owned(),
+    let words = CallWords {
+        language,
+        write: &|translator, _| {
+            let product = [("product", ONEUPTIME_PRODUCT_NAME)];
+            let message = translator.translate_template(SERVER_TEST_CALL_TEXT, &product);
+            let steps = vec![
+                TwimlStep::Say {
+                    message: message.clone(),
+                },
+                TwimlStep::Hangup,
+            ];
+            (message, steps)
+        },
     };
+    let call = words.through(&sender);
     // What it was sent through, when that is Twilio, and what is known of it there.
     let mut at_twilio = None;
     let (sent, dispatch) = match sender {
@@ -575,13 +581,11 @@ async fn send_server_test(
             let dispatch = DeliveryDispatch::start(measured).via(DeliveryProvider::Twilio);
             let twilio = message_senders::twilio_client(state, &sender);
             let sent = if is_call {
-                let voice = sender.account.call_voice.as_deref();
-                let steps = [say, TwimlStep::Hangup];
                 twilio
-                    .make_call(to, &steps, language, voice, None, None)
+                    .make_call(to, &call.steps, call.language, call.voice, None, None)
                     .await
             } else {
-                twilio.send_sms(to, text, None).await
+                twilio.send_sms(to, SERVER_TEST_SMS_TEXT, None).await
             };
             let sid = sent.as_ref().ok().filter(|_| !is_call).cloned();
             at_twilio = Some((twilio, sid.unwrap_or_default()));
@@ -590,10 +594,19 @@ async fn send_server_test(
         Sender::Other(provider) => {
             let provider = provider.for_message(OutgoingMessage {
                 is_call,
-                steps: &[say],
-                language,
+                about: MessageAbout {
+                    in_language: call.in_language.clone(),
+                    ..MessageAbout::default()
+                },
+                steps: &call.steps,
+                language: call.language,
                 ..OutgoingMessage::default()
             });
+            let text: &str = if is_call {
+                &call.plain
+            } else {
+                SERVER_TEST_SMS_TEXT
+            };
             let dispatch = DeliveryDispatch::start(measured).via(provider.kind.delivery_provider());
             let sent = state
                 .alternative_dispatcher
