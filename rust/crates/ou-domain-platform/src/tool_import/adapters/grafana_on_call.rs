@@ -28,21 +28,25 @@
 //! recurrence (`frequency` times `interval`), from the first one at or after
 //! its rotation start, and each recurrence lasts `duration` seconds: that is
 //! the layer's turn and, when it is shorter than the turn, its daily or weekly
-//! hours. A group of several people on call together becomes one layer per
-//! place in the group, as other tools' rotations with several people on call
-//! at once do. Times are kept in the rotation's time zone (UTC for a rotation
-//! made in Grafana's web UI, the schedule's for one made through the API), and
-//! come over in the schedule's. A schedule read from an iCal link has no
-//! rotations to read: it comes over without layers. One-off shifts and
-//! overrides do not come over. An escalation chain is a policy, and its steps
-//! are levels: the steps between two waits page together, and a wait is the
-//! level's wait.
+//! hours. A weekly rotation on chosen days (`by_day`) hands over with the
+//! calendar: a turn is those days of one week, which starts on the day
+//! `week_start` names, whatever day the rotation started or was edited on. A
+//! turn that was over by the rotation start was a group's all the same, so
+//! [`first_turn`] counts the groups from the rotation's start on. A group of
+//! several people on call together becomes one layer per place in the group, as
+//! other tools' rotations with several people on call at once do. Times are
+//! kept in the rotation's time zone (UTC for a rotation made in Grafana's web
+//! UI, the schedule's for one made through the API), and come over in the
+//! schedule's. A schedule read from an iCal link has no rotations to read: it
+//! comes over without layers. One-off shifts and overrides do not come over.
+//! An escalation chain is a policy, and its steps are levels: the steps
+//! between two waits page together, and a wait is the level's wait.
 
 use super::DEFAULT_ESCALATE_AFTER_IN_MINUTES;
 use crate::tool_import::http::{HttpErrorKind, ReadError, ToolImportHttpClient};
 use crate::tool_import::schedule_rules::{
-    iso, local_to_utc, resolve_imported_timezone, restriction_from_day_windows, shift_restriction,
-    timezone_difference, tz_of, DayWindow, ALL_DAYS_OF_WEEK, MINUTES_PER_DAY,
+    add_calendar_units, iso, local_to_utc, resolve_imported_timezone, restriction_from_day_windows,
+    shift_restriction, timezone_difference, tz_of, DayWindow, ALL_DAYS_OF_WEEK, MINUTES_PER_DAY,
 };
 use crate::tool_import::support::{
     as_array, as_number, as_string, cap_records, clean_email, clean_name, clean_time,
@@ -55,7 +59,9 @@ use crate::tool_import::types::{
     ToolImportResourceKind as Kind, ToolImportSnapshot, ToolImportSource,
     TOOL_IMPORT_MAX_LEVELS_PER_POLICY, TOOL_IMPORT_MAX_RECORDS_PER_KIND,
 };
-use chrono::{DateTime, Datelike, Months, NaiveDate, NaiveDateTime, TimeDelta, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Months, NaiveDate, NaiveDateTime, TimeDelta, Timelike, Utc, Weekday,
+};
 use ou_tz::Tz;
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -66,7 +72,7 @@ const TOOL_NAME: &str = "Grafana OnCall";
 const KEY_ADVICE: &str = "Check that you copied the whole API key (the API token from Grafana OnCall's settings, not a service account token) and the OnCall API URL shown next to it.";
 /// How many times a chain repeats from the start at most (Grafana's limit).
 const GRAFANA_MAX_REPEATS: i64 = 5;
-/// How many turns [`get_first_turn_start`] steps through at most.
+/// How many turns [`first_turn`] steps through at most.
 const MAX_TURN_STEPS: i64 = 100_000;
 
 /// Reads a Grafana OnCall organisation.
@@ -439,6 +445,11 @@ fn ical_day(day: &str) -> Option<&'static str> {
     }
 }
 
+/// The day of the week an iCal day name means.
+fn weekday(day: &str) -> Option<Weekday> {
+    ical_day(day)?.parse().ok()
+}
+
 /// `FREQUENCY_UNITS`: the unit a turn of each frequency is counted in.
 fn frequency_unit(frequency: &str) -> Option<&'static str> {
     match frequency {
@@ -482,6 +493,8 @@ pub struct Recurrence {
     pub interval: i64,
     /// The iCal days it is on ("MO", "TU", ...), if it names any (`by_day`).
     pub by_day: Vec<String>,
+    /// The iCal day its weeks start on (`week_start`); Sunday when it says none.
+    pub week_start: String,
     /// Whether it names months or days of the month (`by_month`, `by_monthday`).
     pub has_calendar_rules: bool,
     /// When its first recurrence starts, in its own time zone.
@@ -490,6 +503,40 @@ pub struct Recurrence {
     pub duration_minutes: f64,
     /// How many groups of people take turns.
     pub group_count: usize,
+}
+
+impl Recurrence {
+    /// How long each recurrence lasts.
+    fn length(&self) -> TimeDelta {
+        #[allow(clippy::cast_possible_truncation)]
+        let milliseconds = (self.duration_minutes * 60_000.0) as i64;
+        TimeDelta::try_milliseconds(milliseconds).unwrap_or(TimeDelta::MAX)
+    }
+
+    /// The days of the week it is on, in the order of its weeks, if it names any.
+    fn weekdays(&self) -> Vec<Weekday> {
+        let mut days: Vec<Weekday> = self.by_day.iter().filter_map(|day| weekday(day)).collect();
+        days.sort_by_key(|day| day.days_since(self.first_weekday()));
+        days.dedup();
+        days
+    }
+
+    /// The day its weeks start on.
+    fn first_weekday(&self) -> Weekday {
+        weekday(&self.week_start).unwrap_or(Weekday::Sun)
+    }
+
+    /// Whether a weekly rotation's last shift of a turn still runs when the
+    /// next group's first starts: both groups are on call then.
+    fn runs_into_the_next_week(&self) -> bool {
+        let days = self.weekdays();
+        let days_of_a_turn = match (days.first(), days.last()) {
+            (Some(first), Some(last)) => i64::from(last.days_since(*first)),
+            _ => 0,
+        };
+        TimeDelta::try_days(7 * self.interval.max(1) - days_of_a_turn)
+            .is_some_and(|gap| self.length() > gap)
+    }
 }
 
 /// When a rotation is on call and how often it hands over (`RotationPattern`).
@@ -583,6 +630,9 @@ pub fn to_rotation_pattern(recurrence: &Recurrence) -> RotationPattern {
                     pattern.is_restriction_exact = false;
                 }
             }
+            if recurrence.runs_into_the_next_week() {
+                pattern.is_turn_exact = false;
+            }
         }
         _ => {
             // Hours within an hour, or days within a month, are not a day's window.
@@ -616,42 +666,171 @@ fn add_turns(start: DateTime<Tz>, frequency: &str, count: i64) -> Option<DateTim
     Some(local_to_utc(tz, moved).with_timezone(&tz))
 }
 
-/// `getFirstTurnStart`: the first recurrence a rotation's first group is on
-/// call in, the first at or after its rotation start, or under way then, as
-/// Grafana OnCall counts a rotation edited in its web UI. Recurrences are
-/// `interval` frequency units apart from its start, in its time zone.
-pub fn get_first_turn_start(
-    start: DateTime<Tz>,
-    rotation_start: DateTime<Tz>,
-    frequency: &str,
-    interval: i64,
-    duration_minutes: f64,
-) -> DateTime<Tz> {
-    if rotation_start <= start {
-        return start;
-    }
-    let interval = interval.max(1);
+/// The turn a rotation begins with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstTurn {
+    /// When its first recurrence starts.
+    pub starts_at: DateTime<Tz>,
+    /// When the next turn starts.
+    pub hands_off_at: DateTime<Tz>,
+    /// How many turns were over by the rotation start. Each was a group's.
+    pub turns_before: usize,
+}
+
+/// `getFirstTurnStart`: the first turn with a recurrence at or after a
+/// rotation's rotation start, or under way then, as Grafana OnCall counts a
+/// rotation edited in its web UI, in the rotation's time zone.
+pub fn first_turn(recurrence: &Recurrence, rotation_start: DateTime<Tz>) -> FirstTurn {
+    let found = match recurrence.frequency.as_str() {
+        "hourly" | "daily" | "monthly" => first_turn_by_count(recurrence, rotation_start),
+        _ => first_turn_by_week(recurrence, rotation_start),
+    };
+    // Past the calendar's end there is no turn.
+    found.unwrap_or(FirstTurn {
+        starts_at: rotation_start,
+        hands_off_at: rotation_start,
+        turns_before: 0,
+    })
+}
+
+/// The first turn of a rotation whose turns are `interval` hours, days or
+/// months apart from its start on.
+fn first_turn_by_count(recurrence: &Recurrence, rotation_start: DateTime<Tz>) -> Option<FirstTurn> {
+    let start = recurrence.start;
+    let frequency = recurrence.frequency.as_str();
+    let interval = recurrence.interval.max(1);
+    let turn_at = |turns: i64| add_turns(start, frequency, turns.checked_mul(interval)?);
     let longest_turn_minutes = longest_unit_minutes(frequency)
         .saturating_mul(interval)
         .max(1);
     let rotation_start_ms = rotation_start.timestamp_millis();
     let behind_minutes = (rotation_start_ms - start.timestamp_millis()) / 60_000;
-    #[allow(clippy::cast_possible_truncation)]
-    let duration_ms = (duration_minutes * 60_000.0).trunc() as i64;
+    let length_ms = recurrence.length().num_milliseconds();
     // Start a turn or two short of it, then step forward.
     let first_turns = (behind_minutes / longest_turn_minutes - 2).max(0);
     for turns in first_turns..first_turns.saturating_add(MAX_TURN_STEPS) {
-        let Some(candidate) = turns
-            .checked_mul(interval)
-            .and_then(|count| add_turns(start, frequency, count))
-        else {
-            break;
-        };
-        if candidate.timestamp_millis().saturating_add(duration_ms) > rotation_start_ms {
-            return candidate;
+        let candidate = turn_at(turns)?;
+        if candidate.timestamp_millis().saturating_add(length_ms) > rotation_start_ms {
+            return Some(FirstTurn {
+                starts_at: candidate,
+                hands_off_at: turn_at(turns + 1)?,
+                turns_before: usize::try_from(turns).unwrap_or_default(),
+            });
         }
     }
-    rotation_start
+    None
+}
+
+/// The first turn of a weekly rotation.
+fn first_turn_by_week(recurrence: &Recurrence, rotation_start: DateTime<Tz>) -> Option<FirstTurn> {
+    let tz = recurrence.start.timezone();
+    let turns = WeeklyTurns {
+        days: recurrence.weekdays(),
+        week_start: recurrence.first_weekday(),
+        interval: recurrence.interval.max(1),
+        length: recurrence.length(),
+        rotation_start: rotation_start.naive_local(),
+    };
+    let mut turn = turns.first(recurrence.start.naive_local());
+    let mut turns_before = 0;
+    // Count weeks long over at once, but for the last two turns.
+    let weeks_behind = turns
+        .rotation_start
+        .checked_sub_signed(turns.length)
+        .map_or(0, |over| over.signed_duration_since(turn).num_weeks());
+    let long_over = weeks_behind / turns.interval - 2;
+    if long_over > 0 {
+        turn = turns.first_day(turn, long_over.checked_mul(turns.interval)?)?;
+        turns_before = usize::try_from(long_over).unwrap_or_default();
+    }
+    while !turns.is_on_call(turn) {
+        turn = turns.after(turn)?;
+        turns_before += 1;
+    }
+    let at = |local: NaiveDateTime| local_to_utc(tz, local).with_timezone(&tz);
+    Some(FirstTurn {
+        starts_at: at(turn),
+        hands_off_at: at(turns.after(turn)?),
+        turns_before,
+    })
+}
+
+/// How Grafana OnCall counts the turns of a weekly rotation: a turn is the
+/// chosen days of one week of the calendar, and the next begins with the first
+/// of them `interval` weeks later, whatever day the turn before it began on.
+struct WeeklyTurns {
+    /// The days chosen, in the order of its weeks. None: a turn is a shift on
+    /// the weekday of the one before it.
+    days: Vec<Weekday>,
+    /// The day its weeks start on.
+    week_start: Weekday,
+    /// How many weeks apart turns are.
+    interval: i64,
+    /// How long a shift lasts.
+    length: TimeDelta,
+    rotation_start: NaiveDateTime,
+}
+
+impl WeeklyTurns {
+    /// Whether a shift that starts at `at` is on call: not one that is over by
+    /// the rotation start.
+    fn is_on_call(&self, at: NaiveDateTime) -> bool {
+        at.checked_add_signed(self.length)
+            .is_none_or(|end| end > self.rotation_start)
+    }
+
+    /// The first day of the week `weeks` after the week `at` is in, at the
+    /// same time of day.
+    fn first_day(&self, at: NaiveDateTime, weeks: i64) -> Option<NaiveDateTime> {
+        let day_of_week = u64::from(at.weekday().days_since(self.week_start));
+        at.checked_sub_days(Days::new(day_of_week))?
+            .checked_add_signed(TimeDelta::try_weeks(weeks)?)
+    }
+
+    /// The first shift that is on call from `from` to the end of its week: on
+    /// the days chosen, or on `weekday` where none are.
+    fn shift_in_week(&self, from: NaiveDateTime, weekday: Weekday) -> Option<NaiveDateTime> {
+        let days_left = 7 - from.weekday().days_since(self.week_start);
+        (0..u64::from(days_left))
+            .filter_map(|days| from.checked_add_days(Days::new(days)))
+            .find(|shift| {
+                let day = shift.weekday();
+                let is_chosen = if self.days.is_empty() {
+                    day == weekday
+                } else {
+                    self.days.contains(&day)
+                };
+                is_chosen && self.is_on_call(*shift)
+            })
+    }
+
+    /// When the first turn of a rotation from `start` on begins: with its
+    /// start, or with the week's first shift that is on call where that one is
+    /// not. One on a day that is not chosen waits for the first that is.
+    fn first(&self, start: NaiveDateTime) -> NaiveDateTime {
+        let turn = if self.is_on_call(start) {
+            start
+        } else {
+            self.shift_in_week(start, start.weekday()).unwrap_or(start)
+        };
+        match self.days.first() {
+            Some(first) if !self.days.contains(&turn.weekday()) => {
+                let days = u64::from(first.days_since(turn.weekday()));
+                turn.checked_add_days(Days::new(days)).unwrap_or(turn)
+            }
+            _ => turn,
+        }
+    }
+
+    /// When the turn after the one that begins at `turn` begins. A week that
+    /// was over by the rotation start was a turn too, from its first day on.
+    fn after(&self, turn: NaiveDateTime) -> Option<NaiveDateTime> {
+        let first_day = self.first_day(turn, self.interval)?;
+        Some(
+            self.shift_in_week(first_day, turn.weekday())
+                .unwrap_or(first_day),
+        )
+    }
 }
 
 /// `toRotations`: one Grafana OnCall rotation as the layers it becomes, one
@@ -718,6 +897,23 @@ pub fn to_rotations(
     } else {
         vec![as_array(field(shift, "users"))]
     };
+    let mut recurrence = Recurrence {
+        frequency: as_string(field(shift, "frequency")).to_lowercase(),
+        interval: whole_interval(as_number(field(shift, "interval"))),
+        by_day: as_array(field(shift, "by_day"))
+            .iter()
+            .map(as_string)
+            .collect(),
+        week_start: as_string(field(shift, "week_start")),
+        has_calendar_rules: !as_array(field(shift, "by_month")).is_empty()
+            || !as_array(field(shift, "by_monthday")).is_empty(),
+        start,
+        duration_minutes,
+        group_count: raw_groups.len(),
+    };
+    let rotation_start =
+        parse_grafana_time(field(shift, "rotation_start"), &timezone).unwrap_or(start);
+    let first_turn = (kind == "rolling_users").then(|| first_turn(&recurrence, rotation_start));
     if !raw_groups.is_empty() {
         let start_index = as_number(field(shift, "start_rotation_from_user_index"))
             .unwrap_or(0.0)
@@ -730,6 +926,9 @@ pub fn to_rotations(
         )]
         let first = (start_index % raw_groups.len() as f64) as usize;
         raw_groups.rotate_left(first);
+        let turns_before = first_turn.map_or(0, |turn| turn.turns_before);
+        let count = raw_groups.len();
+        raw_groups.rotate_left(turns_before % count);
     }
     let mut has_gaps = false;
     let mut groups: Vec<Vec<String>> = Vec::new();
@@ -758,21 +957,8 @@ pub fn to_rotations(
         ));
         return Vec::new();
     }
-    let frequency = as_string(field(shift, "frequency")).to_lowercase();
-    let interval = whole_interval(as_number(field(shift, "interval")));
-    let pattern = to_rotation_pattern(&Recurrence {
-        frequency: frequency.clone(),
-        interval,
-        by_day: as_array(field(shift, "by_day"))
-            .iter()
-            .map(as_string)
-            .collect(),
-        has_calendar_rules: !as_array(field(shift, "by_month")).is_empty()
-            || !as_array(field(shift, "by_monthday")).is_empty(),
-        start,
-        duration_minutes,
-        group_count: groups.len(),
-    });
+    recurrence.group_count = groups.len();
+    let pattern = to_rotation_pattern(&recurrence);
     if !pattern.is_turn_exact || !pattern.is_restriction_exact {
         notes.push(note_with(
             NoteCode::RotationApproximated,
@@ -780,11 +966,27 @@ pub fn to_rotations(
         ));
     }
     let mut restriction = pattern.restriction.clone();
-    if restriction.is_some() && timezone != schedule_timezone {
+    let schedule_tz = tz_of(schedule_timezone);
+    // When the next group takes over, where there is one.
+    let next_turn = first_turn
+        .filter(|_| groups.len() > 1)
+        .map(|turn| turn.hands_off_at);
+    let mut hands_off_at = next_turn.map(|at| at.with_timezone(&Utc));
+    let hands_off_by_the_clock = next_turn.is_some() && pattern.interval_type != "Hour";
+    if timezone != schedule_timezone && (restriction.is_some() || hands_off_by_the_clock) {
         let at = DateTime::from_timestamp_millis(now).unwrap_or_else(Utc::now);
         let (minutes, is_constant) = timezone_difference(schedule_timezone, &timezone, at);
         restriction = shift_restriction(restriction, minutes);
         if !is_constant {
+            // The hour of the hand-off comes over as it is today, as the hours on call do.
+            if hands_off_by_the_clock {
+                hands_off_at = next_turn
+                    .and_then(|at| {
+                        at.naive_local()
+                            .checked_add_signed(TimeDelta::try_minutes(minutes)?)
+                    })
+                    .map(|local| local_to_utc(schedule_tz, local));
+            }
             notes.push(note_with(
                 NoteCode::RotationTimezoneConverted,
                 [
@@ -794,20 +996,17 @@ pub fn to_rotations(
             ));
         }
     }
-    let rotation_start =
-        parse_grafana_time(field(shift, "rotation_start"), &timezone).unwrap_or(start);
-    let first_turn = if kind == "rolling_users" {
-        get_first_turn_start(
-            start,
-            rotation_start,
-            &frequency,
-            interval,
-            duration_minutes,
-        )
-    } else {
-        start
-    };
-    let starts_at = iso_of(&first_turn);
+    let starts_at = first_turn
+        .map_or(start, |turn| turn.starts_at)
+        .with_timezone(&Utc);
+    let one_turn_later = add_calendar_units(
+        starts_at,
+        pattern.interval_type,
+        pattern.interval_count,
+        schedule_tz,
+    );
+    let first_hand_off_at = hands_off_at.filter(|at| *at != one_turn_later).map(iso);
+    let starts_at = iso(starts_at);
     // One layer per place in the groups, each with whoever stands there.
     let places = groups.iter().map(Vec::len).max().unwrap_or(0);
     if places > 1 {
@@ -850,6 +1049,7 @@ pub fn to_rotations(
                 name.clone()
             },
             starts_at: starts_at.clone(),
+            first_hand_off_at: first_hand_off_at.clone(),
             interval_type: pattern.interval_type.to_string(),
             interval_count: pattern.interval_count,
             restriction: restriction.clone(),
@@ -1037,8 +1237,13 @@ mod tests {
         WEB_SCHEDULE_ID,
     };
     use crate::tool_import::catalog::ToolImportCredentials;
-    use crate::tool_import::schedule_rules::{group_rotations_into_schedules, group_schedule_name};
+    use crate::tool_import::schedule_rules::{
+        group_rotations_into_schedules, group_schedule_name, layer_columns, parse_time_of_day,
+    };
     use crate::tool_import::types::ImportedWeeklyWindow;
+    use ou_domain_incidents::schedule_math::{
+        LayerConfig, LayerInput, LayerUtil, RotationInterval, SimulationCaps,
+    };
     use serde_json::json as value;
     use std::error::Error;
     use std::sync::Arc;
@@ -1287,6 +1492,8 @@ mod tests {
                 key: "OOFFICE00001".to_string(),
                 name: "Office hours".to_string(),
                 starts_at: "2026-01-05T08:00:00.000Z".to_string(),
+                // At 10:00 in Berlin, as the hours are.
+                first_hand_off_at: Some("2026-01-12T09:00:00.000Z".to_string()),
                 interval_type: "Week".to_string(),
                 interval_count: 1,
                 restriction: Some(ImportedRestriction::Weekly {
@@ -1324,12 +1531,20 @@ mod tests {
                 key: "ONIGHTS00002".to_string(),
                 name: "Night and weekend".to_string(),
                 starts_at: "2026-03-02T08:00:00.000Z".to_string(),
+                // 08:00 UTC is 10:00 in Berlin in October.
+                first_hand_off_at: Some("2026-03-09T09:00:00.000Z".to_string()),
                 interval_type: "Week".to_string(),
                 interval_count: 1,
                 restriction: None,
                 participant_source_ids: ids(&[ALICE_ID, BOB_ID]),
                 precedence: Some(1.0),
-                notes: Vec::new(),
+                notes: vec![note_with(
+                    NoteCode::RotationTimezoneConverted,
+                    [
+                        ("rotation", NoteValue::from("Night and weekend")),
+                        ("timezone", NoteValue::from("UTC")),
+                    ],
+                )],
             }
         );
         Ok(())
@@ -1346,6 +1561,7 @@ mod tests {
                 key: "OPAIR0000003:1".to_string(),
                 name: "Pair support (1)".to_string(),
                 starts_at: "2026-01-05T00:00:00.000Z".to_string(),
+                first_hand_off_at: None,
                 interval_type: "Day".to_string(),
                 interval_count: 1,
                 restriction: None,
@@ -1400,6 +1616,7 @@ mod tests {
                 key: "OCALDAILY005".to_string(),
                 name: "Payments days".to_string(),
                 starts_at: "2026-02-02T14:00:00.000Z".to_string(),
+                first_hand_off_at: None,
                 interval_type: "Day".to_string(),
                 interval_count: 1,
                 restriction: Some(daily_hours("09:00", "17:00")),
@@ -1786,6 +2003,7 @@ mod tests {
             frequency: "daily".to_string(),
             interval: 1,
             by_day: Vec::new(),
+            week_start: "MO".to_string(),
             has_calendar_rules: false,
             start,
             duration_minutes: 480.0,
@@ -1871,6 +2089,22 @@ mod tests {
             })
             .is_restriction_exact
         );
+        // On every day of the week, but each shift an hour longer than a day:
+        // as a week ends, two groups are on call for that hour.
+        let every_day = Recurrence {
+            frequency: "weekly".to_string(),
+            by_day: ids(&["MO", "TU", "WE", "TH", "FR", "SA", "SU"]),
+            duration_minutes: 24.0 * 60.0,
+            ..daily.clone()
+        };
+        assert!(to_rotation_pattern(&every_day).is_turn_exact);
+        assert!(
+            !to_rotation_pattern(&Recurrence {
+                duration_minutes: 25.0 * 60.0,
+                ..every_day
+            })
+            .is_turn_exact
+        );
         // Round the clock is no restriction at all.
         let round_the_clock = to_rotation_pattern(&Recurrence {
             frequency: "weekly".to_string(),
@@ -1894,30 +2128,389 @@ mod tests {
             parse_grafana_time(&value!(text), "UTC").ok_or_else(|| format!("{text} is no time"))
         };
         let start = at("2016-01-31T09:00:00")?;
+        let monthly = Recurrence {
+            frequency: "monthly".to_string(),
+            interval: 1,
+            by_day: Vec::new(),
+            week_start: "MO".to_string(),
+            has_calendar_rules: false,
+            start,
+            duration_minutes: 24.0 * 60.0,
+            group_count: 2,
+        };
         // Monthly from January 31st, ten years on: never a turn too far.
         assert_eq!(
-            iso_of(&get_first_turn_start(
-                start,
-                at("2026-03-15T00:00:00")?,
-                "monthly",
-                1,
-                24.0 * 60.0
-            )),
-            "2026-03-31T09:00:00.000Z"
+            first_turn(&monthly, at("2026-03-15T00:00:00")?),
+            FirstTurn {
+                starts_at: at("2026-03-31T09:00:00")?,
+                hands_off_at: at("2026-04-30T09:00:00")?,
+                turns_before: 122,
+            }
         );
         // Under way at the edit: that turn.
+        let weekly = Recurrence {
+            frequency: "weekly".to_string(),
+            start: at("2026-01-05T08:00:00")?,
+            duration_minutes: 7.0 * 24.0 * 60.0,
+            ..monthly.clone()
+        };
         assert_eq!(
-            iso_of(&get_first_turn_start(
-                at("2026-01-05T08:00:00")?,
-                at("2026-01-07T00:00:00")?,
-                "weekly",
-                1,
-                7.0 * 24.0 * 60.0
-            )),
-            "2026-01-05T08:00:00.000Z"
+            first_turn(&weekly, at("2026-01-07T00:00:00")?),
+            FirstTurn {
+                starts_at: weekly.start,
+                hands_off_at: at("2026-01-12T08:00:00")?,
+                turns_before: 0,
+            }
         );
         // Not edited: its start.
-        assert_eq!(get_first_turn_start(start, start, "daily", 1, 60.0), start);
+        let daily = Recurrence {
+            frequency: "daily".to_string(),
+            duration_minutes: 60.0,
+            ..monthly
+        };
+        assert_eq!(first_turn(&daily, start).starts_at, start);
+        // Three days on, the fourth group's turn.
+        assert_eq!(
+            first_turn(&daily, at("2016-02-03T09:00:00")?),
+            FirstTurn {
+                starts_at: at("2016-02-03T09:00:00")?,
+                hands_off_at: at("2016-02-04T09:00:00")?,
+                turns_before: 3,
+            }
+        );
+        Ok(())
+    }
+
+    /// The layer of a weekly rotation of alice and bob, 09:00 to 17:00 on
+    /// weekdays from Wednesday 7 January 2026 on, with `given` over that, in a
+    /// schedule kept in `timezone` and read at `now`.
+    fn weekly_rotation(
+        given: Value,
+        timezone: &str,
+        now: i64,
+    ) -> Result<ImportedRotation, Box<dyn Error>> {
+        let mut shift = value!({
+            "id": "OWEEKLY00001",
+            "name": "Weekdays",
+            "type": "rolling_users",
+            "start": "2026-01-07T09:00:00",
+            "rotation_start": "2026-01-07T09:00:00",
+            "duration": 28800,
+            "frequency": "weekly",
+            "interval": 1,
+            "week_start": "MO",
+            "by_day": ["MO", "TU", "WE", "TH", "FR"],
+            "rolling_users": [[ALICE_ID], [BOB_ID]],
+        });
+        if let (Some(fields), Value::Object(given)) = (shift.as_object_mut(), given) {
+            fields.extend(given);
+        }
+        to_rotations(
+            &shift,
+            0,
+            "UTC",
+            timezone,
+            &PeopleIndex::new(&people()),
+            now,
+            &mut Vec::new(),
+        )
+        .into_iter()
+        .next()
+        .ok_or_else(|| "the shift became no rotation".into())
+    }
+
+    /// Who is on call at each of `moments` in the layer `rotation` becomes in
+    /// a schedule kept in `timezone`, as OneUptime works it out.
+    fn on_call_at(
+        rotation: &ImportedRotation,
+        timezone: &str,
+        moments: &[&str],
+    ) -> Result<Vec<String>, Box<dyn Error>> {
+        let time_of_day = |text: &str| {
+            let minutes = parse_time_of_day(text).unwrap_or_default();
+            value!({ "hour": minutes / 60, "minute": minutes % 60 })
+        };
+        let hours = match &rotation.restriction {
+            Some(ImportedRestriction::Weekly { windows }) => value!({
+                "restrictionType": "Weekly",
+                "weeklyRestrictionTimes": windows
+                    .iter()
+                    .map(|window| value!({
+                        "startDay": window.start_day,
+                        "startTime": time_of_day(&window.start_time),
+                        "endDay": window.end_day,
+                        "endTime": time_of_day(&window.end_time),
+                    }))
+                    .collect::<Vec<Value>>(),
+            }),
+            Some(ImportedRestriction::Daily { .. }) => return Err("no example has these".into()),
+            None => value!({ "restrictionType": "None" }),
+        };
+        let read_at = DateTime::from_timestamp_millis(NOW_MS).ok_or("a time")?;
+        let columns = layer_columns(rotation, "Layer", 1, timezone, read_at);
+        let time_in = |column: &str| -> Result<DateTime<Utc>, Box<dyn Error>> {
+            let text = columns.get(column).and_then(Value::as_str);
+            Ok(text.ok_or("the layer has no such time")?.parse()?)
+        };
+        let layer = LayerInput {
+            layer_id: rotation.key.clone(),
+            priority: 1,
+            users: rotation.participant_source_ids.clone(),
+            config: LayerConfig {
+                start_date_time_of_layer: time_in("startsAt")?,
+                hand_off_time: time_in("handOffTime")?,
+                rotation: RotationInterval::new(
+                    serde_json::from_value(value!(rotation.interval_type))?,
+                    u32::try_from(rotation.interval_count)?,
+                ),
+                restriction_times: serde_json::from_value(hours)?,
+                timezone: Some(timezone.to_string()),
+            },
+            holidays: Vec::new(),
+        };
+        let mut on_call = Vec::new();
+        for moment in moments {
+            let from: DateTime<Utc> = moment.parse()?;
+            let (events, _, _) = LayerUtil::get_layer_events_with_meta(
+                &layer,
+                from,
+                from + TimeDelta::minutes(1),
+                SimulationCaps::default(),
+            );
+            on_call.push(
+                events
+                    .first()
+                    .map_or_else(|| "nobody".to_string(), |event| event.user_id.clone()),
+            );
+        }
+        Ok(on_call)
+    }
+
+    #[test]
+    fn a_weekly_rotation_on_chosen_days_hands_over_with_the_week_whatever_day_it_began_on(
+    ) -> TestResult {
+        // Begun on a Wednesday: the rest of that week is alice's, the next is bob's.
+        let days = [
+            "2026-01-07T09:00:00Z",
+            "2026-01-09T16:00:00Z",
+            "2026-01-12T09:00:00Z",
+            "2026-01-14T10:00:00Z",
+            "2026-01-16T16:00:00Z",
+            "2026-01-19T09:00:00Z",
+            "2026-01-23T16:00:00Z",
+            "2026-01-26T09:00:00Z",
+            "2026-01-27T18:00:00Z",
+        ];
+        let turns = [
+            ALICE_ID, ALICE_ID, BOB_ID, BOB_ID, BOB_ID, ALICE_ID, ALICE_ID, BOB_ID, "nobody",
+        ];
+        for week_start in ["MO", "SU"] {
+            let given = value!({ "week_start": week_start });
+            let rotation = weekly_rotation(given, "UTC", NOW_MS)?;
+            assert_eq!(rotation.starts_at, "2026-01-07T09:00:00.000Z");
+            assert_eq!(
+                rotation.first_hand_off_at.as_deref(),
+                Some("2026-01-12T09:00:00.000Z"),
+                "weeks from {week_start}"
+            );
+            assert_eq!(
+                on_call_at(&rotation, "UTC", &days)?,
+                ids(&turns),
+                "weeks from {week_start}"
+            );
+            assert!(rotation.notes.is_empty(), "{:?}", rotation.notes);
+        }
+
+        // At the weekend it matters which day the week starts on: Saturday and
+        // Sunday are one turn, or Sunday and the Saturday after it are.
+        let weekend = [
+            "2026-01-10T10:00:00Z",
+            "2026-01-11T10:00:00Z",
+            "2026-01-17T10:00:00Z",
+            "2026-01-18T10:00:00Z",
+            "2026-01-24T10:00:00Z",
+        ];
+        for (week_start, turns) in [
+            ("MO", [ALICE_ID, ALICE_ID, BOB_ID, BOB_ID, ALICE_ID]),
+            ("SU", [ALICE_ID, BOB_ID, BOB_ID, ALICE_ID, ALICE_ID]),
+        ] {
+            let rotation = weekly_rotation(
+                value!({
+                    "week_start": week_start,
+                    "by_day": ["SA", "SU"],
+                    "start": "2026-01-10T09:00:00",
+                    "rotation_start": "2026-01-10T09:00:00",
+                }),
+                "UTC",
+                NOW_MS,
+            )?;
+            assert_eq!(
+                on_call_at(&rotation, "UTC", &weekend)?,
+                ids(&turns),
+                "weeks from {week_start}"
+            );
+        }
+
+        // One begun on a day that is not chosen waits for the week's first.
+        let on_a_saturday = weekly_rotation(
+            value!({ "start": "2026-01-10T09:00:00", "rotation_start": "2026-01-10T09:00:00" }),
+            "UTC",
+            NOW_MS,
+        )?;
+        assert_eq!(on_a_saturday.starts_at, "2026-01-12T09:00:00.000Z");
+        assert_eq!(on_a_saturday.first_hand_off_at, None);
+        assert_eq!(
+            on_call_at(&on_a_saturday, "UTC", &days[2..6])?,
+            ids(&[ALICE_ID, ALICE_ID, ALICE_ID, BOB_ID])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn one_that_turns_every_two_weeks_keeps_grafanas_weeks_and_says_that_it_is_close() -> TestResult
+    {
+        let rotation = weekly_rotation(value!({ "interval": 2 }), "UTC", NOW_MS)?;
+        assert_eq!(
+            on_call_at(
+                &rotation,
+                "UTC",
+                &[
+                    "2026-01-07T09:00:00Z",
+                    "2026-01-09T16:00:00Z",
+                    "2026-01-19T09:00:00Z",
+                    "2026-01-23T16:00:00Z",
+                    "2026-02-02T09:00:00Z",
+                    "2026-02-06T16:00:00Z",
+                    "2026-02-16T09:00:00Z",
+                ],
+            )?,
+            ids(&[ALICE_ID, ALICE_ID, BOB_ID, BOB_ID, ALICE_ID, ALICE_ID, BOB_ID])
+        );
+        // In the weeks between, Grafana OnCall has nobody on call.
+        assert_eq!(
+            rotation.notes,
+            vec![rotation_note(NoteCode::RotationApproximated, "Weekdays")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_weekly_rotation_edited_in_the_middle_of_a_week_goes_on_with_whose_turn_it_is() -> TestResult
+    {
+        // After Wednesday's shift: the rest of the week is still alice's.
+        let on_wednesday = weekly_rotation(
+            value!({ "rotation_start": "2026-01-07T20:00:00" }),
+            "UTC",
+            NOW_MS,
+        )?;
+        assert_eq!(on_wednesday.starts_at, "2026-01-08T09:00:00.000Z");
+        // After Friday's, the week's last: alice's turn is over.
+        let on_friday = weekly_rotation(
+            value!({ "start": "2026-01-09T09:00:00", "rotation_start": "2026-01-09T20:00:00" }),
+            "UTC",
+            NOW_MS,
+        )?;
+        assert_eq!(on_friday.starts_at, "2026-01-12T09:00:00.000Z");
+        let days = [
+            "2026-01-12T09:00:00Z",
+            "2026-01-16T16:00:00Z",
+            "2026-01-19T09:00:00Z",
+            "2026-01-26T09:00:00Z",
+        ];
+        for rotation in [&on_wednesday, &on_friday] {
+            assert_eq!(
+                on_call_at(rotation, "UTC", &days)?,
+                ids(&[BOB_ID, BOB_ID, ALICE_ID, BOB_ID]),
+                "{}",
+                rotation.starts_at
+            );
+        }
+        // Ten years after its start, 530 turns were taken: of three, it is carol's.
+        let long_ago = weekly_rotation(
+            value!({
+                "start": "2016-01-04T09:00:00",
+                "rotation_start": "2026-03-04T12:00:00",
+                "rolling_users": [[ALICE_ID], [BOB_ID], [CAROL_ID]],
+            }),
+            "UTC",
+            NOW_MS,
+        )?;
+        assert_eq!(
+            on_call_at(
+                &long_ago,
+                "UTC",
+                &[
+                    "2026-03-04T12:00:00Z",
+                    "2026-03-06T10:00:00Z",
+                    "2026-03-09T09:00:00Z",
+                    "2026-03-16T09:00:00Z",
+                ],
+            )?,
+            ids(&[CAROL_ID, CAROL_ID, ALICE_ID, BOB_ID])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_weekly_rotation_without_chosen_days_hands_over_on_the_weekday_it_began_on() -> TestResult {
+        let rotation = weekly_rotation(
+            value!({ "by_day": null, "duration": 604_800 }),
+            "UTC",
+            NOW_MS,
+        )?;
+        assert_eq!(rotation.first_hand_off_at, None);
+        assert_eq!(rotation.restriction, None);
+        assert_eq!(
+            on_call_at(
+                &rotation,
+                "UTC",
+                &[
+                    "2026-01-07T09:00:00Z",
+                    "2026-01-12T09:00:00Z",
+                    "2026-01-14T08:58:00Z",
+                    "2026-01-14T09:00:00Z",
+                    "2026-01-21T09:00:00Z",
+                ],
+            )?,
+            ids(&[ALICE_ID, ALICE_ID, ALICE_ID, BOB_ID, ALICE_ID])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_rotation_kept_in_another_zone_hands_over_at_the_hour_its_shifts_start_today() -> TestResult
+    {
+        // Made in summer, when 08:00 UTC is 10:00 in Berlin, read in winter, when it is 09:00.
+        let winter = parse_grafana_time(&value!("2026-12-07T12:00:00"), "UTC").ok_or("a time")?;
+        let rotation = weekly_rotation(
+            value!({ "start": "2026-07-08T08:00:00", "rotation_start": "2026-07-08T08:00:00" }),
+            "Europe/Berlin",
+            winter.timestamp_millis(),
+        )?;
+        assert_eq!(
+            rotation.restriction.as_ref().map(|hours| match hours {
+                ImportedRestriction::Weekly { windows } => windows.first().cloned(),
+                ImportedRestriction::Daily { .. } => None,
+            }),
+            Some(Some(window("Monday", "09:00", "Monday", "17:00")))
+        );
+        assert_eq!(
+            on_call_at(
+                &rotation,
+                "Europe/Berlin",
+                &[
+                    "2026-12-11T15:58:00Z",
+                    "2026-12-14T08:00:00Z",
+                    "2026-12-18T15:58:00Z",
+                    "2026-12-21T08:00:00Z",
+                ],
+            )?,
+            ids(&[ALICE_ID, BOB_ID, BOB_ID, ALICE_ID])
+        );
+        assert_eq!(
+            codes(&rotation.notes),
+            vec![NoteCode::RotationTimezoneConverted]
+        );
         Ok(())
     }
 
