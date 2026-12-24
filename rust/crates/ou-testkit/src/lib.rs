@@ -15,6 +15,7 @@
 mod captured_log;
 mod dashboard_routes;
 mod failing_listener;
+mod failure_sentences;
 mod fresh_mysql;
 mod late_server;
 mod login_role;
@@ -27,6 +28,7 @@ mod transaction_pooler;
 pub use captured_log::CapturedLog;
 pub use dashboard_routes::DashboardRoutes;
 pub use failing_listener::FailingListener;
+pub use failure_sentences::FailureSentences;
 pub use fresh_mysql::{FreshMySql, MySqlLogin};
 pub use late_server::LateServer;
 pub use login_role::TestPgRole;
