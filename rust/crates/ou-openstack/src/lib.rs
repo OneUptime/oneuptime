@@ -27,6 +27,7 @@
 //!   do (`OpenStackStatusPagePlan.ts`).
 //! - [`maintenance_part`]: the hosts and zones a maintenance event is on (`OpenStackMaintenancePart.ts`).
 //! - [`alert_context`]: which part a monitor's series is about (`OpenStackAlertContext.ts`).
+//! - [`ceph`]: which Ceph cluster a Cinder pool is on (`OpenStackLinks.ts`).
 //! - [`notice_text`]: what a project's notice says, from the facts its delivery keeps
 //!   (`OpenStackProjectNoticeText.ts`).
 //!
@@ -39,6 +40,7 @@ pub mod capacity;
 pub mod capacity_refresh;
 pub mod capacity_series;
 pub mod capacity_snapshot;
+pub mod ceph;
 pub mod check_findings;
 pub mod control_plane;
 pub mod forecast;

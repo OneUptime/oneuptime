@@ -57,6 +57,9 @@ pub mod network_site_rollup;
 #[cfg(any(test, feature = "testkit"))]
 pub mod not_served;
 pub mod openstack_across_products;
+mod openstack_ceph;
+mod openstack_inventory;
+mod openstack_links;
 pub mod openstack_notice_writer;
 pub mod openstack_notices;
 pub mod openstack_reach;
