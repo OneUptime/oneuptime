@@ -146,14 +146,44 @@ const VALUE_NAMING_ATTRIBUTES: [&str; 4] = ["name", "id", "autocomplete", "type"
 /// The attribute of a form field that holds what was typed or chosen in it.
 const VALUE_ATTRIBUTE: &str = "value";
 
+/// What the value of a page's node is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum NodeValue {
+    /// A number that the page draws, such as a progress bar's.
+    Number,
+    /// A text of the page's own, such as what stands on a button.
+    Label,
+    /// What somebody types or picks.
+    #[default]
+    Typed,
+}
+
+impl NodeValue {
+    /// Whether an application's masking mode hides it. A mode there is not hides as much as the
+    /// strictest one.
+    pub fn is_hidden_in(self, masking_mode: &str) -> bool {
+        match masking_mode {
+            "MaskSensitiveInputsOnly" => false,
+            "MaskInputsOnly" => self == Self::Typed,
+            _ => self != Self::Number,
+        }
+    }
+
+    fn is_typed(&self) -> bool {
+        *self == Self::Typed
+    }
+}
+
 /// A form field that a piece of a recording serialized.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FormField {
     /// What its value is read under: its name, id, autocomplete and type.
     names: Vec<String>,
-    /// Whether the server masks its value, whatever the project's rules hide.
+    /// Whether the server masks its value in every masking mode.
     is_masked: bool,
+    #[serde(default, skip_serializing_if = "NodeValue::is_typed")]
+    value: NodeValue,
 }
 
 impl FormField {
@@ -177,21 +207,38 @@ impl ReplayFormFields {
 
     /// Whether the value of node `id` is hidden whatever the project's rules are: the server
     /// masks it, or has not seen the node.
-    pub fn is_hidden(&self, id: Option<i64>) -> bool {
+    pub fn is_hidden(&self, id: Option<i64>, masking_mode: &str) -> bool {
         let field = id.and_then(|id| self.0.get(&id));
-        field.is_none_or(|field| field.is_masked)
+        field.is_none_or(|field| field.is_masked || field.value.is_hidden_in(masking_mode))
     }
 
     /// Adds what its `attributes` say of field `id`. Like the recorder, the server masks a field
     /// for good: one that was made to show its password still holds it.
-    pub fn remember(&mut self, id: i64, attributes: &Map<String, Value>, is_masked: bool) {
+    pub fn remember(
+        &mut self,
+        id: i64,
+        attributes: &Map<String, Value>,
+        value: NodeValue,
+        is_masked: bool,
+    ) {
         let names = naming_keys_of(attributes);
-        self.add(id, FormField { names, is_masked });
+        self.add(
+            id,
+            FormField {
+                names,
+                is_masked,
+                value,
+            },
+        );
     }
 
     fn add(&mut self, id: i64, seen: FormField) {
-        let field = self.0.entry(id).or_default();
+        let Some(field) = self.0.get_mut(&id) else {
+            self.0.insert(id, seen);
+            return;
+        };
         field.is_masked |= seen.is_masked;
+        field.value = field.value.max(seen.value);
         for name in seen.names {
             if !field.names.contains(&name) {
                 field.names.push(name);
@@ -681,6 +728,9 @@ mod tests {
         )
     }
 
+    /// The masking mode that hides the least.
+    const OPEN: &str = "MaskSensitiveInputsOnly";
+
     /// The attributes of a form field called `name`.
     fn named(name: &str) -> Map<String, Value> {
         Map::from_iter([("name".to_string(), json!(name))])
@@ -693,7 +743,7 @@ mod tests {
     fn a_form_fields_value_is_read_under_its_names_in_every_chunk() {
         let compiled = compile_scrub_rules(vec![rule("keys", ScrubPatternType::SensitiveKeys)]);
         let mut fields = ReplayFormFields::default();
-        fields.remember(7, &named("api_token"), false);
+        fields.remember(7, &named("api_token"), NodeValue::Typed, false);
         assert_eq!(fields.names(7), Some(&["api_token".to_string()][..]));
         let mut first = vec![json!({ "type": 2, "data": { "node": {
             "id": 7, "type": 2, "tagName": "INPUT",
@@ -728,19 +778,19 @@ mod tests {
     #[test]
     fn what_either_of_two_servers_saw_of_a_field_is_known() -> Result<(), serde_json::Error> {
         let mut known = ReplayFormFields::default();
-        known.remember(1, &named("phone"), false);
+        known.remember(1, &named("phone"), NodeValue::Typed, false);
         let mut other = ReplayFormFields::default();
-        other.remember(1, &named("contact"), true);
-        other.remember(2, &named("city"), false);
+        other.remember(1, &named("contact"), NodeValue::Typed, true);
+        other.remember(2, &named("city"), NodeValue::Typed, false);
         known.merge(other);
-        known.remember(1, &named("contact"), false);
+        known.remember(1, &named("contact"), NodeValue::Typed, false);
 
         assert_eq!(
             known.names(1),
             Some(&["phone".to_string(), "contact".to_string()][..])
         );
         // The third was seen by none.
-        let hidden = [Some(1), Some(2), Some(3), None].map(|id| known.is_hidden(id));
+        let hidden = [Some(1), Some(2), Some(3), None].map(|id| known.is_hidden(id, OPEN));
         assert_eq!(hidden, [true, false, true, true]);
 
         let kept = serde_json::to_string(&known)?;
@@ -762,14 +812,14 @@ mod tests {
         ] {
             let mut page = ReplayFormFields::default();
             for id in (0..).take(most + 1) {
-                page.remember(id, &named(name), false);
+                page.remember(id, &named(name), NodeValue::Typed, false);
             }
             let mut known = ReplayFormFields::default();
             known.merge(page);
-            assert!(known.is_hidden(Some(0)), "{most}");
+            assert!(known.is_hidden(Some(0), OPEN), "{most}");
             let kept = (0..)
                 .take(most + 1)
-                .filter(|id| !known.is_hidden(Some(*id)));
+                .filter(|id| !known.is_hidden(Some(*id), OPEN));
             assert_eq!(kept.count(), most);
         }
     }
@@ -821,7 +871,7 @@ mod tests {
     #[test]
     fn tag_markers_numeric_fields_form_field_names_and_attribute_mutations_scrub() {
         let mut fields = ReplayFormFields::default();
-        fields.remember(42, &named("email"), false);
+        fields.remember(42, &named("email"), NodeValue::Typed, false);
 
         let compiled = compile_scrub_rules(vec![
             rule("email", ScrubPatternType::Email),
