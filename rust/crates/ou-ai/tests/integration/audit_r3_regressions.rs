@@ -35,7 +35,7 @@ use std::time::Duration;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::shared_reads::install;
+use crate::shared_reads::{fields, install};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1229,18 +1229,20 @@ async fn r3_t5_06_query_network_transceivers_reads_pg_snapshot_and_enforces_rbac
                 .ok_or("args")?,
         )
         .await?;
-    let all_json: Value = serde_json::from_str(&all_out.text)?;
-    assert_eq!(all_json["count"], json!(2));
-    assert_eq!(all_json["deviceName"], json!("Core Switch 1"));
+    assert_eq!(all_out.row_count, Some(2));
+    let source = all_out.details.ok_or("the answer names no source")?;
+    assert_eq!(source.label, "Core Switch 1 transceivers");
     // Alarm optic sorted BEFORE healthy optic!
-    assert_eq!(all_json["transceivers"][0]["port"], json!("Te1/1/2"));
-    assert_eq!(all_json["transceivers"][0]["health"], json!("alarm"));
-    assert_eq!(
-        all_json["transceivers"][0]["rxPowerDropFromBestDayDb"],
-        json!(16.3)
+    let told = &all_out.text;
+    assert!(told.starts_with("- port=Te1/1/2 | health=alarm"), "{told}");
+    assert_eq!(fields(told, "port"), ["Te1/1/2", "Te1/1/1"], "{told}");
+    assert_eq!(fields(told, "health"), ["alarm", "healthy"], "{told}");
+    let drops = fields(told, "rxPowerDropFromBestDayDb");
+    assert_eq!(drops, ["16.3", "1.2"], "{told}");
+    assert!(
+        told.contains("\nReadings are from the device's last poll"),
+        "{told}"
     );
-    assert_eq!(all_json["transceivers"][1]["port"], json!("Te1/1/1"));
-    assert_eq!(all_json["transceivers"][1]["health"], json!("healthy"));
 
     // 3. interfaceName matches interfaceAlias case-insensitively, and problemsOnly excludes healthy
     let alias_out = exec
@@ -1256,9 +1258,7 @@ async fn r3_t5_06_query_network_transceivers_reads_pg_snapshot_and_enforces_rbac
             .ok_or("args")?,
         )
         .await?;
-    let alias_json: Value = serde_json::from_str(&alias_out.text)?;
-    assert_eq!(alias_json["count"], json!(1));
-    assert_eq!(alias_json["transceivers"][0]["port"], json!("Te1/1/2"));
+    assert_eq!(fields(&alias_out.text, "port"), ["Te1/1/2"]);
 
     // 4. Label-scoped viewer CANNOT read out-of-scope NetworkDevice!
     let denied = exec

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use ou_notifications::email_words::with_meaning_key_as_its_word;
 use serde_json::{json, Map, Value};
 
 /// A template that counts, in English (`PluralTemplate`): its form for one and for any other
@@ -111,8 +112,9 @@ impl SentenceValue {
                 .map(Sentence::english)
                 .collect::<Vec<_>>()
                 .join(", "),
-            Self::Term(term) => (*term).to_string(),
-            Self::TermInSentence(term) => english_in_sentence(term),
+            // A key that names its meaning reads as its word: "Open (status)" is "Open".
+            Self::Term(term) => with_meaning_key_as_its_word(term).to_string(),
+            Self::TermInSentence(term) => english_in_sentence(with_meaning_key_as_its_word(term)),
             Self::MenuPath(path) => path.english.clone(),
         }
     }

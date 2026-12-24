@@ -10,6 +10,9 @@ use super::{
 use crate::data_security::actions::words::CitationTarget;
 use crate::data_security::ai::input::access_level_rank;
 use crate::data_security::risk::Sensitivity;
+use ou_ai::read_widgets::shown::figure;
+use ou_ai::read_widgets::Column;
+use ou_ai::setup_actions::words::{text as said, Sentence};
 use ou_ai::tool_serialize::{arg_boolean, arg_string, Page, Row};
 use ou_db_pg::{DbError, PgRow};
 use serde_json::{json, Map, Value};
@@ -75,7 +78,10 @@ async fn who_can_reach(
     }
     let rows: Vec<Row> = page_of(&entries.sorted, page).map(access_row).collect();
     Ok(Answer::page_of(
-        "Who can reach the data store",
+        Sentence::of(
+            "Who can reach the data store - {{count}} found",
+            vec![("count", figure(entries.total))],
+        ),
         page,
         &rows,
         entries.total,
@@ -134,13 +140,34 @@ async fn what_it_reaches(
         .iter()
         .map(|(entry, store)| reachable_store_row(entry, store, names))
         .collect();
+    let title = Sentence::of(
+        "What \"{{principal}}\" can reach ({{count}})",
+        vec![
+            ("principal", said(principal)),
+            ("count", figure(rows.len())),
+        ],
+    );
+    let columns = [
+        Column::text("store", "Store"),
+        Column::text("sensitivity", "Sensitivity"),
+        Column::text("level", "Access"),
+        Column::text("grantedVia", "Granted via"),
+        Column::text("principal", "Principal"),
+    ];
     let mut answer = Answer::page_of(
-        &format!("Data stores \"{principal}\" can reach"),
+        Sentence::of(
+            "Data stores \"{{principal}}\" can reach - {{count}} found",
+            vec![
+                ("principal", said(principal)),
+                ("count", figure(reached.len())),
+            ],
+        ),
         page,
         &rows,
         reached.len() as u64,
         json!({ "type": "DataSecurityAccess" }),
-    );
+    )
+    .with_table(&title, &columns, &rows);
     if found.total > read {
         answer.told.is_truncated = true;
         answer.told.add(&format!(

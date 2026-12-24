@@ -11,6 +11,9 @@ use crate::data_security::kinds::provider;
 use crate::data_security::posture::exposure;
 use crate::data_security::reconciler::status;
 use crate::data_security::risk::Sensitivity;
+use ou_ai::read_widgets::shown::figure;
+use ou_ai::read_widgets::Column;
+use ou_ai::setup_actions::words::{list, plain_name, term, text as said, Sentence};
 use ou_ai::tool_serialize::{arg_string, Page, Row};
 use ou_db_pg::{DbError, PgRow};
 use serde_json::{json, Map, Value};
@@ -104,23 +107,34 @@ pub(super) async fn query_data_stores(
     let mut query = fields(json!({ "isArchived": false }));
     let mut filters = Vec::new();
     if let Some(sensitivity) = sensitivity {
-        filters.push(format!("{} or above", sensitivity.as_str()));
+        let least = term(sensitivity.as_str());
+        filters.push(Sentence::of(
+            "{{sensitivity}} or above",
+            vec![("sensitivity", least)],
+        ));
     }
     if let Some(data_type) = data_types.first() {
         let names = types.naming(&data_types).await?;
-        filters.push(format!("holding {}", names.name_of(data_type, None)));
+        let held = said(names.name_of(data_type, None));
+        filters.push(Sentence::of(
+            "holding {{dataType}}",
+            vec![("dataType", held)],
+        ));
     }
     if let Some(exposure) = exposure {
         query.insert("exposure".to_string(), json!(exposure));
-        filters.push(exposure.to_string());
+        filters.push(Sentence::of("{{name}}", vec![("name", term(exposure))]));
     }
     if let Some(provider) = provider {
         query.insert("provider".to_string(), json!(provider));
-        filters.push(provider.to_string());
+        filters.push(plain_name(provider));
     }
     if let Some(name) = name {
         query.insert("name".to_string(), holding(name));
-        filters.push(format!("named like \"{name}\""));
+        filters.push(Sentence::of(
+            "named like \"{{name}}\"",
+            vec![("name", said(name))],
+        ));
     }
     hold_to(&mut query, sensitivity, &data_types);
 
@@ -141,12 +155,28 @@ pub(super) async fn query_data_stores(
         .collect();
     let names = types.naming(&held).await?;
     let rows: Vec<Row> = stores.iter().map(|store| store_row(store, names)).collect();
+    let count = ("count", figure(total));
     let label = match filters.is_empty() {
-        true => "Data stores".to_string(),
-        false => format!("Data stores ({})", filters.join(", ")),
+        true => Sentence::of("Data stores - {{count}} found", vec![count]),
+        false => Sentence::of(
+            "Data stores ({{filters}}) - {{count}} found",
+            vec![("filters", list(filters)), count],
+        ),
     };
     let target = json!({ "type": "DataStores" });
-    Ok(Answer::page_of(&label, page, &rows, total, target))
+    let title = Sentence::of(
+        "Data stores ({{count}})",
+        vec![("count", figure(rows.len()))],
+    );
+    let columns = [
+        Column::text("name", "Store"),
+        Column::text("kind", "Kind"),
+        Column::text("sensitivity", "Sensitivity"),
+        Column::text("exposure", "Exposure"),
+        Column::number("openIssues", "Open issues"),
+        Column::number("riskScore", "Risk"),
+    ];
+    Ok(Answer::page_of(label, page, &rows, total, target).with_table(&title, &columns, &rows))
 }
 
 /// Holds `query` to the stores at `sensitivity` or above, as a person set it, else as the scans
@@ -280,10 +310,11 @@ async fn one_store(
         name => name.to_string(),
     };
     Ok(Answer {
-        label: format!("Data store {name}"),
+        label: Sentence::of("Data store {{name}}", vec![("name", said(name))]),
         told,
         row_count: 1,
         target: CitationTarget::data_store(id).to_json(),
+        widget: None,
     })
 }
 

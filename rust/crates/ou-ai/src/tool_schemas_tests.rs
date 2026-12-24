@@ -15,18 +15,8 @@ use ou_testkit::tool_schemas::lists_without_items;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// The reads whose definition still says less than Node's, because the tool does not answer all
-/// that Node's did. A read that answers as Node's takes Node's definition and leaves this list.
-const NOT_AS_NODE_YET: [&str; 5] = [
-    "query_data_stores",
-    "query_data_security_issues",
-    "query_data_store_access",
-    "query_security_cases",
-    "query_security_playbooks",
-];
-
-/// Where another definition is not Node's word for word, and why.
-const OTHERWISE_THAN_NODE: [(&str, &[&str], &str); 15] = [
+/// Where a definition is not Node's word for word, and why.
+const OTHERWISE_THAN_NODE: [(&str, &[&str], &str); 21] = [
     (
         "open_code_pull_request",
         &["description", "title.description"],
@@ -49,6 +39,36 @@ const OTHERWISE_THAN_NODE: [(&str, &[&str], &str); 15] = [
     ),
     (
         "query_cloud_accounts",
+        &["limit", "skip"],
+        "a long list can be read on, as Node's others can",
+    ),
+    (
+        "query_data_stores",
+        &["skip"],
+        "a long list can be read on, as Node's others can",
+    ),
+    (
+        "query_data_security_issues",
+        &["skip"],
+        "a long list can be read on, as Node's others can",
+    ),
+    (
+        "query_data_store_access",
+        &["skip"],
+        "a long list can be read on, as Node's others can",
+    ),
+    (
+        "query_security_cases",
+        &["skip"],
+        "a long list can be read on, as Node's others can",
+    ),
+    (
+        "query_security_playbooks",
+        &["limit", "skip"],
+        "a long list can be read on, as Node's others can",
+    ),
+    (
+        "list_code_repositories",
         &["limit", "skip"],
         "a long list can be read on, as Node's others can",
     ),
@@ -164,12 +184,6 @@ fn the_tools_are_defined_as_node_defined_them() -> TestResult {
             continue;
         };
         let found = differences(node, ours);
-        if NOT_AS_NODE_YET.contains(&node.name.as_str()) {
-            if found.is_empty() {
-                wrong.push(format!("{}: as Node's now, so off the list", node.name));
-            }
-            continue;
-        }
         let expected = OTHERWISE_THAN_NODE
             .iter()
             .find(|(name, ..)| *name == node.name)
@@ -182,35 +196,13 @@ fn the_tools_are_defined_as_node_defined_them() -> TestResult {
     Ok(())
 }
 
-/// Every parameter says what it is for, and a read that is not as Node's yet at least takes what
-/// Node's took.
+/// Every parameter says what it is for.
 #[test]
-fn every_parameter_says_what_it_is_for() -> TestResult {
-    let node: BTreeMap<String, LLMToolDefinition> = of_node()?
-        .into_iter()
-        .map(|tool| (tool.name.clone(), tool))
-        .collect();
-    let parameters = |tool: &LLMToolDefinition| -> Vec<(String, Value)> {
-        tool.input_schema["properties"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, parameter)| (name.clone(), parameter.clone()))
-            .collect()
-    };
+fn every_parameter_says_what_it_is_for() {
     let mut wrong = Vec::new();
     for tool in build_full_toolbox_definitions(true, true) {
-        if NOT_AS_NODE_YET.contains(&tool.name.as_str()) {
-            let names = |tool: &LLMToolDefinition| -> Vec<String> {
-                parameters(tool).into_iter().map(|(name, _)| name).collect()
-            };
-            let of_node = node.get(&tool.name).ok_or("not one of Node's")?;
-            if names(&tool) != names(of_node) {
-                wrong.push(format!("{} takes {:?}", tool.name, names(&tool)));
-            }
-            continue;
-        }
-        for (name, parameter) in parameters(&tool) {
+        let parameters = tool.input_schema["properties"].as_object();
+        for (name, parameter) in parameters.into_iter().flatten() {
             if parameter["description"]
                 .as_str()
                 .is_none_or(|text| text.trim().is_empty())
@@ -220,7 +212,6 @@ fn every_parameter_says_what_it_is_for() -> TestResult {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    Ok(())
 }
 
 /// The data file holds each read once, in the toolbox's own order, and the kinds of record whose
