@@ -78,7 +78,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     // Spawn a local mock Meraki + AWS STS + Azure Entra/ARM + GCP OAuth/Monitoring server.
     let mock_app = Router::new()
         .route(
-            "/organizations",
+            "/api/v1/organizations",
             get(|headers: HeaderMap| async move {
                 let auth = headers
                     .get("authorization")
@@ -101,7 +101,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
             }),
         )
         .route(
-            "/organizations/org-1/networks",
+            "/api/v1/organizations/org-1/networks",
             get(|| async {
                 (
                     StatusCode::OK,
@@ -110,7 +110,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
             }),
         )
         .route(
-            "/organizations/org-1/devices",
+            "/api/v1/organizations/org-1/devices",
             get(|| async {
                 (
                     StatusCode::OK,
@@ -419,7 +419,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
         Arc::clone(&cache),
         &EnvSource::new(),
     );
-    state.controller_prober = Arc::new(LiveControllerProber::with_meraki_base_url(
+    state.controller_prober = Arc::new(LiveControllerProber::with_meraki_at(
         pool.clone(),
         &base_url,
     ));
