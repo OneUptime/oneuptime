@@ -176,6 +176,15 @@ pub fn build_ingress_forward_url(oneuptime_base_url: &str, secret_key: &str) -> 
     format!("{trimmed_base}/incoming-request-ingest/incoming-request/{encoded}")
 }
 
+/// `forward_url` as a log line names it: whoever has a monitor's key can report for it, so only the
+/// key's last four characters are there, by which its monitor is found.
+fn without_secret_key(forward_url: &str) -> String {
+    let (address, secret_key) = forward_url.rsplit_once('/').unwrap_or_default();
+    let shown_from = secret_key.len().saturating_sub(4);
+    let end = secret_key.get(shown_from..).filter(|_| shown_from >= 8);
+    format!("{address}/...{}", end.unwrap_or_default())
+}
+
 /// Returns `true` for 4xx responses that will fail identically on retry (all 4xx except 408 and 429).
 pub fn is_permanent_ingress_refusal(status: StatusCode) -> bool {
     status.is_client_error()
@@ -271,6 +280,7 @@ async fn forward_with_retry(
     headers: HeaderMap,
     body: Bytes,
 ) {
+    let shown_url = without_secret_key(forward_url);
     for attempt in 0..=state.forward_retry_limit {
         let mut req = state
             .forward_http
@@ -283,14 +293,17 @@ async fn forward_with_retry(
             Ok(resp) if resp.status().is_success() => return,
             Ok(resp) if is_permanent_ingress_refusal(resp.status()) => {
                 let status = resp.status();
-                tracing::warn!(%status, url = forward_url, "{FORWARD_REFUSED}");
+                tracing::warn!(%status, url = shown_url, "{FORWARD_REFUSED}");
                 return;
             }
             Ok(resp) => {
                 let status = resp.status();
-                tracing::warn!(%status, attempt, url = forward_url, "{FORWARD_RETRYABLE}");
+                tracing::warn!(%status, attempt, url = shown_url, "{FORWARD_RETRYABLE}");
             }
-            Err(error) => tracing::warn!(%error, attempt, url = forward_url, "{FORWARD_FAILED}"),
+            Err(error) => {
+                let error = error.without_url();
+                tracing::warn!(%error, attempt, url = shown_url, "{FORWARD_FAILED}");
+            }
         }
         if attempt < state.forward_retry_limit {
             let factor = 1u32.checked_shl(attempt.min(4)).unwrap_or(16);
@@ -713,7 +726,7 @@ mod tests {
     async fn transport_errors_are_logged_for_every_attempt() -> TestResult {
         let state = ingress_state(1, Duration::from_millis(1))?;
         let (logs, _guard) = capture_logs();
-        let url = "http://127.0.0.1:1/forward";
+        let url = "http://127.0.0.1:1/forward/0f1e2d3c4b5a69788796";
         forward_with_retry(
             &state,
             url,
@@ -723,7 +736,13 @@ mod tests {
         )
         .await;
         assert_eq!(logs.count(FORWARD_FAILED), 2);
-        assert_eq!(logs.count("url=\"http://127.0.0.1:1/forward\""), 2);
+        // Neither the line nor the client's own words hold the monitor's key.
+        assert_eq!(logs.count("url=\"http://127.0.0.1:1/forward/...8796\""), 2);
+        assert_eq!(logs.count("0f1e2d3c"), 0);
+        assert_eq!(
+            without_secret_key("http://a.example/in/short"),
+            "http://a.example/in/..."
+        );
         Ok(())
     }
 

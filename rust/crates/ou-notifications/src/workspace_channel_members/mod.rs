@@ -845,7 +845,7 @@ impl ChannelMembers {
                 Err(refusal) => {
                     // Slack's rate limit, say: the rest are counted without a name.
                     tracing::debug!(
-                        code = refusal.code(),
+                        error_code = refusal.code(),
                         "Slack did not say who a channel member is."
                     );
                     break;

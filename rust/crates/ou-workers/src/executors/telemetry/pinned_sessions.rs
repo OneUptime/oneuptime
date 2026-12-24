@@ -90,7 +90,7 @@ pub(super) async fn mark_session_reverted(deps: &ExecutorDeps, project_id: &str,
     if let Err(err) = set {
         tracing::warn!(
             project_id,
-            session_id,
+            session = session_id,
             "Rum:ReconcilePinnedCopies: could not record revert marker: {err}"
         );
     }
@@ -523,7 +523,7 @@ pub(super) async fn materialize_pinned_sessions(
                 }
                 tracing::error!(
                     pin_id = %pin_id,
-                    session_id = %session_id,
+                    session = %session_id,
                     "Rum:MaterializePinnedSessions: could not materialize pin: {err}"
                 );
             }
@@ -752,7 +752,7 @@ async fn reconcile_lapsed_pins(
             Err(err) => {
                 tracing::error!(
                     pin_id = %pin_id,
-                    session_id = %session_id,
+                    session = %session_id,
                     "Rum:ReconcilePinnedCopies: could not revert lapsed pin: {err}"
                 );
                 counters.record_failure(1, err);
@@ -1026,7 +1026,7 @@ pub(super) async fn reconcile_pinned_copies(
             if let Err(err) = done {
                 tracing::error!(
                     project_id = %session.project_id,
-                    session_id = %session.session_id,
+                    session = %session.session_id,
                     "Rum:ReconcilePinnedCopies: could not reconcile pinned session: {err}"
                 );
                 counters.record_failure(1, err);
