@@ -103,6 +103,14 @@ async fn a_page_that_found_nobody_on_call_says_when_it_goes_out_and_waits_until_
         w.run_job(0).await?;
         let waiting = ("Waiting".to_string(), waits.clone(), told.clone());
         assert_eq!(said(&w, kind, record).await?, waiting);
+        // It starts again from its first level, and is on none until then.
+        let on_level: (Option<Uuid>, Option<i32>) = sqlx::query_as(
+            r#"SELECT "lastExecutedEscalationRuleId", "lastExecutedEscalationRuleOrder"
+               FROM "OnCallDutyPolicyExecutionLog" ORDER BY "createdAt" DESC LIMIT 1"#,
+        )
+        .fetch_one(&w.pool)
+        .await?;
+        assert_eq!(on_level, (None, None));
 
         // Whatever changes about the record, nobody is on call yet.
         let raised = json!({ kind.severity_column(): kind.severity(Severity::Critical) });

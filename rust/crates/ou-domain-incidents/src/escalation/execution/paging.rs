@@ -3,7 +3,7 @@
 use super::super::*;
 use super::*;
 use crate::escalation::targets::OffHours;
-use crate::paging_feed::run_text::PAGE_AGAIN_MESSAGE_START;
+use crate::paging_feed::run_text::RUN_EVERYBODY_PASSED_ON_MESSAGE;
 use crate::paging_feed::RunFeedNews;
 use crate::record_locks::{LockName, LockTimes, RecordLock};
 use crate::state::DispatchPageOutcome;
@@ -392,9 +392,6 @@ impl EscalationEngine {
             .and_then(|again| again.acknowledged_by_user_id.clone())
             .into_iter()
             .collect();
-        // On every level, a page again goes on saying why it pages.
-        let page_again_message = Some(cur_log.status_message.clone())
-            .filter(|message| message.starts_with(PAGE_AGAIN_MESSAGE_START));
 
         // A level picked by the person passing on: the later levels before it are skipped,
         // each with its line. One that is not a later level any more is no pick, and the run
@@ -430,7 +427,7 @@ impl EscalationEngine {
                 cur_log.last_executed_escalation_rule_id = Some(rule.id.clone());
                 cur_log.last_escalation_rule_executed_at = Some(level_at);
                 cur_log.execute_next_escalation_rule_in_minutes = level_wait(&cur_log, &rule);
-                cur_log.status_message = format!("{PAGING_LEVEL_MESSAGE_START}'{}'.", rule.name);
+                cur_log.status_message = paging_level_message(&cur_log, &rule);
                 if !self
                     .oncall_store
                     .write_run_progress(&cur_log, &place)
@@ -490,8 +487,7 @@ impl EscalationEngine {
                 }
 
                 // An answer, or a move to another level, that came while it paged stands.
-                cur_log.status_message =
-                    page_again_message.unwrap_or_else(|| level_paged_message(&cur_log, &rule));
+                cur_log.status_message = level_paged_message(&cur_log);
                 let status = if self
                     .oncall_store
                     .write_run_progress(&cur_log, &place)
@@ -621,7 +617,9 @@ impl EscalationEngine {
         now: DateTime<Utc>,
     ) -> Result<bool, DomainError> {
         log.execute_next_escalation_rule_in_minutes = 0;
-        log.status_message = line.unwrap_or(LEVEL_PAGED_NOBODY_MESSAGE).to_string();
+        log.status_message = log
+            .page_again_line()
+            .unwrap_or_else(|| line.unwrap_or(LEVEL_PAGED_NOBODY_MESSAGE).to_string());
         let is_passed = self
             .oncall_store
             .write_run_progress(log, &log.place())
@@ -1007,11 +1005,6 @@ impl EscalationEngine {
         now: DateTime<Utc>,
     ) -> Result<PersonPaged, DomainError> {
         let uid = person.target.user_id.as_str();
-        // Where the page went, in what its line says when it could not go out.
-        let on_level = person
-            .rule
-            .map(|rule| format!(" on level '{}'", rule.name))
-            .unwrap_or_default();
         // Per-person failure isolation (`#14414` Finding 2) + delayed-rule reachability
         // (`#14414` Finding 5): one unreachable/erroring responder NEVER aborts paging
         // the remaining responders, and a responder whose first rule is delayed
@@ -1039,7 +1032,8 @@ impl EscalationEngine {
             log.user_notification_event_count += 1;
             return Ok(PersonPaged::Reached);
         }
-        let not_sent = format!("The page to this person{on_level} could not go out.");
+        let level_name = person.rule.map(|rule| rule.name.as_str());
+        let not_sent = page_not_sent_message(level_name);
         if let Err(err) = self
             .end_page_not_sent(page_id, line_id, &not_sent, now)
             .await
@@ -1167,9 +1161,9 @@ impl EscalationEngine {
             .iter()
             .all(|(user, _)| passed_on.contains(user.as_str()))
         {
-            "Execution completed: everybody it paged escalated it."
+            RUN_EVERYBODY_PASSED_ON_MESSAGE
         } else if log.is_test_page && log.walks_escalation {
-            "Test ended: it went through every escalation level and nobody acknowledged it."
+            TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE
         } else {
             RUN_WENT_THROUGH_EVERY_RULE_MESSAGE
         };
@@ -1177,13 +1171,23 @@ impl EscalationEngine {
     }
 }
 
-/// What a run says once `rule`, its level, was paged.
-pub(super) fn level_paged_message(log: &ExecutionLogRecord, rule: &EscalationRuleRecord) -> String {
-    if log.tests_first_level_only() {
-        TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE.to_string()
-    } else {
-        format!("Executed level '{}'.", rule.name)
+/// What a run says while it pages `rule`, its level.
+fn paging_level_message(log: &ExecutionLogRecord, rule: &EscalationRuleRecord) -> String {
+    let paging = format!("{PAGING_LEVEL_MESSAGE_START}'{}'.", rule.name);
+    match log.page_again_line() {
+        Some(why) => format!("{paging} {why}"),
+        None => paging,
     }
+}
+
+/// What a run says once its level was paged: the same on every level. Whom each of them paged is
+/// in its lines.
+pub(super) fn level_paged_message(log: &ExecutionLogRecord) -> String {
+    if log.tests_first_level_only() {
+        return TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE.to_string();
+    }
+    log.page_again_line()
+        .unwrap_or_else(|| ON_CALL_RUN_EXECUTION_STARTED_MESSAGE.to_string())
 }
 
 /// How long a run waits on a level for an answer before it moves on. A test page never waits

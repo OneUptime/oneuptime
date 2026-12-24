@@ -9,6 +9,24 @@ use crate::policy_runs::undelivered_level::UndeliveredLevels;
 use std::sync::Arc;
 
 impl LiveNotificationDispatcher {
+    /// The on-call store over this dispatcher's database, for whoever moves a run on or answers
+    /// its pages.
+    pub(crate) fn oncall_store(&self) -> PgOnCallStore {
+        let mut store = PgOnCallStore::new(
+            self.pool.clone(),
+            self.encryption_secret.clone(),
+            self.previous_encryption_secret.clone(),
+        )
+        .with_enterprise_features(Arc::clone(&self.enterprise_features));
+        if let Some(feed) = &self.paging_feed {
+            store = store.with_paging_feed(feed.clone());
+        }
+        if let Some(milestones) = &self.milestones {
+            store = store.with_milestones(Arc::clone(milestones));
+        }
+        store
+    }
+
     /// Has the run that `page` belongs to move on to its next level, behind the pages that are on
     /// their way, when nobody is left on its level whom a page can reach
     /// ([`UndeliveredLevels`]). Nothing for a page of no level, and without the cache that says
@@ -20,20 +38,10 @@ impl LiveNotificationDispatcher {
         if page.is_test_page || page.escalation_rule_id.is_none() {
             return;
         }
-        let mut store = PgOnCallStore::new(
-            self.pool.clone(),
-            self.encryption_secret.clone(),
-            self.previous_encryption_secret.clone(),
-        )
-        .with_paging_feed(feed.clone())
-        .with_enterprise_features(Arc::clone(&self.enterprise_features));
-        if let Some(milestones) = &self.milestones {
-            store = store.with_milestones(Arc::clone(milestones));
-        }
         let levels = UndeliveredLevels::new(
             self.pool.clone(),
             Arc::clone(cache),
-            Arc::new(store),
+            Arc::new(self.oncall_store()),
             Arc::new(self.clone()),
             feed.run_message_config(),
         );

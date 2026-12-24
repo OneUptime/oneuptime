@@ -1,10 +1,10 @@
-//! How often a page the job works on failed in a row, when it is tried again, and what it says
-//! once it ran out of tries (`Types/OnCallDutyPolicy/OnCallPolicyRunRetry.ts`).
+//! How often a run's step, or a person's page, failed in a row, when it is tried again, and what
+//! it says once it ran out of tries (`Types/OnCallDutyPolicy/OnCallPolicyRunRetry.ts`).
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
-/// How many tries in a row a page gets: the first, and nine more.
+/// How many tries in a row it gets: the first, and nine more.
 const MAX_TRIES: u32 = 10;
 
 /// The longest wait between two tries.
@@ -14,13 +14,13 @@ const LONGEST_WAIT_MINUTES: i64 = 5;
 /// seconds either way.
 const SLACK: Duration = Duration::seconds(30);
 
-/// The most characters a page's status message holds.
+/// The most characters a status message holds.
 const LONGEST_MESSAGE: usize = 500;
 
-/// The tries of a page that failed in a row.
+/// The tries that failed in a row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct FailedTries {
+pub(crate) struct FailedTries {
     failed_tries: u32,
     first_failed_at: i64,
     last_failed_at: i64,
@@ -29,8 +29,8 @@ pub(super) struct FailedTries {
 }
 
 impl FailedTries {
-    /// The page's failed tries once one more failed with `error`.
-    pub(super) fn with_one_more(earlier: Option<Self>, at: DateTime<Utc>, error: &str) -> Self {
+    /// The failed tries once one more failed with `error`.
+    pub(crate) fn with_one_more(earlier: Option<Self>, at: DateTime<Utc>, error: &str) -> Self {
         let at = at.timestamp_millis();
         let failed_tries = earlier
             .as_ref()
@@ -51,28 +51,48 @@ impl FailedTries {
         }
     }
 
-    /// Whether the page may be tried again at `now`.
+    /// Whether it may be tried again at `now`.
     pub(super) fn may_try_again(&self, now: DateTime<Utc>) -> bool {
         now.timestamp_millis() >= self.retry_at - SLACK.num_milliseconds()
     }
 
-    /// Whether the last one was the page's last try.
+    /// Whether the last one was the last try.
     pub(super) fn is_out_of_tries(&self) -> bool {
         self.failed_tries >= MAX_TRIES
     }
 
-    /// What a page about a record of `kind` says once it ran out of tries
-    /// (`getUserOnCallLogOutOfTriesMessage`): what happened, what the last try failed with, and
-    /// what to do.
-    pub(super) fn ending(&self, kind: Option<&str>) -> String {
+    /// What a person's page about a record of `kind` says once it ran out of tries
+    /// (`getUserOnCallLogOutOfTriesMessage`).
+    pub(crate) fn ending_of_page(&self, kind: Option<&str>) -> String {
+        self.ending(
+            "send this page's notifications",
+            "it stopped",
+            kind.map(|kind| format!(" If the {kind} still needs this person, page them again.")),
+        )
+    }
+
+    /// What a run about a record of `kind` says once it ran out of tries
+    /// (`getOnCallPolicyRunOutOfTriesMessage`): one that `was_paging`, and one that had not
+    /// paged anybody yet.
+    pub(crate) fn ending_of_run(&self, kind: Option<&str>, was_paging: bool) -> String {
+        let (to, so) = if was_paging {
+            ("move this run on", "it stopped paging")
+        } else {
+            ("start this run", "nobody was paged")
+        };
+        let next =
+            kind.map(|kind| format!(" If the {kind} still needs somebody, page them again."));
+        self.ending(to, so, next)
+    }
+
+    /// What happened, what the last try failed with, and what to do next.
+    fn ending(&self, to: &str, so: &str, next: Option<String>) -> String {
         let lead = format!(
-            "OneUptime tried {} times in {} to send this page's notifications, and every try failed, so it stopped. The last try failed with: ",
+            "OneUptime tried {} times in {} to {to}, and every try failed, so {so}. The last try failed with: ",
             self.failed_tries,
             self.how_long()
         );
-        let next = kind
-            .map(|kind| format!(" If the {kind} still needs this person, page them again."))
-            .unwrap_or_default();
+        let next = next.unwrap_or_default();
         let room = LONGEST_MESSAGE.saturating_sub(lead.chars().count() + next.chars().count());
         let error = clipped(as_sentence_end(&self.last_error), room);
         format!("{lead}{error}{next}")
@@ -114,7 +134,7 @@ fn clipped(text: String, room: usize) -> String {
 mod tests {
     use super::*;
 
-    /// The tries of a page that failed with `error` at each of `minutes` after the first.
+    /// The tries that failed with `error` at each of `minutes` after the first.
     fn tries(minutes: &[i64], error: &str) -> Option<FailedTries> {
         minutes.iter().fold(None, |earlier, minute| {
             let at = DateTime::from_timestamp(1_800_000_000, 0)? + Duration::minutes(*minute);
@@ -123,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_tried_ten_times_in_about_half_an_hour() -> Result<(), &'static str> {
+    fn it_is_tried_ten_times_in_about_half_an_hour() -> Result<(), &'static str> {
         let begin = DateTime::from_timestamp(1_800_000_000, 0).ok_or("no such moment")?;
         let mut failed = None;
         let mut tried_at = Vec::new();
@@ -153,21 +173,48 @@ mod tests {
         )
         .ok_or("no tries")?;
         assert_eq!(
-            ended.ending(Some("alert episode")),
+            ended.ending_of_page(Some("alert episode")),
             "OneUptime tried 10 times in 37 minutes to send this page's notifications, and every try failed, so it stopped. The last try failed with: pool timed out while waiting. If the alert episode still needs this person, page them again."
         );
         assert_eq!(
-            tries(&[0], " ").ok_or("no tries")?.ending(None),
+            tries(&[0], " ").ok_or("no tries")?.ending_of_page(None),
             "OneUptime tried 1 times in less than a minute to send this page's notifications, and every try failed, so it stopped. The last try failed with: an error with no message."
         );
         let long = tries(&[0, 1], &"é".repeat(900)).ok_or("no tries")?;
-        let said = long.ending(Some("incident"));
+        let said = long.ending_of_page(Some("incident"));
         assert_eq!(said.chars().count(), 500);
         assert!(said.contains(" in 1 minute to "), "{said}");
         assert!(
             said.ends_with("éé... If the incident still needs this person, page them again."),
             "{said}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_out_of_tries_says_whether_it_paged_anybody() -> Result<(), &'static str> {
+        let ended =
+            tries(&[0, 1, 3, 7, 12, 17, 22, 27, 32, 37], "no connection").ok_or("no tries")?;
+        assert_eq!(
+            ended.ending_of_run(Some("incident"), true),
+            "OneUptime tried 10 times in 37 minutes to move this run on, and every try failed, so it stopped paging. The last try failed with: no connection. If the incident still needs somebody, page them again."
+        );
+        assert_eq!(
+            ended.ending_of_run(Some("alert"), false),
+            "OneUptime tried 10 times in 37 minutes to start this run, and every try failed, so nobody was paged. The last try failed with: no connection. If the alert still needs somebody, page them again."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_try_may_come_half_a_minute_early() -> Result<(), &'static str> {
+        let begin = DateTime::from_timestamp(1_800_000_000, 0).ok_or("no such moment")?;
+        let failed = FailedTries::with_one_more(None, begin, "no connection");
+        let due = begin + Duration::minutes(1);
+        for (early, may) in [(0, true), (20, true), (30_000, true), (30_001, false)] {
+            let now = due - Duration::milliseconds(early);
+            assert_eq!(failed.may_try_again(now), may, "{early} ms early");
+        }
         Ok(())
     }
 }

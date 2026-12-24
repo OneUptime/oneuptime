@@ -2,6 +2,10 @@
 
 use super::*;
 use crate::call_keypad::record_acknowledgement;
+use crate::escalation::direct_page::DIRECT_PAGE_PAGING_STARTED_MESSAGE;
+use crate::escalation::{
+    page_not_sent_message, TEST_PAGE_REACHED_NOBODY_MESSAGE, TEST_PAGE_SENT_TO_ONE_MESSAGE,
+};
 use crate::state::DispatchPageOutcome;
 use ou_db_pg::{find_table, DbError};
 use serde_json::Map;
@@ -356,22 +360,6 @@ pub(super) async fn policy_to_test(
     Ok(pol)
 }
 
-/// A test page's run as it starts paging (`ON_CALL_RUN_PAGING_STARTED_MESSAGE`,
-/// `OnCallRunStart.ts`).
-pub(super) const TEST_PAGE_PAGING_STARTED: &str = "Paging started...";
-
-/// A test page that paged its one person (`getOnCallTestPagePagingMessage(1)`,
-/// `OnCallTestPage.ts`).
-pub(super) const TEST_PAGE_SENT_TO_ONE: &str =
-    "Test page sent to 1 person. Waiting for them to acknowledge it.";
-
-/// A test page that reached nobody (`ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE`).
-pub(super) const TEST_PAGE_REACHED_NOBODY: &str =
-    "Test page reached nobody. Each person's line says why.";
-
-/// The line of a person a test page could not be sent to.
-pub(super) const TEST_PAGE_NOT_SENT: &str = "The page to this person could not go out.";
-
 pub(super) async fn test_page_person(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -425,7 +413,7 @@ pub(super) async fn test_page_person(
         record_id: exec_id.clone(),
         trigger_title: String::new(),
         status: OnCallDutyPolicyStatus::Started,
-        status_message: TEST_PAGE_PAGING_STARTED.to_string(),
+        status_message: DIRECT_PAGE_PAGING_STARTED_MESSAGE.to_string(),
         last_executed_escalation_rule_order: 0,
         last_executed_escalation_rule_id: None,
         last_escalation_rule_executed_at: Some(now),
@@ -504,15 +492,16 @@ pub(super) async fn test_page_person(
             state.escalation_engine.mark_line_sent(&line_id).await?;
         }
         run.status = OnCallDutyPolicyStatus::Executing;
-        run.status_message = TEST_PAGE_SENT_TO_ONE.to_string();
+        run.status_message = TEST_PAGE_SENT_TO_ONE_MESSAGE.to_string();
         run.user_notification_event_count = 1;
     } else {
+        let not_sent = page_not_sent_message(None);
         state
             .escalation_engine
-            .end_page_not_sent(&user_log_id, &line_id, TEST_PAGE_NOT_SENT, now)
+            .end_page_not_sent(&user_log_id, &line_id, &not_sent, now)
             .await?;
         run.status = OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified;
-        run.status_message = TEST_PAGE_REACHED_NOBODY.to_string();
+        run.status_message = TEST_PAGE_REACHED_NOBODY_MESSAGE.to_string();
     }
     state.oncall_store.upsert_execution_log(run).await?;
 

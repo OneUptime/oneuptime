@@ -10,6 +10,13 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
+/// What a run says that is about to start (`ON_CALL_RUN_SCHEDULED_MESSAGE`). The Dashboard reads
+/// a run's sentences back, to say them in the reader's language.
+pub const ON_CALL_RUN_SCHEDULED_MESSAGE: &str = "Scheduled.";
+
+/// What a run says from its start until it ends (`ON_CALL_RUN_EXECUTION_STARTED_MESSAGE`).
+pub const ON_CALL_RUN_EXECUTION_STARTED_MESSAGE: &str = "Execution started...";
+
 /// What happened to an `OnCallDutyPolicyExecutionLog` row, for its record's feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnCallRunFeedNews {

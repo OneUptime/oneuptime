@@ -430,6 +430,60 @@ async fn a_page_sends_what_the_one_it_was_left_to_did_not() -> TestResult {
     Ok(())
 }
 
+/// Bob answered his page, and the server stopped before it wrote that to the one left to it: the
+/// job that looks after the pages answers that one too, and its run says that he did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_page_answers_the_one_left_to_it() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let first = w.policy("First", &[(&[BOB], 30)]).await?;
+    let second = w.policy("Second", &[(&[BOB], 30)]).await?;
+    for (kind, named) in [
+        (Kind::Incident, "Incident"),
+        (Kind::Alert, "Alert"),
+        (Kind::IncidentEpisode, "Incident Episode"),
+        (Kind::AlertEpisode, "Alert Episode"),
+    ] {
+        let record = open_and_start(&w, kind, first, second).await?;
+        assert_eq!(
+            page_from(&w, kind, record, second).await?,
+            stands("Already Paged", LEFT_TO_FIRST),
+            "{kind:?}"
+        );
+        run_sql(
+            &w.pool,
+            format!(
+                r#"UPDATE "UserOnCallLog"
+                   SET "status" = 'Completed', "acknowledgedAt" = now(),
+                       "acknowledgedByUserId" = "userId"
+                   WHERE "{}" = '{record}' AND "onCallDutyPolicyId" = '{first}'"#,
+                kind.triggered_by()
+            ),
+        )
+        .await?;
+        w.person_page_job(1).await?;
+
+        let bob_did = format!("{named} acknowledged by Bob Kahn (bob@oncall.example.com)");
+        assert_eq!(
+            page_from(&w, kind, record, second).await?,
+            stands("Completed", &bob_did),
+            "{kind:?}"
+        );
+        assert_eq!(
+            line_of(&w, kind, record, "Second").await?,
+            stands("Successfully Acknowledged", &bob_did),
+            "{kind:?}"
+        );
+        let runs = w.runs(kind, record).await?;
+        let run = runs.iter().find(|run| run.policy == "Second");
+        assert_eq!(
+            run.map(|run| (run.status.as_str(), run.message.as_str())),
+            Some(("Execution Completed", bob_did.as_str())),
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Bob cannot take his page: another left to it is not sent to him at once, whether he
 /// escalates that one with it or not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

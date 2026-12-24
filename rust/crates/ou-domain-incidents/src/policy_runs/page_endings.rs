@@ -60,12 +60,34 @@ pub(crate) fn page_ended_message(reason: &str) -> String {
     format!("{RUN_RECORD_HANDLED_MESSAGE_START}{reason}.")
 }
 
+/// "Execution completed because alert is deleted.": what a run and its pages say once the `noun`
+/// they are about is gone (`getOnCallPageRecordDeletedMessage`).
+pub(crate) fn record_deleted_message(noun: &str) -> String {
+    page_ended_message(&deleted_reason(noun))
+}
+
+/// Why a page is over whose record is gone.
+pub(crate) fn deleted_reason(noun: &str) -> String {
+    format!("{noun} is deleted")
+}
+
 /// "Incident acknowledged by Ana Lopez (ana@example.com)": what a page its person acknowledged
 /// says, with its run and the run's line that paged them (`getOnCallPageAcknowledgedByMessage`).
 /// The Dashboard reads it back too.
 pub(crate) fn acknowledged_by_message(kind: TriggeredRecordKind, who: &str) -> String {
     format!("{} acknowledged by {who}", kind.label())
 }
+
+/// "Seen by Ana Lopez (ana@example.com), paged as an observer. The alert is not acknowledged by
+/// this.": what an observer's page says once they marked it as seen, with its run and the run's
+/// line that paged them (`getOnCallObserverPageSeenMessage`).
+pub(crate) fn seen_by_observer_message(noun: &str, who: &str) -> String {
+    format!("Seen by {who}, paged as an observer. The {noun} is not acknowledged by this.")
+}
+
+/// What a page of somebody says whose on-call policy was deleted.
+pub(crate) const PAGE_POLICY_DELETED_MESSAGE: &str =
+    "Stopped because the on-call duty policy was deleted.";
 
 /// "Test page acknowledged by Ana Lopez (ana@example.com) by SMS after 14 seconds."
 /// (`getOnCallTestPageAcknowledgedMessage`): `from`, the channel of the message they answered and

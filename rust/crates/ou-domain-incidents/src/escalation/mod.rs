@@ -18,6 +18,7 @@
 //!   people's pages has the merged page answered with the open one, or take over from it.
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
+use crate::paging_feed::run_text::PAGE_AGAIN_MESSAGE_START;
 use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
 use crate::policy_runs::run_wait::{PagingHold, WaitsFor};
 use crate::schedule_math::{
@@ -29,6 +30,9 @@ use crate::state::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_db_pg::on_call_run_feed::{
+    ON_CALL_RUN_EXECUTION_STARTED_MESSAGE, ON_CALL_RUN_SCHEDULED_MESSAGE,
+};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
 use serde::{Deserialize, Serialize};
@@ -39,6 +43,8 @@ use uuid::Uuid;
 pub mod direct_page;
 #[cfg(test)]
 mod direct_page_and_exec_tests;
+#[cfg(test)]
+mod log_lines_tests;
 mod targets;
 
 pub use direct_page::{
@@ -226,7 +232,8 @@ pub const LEVEL_NOT_DELIVERED_MESSAGE: &str =
 
 /// What a run's status message starts with while it pages a level: from just before its first
 /// person is paged until the last one is. Read by [`crate::policy_runs::undelivered_level`]:
-/// a page refused as it was sent is not the level's last.
+/// a page refused as it was sent is not the level's last. Behind it, a page again goes on saying
+/// why it pages.
 pub const PAGING_LEVEL_MESSAGE_START: &str = "Paging level ";
 
 /// A run's status message while it waits out a level none of whose pages was delivered, no
@@ -264,6 +271,15 @@ pub const RUN_WENT_THROUGH_EVERY_RULE_MESSAGE: &str = "Execution completed.";
 /// (`ON_CALL_TEST_PAGE_ANSWER_WINDOW_IN_MINUTES`, `OnCallTestPage.ts`).
 pub(crate) const TEST_PAGE_ANSWER_MINUTES: i64 = 15;
 
+/// The run of a test page to one person, once it went out (`getOnCallTestPagePagingMessage(1)`).
+pub(crate) const TEST_PAGE_SENT_TO_ONE_MESSAGE: &str =
+    "Test page sent to 1 person. Waiting for them to acknowledge it.";
+
+/// How a test page to one person ends that could not be sent
+/// (`ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE`).
+pub(crate) const TEST_PAGE_REACHED_NOBODY_MESSAGE: &str =
+    "Test page reached nobody. Each person's line says why.";
+
 /// The run of a test of the first level alone, once that level was paged
 /// (`ON_CALL_TEST_PAGE_FIRST_LEVEL_PAGED_MESSAGE`).
 const TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE: &str =
@@ -273,6 +289,25 @@ const TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE: &str =
 /// (`ON_CALL_TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE`).
 const TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE: &str =
     "Test ended: the first escalation level reached nobody. Each person's line says why.";
+
+/// How a test page ends that nobody answered in time
+/// (`ON_CALL_TEST_PAGE_ENDED_UNANSWERED_MESSAGE`).
+pub(crate) const TEST_PAGE_ENDED_UNANSWERED_MESSAGE: &str =
+    "Test ended: nobody acknowledged it within 15 minutes.";
+
+/// How a test of every level ends that nobody acknowledged
+/// (`ON_CALL_TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE`).
+const TEST_PAGE_WENT_THROUGH_EVERY_LEVEL_MESSAGE: &str =
+    "Test ended: it went through every escalation level and nobody acknowledged it.";
+
+/// What a page says that nothing came of, of a level called `level_name` when a level paged them.
+pub(crate) fn page_not_sent_message(level_name: Option<&str>) -> String {
+    let on_level = level_name.map(|name| format!(" on level '{name}'"));
+    format!(
+        "The page to this person{} could not go out.",
+        on_level.unwrap_or_default()
+    )
+}
 
 /// The line of a level passed over for a later one picked to page
 /// (`ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE`).
@@ -287,9 +322,13 @@ pub const SENDING_NOTIFICATION_TO_USER_MESSAGE: &str = "Sending notification to 
 /// (`ON_CALL_PAGE_SENT_STATUS_MESSAGE`, `OnCallPageChannel.ts`).
 pub const ON_CALL_PAGE_SENT_STATUS_MESSAGE: &str = "Alert Sent";
 
-/// The status message of a page as it is written, before its rules run
-/// (`UserNotificationRuleService.startUserNotificationRulesExecution`).
-pub const PAGE_SCHEDULED_MESSAGE: &str = "Scheduled";
+/// The status message of a test page that went out (`ON_CALL_TEST_PAGE_RULES_RAN_MESSAGE`).
+pub const TEST_PAGE_RULES_RAN_MESSAGE: &str =
+    "Test page: every rule for this severity ran at once.";
+
+/// The status message of a page as it is written, before its rules run: the sentence of a run
+/// that is about to start.
+pub const PAGE_SCHEDULED_MESSAGE: &str = ON_CALL_RUN_SCHEDULED_MESSAGE;
 
 /// The words of a page's status, as Node writes it in `status` (and in `statusMessage`
 /// where the page has none of its own).
@@ -452,6 +491,13 @@ impl ExecutionLogRecord {
     /// whoever sends it is shown the people of that one.
     fn tests_first_level_only(&self) -> bool {
         self.is_test_page && !self.walks_escalation
+    }
+
+    /// Why it pages again, for a page again: "Paging again (1 of 5): ...". It says so on every
+    /// level, on its own or behind the level it is paging.
+    fn page_again_line(&self) -> Option<String> {
+        let start = self.status_message.rfind(PAGE_AGAIN_MESSAGE_START)?;
+        (self.page_again_number > 0).then(|| self.status_message[start..].to_string())
     }
 
     /// Whether its level is being paged, or stopped part way: whoever does that, or goes on with

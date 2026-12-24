@@ -2,12 +2,12 @@ import AppLink from "../AppLink/AppLink";
 import { RouteUtil } from "../../Utils/RouteMap";
 import OnCallTestPageApi from "./OnCallTestPageApi";
 import {
-  ACKNOWLEDGED_BY_SENTENCES,
   CHANNEL_NAMES,
   DELIVERY_STATUS_WORDS,
   OnCallTestPageFixLink,
   RESULT_STATUS_WORDS,
   STEP_STATUS_WORDS,
+  getAcknowledgedSentence,
   getFixLink,
   getResultLineSentence,
 } from "./OnCallTestPageWords";
@@ -69,26 +69,6 @@ export interface ComponentProps {
   onResult?: ((result: OnCallTestPageResult) => void) | undefined;
   // For tests: how often to ask again.
   pollIntervalInMs?: number | undefined;
-}
-
-// "14 seconds", "3 minutes": how long acknowledging took.
-export function describeAnswerTime(
-  translator: Translator,
-  seconds: number,
-): string {
-  const whole: number = Math.max(0, Math.round(seconds));
-
-  if (whole < 120) {
-    return translator.translatePlural(
-      { one: "{{count}} second", other: "{{count}} seconds" },
-      whole,
-    );
-  }
-
-  return translator.translatePlural(
-    { one: "{{count}} minute", other: "{{count}} minutes" },
-    Math.round(whole / 60),
-  );
 }
 
 /*
@@ -154,40 +134,6 @@ function isRunLineShown(result: OnCallTestPageResult): boolean {
     result.status === OnCallTestPageStatus.Ended ||
     result.status === OnCallTestPageStatus.Failed
   );
-}
-
-/*
- * Who acknowledged a test, by what and how fast: "Ana Lopez acknowledged it
- * by SMS after 14 seconds." - or, with no message of the test that records
- * the answer, only who. The result's own sentence, and each policy's line of
- * a monitor's last fire drill (#9386).
- */
-export function getAcknowledgedSentence(
-  translator: Translator,
-  result: Pick<
-    OnCallTestPageResult,
-    "acknowledgedByName" | "acknowledgedChannel" | "acknowledgedAfterSeconds"
-  >,
-): string {
-  const name: string =
-    result.acknowledgedByName || translator.translateText("Someone") || "";
-
-  if (
-    result.acknowledgedChannel &&
-    typeof result.acknowledgedAfterSeconds === "number"
-  ) {
-    return translator.translateTemplate(
-      ACKNOWLEDGED_BY_SENTENCES[result.acknowledgedChannel],
-      {
-        name: name,
-        time: describeAnswerTime(translator, result.acknowledgedAfterSeconds),
-      },
-    );
-  }
-
-  return translator.translateTemplate("{{name}} acknowledged it.", {
-    name: name,
-  });
 }
 
 /*

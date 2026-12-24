@@ -1,6 +1,7 @@
 use super::*;
 use ou_auth::exposes_verification_code_for_e2e;
 use ou_config::should_block_private_addresses;
+use ou_db_pg::on_call_run_feed::ON_CALL_RUN_SCHEDULED_MESSAGE;
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
     WEBHOOK_PRIVATE_NETWORK_HINT,
@@ -982,8 +983,6 @@ pub const ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE: &str = "A test page is se
 /// What a run of an archived policy says (`ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE`).
 pub const ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE: &str =
     "Not executed: this on-call policy is archived, so it paged no one. Unarchive it to use it again.";
-/// What a run scheduled to page says (`ON_CALL_RUN_SCHEDULED_MESSAGE`).
-pub(super) const ON_CALL_RUN_SCHEDULED_MESSAGE: &str = "Scheduled.";
 /// The two names of the person who started a run by hand, ID column first.
 pub(super) const TRIGGERED_BY_KEYS: [&str; 2] = ["triggeredByUserId", "triggeredByUser"];
 

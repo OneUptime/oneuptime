@@ -19,7 +19,7 @@ use crate::pg::pg_err;
 use crate::policy_runs::acknowledgement_clocks::{
     read_last_acknowledgement, start_clock_of_run, stop_clocks_of_record,
 };
-use crate::policy_runs::ai_holds::{AI_HOLD_HANDED_OFF, ON_CALL_RUN_EXECUTION_STARTED_MESSAGE};
+use crate::policy_runs::ai_holds::AI_HOLD_HANDED_OFF;
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::policy_runs::page_again::clamp_ack_timeout_minutes;
 use crate::policy_runs::user_on_call_pending::load_cover_page_record;
@@ -27,13 +27,11 @@ use crate::rules::load_state_definitions;
 use crate::state::{is_acknowledged_among, is_resolved_among, DomainError};
 use chrono::{DateTime, Utc};
 use ou_db_pg::announce_update;
+use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
-
-/// What a page of somebody says that goes on, as one does that was sent and has rules left.
-const PAGE_GOES_ON_MESSAGE: &str = "Immediate notification rules executed; delayed rules pending.";
 
 /// A state a record is in no longer, because its row of the state timeline was deleted.
 #[derive(Debug, Clone, Copy)]
@@ -464,14 +462,13 @@ async fn go_on(
                RETURNING "onCallDutyPolicyExecutionLogTimelineId" AS line_id
            )
            UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS line
-           SET "status" = 'Notification Sent', "statusMessage" = $3,
+           SET "status" = 'Notification Sent', "statusMessage" = $2,
                "isAcknowledged" = FALSE, "acknowledgedAt" = NULL,
                "version" = line."version" + 1, "updatedAt" = now()
            FROM page
            WHERE line."_id" = page.line_id AND line."status" = 'Successfully Acknowledged'"#,
     )
     .bind(&pages.page_ids)
-    .bind(PAGE_GOES_ON_MESSAGE)
     .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
     .execute(&mut *tx)
     .await
