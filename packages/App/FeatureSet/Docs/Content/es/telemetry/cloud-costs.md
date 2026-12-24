@@ -192,7 +192,7 @@ Los compromisos generan alertas, que avisan por las políticas de guardia como c
 - **Alertar cuando la utilización sea inferior a**: 80 % para empezar, de los últimos 7 días de un compromiso, una vez que ha funcionado una semana. La alerta se resuelve cuando vuelve su uso.
 - **Alertar cuando la cobertura baje de**: 60 % para empezar, del gasto que los compromisos de un tipo de una cuenta podrían cubrir, tras haber cubierto más. Se resuelve cuando vuelve la cobertura. Vacío, la cobertura no genera ninguna alerta.
 
-**Alertar sobre compromisos** las desactiva todas, y **Gravedad de la alerta**, **Políticas de guardia** y **Propietarios** dicen lo graves que son, a quién se avisa y de quién son. Cada alerta dice qué cubre el compromiso y qué pagó, y apunta a su plan de renovación. Una alerta se resuelve sola cuando su compromiso termina, se renueva o deja de listarse. Al volver a activarlas, un compromiso que ha llegado a uno de esos días alerta de nuevo, y también una cuenta cuya cobertura sigue por debajo.
+**Alertar sobre compromisos** las desactiva todas, y **Gravedad de la alerta**, **Políticas de guardia** y **Propietarios** dicen lo graves que son, a quién se avisa y de quién son. Cada alerta dice qué cubre el compromiso y qué pagó, y apunta a su plan de renovación. Una alerta se resuelve sola cuando su compromiso termina, se renueva o deja de listarse. Eliminar una cuenta en la nube también resuelve, en el plazo de una hora, las alertas de sus compromisos y de su cobertura. Al volver a activarlas, un compromiso que ha llegado a uno de esos días alerta de nuevo, y también una cuenta cuya cobertura sigue por debajo.
 
 ## Aplicar ahorros
 

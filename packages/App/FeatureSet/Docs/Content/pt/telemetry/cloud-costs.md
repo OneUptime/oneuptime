@@ -192,7 +192,7 @@ Os compromissos geram alertas, acionados pelas políticas de plantão como qualq
 - **Alertar quando a utilização ficar abaixo de**: 80% para começar, dos últimos 7 dias de um compromisso, depois que ele rodou uma semana. O alerta é resolvido quando o uso volta.
 - **Alertar quando a cobertura cair abaixo de**: 60% para começar, do gasto que os compromissos de um tipo de uma conta poderiam cobrir, depois de terem coberto mais. Ele é resolvido quando a cobertura volta. Vazio, a cobertura não gera alerta.
 
-**Alertar sobre compromissos** desliga todos, e **Severidade do alerta**, **Políticas de plantão** e **Proprietários** dizem quão graves eles são, quem é acionado e de quem são. Cada alerta diz o que o compromisso cobre e o que pagou, e aponta para o plano de renovação. Um alerta é resolvido sozinho quando o compromisso termina, se renova ou deixa de ser listado. Quando ligados de novo, um compromisso que chegou a um desses dias alerta novamente, assim como uma conta cuja cobertura ainda está abaixo.
+**Alertar sobre compromissos** desliga todos, e **Severidade do alerta**, **Políticas de plantão** e **Proprietários** dizem quão graves eles são, quem é acionado e de quem são. Cada alerta diz o que o compromisso cobre e o que pagou, e aponta para o plano de renovação. Um alerta é resolvido sozinho quando o compromisso termina, se renova ou deixa de ser listado. Excluir uma conta de nuvem também resolve, em até uma hora, os alertas dos compromissos e da cobertura dela. Quando ligados de novo, um compromisso que chegou a um desses dias alerta novamente, assim como uma conta cuja cobertura ainda está abaixo.
 
 ## Aplicar economias
 

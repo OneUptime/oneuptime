@@ -4,13 +4,17 @@
 //! (90, 30 and 7 by default), the nearest one passed - unless it renews itself or a renewal is
 //! queued; and when it was used less than the project's threshold over its last week. Each
 //! account's coverage alerts when it drops below the project's threshold. An alert whose
-//! reason is gone is resolved, saying why. What it said is then to be told again: once the alerts
-//! are on again, a renewal is taken back or a coverage drops again, there is an alert again. One
-//! that a person resolved stays resolved.
+//! reason is gone is resolved, saying why, also when its cloud account was deleted, and its
+//! commitments with it. What it said is then to be told again: once the alerts are on again, a
+//! renewal is taken back or a coverage drops again, there is an alert again. One that a person
+//! resolved stays resolved.
 //!
 //! The commitments' state is written as the clouds write it, in lower case (`active`).
 
-use super::alerts::{create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert};
+use super::alerts::{
+    create_alert, keep_open, resolve_alerts_of_deleted, severity_id, write_and_resolve, NewAlert,
+    OverAlert,
+};
 use super::evaluator::account_scope;
 use super::words::{format_alert_day, format_amount, to_day};
 use async_trait::async_trait;
@@ -23,7 +27,7 @@ use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -45,6 +49,11 @@ pub const PLAN_DAYS_PER_MONTH: f64 = 365.25 / 12.0;
 
 /// At most this many rows of a kind are read (`LIMIT_MAX`).
 const ROWS_AT_MOST: i64 = 10_000;
+
+/// What the fingerprints of a commitment's alerts begin with, before its ID.
+const COMMITMENT_ALERTS: &str = "cloud-commitment";
+/// What the fingerprints of alerts of low coverage begin with, before the account and the kind.
+const COVERAGE_ALERTS: &str = "cloud-commitment-coverage";
 
 /// A commitment's state, as its cloud says it (`CloudCommitmentState`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +224,10 @@ pub enum Resolution {
     Renewed,
     /// Its cloud no longer lists it.
     Gone,
+    /// Its cloud no longer lists it, or its cloud account was deleted.
+    Deleted,
+    /// The cloud account whose coverage was low was deleted.
+    AccountDeleted,
     /// It is back at or above the threshold.
     Recovered,
     /// Commitment alerts were turned off.
@@ -230,6 +243,8 @@ impl Resolution {
             Self::Extended => "Resolved by OneUptime: the commitment ends later than it did.",
             Self::Renewed => "Resolved by OneUptime: the commitment renews itself, or a renewal starts when it ends.",
             Self::Gone => "Resolved by OneUptime: the cloud no longer lists the commitment.",
+            Self::Deleted => "Resolved by OneUptime: the commitment is gone. Its cloud account was deleted, or its cloud no longer lists it.",
+            Self::AccountDeleted => "Resolved by OneUptime: the cloud account that this alert is about was deleted.",
             Self::Recovered => "Resolved by OneUptime: it is back at or above the threshold.",
             Self::TurnedOff => "Resolved by OneUptime: commitment alerts were turned off.",
         }
@@ -471,6 +486,16 @@ pub fn coverage_state_json(state: &CoverageState) -> Value {
         coverage.insert(key.clone(), Value::Object(record));
     }
     json!({ "coverage": coverage })
+}
+
+/// Forgets the coverage of accounts that are deleted. `accounts` are those of the project, all of
+/// them unless it has more than are read.
+fn forget_deleted_accounts(state: &mut CoverageState, accounts: &[Account]) {
+    if i64::try_from(accounts.len()).is_ok_and(|read| read < ROWS_AT_MOST) {
+        let ids = accounts.iter().map(|account| account.id.to_string());
+        let ids: HashSet<String> = ids.collect();
+        state.retain(|key, _| key.split('|').next().is_some_and(|id| ids.contains(id)));
+    }
 }
 
 /// A fall of an account's coverage to tell.
@@ -1222,7 +1247,7 @@ impl<'a> CommitmentEvaluator<'a> {
         if let Some((threshold, days_left)) = decision.raise_expiry {
             let words = commitment.describe_expiry(&scope, days_left);
             let fingerprint = format!(
-                "cloud-commitment:{}:expiry-{}",
+                "{COMMITMENT_ALERTS}:{}:expiry-{}",
                 commitment.id,
                 number_text(threshold)
             );
@@ -1238,7 +1263,7 @@ impl<'a> CommitmentEvaluator<'a> {
             configuration.settings.utilization_threshold,
         ) {
             let words = commitment.describe_under_use(&scope, used, threshold);
-            let fingerprint = format!("cloud-commitment:{}:under-use", commitment.id);
+            let fingerprint = format!("{COMMITMENT_ALERTS}:{}:under-use", commitment.id);
             if let Some(alert_id) = self
                 .raise(project_id, fingerprint, words, configuration)
                 .await?
@@ -1312,7 +1337,7 @@ impl<'a> CommitmentEvaluator<'a> {
                 figures.on_demand_spend,
                 currency,
             );
-            let fingerprint = format!("cloud-commitment-coverage:{key}");
+            let fingerprint = format!("{COVERAGE_ALERTS}:{key}");
             if let Some(alert_id) = self
                 .raise(project_id, fingerprint, words, configuration)
                 .await?
@@ -1322,6 +1347,7 @@ impl<'a> CommitmentEvaluator<'a> {
                 }
             }
         }
+        forget_deleted_accounts(&mut decision.state, accounts);
         if decision.state == previous {
             return Ok(());
         }
@@ -1385,12 +1411,27 @@ pub struct CommitmentRunReport {
     pub failed: Vec<(Uuid, String)>,
 }
 
-/// `evaluateAll`: each project with commitments or cloud cost settings, from just after the
-/// one the last run started last, until `deadline` passes (`JobRotation`).
+/// Resolves the alerts of commitments and accounts that are deleted, which no check finds any more.
+/// What fails is logged, and tried again by the next run.
+async fn resolve_deleted(deps: &ExecutorDeps) {
+    for (alerts, table, reason) in [
+        (COMMITMENT_ALERTS, "CloudCommitment", Resolution::Deleted),
+        (COVERAGE_ALERTS, "CloudAccount", Resolution::AccountDeleted),
+    ] {
+        if let Err(err) = resolve_alerts_of_deleted(deps, alerts, table, reason.words()).await {
+            tracing::error!("The alerts of each {table} that is deleted are left open: {err}");
+        }
+    }
+}
+
+/// `evaluateAll`: the alerts of what is deleted, then each project with commitments or cloud cost
+/// settings, from just after the one the last run started last, until `deadline` passes
+/// (`JobRotation`).
 pub async fn evaluate_all_commitments(
     deps: &ExecutorDeps,
     ctx: &WorkerJobContext,
 ) -> Result<CommitmentRunReport, sqlx::Error> {
+    resolve_deleted(deps).await;
     let evaluator = CommitmentEvaluator::new(deps);
     let projects = evaluator.projects().await?;
     let cursor = if projects.is_empty() {
@@ -1745,6 +1786,31 @@ mod tests {
     }
 
     #[test]
+    fn the_coverage_of_an_account_that_is_deleted_is_forgotten() {
+        let entry = CoverageEntry {
+            percent: Some(40.0),
+            fall: Some(CoverageFall::Untold),
+        };
+        let [web, lab] = [1, 2].map(Uuid::from_u128);
+        let key = |account: Uuid| format!("{account}|savings-plans");
+        let kept = |accounts: &[Account]| -> Vec<String> {
+            let mut state = CoverageState::from([web, lab].map(|id| (key(id), entry.clone())));
+            forget_deleted_accounts(&mut state, accounts);
+            state.into_keys().collect()
+        };
+        let account = Account {
+            id: web,
+            provider: "aws".to_string(),
+            scope: "web".to_string(),
+            savings_summary: None,
+        };
+        assert_eq!(kept(std::slice::from_ref(&account)), [key(web)]);
+        assert!(kept(&[]).is_empty());
+        // Of more accounts than a run reads, those that it did not read may be there.
+        assert_eq!(kept(&vec![account; 10_000]), [key(web), key(lab)]);
+    }
+
+    #[test]
     fn a_fall_of_the_coverage_is_told_once_the_alerts_are_on() {
         let key = "acc|savings-plans".to_string();
         let check = |state: &CoverageState, percent: f64, threshold, is_enabled| {
@@ -2040,6 +2106,8 @@ mod tests {
             Resolution::Extended,
             Resolution::Renewed,
             Resolution::Gone,
+            Resolution::Deleted,
+            Resolution::AccountDeleted,
             Resolution::Recovered,
             Resolution::TurnedOff,
         ] {

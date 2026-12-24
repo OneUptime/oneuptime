@@ -192,7 +192,7 @@ En organisations hanteringskonto listar varje kontos på AWS. Utgiftsbaserade ra
 - **Larma vid användning under**: till att börja med 80 %, av ett åtagandes senaste 7 dagar, när det har körts en vecka. Larmet löses när användningen kommer tillbaka.
 - **Larma vid täckning under**: till att börja med 60 %, av de utgifter ett kontos åtaganden av en typ skulle kunna täcka, efter att ha täckt mer. Det löses när täckningen kommer tillbaka. Tomt skapar täckning inget larm.
 
-**Larma om åtaganden** stänger av dem alla, och **Larmallvar**, **Jourpolicyer** och **Ägare** säger hur allvarliga de är, vem som kallas och vem som äger dem. Varje larm säger vad åtagandet täcker och vad det betalade för, och pekar på dess förnyelseplan. Ett larm löses av sig självt när dess åtagande upphör, förnyas eller inte längre listas. När de slås på igen larmar ett åtagande som har nått någon av de dagarna på nytt, och det gör även ett konto vars täckning fortfarande är under.
+**Larma om åtaganden** stänger av dem alla, och **Larmallvar**, **Jourpolicyer** och **Ägare** säger hur allvarliga de är, vem som kallas och vem som äger dem. Varje larm säger vad åtagandet täcker och vad det betalade för, och pekar på dess förnyelseplan. Ett larm löses av sig självt när dess åtagande upphör, förnyas eller inte längre listas. Att ta bort ett molnkonto löser också larmen om dess åtaganden och dess täckning, inom en timme. När de slås på igen larmar ett åtagande som har nått någon av de dagarna på nytt, och det gör även ett konto vars täckning fortfarande är under.
 
 ## Genomför besparingar
 

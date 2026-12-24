@@ -6,7 +6,8 @@
 //! What names an alert forgets it once it is over, so the job that resolves it is queued with that
 //! write ([`write_and_resolve`]), and comes again until the alert is resolved. The alerts of a
 //! budget that is deleted or turned off, which no check of it resolves, are looked for by what they
-//! are known by ([`Budgets::resolve_unchecked_alerts`]), and so are those that a budget that was
+//! are known by ([`Budgets::resolve_unchecked_alerts`]), and so are those of commitments and
+//! accounts that are deleted ([`resolve_alerts_of_deleted`]) and those that a budget that was
 //! changed takes back ([`Budgets::decide`]).
 
 use super::decide::{decide, take_back, AlertKind, DecideInput, Decision, TakenBack};
@@ -335,6 +336,51 @@ pub(crate) async fn keep_open(
     Ok(open)
 }
 
+/// Resolves each alert, for a run that finds those again that are open still. What fails is logged.
+async fn resolve_each(deps: &ExecutorDeps, over: Vec<OverAlert>) {
+    for alert in over {
+        if let Err(err) = alert.resolve(deps).await {
+            let id = alert.alert_id;
+            tracing::error!(
+                alert_id = %id,
+                "Alert {id} could not be resolved, and is tried again by the next run: {err}"
+            );
+        }
+    }
+}
+
+/// Resolves, for `root_cause`, the open alerts whose fingerprint is `prefix`, then the ID of a row
+/// of `table`, where that row is deleted.
+pub(crate) async fn resolve_alerts_of_deleted(
+    deps: &ExecutorDeps,
+    prefix: &str,
+    table: &str,
+    root_cause: &str,
+) -> Result<(), sqlx::Error> {
+    let left = format!(
+        r#"SELECT a."_id", a."projectId"
+           FROM "AlertState" s
+           JOIN "Alert" a ON a."currentAlertStateId" = s."_id" AND a."deletedAt" IS NULL
+           WHERE s."isResolvedState" IS NOT TRUE
+             AND split_part(a."seriesFingerprint", ':', 1) = $1
+             AND NOT EXISTS (
+                 SELECT 1 FROM "{table}" t
+                 WHERE t."deletedAt" IS NULL
+                   AND t."_id"::text = substring(a."seriesFingerprint" FROM '^[^:]*:([^:|]*)'))"#
+    );
+    let left: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(left))
+        .bind(prefix)
+        .fetch_all(&deps.pool)
+        .await?;
+    let over = left.into_iter().map(|(alert_id, project_id)| OverAlert {
+        project_id,
+        alert_id,
+        root_cause: root_cause.to_string(),
+    });
+    resolve_each(deps, over.collect()).await;
+    Ok(())
+}
+
 const BUDGET_DELETED: &str =
     "Resolved by OneUptime: the budget that raised this alert was deleted.";
 const BUDGET_TURNED_OFF: &str =
@@ -494,24 +540,20 @@ impl Budgets {
                 .bind(budget_id.map(|id| id.to_string()))
                 .fetch_all(&deps.pool)
                 .await?;
-        for (alert_id, project_id, is_gone, is_off) in unchecked {
+        let over = unchecked.into_iter().map(|unchecked| {
+            let (alert_id, project_id, is_gone, is_off) = unchecked;
             let root_cause = match (is_gone, is_off) {
                 (true, _) => BUDGET_DELETED,
                 (_, true) => BUDGET_TURNED_OFF,
                 _ => COST_GROUP_DELETED,
             };
-            let over = OverAlert {
+            OverAlert {
                 project_id,
                 alert_id,
                 root_cause: root_cause.to_string(),
-            };
-            if let Err(err) = over.resolve(deps).await {
-                tracing::error!(
-                    alert_id = %alert_id,
-                    "Alert {alert_id} could not be resolved, and is tried again by the next run: {err}"
-                );
             }
-        }
+        });
+        resolve_each(deps, over.collect()).await;
         Ok(())
     }
 }

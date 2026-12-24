@@ -192,7 +192,7 @@ Forpligtelser opretter advarsler, der tilkalder via vagtpolitikker som enhver ad
 - **Advar ved udnyttelse under**: til at starte med 80 %, af en forpligtelses seneste 7 dage, når den har kørt en uge. Advarslen løses, når brugen er tilbage.
 - **Advar ved dækning under**: til at starte med 60 %, af det forbrug, en kontos forpligtelser af én slags kunne dække, efter at de har dækket mere. Den løses, når dækningen er tilbage. Tom opretter dækning ingen advarsel.
 
-**Advar om forpligtelser** slår dem alle fra, og **Advarselsalvor**, **Vagtpolitikker** og **Ejere** siger, hvor alvorlige de er, hvem der tilkaldes, og hvem der ejer dem. Hver advarsel siger, hvad forpligtelsen dækker, og hvad den betalte, og peger på dens fornyelsesplan. En advarsel løses af sig selv, når dens forpligtelse udløber, fornyes eller ikke længere vises. Når de slås til igen, advarer en forpligtelse, der har nået en af de dage, på ny, og det samme gør en konto, hvis dækning stadig er for lav.
+**Advar om forpligtelser** slår dem alle fra, og **Advarselsalvor**, **Vagtpolitikker** og **Ejere** siger, hvor alvorlige de er, hvem der tilkaldes, og hvem der ejer dem. Hver advarsel siger, hvad forpligtelsen dækker, og hvad den betalte, og peger på dens fornyelsesplan. En advarsel løses af sig selv, når dens forpligtelse udløber, fornyes eller ikke længere vises. At slette en cloudkonto løser også advarslerne om dens forpligtelser og dens dækning inden for en time. Når de slås til igen, advarer en forpligtelse, der har nået en af de dage, på ny, og det samme gør en konto, hvis dækning stadig er for lav.
 
 ## Gennemfør besparelser
 
