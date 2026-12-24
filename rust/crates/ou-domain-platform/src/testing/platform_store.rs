@@ -22,6 +22,7 @@ use crate::topology::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::CreateLimit;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -235,6 +236,17 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.upsert_subscriber_full(subscriber).await,
             None => self.memory.upsert_subscriber_full(subscriber).await,
+        }
+    }
+
+    async fn add_subscriber(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+        limits: Vec<Arc<dyn CreateLimit>>,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.add_subscriber(subscriber, limits).await,
+            None => self.memory.add_subscriber(subscriber, limits).await,
         }
     }
 
