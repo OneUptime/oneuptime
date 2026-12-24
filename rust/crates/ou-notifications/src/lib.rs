@@ -33,6 +33,7 @@ pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
 pub mod on_call_answers;
+pub mod on_call_duty;
 pub mod operator_slack;
 mod phone_number_providers;
 pub mod playbook_approval;

@@ -1,8 +1,7 @@
 //! Wave B2 integration tests covering remaining telephony callback & incoming call paths:
 //! - `router::incoming_call` & `router::incoming_call::handlers`:
-//!   - Live PostgreSQL schedule responder resolution (`currentUserIdOnRoster`,
-//!     `OnCallDutyPolicyScheduleLayer` + `OnCallDutyPolicyScheduleLayerUser` fallback,
-//!     `OnCallDutyPolicyUserOverride` substitute user AND empty override skipping the user)
+//!   - The person of a schedule's rule, over live PostgreSQL: whoever the incidents domain says
+//!     is on call, whatever roster the schedule keeps, and whom they cover for once they left
 //!   - `first_rule.order != 1` updating `currentEscalationRuleOrder`
 //!   - No on-call engineer available -> `NoAnswer` + `notify_missed_call` + spoken hangup
 //!   - Policy not found (404), dial-status log not found (404), item not found (hangup), item
@@ -28,6 +27,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_store::GLOBAL_CONFIG_ID;
+use ou_notifications::on_call_duty::{OnCallDuty, OnCallDutyRelay, OnCallInSchedule};
 use ou_notifications::router::incoming_call::{
     IncomingCallEscalationRuleRecord, IncomingCallLogItemPatch, IncomingCallLogItemRecord,
     IncomingCallLogPatch, IncomingCallLogRecord, IncomingCallPolicyRecord, IncomingCallResponder,
@@ -38,6 +38,7 @@ use ou_notifications::router::stores::{
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::{compute_twilio_signature, sign_sinch_voice_request};
+use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -79,29 +80,50 @@ fn signed_twilio_form(
 }
 
 // ============================================================================
-// 1. Live PG Incoming Call: schedule roster, layers, overrides, NoAnswer, errors
+// 1. Live PG Incoming Call: who is on call in a schedule, NoAnswer, errors
 // ============================================================================
 
+/// An incidents domain that says one schedule's person on call.
+#[derive(Debug)]
+struct OneSchedule {
+    schedule_id: Uuid,
+    on_call: Mutex<Option<OnCallInSchedule>>,
+}
+
+#[async_trait]
+impl OnCallDuty for OneSchedule {
+    async fn on_call_in_schedule(
+        &self,
+        _project_id: Uuid,
+        schedule_id: Uuid,
+    ) -> Result<Option<OnCallInSchedule>, DbError> {
+        assert_eq!(schedule_id, self.schedule_id);
+        Ok(*self.on_call.lock())
+    }
+}
+
 #[tokio::test]
-async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> TestResult {
+async fn incoming_call_pg_schedule_person_on_call_and_missed_call() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
     let svc = pg_service(&pool);
     let data_store = Arc::new(PgNotificationDataStore::new(pool.clone(), Arc::clone(&svc)));
-    let ic_store = Arc::new(PgIncomingCallStore::new(
-        pool.clone(),
-        Arc::clone(&data_store) as Arc<dyn NotificationDataStore>,
-    ));
+    let duty = OnCallDutyRelay::default();
+    let ic_store = Arc::new(
+        PgIncomingCallStore::new(
+            pool.clone(),
+            Arc::clone(&data_store) as Arc<dyn NotificationDataStore>,
+        )
+        .with_on_call_duty(duty.clone()),
+    );
     assert!(format!("{ic_store:?}").contains("PgIncomingCallStore"));
 
     let project_id = Uuid::new_v4();
     let user_a = Uuid::new_v4();
     let user_b = Uuid::new_v4();
-    let user_layer = Uuid::new_v4();
+    let on_roster = Uuid::new_v4();
     let sched_id = Uuid::new_v4();
-    let layer_id = Uuid::new_v4();
-    let layer_user_id = Uuid::new_v4();
     let policy_id = Uuid::new_v4();
     let rule_id = Uuid::new_v4();
 
@@ -128,7 +150,7 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     for (uid, name, email, phone) in [
         (user_a, "User A", "a@example.test", "+15551110001"),
         (user_b, "User B", "b@example.test", "+15551110002"),
-        (user_layer, "User Layer", "l@example.test", "+15551110003"),
+        (on_roster, "User Roster", "r@example.test", "+15551110003"),
     ] {
         sqlx::query(
             r#"INSERT INTO "User" ("_id", "name", "email", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
@@ -182,7 +204,7 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .execute(&pool)
     .await?;
 
-    // Seed OnCallDutyPolicySchedule + Layer + LayerUser
+    // The roster a schedule keeps is what the last hand-off wrote: it names nobody to ring.
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicySchedule" (
                "_id", "projectId", "name", "slug", "currentUserIdOnRoster",
@@ -192,34 +214,7 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .bind(sched_id)
     .bind(project_id)
     .bind(format!("sched-{}", sched_id.simple()))
-    .bind(user_a)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" (
-               "_id", "projectId", "onCallDutyPolicyScheduleId", "name", "order",
-               "startsAt", "rotation", "handOffTime", "restrictionTimes",
-               "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, 'Layer 1', 1, NOW() - INTERVAL '1 hour', '{}'::jsonb, NOW(), '{}'::jsonb, NOW(), NOW(), 1)"#,
-    )
-    .bind(layer_id)
-    .bind(project_id)
-    .bind(sched_id)
-    .execute(&pool)
-    .await?;
-
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" (
-               "_id", "projectId", "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId",
-               "userId", "order", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, $5, 1, NOW(), NOW(), 1)"#,
-    )
-    .bind(layer_user_id)
-    .bind(project_id)
-    .bind(sched_id)
-    .bind(layer_id)
-    .bind(user_layer)
+    .bind(on_roster)
     .execute(&pool)
     .await?;
 
@@ -317,70 +312,46 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .await?;
     assert_eq!(by_the_server.status, StatusCode::FORBIDDEN);
 
-    // 3. Schedule currentUserIdOnRoster = user_a -> dials +15551110001 (and updates currentEscalationRuleOrder = 2!)
-    let r_roster = send(
-        &app,
-        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
-    )
-    .await?;
-    assert_eq!(r_roster.status, StatusCode::OK, "body: {}", r_roster.text());
-    assert!(r_roster.text().contains("+15551110001"));
+    // 3. A server that cannot work out who is on call says so, instead of "nobody is".
+    let call = || signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params);
+    let cannot_say = send(&app, call()?).await?;
+    assert_eq!(cannot_say.status, StatusCode::INTERNAL_SERVER_ERROR);
 
-    // 4. Active OnCallDutyPolicyUserOverride substituting user_b for user_a -> dials +15551110002!
-    let ov_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyUserOverride" (
-               "_id", "projectId", "overrideUserId", "routeAlertsToUserId",
-               "startsAt", "endsAt", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, NOW() - INTERVAL '1 hour', NOW() + INTERVAL '2 hours', NOW(), NOW(), 1)"#,
-    )
-    .bind(ov_id)
-    .bind(project_id)
-    .bind(user_a)
-    .bind(user_b)
-    .execute(&pool)
-    .await?;
-    let r_ov = send(
-        &app,
-        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
-    )
-    .await?;
-    assert_eq!(r_ov.status, StatusCode::OK);
-    assert!(r_ov.text().contains("+15551110002"));
+    // 4. Whoever is on call in the schedule is rung (and currentEscalationRuleOrder is 2 then).
+    let schedule = Arc::new(OneSchedule {
+        schedule_id: sched_id,
+        on_call: Mutex::new(Some(OnCallInSchedule {
+            user_id: user_a,
+            covered_user_id: None,
+        })),
+    });
+    assert!(duty.fill(Arc::clone(&schedule) as Arc<dyn OnCallDuty>));
+    let person = send(&app, call()?).await?;
+    assert_eq!(person.status, StatusCode::OK, "body: {}", person.text());
+    assert!(person.text().contains("+15551110001"));
 
-    // 5. Active override with routeAlertsToUserId = NULL -> no responder available -> NoAnswer hangup!
-    sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyUserOverride" SET "routeAlertsToUserId" = NULL WHERE "_id" = $1"#,
-    )
-    .bind(ov_id)
-    .execute(&pool)
-    .await?;
-    let r_no_ans = send(
-        &app,
-        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
-    )
-    .await?;
-    assert_eq!(r_no_ans.status, StatusCode::OK);
-    assert!(r_no_ans.text().contains("<Hangup/>"));
-
-    // 6. Remove override & clear currentUserIdOnRoster -> falls back to ScheduleLayerUser (user_layer: +15551110003)!
-    sqlx::query(r#"DELETE FROM "OnCallDutyPolicyUserOverride" WHERE "_id" = $1"#)
-        .bind(ov_id)
+    // 5. The one who covers for them is, and the person they cover once they left the project.
+    *schedule.on_call.lock() = Some(OnCallInSchedule {
+        user_id: user_b,
+        covered_user_id: Some(user_a),
+    });
+    let cover = send(&app, call()?).await?;
+    assert_eq!(cover.status, StatusCode::OK);
+    assert!(cover.text().contains("+15551110002"));
+    sqlx::query(r#"UPDATE "TeamMember" SET "deletedAt" = NOW() WHERE "userId" = $1"#)
+        .bind(user_b)
         .execute(&pool)
         .await?;
-    sqlx::query(
-        r#"UPDATE "OnCallDutyPolicySchedule" SET "currentUserIdOnRoster" = NULL WHERE "_id" = $1"#,
-    )
-    .bind(sched_id)
-    .execute(&pool)
-    .await?;
-    let r_layer = send(
-        &app,
-        signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params)?,
-    )
-    .await?;
-    assert_eq!(r_layer.status, StatusCode::OK);
-    assert!(r_layer.text().contains("+15551110003"));
+    let cover_left = send(&app, call()?).await?;
+    assert_eq!(cover_left.status, StatusCode::OK);
+    assert!(cover_left.text().contains("+15551110001"));
+
+    // 6. Nobody on call: nobody is rung, not whom the roster keeps either.
+    *schedule.on_call.lock() = None;
+    let nobody = send(&app, call()?).await?;
+    assert_eq!(nobody.status, StatusCode::OK);
+    assert!(nobody.text().contains("<Hangup/>"));
+    assert!(!nobody.text().contains("+1555111"));
 
     // 7. Dial-status error paths: call log not found (404), item not found (hangup), item mismatched call log (400)
     let ds_params = BTreeMap::from([("DialCallStatus".to_owned(), vec!["no-answer".to_owned()])]);
@@ -396,27 +367,18 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     .await?;
     assert_eq!(r_ds_404.status, StatusCode::NOT_FOUND);
 
-    // Pick two real call log IDs created above
-    let log_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "IncomingCallLog" WHERE "incomingCallPolicyId" = $1 ORDER BY "createdAt" ASC LIMIT 2"#,
+    // Two calls that rang somebody, as (IncomingCallLog, IncomingCallLogItem).
+    let rang: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT "incomingCallLogId", "_id" FROM "IncomingCallLogItem" ORDER BY "createdAt" ASC LIMIT 2"#,
     )
-    .bind(policy_id)
     .fetch_all(&pool)
     .await?;
-    assert!(log_ids.len() >= 2);
-    let item_for_log0: Uuid = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "IncomingCallLogItem" WHERE "incomingCallLogId" = $1 LIMIT 1"#,
-    )
-    .bind(log_ids[0])
-    .fetch_one(&pool)
-    .await?;
+    let [(first_call, first_item), (second_call, _)] = rang[..] else {
+        return Err(format!("{} calls rang somebody", rang.len()).into());
+    };
 
     // Missing item -> hangup 200
-    let missing_item_path = format!(
-        "/incoming-call/dial-status/{}/{}",
-        log_ids[0],
-        Uuid::new_v4()
-    );
+    let missing_item_path = format!("/incoming-call/dial-status/{first_call}/{}", Uuid::new_v4());
     let r_item_none = send(
         &app,
         signed_twilio_form(&missing_item_path, project_tw_tok, &ds_params)?,
@@ -425,11 +387,8 @@ async fn incoming_call_pg_schedule_roster_layer_override_and_missed_call() -> Te
     assert_eq!(r_item_none.status, StatusCode::OK);
     assert!(r_item_none.text().contains("<Hangup/>"));
 
-    // Item belongs to log_ids[0], requested against log_ids[1] -> 400
-    let mismatch_path = format!(
-        "/incoming-call/dial-status/{}/{}",
-        log_ids[1], item_for_log0
-    );
+    // The first call's item, asked of the second call -> 400
+    let mismatch_path = format!("/incoming-call/dial-status/{second_call}/{first_item}");
     let r_mismatch = send(
         &app,
         signed_twilio_form(&mismatch_path, project_tw_tok, &ds_params)?,

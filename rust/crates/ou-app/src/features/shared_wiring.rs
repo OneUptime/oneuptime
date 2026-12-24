@@ -25,6 +25,7 @@ use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_config::{AppConfig, EnvSource};
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
+use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -257,6 +258,11 @@ impl SharedWiring {
             .fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(
                 &self.incidents.state,
             ))));
+        // An incoming call to an on-call schedule rings whom a page to it reaches.
+        database.on_call_duty().fill(Arc::new(DomainOnCallDuty::new(
+            Arc::clone(&self.incidents.state.oncall_store),
+            Arc::clone(&self.incidents.state.clock),
+        )));
         // A deleted call takes back through it what was posted of its transcript.
         database.set_call_transcripts(self.incidents.call_transcripts.clone());
         // A status page subscriber the team creates is sent its confirmation or welcome, as a

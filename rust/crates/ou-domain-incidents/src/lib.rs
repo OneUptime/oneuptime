@@ -23,6 +23,7 @@ mod maintenance_phase;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
 pub mod node_dates;
+pub mod on_call_duty;
 pub mod oncall_api;
 pub mod owner_reminders;
 pub mod owner_rule_preview;
