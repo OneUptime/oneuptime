@@ -10,6 +10,8 @@
 //! it, and what the command changed on it, are kept with the command for its verification
 //! ([`super::git_ops_inspector`]). A change Argo CD or Flux puts back on its own has its lasting
 //! pull request proposed as it ran ([`super::lasting_fix`]).
+//!
+//! A change on a cloud account gets its undo here, from the value its agent says it replaced.
 
 use chrono::Utc;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -22,11 +24,14 @@ use super::command_access::{denied, refusal, without_closing_full_stop, Purpose}
 use super::command_plan::{
     CommandPlan, CommandRun, CommandRunStatus, CommandStepType, PlanCommand, PlanExecutionStatus,
 };
+use super::command_tools::undo_of_cloud_change;
 use super::feed::{say, FixNote};
 use super::git_ops_inspector::{inspect, Inspection};
 use super::lasting_fix::{for_temporary_mutation, is_temporary_git_ops_mutation};
+use super::resource_type::AiResourceType;
 use super::stored_plan::{change, hold, write, Held};
 use super::suggestion::{Suggestion, SuggestionType};
+use super::target_access::get_status_for_resource;
 use super::{iso_time, RemediationServices};
 
 /// The most of an error that is told on a feed.
@@ -86,11 +91,16 @@ async fn run(services: &RemediationServices, id: Uuid) -> Result<(), sqlx::Error
             Step::Settled(run) => run,
             Step::HandedOver(job) => {
                 let mut run = CommandRun::new(CommandRunStatus::Failed);
-                wait_until_ended(&services.pool, job, command)
-                    .await?
-                    .settle(&mut run, false, Utc::now());
+                let ended = wait_until_ended(&services.pool, job, command).await?;
+                ended.settle(&mut run, false, Utc::now());
                 let has_succeeded = run.status == CommandRunStatus::Succeeded;
-                let run = keep_run(services, id, sequence, run).await?;
+                let cloud_undo = if has_succeeded {
+                    let output = ended.output.as_deref().unwrap_or_default();
+                    undo_on_its_account(services, &fix, command, output).await
+                } else {
+                    None
+                };
+                let run = keep_run(services, id, sequence, run, cloud_undo).await?;
                 let kept = match inspection {
                     Some(inspection) => {
                         keep_inspection(services, &fix, command, &inspection, has_succeeded).await?
@@ -224,13 +234,44 @@ fn with_sequence(plan: &mut CommandPlan, sequence: i64) -> Option<&mut PlanComma
         .find(|command| command.sequence == sequence)
 }
 
-/// Keeps how the command `sequence` went: what its plan says of it now. A run its undo settled
-/// first stays as it was settled.
+/// The undo of the change `command` on a cloud account, which ran and printed `output`, where it
+/// may run with nobody asked as the account is set up now (`attachCloudUndo`); none for any other
+/// command, or where the account cannot be read.
+async fn undo_on_its_account(
+    services: &RemediationServices,
+    fix: &Suggestion,
+    command: &PlanCommand,
+    output: &str,
+) -> Option<String> {
+    let kind = command.resource_type.filter(|kind| kind.is_cloud())?;
+    let account = Uuid::parse_str(command.resource_id.as_deref()?).ok()?;
+    match get_status_for_resource(&services.pool, fix.project_id, kind, account, None).await {
+        Ok(status) => {
+            let status = status?;
+            let posture = status.agent.and_then(|agent| agent.posture);
+            let mode = status.ai_remediation_mode;
+            undo_of_cloud_change(command, output, mode, posture.as_ref())
+        }
+        Err(error) => {
+            tracing::error!(
+                suggestion_id = %fix.id,
+                sequence = command.sequence,
+                %error,
+                "the undo of an approved cloud change could not be written"
+            );
+            None
+        }
+    }
+}
+
+/// Keeps how the command `sequence` went, and `cloud_undo` with one that changed a cloud account:
+/// what its plan says of it now. A run its undo settled first stays as it was settled.
 async fn keep_run(
     services: &RemediationServices,
     id: Uuid,
     sequence: i64,
     run: CommandRun,
+    cloud_undo: Option<String>,
 ) -> Result<Option<CommandRun>, sqlx::Error> {
     let mut kept = None;
     change(&services.pool, id, |plan| {
@@ -244,7 +285,11 @@ async fn keep_run(
                     .execution
                     .as_ref()
                     .and_then(|kept| kept.started_at.clone());
+                let has_succeeded = run.status == CommandRunStatus::Succeeded;
                 command.execution = Some(CommandRun { started_at, ..run });
+                if has_succeeded && command.resource_type.is_some_and(AiResourceType::is_cloud) {
+                    command.rollback_command = cloud_undo;
+                }
             }
             kept = command.execution.clone();
         }

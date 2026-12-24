@@ -492,7 +492,7 @@ async fn fix_target(
 /// Whether the project asks two people to approve a riskier fix
 /// (`Project.requireTwoApprovalsForRiskierFixes`, read now; `asksTwoPeopleToApprove`). A read
 /// that fails asks: the fix is proposed.
-async fn asks_two_people_to_approve(pool: &PgPool, project_id: Uuid) -> bool {
+pub(super) async fn asks_two_people_to_approve(pool: &PgPool, project_id: Uuid) -> bool {
     let asks: Result<Option<Option<bool>>, sqlx::Error> = sqlx::query_scalar(
         r#"SELECT "requireTwoApprovalsForRiskierFixes" FROM "Project"
             WHERE "_id" = $1 AND "deletedAt" IS NULL"#,

@@ -38,8 +38,6 @@ pub struct ProjectAiGates {
     pub automatic_incident_remediation: bool,
     /// `Project.enableAutomaticAlertRemediation`.
     pub automatic_alert_remediation: bool,
-    /// `Project.requireTwoApprovalsForRiskierFixes`.
-    pub require_two_approvals_for_riskier_fixes: bool,
 }
 
 /// Reads project-level AI gates (`getProjectGates`).
@@ -51,7 +49,6 @@ pub async fn get_project_gates(
         r#"SELECT COALESCE(p."enableAi", TRUE) AS "enableAi",
                   COALESCE(p."enableAutomaticIncidentRemediation", FALSE) AS "autoIncidentRemed",
                   COALESCE(p."enableAutomaticAlertRemediation", FALSE) AS "autoAlertRemed",
-                  COALESCE(p."requireTwoApprovalsForRiskierFixes", FALSE) AS "twoApprovals",
                   EXISTS (
                       SELECT 1 FROM "LlmProvider" lp
                       WHERE lp."deletedAt" IS NULL
@@ -70,7 +67,6 @@ pub async fn get_project_gates(
             has_llm_provider: false,
             automatic_incident_remediation: false,
             automatic_alert_remediation: false,
-            require_two_approvals_for_riskier_fixes: false,
         });
     };
 
@@ -79,7 +75,6 @@ pub async fn get_project_gates(
         has_llm_provider: row.try_get("hasLlmProvider")?,
         automatic_incident_remediation: row.try_get("autoIncidentRemed")?,
         automatic_alert_remediation: row.try_get("autoAlertRemed")?,
-        require_two_approvals_for_riskier_fixes: row.try_get("twoApprovals")?,
     })
 }
 
