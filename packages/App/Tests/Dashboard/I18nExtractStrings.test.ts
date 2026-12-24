@@ -1213,6 +1213,10 @@ describe("a root that marks its keys", () => {
       "The reconciliation's source needs a table.",
       "The reconciliation's target needs a table.",
       "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the reconciliation again.",
+      // A save that left the record's monitor as it is.
+      "Somebody changed its monitor, and what this check says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the check again to get a new one.",
+      "Somebody changed its monitor, and what this reconciliation says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the reconciliation again to get a new one.",
+      "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
     ];
 
     expect([...textsOf(result)].sort()).toEqual([...refusals].sort());

@@ -158,7 +158,9 @@ async fn a_products_sync_makes_its_monitor_and_slo_and_keeps_them_in_step() -> T
         vec![json!({ "monitor": monitor })]
     );
 
-    // Renamed, with a new target: the same monitor and SLO, in step.
+    // Renamed, with a new target: the same monitor and SLO, in step, with what people chose in
+    // the monitor meanwhile.
+    let policy = platform.choose_in_monitor(&monitor).await?;
     platform
         .run(&[&format!(
             r#"UPDATE "DataProduct" SET "name" = 'Revenue v2', "slaTargetPercentage" = 99.9
@@ -185,6 +187,43 @@ async fn a_products_sync_makes_its_monitor_and_slo_and_keeps_them_in_step() -> T
         )
         .await?,
         json!({ "name": "Revenue v2 freshness", "target": 99.9 })
+    );
+    let made = platform.chosen_in_monitor(&monitor, policy).await?;
+    assert_eq!(made["name"], "Revenue v2 is late");
+
+    // Somebody has the monitor read something else: the sync leaves it as it is and says so. The
+    // SLO is in step all the same.
+    let mut steps = platform.steps_of(&monitor).await?;
+    let queries =
+        "/value/monitorStepsInstanceArray/0/value/metricMonitor/metricViewConfig/queryConfigs";
+    let query = steps
+        .pointer_mut(queries)
+        .ok_or("the monitor has no query")?;
+    query[0]["metricQueryData"]["filterData"]["metricName"] = json!("orders.late");
+    platform.save_steps(&monitor, &steps).await?;
+    platform
+        .run(&[&format!(
+            r#"UPDATE "DataProduct" SET "name" = 'Revenue v3', "slaTargetPercentage" = 99
+               WHERE "_id" = '{revenue}'"#
+        )])
+        .await?;
+    let left = "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.";
+    assert_eq!(
+        platform.post(&ada, &path, json!({})).await?,
+        (StatusCode::BAD_REQUEST, refused(left))
+    );
+    assert_eq!(platform.steps_of(&monitor).await?, steps);
+    assert_eq!(
+        row(
+            &platform,
+            &format!(
+                r#"SELECT m."name" AS "monitor", s."name" AS "slo"
+                   FROM "Monitor" m, "ServiceLevelObjective" s
+                   WHERE m."_id" = '{monitor}' AND s."_id" = '{slo}'"#
+            )
+        )
+        .await?,
+        json!({ "monitor": "Revenue v2 - Data Product", "slo": "Revenue v3 freshness" })
     );
 
     // Someone deleted the monitor on the Monitors page: the next sync makes another.
