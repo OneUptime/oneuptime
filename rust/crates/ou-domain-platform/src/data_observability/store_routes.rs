@@ -314,10 +314,11 @@ route!(
                 json!(iso(call.now)),
             );
         }
+        // Written round the hooks, and told as the caller's: who watches its tables, or stopped.
+        let store = (id, call.project_id);
         call.service
-            .update_columns_by_id_without_hooks(table("DataStore")?, id, data)
+            .update_columns_as_change_by(table("DataStore")?, store, data, &[], &call.props)
             .await?;
-        call.record_update("DataStore", id).await?;
         Ok(json!({}))
     }
 );
@@ -749,21 +750,20 @@ route!(
         let id = call.path_id("Not found.")?;
         assert_can_change_product(&call, id).await?;
         let token = Uuid::new_v4().to_string();
-        let reset = sqlx::query(
-            r#"UPDATE "DataProduct" SET "badgeToken" = $3, "updatedAt" = now()
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .bind(call.project_id)
-        .bind(ou_crypto::encrypt(&token, &call.secrets.0))
-        .execute(&call.pool)
-        .await
-        .map_err(db)?;
-        if reset.rows_affected() == 0 {
+        // Who reset the badge's link, and when: the entry says it changed, never what it is.
+        let is_reset = call
+            .service
+            .update_columns_as_change_by(
+                table("DataProduct")?,
+                (id, call.project_id),
+                query([("badgeToken", json!(token))]),
+                &["badgeToken"],
+                &call.props,
+            )
+            .await?;
+        if !is_reset {
             return Err(DbError::BadData("Data product not found.".to_string()));
         }
-        // Who reset the badge's link, and when: the entry says it changed, never what it is.
-        call.record_update("DataProduct", id).await?;
         Ok(json!({ "badgeToken": token }))
     }
 );

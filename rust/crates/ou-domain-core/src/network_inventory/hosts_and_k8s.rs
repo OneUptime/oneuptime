@@ -842,29 +842,29 @@ mod coverage_push_tests {
         sqlx::query(r#"INSERT INTO "CloudAccount" ("_id", "projectId", "name", "provider", "accountId", "version") VALUES ($1, $2, 'AWS', 'aws', '123456789012', 1)"#)
             .bind(acct_id).bind(pid).execute(&pool).await?;
 
-        // persist_cloud_account_agent_key (missing -> false, existing -> true)
-        assert!(
-            !persist_cloud_account_agent_key(
-                &pool,
-                pid,
-                Uuid::new_v4(),
-                "h0",
-                Some(&uid.to_string()),
-                chrono::Utc::now(),
-            )
-            .await?
-        );
-        assert!(
-            persist_cloud_account_agent_key(
-                &pool,
-                pid,
-                acct_id,
-                "h1",
-                Some(&uid.to_string()),
-                chrono::Utc::now(),
-            )
-            .await?
-        );
+        // persist_cloud_account_agent_key (missing -> none, existing -> the keys before and after)
+        assert!(persist_cloud_account_agent_key(
+            &pool,
+            pid,
+            Uuid::new_v4(),
+            "h0",
+            Some(&uid.to_string()),
+            chrono::Utc::now(),
+        )
+        .await?
+        .is_none());
+        let (were, are) = persist_cloud_account_agent_key(
+            &pool,
+            pid,
+            acct_id,
+            "h1",
+            Some(&uid.to_string()),
+            chrono::Utc::now(),
+        )
+        .await?
+        .ok_or("the account is there")?;
+        assert_eq!(were, Value::Null);
+        assert_eq!(are["pending"][0]["hash"], "h1");
 
         // Seed KubernetesAiAgent, RunnerJob (investigation + remediation fix), AutoRemediationSuggestion
         sqlx::query(

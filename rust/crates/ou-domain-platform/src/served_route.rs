@@ -19,7 +19,7 @@ use ou_base_api::router::route_error_answer;
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{assert_may_use, TrialFeatureGate, TrialHeldBackFeature};
-use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_model_hooks::DashboardUrl;
 use serde_json::Value;
@@ -155,22 +155,6 @@ impl Call {
             .filter(|id| is_js_uuid(id))
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| DbError::BadData(otherwise.to_string()))
-    }
-
-    /// Records in the audit log a change of `table_name`'s record made round its hooks, as the
-    /// caller's.
-    pub(crate) async fn record_update(&self, table_name: &str, id: Uuid) -> Result<(), DbError> {
-        self.service
-            .record_in_audit_log(
-                find_table(table_name)
-                    .ok_or_else(|| DbError::Database(format!("Unknown table {table_name}")))?,
-                DatabaseRequestType::Update,
-                &id.to_string(),
-                Some(&self.project_id.to_string()),
-                &self.props,
-            )
-            .await;
-        Ok(())
     }
 }
 
@@ -345,7 +329,7 @@ mod tests {
         );
         assert_eq!(unauth_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-        // 4. Live PG Call::begin + path_id + body_id + assert_may_use + record_update.
+        // 4. Live PG Call::begin + path_id + body_id + assert_may_use.
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -399,8 +383,6 @@ mod tests {
             .assert_may_use(TrialHeldBackFeature::DataSources)
             .await
             .is_ok());
-        assert!(call.record_update("NoSuchTableName", rec_id).await.is_err());
-        assert!(call.record_update("Monitor", rec_id).await.is_ok());
 
         // Invalid path id errors with caller's message.
         let mut bad_params = HashMap::new();

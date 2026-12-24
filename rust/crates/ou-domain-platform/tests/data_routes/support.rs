@@ -13,7 +13,9 @@ use ou_ai::ProjectLlm;
 use ou_code_host::hosts::http::CodeHostTransport;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    AuditUpdate, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::data_observability::watched_tables::WatchedTableBilling;
 use ou_domain_platform::pg_store::PgPlatformStore;
@@ -39,6 +41,8 @@ pub struct Platform {
     pub state: Arc<PlatformDomainState>,
     pub router: Router,
     pub project: &'static str,
+    /// What the project's audit log is told.
+    pub audit: Arc<RecordingAuditEmitter>,
 }
 
 impl Platform {
@@ -80,11 +84,13 @@ impl Platform {
             &mut hooks,
             &SecurityDataHookDeps::new(Some(pool.clone()), None),
         )?;
+        let audit = Arc::new(RecordingAuditEmitter::default());
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
                 encryption_secret: PlatformConfig::default().encryption_secret,
+                audit_emitter: Some(audit.clone()),
                 ..PgServiceConfig::default()
             },
         ));
@@ -144,6 +150,7 @@ impl Platform {
             router: router(Arc::clone(&state)),
             state,
             project,
+            audit,
         };
         platform
             .run(
@@ -165,11 +172,13 @@ impl Platform {
             &mut hooks,
             &SecurityDataHookDeps::new(Some(pool.clone()), None),
         )?;
+        let audit = Arc::new(RecordingAuditEmitter::default());
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
                 encryption_secret: PlatformConfig::default().encryption_secret,
+                audit_emitter: Some(audit.clone()),
                 ..PgServiceConfig::default()
             },
         ));
@@ -217,6 +226,7 @@ impl Platform {
             router: router(Arc::clone(&state)),
             state,
             project,
+            audit,
         };
         platform
             .run(
@@ -280,11 +290,13 @@ impl Platform {
             "ServiceLevelObjective",
             Arc::new(resource_defaults::ServiceLevelObjectiveHooks),
         )?;
+        let audit = Arc::new(RecordingAuditEmitter::default());
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
                 hooks,
                 encryption_secret: PlatformConfig::default().encryption_secret,
+                audit_emitter: Some(audit.clone()),
                 ..PgServiceConfig::default()
             },
         ));
@@ -310,6 +322,7 @@ impl Platform {
             router: router(Arc::clone(&state)),
             state,
             project,
+            audit,
         };
         platform
             .run(
@@ -387,6 +400,13 @@ impl Platform {
             permissions,
             false,
         ))
+    }
+
+    /// The changes of the records of `table` the audit log was told of.
+    pub fn changes_told(&self, table: &str) -> Vec<AuditUpdate> {
+        let mut told = self.audit.updates();
+        told.retain(|update| update.event.table_name == table);
+        told
     }
 
     /// Runs `statements`, `{project}` standing for the project.

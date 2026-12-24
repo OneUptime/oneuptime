@@ -30,6 +30,9 @@ const CLOUD_PLACES: [&str; 2] = [
     "/logMonitor/attributes/resource.openstack.cloud.name",
 ];
 
+/// The list of the monitors that a monitor waits for.
+const WAITS_FOR: &[&str] = &["dependsOnMonitors"];
+
 /// The name of the cloud in the list of the alerts.
 const ANY_CLOUD: &str = "{{cloud}}";
 
@@ -129,6 +132,9 @@ async fn link(
     if waits_for.is_empty() && waited_for_by.is_empty() {
         return Ok(());
     }
+    let (table, by) = (table("Monitor")?, InteractionProps::root());
+    let linked: Vec<Uuid> = waited_for_by.iter().copied().chain([monitor]).collect();
+    let mut before = service.rows_for_audit_log(table, &linked, WAITS_FOR).await;
     // One that the new monitor waits for already, as its client asked, cannot wait for it.
     let changed: BTreeSet<Uuid> = sqlx::query_scalar(
         r#"WITH RECURSIVE "waitedFor" AS (
@@ -153,10 +159,10 @@ async fn link(
     .map_err(|error| database(&error))?
     .into_iter()
     .collect();
-    let (table, by) = (table("Monitor")?, InteractionProps::root());
     for monitor in changed {
+        let waited_for = before.remove(&monitor);
         service
-            .record_update_in_audit_log(table, monitor, project, &by)
+            .record_change_since(table, (monitor, project), waited_for, WAITS_FOR, &by)
             .await;
     }
     Ok(())
