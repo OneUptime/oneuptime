@@ -12,6 +12,7 @@ import {
   getTableColumns,
   TableColumnMetadata,
 } from "../../../Types/Database/TableColumn";
+import TableColumnType from "../../../Types/Database/TableColumnType";
 import Dictionary from "../../../Types/Dictionary";
 import {
   getTerraformAttributes,
@@ -40,6 +41,9 @@ import {
  *   - AfterCreate: a create may give the value it starts with. The create
  *     and update schemas keep it - an update through the API changes it by
  *     hand - and the providers send it to create the record only.
+ *   - OnceTrue: a yes that is asked for, such as a verified domain. The
+ *     providers send it to a record that does not say so yet, and never
+ *     take it back (#18787).
  *
  * This holds each declaration to its column's permissions, holds the spec
  * to the models, and catches a column a configuration can write whose name
@@ -555,6 +559,53 @@ describe("columns OneUptime keeps once a record exists", () => {
     }
 
     expect(broken).toEqual([]);
+  });
+
+  /*
+   * A domain that exists was never verified by a configuration, because the
+   * providers send an AfterCreate column to create the record only (#18787).
+   * Whoever may turn a switch on later may ask for it in a configuration too.
+   */
+  test("a switch people may turn on once the record exists is a yes that is asked for: no provider keeps it to itself", () => {
+    const isWritten: (column: Column) => boolean = (
+      column: Column,
+    ): boolean => {
+      return (column.access?.update || []).length > 0;
+    };
+    const switches: Array<Column> = DECLARED.filter(
+      (column: Column): boolean => {
+        return column.metadata.type === TableColumnType.Boolean;
+      },
+    );
+    const asked: Array<Column> = DECLARED.filter((column: Column): boolean => {
+      return column.metadata.serverOwned === ServerOwned.OnceTrue;
+    });
+
+    expect(
+      switches
+        .filter((column: Column): boolean => {
+          return (
+            column.metadata.serverOwned === ServerOwned.AfterCreate &&
+            isWritten(column)
+          );
+        })
+        .map(nameOf),
+    ).toEqual([]);
+    expect(asked.map(nameOf).sort()).toEqual([
+      "Domain.isVerified",
+      "StatusPageSubscriber.isSubscriptionConfirmed",
+      "StatusPageSubscriber.isUnsubscribed",
+    ]);
+    // A switch that starts at no: that is what a provider reads as "not yet".
+    for (const column of asked) {
+      expect([
+        nameOf(column),
+        column.metadata.type,
+        column.metadata.defaultValue,
+        (column.access?.create || []).length > 0,
+        isWritten(column),
+      ]).toEqual([nameOf(column), TableColumnType.Boolean, false, true, true]);
+    }
   });
 
   /*

@@ -396,18 +396,21 @@ export class ResourceGenerator {
    * The plan modifier that keeps the state's value once the record exists
    * (StaticFiles/serverowned.go), for an attribute a create gives and
    * OneUptime keeps from then on (serverOwned "after-create"): a monitor's
-   * current status. Null for every other attribute, and for one no
-   * configuration writes.
+   * current status. A yes that is asked for ("once-true": a domain is
+   * verified) has one that keeps it once it is true. Null for every other
+   * attribute, and for one no configuration writes.
    */
   public static getKeepAfterCreateModifier(
     name: string,
     attr: TerraformAttribute,
   ): string | null {
-    if (
-      name === "id" ||
-      attr.serverOwned !== "after-create" ||
-      !(attr.optional || attr.required)
-    ) {
+    if (name === "id" || !(attr.optional || attr.required)) {
+      return null;
+    }
+    if (ResourceGenerator.isKeptOnceTrue(attr)) {
+      return "BoolKeepOnceTrue()";
+    }
+    if (attr.serverOwned !== "after-create") {
       return null;
     }
 
@@ -422,10 +425,16 @@ export class ResourceGenerator {
     return modifierByType[attr.type] || null;
   }
 
+  // Whether an attribute is a yes that is asked for (serverOwned "once-true").
+  private static isKeptOnceTrue(attr: TerraformAttribute): boolean {
+    return attr.serverOwned === "once-true" && attr.type === "bool";
+  }
+
   /*
-   * The attributes a create gives and OneUptime keeps from then on, by
-   * their Go field names: after a create or an update each keeps its
-   * planned value, whatever the configuration says (keepPlannedValues).
+   * The attributes a create gives and OneUptime keeps from then on, or once
+   * they are true, by their Go field names: after a create or an update each
+   * keeps its planned value, whatever the configuration says
+   * (keepPlannedValues).
    */
   public static getKeptAfterCreateAttributes(
     resource: TerraformResource,
@@ -932,12 +941,14 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     /*
      * What OneUptime keeps once a record exists (#9985): the plan modifiers
      * that keep the state's value of an attribute a create gives - a
-     * monitor's status - and their tests, on their own and through the
-     * real protocol server against a fake API.
+     * monitor's status - and of a yes that is asked for (#18787), and their
+     * tests, on their own and through the real protocol server against a
+     * fake API.
      */
     await this.copyStaticFile("serverowned.go", "internal/provider");
     await this.copyStaticFile("serverowned_test.go", "internal/provider");
     await this.copyStaticFile("serverowned_plan_test.go", "internal/provider");
+    await this.copyStaticFile("oncetrue_plan_test.go", "internal/provider");
 
     /*
      * What people and OneUptime both change (#10052): the plan that keeps
@@ -1576,7 +1587,7 @@ ${
 }
 }
 
-${this.generateKeepPlannedValuesMethod(resource, resourceTypeName)}${ResourceGenerator.generateHeldEntryMethods(resource, resourceTypeName)}
+${this.generateKeepPlannedValuesMethod(resource, resourceTypeName)}${this.generateUpdateOnlyValuesMethod(resource, resourceTypeName)}${ResourceGenerator.generateHeldEntryMethods(resource, resourceTypeName)}
 // Helper method to convert Terraform map to Go interface{}
 func (r *${resourceTypeName}Resource) convertTerraformMapToInterface(terraformMap types.Map) interface{} {
     if terraformMap.IsNull() || terraformMap.IsUnknown() {
@@ -2621,10 +2632,10 @@ ${lines.join("\n")}`;
     const afterCreateNote: string =
       keptAfterCreate.length > 0
         ? `
-// An attribute a create gives and OneUptime keeps from then on (${keptAfterCreate.join(", ")};
-// see serverowned.go) keeps its planned value whatever the configuration says:
-// the create's value, or the state's after it, which OneUptime may move on
-// before the write is read back.`
+// An attribute OneUptime keeps once the record exists, or once it is true
+// (${keptAfterCreate.join(", ")}; see serverowned.go), keeps its planned value
+// whatever the configuration says: what the write sent, or the state's value,
+// which OneUptime may move on before the write is read back.`
         : "";
 
     return `
@@ -2748,7 +2759,7 @@ ${this.generatePersonIDsFromCreateResponse(resource, resourceVarName + "Response
         return
     }
 
-    // Re-read the resource so state reflects server-normalized values.
+${this.generateUpdateOnlyValuesCall(resource)}    // Re-read the resource so state reflects server-normalized values.
     selectParam := map[string]interface{}{
 ${this.generateSelectParameter(resource)}
     }
@@ -2843,6 +2854,109 @@ ${
 }
     // Save data into Terraform state
     resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)${ResourceGenerator.generateKeepSpellingCall(resource, "create")}
+}
+`;
+  }
+
+  /*
+   * The attributes a configuration sets and no create takes: only an update
+   * writes them, such as what OneUptime AI may do on a cluster.
+   */
+  private getUpdateOnlyAttributes(
+    resource: TerraformResource,
+  ): Array<[string, TerraformAttribute]> {
+    if (!resource.operations.read || !resource.operations.update) {
+      return [];
+    }
+    const createSchema: Record<string, TerraformAttribute> =
+      resource.operationSchemas?.create || {};
+
+    return Object.keys(resource.operationSchemas?.update || {})
+      .filter((name: string): boolean => {
+        const attr: TerraformAttribute | undefined = resource.schema[name];
+
+        return (
+          name !== "id" &&
+          !["projectId", "project_id"].includes(name) &&
+          !Object.prototype.hasOwnProperty.call(createSchema, name) &&
+          Boolean(attr && attr.optional && !attr.isMonitorSteps)
+        );
+      })
+      .map((name: string): [string, TerraformAttribute] => {
+        return [name, resource.schema[name]!];
+      });
+  }
+
+  /*
+   * A new record gets what no create takes with an update of its own. Read
+   * back without it, the record would not be what was planned: the apply
+   * failed with "Provider produced inconsistent result after apply", and the
+   * next one made the record anew.
+   */
+  private generateUpdateOnlyValuesCall(resource: TerraformResource): string {
+    if (this.getUpdateOnlyAttributes(resource).length === 0) {
+      return "";
+    }
+
+    return `    if err := r.writeWhatNoCreateTakes(ctx, &data, &config); err != nil {
+        resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Created the ${resource.name.replace(/_/g, " ")}, and could not write what only an update of it takes: %s", err))
+        return
+    }
+
+`;
+  }
+
+  private generateUpdateOnlyValuesMethod(
+    resource: TerraformResource,
+    resourceTypeName: string,
+  ): string {
+    const attributes: Array<[string, TerraformAttribute]> =
+      this.getUpdateOnlyAttributes(resource);
+
+    if (attributes.length === 0) {
+      return "";
+    }
+
+    const names: Array<string> = attributes.map(
+      ([name]: [string, TerraformAttribute]): string => {
+        return this.sanitizeAttributeName(name);
+      },
+    );
+    const assignments: string = attributes
+      .map(([name, attr]: [string, TerraformAttribute]): string => {
+        const fieldName: string = StringUtils.toPascalCase(
+          this.sanitizeAttributeName(name),
+        );
+
+        return `    if !config.${fieldName}.IsNull() && !data.${fieldName}.IsNull() && !data.${fieldName}.IsUnknown() {
+        ${this.generateValueAssignment(fieldName, attr.apiFieldName || name, attr)}
+    }`;
+      })
+      .join("\n");
+    const updateOperation: any = resource.operations.update!;
+    const updatePath: string = this.buildPathExpression(
+      this.extractPathFromOperation(updateOperation),
+    );
+    const httpMethod: string =
+      updateOperation.method?.toUpperCase() === "PATCH" ? "Patch" : "Put";
+
+    return `
+// writeWhatNoCreateTakes gives a record that was just created what its
+// configuration sets and only an update writes: ${names.join(", ")}.
+// The Crossplane provider sends it with the reconcile after the create.
+func (r *${resourceTypeName}Resource) writeWhatNoCreateTakes(ctx context.Context, data *${resourceTypeName}ResourceModel, config *${resourceTypeName}ResourceModel) error {
+    requestDataMap := map[string]interface{}{}
+${assignments}
+    if len(requestDataMap) == 0 || IsUnderCrossplane() {
+        return nil
+    }
+
+    httpResp, err := r.client.${httpMethod}(ctx, ${updatePath}, map[string]interface{}{"data": requestDataMap})
+    if err != nil {
+        return err
+    }
+    var answer map[string]interface{}
+    return r.client.ParseResponse(httpResp, &answer)
 }
 `;
   }
@@ -3524,10 +3638,12 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
       const apiFieldName: string = terraformAttr.apiFieldName || name;
 
       // Generate code to only include field if it has changed between state and plan
-      const changeCheckCondition: string = this.generateChangeCheckCondition(
-        fieldName,
-        terraformAttr.type,
-      );
+      const changeCheckCondition: string = ResourceGenerator.isKeptOnceTrue(
+        terraformAttr,
+      )
+        ? // Only a yes is ever asked for (see serverowned.go).
+          `if data.${fieldName}.ValueBool() && !state.${fieldName}.ValueBool()`
+        : this.generateChangeCheckCondition(fieldName, terraformAttr.type);
 
       const valueAssignment: string = this.generateValueAssignment(
         fieldName,

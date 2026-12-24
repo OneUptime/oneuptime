@@ -174,9 +174,10 @@ export interface TableColumnMetadata {
    * first value, and OneUptime moves it on from there: a monitor's current
    * status, an incident's current state; Shared - people set it and
    * OneUptime changes it too: the labels a label rule adds, an exception
-   * OneUptime resolves (#10052). The OpenAPI spec says which
-   * (x-oneuptime-server-owned: ModelSchema) and leaves an Always column out
-   * of the create and update schemas, so the Terraform and Crossplane
+   * OneUptime resolves (#10052); OnceTrue - a yes people may ask for that
+   * nobody takes back: a domain is verified (#18787). The OpenAPI spec says
+   * which (x-oneuptime-server-owned: ModelSchema) and leaves an Always column
+   * out of the create and update schemas, so the Terraform and Crossplane
    * providers never fight OneUptime over it (#9985).
    * Tests/Types/Database/ServerOwnedColumns holds each declaration to its
    * column's permissions, holds the Shared ones to a list with why (and the

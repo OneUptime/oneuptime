@@ -1,6 +1,6 @@
 # Eksempler
 
-Færdige konfigurationer til de ressourcer, de fleste projekter starter med. Hver blok kan anvendes, som den er, oven på provider-opsætningen nedenfor, bortset fra _Et eget domæne_, hvor domænet bekræftes mellem to anvendelser. De fleste kommer fra providerens end-to-end-tests, som anvender dem på en rigtig OneUptime ved hver ændring.
+Færdige konfigurationer til de ressourcer, de fleste projekter starter med. Hver blok kan anvendes, som den er, oven på provider-opsætningen nedenfor, bortset fra _Et eget domæne_, hvor der tilføjes en TXT-post mellem to anvendelser. De fleste kommer fra providerens end-to-end-tests, som anvender dem på en rigtig OneUptime ved hver ændring.
 
 :::cards
 - [Monitorer](#monitorer): Website-, API-, ping-, port-, SSL-certifikat-, heartbeat- og manuelle monitorer.
@@ -487,9 +487,14 @@ output "domain_txt_record" {
 }
 ```
 
-Tilføj en TXT-post med den tekst til domænets DNS. Åbn derefter **Projektindstillinger** > **Avanceret** > **Domæner** i dashboardet, og klik på **Bekræft domæne** i domænets række. Når domænet er bekræftet, tilføjer du statussidens domæne og anvender igen:
+Tilføj en TXT-post med denne tekst til domænet hos din DNS-udbyder. Sæt derefter `is_verified = true`, tilføj statussidens domæne, og kør `terraform apply` igen:
 
 ```hcl
+resource "oneuptime_domain" "company" {
+  domain      = "example.com"
+  is_verified = true
+}
+
 resource "oneuptime_status_page_domain" "status" {
   domain_id      = oneuptime_domain.company.id
   status_page_id = oneuptime_status_page.public.id
@@ -501,6 +506,8 @@ output "status_page_address" {
   value = oneuptime_status_page_domain.status.full_domain
 }
 ```
+
+OneUptime slår TXT-posten op under denne kørsel. Er den der ikke endnu, stopper kørslen og siger, hvilken post der mangler: kør den igen, når din DNS-udbyder har offentliggjort posten. Når domænet er bekræftet, forbliver det bekræftet, uanset hvad konfigurationen siger.
 
 Statussiden svarer på adressen, når dens CNAME-post også er der: se [Statusside – branding og domæner](/docs/status-pages/branding-and-domains).
 
