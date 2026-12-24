@@ -221,10 +221,14 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
             .map(StatusPageSubscriberFull::from_record))
     }
 
-    /// Lists all non-deleted full subscribers on a status page.
-    async fn list_subscribers_full(
+    /// The subscriptions of a status page that can be `contact`'s, the oldest first: those whose
+    /// `column` holds it, however it is written, and of a webhook, which is kept encrypted, all
+    /// that have one. The caller compares them.
+    async fn list_subscribers_with(
         &self,
         status_page_id: &str,
+        _column: &str,
+        _contact: &str,
     ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
         Ok(self
             .list_subscribers(status_page_id)

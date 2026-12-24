@@ -1953,7 +1953,7 @@ mod tests {
             .is_some());
         assert_eq!(
             store
-                .list_subscribers_full(&page_id)
+                .list_subscribers_with(&page_id, "subscriberEmail", "")
                 .await
                 .ok()
                 .map(|v| v.len()),
