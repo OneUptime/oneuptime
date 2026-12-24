@@ -191,6 +191,16 @@ fn count_failed_guess(kind: VerificationChannelKind) -> String {
     )
 }
 
+/// The code `$2` taken off a row of `kind` that still has it: `$3` is a digest no code makes.
+fn take_off_code(kind: VerificationChannelKind) -> String {
+    format!(
+        r#"UPDATE "{table}" SET "verificationCode" = $3, "verificationCodeExpiresAt" = NULL,
+             "version" = "version" + 1, "updatedAt" = now()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL AND "verificationCode" = $2"#,
+        table = verifiable(kind).table,
+    )
+}
+
 /// A Telegram row's new token in place of the one it has. The bot links a chat with the same
 /// condition the other way round, so a chat is never linked with a token that was replaced, and
 /// a token is never replaced on a row whose chat was linked.
@@ -485,6 +495,25 @@ impl ChannelStore for PgCoreStore {
             failed_attempts,
             challenge_burned: failed_attempts >= max_attempts,
         })
+    }
+
+    async fn take_off_verification_code(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+        digest: &str,
+    ) -> Result<bool, DomainError> {
+        let Some(id) = id_of(id) else {
+            return Ok(false);
+        };
+        let done = sqlx::query(sqlx::AssertSqlSafe(take_off_code(kind)))
+            .bind(id)
+            .bind(digest)
+            .bind(unusable_digest())
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
     }
 
     async fn get_telegram_channel(

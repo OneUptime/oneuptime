@@ -61,17 +61,6 @@ pub enum TwimlStep {
     Hangup,
 }
 
-/// Resolved voice & language attributes for Twilio `<Say>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpokenVoice {
-    /// Twilio / Polly voice identifier (e.g. `Polly.Joanna`, `Polly.Vicki`, `alice`).
-    pub voice: String,
-    /// BCP-47 speech language tag (e.g. `en-US`, `de-DE`).
-    pub language: String,
-    /// True when the requested language had no TTS voice and fell back to English.
-    pub fell_back_to_english: bool,
-}
-
 /// Pause between spoken verification code characters (`CALL_CODE_PAUSE`).
 pub const CALL_CODE_PAUSE: &str = "500ms";
 
@@ -873,33 +862,6 @@ pub fn render_speech_as_twiml_ssml(parts: &[SpeechPart]) -> String {
     out
 }
 
-/// Resolves a reader language + optional preferred voice with automatic English fallback.
-pub fn resolve_spoken_voice(language: &str, preferred_voice: Option<&str>) -> SpokenVoice {
-    let norm = language.trim().to_ascii_lowercase();
-    let (default_voice, bcp47, fallback) = match norm.as_str() {
-        "" | "en" | "en-us" => ("Polly.Joanna", "en-US", false),
-        "en-gb" => ("Polly.Amy", "en-GB", false),
-        "de" | "de-de" => ("Polly.Vicki", "de-DE", false),
-        "fr" | "fr-fr" => ("Polly.Lea", "fr-FR", false),
-        "es" | "es-es" => ("Polly.Lucia", "es-ES", false),
-        "pt" | "pt-br" => ("Polly.Camila", "pt-BR", false),
-        "ja" | "ja-jp" => ("Polly.Mizuki", "ja-JP", false),
-        "zh" | "zh-cn" => ("Polly.Zhiyu", "cmn-CN", false),
-        // Unsupported language (e.g. Persian "fa") falls back cleanly to English.
-        _ => ("Polly.Joanna", "en-US", true),
-    };
-    let voice = preferred_voice
-        .map(str::trim)
-        .filter(|v| !v.is_empty() && !fallback)
-        .unwrap_or(default_voice)
-        .to_owned();
-    SpokenVoice {
-        voice,
-        language: bcp47.to_owned(),
-        fell_back_to_english: fallback,
-    }
-}
-
 /// `c` if XML 1.0 can carry it and a voice can be given it, else a space (Node
 /// `Common/Utils/Call/CallSpeech.ts` `isSpeakable`): tab, line feed, carriage return
 /// and everything from space up, but DEL, the C1 controls, U+FFFE and U+FFFF.
@@ -1016,98 +978,6 @@ pub(super) fn prompt_timeout_seconds(timeout_seconds: u32) -> u32 {
 /// Renders `steps` to TwiML with each spoken text as `say` returns it. `say` is handed
 /// every text that has words, in characters TwiML carries and in document order; a
 /// text without words is no `<Say>` at all (Node `CallTwimlSpeech.ts` `sayInto`).
-fn render_twiml(
-    steps: &[TwimlStep],
-    voice: &SpokenVoice,
-    say: &mut dyn FnMut(String) -> String,
-) -> String {
-    let say_open = format!(
-        r#"<Say voice="{}" language="{}">"#,
-        escape_twiml_attribute(&voice.voice),
-        escape_twiml_attribute(&voice.language)
-    );
-    let ssml_capable = is_ssml_voice(Some(&voice.voice));
-    let mut say_into =
-        |out: &mut String, text: &str, record_number: Option<&str>, code: Option<&str>| {
-            let text = to_twiml_text(text);
-            if !text.trim().is_empty() {
-                let spoken = say(text);
-                out.push_str(&say_open);
-                if record_number.is_some() || code.is_some() {
-                    let parts = get_speech_parts(&spoken, record_number, code, &[], None);
-                    if ssml_capable {
-                        out.push_str(&render_speech_as_twiml_ssml(&parts));
-                    } else {
-                        out.push_str(&escape_twiml_text(&render_speech_as_text(&parts)));
-                    }
-                } else {
-                    out.push_str(&escape_twiml_text(&spoken));
-                }
-                out.push_str("</Say>");
-            }
-        };
-    let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#);
-
-    for step in steps {
-        match step {
-            TwimlStep::Say { message } => say_into(&mut out, message, None, None),
-            TwimlStep::SaySpoken {
-                message,
-                record_number,
-                code,
-            } => say_into(
-                &mut out,
-                &to_spoken_text(message),
-                record_number.as_deref(),
-                code.as_deref(),
-            ),
-            TwimlStep::Pause { seconds } => {
-                let secs = (*seconds).clamp(1, 60);
-                out.push_str(&format!(r#"<Pause length="{secs}"/>"#));
-            }
-            TwimlStep::Gather {
-                action_url,
-                num_digits,
-                timeout_seconds,
-                intro_message,
-                no_input_message,
-            } => {
-                out.push_str(&format!(
-                    r#"<Gather input="dtmf" numDigits="{}" timeout="{}" action="{}" method="POST" finishOnKey="{CALL_KEYPAD_FINISH_ON_KEY}">"#,
-                    (*num_digits).max(1),
-                    prompt_timeout_seconds(*timeout_seconds),
-                    escape_twiml_attribute(action_url)
-                ));
-                say_into(&mut out, intro_message, None, None);
-                out.push_str("</Gather>");
-                say_into(
-                    &mut out,
-                    no_input_message.as_deref().unwrap_or_default(),
-                    None,
-                    None,
-                );
-            }
-            TwimlStep::Dial {
-                phone_number,
-                caller_id,
-            } => {
-                out.push_str("<Dial");
-                if let Some(cid) = caller_id.as_deref().filter(|s| !s.is_empty()) {
-                    out.push_str(&format!(r#" callerId="{}""#, escape_twiml_attribute(cid)));
-                }
-                out.push_str(&format!(
-                    "><Number>{}</Number></Dial>",
-                    escape_twiml_text(phone_number)
-                ));
-            }
-            TwimlStep::Hangup => out.push_str("<Hangup/>"),
-        }
-    }
-
-    out.push_str("</Response>");
-    out
-}
-
 fn render_twiml_with_speech(
     steps: &[TwimlStep],
     speech: &CallSpeechOptions,
@@ -1206,7 +1076,12 @@ fn render_twiml_with_speech(
 /// - SSML `<say-as interpret-as="characters">` + `<break time="500ms"/>` for record
 ///   numbers and verification codes when `speech.is_ssml_allowed && is_ssml_voice`,
 ///   falling back to spaced letters otherwise;
-/// - `"OneUptime"` spoken as `"One Uptime"`, fitted strictly within 4,000 UTF-16 chars.
+/// - `"OneUptime"` spoken as `"One Uptime"`;
+/// - fitted within `MAX_CALL_TWIML_LENGTH` (4,000 characters, which Twilio refuses to exceed)
+///   as Node's `CallService.generateFittedTwiml` does: the spoken texts are cut to about the
+///   same length, each ending with [`TRUNCATED_TEXT_NOTE_PLAIN`], measured as Twilio's builder
+///   escapes them, and cut shorter by what the TwiML is still over, at most 4 times. TwiML whose
+///   markup alone is over the limit is returned as it is.
 pub fn build_twiml_for_call_with_speech(steps: &[TwimlStep], speech: &CallSpeechOptions) -> String {
     let mut spoken: Vec<String> = Vec::new();
     let twiml = render_twiml_with_speech(steps, speech, &mut |text| {
@@ -1362,54 +1237,14 @@ pub fn is_twilio_twiml_or_voice_error(err: &TelephonyError) -> bool {
         || lower.contains("<say")
 }
 
-/// Builds a complete TwiML XML document fitted within `MAX_CALL_TWIML_LENGTH`
-/// (`4,000` characters, which Twilio refuses to exceed) as Node's
-/// `CallService.generateFittedTwiml` does: when the TwiML is over, its spoken texts
-/// are cut to about the same length with water-level shrinking, each ending with
-/// [`TRUNCATED_TEXT_NOTE_PLAIN`], measured as Twilio's builder escapes them; the TwiML
-/// is built again and its texts cut shorter by what it is still over, at most 4 times.
-/// TwiML whose markup alone is over the limit is returned as it is.
+/// The TwiML a call is placed with: the first of its ways of speaking
+/// ([`build_speech_attempts`]) that fits into Twilio's 4,000 characters.
 pub fn build_twiml_for_call(
     steps: &[TwimlStep],
     language: &str,
     preferred_voice: Option<&str>,
 ) -> String {
-    let voice = resolve_spoken_voice(language, preferred_voice);
-    let mut spoken: Vec<String> = Vec::new();
-    let twiml = render_twiml(steps, &voice, &mut |text| {
-        spoken.push(text.clone());
-        text
-    });
-    if utf16_len(&twiml) <= MAX_CALL_TWIML_LENGTH {
-        return twiml;
-    }
-
-    // What the TwiML takes besides its texts: each text one character.
-    let overhead = utf16_len(&render_twiml(steps, &voice, &mut |_| "x".to_owned())) - spoken.len();
-    let mut budget = MAX_CALL_TWIML_LENGTH.checked_sub(overhead);
-    let mut fitted_twiml = twiml;
-
-    for _ in 0..MAX_TWIML_FIT_ATTEMPTS {
-        // No cut of the texts fits markup that alone is over the limit.
-        let Some(text_budget) = budget.filter(|b| *b > 0) else {
-            break;
-        };
-        let mut fitted = fit_texts_to_budget(
-            &spoken,
-            text_budget,
-            |text, _| twiml_text_length(text),
-            |_| TRUNCATED_TEXT_NOTE_PLAIN,
-        )
-        .into_iter();
-        fitted_twiml = render_twiml(steps, &voice, &mut |_| fitted.next().unwrap_or_default());
-        let length = utf16_len(&fitted_twiml);
-        if length <= MAX_CALL_TWIML_LENGTH {
-            return fitted_twiml;
-        }
-        budget = text_budget.checked_sub(length - MAX_CALL_TWIML_LENGTH);
-    }
-
-    fitted_twiml
+    build_first_spoken_twiml(steps, language, preferred_voice, &[]).0
 }
 
 #[cfg(test)]
@@ -1434,8 +1269,6 @@ mod twiml_speech_unit_tests {
             Some("no")
         );
         assert!(get_call_voice_for_language(en_voice, Some("en")).is_some());
-        let with_pref = resolve_spoken_voice("en", Some("Polly.Matthew"));
-        assert!(!with_pref.voice.is_empty());
 
         let def_opts = CallSpeechOptions::default();
         assert!(def_opts.is_ssml_allowed);

@@ -2,6 +2,7 @@
 //! over what the provider is told to what the key does, and what the person hears then. A
 //! stand-in takes the calls, and what a provider brings is signed as that provider signs it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Bytes};
@@ -10,17 +11,20 @@ use axum::{Json, Router};
 use chrono::Utc;
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::escalation::{StartExecutionRequest, TriggeredRecordKind};
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
+use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::state::{
     EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
     OnCallPolicyRecord, OnCallStore, UnconfiguredAiDraftProvider, UnconfiguredTranscriptProvider,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
 use ou_notifications::provider_webhooks::{
     posts_forms, telnyx_public_key, vonage_private_key, Webhook, PUBLIC_BASE,
@@ -37,7 +41,7 @@ use uuid::Uuid;
 
 use crate::blocked_project_pages_pg::{written, TestResult};
 
-const SIGNING_KEY: &str = "the key page links and keypads are signed with";
+pub const SIGNING_KEY: &str = "the key page links and keypads are signed with";
 pub const ADA: &str = "+15550002221";
 pub const GRACE: &str = "+15550002222";
 /// What the providers sign with for the project's account, and for the one of another project.
@@ -73,14 +77,15 @@ fn account(provider: &str, secret: &str) -> TestResult<(Value, Value)> {
 }
 
 /// A stand-in for every provider, which takes all it is sent: where it is, and what it was asked
-/// for.
+/// for. Twilio is sent forms, the others JSON.
 async fn stand_in() -> TestResult<(Url, Arc<Mutex<Vec<Value>>>)> {
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = Arc::clone(&asked);
     let app = Router::new().fallback(move |body: Bytes| {
+        let form: HashMap<_, _> = url::form_urlencoded::parse(&body).collect();
         seen.lock()
-            .push(serde_json::from_slice(&body).unwrap_or_default());
-        async { Json(json!({ "uuid": "call-1", "MessageId": "call-1" })) }
+            .push(serde_json::from_slice(&body).unwrap_or_else(|_| json!(form)));
+        async { Json(json!({ "uuid": "call-1", "MessageId": "call-1", "sid": "call-1" })) }
     });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = Url::parse(&format!("http://{}", listener.local_addr()?))?;
@@ -163,8 +168,24 @@ impl World {
         let team = json!({ "projectId": project, "name": "Members", "slug": "members" });
         let team = written(&pool, "Team", team).await?;
 
+        // What an answer acknowledges the incident through.
+        let mut hooks = PgHookRegistry::new();
+        let incidents = IncidentsHookDeps::new(false).with_postgres(pool.clone());
+        register_model_hooks(&mut hooks, &incidents)?;
+        let records = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        );
+        let feed = PagingFeed::new(
+            pool.clone(),
+            Arc::new(records),
+            DashboardUrl::new(true, "oneuptime.example.com"),
+        );
         let store: Arc<dyn OnCallStore> =
-            Arc::new(PgOnCallStore::new(pool.clone(), SIGNING_KEY, None));
+            Arc::new(PgOnCallStore::new(pool.clone(), SIGNING_KEY, None).with_paging_feed(feed));
         let policy = Uuid::new_v4();
         store
             .upsert_policy(OnCallPolicyRecord {
@@ -229,6 +250,7 @@ impl World {
         )
         .with_public_base_url(PUBLIC_BASE)
         .with_cache(Arc::clone(&cache))
+        .with_twilio_base_url(address.as_str().trim_end_matches('/'))
         .with_alternative_dispatcher(AlternativeTelephonyDispatcher::new().asking_instead(address));
         let state = IncidentsDomainState::new(
             Arc::new(InMemoryAuthResolver::new("page-keys")),
