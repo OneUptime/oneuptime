@@ -45,6 +45,7 @@ use async_trait::async_trait;
 pub(super) use chrono::Utc;
 use ou_config::EnvSource;
 pub(super) use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
+use ou_db_pg::DbError;
 pub(super) use ou_db_pg::PgService;
 pub(super) use ou_delivery_ledger::{
     count_failed_before_send, count_not_sent, DeliveryChannel, DeliveryConfig, DeliveryDestination,
@@ -82,6 +83,7 @@ use crate::tries::Failure;
 pub(super) use crate::workspace_broken_state::{
     destination_of, record_posts, BrokenNotice, PayloadRule, PostOutcome, Refused,
 };
+use crate::workspace_connection::read_project_auths;
 pub(super) use crate::workspace_connection::{read_project_auth, ProjectAuth};
 pub(super) use crate::workspace_post_refusal::{
     of_matrix, of_mattermost, of_microsoft_teams, of_microsoft_teams_words, of_slack, PostRefusal,
@@ -1293,16 +1295,26 @@ impl WorkspaceBotPosts {
     /// Whether a master admin blocked the project (`BlockedProjectNotifications.isBlocked`);
     /// not blocked when that cannot be told.
     pub async fn is_project_blocked(&self, project_id: Uuid) -> bool {
-        sqlx::query_scalar::<_, Option<bool>>(
+        self.read_is_blocked(project_id).await.unwrap_or(false)
+    }
+
+    /// Whether a master admin blocked the project, or why that cannot be told.
+    pub(crate) async fn read_is_blocked(&self, project_id: Uuid) -> Result<bool, sqlx::Error> {
+        let is_blocked = sqlx::query_scalar::<_, Option<bool>>(
             r#"SELECT "isBlocked" FROM "Project" WHERE "_id" = $1"#,
         )
         .bind(project_id)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-        .unwrap_or(false)
+        .await?;
+        Ok(is_blocked.flatten().unwrap_or(false))
+    }
+
+    /// The project's connections, their tokens decrypted: the newest one to each workspace.
+    pub(crate) async fn project_auths(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<(WorkspaceType, ProjectAuth)>, DbError> {
+        read_project_auths(&self.service, &project_id.to_string()).await
     }
 
     /// The project's connection to a workspace, its token decrypted.

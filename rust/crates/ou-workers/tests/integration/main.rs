@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-workers` (#15509).
 
 mod basic_cron_and_standby;
+mod chats_told_late;
 mod cron_and_stagger;
 mod cron_lock_keeping;
 mod dashboard_links;

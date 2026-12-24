@@ -10,6 +10,8 @@ use std::time::Duration;
 
 mod turns;
 
+pub use turns::next_turn;
+
 /// Where the payload of a job that gathers says its name ([`JobWithRecord::gather_on`]).
 const GATHERS_AS: &str = "gathersAs";
 

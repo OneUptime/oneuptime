@@ -7,8 +7,14 @@ use ou_db_pg::workspace_messaging::{
 };
 use serde_json::{json, Map, Value};
 
-fn kinds_json(kinds: &[WorkspaceUpdateKind]) -> Value {
+pub(super) fn kinds_json(kinds: &[WorkspaceUpdateKind]) -> Value {
     Value::Array(kinds.iter().map(|kind| json!(kind.as_str())).collect())
+}
+
+/// The kinds [`kinds_json`] wrote.
+pub(super) fn kinds_of(json: Option<&Value>) -> Option<Vec<WorkspaceUpdateKind>> {
+    let kinds = json?.as_array()?.iter().filter_map(Value::as_str);
+    Some(kinds.filter_map(WorkspaceUpdateKind::from_value).collect())
 }
 
 fn button_json(button: &WorkspaceButton) -> Value {
@@ -183,15 +189,7 @@ pub(crate) fn from_json(json: &Value) -> Option<WorkspaceMessage> {
     };
     let workspace = |value: &str| WorkspaceType::from_value(value);
     let is_on = |key: &str| json.get(key).and_then(Value::as_bool) == Some(true);
-    let kinds = |key: &str| {
-        json.get(key).and_then(Value::as_array).map(|kinds| {
-            kinds
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(WorkspaceUpdateKind::from_value)
-                .collect::<Vec<_>>()
-        })
-    };
+    let kinds = |key: &str| kinds_of(json.get(key));
     let strings = |value: Option<&Value>| {
         value.and_then(Value::as_array).map(|values| {
             values
@@ -215,7 +213,9 @@ pub(crate) fn from_json(json: &Value) -> Option<WorkspaceMessage> {
                 .map(str::to_string),
         });
     }
-    let mut message = WorkspaceMessage::new(record, text("markdown")?);
+    // Empty for one that is all buttons.
+    let markdown = json.get("markdown")?.as_str()?;
+    let mut message = WorkspaceMessage::new(record, markdown);
     message.notification_text = text("notificationText");
     message.author_user_id = text("authorUserId");
     message.author_api_key_name = text("authorApiKeyName");
