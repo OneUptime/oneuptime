@@ -25,7 +25,7 @@ use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::service::{AuditEmitter, AuditEvent};
-use ou_db_pg::{validate_uuid, DbError, InteractionProps, PgService, UserType};
+use ou_db_pg::{validate_uuid, DbError, InteractionProps, PgService, StepFailure, UserType};
 use ou_runtime::requests::{answer_error, answer_unexplained};
 use ou_wire::error::{ErrorField, ExceptionCode};
 use parking_lot::RwLock;
@@ -113,6 +113,20 @@ impl DomainError {
     pub fn status_code(&self) -> StatusCode {
         StatusCode::from_u16(self.exception_code().http_status())
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+impl StepFailure for DomainError {
+    fn is_refusal(&self) -> bool {
+        !matches!(
+            self,
+            Self::Conflict(_)
+                | Self::TooManyRequests(_)
+                | Self::ServiceUnavailable(_)
+                | Self::QueryTimeout(_)
+                | Self::Internal(_)
+                | Self::Failed(_)
+        )
     }
 }
 

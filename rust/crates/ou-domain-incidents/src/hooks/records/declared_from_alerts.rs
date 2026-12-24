@@ -4,9 +4,9 @@
 //! declaration asked.
 //!
 //! The incident is saved by then, and the rest of what a new one gets comes after this, its
-//! pages too. So an alert or an owner that fails is logged, and everything else goes on.
-//! In a create that goes on after its server stopped, what follows from a link that server had
-//! written is done as well.
+//! pages too. So an alert or an owner that fails is logged and left to the incident's follow-up
+//! job, and everything else goes on. In a create that goes on, what follows from a link that was
+//! written before is done as well.
 
 use super::*;
 use crate::rules::{tell_rule_executed, RULE_WAITED_KEY};
@@ -15,11 +15,11 @@ pub(super) async fn apply_carried_incident_alerts(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
     created: &PgRow,
-    create_by: &CreateBy,
+    on_create: &OnCreate,
     alerts: &CarriedIncidentAlerts,
-    is_resumed: bool,
 ) {
-    let caller_props = &create_by.props;
+    let caller_props = &on_create.create_by.props;
+    let left = &on_create.steps_left;
     let (project_id, incident_id) = (id_of(created, "projectId"), id_of(created, "_id"));
     let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Incident, &incident_id);
     // The creator that OneUptime's own engine names, or the caller (`getDeclaringUserId`).
@@ -32,7 +32,7 @@ pub(super) async fn apply_carried_incident_alerts(
     // each link: declaring the incident from them is what made it, so the entry is the first
     // line of its feed.
     let rule_id = id_of(created, "alertIncidentRuleId");
-    lifecycle::write_declared_from_alerts(
+    let written = lifecycle::write_declared_from_alerts(
         ctx.service,
         feeds,
         &record,
@@ -45,13 +45,19 @@ pub(super) async fn apply_carried_incident_alerts(
         created.get("createdAt").and_then(moment_of),
     )
     .await;
+    left.or_left(
+        written,
+        (),
+        "Writing which alerts an incident was declared from failed",
+    );
 
     let incident = DeclaredIncident {
         ctx,
         project_id: &project_id,
         incident_id: &incident_id,
         declared_by: &declared_by,
-        is_resumed,
+        is_resumed: on_create.resumed.is_some(),
+        left,
     };
     let mut failures = Vec::new();
     for alert_id in &alerts.alert_ids_to_link {
@@ -61,7 +67,7 @@ pub(super) async fn apply_carried_incident_alerts(
     }
     incident.log(&failures, alerts.alert_ids_to_link.len(), "linked to");
     // Only OneUptime's own engine says that a rule declares the incident.
-    let rule_waited = create_by.misc_data_props.get(RULE_WAITED_KEY);
+    let rule_waited = on_create.create_by.misc_data_props.get(RULE_WAITED_KEY);
     let rule_waited = rule_waited
         .filter(|_| caller_props.is_root)
         .and_then(Value::as_i64)
@@ -82,6 +88,7 @@ pub(super) async fn apply_carried_incident_alerts(
                 error = %error,
                 "Adding the owners of the alerts an incident was declared from failed"
             );
+            left.leave_unless_refused(&error);
         }
     }
     incident.acknowledge(created, alerts).await;
@@ -107,8 +114,10 @@ struct DeclaredIncident<'a> {
     incident_id: &'a str,
     /// Whoever declared it; empty for an API key, a workflow or a rule.
     declared_by: &'a str,
-    /// Whether the server that saved it stopped, and this one goes on.
+    /// Whether its create ended before all of this was done, and goes on now.
     is_resumed: bool,
+    /// Whether some of this is left to its follow-up job.
+    left: &'a StepsLeft,
 }
 
 impl DeclaredIncident<'_> {
@@ -122,6 +131,7 @@ impl DeclaredIncident<'_> {
                 error = %error,
                 "Alert {alert_id} could not be {step} the incident declared from it"
             );
+            self.left.leave_unless_refused(error);
         }
         if !failures.is_empty() {
             tracing::error!(
@@ -228,6 +238,7 @@ impl DeclaredIncident<'_> {
                     error = %error,
                     "Acknowledging the alerts an incident was declared from failed"
                 );
+                self.left.leave();
                 return;
             }
         };
