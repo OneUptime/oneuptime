@@ -44,6 +44,7 @@ use tokio::sync::mpsc;
 use crate::cache_copy::CacheCopy;
 use crate::datastore_wait::{until_it_is_there, Datastore, DatastoreFailure, HintOptions};
 use crate::kept_keys::{copied_keys_start, KEPT_IN_POSTGRES, KEPT_SEALED};
+use crate::left_in_valkey::LeftInValkey;
 use crate::AppError;
 
 /// How many connections the app's PostgreSQL pool opens at most when
@@ -59,7 +60,7 @@ const ASK_VALKEY_FOR: Duration = Duration::from_secs(5);
 /// Default maximum entry capacity of the in-process cache in single-node mode.
 pub const LOCAL_CACHE_CAPACITY: u64 = 100_000;
 
-/// What seals the secrets that a server without Valkey writes to PostgreSQL.
+/// What seals the secrets that a server keeps in PostgreSQL and not in its cache.
 fn seal(env: &EnvSource) -> Seal {
     Seal::new(
         env.encryption_secret_or_default(),
@@ -375,7 +376,10 @@ pub struct Datastores {
     pub clickhouse: ClickHouseClient,
     /// Valkey, when the environment names one (`VALKEY_HOST` or `REDIS_HOST`);
     /// when `None`, [`Self::local_cache`] backs single-node in-process mode.
+    /// What may not be lost with it is in PostgreSQL ([`KEPT_IN_POSTGRES`]).
     pub cache: Option<Arc<ValkeyCacheBackend>>,
+    /// What an older release kept in that Valkey alone.
+    pub left_in_valkey: Option<Arc<LeftInValkey>>,
     /// Blob storage (`ou-blob`), built from `BLOB_STORE_*` settings.
     pub blob: BlobStore,
     /// Single-node in-process cache, atomic store, lock, and Tokio broadcast
@@ -461,7 +465,8 @@ impl Datastores {
         // The rows nobody waits for are written behind whoever makes them, so that no monitor
         // waits for ClickHouse to be judged (#17211). `drain_background_tasks` writes the last.
         let clickhouse = clickhouse_client_with_env(&settings.clickhouse, env)?.writing_behind();
-        let (cache, local_cache) = match CacheMode::from_env(env)
+        let kept = PgKeptValues::new(postgres.clone()).sealing(seal(env), KEPT_SEALED);
+        let (cache, left_in_valkey, local_cache) = match CacheMode::from_env(env)
             .map_err(|error| AppError::Datastore(format!("Valkey: {error}")))?
         {
             CacheMode::InProcess { max_capacity } => {
@@ -469,8 +474,8 @@ impl Datastores {
                     max_capacity,
                     "OneUptime runs without a Valkey, as neither VALKEY_HOST nor REDIS_HOST is set: this replica keeps its cache, counts, locks and live updates to itself. One replica needs no more. For two or more, set VALKEY_HOST, so that they share them."
                 );
-                let kept = PgKeptValues::new(postgres.clone()).sealing(seal(env), KEPT_SEALED);
                 (
+                    None,
                     None,
                     Arc::new(
                         LocalCacheBackend::in_place_of_valkey(max_capacity)
@@ -479,12 +484,21 @@ impl Datastores {
                     ),
                 )
             }
-            CacheMode::Valkey { url, tls } => (
-                Some(Arc::new(
-                    connect_valkey(&url, &tls, valkey_timeouts, valkey_wait).await?,
-                )),
-                Arc::new(LocalCacheBackend::new(LOCAL_CACHE_CAPACITY)),
-            ),
+            CacheMode::Valkey { url, tls } => {
+                let valkey = connect_valkey(&url, &tls, valkey_timeouts, valkey_wait).await?;
+                let left = Arc::new(LeftInValkey::new(
+                    valkey.clone(),
+                    kept,
+                    postgres.clone(),
+                    env.app_version(),
+                ));
+                let valkey = valkey.keeping_in(left.clone(), KEPT_IN_POSTGRES);
+                (
+                    Some(Arc::new(valkey)),
+                    Some(left),
+                    Arc::new(LocalCacheBackend::new(LOCAL_CACHE_CAPACITY)),
+                )
+            }
         };
         let blob = blob_store(env)?;
         Ok(Self {
@@ -493,34 +507,28 @@ impl Datastores {
             read_replica,
             clickhouse,
             cache,
+            left_in_valkey,
             blob,
             local_cache,
         })
     }
 
-    /// Goes on in a Valkey with what the server kept in PostgreSQL before it was given one
-    /// (#17552, #17582). What cannot be handed over is tried again at the next start.
-    pub async fn take_over_kept_values(&self, env: &EnvSource) {
+    /// Goes on in a Valkey with what the server counted before it was given one (#17579). What
+    /// cannot be handed over is tried again at the next start.
+    pub async fn take_over_copied_values(&self, env: &EnvSource) {
         let Some(valkey) = &self.cache else {
             return;
         };
-        let kept = PgKeptValues::new(self.postgres.clone()).sealing(seal(env), KEPT_SEALED);
         let copied = PgCopiedValues::new(self.postgres.clone());
-        let handed_over = async {
-            let kept = kept.hand_over_to(valkey.as_ref()).await?;
-            let copied = copied.hand_over_to(valkey, &seal(env)).await?;
-            Ok::<_, CacheError>((kept, copied))
-        };
-        match handed_over.await {
-            Ok((0, 0)) => {}
-            Ok((kept, copied)) => tracing::info!(
-                kept,
+        match copied.hand_over_to(valkey, &seal(env)).await {
+            Ok(0) => {}
+            Ok(copied) => tracing::info!(
                 copied,
-                "Valkey has what this server kept in PostgreSQL while it had none"
+                "Valkey has what this server counted while it had none"
             ),
             Err(error) => tracing::error!(
                 %error,
-                "Could not hand over to Valkey what this server kept in PostgreSQL while it had none, so a page that was cut short may not be finished"
+                "Could not hand over to Valkey what this server counted while it had none"
             ),
         }
     }

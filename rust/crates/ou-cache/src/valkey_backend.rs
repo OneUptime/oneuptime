@@ -11,6 +11,7 @@ use fred::socket2::TcpKeepalive;
 use fred::types::config::{Server, TlsConnector};
 use fred::types::scan::Scanner;
 use futures::TryStreamExt;
+use kept_outside::KeptOutside;
 use ou_runtime::app_metrics::cache::{
     count_shared_cache_lookups, count_valkey_reconnect, observe_valkey_connection, CacheOutcome,
 };
@@ -80,6 +81,8 @@ impl Drop for AbortOnDrop {
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
 pub struct ValkeyCacheBackend {
+    /// The values that are not in Valkey ([`Self::keeping_in`]).
+    kept_outside: Option<KeptOutside>,
     pub(crate) client: Client,
     /// Subscribes its channels again after each reconnection (`ValkeySubscriptions`).
     pub(crate) subscriber: SubscriberClient,
@@ -242,6 +245,7 @@ impl ValkeyCacheBackend {
             }
         }));
         Self {
+            kept_outside: None,
             client,
             subscriber,
             subscriber_resync,
@@ -250,6 +254,26 @@ impl ValkeyCacheBackend {
             outage,
             _connection_task: Arc::new(AbortOnDrop(connection_task)),
         }
+    }
+
+    /// The same cache, but for the texts and the sets of `namespaces`: they are read and written
+    /// in `store` alone, so that a Valkey that is emptied, evicts them or is away takes none of
+    /// them along. The key of such a value is its namespace, `-` or `:`, and its name. What runs
+    /// commands of its own on [`client`](Self::client) finds none of them there.
+    pub fn keeping_in(
+        self,
+        store: Arc<dyn KeptStore>,
+        namespaces: &'static [&'static str],
+    ) -> Self {
+        Self {
+            kept_outside: Some(KeptOutside::new(store, namespaces)),
+            ..self
+        }
+    }
+
+    /// Where the value of `key` is, when it is not in Valkey.
+    fn kept_outside(&self, key: &str) -> Option<&dyn KeptStore> {
+        self.kept_outside.as_ref()?.of(key)
     }
 
     /// Whether Valkey is away: every command is refused.
@@ -293,7 +317,7 @@ impl ValkeyCacheBackend {
     }
 
     /// Valkey's answer to `asked`, an `operation` of the metrics about `key`.
-    async fn answer<T>(
+    pub(crate) async fn answer<T>(
         &self,
         operation: &str,
         key: &str,
@@ -491,6 +515,9 @@ impl ValkeyCacheBackend {
         member: &str,
         ttl: Duration,
     ) -> Result<(), CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.add_members(key, &[member.to_string()], ttl).await;
+        }
         self.may_ask(key)?;
         let _: i64 = self
             .client
@@ -571,6 +598,9 @@ impl ValkeyCacheBackend {
     /// Takes `members` out of the set at `key` (`SREM`); nothing to take is
     /// no command.
     pub async fn set_remove(&self, key: &str, members: &[String]) -> Result<(), CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.remove_members(key, members).await;
+        }
         self.may_ask(key)?;
         if members.is_empty() {
             return Ok(());
@@ -586,6 +616,9 @@ impl ValkeyCacheBackend {
     /// there. Read with a script, which answers a flat list whatever
     /// protocol the connection speaks.
     pub async fn set_members(&self, key: &str) -> Result<Vec<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.members(key).await;
+        }
         self.may_ask(key)?;
         Ok(self
             .client
@@ -639,11 +672,42 @@ impl ValkeyCacheBackend {
         let Some((first, others)) = keys.split_first() else {
             return Ok(Vec::new());
         };
+        if keys.iter().any(|key| self.kept_outside(key).is_some()) {
+            let mut found = Vec::with_capacity(keys.len());
+            for key in keys {
+                found.push(self.get(key).await?);
+            }
+            return Ok(found);
+        }
         for key in others {
             self.may_ask(key)?;
         }
         self.answer("MGET", first, self.client.mget(keys.to_vec()))
             .await
+    }
+
+    /// The keys for which `is_one` holds, of all that Valkey has. It goes through every one of
+    /// them, a page at a time, and Valkey answers others in between.
+    pub async fn keys_where(&self, is_one: fn(&str) -> bool) -> Result<Vec<String>, CacheError> {
+        self.may_ask("")?;
+        self.scan("*".to_string(), is_one).await
+    }
+
+    async fn scan(
+        &self,
+        pattern: String,
+        is_one: fn(&str) -> bool,
+    ) -> Result<Vec<String>, CacheError> {
+        // `SCAN` may name a key more than once.
+        let mut found: HashSet<String> = HashSet::new();
+        let mut pages = pin!(self.client.scan(pattern, Some(500), None));
+        while let Some(mut page) = pages.try_next().await? {
+            let keys = page.take_results().unwrap_or_default();
+            page.next();
+            let keys = keys.into_iter().filter_map(fred::types::Key::into_string);
+            found.extend(keys.filter(|key| is_one(key)));
+        }
+        Ok(found.into_iter().collect())
     }
 
     /// The `server` section of the server's `INFO`, as it answers it: which
@@ -1322,6 +1386,9 @@ fn tls_setting_error(details: impl Into<String>) -> fred::error::Error {
 impl CacheBackend for ValkeyCacheBackend {
     /// Each lookup counted as a hit, a miss or an error (`GlobalCache.getString`).
     async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.get(key).await;
+        }
         let found: Result<Option<String>, CacheError> =
             self.answer("GET", key, self.client.get(key)).await;
         let outcome = match &found {
@@ -1334,6 +1401,9 @@ impl CacheBackend for ValkeyCacheBackend {
     }
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set(key, value, ttl).await;
+        }
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
         let set = self
             .client
@@ -1343,11 +1413,17 @@ impl CacheBackend for ValkeyCacheBackend {
     }
 
     async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.delete(key).await;
+        }
         let deleted: Result<i64, CacheError> = self.answer("DEL", key, self.client.del(key)).await;
         self.or_delete_later(key, None, deleted).map(|_| ())
     }
 
     async fn keys_starting_with(&self, prefix: &str) -> Result<Vec<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(prefix) {
+            return kept.keys_starting_with(prefix).await;
+        }
         self.may_ask(prefix)?;
         let mut pattern = String::new();
         for letter in prefix.chars() {
@@ -1357,15 +1433,7 @@ impl CacheBackend for ValkeyCacheBackend {
             pattern.push(letter);
         }
         pattern.push('*');
-        // `SCAN` may name a key more than once.
-        let mut found: HashSet<String> = HashSet::new();
-        let mut pages = pin!(self.client.scan(pattern, Some(500), None));
-        while let Some(mut page) = pages.try_next().await? {
-            let keys = page.take_results().unwrap_or_default();
-            page.next();
-            found.extend(keys.into_iter().filter_map(fred::types::Key::into_string));
-        }
-        Ok(found.into_iter().collect())
+        self.scan(pattern, |_| true).await
     }
 
     async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>, CacheError> {
@@ -1378,6 +1446,9 @@ impl CacheBackend for ValkeyCacheBackend {
         keys: Vec<String>,
         args: Vec<String>,
     ) -> Result<Value, CacheError> {
+        if let Some(kept) = &self.kept_outside {
+            kept.refuse_script(&keys)?;
+        }
         for key in &keys {
             self.may_ask(key)?;
         }
@@ -1400,6 +1471,10 @@ impl CacheBackend for ValkeyCacheBackend {
     fn as_valkey(&self) -> Option<&ValkeyCacheBackend> {
         Some(self)
     }
+
+    fn kept_set(&self, key: &str) -> Option<&dyn KeptSets> {
+        self.kept_outside(key).map(|kept| kept as &dyn KeptSets)
+    }
 }
 
 #[async_trait]
@@ -1410,6 +1485,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set_if_absent(key, value, ttl).await;
+        }
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
         let set = self.client.set(
             key,
@@ -1423,12 +1501,18 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
     }
 
     async fn take(&self, key: &str) -> Result<Option<String>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.take(key).await;
+        }
         let no_args: Vec<&str> = Vec::new();
         self.answer("EVAL", key, self.client.eval(TAKE_LUA, vec![key], no_args))
             .await
     }
 
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.delete_if_value(key, expected).await;
+        }
         let delete = self
             .client
             .eval(RELEASE_LOCK_LUA, vec![key], vec![expected]);
@@ -1443,6 +1527,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         delta: u64,
         ttl: Duration,
     ) -> Result<u64, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_by_with_expiry(key, delta, ttl).await;
+        }
         let delta_i64 = i64::try_from(delta).map_err(|_| {
             CacheError::Backend("ERR value is not an integer or out of range".to_string())
         })?;
@@ -1460,6 +1547,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_if_below(key, limit, ttl).await;
+        }
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
         let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
@@ -1471,6 +1561,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
     }
 
     async fn increment_if_exists(&self, key: &str) -> Result<Option<u64>, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.increment_if_exists(key).await;
+        }
         let no_args: Vec<&str> = Vec::new();
         let increment = self
             .client
@@ -1485,6 +1578,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.set_if_changed(key, value, ttl).await;
+        }
         let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
         let set = self.client.eval(
             SET_STRING_IF_CHANGED_LUA,
@@ -1502,6 +1598,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         now_ms: i64,
         pace: &AttemptPace,
     ) -> Result<PacedAttempt, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.start_paced_attempt(key, now_ms, pace).await;
+        }
         let seconds = pace.forgotten_after.as_secs().max(1);
         let args = vec![
             now_ms,
@@ -1522,6 +1621,9 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
         now_ms: i64,
         bound: &FailedSignInBound,
     ) -> Result<FailedSignInCount, CacheError> {
+        if let Some(kept) = self.kept_outside(key) {
+            return kept.count_failed_sign_in(key, now_ms, bound).await;
+        }
         let seconds = bound.kept_for.as_secs().max(1);
         let args = vec![
             now_ms,
