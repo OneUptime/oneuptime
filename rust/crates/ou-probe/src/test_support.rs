@@ -923,6 +923,11 @@ impl CapturedLogs {
             .filter(|line| line.contains(needle))
             .count()
     }
+
+    /// Every captured line, oldest first.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        self.0.lock().clone()
+    }
 }
 
 /// A live [`capture_logs`] capture: the thread whose events it receives.
