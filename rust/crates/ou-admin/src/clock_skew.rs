@@ -96,12 +96,15 @@ async fn read_clock<E: Display>(
             round_trip_ms,
         }),
         Ok(Err(err)) => {
-            tracing::warn!(error = %err, "{}'s clock could not be read, so it is not compared.", source.name());
+            tracing::warn!(
+                "AdminHealth: could not read {}'s clock, so it is not compared: {err}",
+                source.name()
+            );
             None
         }
         Err(_) => {
             tracing::warn!(
-                "{} did not tell its time within a second, so its clock is not compared.",
+                "AdminHealth: {} did not tell its time within a second, so its clock is not compared.",
                 source.name()
             );
             None
@@ -211,6 +214,19 @@ mod tests {
             offset_ms,
             round_trip_ms,
         }
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_was_not_read_is_in_the_log_with_why() {
+        let log = ou_testkit::CapturedLog::default();
+        let listening = log.listen();
+        let refused = async { Err::<f64, _>("permission denied") };
+        assert!(read_clock(ClockSource::Postgres, refused).await.is_none());
+        drop(listening);
+        assert_eq!(
+            log.lines(),
+            ["WARN AdminHealth: could not read PostgreSQL's clock, so it is not compared: permission denied"]
+        );
     }
 
     #[test]

@@ -129,6 +129,35 @@ impl PgIdentityStore {
         Ok(ids.into_iter().map(|id| id.to_string()).collect())
     }
 
+    pub(super) async fn pg_teams_of_other_projects(
+        &self,
+        provider_type: &str,
+        provider_id: &str,
+    ) -> Result<Vec<(String, i64)>, AuthError> {
+        let mut tables = SAML_TABLES.iter().chain(&OIDC_TABLES);
+        let attachments = tables
+            .find(|table| table.table == provider_type)
+            .and_then(|table| table.attachments);
+        let (Some((projects, column, project_teams, project_column)), Ok(provider_id)) =
+            (attachments, Uuid::parse_str(provider_id))
+        else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            r#"SELECT p."projectId"::text, count(*) FROM "{projects}" p
+               JOIN "{project_teams}" j ON j."{project_column}" = p."_id"
+               JOIN "Team" t ON t."_id" = j."teamId" AND t."deletedAt" IS NULL
+                 AND t."projectId" IS DISTINCT FROM p."projectId"
+               WHERE p."{column}" = $1 AND p."isEnabled" = true AND p."deletedAt" IS NULL
+               GROUP BY p."projectId""#
+        );
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(provider_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
     pub(super) async fn pg_list_global_saml_providers(
         &self,
     ) -> Result<Vec<SamlProviderConfig>, AuthError> {
