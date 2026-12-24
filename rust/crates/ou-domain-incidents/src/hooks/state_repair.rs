@@ -1,15 +1,15 @@
 //! The incidents, alerts, episodes and maintenance events that do not agree with their timeline.
 //!
-//! One is in another state than the last line says (#17760). A state change that was cut in the
-//! middle left it so before its writes were one transaction, and a line whose delete is cut, or a
-//! state that an update wrote without its line, still does. Such an incident is resolved by its
-//! timeline, and goes on paging; so a job looks for them.
+//! One is in another state than the last line says (#17760). A state change, or the delete of a
+//! line, that was cut in the middle left it so before its writes were one transaction, and a state
+//! that an update wrote without its line still does. Such an incident is resolved by its timeline,
+//! and goes on paging; so a job looks for them.
 //!
 //! Another has a line that does not end where the next one starts (#20582): the start of that one
-//! was corrected before the end went with it, or a delete between the two was cut. The time it was
+//! was corrected, or a line between the two deleted, before the end went with it. The time it was
 //! in each state is wrong then, and the job looks for these, too.
 
-use super::records::{put_ends_right, TimelineDeleteSpec, TIMELINES};
+use super::records::{put_ends_right, TimelineSpec, TIMELINES};
 use super::state_on_update::StateWrittenByUpdate;
 use super::{millis_text, table};
 use chrono::{DateTime, Utc};
@@ -171,10 +171,10 @@ fn is_quiet(timeline_table: &str, record_column: &str, record: &str) -> String {
 /// anyone sees.
 async fn with_wrong_ends_among(
     pool: &PgPool,
-    timeline: TimelineDeleteSpec,
+    timeline: TimelineSpec,
     records: &[Uuid],
 ) -> Result<Vec<Uuid>, HandlerError> {
-    let TimelineDeleteSpec {
+    let TimelineSpec {
         timeline_table,
         record_column,
         ..

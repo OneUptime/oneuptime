@@ -137,6 +137,7 @@ mod started_by_hand_pg;
 mod state_change_steps_pg;
 mod state_moves_pg;
 mod state_taken_back_pg;
+mod states_in_order_pg;
 mod subscriber_messages_pg;
 mod subscribers_of_public_notes_pg;
 mod synthetic_records_pg;

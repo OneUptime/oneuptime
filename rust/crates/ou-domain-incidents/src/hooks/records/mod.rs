@@ -26,14 +26,13 @@ use alert_monitor::{keep_monitor_of_raised_alerts, MONITOR_KEYS};
 use data_alert::write_down_data_alert;
 use declared_from_alerts::apply_carried_incident_alerts;
 pub(crate) use declared_from_alerts::DeclaredAlerts;
-pub(super) use episodes::TimelineDeleteSpec;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
 pub(super) use moves_of_many::{announce_moves, move_alone, Moved, MovingRecords, ToMove};
 use privacy::{ask_privacy_rules, is_last_try, is_privacy_open, settle_privacy};
-pub(super) use state_moves::put_ends_right;
 use state_moves::*;
+pub(super) use state_moves::{place_in_turn, put_ends_right, TimelineSpec};
 use status_page_scope::*;
 use timelines::*;
 
@@ -389,11 +388,12 @@ impl Names {
         }
     }
 
-    const fn delete_spec(&self) -> TimelineDeleteSpec {
-        TimelineDeleteSpec {
+    const fn timeline(&self) -> TimelineSpec {
+        TimelineSpec {
             timeline_table: self.timeline_table,
             record_column: self.record_column,
-            state_column: self.timeline_state_keys[0],
+            state_keys: self.timeline_state_keys,
+            state_title: self.state_title,
             parent_table: self.table,
             parent_state_column: self.state_keys[0],
             state_table: self.state_table,
@@ -404,15 +404,12 @@ impl Names {
 }
 
 /// The timeline of each kind of record with a state, and that state as an update writes it.
-pub(super) const TIMELINES: [(TimelineDeleteSpec, StateWrittenByUpdate); 5] = [
-    (INCIDENT.delete_spec(), INCIDENT_STATE),
-    (ALERT.delete_spec(), ALERT_STATE),
-    (INCIDENT_EPISODE.delete_spec(), INCIDENT_EPISODE_STATE),
-    (ALERT_EPISODE.delete_spec(), ALERT_EPISODE_STATE),
-    (
-        SCHEDULED_MAINTENANCE_DELETE_SPEC,
-        SCHEDULED_MAINTENANCE_STATE,
-    ),
+pub(super) const TIMELINES: [(TimelineSpec, StateWrittenByUpdate); 5] = [
+    (INCIDENT.timeline(), INCIDENT_STATE),
+    (ALERT.timeline(), ALERT_STATE),
+    (INCIDENT_EPISODE.timeline(), INCIDENT_EPISODE_STATE),
+    (ALERT_EPISODE.timeline(), ALERT_EPISODE_STATE),
+    (SCHEDULED_MAINTENANCE_TIMELINE, SCHEDULED_MAINTENANCE_STATE),
 ];
 
 /// An incident's other names of what a template fills in, the ID column first.
