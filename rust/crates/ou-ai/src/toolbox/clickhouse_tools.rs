@@ -1,132 +1,19 @@
 //! ClickHouse telemetry and security tool handlers on [`PgClickHouseToolExecutor`].
 
-use super::pg_viewer_reads::is_rbac_refusal;
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use crate::feature_flags::attributes::Verdict;
 use crate::feature_flags::cohorts::{self, Request as FeatureFlagCohortRequest};
 use crate::feature_flags::format::{format_comparisons, DEFAULT_FLAG_LIMIT, MAX_FLAG_LIMIT};
 use crate::telemetry_read_scope::TelemetryScope;
+use crate::tool_serialize::arg_time_range;
 use chrono::Utc;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// Canonical RUM Web Vitals metric names and aliases (matching
-/// `insight_scan/rum_web_vitals.rs` and `ou-mcp/src/toolbox/rum.rs`).
-const RUM_WEB_VITALS: [(&str, [&str; 4]); 5] = [
-    (
-        "lcp",
-        [
-            "web_vital.lcp",
-            "browser.largest_contentful_paint",
-            "largest_contentful_paint",
-            "web.vitals.lcp",
-        ],
-    ),
-    (
-        "inp",
-        [
-            "web_vital.inp",
-            "browser.interaction_to_next_paint",
-            "interaction_to_next_paint",
-            "web.vitals.inp",
-        ],
-    ),
-    (
-        "cls",
-        [
-            "web_vital.cls",
-            "browser.cumulative_layout_shift",
-            "cumulative_layout_shift",
-            "web.vitals.cls",
-        ],
-    ),
-    (
-        "fcp",
-        [
-            "web_vital.fcp",
-            "browser.first_contentful_paint",
-            "first_contentful_paint",
-            "web.vitals.fcp",
-        ],
-    ),
-    (
-        "ttfb",
-        [
-            "web_vital.ttfb",
-            "browser.time_to_first_byte",
-            "time_to_first_byte",
-            "web.vitals.ttfb",
-        ],
-    ),
-];
-
-fn parse_optional_uuid_arg(
-    args: &Value,
-    keys: &[&str],
-    label: &str,
-) -> Result<Option<Uuid>, String> {
-    for key in keys {
-        if let Some(raw) = arg_str(args, key) {
-            let id = Uuid::parse_str(raw.trim())
-                .map_err(|_| format!("{label} must be a valid UUID."))?;
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
-}
-
 impl PgClickHouseToolExecutor {
-    /// Lists the parent resource IDs readable by the current viewer across `tables`.
-    /// Returns `Ok(None)` when running without viewer scoping (project-wide system runs).
-    async fn viewer_readable_parent_ids(
-        &self,
-        tables: &[&str],
-    ) -> Result<Option<Vec<Uuid>>, String> {
-        let Some((service, props)) = &self.viewer_resource_access else {
-            return Ok(None);
-        };
-        let mut select = Map::new();
-        select.insert("_id".to_string(), Value::Bool(true));
-        let mut seen = HashSet::new();
-        let mut ids = Vec::new();
-        for table_name in tables {
-            let table = ou_db_pg::find_table(table_name)
-                .ok_or_else(|| format!("Unknown PostgreSQL table '{table_name}'."))?;
-            let mut query = Map::new();
-            query.insert(
-                "projectId".to_string(),
-                json!(self.caller.project_id.to_string()),
-            );
-            match service
-                .find_by(table, query, Some(&select), None, 0, 500, props, false)
-                .await
-            {
-                Ok(found) => {
-                    for row in &found.rows {
-                        let id = row
-                            .get("_id")
-                            .and_then(|v| {
-                                v.as_str()
-                                    .or_else(|| v.get("value").and_then(Value::as_str))
-                            })
-                            .and_then(|s| Uuid::parse_str(s).ok());
-                        if let Some(id) = id {
-                            if seen.insert(id) {
-                                ids.push(id);
-                            }
-                        }
-                    }
-                }
-                Err(error) if is_rbac_refusal(&error) => {}
-                Err(error) => return Err(format!("{table_name} lookup failed: {error}")),
-            }
-        }
-        Ok(Some(ids))
-    }
-
     pub(super) async fn run_ch_select(&self, query: &ChSelectQuery) -> Result<Vec<Value>, String> {
         let Some(ch) = &self.clickhouse else {
             return Err(
@@ -136,175 +23,6 @@ impl PgClickHouseToolExecutor {
         };
         let sql = self.build_ch_select_sql(query).await?;
         ch.query_json_rows(&sql).await
-    }
-
-    pub(super) async fn tool_ch_resource_telemetry(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let map = args.as_object().cloned().unwrap_or_default();
-        let viewer = self
-            .viewer_resource_access
-            .as_ref()
-            .map(|(service, props)| (service.as_ref(), props));
-        crate::resource_telemetry::execute(
-            &self.pool,
-            viewer,
-            self.caller.project_id,
-            &map,
-            Utc::now(),
-            |query| async move { self.run_ch_select(&query).await },
-        )
-        .await
-    }
-
-    pub(super) async fn tool_ch_rum_web_vitals(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let app_id =
-            parse_optional_uuid_arg(args, &["rumApplicationId", "serviceId"], "rumApplicationId")?;
-        if let (Some(id), Some((service, props))) = (app_id, &self.viewer_resource_access) {
-            let readable = self
-                .viewer_filter_readable_ids(service, props, "RumApplication", &[id])
-                .await?;
-            if !readable.contains(&id) {
-                return Err(
-                    "RUM application not found or you do not have access to it.".to_string()
-                );
-            }
-        }
-        let (start, end) = ch_time_window(args, 24 * 60);
-        let metric_cond = if let Some(vital) = arg_str(args, "vital") {
-            let lower = vital.trim().to_ascii_lowercase();
-            let names = RUM_WEB_VITALS
-                .iter()
-                .find(|(k, _)| *k == lower)
-                .map(|(_, aliases)| aliases.as_slice())
-                .ok_or_else(|| "vital must be one of: lcp, inp, cls, fcp, ttfb.".to_string())?;
-            let quoted: Vec<String> = names
-                .iter()
-                .map(|n| format!("'{}'", ch_escape(n)))
-                .collect();
-            format!("name IN ({})", quoted.join(","))
-        } else if let Some(metric_name) = arg_str(args, "metricName") {
-            format!("name = '{}'", ch_escape(metric_name))
-        } else {
-            let quoted: Vec<String> = RUM_WEB_VITALS
-                .iter()
-                .flat_map(|(_, aliases)| aliases.iter())
-                .map(|n| format!("'{}'", ch_escape(n)))
-                .collect();
-            format!("name IN ({})", quoted.join(","))
-        };
-        let mut conds = vec![
-            metric_cond,
-            format!("time >= parseDateTime64BestEffort('{start}')"),
-            format!("time <= parseDateTime64BestEffort('{end}')"),
-        ];
-        if let Some(id) = app_id {
-            conds.push(format!("primaryEntityId = '{id}'"));
-        } else if let Some(allowed_ids) =
-            self.viewer_readable_parent_ids(&["RumApplication"]).await?
-        {
-            if allowed_ids.is_empty() {
-                return Ok(json_outcome(json!({ "webVitals": [], "count": 0 }), 0));
-            }
-            let list: Vec<String> = allowed_ids.iter().map(|id| format!("'{id}'")).collect();
-            conds.push(format!("primaryEntityId IN ({})", list.join(",")));
-        }
-        let query = ChSelectQuery::new(
-            "name, quantile(0.75)(value) AS p75, avg(value) AS avgValue, count() AS samples",
-            "MetricItemV3",
-            conds,
-            "GROUP BY name ORDER BY name ASC LIMIT 20",
-        );
-        let rows = self.run_ch_select(&query).await?;
-        let n = rows.len();
-        Ok(json_outcome(json!({ "webVitals": rows, "count": n }), n))
-    }
-
-    pub(super) async fn tool_ch_containers(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let resource_type = arg_str(args, "resourceType");
-        if let Some(rt) = resource_type {
-            if !matches!(rt, "DockerHost" | "PodmanHost") {
-                return Err("resourceType must be DockerHost or PodmanHost.".to_string());
-            }
-        }
-        let host_id =
-            parse_optional_uuid_arg(args, &["resourceId", "hostId", "serviceId"], "resourceId")?;
-        if let (Some(id), Some((service, props))) = (host_id, &self.viewer_resource_access) {
-            let tables: &[&str] = match resource_type {
-                Some(rt) => &[rt],
-                None => &["DockerHost", "PodmanHost"],
-            };
-            let mut allowed = false;
-            for table in tables {
-                let readable = self
-                    .viewer_filter_readable_ids(service, props, table, &[id])
-                    .await?;
-                if readable.contains(&id) {
-                    allowed = true;
-                    break;
-                }
-            }
-            if !allowed {
-                return Err("Host not found or you do not have access to it.".to_string());
-            }
-        }
-        let order_col = match arg_str(args, "sortBy") {
-            None | Some("cpu") => "maxCpu",
-            Some("memory") => "maxMemory",
-            Some("restarts") => "restarts",
-            Some(_) => return Err("sortBy must be cpu, memory, or restarts.".to_string()),
-        };
-        let limit = arg_limit(args, 30, 100);
-        let (start, end) = ch_time_window(args, 60);
-        let mut conds = vec![
-            "name LIKE 'container.%'".to_string(),
-            format!("time >= parseDateTime64BestEffort('{start}')"),
-            format!("time <= parseDateTime64BestEffort('{end}')"),
-        ];
-        if let Some(id) = host_id {
-            conds.push(format!(
-                "(primaryEntityId = '{id}' OR has(entityKeys, '{id}'))"
-            ));
-        } else {
-            let tables: &[&str] = match resource_type {
-                Some(rt) => &[rt],
-                None => &["DockerHost", "PodmanHost"],
-            };
-            if let Some(allowed_ids) = self.viewer_readable_parent_ids(tables).await? {
-                if allowed_ids.is_empty() {
-                    return Ok(json_outcome(json!({ "containers": [], "count": 0 }), 0));
-                }
-                let list: Vec<String> = allowed_ids.iter().map(|id| format!("'{id}'")).collect();
-                let joined = list.join(",");
-                conds.push(format!(
-                    "(primaryEntityId IN ({joined}) OR hasAny(entityKeys, [{joined}]))"
-                ));
-            }
-        }
-        let query = ChSelectQuery::new(
-            "if(attributes['resource.container.name'] != '', attributes['resource.container.name'], containerEntityKey) AS containerName, \
-             any(attributes['resource.container.image.name']) AS imageName, \
-             primaryEntityId AS resourceId, \
-             avgIf(value, name IN ('container.cpu.utilization', 'container.cpu.usage')) AS avgCpu, \
-             maxIf(value, name IN ('container.cpu.utilization', 'container.cpu.usage')) AS maxCpu, \
-             maxIf(value, name IN ('container.memory.percent', 'container.memory.usage')) AS maxMemory, \
-             greatest(maxIf(value, name = 'container.restarts') - minIf(value, name = 'container.restarts'), 0) AS restarts, \
-             max(time) AS lastSeenAt, \
-             count() AS samples",
-            "MetricItemV3",
-            conds,
-            format!("GROUP BY containerName, primaryEntityId ORDER BY {order_col} DESC NULLS LAST, samples DESC LIMIT {limit}"),
-        );
-        let rows = self.run_ch_select(&query).await?;
-        let n = rows.len();
-        Ok(json_outcome(json!({ "containers": rows, "count": n }), n))
     }
 
     pub(super) async fn tool_ch_feature_flag_impact(
@@ -319,7 +37,7 @@ impl PgClickHouseToolExecutor {
                 "ClickHouse client is not configured for feature flag impact analysis.".to_string()
             })?;
 
-        let (start, end) = parse_feature_flag_time_range(args)?;
+        let window = arg_time_range(args.as_object().unwrap_or(&Map::new()), Utc::now(), 1, 7)?;
         let service_id = arg_str(args, "serviceId").map(ToString::to_string);
         let flag_key = arg_str(args, "flagKey");
         let only_regressions = args
@@ -378,8 +96,8 @@ impl PgClickHouseToolExecutor {
             ch,
             &FeatureFlagCohortRequest {
                 project_id: &project_id,
-                start,
-                end,
+                start: window.start,
+                end: window.end,
                 spans,
                 rum,
                 flag_key,

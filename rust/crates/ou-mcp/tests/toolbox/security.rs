@@ -11,7 +11,7 @@ use crate::harness::{
 };
 
 /// A security event of `project`, recorded `at`.
-fn event(project: &str, at: DateTime<Utc>, more: Value) -> Value {
+pub(crate) fn event(project: &str, at: DateTime<Utc>, more: Value) -> Value {
     let mut row = json!({
         "_id": Uuid::new_v4().to_string(),
         "projectId": project,

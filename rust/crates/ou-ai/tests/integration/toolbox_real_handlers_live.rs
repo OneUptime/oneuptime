@@ -30,6 +30,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::record_defaults::told;
+use crate::shared_reads::fields;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1061,33 +1062,21 @@ async fn live_ch_rollback_profiles_security_events_and_baseline_anomaly() -> Tes
     assert_eq!(func_json["beforeComparison"]["beforeSelfSharePct"], 0.0);
 
     // --- Verify security events (filters, summary, entity activity) ---
-    let sec_filtered = exec
-        .execute_observability_tool(
-            &pid,
-            "search_security_events",
-            &args_map(json!({
-                "severityNames": ["Critical"],
-                "principalUser": "alice",
-                "processName": "powershell",
-                "commandLineSearchText": "-enc"
-            })),
-        )
-        .await?;
-    let sec_json: Value = serde_json::from_str(&sec_filtered.text)?;
-    assert_eq!(sec_json["count"], 1);
-    assert_eq!(sec_json["events"][0]["principalUser"], "alice");
-    assert_eq!(sec_json["events"][0]["processName"], "powershell.exe");
+    crate::shared_reads::install();
+    let suspicious = json!({
+        "severityNames": ["Critical"],
+        "principalUser": "alice",
+        "processName": "powershell",
+        "commandLineSearchText": "-enc"
+    });
+    let events = told(&exec, project_id, "search_security_events", suspicious).await?;
+    assert_eq!(fields(&events, "principalUser"), ["alice"], "{events}");
+    assert_eq!(fields(&events, "process"), ["powershell.exe"], "{events}");
 
-    let sec_sum = exec
-        .execute_observability_tool(
-            &pid,
-            "security_event_summary",
-            &args_map(json!({ "observable": "bob" })),
-        )
-        .await?;
-    let sum_json: Value = serde_json::from_str(&sec_sum.text)?;
-    assert_eq!(sum_json["count"], 1);
-    assert_eq!(sum_json["summary"][0]["className"], "Authentication");
+    let bobs = json!({ "observable": "bob" });
+    let summary = told(&exec, project_id, "security_event_summary", bobs).await?;
+    assert_eq!(fields(&summary, "class"), ["Authentication"], "{summary}");
+    assert_eq!(fields(&summary, "count"), ["1"], "{summary}");
 
     let act = exec
         .execute_observability_tool(
