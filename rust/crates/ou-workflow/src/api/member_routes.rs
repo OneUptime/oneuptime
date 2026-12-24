@@ -12,7 +12,7 @@ use super::step_samples::{
     STEP_SAMPLES_PAGE_SIZE,
 };
 use super::*;
-use crate::scheduler::tell_if_not_scheduled;
+use crate::scheduler::WorkflowScheduler;
 
 // ============================================================================
 // POST /api/workflow-variable/{id}/refresh-oauth-token [member]
@@ -151,8 +151,9 @@ pub(super) async fn update_workflow(
         .lock()
         .insert(wf.id.clone(), active_cron);
     // The save is made by now, so what fails here is not the save's to answer with.
-    if let Err(err) = tell_if_not_scheduled(state.store.as_ref(), &wf).await {
-        tracing::error!(workflow_id = %wf.id, %err, "Could not check a workflow's schedule");
+    let store = state.store.as_ref();
+    if let Err(err) = WorkflowScheduler::take_saved(store, &wf.id, Utc::now()).await {
+        tracing::error!(workflow_id = %wf.id, %err, "Could not take a workflow's schedule as it was saved; the next minute does");
     }
 
     let Some(trigger_id) = wf.trigger_id.as_deref().filter(|id| !id.is_empty()) else {

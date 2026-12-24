@@ -55,6 +55,8 @@
 
 जब तक वर्कफ़्लो बंद है, कुछ भी अनुसूचित नहीं होता। **वेरिएबल** वाली अनुसूची किसी वर्कफ़्लो या ग्लोबल वेरिएबल को पढ़ती है, जैसे `{{local.variables.schedule}}`। वेरिएबल में नया मान सहेजने पर अनुसूची तुरंत बदल जाती है, वर्कफ़्लो सहेजे बिना। अगर वह मान्य cron एक्सप्रेशन नहीं बनती, तो वर्कफ़्लो अपनी पिछली अनुसूची बनाए रखता है, और उसकी रन सूची में **शेड्यूल नहीं** वाली पंक्ति कारण बताती है। हटाया गया वेरिएबल अनुसूची को जैसी है वैसी ही छोड़ देता है।
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 अनुसूची का इंतज़ार किए बिना वर्कफ़्लो परखने के लिए **बिल्डर** में **वर्कफ़्लो चलाएं** पर क्लिक करें: यह तुरंत एक रन शुरू करता है।
 
 ## Webhook

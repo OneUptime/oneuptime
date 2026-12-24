@@ -1,14 +1,15 @@
-//! Workflows a schedule starts: when their runs start, and what their logs say of a schedule that
-//! cannot be read (Node's `QueueWorkflow.addWorkflowToQueue` and
-//! `buildScheduleCronFromVariables`).
+//! Workflows a schedule starts: when their runs start, also where a time of theirs passed while no
+//! server worked, by which schedule, and what their logs say of one that cannot be read (Node's
+//! `QueueWorkflow.addWorkflowToQueue`, `buildScheduleCronFromVariables` and
+//! `WorkflowScheduleReconciler`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, DurationRound, TimeDelta, TimeZone, Timelike, Utc};
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
 use ou_workers::cron::WorkerJobContext;
@@ -18,9 +19,9 @@ use ou_workers::{WorkerConfig, WorkerRuntime};
 use ou_workflow::hooks::{register_model_hooks, WorkflowHookDeps, WorkflowServiceNotice};
 use ou_workflow::{
     build_router, InMemoryBaseModelStore, InMemoryWorkflowQueue, InMemoryWorkflowStore,
-    PgWorkflowStore, WorkflowDefinition, WorkflowEngine, WorkflowGraph, WorkflowJobExecutor,
+    KeptSchedule, WorkflowDefinition, WorkflowEngine, WorkflowGraph, WorkflowJobExecutor,
     WorkflowRunAs, WorkflowScheduler, WorkflowState, WorkflowStatus, WorkflowStore,
-    WORKFLOW_SCHEDULE_JOB_NAME,
+    WORKFLOW_RUN_JOB_NAME, WORKFLOW_SCHEDULE_JOB_NAME,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -77,13 +78,17 @@ async fn tick(
 
 #[tokio::test]
 async fn a_schedule_with_seconds_runs_at_those_seconds() -> TestResult {
-    let store = InMemoryWorkflowStore::default();
-    store.upsert_workflow(scheduled("minute", "*/15 * * * *"));
-    store.upsert_workflow(scheduled("often", "*/20 * * * * *"));
-    store.upsert_workflow(scheduled("twice", "15,45 * * * * *"));
-    store.upsert_workflow(scheduled("weekend", "15,45 * * * * SAT,SUN"));
+    let workflows = || {
+        let store = InMemoryWorkflowStore::default();
+        store.upsert_workflow(scheduled("minute", "*/15 * * * *"));
+        store.upsert_workflow(scheduled("often", "*/20 * * * * *"));
+        store.upsert_workflow(scheduled("twice", "15,45 * * * * *"));
+        store.upsert_workflow(scheduled("weekend", "15,45 * * * * SAT,SUN"));
+        store
+    };
     let of = |id: &str, delay, has_row| (id.to_string(), delay, has_row);
 
+    let store = workflows();
     let (runs, keys) = tick(&store, at(0)?).await?;
     let expected = [
         of("minute", 0, true),
@@ -96,8 +101,12 @@ async fn a_schedule_with_seconds_runs_at_those_seconds() -> TestResult {
     assert_eq!(runs, expected);
     assert_eq!(keys.len(), expected.len(), "each run has a key of its own");
 
-    // The same minute, looked at again some seconds late: the seconds that have come are one run.
-    let (runs, late_keys) = tick(&store, at(41_500)?).await?;
+    // The same minute, looked at again: all of its runs are queued.
+    let (again, _) = tick(&store, at(41_500)?).await?;
+    assert_eq!(again, []);
+
+    // The same minute, looked at some seconds late: the seconds that have come are one run.
+    let (runs, late_keys) = tick(&workflows(), at(41_500)?).await?;
     let expected = [
         of("minute", 0, true),
         of("often", 0, true),
@@ -111,6 +120,62 @@ async fn a_schedule_with_seconds_runs_at_those_seconds() -> TestResult {
     let (runs, next_keys) = tick(&store, at(60_000)?).await?;
     assert_eq!(runs.len(), 5);
     assert!(keys.is_disjoint(&next_keys));
+    Ok(())
+}
+
+/// The jobs of the workflows of `store` as a server has them, whose runs are queued on `queue`.
+fn work(store: &Arc<InMemoryWorkflowStore>, queue: &Arc<InMemoryWorkflowQueue>) -> WorkerRuntime {
+    let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&ou_config::EnvSource::new()));
+    let engine = WorkflowEngine::in_memory(Arc::clone(store) as _, Arc::clone(queue) as _);
+    Arc::new(WorkflowJobExecutor::new(Arc::new(engine))).register_on(&runtime);
+    runtime
+}
+
+/// Does the job `name` of `runtime` with what `payload` says.
+async fn run_job(runtime: &WorkerRuntime, name: &str, payload: Value) -> TestResult {
+    let dictionary = runtime.dictionary();
+    let handler = dictionary.get_handler(name).ok_or("no such job")?;
+    let deadline = JobDeadline::with_timeout(Duration::from_secs(60));
+    let ctx = WorkerJobContext::new(name, QueueName::Workflow, payload, deadline);
+    handler.run(ctx).await?;
+    Ok(())
+}
+
+/// The tick of a minute that passed while no server worked, or while the queue was full. What was
+/// due runs once, for all of its times that passed; a workflow turned on since does not run for
+/// them, nor does a second of the schedule that was queued ahead.
+#[tokio::test]
+async fn a_tick_taken_minutes_late_runs_what_was_due_once() -> TestResult {
+    let due = Utc::now().duration_trunc(TimeDelta::minutes(1))? - TimeDelta::minutes(3);
+    let at_due = due.format("%-M %-H * * *").to_string();
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(scheduled("at-due", &at_due));
+    store.upsert_workflow(scheduled("every-minute", "* * * * *"));
+    store.upsert_workflow(scheduled("turned-on-since", &at_due));
+    store.set_saved_at("turned-on-since", due + TimeDelta::minutes(1));
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let runtime = work(&store, &queue);
+
+    let payload = json!({ "dueAt": due.to_rfc3339() });
+    run_job(&runtime, WORKFLOW_SCHEDULE_JOB_NAME, payload).await?;
+    let jobs = queue.queued_jobs();
+    let started: Vec<&str> = jobs
+        .iter()
+        .map(|job| job.request.workflow_id.as_str())
+        .collect();
+    assert_eq!(started, ["at-due", "every-minute"]);
+
+    let rows = || store.list_logs_for_workflow("every-minute", 10);
+    assert_eq!(rows().await?.len(), 1);
+    for (due_at, rows_after) in [(due + TimeDelta::seconds(20), 1), (Utc::now(), 2)] {
+        let payload = json!({
+            "jobName": WORKFLOW_RUN_JOB_NAME,
+            "dueAt": due_at.to_rfc3339(),
+            "data": { "workflowId": "every-minute" },
+        });
+        run_job(&runtime, WORKFLOW_RUN_JOB_NAME, payload).await?;
+        assert_eq!(rows().await?.len(), rows_after, "{due_at}");
+    }
     Ok(())
 }
 
@@ -128,22 +193,9 @@ async fn schedules_that_cannot_be_read_are_told_once_after_an_upgrade() -> TestR
     unset.trigger_arguments.clear();
     store.upsert_workflow(unset);
 
-    let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&ou_config::EnvSource::new()));
-    let queue = Arc::new(InMemoryWorkflowQueue::default());
-    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
-    Arc::new(WorkflowJobExecutor::new(Arc::new(engine))).register_on(&runtime);
-    let dictionary = runtime.dictionary();
-    let minute = dictionary
-        .get_handler(WORKFLOW_SCHEDULE_JOB_NAME)
-        .ok_or("the job of the schedules")?;
+    let runtime = work(&store, &Arc::new(InMemoryWorkflowQueue::default()));
     for _ in 0..2 {
-        let ctx = WorkerJobContext::new(
-            WORKFLOW_SCHEDULE_JOB_NAME,
-            QueueName::Workflow,
-            json!({}),
-            JobDeadline::with_timeout(Duration::from_secs(60)),
-        );
-        minute.run(ctx).await?;
+        run_job(&runtime, WORKFLOW_SCHEDULE_JOB_NAME, json!({})).await?;
     }
 
     let told = store.list_logs_for_workflow("broken", 10).await?;
@@ -322,25 +374,288 @@ async fn saving_a_schedule_that_cannot_be_read_says_why_in_the_workflows_logs() 
     Ok(())
 }
 
-/// What an installation was told once is kept with its other one-time work.
+/// A workflow of `project` on `schedule` that is turned on, saved through `service`.
+async fn save_scheduled(service: &PgService, project: &str, schedule: &str) -> Fallible<String> {
+    let workflows = find_table("Workflow").ok_or("Workflow")?;
+    let data = json!({
+        "projectId": project,
+        "name": schedule,
+        "isEnabled": true,
+        "triggerId": "schedule",
+        "triggerArguments": { "schedule": schedule },
+    });
+    let root = InteractionProps::root();
+    let created = service
+        .create(workflows, row(data), &root, Vec::new())
+        .await?;
+    let id = created.record["_id"].as_str().ok_or("no id")?;
+    Ok(id.to_string())
+}
+
+/// The schedule that each of the workflows `ids` runs by.
+async fn kept(store: &Store, ids: &[String]) -> Fallible<Vec<KeptSchedule>> {
+    let mut kept = Vec::new();
+    for id in ids {
+        let workflow = store.store.scheduled_workflow(id).await?;
+        kept.push(workflow.ok_or("no schedule starts it")?.kept);
+    }
+    Ok(kept)
+}
+
+/// The workflows of `store` that a tick `now` starts, by name.
+async fn started(store: &Store, now: DateTime<Utc>) -> Fallible<Vec<String>> {
+    let queue = InMemoryWorkflowQueue::default();
+    WorkflowScheduler::tick(&store.store, &queue, now).await?;
+    let mut started = Vec::new();
+    for job in queue.queued_jobs() {
+        let workflow = store.store.get_workflow(&job.request.workflow_id).await?;
+        started.push(workflow.ok_or("no such workflow")?.name);
+    }
+    started.sort();
+    Ok(started)
+}
+
+/// A daily schedule whose next time is about twelve hours away.
+fn daily() -> String {
+    format!("0 {} * * *", (Utc::now().hour() + 12) % 24)
+}
+
+/// A schedule that can be read no more leaves its workflow the one it had, whether the variable it
+/// names got another value or was deleted, or the schedule itself was saved wrong. The workflow's
+/// logs say once what is wrong.
 #[tokio::test]
-async fn what_is_done_once_is_recorded_in_the_database() -> TestResult {
+async fn a_workflow_goes_on_by_the_schedule_it_had_when_it_can_be_read_no_more() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let service = serve(&store).await?;
+    let root = InteractionProps::root();
+    let project = seed_project(pool).await?;
+    let workflows = find_table("Workflow").ok_or("Workflow")?;
+    let variables = find_table("WorkflowVariable").ok_or("WorkflowVariable")?;
+    let daily = daily();
+    let mut named = Vec::new();
+    for name in ["changed", "deleted"] {
+        let data = json!({ "projectId": project, "name": name, "content": daily });
+        let created = service
+            .create(variables, row(data), &root, Vec::new())
+            .await?;
+        named.push(created.record["_id"].clone());
+    }
+    let mut ids = Vec::new();
+    for schedule in [
+        "{{global.variables.changed}}",
+        "{{global.variables.deleted}}",
+        daily.as_str(),
+    ] {
+        ids.push(save_scheduled(&service, &project, schedule).await?);
+    }
+    let before = kept(&store, &ids).await?;
+    for schedule in &before {
+        assert_eq!(schedule.schedule.as_ref(), Some(&daily));
+        assert_eq!(schedule.unread, None);
+        assert_eq!(schedule.next_run_at, before[0].next_run_at);
+    }
+    let next = before[0].next_run_at.ok_or("no next run")?;
+
+    let content = |content: &str| {
+        let data = row(json!({ "content": content }));
+        let write = UpdateBy::new(row(json!({ "_id": named[0] })), data, root.clone());
+        service.update_by(variables, write)
+    };
+    content("at five").await?;
+    let gone = DeleteBy::new(row(json!({ "_id": named[1] })), root.clone());
+    assert_eq!(service.delete_by(variables, gone).await?, 1);
+    let data = json!({ "triggerArguments": { "schedule": "at five" } });
+    let write = UpdateBy::new(row(json!({ "_id": ids[2] })), row(data), root.clone());
+    service.update_by(workflows, write).await?;
+    for _ in 0..2 {
+        assert_eq!(started(&store, Utc::now()).await?, Vec::<String>::new());
+    }
+
+    let no_cron = r#"is not a valid cron expression. A cron expression must have 5 or 6 fields (got 2). Example: "0 */18 * * *"."#;
+    let whys = [
+        format!(r#"The schedule "{{{{global.variables.changed}}}}" (resolved to "at five") {no_cron}"#),
+        r#"The schedule "{{global.variables.deleted}}" references a variable that could not be resolved. Make sure the referenced workflow or global variable exists and contains a valid cron expression."#.to_string(),
+        format!(r#"The schedule "at five" {no_cron}"#),
+    ];
+    let after = kept(&store, &ids).await?;
+    for ((id, why), after) in ids.iter().zip(whys).zip(after) {
+        let logs = take_logs(pool, id).await?;
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert_eq!(logs[0].0, "Not Scheduled");
+        let said = format!("Workflow could not be scheduled. {why}");
+        assert!(logs[0].1.ends_with(&said), "{logs:?}");
+        let expected = KeptSchedule {
+            schedule: Some(daily.clone()),
+            next_run_at: Some(next),
+            unread: Some(why),
+        };
+        assert_eq!(after, expected);
+    }
+
+    // All three run at their next time.
+    assert_eq!(started(&store, next).await?.len(), 3);
+    for (id, after) in ids.iter().zip(kept(&store, &ids).await?) {
+        assert_eq!(after.next_run_at, Some(next + TimeDelta::days(1)));
+        assert_eq!(take_logs(pool, id).await?.len(), 1);
+    }
+
+    // A schedule that can be read again counts at once.
+    content("*/15 * * * *").await?;
+    let again = kept(&store, &ids[..1]).await?.remove(0);
+    assert_eq!(again.schedule.as_deref(), Some("*/15 * * * *"));
+    assert_eq!(again.unread, None);
+    let soon = Utc::now() + TimeDelta::minutes(16);
+    assert!(again.next_run_at.is_some_and(|next| next < soon));
+    Ok(())
+}
+
+/// A time that passed while no server worked is run for once, by the workflows that had it: not by
+/// one that was turned on again, or given its schedule, since.
+#[tokio::test]
+async fn a_time_that_passed_is_not_run_for_by_a_workflow_turned_on_after_it() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let service = serve(&store).await?;
+    let project = seed_project(&store.pool).await?;
+    let workflows = find_table("Workflow").ok_or("Workflow")?;
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        ids.push(save_scheduled(&service, &project, &daily()).await?);
+    }
+    let save = |id: &str, data: Value| {
+        let query = row(json!({ "_id": id }));
+        let write = UpdateBy::new(query, row(data), InteractionProps::root());
+        service.update_by(workflows, write)
+    };
+    for (id, name) in ids.iter().zip(["left", "renamed", "off", "rescheduled"]) {
+        save(id, json!({ "name": name })).await?;
+    }
+    // Their time came twelve hours ago.
+    sqlx::query(
+        r#"UPDATE "ou_workflow_schedules" SET "next_run_at" = "next_run_at" - interval '1 day'"#,
+    )
+    .execute(&store.pool)
+    .await?;
+
+    save(&ids[1], json!({ "name": "renamed again" })).await?;
+    save(&ids[2], json!({ "isEnabled": false })).await?;
+    let is_kept: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM "ou_workflow_schedules" WHERE "workflow_id" = $1::uuid)"#,
+    )
+    .bind(&ids[2])
+    .fetch_one(&store.pool)
+    .await?;
+    assert!(!is_kept, "off, it has no time to run at");
+    save(&ids[2], json!({ "isEnabled": true })).await?;
+    let half_past = daily().replacen('0', "30", 1);
+    let data = json!({ "triggerArguments": { "schedule": half_past } });
+    save(&ids[3], data).await?;
+
+    let now = Utc::now();
+    assert_eq!(started(&store, now).await?, ["left", "renamed again"]);
+    let kept = kept(&store, &ids).await?;
+    assert!(kept.iter().all(|kept| kept.next_run_at > Some(now)));
+    assert_eq!(started(&store, Utc::now()).await?, Vec::<String>::new());
+    Ok(())
+}
+
+/// The scheduled workflows are read some at a time, each once and none left out.
+#[tokio::test]
+async fn the_scheduled_workflows_are_read_page_by_page() -> TestResult {
     let Some(store) = start().await? else {
         return Ok(());
     };
     let pool = &store.pool;
     let project = seed_project(pool).await?;
+    let nine = json!({ "schedule": "0 9 * * *" });
+    let with = |columns: Value| {
+        let mut workflow = row(json!({ "triggerId": "schedule", "triggerArguments": nine }));
+        workflow.extend(row(columns));
+        Value::Object(workflow)
+    };
+    // Its trigger's settings are in its graph alone, as they were before they had a column.
+    let trigger = json!({ "id": "schedule-1", "metadataId": "schedule", "componentType": "Trigger", "nodeType": "Node", "arguments": nine });
+    let graph = json!({ "nodes": [{ "id": "a", "data": trigger }], "edges": [] });
+    let mut live = Vec::new();
+    for columns in [
+        json!({}),
+        json!({ "triggerArguments": null, "graph": graph }),
+        json!({ "runAs": "ProjectOwner" }),
+        json!({ "triggerArguments": { "schedule": " " } }),
+        json!({}),
+    ] {
+        live.push(seed_workflow(pool, &project, with(columns)).await?);
+    }
+    for columns in [
+        json!({ "isEnabled": false }),
+        json!({ "isArchived": true }),
+        json!({ "deletedAt": Utc::now().to_rfc3339() }),
+        json!({ "triggerId": "webhook" }),
+    ] {
+        let other = seed_workflow(pool, &project, with(columns)).await?;
+        assert_eq!(store.store.scheduled_workflow(&other).await?, None);
+    }
+
+    let (mut pages, mut found) = (Vec::new(), Vec::new());
+    let mut after = String::new();
+    loop {
+        let page = store.store.scheduled_workflows(&after, 2).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after.clone_from(&last.id);
+        pages.push(page.len());
+        found.extend(page);
+    }
+    assert_eq!(pages, [2, 2, 1]);
+    let mut schedules = vec![Some("0 9 * * *".to_string()); 5];
+    schedules[3] = None;
+    let mut expected: Vec<_> = live.iter().zip(schedules).collect();
+    expected.sort();
+    let read: Vec<_> = found
+        .iter()
+        .map(|workflow| (&workflow.id, workflow.schedule.clone()))
+        .collect();
+    assert_eq!(read, expected);
+    let withheld: Vec<&String> = found
+        .iter()
+        .filter(|workflow| workflow.withholds_global_variables)
+        .map(|workflow| &workflow.id)
+        .collect();
+    assert_eq!(withheld, [&live[2]]);
+
+    // Whoever read a schedule before another server moved it on does not write over that.
+    let none = KeptSchedule::default();
+    let by = |hour: u32| KeptSchedule {
+        schedule: Some(format!("0 {hour} * * *")),
+        ..KeptSchedule::default()
+    };
+    for schedule in [by(9), by(10)] {
+        store
+            .store
+            .keep_schedule(&live[0], &none, &schedule)
+            .await?;
+    }
+    assert_eq!(kept(&store, &live[..1]).await?, [by(9)]);
+    Ok(())
+}
+
+/// What the logs were told of a schedule is kept in the database: no server says it again.
+#[tokio::test]
+async fn what_the_logs_were_told_once_is_recorded_in_the_database() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&store.pool).await?;
     let broken = json!({ "triggerId": "schedule", "triggerArguments": { "schedule": "nonsense" } });
-    let workflow = seed_workflow(pool, &project, broken).await?;
-    let runs: &PgWorkflowStore = &store.store;
-    assert_eq!(
-        WorkflowScheduler::tell_unread_schedules_once(runs).await?,
-        1
-    );
-    assert_eq!(
-        WorkflowScheduler::tell_unread_schedules_once(runs).await?,
-        0
-    );
-    assert_eq!(take_logs(pool, &workflow).await?.len(), 1);
+    let workflow = seed_workflow(&store.pool, &project, broken).await?;
+    for _ in 0..2 {
+        assert_eq!(started(&store, Utc::now()).await?, Vec::<String>::new());
+    }
+    assert_eq!(take_logs(&store.pool, &workflow).await?.len(), 1);
     Ok(())
 }

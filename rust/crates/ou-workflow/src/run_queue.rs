@@ -29,7 +29,9 @@ use ou_workers::queues::QueueName;
 use ou_workers::WorkerQueueBackend;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use uuid::Builder;
 
 use crate::engine::WORKFLOW_TURNED_OFF_MESSAGE;
 
@@ -436,6 +438,17 @@ pub fn run_again_values(return_values: &impl Serialize) -> Option<String> {
 /// `Dec 13, 2026, 17:05:09 UTC`.
 pub fn run_log_time(at: DateTime<Utc>) -> String {
     at.format("%b %-d, %Y, %H:%M:%S UTC").to_string()
+}
+
+/// The id of the run that `names` name, such as a workflow and the time it was due: the same however
+/// often it is asked for, so that whoever was stopped halfway asks again and it is started once.
+pub(crate) fn run_id_of(names: &[&str]) -> String {
+    let digest = Sha256::digest(json!(names).to_string());
+    let mut id = [0; 16];
+    for (byte, hashed) in id.iter_mut().zip(digest) {
+        *byte = hashed;
+    }
+    Builder::from_random_bytes(id).into_uuid().to_string()
 }
 
 /// The job of run `run`, whose log row is `workflow_log_id`, due at `due_at`: the worker
