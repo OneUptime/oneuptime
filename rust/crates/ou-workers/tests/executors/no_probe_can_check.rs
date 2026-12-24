@@ -126,67 +126,133 @@ async fn says(pool: &PgPool, monitor: Uuid) -> Result<Option<String>, sqlx::Erro
         .await
 }
 
-#[tokio::test]
-async fn a_monitor_no_probe_can_check_says_why_and_tells_its_owners_once() -> TestResult {
-    ou_testkit::trace_everything();
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Acme', 'acme') RETURNING _id"#,
-    )
-    .fetch_one(&pool)
-    .await?;
-    let ben = person(&pool, project, "ben@example.com").await?;
-    person(&pool, project, "cam@example.com").await?;
-    let now = Utc::now();
-    let unchecked = monitor(&pool, project, ben, now - ChronoDuration::minutes(20)).await?;
-    let mailbox = Arc::new(Mailbox::default());
-    server_email(&pool).await?;
-    let deps = deps(&pool, Vec::new())
-        .0
-        .with_mail_service(mail_to(&pool, &mailbox));
-    let sent = || -> Vec<(String, String)> {
-        mailbox
+/// A project with a monitor that Ben owns, and the worker that tells him by email.
+struct Acme {
+    project: Uuid,
+    unchecked: Uuid,
+    deps: ExecutorDeps,
+    mailbox: Arc<Mailbox>,
+}
+
+impl Acme {
+    /// The monitor was last handed to a probe 20 minutes before `now`.
+    async fn new(pool: &PgPool, now: DateTime<Utc>) -> Result<Self, Box<dyn std::error::Error>> {
+        let project: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Acme', 'acme') RETURNING _id"#,
+        )
+        .fetch_one(pool)
+        .await?;
+        let ben = person(pool, project, "ben@example.com").await?;
+        person(pool, project, "cam@example.com").await?;
+        let unchecked = monitor(pool, project, ben, now - ChronoDuration::minutes(20)).await?;
+        let mailbox = Arc::new(Mailbox::default());
+        server_email(pool).await?;
+        Ok(Self {
+            project,
+            unchecked,
+            deps: deps(pool, Vec::new())
+                .0
+                .with_mail_service(mail_to(pool, &mailbox)),
+            mailbox,
+        })
+    }
+
+    /// Whom each email went to, and its subject.
+    fn sent(&self) -> Vec<(String, String)> {
+        self.mailbox
             .sent
             .lock()
             .iter()
             .map(|email| (email.to.clone(), email.subject.clone()))
             .collect()
-    };
-    let told = |subject: &str| ("ben@example.com".to_string(), subject.to_string());
+    }
+}
+
+fn told(subject: &str) -> (String, String) {
+    ("ben@example.com".to_string(), subject.to_string())
+}
+
+#[tokio::test]
+async fn a_monitor_no_probe_can_check_says_why_and_tells_its_owners_once() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let acme = Acme::new(&pool, now).await?;
+    let (project, unchecked, deps) = (acme.project, acme.unchecked, &acme.deps);
 
     // A probe was handed the monitor after the check-in that found no browser: it is checked.
     let stale = no_probe_can_check_job(&[unchecked], "No browser.", now - ChronoDuration::hours(1));
-    assert_eq!(run(&deps, stale).await?, 0);
+    assert_eq!(run(deps, stale).await?, 0);
     assert_eq!(says(&pool, unchecked).await?, None);
 
     let first = no_probe_can_check_job(&[unchecked], "No browser.", now);
-    assert_eq!(run(&deps, first).await?, 1);
+    assert_eq!(run(deps, first).await?, 1);
     assert_eq!(
         says(&pool, unchecked).await?.as_deref(),
         Some("No browser.")
     );
-    assert_eq!(sent(), [told("[Monitor Not Checked] Checkout")]);
+    assert_eq!(acme.sent(), [told("[Monitor Not Checked] Checkout")]);
 
     // Another reason is what the page says now, and no news.
     let second = no_probe_can_check_job(&[unchecked], "No answer.", now);
-    assert_eq!(run(&deps, second).await?, 0);
+    assert_eq!(run(deps, second).await?, 0);
     assert_eq!(says(&pool, unchecked).await?.as_deref(), Some("No answer."));
 
     for changed in [1, 0] {
-        assert_eq!(run(&deps, checked_again_job(&[unchecked])).await?, changed);
+        assert_eq!(run(deps, checked_again_job(&[unchecked])).await?, changed);
         assert_eq!(says(&pool, unchecked).await?, None);
     }
     assert_eq!(
-        sent(),
+        acme.sent(),
         [
             told("[Monitor Not Checked] Checkout"),
             told("[Monitor Checked Again] Checkout"),
         ]
     );
-    let email = mailbox.sent.lock().first().cloned().ok_or("an email")?;
+    let email = acme.mailbox.sent.lock().first().cloned();
+    let email = email.ok_or("an email")?;
     let link = format!("/dashboard/{project}/monitors/{unchecked}");
     for part in ["No browser.", "its status is the last one recorded", &link] {
         assert!(format!("{email:?}").contains(part), "{part}: {email:?}");
+    }
+    Ok(())
+}
+
+/// Who is told is read before the monitor says anything (#17806). When that fails, the probe's
+/// next check-in names the monitor again, and its owners are told then: that no probe can check
+/// it, and that one does again.
+#[tokio::test]
+async fn owners_that_cannot_be_read_are_told_at_the_next_check_in() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let acme = Acme::new(&pool, now).await?;
+    let monitors = [acme.unchecked];
+    let mut so_far = Vec::new();
+    for (job, subject) in [
+        (
+            no_probe_can_check_job(&monitors, "No browser.", now),
+            "[Monitor Not Checked] Checkout",
+        ),
+        (
+            checked_again_job(&monitors),
+            "[Monitor Checked Again] Checkout",
+        ),
+    ] {
+        let said = says(&pool, acme.unchecked).await?;
+        sqlx::query(r#"ALTER TABLE "MonitorOwnerUser" RENAME TO "NotReadable""#)
+            .execute(&pool)
+            .await?;
+        assert!(run(&acme.deps, job.clone()).await.is_err(), "{subject}");
+        sqlx::query(r#"ALTER TABLE "NotReadable" RENAME TO "MonitorOwnerUser""#)
+            .execute(&pool)
+            .await?;
+        assert_eq!(says(&pool, acme.unchecked).await?, said, "{subject}");
+        assert_eq!(acme.sent(), so_far, "{subject}");
+
+        assert_eq!(run(&acme.deps, job).await?, 1, "{subject}");
+        assert_ne!(says(&pool, acme.unchecked).await?, said, "{subject}");
+        so_far.push(told(subject));
+        assert_eq!(acme.sent(), so_far, "{subject}");
     }
     Ok(())
 }
