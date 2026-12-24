@@ -32,6 +32,9 @@ pub(crate) const DEFAULT_CONNECTION_TIMEOUT_MS: f64 = 10_000.0;
 const MAX_CONNECTION_TIMEOUT_MS: f64 = 30_000.0;
 /// What the rows that are kept of one answer may take in memory, in MB.
 const MAX_ROWS_MB: usize = 32;
+/// How many columns an answer may have. MySQL and Microsoft SQL Server answer with up to 4,096,
+/// PostgreSQL with up to 1,664.
+const MAX_COLUMNS: usize = 4_096;
 /// The port a step without one names (`fromJSON`'s `|| 5432`, whatever the engine).
 const DEFAULT_PORT: u16 = 5432;
 
@@ -391,8 +394,17 @@ impl RowsRead {
         }
     }
 
-    /// Adds the row that `make` reads. Answers how many there are now.
-    pub(crate) fn push(&mut self, make: impl FnOnce() -> JsRow) -> Result<usize, DbError> {
+    /// Adds a row of so many `columns`, which `make` reads. Answers how many there are now.
+    pub(crate) fn push(
+        &mut self,
+        columns: usize,
+        make: impl FnOnce() -> JsRow,
+    ) -> Result<usize, DbError> {
+        if columns > MAX_COLUMNS {
+            return Err(DbError::new(format!(
+                "The database's answer has more than {MAX_COLUMNS} columns. Select fewer."
+            )));
+        }
         let row = if self.is_counted && !self.rows.is_empty() {
             JsRow::default()
         } else {
@@ -748,7 +760,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_rows_of_an_answer_are_kept_up_to_a_size_or_counted() {
+    fn the_rows_of_an_answer_are_kept_up_to_a_size_and_a_number_of_columns_or_counted() {
         // 1 MB each.
         let row = || {
             let mut row = JsRow::default();
@@ -757,9 +769,9 @@ mod tests {
         };
         let mut all = RowsRead::kept();
         for read in 1..MAX_ROWS_MB {
-            assert_eq!(all.push(row), Ok(read));
+            assert_eq!(all.push(1, row), Ok(read));
         }
-        let refused = all.push(row).err().unwrap_or_default().message;
+        let refused = all.push(1, row).err().unwrap_or_default().message;
         assert_eq!(
             refused,
             "The rows of the database's answer take more than 32 MB of memory. Select fewer \
@@ -768,8 +780,13 @@ mod tests {
 
         let mut counted = RowsRead::counted();
         for read in 1..=1_001 {
-            assert_eq!(counted.push(row), Ok(read));
+            assert_eq!(counted.push(MAX_COLUMNS, row), Ok(read));
         }
+        let refused = counted.push(MAX_COLUMNS + 1, row).err().unwrap_or_default();
+        assert_eq!(
+            refused.message,
+            "The database's answer has more than 4096 columns. Select fewer."
+        );
         let rows = counted.into_rows();
         assert_eq!(rows.first(), Some(&row()));
         assert!(rows.iter().skip(1).all(|row| *row == JsRow::default()));
