@@ -171,7 +171,7 @@ impl PgMonitorEvaluator {
             criteria_in_effect: criteria_in_effect.as_ref(),
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
-        let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+        let (mut verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
 
         // If a steady-state write was throttled before judging, flush lastMonitoringLog now
         // whenever the evaluated verdict changed (e.g. response body changed at HTTP 200),
@@ -251,8 +251,9 @@ impl PgMonitorEvaluator {
 
         summary.events.extend(left_out_event(&left_out, now));
         let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
+        let mut agreement = None;
         if active_probes_count > 1 {
-            let agreement = check_probe_agreement(
+            let of_probes = check_probe_agreement(
                 &ProbeAgreementInput {
                     monitor_id,
                     monitor_type: &monitor.identity.monitor_type,
@@ -268,12 +269,12 @@ impl PgMonitorEvaluator {
             )
             .await;
 
-            if !agreement.has_agreement {
+            if !of_probes.has_agreement && !of_probes.status_agreement.has_agreement {
                 let previous_status = self.read_current_status(&monitor, monitor_id).await?;
                 populate_summary_events(
                     &mut summary,
                     &evaluation,
-                    Some(&agreement),
+                    Some(&of_probes),
                     true,
                     now,
                     started,
@@ -286,7 +287,7 @@ impl PgMonitorEvaluator {
                     now,
                     previous_status: previous_status.as_deref(),
                     evaluation: &evaluation,
-                    agreement: Some(&agreement),
+                    agreement: Some(&of_probes),
                     agreement_pending: true,
                     evaluation_summary: Some(summary),
                     configured_destination: configured_dest,
@@ -295,29 +296,11 @@ impl PgMonitorEvaluator {
                 return Ok(evaluation);
             }
 
-            let agreed_verdict = build_agreed_verdict(&monitor.steps, &verdict, &agreement);
-            let hold_status = !agreement.status_agreement.has_agreement;
-            return self
-                .apply_verdict(ApplyVerdictRequest {
-                    monitor: &monitor,
-                    monitor_id,
-                    step,
-                    probe_name: reporting_probe_name.map(str::to_string),
-                    response,
-                    verdict: agreed_verdict,
-                    hold_status,
-                    agreement: Some(&agreement),
-                    now,
-                    evaluation,
-                    guard,
-                    summary,
-                    configured_destination: configured_dest,
-                    started,
-                    attach_incoming_summary: true,
-                })
-                .await;
+            verdict = build_agreed_verdict(&monitor.steps, &verdict, &of_probes);
+            agreement = Some(of_probes);
         }
 
+        let agreement = agreement.as_ref();
         self.apply_verdict(ApplyVerdictRequest {
             monitor: &monitor,
             monitor_id,
@@ -325,8 +308,9 @@ impl PgMonitorEvaluator {
             probe_name: reporting_probe_name.map(str::to_string),
             response,
             verdict,
-            hold_status: false,
-            agreement: None,
+            hold_status: agreement.is_some_and(|one| !one.status_agreement.has_agreement),
+            sets_status_only: agreement.is_some_and(|one| !one.has_agreement),
+            agreement,
             now,
             evaluation,
             guard,
@@ -1032,6 +1016,7 @@ impl PgMonitorEvaluator {
             response,
             verdict,
             hold_status: false,
+            sets_status_only: false,
             agreement: None,
             now,
             evaluation,
