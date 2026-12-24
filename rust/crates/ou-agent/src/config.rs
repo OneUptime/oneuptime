@@ -115,9 +115,13 @@ impl CollectorKind {
         }
     }
 
-    /// Whether it is an agent that runs commands for OneUptime AI.
-    pub const fn is_ai_agent(self) -> bool {
-        matches!(self, Self::HostAi | Self::K8sAi | Self::ResourceAi)
+    /// Whether it goes on without a proxy whose address is not valid: the AI agents, and what
+    /// else the Kubernetes agent chart runs in a pod, which would start over and over again.
+    pub const fn goes_on_without_its_proxy(self) -> bool {
+        matches!(
+            self,
+            Self::HostAi | Self::ResourceAi | Self::K8sAi | Self::K8sLogs | Self::K8sCost
+        )
     }
 
     /// All supported collector variants in canonical order.

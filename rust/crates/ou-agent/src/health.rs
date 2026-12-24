@@ -22,7 +22,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-pub use crate::ai_agent::status::AiAgentStatus;
+pub use crate::ai_agent::status::{AiAgentStatus, ClusterStatus};
 
 /// Prometheus `http_sd` scrape target group returned by `/scrape-targets`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
