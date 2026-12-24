@@ -23,11 +23,13 @@ use super::escalate::{self, HoldDecision};
 use super::lines::{self, StepName};
 use super::one_step::{is_one_step_run, TRIGGER_ONEUPTIME_AI};
 use super::result::{clamp_text, read_results, results_to_json, RunStatus, StepResult, StepStatus};
+use super::run_hooks::EngineOneStepRunStarter;
 use super::step::{parse_steps, Step};
 use super::targets;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::InteractionProps;
 use ou_domain_platform::security_case_ai_hold::{carry_on_waiting_runs, AiHoldOutcome};
+use ou_domain_platform::security_case_ai_runs::ai_step_changed;
 use ou_domain_platform::security_data_hooks::common::{enqueue, table, worker_job};
 use ou_domain_platform::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
@@ -35,7 +37,6 @@ use ou_domain_platform::security_data_hooks::security_case_feed::{
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
 use ou_domain_platform::security_playbook_ai_fix::CodeTaskApiState;
 use ou_domain_platform::security_playbook_containment::{Clouds, ConnectorTransport};
-use ou_domain_platform::security_playbook_decision::nudge_ai_look_now;
 use ou_domain_platform::security_signals::entities::ENTITY_IP_ADDRESS;
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownText};
@@ -349,11 +350,12 @@ async fn finish(
     run: Option<&Run>,
     ending: Ending,
 ) -> Result<bool, String> {
-    let finished = sqlx::query(
+    let finished: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
         r#"UPDATE "SecurityPlaybookRun"
            SET "status" = $2, "completedAt" = NOW(), "errorMessage" = COALESCE($3, "errorMessage"),
                "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "status" = $4 AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "status" = $4 AND "deletedAt" IS NULL
+           RETURNING "projectId", "securityCaseId", "trigger""#,
     )
     .bind(run_id)
     .bind(ending.status.as_str())
@@ -365,17 +367,12 @@ async fn finish(
             .map(clamp_text),
     )
     .bind(RunStatus::Running.as_str())
-    .execute(&deps.pool)
+    .fetch_optional(&deps.pool)
     .await
     .map_err(|error| format!("Run {run_id} could not be ended: {error}"))?;
-    if finished.rows_affected() == 0 {
+    let Some((project_id, case_id, trigger)) = finished else {
         return Ok(false);
-    }
-    if let Some(run) = run {
-        if run.is_ai() {
-            nudge_ai_look_now(&deps.pool, run.project_id, run.case_id).await;
-        }
-    }
+    };
     if let (Some(run), Some((line, details))) = (run, ending.line) {
         let color = if ending.status == RunStatus::Succeeded {
             GREEN_500
@@ -392,6 +389,11 @@ async fn finish(
             },
         )
         .await;
+    }
+    // However a step of OneUptime AI's ended, it goes on with the case from there.
+    if trigger.as_deref() == Some(TRIGGER_ONEUPTIME_AI) {
+        let starter = EngineOneStepRunStarter::new(Arc::clone(&deps.service));
+        Box::pin(ai_step_changed(deps, &starter, project_id, case_id)).await;
     }
     Ok(true)
 }

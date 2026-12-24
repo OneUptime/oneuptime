@@ -38,7 +38,7 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # The incident hooks, which number an incident a step declares.
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
-ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform", features = ["testkit"] }
+ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform", features = ["testing"] }
 # A CA made as the tests run, for the CA certificate a Send Webhook step holds.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true

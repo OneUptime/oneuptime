@@ -684,7 +684,7 @@ async fn ai_hold_starts_ends_on_person_or_priority_and_review_holds_requeues_wai
     .execute(&pool)
     .await?;
 
-    let reviewed = security_case_ai_hold::review_holds(&pool, &svc, Utc::now()).await?;
+    let reviewed = security_case_ai_hold::review_holds(&pool, &svc, None, Utc::now()).await?;
     assert_eq!(reviewed, 1);
 
     let outcome_2: Option<String> =

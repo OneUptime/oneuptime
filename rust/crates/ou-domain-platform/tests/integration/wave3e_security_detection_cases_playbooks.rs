@@ -771,7 +771,10 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
 
     // 1. AI hold release via `security_case_ai_hold::review_holds` sets `TimeRanOut`
-    assert_eq!(review_holds(&pool, deps.service.as_ref(), now).await?, 1);
+    assert_eq!(
+        review_holds(&pool, deps.service.as_ref(), None, now).await?,
+        1
+    );
     let hold_outcome: Option<String> =
         sqlx::query_scalar(r#"SELECT "aiHoldOutcome" FROM "SecurityCase" WHERE "_id" = $1"#)
             .bind(case_id)
