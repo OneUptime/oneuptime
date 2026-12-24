@@ -135,16 +135,7 @@ pub(crate) async fn shown_incidents(
         &SHOWN_INCIDENT
     };
 
-    let resources = without_archived_monitors(
-        state
-            .store
-            .read_content(&ContentRead::of(
-                &LISTED_RESOURCE,
-                vec![Filter::Is("statusPageId", page_id)],
-                NEWEST_FIRST,
-            ))
-            .await?,
-    );
+    let resources = resources_of_page(state, page_id).await?;
     let groups = group_members(state, &monitor_group_ids(&resources)).await?;
     let page_monitors = monitors_on_page(&resources, &groups);
     let now = state.config.now();
@@ -265,7 +256,7 @@ pub(crate) async fn shown_incidents(
         "incidentPublicNotes": rows_json(&INCIDENT_PUBLIC_NOTE, &public_notes),
         "incidentStates": rows_json(&INCIDENT_STATE_FULL, &incident_states),
         "incidents": serialize_incidents(incident_selection, &incidents, &page_monitors),
-        "statusPageResources": rows_json(&LISTED_RESOURCE, &resources),
+        "statusPageResources": rows_json(&AFFECTED_RESOURCE, &resources),
         "incidentStateTimelines": rows_json(&INCIDENT_STATE_TIMELINE, &state_timelines),
         "monitorsInGroup": monitors_in_group_json(&groups),
     });
@@ -343,16 +334,7 @@ pub(crate) async fn shown_episodes(
         &SHOWN_EPISODE
     };
 
-    let resources = without_archived_monitors(
-        state
-            .store
-            .read_content(&ContentRead::of(
-                &LISTED_RESOURCE,
-                vec![Filter::Is("statusPageId", page_id)],
-                NEWEST_FIRST,
-            ))
-            .await?,
-    );
+    let resources = resources_of_page(state, page_id).await?;
     let groups = group_members(state, &monitor_group_ids(&resources)).await?;
     let page_monitors = monitors_on_page(&resources, &groups);
     let now = state.config.now();
@@ -586,7 +568,7 @@ pub(crate) async fn shown_episodes(
         "episodePublicNotes": rows_json(&EPISODE_PUBLIC_NOTE, &ep_notes),
         "incidentStates": rows_json(&INCIDENT_STATE_FULL, &incident_states),
         "episodes": episodes_json,
-        "statusPageResources": rows_json(&LISTED_RESOURCE, &resources),
+        "statusPageResources": rows_json(&AFFECTED_RESOURCE, &resources),
         "episodeStateTimelines": rows_json(&EPISODE_STATE_TIMELINE, &ep_timelines),
         "monitorsInGroup": monitors_in_group_json(&groups),
     }))
@@ -617,16 +599,7 @@ pub(crate) async fn shown_scheduled_maintenance_events(
     let now = state.config.now();
     let hist_days = history_in_days(page.get("showScheduledEventHistoryInDays"));
 
-    let resources = without_archived_monitors(
-        state
-            .store
-            .read_content(&ContentRead::of(
-                &LISTED_RESOURCE,
-                vec![Filter::Is("statusPageId", page_id)],
-                NEWEST_FIRST,
-            ))
-            .await?,
-    );
+    let resources = resources_of_page(state, page_id).await?;
     let groups = group_members(state, &monitor_group_ids(&resources)).await?;
 
     let states = state
@@ -741,7 +714,7 @@ pub(crate) async fn shown_scheduled_maintenance_events(
         "scheduledMaintenanceEventsPublicNotes": rows_json(&MAINTENANCE_PUBLIC_NOTE, &public_notes),
         "scheduledMaintenanceStates": rows_json(&MAINTENANCE_STATE_SELECT, &states),
         "scheduledMaintenanceEvents": rows_json(maint_selection, &events),
-        "statusPageResources": rows_json(&LISTED_RESOURCE, &resources),
+        "statusPageResources": rows_json(&AFFECTED_RESOURCE, &resources),
         "scheduledMaintenanceStateTimelines": rows_json(&MAINTENANCE_STATE_TIMELINE, &state_timelines),
         "monitorsInGroup": monitors_in_group_json(&groups),
     }))
