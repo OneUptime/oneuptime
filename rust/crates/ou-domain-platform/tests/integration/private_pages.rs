@@ -4,13 +4,14 @@
 use crate::common;
 use std::sync::Arc;
 
+use crate::common::statements::Statements;
 use crate::common::{
     api_key_headers, member_headers, resolver, send, send_json, user_headers, HttpResponse,
     TestResult,
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
-use chrono::{Duration, Utc};
+use chrono::{Duration, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::state::{
@@ -18,6 +19,7 @@ use ou_domain_platform::state::{
     PlatformConfig, PlatformDomainState, PlatformStore, StatusPageDomainRecord, StatusPageRecord,
 };
 use ou_domain_platform::status_page_content::StatusPageGenerations;
+use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
 use ou_domain_platform::testing::TwinStore;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -142,6 +144,15 @@ const PAGE_READERS: Readers = Readers {
     user_column: "statusPagePrivateUserId",
     cookie: "user-token-",
     purpose: "status-page-session",
+};
+
+const FORM_READERS: Readers = Readers {
+    users: "FormPrivateUser",
+    sessions: "FormPrivateUserSession",
+    owner: "formId",
+    user_column: "formPrivateUserId",
+    cookie: "form-private-user-token-",
+    purpose: "form-private-user-session",
 };
 
 const DASHBOARD_READERS: Readers = Readers {
@@ -563,6 +574,186 @@ async fn a_private_pages_forms_are_for_its_readers() -> TestResult {
         let refused = platform.get(&uri, headers).await?;
         assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
         assert_eq!(message(&refused)?, "Sign in to open this form.");
+    }
+    Ok(())
+}
+
+/// A form that asks its visitors to sign in, on a private page, and somebody who reads both.
+struct SignedInVisitor {
+    platform: Platform,
+    pool: PgPool,
+    project: String,
+    form: String,
+    /// The two lists of their requests, each with the cookie that signs them in there: on the
+    /// form's own page, and on the status page.
+    lists: [(String, String); 2],
+}
+
+impl SignedInVisitor {
+    const EMAIL: &'static str = "ann@acme.test";
+
+    async fn new(pool: &PgPool) -> TestResult<Self> {
+        let platform = platform(pool);
+        let (project, form_id, page) = (id(), id(), id());
+        let form = FormRecord {
+            require_sign_in: true,
+            ..form(&form_id, &project)
+        };
+        let own_page = format!("/api/form/public/{}/follow-up/mine", form.share_key);
+        platform.store.seed_form(form).await?;
+        let status_page = StatusPageRecord {
+            embedded_form_ids: vec![form_id.clone()],
+            ..status_page(&page, &project, false)
+        };
+        platform.store.seed_status_page(status_page).await?;
+        let of_form = platform
+            .sign_in(&FORM_READERS, &project, &form_id, Self::EMAIL, json!({}))
+            .await?;
+        let of_page = platform
+            .sign_in(&PAGE_READERS, &project, &page, Self::EMAIL, json!({}))
+            .await?;
+        Ok(Self {
+            platform,
+            pool: pool.clone(),
+            project,
+            form: form_id,
+            lists: [
+                (own_page, of_form),
+                (format!("/api/status-page/forms/{page}"), of_page),
+            ],
+        })
+    }
+
+    /// A request sent `days` ago that the visitor follows, with a message a day later.
+    async fn follow_request(&self, title: &str, days: i64) -> TestResult<Value> {
+        let sent = Utc::now().trunc_subsecs(3) - Duration::days(days);
+        let answered = sent + Duration::days(1);
+        let request = id();
+        for (table, own, at) in [
+            (
+                "FormSubmission",
+                json!({ "_id": request, "title": title }),
+                sent,
+            ),
+            (
+                "FormSubmissionFollower",
+                json!({ "formSubmissionId": request, "email": Self::EMAIL, "isSubmitter": true }),
+                sent,
+            ),
+            (
+                "FormSubmissionMessage",
+                json!({ "formSubmissionId": request, "author": "Staff", "message": "We look at it" }),
+                answered,
+            ),
+        ] {
+            let mut row = own;
+            row["projectId"] = json!(self.project);
+            row["formId"] = json!(self.form);
+            row["createdAt"] = json!(at.to_rfc3339());
+            self.platform.store.seed_row(table, row).await?;
+        }
+        Ok(json!({
+            "submissionId": request,
+            "title": title,
+            "submittedAt": sent.to_rfc3339(),
+            "lastActivityAt": answered.to_rfc3339(),
+            "state": null,
+            "isFollowing": true,
+        }))
+    }
+
+    /// `count` requests of others, one a minute until now, each followed by who sent it.
+    async fn others_send(&self, count: i32) -> TestResult {
+        sqlx::query(
+            r#"WITH sent AS (
+                   INSERT INTO "FormSubmission" ("projectId", "formId", "title", "version", "createdAt")
+                   SELECT $1::uuid, $2::uuid, 'Of somebody else ' || n, 1, now() - n * interval '1 minute'
+                   FROM generate_series(1, $3) n
+                   RETURNING "_id"
+               )
+               INSERT INTO "FormSubmissionFollower"
+                   ("projectId", "formId", "formSubmissionId", "email", "isSubmitter", "version")
+               SELECT $1::uuid, $2::uuid, "_id", "_id"::text || '@acme.test', TRUE, 1 FROM sent"#,
+        )
+        .bind(&self.project)
+        .bind(&self.form)
+        .bind(count)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The requests one of the lists shows, without what tells on the status page which form each
+    /// was sent through.
+    async fn listed(&self, (uri, cookie): &(String, String)) -> TestResult<Vec<Value>> {
+        let headers = [
+            ("cookie", cookie.as_str()),
+            ("origin", "https://oneuptime.com"),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+        let answer = self.platform.get(uri, &headers).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.text()?);
+        let mut requests: Vec<Value> = serde_json::from_value(answer.json()?["requests"].take())?;
+        for request in requests.iter_mut().filter_map(Value::as_object_mut) {
+            request.remove("formId");
+            request.remove("formName");
+        }
+        Ok(requests)
+    }
+}
+
+/// #17636: a form takes hundreds of requests, and who follows an old one of them finds it in their
+/// list, which costs no more to read for all the others.
+#[tokio::test]
+async fn somebody_finds_an_old_request_they_follow_below_hundreds_of_others() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let visitor = SignedInVisitor::new(&pool).await?;
+    let old = visitor
+        .follow_request("The badge reader is broken", 400)
+        .await?;
+    let newer = visitor.follow_request("The lift is stuck", 300).await?;
+    let mut costs = Vec::new();
+    let (statements, _told) = Statements::listen();
+    for list in &visitor.lists {
+        visitor.listed(list).await?;
+        statements.since("");
+        assert_eq!(visitor.listed(list).await?, [newer.clone(), old.clone()]);
+        costs.push(statements.since("").0);
+    }
+    visitor.others_send(250).await?;
+    for (list, cost) in visitor.lists.iter().zip(costs) {
+        statements.since("");
+        assert_eq!(visitor.listed(list).await?, [newer.clone(), old.clone()]);
+        assert_eq!(statements.since("").0, cost, "{}", list.0);
+    }
+    Ok(())
+}
+
+/// A form that shows its signed-in visitors everybody's requests shows the newest hundred, and
+/// says which of them the visitor follows.
+#[tokio::test]
+async fn a_form_that_shows_everybodys_requests_shows_the_newest() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let visitor = SignedInVisitor::new(&pool).await?;
+    sqlx::query(r#"UPDATE "Form" SET "allowSignedInVisitorsToSeeAllRequests" = TRUE"#)
+        .execute(&pool)
+        .await?;
+    visitor
+        .follow_request("The badge reader is broken", 400)
+        .await?;
+    visitor.others_send(250).await?;
+    let followed = visitor.follow_request("The lift is stuck", 0).await?;
+    for list in &visitor.lists {
+        let listed = visitor.listed(list).await?;
+        assert_eq!(listed.len(), 100, "{}", list.0);
+        // It was written to last: its message is of tomorrow.
+        assert_eq!(listed[0], followed);
+        for (at, request) in listed[1..].iter().enumerate() {
+            let title = format!("Of somebody else {}", at + 1);
+            assert_eq!(request["title"], title);
+            assert_eq!(request["isFollowing"], json!(false));
+            assert_eq!(request["lastActivityAt"], request["submittedAt"]);
+        }
     }
     Ok(())
 }

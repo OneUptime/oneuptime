@@ -20,7 +20,7 @@ use crate::state::{
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule,
+    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule, VisitorRequest,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -1194,8 +1194,13 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
-    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
-        self.pg_list_form_follow_ups(form_id).await
+    async fn list_requests_of_visitor(
+        &self,
+        form_id: &str,
+        email: &str,
+        all: bool,
+    ) -> StoreResult<Vec<VisitorRequest>> {
+        self.pg_list_requests_of_visitor(form_id, email, all).await
     }
 
     async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {
