@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_app::database::AppDatabase;
+use ou_app::enterprise::EnterpriseModule;
 use ou_app::features::{Composition, Started};
 use ou_app::frontend::admin::AdminPageAccess;
 use ou_app::{edition, AppFiles, AppServer, BootPolicy, BootStep, Datastores, ServerInputs};
@@ -22,6 +23,7 @@ use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_config::{AppConfig, EnvSource};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{AuditEmitter, RecordingAuditEmitter};
 use ou_runtime::{RuntimeState, StartupGate};
 use ou_testkit::{service_url, TestPgDatabase};
 use percent_encoding::percent_decode_str;
@@ -501,8 +503,40 @@ pub fn logged() {
     ou_testkit::trace_everything();
 }
 
+/// An Enterprise module that keeps an audit log, as the Enterprise Edition's does: the
+/// server's states are to write to it.
+#[derive(Debug, Default)]
+pub struct AuditLogging {
+    pub audit: Arc<RecordingAuditEmitter>,
+}
+
+#[async_trait]
+impl EnterpriseModule for AuditLogging {
+    fn name(&self) -> &str {
+        "audit-logging"
+    }
+
+    fn version(&self) -> &str {
+        "0.0.1"
+    }
+
+    fn audit_log_recorder(&self, _: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
+        Some(Arc::clone(&self.audit) as Arc<dyn AuditEmitter>)
+    }
+}
+
 /// Composes the app on `env`, with `files`, after `steps`, retried quickly.
 pub async fn compose(env: &EnvSource, files: &Path, steps: Vec<BootStep>) -> TestResult<AppServer> {
+    compose_with(env, files, steps, None).await
+}
+
+/// The same, with the module an Enterprise build hands it.
+pub async fn compose_with(
+    env: &EnvSource,
+    files: &Path,
+    steps: Vec<BootStep>,
+    enterprise: Option<Arc<dyn EnterpriseModule>>,
+) -> TestResult<AppServer> {
     logged();
     let config = config(env)?;
     // The binary opens the runtime's gate once it listens.
@@ -524,7 +558,7 @@ pub async fn compose(env: &EnvSource, files: &Path, steps: Vec<BootStep>) -> Tes
         datastore_wait: Duration::from_secs(5),
         clickhouse_tables: Default::default(),
         health_interval: Duration::from_millis(50),
-        enterprise: None,
+        enterprise,
         migrations: None,
     })
     .await?;
