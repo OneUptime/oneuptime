@@ -293,7 +293,7 @@ async fn run_agent(
 ) -> Result<CodeAgentRunOutcome, String> {
     let mut outcome = run
         .agent
-        .run_with_prompt(ctx, &cloned.repo_path, prompt)
+        .run_with_prompt(ctx, &cloned.copy, prompt)
         .await
         .map_err(|err| run.hide(format!("The code agent could not complete: {err}")))?;
     outcome.summary = run.hide(&outcome.summary);
@@ -341,7 +341,7 @@ async fn verify_commit_and_push(
     } = ask;
     let verification = run
         .agent
-        .verify_with_repairs(ctx, &cloned.repo_path, prompt)
+        .verify_with_repairs(ctx, &cloned.copy, prompt)
         .await;
     outcome.build_verification = Some(verification.report());
     for path in &verification.repair_paths {
@@ -351,7 +351,7 @@ async fn verify_commit_and_push(
     }
     let files = outcome.changed_files.clone();
     let failed = |err: &dyn Display| run.hide(err);
-    let staged = add_paths(&cloned.repo_path, &files, run.redactor)
+    let staged = add_paths(&cloned.copy, &files, run.redactor)
         .await
         .map_err(|err| failed(&err))?;
     if staged == 0 {
@@ -359,10 +359,10 @@ async fn verify_commit_and_push(
     }
     run.log.info(format!("Staging {staged} path(s)..."));
     run.log.info("Committing changes...");
-    commit_changes(&cloned.repo_path, commit_message, run.redactor)
+    commit_changes(&cloned.copy, commit_message, run.redactor)
         .await
         .map_err(|err| failed(&err))?;
-    let changes = last_commit_changes(&cloned.repo_path, run.redactor).await;
+    let changes = last_commit_changes(&cloned.copy, run.redactor).await;
     // A plain push: if someone pushed to the branch since the clone, git refuses it and the
     // run fails honestly - forcing would throw their commit away.
     run.log.info(format!("Pushing branch {branch}..."));
@@ -378,7 +378,7 @@ async fn verify_commit_and_push(
     .await
     .map_err(|err| failed(&err))?;
     Ok(PushedWork {
-        repository_path: cloned.repo_path.clone(),
+        repository_path: cloned.copy.path().to_path_buf(),
         files,
         verification,
         changes,
@@ -804,7 +804,7 @@ async fn process_subject_repository(
         "Creating branch: {branch} (from {})",
         cloned.base_branch
     ));
-    checkout_new_branch(&cloned.repo_path, &branch, run.redactor)
+    checkout_new_branch(&cloned.copy, &branch, run.redactor)
         .await
         .map_err(|err| run.hide(format!("Could not create branch {branch}: {err}")))?;
 
