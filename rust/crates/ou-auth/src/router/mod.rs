@@ -19,7 +19,7 @@ mod two_factor;
 pub use crate::store::*;
 pub(crate) use helpers::{posted_fields, refresh_all_permissions};
 pub(crate) use saml::is_object_id;
-pub use sessions::{instance_wide_sso_provider_names, project_sso_provider_names};
+pub use sessions::{managing_sso_provider_names, names_on_a_profile, SsoManagedBy};
 pub use social::MarketplaceAccount;
 
 use account::*;

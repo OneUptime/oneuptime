@@ -116,7 +116,7 @@ async fn sign_in_management_describes_the_callers_own_sign_in() -> TestResult {
         json!({
             "isManagedBySso": false,
             "ssoProviderNames": [],
-            "localSignInProjectNames": ["Acme Prod"],
+            "localSignInProjectNames": [],
         })
     );
 
