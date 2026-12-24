@@ -244,7 +244,6 @@ async fn prepare_fix_step_request(
     }
     step.redact_tool_outputs = true;
     step.redact_output_secrets = true;
-    step.protect_request_parameters = true;
     step.run_end = RunEnd::WithAnswer;
     step.is_cancelled = Some(Arc::new(RunTaken {
         pool: pool.clone(),
