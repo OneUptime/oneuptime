@@ -5,7 +5,7 @@ use crate::otlp::{OtlpExporter, OtlpExporterConfig};
 use crate::test_support::{joined, LogCapture};
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use axum::routing::{get, post};
 use axum::Router;
 use base64::Engine as _;
@@ -53,6 +53,8 @@ struct FakeServerMonitor {
     verify_versions: Vec<Option<String>>,
     reports: Vec<Value>,
     report_versions: Vec<Option<String>>,
+    /// The paths of requests with a key it does not know.
+    refused: Vec<String>,
 }
 
 type SharedFake = Arc<Mutex<FakeServerMonitor>>;
@@ -97,6 +99,10 @@ async fn start_server_monitor(
                 },
             ),
         )
+        .fallback(|State(st): State<SharedFake>, uri: Uri| async move {
+            st.lock().refused.push(uri.path().to_string());
+            StatusCode::NOT_FOUND
+        })
         .with_state(Arc::clone(&state));
     Ok((serve(app).await?, state))
 }
@@ -930,6 +936,59 @@ fn host_config_file_proxy_wins_over_the_runtime_proxy() -> TestResult {
     ]))?;
     let cfg = HostCollector::new().resolve_host_config(&ctx)?;
     assert_eq!(cfg.proxy_url, "http://file-proxy:8080");
+    Ok(())
+}
+
+/// Many programs keep a secret of their own in `SECRET_KEY`, which a service or a container of
+/// the same machine gets too.
+#[tokio::test]
+async fn the_agent_sends_its_configured_key_and_no_secret_of_another_program() -> TestResult {
+    let dir = tempdir()?;
+    let configured = dir.path().join("config.json");
+    HostConfigFile {
+        secret_key: "valid-key".to_string(),
+        ..HostConfigFile::default()
+    }
+    .save_to_path(&configured)?;
+    let missing = dir.path().join("missing.json");
+
+    // What is in config.json, in ONEUPTIME_SECRET_KEY, and whether the agent has a key then.
+    for (config, variable, has_key) in [
+        (&configured, "key-of-another-monitor", true),
+        (&configured, "", true),
+        (&missing, "valid-key", true),
+        (&missing, "", false),
+    ] {
+        let (base, state) = start_server_monitor(StatusCode::OK, StatusCode::OK).await?;
+        let ctx = host_ctx(EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                config.to_string_lossy().as_ref(),
+            ),
+            ("ONEUPTIME_SECRET_KEY", variable),
+            ("SECRET_KEY", "session-secret-of-another-program"),
+            ("ONEUPTIME_URL", base.as_str()),
+        ]))?;
+        let collector = HostCollector::with_intervals(
+            Duration::from_millis(50),
+            Duration::from_secs(60),
+            Duration::ZERO,
+        );
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(async move { collector.run(ctx, rx).await });
+        if has_key {
+            wait_until(|| !state.lock().reports.is_empty()).await?;
+            tx.send(true)?;
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(10), run).await??;
+        assert_eq!(ended.is_ok(), has_key, "{ended:?}");
+        let seen = state.lock();
+        assert_eq!(seen.refused, Vec::<String>::new());
+        assert_eq!(seen.verify_versions.is_empty(), !has_key);
+        for report in &seen.reports {
+            assert_eq!(report["serverMonitorResponse"]["secretKey"], "valid-key");
+        }
+    }
     Ok(())
 }
 
