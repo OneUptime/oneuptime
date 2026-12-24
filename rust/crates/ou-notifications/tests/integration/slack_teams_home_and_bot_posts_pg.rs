@@ -1295,7 +1295,12 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         (SLACK_RESPONDER, "incident", false, "Checkout outage"),
         (SLACK_RESPONDER, "maintenance", false, "DB Upgrade"),
         (SLACK_RESPONDER, "oncall", false, "Primary SRE"),
-        (SLACK_RESPONDER, "incdent", false, "incident"),
+        (
+            SLACK_RESPONDER,
+            "incdent Checkout is down",
+            false,
+            "is not a command. Did you mean `/oneuptime incident Checkout is down`?",
+        ),
         (
             SLACK_RESPONDER,
             "ask what is failing?",
@@ -1306,6 +1311,12 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         (
             SLACK_RESPONDER,
             "which monitors are down?",
+            false,
+            "Checkout is degraded",
+        ),
+        (
+            SLACK_RESPONDER,
+            "is checkout down?",
             false,
             "Checkout is degraded",
         ),

@@ -52,18 +52,6 @@ use crate::slack::SlackClient;
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
 
-pub(super) const SLACK_SUBCOMMANDS: &[&str] = &[
-    "incident",
-    "incidents",
-    "new",
-    "declare",
-    "maintenance",
-    "oncall",
-    "page",
-    "ask",
-    "help",
-];
-
 /// What a question asked in Slack or Microsoft Teams is answered with on a server that does
 /// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
 /// person's records in its place.
@@ -1070,39 +1058,6 @@ where
     Ok(true)
 }
 
-pub(super) fn suggest_subcommand(input: &str) -> Option<&'static str> {
-    let lower = input.to_ascii_lowercase();
-    let mut best: Option<(&'static str, usize)> = None;
-    for &cmd in SLACK_SUBCOMMANDS {
-        let dist = edit_distance(&lower, cmd);
-        if dist <= 3 && best.is_none_or(|(_, d)| dist < d) {
-            best = Some((cmd, dist));
-        }
-    }
-    best.map(|(cmd, _)| cmd)
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
-    let mut dp = vec![vec![0usize; b_chars.len() + 1]; a_chars.len() + 1];
-    for (i, row) in dp.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in dp[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=a_chars.len() {
-        for j in 1..=b_chars.len() {
-            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
-            dp[i][j] = (dp[i - 1][j] + 1)
-                .min(dp[i][j - 1] + 1)
-                .min(dp[i - 1][j - 1] + cost);
-        }
-    }
-    dp[a_chars.len()][b_chars.len()]
-}
-
 pub(super) fn slack_client_for_state(state: &NotificationRouterState) -> SlackClient {
     state.slack_client.as_deref().cloned().unwrap_or_default()
 }
@@ -1263,11 +1218,5 @@ mod tests {
             reaction_note(ChatRecordKind::Alert, true).0,
             "AlertInternalNote"
         );
-    }
-
-    #[test]
-    fn suggests_the_closest_subcommand() {
-        assert_eq!(suggest_subcommand("incdent"), Some("incident"));
-        assert_eq!(suggest_subcommand("zzzzzzzzzz"), None);
     }
 }

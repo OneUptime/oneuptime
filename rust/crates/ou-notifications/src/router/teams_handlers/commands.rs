@@ -55,7 +55,7 @@ const LISTS_IN_HELP: [ExtraCommands; 2] = [
 
 /// A form of the bot's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Form {
+pub(super) enum Form {
     Page,
     Incident,
     Maintenance,

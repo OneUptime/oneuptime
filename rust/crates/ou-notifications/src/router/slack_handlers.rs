@@ -18,6 +18,7 @@ use crate::chat_ai::{
     ChatAiAnswerer, ChatAiOutcome, ChatAiRequest, ChatAiSurface, SLACK_AI_FAILED_TEXT,
     SLACK_AI_PLACEHOLDER_TEXT, SLACK_AI_SLASH_ACK_TEXT,
 };
+use crate::chat_commands::{self, CommandInput, CommandStyle};
 use crate::chat_members::{
     assert_may_create, connected_projects, create_as_member, find_readable, member_for_record,
     member_in_workspace, read_as_member, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
@@ -1269,26 +1270,26 @@ pub(crate) async fn handle_slack_command(
             )
             .await;
         }
-        other => match suggest_subcommand(other) {
-            Some(suggestion) => format!(
-                "Unknown command `{other}`. Did you mean `{command} {suggestion}`?\n\n{help_text}"
-            ),
-            None => {
-                if let Some(chat_ai) = state.chat_ai.clone() {
-                    return respond_to_slack_slash_question(
-                        &state,
-                        chat_ai,
-                        member,
-                        command,
-                        raw_text.to_owned(),
-                        channel_id,
-                        response_url,
-                    )
-                    .await;
-                }
-                format!("Unknown command `{other}`.\n\n{help_text}")
+        other => {
+            if let CommandInput::Misspelt(misspelt) = chat_commands::parse(raw_text) {
+                let slack = CommandStyle::Slack(command);
+                let answer = slack.misspelling_answer(&misspelt, product_name_of(&state));
+                return ephemeral(markdown_to_slack_mrkdwn(&answer.markdown));
             }
-        },
+            if let Some(chat_ai) = state.chat_ai.clone() {
+                return respond_to_slack_slash_question(
+                    &state,
+                    chat_ai,
+                    member,
+                    command,
+                    raw_text.to_owned(),
+                    channel_id,
+                    response_url,
+                )
+                .await;
+            }
+            format!("Unknown command `{other}`.\n\n{help_text}")
+        }
     };
 
     ephemeral(reply)
