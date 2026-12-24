@@ -16,19 +16,18 @@ use ou_markdown::{cut_to_length, fit_text_to_length, utf16_len};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::people::id_of;
-use super::{text_of, Row};
+use crate::chat_reader::{id_of, text_of, Row};
 use ou_i18n::node_dates::{date_in_timezone, prefers_twelve_hour};
 
 /// The longest a choice's label is: Slack shows 75 characters of an option.
-pub(super) const MAX_LABEL_LENGTH: usize = 75;
+pub(crate) const MAX_LABEL_LENGTH: usize = 75;
 
 /// How much of a description a team's or a policy's label shows: about half of it, so the name
 /// keeps the other half.
-pub(super) const DESCRIPTION_LENGTH: usize = 36;
+pub(crate) const DESCRIPTION_LENGTH: usize = 36;
 
 /// A schedule's shows less, since it also says who is on call.
-pub(super) const SCHEDULE_DESCRIPTION_LENGTH: usize = 24;
+pub(crate) const SCHEDULE_DESCRIPTION_LENGTH: usize = 24;
 
 /// The fewest characters a name is cut to before the end of its label is cut instead.
 const SHORTEST_NAME: usize = 8;
@@ -37,7 +36,7 @@ const ELLIPSIS: &str = "…";
 
 /// Whom a list's dates are written for.
 #[derive(Debug, Default)]
-pub(super) struct Reader {
+pub(crate) struct Reader {
     language: Option<String>,
     timezone: Option<String>,
     clock_format: Option<String>,
@@ -46,7 +45,7 @@ pub(super) struct Reader {
 impl Reader {
     /// The language, zone and clock on the person's account: English and UTC when they chose
     /// none, or when they cannot be read.
-    pub(super) async fn read(pool: &PgPool, user_id: Uuid) -> Self {
+    pub(crate) async fn read(pool: &PgPool, user_id: Uuid) -> Self {
         let account: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT "language", "timezone", "clockFormat" FROM "User" WHERE "_id" = $1"#,
         )
@@ -135,13 +134,13 @@ fn twins(rows: &[Row], description_length: usize) -> Vec<Twin> {
 }
 
 /// Whether any two of the records have one name.
-pub(super) fn has_twins(rows: &[Row]) -> bool {
+pub(crate) fn has_twins(rows: &[Row]) -> bool {
     !twins(rows, DESCRIPTION_LENGTH).is_empty()
 }
 
 /// What sets each record of `rows` apart from the others of its name, by its id: with what
 /// stands before it. Nothing for a record whose name no other has.
-pub(super) fn details(
+pub(crate) fn details(
     rows: &[Row],
     reader: &Reader,
     description_length: usize,
@@ -194,7 +193,7 @@ fn short_description(description: &str, length: usize) -> String {
 
 /// A choice's label: its name, then `after` - what sets it apart, who is on call - in as many
 /// characters as a chat shows. The name is cut first.
-pub(super) fn label(name: &str, after: &str) -> String {
+pub(crate) fn label(name: &str, after: &str) -> String {
     let name = normalize_name(name);
     let room = MAX_LABEL_LENGTH.saturating_sub(utf16_len(after));
     let short = fit_text_to_length(&name, room.max(SHORTEST_NAME), ELLIPSIS);

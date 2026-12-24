@@ -313,13 +313,14 @@ impl BrokenNotice {
     }
 }
 
-/// The project's settings page of each workspace, where it is connected (`CONNECTION_PAGES`).
-fn connection_page(workspace_type: WorkspaceType) -> &'static str {
+/// The page of each workspace, under a project's settings, where the project is connected, and
+/// under a person's own, where they connect their account.
+pub(crate) const fn integration_page(workspace_type: WorkspaceType) -> &'static str {
     match workspace_type {
-        WorkspaceType::Slack => "settings/slack-integration",
-        WorkspaceType::MicrosoftTeams => "settings/microsoft-teams-integration",
-        WorkspaceType::Mattermost => "settings/mattermost-integration",
-        WorkspaceType::Matrix => "settings/matrix-integration",
+        WorkspaceType::Slack => "slack-integration",
+        WorkspaceType::MicrosoftTeams => "microsoft-teams-integration",
+        WorkspaceType::Mattermost => "mattermost-integration",
+        WorkspaceType::Matrix => "matrix-integration",
     }
 }
 
@@ -362,9 +363,9 @@ pub fn broken_email(
     ];
     if let Some(dashboard) = dashboard_url.filter(|url| !url.trim().is_empty()) {
         let link = escape_html(&format!(
-            "{}/{project_id}/{}",
+            "{}/{project_id}/settings/{}",
             dashboard.trim_end_matches('/'),
-            connection_page(workspace_type)
+            integration_page(workspace_type)
         ));
         parts.push(format!("<a href=\"{link}\">{link}</a>"));
     }

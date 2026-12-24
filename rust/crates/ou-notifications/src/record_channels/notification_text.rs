@@ -28,7 +28,8 @@ pub(crate) fn notification_text(blocks: &[PostBlock]) -> Option<String> {
         .find(|line| !line.is_empty())
 }
 
-fn first_line(markdown: &str) -> String {
+/// The first paragraph of a message as plain text (`fromMarkdown`).
+pub(crate) fn first_line(markdown: &str) -> String {
     let mut paragraphs =
         first_paragraphs(cut_to_length(markdown, MAX_MARKDOWN_READ), 2).into_iter();
     let mut line = paragraphs.next().unwrap_or_default();

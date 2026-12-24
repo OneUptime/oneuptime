@@ -70,7 +70,7 @@ use sha2::Sha256;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::router_support::{router, send, serve, FakeProvider, Reply, TestResult};
+use crate::router_support::{router, send, serve, until, FakeProvider, Reply, TestResult};
 
 const SLACK_SECRET: &str = "batch3-slack-signing-secret";
 const SLACK_TEAM: &str = "T0BATCH3";
@@ -1394,6 +1394,18 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     Ok(())
 }
 
+/// Waits for an answer of the bot: a question is answered behind the request that brought it.
+async fn answered(calls: &Mutex<Vec<RecordedCall>>, method: &str, text: &str) {
+    let is_answered = || {
+        let calls = calls.lock();
+        calls
+            .iter()
+            .any(|call| call.method == method && call.body_text.contains(text))
+    };
+    until(is_answered).await;
+    assert!(is_answered(), "not answered: {text}");
+}
+
 #[tokio::test]
 async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -1792,6 +1804,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
         })).await?.status,
         StatusCode::OK
     );
+    answered(&teams_calls, "POST", "to ask OneUptime AI").await;
     let app_no_ai = make_teams_app(false);
     assert_eq!(
         post_bot(&app_no_ai, json!({
@@ -1802,6 +1815,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
         })).await?.status,
         StatusCode::OK
     );
+    answered(&teams_calls, "POST", "does not answer questions in chat").await;
 
     mock_ai.set_pre_check(Some("Daily AI limit reached."));
     assert_eq!(
@@ -1813,6 +1827,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
         })).await?.status,
         StatusCode::OK
     );
+    answered(&teams_calls, "POST", "Daily AI limit reached.").await;
 
     mock_ai.set_pre_check(None);
     mock_ai.set_outcome(ChatAiOutcome::Answered(ChatAiAnswer {
@@ -1849,6 +1864,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
         .status,
         StatusCode::OK
     );
+    answered(&teams_calls, "PUT", "One alert open").await;
 
     // Channel mention when PUT fails -> falls back to send_activity
     *fail_put_update.lock() = true;
@@ -1877,10 +1893,11 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
         .status,
         StatusCode::OK
     );
+    answered(&teams_calls, "POST", "One alert open").await;
     *fail_put_update.lock() = false;
 
     // Personal DM with Answered, Refused, Failed (captures personalConversationId too!)
-    for (id, outcome) in [
+    for (id, outcome, said) in [
         (
             "dm-msg-1",
             ChatAiOutcome::Answered(ChatAiAnswer {
@@ -1888,12 +1905,18 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
                 citations: vec![],
                 stop_note_in_markdown: None,
             }),
+            "All good.",
         ),
         (
             "dm-msg-2",
             ChatAiOutcome::Refused("AI disabled.".to_owned()),
+            "AI disabled.",
         ),
-        ("dm-msg-3", ChatAiOutcome::Failed),
+        (
+            "dm-msg-3",
+            ChatAiOutcome::Failed,
+            "I ran into a problem answering that question",
+        ),
     ] {
         mock_ai.set_outcome(outcome);
         assert_eq!(
@@ -1906,6 +1929,7 @@ async fn teams_bot_messages_ai_feedback_approvals_and_operator_slack_end_to_end(
             })).await?.status,
             StatusCode::OK
         );
+        answered(&teams_calls, "POST", said).await;
     }
 
     // messageReaction acknowledged

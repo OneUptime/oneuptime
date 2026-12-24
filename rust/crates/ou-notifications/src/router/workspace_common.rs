@@ -31,6 +31,7 @@ use crate::chat_members::{
     TRY_AGAIN_MESSAGE,
 };
 use crate::chat_pages::ChatPages;
+use crate::chat_reader::ChatReader;
 use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
 use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
@@ -74,26 +75,48 @@ pub(super) fn database_of(state: &NotificationRouterState) -> Option<(&PgPool, &
     Some((store.pg_pool()?, store.pg_service()?.as_ref()))
 }
 
+/// What the installation calls itself.
+pub(super) fn product_name_of(state: &NotificationRouterState) -> &str {
+    state
+        .product_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(ONEUPTIME_PRODUCT_NAME)
+}
+
+/// The server's own address, when it knows it.
+pub(super) fn base_url_of(state: &NotificationRouterState) -> Option<&str> {
+    let dashboard_url = state.broken_notice.dashboard_url.as_deref()?;
+    dashboard_url
+        .trim_end_matches('/')
+        .strip_suffix("/dashboard")
+}
+
+/// What `member` is shown is read through this; none without a database.
+pub(super) fn chat_reader_of<'a>(
+    state: &'a NotificationRouterState,
+    member: &'a ChatMember,
+) -> Option<ChatReader<'a>> {
+    let (pool, service) = database_of(state)?;
+    Some(ChatReader {
+        pool,
+        service,
+        member,
+        product_name: product_name_of(state),
+        base_url: base_url_of(state),
+    })
+}
+
 /// Paging from a chat as `member`; none without a database.
 pub(super) fn chat_pages_of<'a>(
     state: &'a NotificationRouterState,
     member: &'a ChatMember,
     workspace: WorkspaceType,
 ) -> Option<ChatPages<'a>> {
-    let (pool, service) = database_of(state)?;
-    let dashboard_url = state.broken_notice.dashboard_url.as_deref();
     Some(ChatPages {
-        pool,
-        service,
+        reader: chat_reader_of(state, member)?,
         products: state.server_products.as_ref(),
-        member,
         workspace,
-        product_name: state
-            .product_name
-            .as_deref()
-            .unwrap_or(ONEUPTIME_PRODUCT_NAME),
-        base_url: dashboard_url
-            .and_then(|url| url.trim_end_matches('/').strip_suffix("/dashboard")),
         on_call: &state.on_call_pages,
     })
 }

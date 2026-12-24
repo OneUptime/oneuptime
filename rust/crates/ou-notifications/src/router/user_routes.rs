@@ -910,5 +910,5 @@ pub(crate) use phone_numbers::{
     handle_phone_number_search,
 };
 pub(crate) use subscriber_preview::{
-    handle_subscriber_preview, handle_subscriber_preview_send_test,
+    handle_subscriber_preview, handle_subscriber_preview_send_test, subscribers_told,
 };
