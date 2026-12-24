@@ -23,6 +23,10 @@ use crate::migrations_pre17::{run_pre17_data_migration, MIGRATIONS_PRE17};
 use crate::run_record::RunRecorder;
 use crate::{error_text, lock_error_message};
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
+use ou_db_pg::migration_lock_wait::LockWaits;
+use ou_db_pg::migration_progress::{
+    MigrationProgress, DATA_MIGRATION, MIGRATION_HEARTBEAT_INTERVAL,
+};
 use ou_db_pg::{
     AdvisoryLockPolicy, DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DATA_MIGRATION_ADVISORY_LOCK_ID,
 };
@@ -30,7 +34,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::{Connection, PgPool};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a run waits for another process's data migrations
 /// (`DEFAULT_ADVISORY_LOCK_ACQUIRE_TIMEOUT_MS`).
@@ -114,10 +118,6 @@ const MAX_RECORD_NAME_LENGTH: usize = 100;
 
 /// The largest integer a JavaScript number holds exactly.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
-
-/// How long a migration took, as the Node release's progress lines say it
-/// (`formatMigrationDuration`): `47ms`, `21s`, `3m05s`, `1h02m`.
-pub use ou_db_pg::migration_progress::format_migration_duration;
 
 /// Whether `version` names a release (`isRecordedVersion`).
 fn is_recorded_version(version: &str) -> bool {
@@ -414,36 +414,33 @@ async fn run_pending(
     pending: &[&str],
     report: &mut DataMigrationReport,
 ) -> Result<(), String> {
+    let waits = LockWaits::of_pool(pool).await;
     for (index, name) in pending.iter().enumerate() {
-        let place = format!("({} of {})", index + 1, pending.len());
-        let outcome: Result<Option<Duration>, String> = async {
+        let has_run: Result<bool, String> = async {
             // Asked again under the lock: another process may have run it.
             let executed = executed_names(pool).await.map_err(error_text)?;
             if executed.contains(*name) {
-                return Ok(None);
+                return Ok(false);
             }
-            tracing::info!(
-                operator_notice = true,
-                "Applying data migration {name} {place}."
+            let progress = MigrationProgress::start(
+                DATA_MIGRATION,
+                name,
+                index + 1,
+                pending.len(),
+                &waits,
+                MIGRATION_HEARTBEAT_INTERVAL,
             );
             recorder
                 .migration_started(name, index + 1, pending.len())
                 .await;
-            let started = Instant::now();
             run_one(pool, name, step).await?;
-            Ok(Some(started.elapsed()))
+            progress.finished();
+            Ok(true)
         }
         .await;
-        match outcome {
-            Ok(None) => tracing::debug!("Skipping Database Migration:{name}"),
-            Ok(Some(took)) => {
-                tracing::info!(
-                    operator_notice = true,
-                    "Applied data migration {name} {place} in {}.",
-                    format_migration_duration(took)
-                );
-                report.ran.push((*name).to_string());
-            }
+        match has_run {
+            Ok(false) => tracing::debug!("Skipping Database Migration:{name}"),
+            Ok(true) => report.ran.push((*name).to_string()),
             Err(message) => {
                 tracing::error!("Database Migration Failed:{name}");
                 tracing::error!("{message}");
@@ -508,6 +505,7 @@ mod tests {
     use crate::migrations_17x::DomainMigrationFuture;
     use crate::run_record::RunPhase;
     use crate::test_support::{migrated, node_fixture, refuse, TestResult};
+    use ou_db_pg::migration_progress::format_migration_duration;
     use ou_db_pg::Baseline;
     use ou_testkit::TestPgDatabase;
     use serde_json::json;
@@ -722,8 +720,21 @@ mod tests {
             domain_runner: Some(&runner),
             ..step
         };
+        let log = ou_testkit::CapturedLog::default();
+        let listening = log.listen();
         let report = run_data_migrations(&pool, &recorder, &step).await?;
         assert_eq!(report.ran, REPAIRS);
+        drop(listening);
+        // Each says that it starts and that it is done, in the words the doctor reads.
+        let migration = format!("data migration {} (1 of {})", REPAIRS[0], REPAIRS.len());
+        for said in [
+            format!("Applying {migration}."),
+            format!("Applied {migration} in "),
+        ] {
+            let mut lines = log.lines();
+            lines.retain(|line| line.contains(&said) && line.contains("operator_notice=true"));
+            assert_eq!(lines.len(), 1, "{said} in {:?}", log.lines());
+        }
         let again = run_data_migrations(&pool, &recorder, &step).await?;
         assert!(again.ran.is_empty());
         assert_eq!(*runner.0.lock().map_err(error_text)?, REPAIRS);

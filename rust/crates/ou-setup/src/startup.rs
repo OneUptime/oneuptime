@@ -5,7 +5,6 @@
 //! recorded where OneUptime Health lists it, and the others run; one that
 //! runs forgets its recorded failures. Nothing here stops the run.
 
-use crate::data_migrations::format_migration_duration;
 use crate::failure_log::{
     clear_migration_failures, record_migration_failure, MigrationFailureType,
 };
@@ -16,11 +15,15 @@ use crate::lock_error_message;
 use ou_cache::DistributedLock;
 use ou_config::setup::SetupConfig;
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
+use ou_db_pg::migration_lock_wait::LockWaits;
+use ou_db_pg::migration_progress::{
+    MigrationProgress, MIGRATION_HEARTBEAT_INTERVAL, STARTUP_MIGRATION,
+};
 use ou_db_pg::{AdvisoryLockPolicy, STARTUP_MIGRATION_ADVISORY_LOCK_ID};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Connection, PgPool};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a run waits for another process's startup migrations
 /// (`STARTUP_MIGRATION_LOCK_TIMEOUT_MS`).
@@ -181,21 +184,19 @@ pub async fn run_startup_migrations(pool: &PgPool, step: &StartupStep<'_>) -> St
             lock_error_message(&err, "the startup migration lock", "the startup migrations");
         return lock_failed(report, message);
     }
-    let total = STARTUP_MIGRATIONS.len();
+    let waits = LockWaits::of_pool(pool).await;
     for (index, name) in STARTUP_MIGRATIONS.into_iter().enumerate() {
-        let place = format!("({} of {total})", index + 1);
-        tracing::info!(
-            operator_notice = true,
-            "Applying startup migration {name} {place}."
+        let progress = MigrationProgress::start(
+            STARTUP_MIGRATION,
+            name,
+            index + 1,
+            STARTUP_MIGRATIONS.len(),
+            &waits,
+            MIGRATION_HEARTBEAT_INTERVAL,
         );
-        let started = Instant::now();
         match run_one(pool, step, name).await {
             Ok(outcome) => {
-                tracing::info!(
-                    operator_notice = true,
-                    "Applied startup migration {name} {place} in {}.",
-                    format_migration_duration(started.elapsed())
-                );
+                progress.finished();
                 clear_migration_failures(pool, name, MigrationFailureType::StartupMigration).await;
                 report.migrations.push(StartupMigrationReport {
                     name,
@@ -204,6 +205,7 @@ pub async fn run_startup_migrations(pool: &PgPool, step: &StartupStep<'_>) -> St
                 });
             }
             Err(message) => {
+                drop(progress);
                 tracing::error!("Startup Migration Failed: {name}");
                 tracing::error!("{message}");
                 record_migration_failure(
@@ -339,8 +341,21 @@ mod tests {
             }
             let planned = plan_startup_migrations(Some(&pool), &step).await;
             assert_eq!(json!(outcomes(&planned)), *expected, "run {run}");
+            let log = ou_testkit::CapturedLog::default();
+            let listening = log.listen();
             let report = run_startup_migrations(&pool, &step).await;
+            drop(listening);
             assert_eq!(json!(outcomes(&report)), *expected, "run {run}");
+            // Each says that it starts and that it is done, in the words the doctor reads.
+            let mut said = log.lines();
+            said.retain(|line| line.contains(" startup migration "));
+            assert_eq!(said.len(), 2 * STARTUP_MIGRATIONS.len(), "{said:?}");
+            let first = "startup migration SeedGlobalLlmProviderFromEnv (1 of 4)";
+            assert!(said[0].contains(&format!("Applying {first}.")), "{said:?}");
+            assert!(
+                said[1].contains(&format!("Applied {first} in ")),
+                "{said:?}"
+            );
             assert_eq!(report.lock_error, None);
 
             let node = &fixture["runs"][run]["rows"];
